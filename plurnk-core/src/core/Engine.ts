@@ -1,4 +1,4 @@
-import { Policy as RuntimePolicy, RuntimeInvocation, RuntimeTag } from "@plurnk/plurnk-execs";
+import { RuntimeInvocation, RuntimeTag } from "@plurnk/plurnk-execs";
 import type { ClientInteractionProjection, ClientInteractionResolution, PlurnkStatement, ParsedPath, MessageEvidence, ProposalResolution, Notice, ProposalProjection, ApplicationOwnerIdentity, ApplicationGauge, LoopGateSettledNotification } from "@plurnk/plurnk-contracts";
 import type SchemeRegistry from "./SchemeRegistry.ts";
 import { Mimetypes, emptyRegistry } from "@plurnk/plurnk-mimetypes/runtime";
@@ -280,7 +280,10 @@ export default class Engine {
         this.#packets.setFunctionalityDocuments(documents);
     }
 
-    static #enabledRuntimes(registrations: readonly ModuleRuntimeRegistration[]): ModuleRuntimeRegistration[] {
+    // {§core-extension-composition} {§executor-policy} (#1608): PLURNK_EXECS_* gates discovered
+    // `exec` host-subprocess packages in Discover.scan(); core Functionality projection and
+    // module protocol runtimes govern their own confinement boundaries.
+    static #normalizeRuntimes(registrations: readonly ModuleRuntimeRegistration[]): ModuleRuntimeRegistration[] {
         return registrations.map(({ tag, entry, scheme }) => {
             RuntimeTag.assert(tag, "module runtime");
             return {
@@ -291,13 +294,13 @@ export default class Engine {
                 },
                 scheme,
             };
-        }).filter(({ tag }) => RuntimePolicy.isEnabled(tag));
+        });
     }
 
     // {§core-extension-composition} Both registries prepare before either publishes.
     registerRuntimes(registrations: readonly ModuleRuntimeRegistration[]): void {
         if (this.#executors === undefined) throw new Error("registerRuntimes: executor registry not wired yet");
-        const normalized = Engine.#enabledRuntimes(registrations);
+        const normalized = Engine.#normalizeRuntimes(registrations);
         const commitExecutors = this.#executors.prepareRegistrations(normalized);
         const commitSchemes = this.#schemes.prepareRuntimeSchemes(
             normalized.map(({ tag, entry, scheme }) => ({
@@ -323,7 +326,7 @@ export default class Engine {
         if (this.#executors === undefined) {
             throw new Error("prepareWorkspaceRuntimes: executor registry not wired yet");
         }
-        const normalized = Engine.#enabledRuntimes(registrations);
+        const normalized = Engine.#normalizeRuntimes(registrations);
         const commitExecutors = this.#executors.prepareWorkspaceRegistrations(
             workspaceId,
             namespaceOwner,

@@ -38,8 +38,7 @@ import { McpServer, createMcpHandler } from "@modelcontextprotocol/server";
 import { serveMcpHttp } from "../../../plurnk-mcp/test/http-fixture.ts";
 import { httpEntry, mcpFixture, stdioEntry } from "./_mcp-config.ts";
 import { resourcePath } from "../../../plurnk-mcp/src/McpResources.ts";
-import { readFileSync } from "node:fs";
-import { parseEnv, promisify } from "node:util";
+import { promisify } from "node:util";
 import { execFile } from "node:child_process";
 import { hermeticGitEnv } from "../../src/core/git-env.ts";
 
@@ -1064,34 +1063,43 @@ test("{§operation-results}: the owner ring's refusal says why the tool is gone 
         "Nobody is present to answer. Decide from what you already have, or conclude stating what you could not resolve.");
 });
 
-test("{§question-tool}: neither the shipped defaults nor the real-model profile switch plurnk off", () => {
-    for (const path of ["../../../plurnk-execs/.env.defaults", "../../.env.test"]) {
-        const profile = parseEnv(readFileSync(new URL(path, import.meta.url), "utf8"));
-        assert.equal(profile.PLURNK_EXECS_PLURNK, undefined, `${path} leaves the tool to the owner ring`);
-    }
-});
-
-test("{§question-tool}: the executor switch removes plurnk and its teaching", async () => {
-    const previous = process.env.PLURNK_EXECS_PLURNK;
-    process.env.PLURNK_EXECS_PLURNK = "0";
+test("{§core-extension-composition} {§executor-policy} {§question-tool}: PLURNK_EXECS_ONLY='' disables host subprocess executors fail-closed while preserving FunctionalityManager and workspace MCP runtimes", async () => {
+    const previous = process.env.PLURNK_EXECS_ONLY;
+    process.env.PLURNK_EXECS_ONLY = "";
     try {
         const { db, engine, workspaceId, sessionId, dispatch, catalog } = await boot();
         try {
             await ownSession(db, workspaceId, sessionId);
-            assert.equal(engine.executors?.entry("plurnk", workspaceId), undefined);
-            const { paths } = await catalog();
-            assert.ok(paths.some((path) => path.endsWith("/plurnk/sh.json")), "noninteractive tools remain discoverable");
-            assert.ok(!paths.some((path) => path.endsWith("/plurnk/members.json") || path.endsWith("/plurnk/question.json")));
-            const result = await engine.dispatch({ ...dispatch, sequence: 2, statement: execStatement() });
-            assert.equal(result.status, 400);
-            assert.equal(result.problem?.type, "https://problems.plurnk.xyz/scheme/exec/executor-not-registered");
-            assert.equal(result.problem?.requestedRuntime, "plurnk");
+            for (const hostExec of ["sh", "js", "python3"]) {
+                assert.equal(engine.executors?.entry(hostExec, workspaceId), undefined, `${hostExec} is disabled fail-closed by PLURNK_EXECS_ONLY=''`);
+            }
+            assert.notEqual(engine.executors?.entry("plurnk", workspaceId), undefined, "FunctionalityManager remains active");
+            const { paths, content } = await catalog();
+            assert.ok(!paths.some((path) => path.endsWith("/plurnk/sh.json") || path.endsWith("/plurnk/js.json") || path.endsWith("/plurnk/python3.json")), "host subprocess schemas are absent");
+            assert.ok(paths.some((path) => path.endsWith("/plurnk/members.json")), "Functionality family schema remains discoverable");
+            assert.ok(paths.some((path) => path.endsWith("/plurnk/question.json")), "question schema remains discoverable for interactive owner");
+            assert.ok(content.includes("`members`") && content.includes("`question`"), "mcp:///plurnk.md retains Functionality and question tools");
+            const shAttempt = await engine.dispatch({
+                ...dispatch,
+                sequence: 2,
+                statement: {
+                    runtime: "sh",
+                    aside: null,
+                    target: null,
+                    lineMarker: null,
+                    body: "echo denied",
+                    position: { line: 1, column: 1 },
+                },
+            });
+            assert.equal(shAttempt.status, 400);
+            assert.equal(shAttempt.problem?.type, "https://problems.plurnk.xyz/scheme/exec/executor-not-registered");
+            assert.equal(shAttempt.problem?.requestedRuntime, "sh");
         } finally {
             await db.close();
         }
     } finally {
-        if (previous === undefined) delete process.env.PLURNK_EXECS_PLURNK;
-        else process.env.PLURNK_EXECS_PLURNK = previous;
+        if (previous === undefined) delete process.env.PLURNK_EXECS_ONLY;
+        else process.env.PLURNK_EXECS_ONLY = previous;
     }
 });
 });
