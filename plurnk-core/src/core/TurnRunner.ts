@@ -148,7 +148,7 @@ const windowOverflowFailure = (overflow: WindowOverflow): SchemeResult => Result
 );
 
 // {§tokenomics} — over budget emits one packet-scoped notice (`budget_exceeded`); the gauge is the one home for the numbers.
-const OVER_BUDGET_DETAIL = 'Context exceeds budget. YOU MUST ONLY kill, move or note this turn. Use `mcp({ server: "plurnk", tool: "kill", arguments: { path: "log:///1/[2-9]/*/{read,note,sh}" } })` to retire `log:///` items.';
+const OVER_BUDGET_DETAIL = 'Context exceeds budget. YOU MUST ONLY kill, move or note this turn. Use `mcp({ server: "plurnk", tool: "kill", arguments: { path: "log:///..." } })` to retire `log:///` items.';
 // {§operation-results} — said once, in the next packet, of a continuing turn that executed only non-`plurnk.*` calls.
 const CONTINUED_WITHOUT_NOTE = "The turn continued without a `note`.";
 

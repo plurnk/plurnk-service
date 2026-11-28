@@ -6,6 +6,7 @@ import SchemeRegistry from "../../src/core/SchemeRegistry.ts";
 import PacketBuilder from "../../src/core/PacketBuilder.ts";
 import PacketWire from "../../src/core/packet-wire.ts";
 import TokenCalibration from "../../src/core/TokenCalibration.ts";
+import Turn from "../../src/core/Turn.ts";
 import StoredPacket, { type RequestPacket } from "../../src/core/StoredPacket.ts";
 import { type EditStatement, type UrlPath, type PlurnkStatement } from "@plurnk/plurnk-contracts";
 import { openMigrated, insertWorkspace, insertSession, insertLoop, insertTurn, seedEntryWithChannel } from "./_db.ts";
@@ -833,7 +834,7 @@ test("{§tokenomics}: calibrated on prose, unmeasured dense code is budgeted 1:1
         assert.equal(rows.filter(({ logPath }) => logPath.endsWith("/error")).length, 0, "{§tokenomics}: soft budget overflow never writes a synthetic log row");
         assert.match(
             packetSection(packet, "notices"),
-            /Context exceeds budget\. YOU MUST ONLY kill, move or note this turn\. Use `mcp\(\{ server: "plurnk", tool: "kill", arguments: \{ path: "log:\/\/\/1\/\[2-9\]\/\*\/\{read,note,sh\}" \} \}\)` to retire `log:\/\/\/` items\. \[budget_exceeded\]/u,
+            /Context exceeds budget\. YOU MUST ONLY kill, move or note this turn\. Use `mcp\(\{ server: "plurnk", tool: "kill", arguments: \{ path: "log:\/\/\/\.\.\." \} \}\)` to retire `log:\/\/\/` items\. \[budget_exceeded\]/u,
             "{§tokenomics}: the over-budget notice rides ## Notices on the request that fits",
         );
         const calls = await db.test_model_calls.all<{ capacity: string | null }>({ turn_id: result.turnId });
@@ -1706,23 +1707,32 @@ test("{§tokenomics} {§log-history-projection} {§operation-results}: unanswere
         });
         assert.match(
             packetSection(afterKill, "notices"),
-            /200 kill \(log:\/\/\/1\/\*\/1\/send\): Retired 1 log entry \(message:\/\/alice\/00\)\. \[log_curated\]/u,
+            /^> \[!NOTE\]\n> 200 kill \(log:\/\/\/1\/\*\/1\/send\): Retired 1 log entry \(message:\/\/alice\/00\)\. \[log_curated\]/mu,
         );
 
-        // Also verify explicit kill succeeds with 200 while the message is still unanswered.
+        // Also verify explicit kill succeeds with 200 while the message is still unanswered and emits a one-turn [!WARNING] recovery notice without follow-up nagging.
         const loop2 = await insertLoop(db, sessionId, 2, "Unanswered prompt to curate explicitly.");
         const loop2Provider = mockWithCapacity(100_000, [
             { assistant: { content: "", reasoning: null, ops: [killStmt(urlPath("log", "/2/*/1/send")), noteStmt("curated while open")] } },
+            { assistant: { content: "", reasoning: null, ops: [noteStmt("continuing without re-reading")] } },
         ]);
         const l2t1 = await engine.runTurn({ provider: loop2Provider, workspaceId, sessionId, loopId: loop2, messages });
         assert.equal(l2t1.status, 102);
-        const l2Packet = await packets.buildRequestPacket({
-            workspaceId, sessionId, loopId: loop2, provider: mockWithCapacity(100_000), currentTurnSeq: 3, initialMessages: messages, gitStatus: null,
-        });
+        const l2t2 = await engine.runTurn({ provider: loop2Provider, workspaceId, sessionId, loopId: loop2, messages });
+        assert.equal(l2t2.status, 102);
+        const l2PacketWarn = JSON.parse((await db.test_get_packet.get<{ packet: string }>({ id: l2t2.turnId }))!.packet) as RequestPacket;
         assert.match(
-            packetSection(l2Packet, "notices"),
-            /200 kill \(log:\/\/\/2\/\*\/1\/send\): Retired 1 log entry \(message:\/\/alice\/01\)\. \[log_curated\]/u,
-            "explicit kill on an unanswered arrival row remains permitted and names message://alice/01",
+            packetSection(l2PacketWarn, "notices"),
+            /^> \[!WARNING\]\n> 200 kill \(log:\/\/\/2\/\*\/1\/send\): Retired 1 log entry, including open message message:\/\/alice\/01\. Re-read any still needed \(e\.g\. `mcp\(\{ server: "plurnk", tool: "read", arguments: \{ path: "message:\/\/alice\/01", range: "1,-1" \} \}\)`\)\. \[log_curated\]/mu,
+            "explicit kill on an unanswered arrival row warns once with exact recovery call",
+        );
+        const l2PacketAfter = await packets.buildRequestPacket({
+            workspaceId, sessionId, loopId: loop2, provider: mockWithCapacity(100_000), currentTurnSeq: 4, initialMessages: messages, gitStatus: null,
+        });
+        assert.doesNotMatch(
+            packetSection(l2PacketAfter, "notices"),
+            /log_curated|message:\/\/alice\/01/u,
+            "once acknowledged, no follow-up nagging appears on subsequent turns",
         );
     } finally {
         await db.close();
@@ -1803,13 +1813,41 @@ test("{§tokenomics}: _plurnk-origin mcp:// and skill:// reference seeds are exc
             "model mcp:// read and _plurnk workspace:// read appear in largest while _plurnk mcp:///skill:// seeds do not",
         );
 
-        // Explicit kill on a _plurnk mcp:// reference seed still succeeds 200.
-        const turn3 = await insertTurn(db, loopId, 3, 200);
-        const killSeed = await engine.dispatch({
-            workspaceId, sessionId, loopId, turnId: turn3, sequence: 1, origin: "model",
-            statement: killStmt(urlPath("log", "/1/1/1/read")),
+        // Explicit kill on a Turn-1 initialization _plurnk mcp:// reference seed succeeds 200 and emits a one-turn [!WARNING] recovery notice.
+        const initLoop = await insertLoop(db, sessionId, 2, "init-warn");
+        const initTurn = await Turn.open(db, {
+            loopId: initLoop,
+            producer: "_plurnk",
+            kind: "initialization",
         });
-        assert.equal(killSeed.status, 200);
+        await engine.dispatch({
+            workspaceId, sessionId, loopId: initLoop, turnId: initTurn.id, sequence: 1, origin: "_plurnk",
+            statement: readStmt({ ...urlPath("mcp", "/plurnk.md"), hostname: null }, { marks: [1, -1] }),
+        });
+        await engine.dispatch({
+            workspaceId, sessionId, loopId: initLoop, turnId: initTurn.id, sequence: 2, origin: "_plurnk",
+            statement: findStmt(urlPath("workspace", "/*"), null, null),
+        });
+        await Turn.complete(db, initTurn.id, 200);
+        const initKillTurn = await insertTurn(db, initLoop, 2, 102);
+        const killInit = await engine.dispatch({
+            workspaceId, sessionId, loopId: initLoop, turnId: initKillTurn, sequence: 1, origin: "model",
+            statement: killStmt(urlPath("log", "/2/1/*")),
+        });
+        assert.equal(killInit.status, 200);
+        const initWarnPacket = await packets.buildRequestPacket({
+            workspaceId, sessionId, loopId: initLoop, provider: mockWithCapacity(100_000), currentTurnSeq: 3, initialMessages: messages, gitStatus: null,
+        });
+        assert.match(
+            packetSection(initWarnPacket, "notices"),
+            /^> \[!WARNING\]\n> 200 kill \(log:\/\/\/2\/1\/\*\): Retired 2 log entries, including Turn-1 orientation \(mcp:\/\/\/plurnk\.md, workspace:\/\/\/\*\)\. Re-read or re-find any still needed \(e\.g\. `mcp\(\{ server: "plurnk", tool: "read", arguments: \{ path: "mcp:\/\/\/plurnk\.md", range: "1,-1" \} \}\)`\)\. \[log_curated\]$/mu,
+            "killing Turn-1 initialization entries emits a one-turn [!WARNING] naming retired orientation targets and recovery",
+        );
+        await packets.acknowledgeNotices(initWarnPacket);
+        const initAfterAck = await packets.buildRequestPacket({
+            workspaceId, sessionId, loopId: initLoop, provider: mockWithCapacity(100_000), currentTurnSeq: 4, initialMessages: messages, gitStatus: null,
+        });
+        assert.equal(packetSection(initAfterAck, "notices"), "", "Turn-1 orientation warning never nags on later turns");
     } finally {
         await db.close();
     }
