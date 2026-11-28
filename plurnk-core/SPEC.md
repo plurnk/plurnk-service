@@ -802,7 +802,7 @@ Every daemon database access goes through package-owned SqlRite statements (`nod
 
 ## §core-extension-composition Extension composition
 
-First-party `@plurnk/*` extension discovery follows {§extension-discovery}. Core arbitrates every addressable scheme and runtime name before mutating host registries: reserved core names reject all extension claims, distinct owners reject collisions in either order, rescanning the same kind/package is a no-op, and a module runtime composes its output scheme and optional resource facet under one claim after applying {§executor-policy}.
+First-party `@plurnk/*` extension discovery follows {§extension-discovery}, with `plurnk.kind === "exec"` host-executor packages gated by {§executor-policy} (`PLURNK_EXECS_ONLY`, `PLURNK_EXECS_<TAG>=0`). Core arbitrates every addressable scheme and runtime name before mutating host registries: reserved core names reject all extension claims, distinct owners reject collisions in either order, rescanning the same kind/package is a no-op, and core (`FunctionalityManager`) and module protocol runtimes compose their output scheme and optional resource facet under one claim governed by their owning module/family confinement rather than `PLURNK_EXECS_*`.
 
 ---
 
@@ -1023,7 +1023,7 @@ Model invocations of `plurnk.<family>` settle in authored order before dispatch 
 
 ### §question-tool Structured owner questions and interaction ring
 
-Core publishes `plurnk.question` (`mcp:///plurnk.md` and `mcp:///plurnk/question.json`, `read` effect, governed by `PLURNK_EXECS_PLURNK` under {§executor-policy}):
+Core publishes `plurnk.question` (`mcp:///plurnk.md` and `mcp:///plurnk/question.json`, `read` effect):
 
 - **Form elicitation & lifecycle**: takes `{ text, options?, multi?, schema? }` (or `{ message, ... }` or `{ questions: [...] }` or MCP2 `2026-07-28` `{ message, requestedSchema }`), lowers high-level inputs into `{ message, requestedSchema }`, submits `ClientInteractionRequest` (`{ toolName: "question", mode: "form", message, requestedSchema }`), pauses on {§proposal-projection}, and writes the settled `ElicitResult` (`{ action: "accept", content? }`, `{ action: "decline" }`, or `{ action: "cancel" }`) verbatim to `results`.
 - **Owner interaction visibility & unattended refusal**: `SessionOwners.referenceVisibility` ({§session-ownership}) hides `question` documentation from Turn 0, `FIND`, and `READ` for unattended or non-recipient sessions (while sessionless workspace projections retain the full catalog), and `DispatchAdmission` / `ClientInteractions` refuses unattended `plurnk.question` calls with `501 interaction-unsupported` and `SessionOwners.UNATTENDED_RECOVERY` ({§operation-results}).

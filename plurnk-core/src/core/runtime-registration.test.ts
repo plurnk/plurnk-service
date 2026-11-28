@@ -72,21 +72,20 @@ test("{§core-extension-composition} runtime batches publish neither registry wh
     assert.equal(schemes.has("alpha"), false);
 });
 
-test("{§executor-policy} module runtimes share package discovery's executor switches", async (t) => {
+test("{§core-extension-composition} {§executor-policy} module and workspace runtime registrations stay active across PLURNK_EXECS_ONLY and PLURNK_EXECS_<TAG>", async (t) => {
     const keys = ["PLURNK_EXECS_ONLY", "PLURNK_EXECS_BETA", "plurnk_execs_beta"];
     const previous = keys.map((key) => [key, process.env[key]] as const);
-    const cases: Array<{ env: Record<string, string>; expected: string[] }> = [
-        { env: {}, expected: ["alpha", "beta"] },
-        { env: { PLURNK_EXECS_BETA: "0" }, expected: ["alpha"] },
-        { env: { plurnk_execs_beta: "FaLsE" }, expected: ["alpha"] },
-        { env: { PLURNK_EXECS_ONLY: "ALPHA", PLURNK_EXECS_BETA: "1" }, expected: ["alpha"] },
-        { env: { PLURNK_EXECS_ONLY: "alpha,beta", PLURNK_EXECS_BETA: "0" }, expected: ["alpha"] },
-        { env: { PLURNK_EXECS_ONLY: "" }, expected: [] },
+    const cases: Array<Record<string, string>> = [
+        {},
+        { PLURNK_EXECS_BETA: "0" },
+        { plurnk_execs_beta: "FaLsE" },
+        { PLURNK_EXECS_ONLY: "ALPHA", PLURNK_EXECS_BETA: "0" },
+        { PLURNK_EXECS_ONLY: "" },
     ];
     try {
-        for (const sessionId of [undefined, 1]) {
-            for (const { env, expected } of cases) {
-                await t.test(`{§executor-policy} ${sessionId === undefined ? "daemon" : "session"}: ${JSON.stringify(env)}`, async () => {
+        for (const workspaceId of [undefined, 1]) {
+            for (const env of cases) {
+                await t.test(`{§core-extension-composition} {§executor-policy} ${workspaceId === undefined ? "daemon" : "workspace"}: ${JSON.stringify(env)}`, async () => {
                     for (const key of keys) delete process.env[key];
                     Object.assign(process.env, env);
                     const schemes = new SchemeRegistry();
@@ -94,11 +93,11 @@ test("{§executor-policy} module runtimes share package discovery's executor swi
                     const engine = new Engine({ db: {} as Db, schemes });
                     engine.setExecutors(executors);
                     const registrations = [registration("alpha", true), registration("beta")];
-                    if (sessionId === undefined) engine.registerRuntimes(registrations);
-                    else (await engine.prepareWorkspaceRuntimes(sessionId, "@acme/module", registrations))();
+                    if (workspaceId === undefined) engine.registerRuntimes(registrations);
+                    else (await engine.prepareWorkspaceRuntimes(workspaceId, "@acme/module", registrations))();
                     for (const tag of ["alpha", "beta"]) {
-                        assert.equal(executors.entry(tag, sessionId) !== undefined, expected.includes(tag), `${tag} executor`);
-                        assert.equal(schemes.has(tag, sessionId), tag === "alpha" && expected.includes(tag), `${tag} scheme`);
+                        assert.notEqual(executors.entry(tag, workspaceId), undefined, `${tag} executor stays registered`);
+                        assert.equal(schemes.has(tag, workspaceId), tag === "alpha", `${tag} scheme follows registration`);
                     }
                 });
             }
