@@ -463,7 +463,10 @@ test("{§tokenomics} {§operation-results}: over budget but under the wall, the 
         assert.ok(gauge.tokens > gauge.budget, `the gauge shows the packet over: ${gauge.tokens} of ${gauge.budget}`);
         assert.equal(logEntries(packet).filter((row) => row.logPath.endsWith("/error")).length, 0, "no fake error row is minted");
         const notices = packetSection(packet, "notices");
-        assert.match(notices, /Context exceeds budget\. YOU MUST ONLY kill, move or note this turn\. \[budget_exceeded\]/u);
+        assert.match(
+            notices,
+            /Context exceeds budget\. YOU MUST ONLY kill, move or note this turn\. Use `mcp\(\{ server: "plurnk", tool: "kill", arguments: \{ path: "log:\/\/\/1\/\[2-9\]\/\*\/\{read,note,sh\}" \} \}\)` to retire `log:\/\/\/` items\. \[budget_exceeded\]/u,
+        );
         assert.ok(
             liveNotices.some((n) => n.source === "engine:capacity" && n.kind === "budget_exceeded"),
             "live notice/event broadcasts engine:capacity / budget_exceeded",

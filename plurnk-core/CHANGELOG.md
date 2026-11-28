@@ -6,6 +6,15 @@
 
 - b3e9e75: Suggest empty `text: ""` in the `[results_pending]` unread-receipts notice so
   closing turns do not emit duplicate speech replies (#1603).
+- Scope `PLURNK_EXECS_*` (`PLURNK_EXECS_ONLY`, `PLURNK_EXECS_<TAG>=0`) strictly to
+  discovered `plurnk.kind === "exec"` host-subprocess packages so `PLURNK_EXECS_ONLY=`
+  disables host executors fail-closed while preserving `FunctionalityManager`
+  (`mcp`, `env`, `skills`, `personas`, `schedule`, `members`, `question`) and
+  module/MCP protocol runtimes (#1608).
+- Spell the working `kill` call form in `budget_exceeded`, omit `_plurnk`-origin
+  `mcp://` and `skill://` reference seeds from `## Log Curation.largest` while
+  keeping them explicitly curatable, and clarify `@hash` `range` vs `pattern`
+  usage on `edit` (#1609).
 - Pull bundled dependencies to `npm latest` and enforce cross-repo manifest floor
   and lockfile drift checks (#1606).
 - Updated dependencies
