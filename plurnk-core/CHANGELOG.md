@@ -1,5 +1,16 @@
 # @plurnk/plurnk-service
 
+## 10.0.1
+
+### Patch Changes
+
+- b3e9e75: Suggest empty `text: ""` in the `[results_pending]` unread-receipts notice so
+  closing turns do not emit duplicate speech replies (#1603).
+- Pull bundled dependencies to `npm latest` and enforce cross-repo manifest floor
+  and lockfile drift checks (#1606).
+- Updated dependencies
+  - @plurnk/plurnk-contracts@11.0.1
+
 ## 10.0.0
 
 ### Major Changes

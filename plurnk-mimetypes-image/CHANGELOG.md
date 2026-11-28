@@ -1,5 +1,11 @@
 # @plurnk/plurnk-mimetypes-image
 
+## 2.1.3
+
+### Patch Changes
+
+- Bump `exifreader` to `^4.57.0` (#1606).
+
 ## 2.1.2
 
 ### Patch Changes
