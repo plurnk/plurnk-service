@@ -1,6 +1,6 @@
 {
     "name": "@plurnk/plurnk-mimetypes-image",
-    "version": "2.1.2",
+    "version": "2.1.3",
     "description": "image/* mimetype handler for plurnk-service: PNG, JPEG, GIF, and WebP. Binary content; the readable body is the picture's header facts, and the picture itself rides the packet as a native image part on a route whose model can see.",
     "keywords": [
         "plurnk",
@@ -91,6 +91,6 @@
         "directory": "plurnk-mimetypes-image"
     },
     "dependencies": {
-        "exifreader": "^4.56.0"
+        "exifreader": "^4.57.0"
     }
 }

@@ -1,5 +1,11 @@
 # @plurnk/plurnk-contracts
 
+## 11.0.1
+
+### Patch Changes
+
+- Bump `@cfworker/json-schema` to `^4.1.7` (#1606).
+
 ## 11.0.0
 
 ### Major Changes

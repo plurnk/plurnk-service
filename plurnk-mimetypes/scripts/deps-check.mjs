@@ -47,20 +47,31 @@ const root = process.env.PLURNK_MIMETYPES_PACKAGES_ROOT
     : path.resolve(monorepoRoot, "..");
 
 const waiversPath = path.join(monorepoRoot, "deps-waivers.json");
-const waivers = existsSync(waiversPath)
-    ? (JSON.parse(readFileSync(waiversPath, "utf8")).waivers ?? {})
+const policyData = existsSync(waiversPath)
+    ? JSON.parse(readFileSync(waiversPath, "utf8"))
     : {};
+const waivers = policyData.waivers ?? {};
+const ownerVeto = new Set(policyData.ownerVeto ?? []);
 const isWaived = (name) => {
+    if (ownerVeto.has(name)) return false;
     const w = waivers[name];
-    return Boolean(w && w.ownerVeto === true && w.reason && /^https?:\/\/.+\/issues\/\d+$/.test(w.issue ?? "") && w.lane);
+    return Boolean(w && w.reason && /^https?:\/\/.+\/issues\/\d+$/.test(w.issue ?? "") && w.lane);
 };
 
 const FIELDS = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"];
+const DIRECT_FIELDS = ["dependencies", "devDependencies", "optionalDependencies"];
+const SIBLING_REPOS = new Set(["plurnk", "plurnk-web", "plurnk-bench"]);
 
-// Discover every @plurnk/plurnk-mimetypes* package (both in-monorepo workspaces and
-// standalone sibling repositories) plus sibling open-source @plurnk repositories.
+const monorepoRootManifest = JSON.parse(readFileSync(path.join(monorepoRoot, "package.json"), "utf8"));
+const monorepoWorkspaceDirs = new Set(monorepoRootManifest.workspaces ?? []);
+const monorepoWorkspaceNames = new Set();
+
+// Discover every monorepo workspace, every @plurnk/plurnk-mimetypes* package,
+// and active sibling first-party @plurnk repositories.
 const pkgs = [];
 const seenDirs = new Set();
+pkgs.push({ dir: monorepoRoot, slug: "plurnk-service", pj: monorepoRootManifest, isMimetype: false, standalone: false });
+seenDirs.add(monorepoRoot);
 const scanDir = (baseDir, includeAllSiblingPlurnk = false) => {
     if (!existsSync(baseDir)) return;
     for (const name of readdirSync(baseDir).toSorted()) {
@@ -70,9 +81,11 @@ const scanDir = (baseDir, includeAllSiblingPlurnk = false) => {
         if (!existsSync(pjPath) || !statSync(dir).isDirectory()) continue;
         try {
             const pj = JSON.parse(readFileSync(pjPath, "utf-8"));
+            const isMonorepoWorkspace = baseDir === monorepoRoot && monorepoWorkspaceDirs.has(name);
+            if (isMonorepoWorkspace && pj.name) monorepoWorkspaceNames.add(pj.name);
             const isMimetype = pj.name?.includes("plurnk-mimetypes");
-            const isSiblingPlurnk = includeAllSiblingPlurnk && name === "plurnk";
-            if (isMimetype || isSiblingPlurnk) {
+            const isSiblingPlurnk = includeAllSiblingPlurnk && SIBLING_REPOS.has(name);
+            if (isMonorepoWorkspace || isMimetype || isSiblingPlurnk) {
                 seenDirs.add(dir);
                 pkgs.push({ dir, slug: name, pj, isMimetype: Boolean(isMimetype), standalone: baseDir === root });
             }
@@ -183,6 +196,23 @@ if (runPins) {
     if (!extStale.length) console.log("  none — every simple caret/tilde range still reaches npm-latest.");
     for (const s of extStale) console.log(`  STALE  ${s.slug}  [${s.field}]  ${s.name}  range ${s.range} → npm ${s.latest}`);
     issues += extStale.length;
+    console.log("");
+
+    console.log("FLOORS — manifest floors trailing npm-latest\n");
+    const floorStale = [];
+    for (const { slug, pj, standalone } of pkgs) {
+        for (const field of DIRECT_FIELDS) {
+            for (const [name, range] of Object.entries(pj[field] || {})) {
+                if (!standalone && monorepoWorkspaceNames.has(name)) continue;
+                if (!SIMPLE_RANGE.test(range) || isWaived(name)) continue;
+                const latest = npmLatest(name);
+                if (latest && cmp(range, latest) < 0) floorStale.push({ slug, field, name, range, latest });
+            }
+        }
+    }
+    if (!floorStale.length) console.log("  none — every manifest caret/tilde floor matches npm-latest.");
+    for (const s of floorStale) console.log(`  STALE  ${s.slug}  [${s.field}]  ${s.name}  floor ${s.range} → npm ${s.latest}`);
+    issues += floorStale.length;
     console.log("");
 
     console.log("LOCKFILES — standalone package-lock.json direct dependencies trailing npm-latest\n");

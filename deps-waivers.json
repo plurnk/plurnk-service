@@ -4,6 +4,11 @@
             "reason": "npm's stable latest tag is the legacy 0.1 line; 0.2.0-alpha.12 is the exact current 2026-07-28 conformance referee",
             "issue": "https://repo.possumtech.com/plurnk/plurnk-service/issues/253",
             "lane": "mcp"
+        },
+        "ondine": {
+            "reason": "ondine@0.0.3 adds runtime dependency incur@0.7.1 which transitively pulls @modelcontextprotocol/server@2.0.0-alpha.4; stay on zero-dependency 0.0.2 until upstream drops incur from runtime dependencies",
+            "issue": "https://repo.possumtech.com/plurnk/plurnk-web/issues/183",
+            "lane": "web"
         }
     },
     "ownerVeto": [
