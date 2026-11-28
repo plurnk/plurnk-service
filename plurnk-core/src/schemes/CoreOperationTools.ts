@@ -102,7 +102,7 @@ const CORE_OPERATION_SPECS: readonly CoreOperationToolSpec[] = [
     {
         op: "edit",
         target: "edit",
-        summary: "Create a file or entry, or edit existing text by pattern or inclusive line range (\"@a1b2c\", \"@a1b2c,@d3e4f\", \"1,-1\", \"0\" to prepend, \"-1\" to append). Prefer pattern replacement or @hash anchors to avoid stale targets.",
+        summary: "Create a file or entry, or edit existing text by pattern or inclusive line range (\"@a1b2c\", \"@a1b2c,@d3e4f\", \"1,-1\", \"0\" to prepend, \"-1\" to append). Pass @hash anchors in range, never pattern; to insert lines, replace an @hash line with itself plus the new lines.",
         inputSchema: {
             type: "object",
             additionalProperties: false,

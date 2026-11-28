@@ -1,6 +1,7 @@
 import test, { describe, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import Engine from "../../src/core/Engine.ts";
+import ExecutorRegistry from "../../src/core/ExecutorRegistry.ts";
 import SchemeRegistry from "../../src/core/SchemeRegistry.ts";
 import PacketBuilder from "../../src/core/PacketBuilder.ts";
 import PacketWire from "../../src/core/packet-wire.ts";
@@ -832,7 +833,7 @@ test("{§tokenomics}: calibrated on prose, unmeasured dense code is budgeted 1:1
         assert.equal(rows.filter(({ logPath }) => logPath.endsWith("/error")).length, 0, "{§tokenomics}: soft budget overflow never writes a synthetic log row");
         assert.match(
             packetSection(packet, "notices"),
-            /Context exceeds budget\. YOU MUST ONLY kill, move or note this turn\. \[budget_exceeded\]/u,
+            /Context exceeds budget\. YOU MUST ONLY kill, move or note this turn\. Use `mcp\(\{ server: "plurnk", tool: "kill", arguments: \{ path: "log:\/\/\/1\/\[2-9\]\/\*\/\{read,note,sh\}" \} \}\)` to retire `log:\/\/\/` items\. \[budget_exceeded\]/u,
             "{§tokenomics}: the over-budget notice rides ## Notices on the request that fits",
         );
         const calls = await db.test_model_calls.all<{ capacity: string | null }>({ turn_id: result.turnId });
@@ -1723,6 +1724,92 @@ test("{§tokenomics} {§log-history-projection} {§operation-results}: unanswere
             /200 kill \(log:\/\/\/2\/\*\/1\/send\): Retired 1 log entry \(message:\/\/alice\/01\)\. \[log_curated\]/u,
             "explicit kill on an unanswered arrival row remains permitted and names message://alice/01",
         );
+    } finally {
+        await db.close();
+    }
+});
+
+test("{§tokenomics}: _plurnk-origin mcp:// and skill:// reference seeds are excluded from largest while model reads, _plurnk non-reference rows, and explicit kill remain intact", async (t) => {
+    const priorOutlier = process.env.PLURNK_SERVICE_BUDGET_OUTLIER_TOKENS;
+    process.env.PLURNK_SERVICE_BUDGET_OUTLIER_TOKENS = "150";
+    t.after(() => {
+        if (priorOutlier === undefined) delete process.env.PLURNK_SERVICE_BUDGET_OUTLIER_TOKENS;
+        else process.env.PLURNK_SERVICE_BUDGET_OUTLIER_TOKENS = priorOutlier;
+    });
+
+    const db = await openMigrated();
+    try {
+        const workspaceId = await insertWorkspace(db, `ref-seeds-largest-${crypto.randomUUID()}`);
+        const sessionId = await insertSession(db, workspaceId, null, "bob");
+        const loopId = await insertLoop(db, sessionId, 1, "hi");
+        const turn1 = await insertTurn(db, loopId, 1, 200);
+        const schemes = new SchemeRegistry();
+        const engine = new Engine({ db, schemes, mimetypes: DEFAULT_MIMETYPES });
+        engine.setExecutors(new ExecutorRegistry(new Map()));
+        (await engine.prepareWorkspaceRuntimes(workspaceId, "refs", [], [
+            { name: "mcp", facet: { claims: () => false } },
+            { name: "skill", facet: { claims: () => false } },
+        ]))();
+        await seedEntryWithChannel(db, { workspaceId, scheme: "mcp", pathname: "/plurnk.md", content: "tool manual line\n".repeat(40), mimetype: "text/markdown" });
+        await seedEntryWithChannel(db, { workspaceId, scheme: "skill", pathname: "/plurnk/pattern.md", content: "pattern guide line\n".repeat(40), mimetype: "text/markdown" });
+        await seedEntryWithChannel(db, { workspaceId, scheme: "workspace", pathname: "/survey.txt", content: "workspace line\n".repeat(25), mimetype: "text/plain" });
+
+        // _plurnk Turn-1 reference reads (mcp:// and skill://) exceed outlier threshold (150), yet neither triggers largest.
+        const rMcp = await engine.dispatch({
+            workspaceId, sessionId, loopId, turnId: turn1, sequence: 1, origin: "_plurnk",
+            statement: readStmt({ ...urlPath("mcp", "/plurnk.md"), hostname: null }, { marks: [1, -1] }),
+        });
+        const rSkill = await engine.dispatch({
+            workspaceId, sessionId, loopId, turnId: turn1, sequence: 2, origin: "_plurnk",
+            statement: readStmt({ ...urlPath("skill", "/plurnk/pattern.md"), hostname: null }, { marks: [1, -1] }),
+        });
+        assert.equal(rMcp.status, 200);
+        assert.equal(rSkill.status, 200);
+
+        const packets = new PacketBuilder({ db, schemes, executors: () => engine.executors });
+        const outputReserve = Number(process.env.PLURNK_PROVIDERS_OUTPUT_BUDGET ?? "0");
+        const mockWithCapacity = (capacity: number) => new Mock({ contextWindow: capacity + outputReserve, responses: [] });
+        const parseGauge = (packet: RequestPacket): { tokens: number; budget: number; largest?: Array<{ path: string; tokens: number }> } =>
+            JSON.parse(packetSection(packet, "budget").split("\n")[0]);
+
+        const unpressured = await packets.buildRequestPacket({
+            workspaceId, sessionId, loopId, provider: mockWithCapacity(100_000), currentTurnSeq: 2, initialMessages: messages, gitStatus: null,
+        });
+        assert.equal(parseGauge(unpressured).largest, undefined, "_plurnk mcp:// and skill:// seeds do not trigger outlier largest");
+
+        const floorEstimate = unpressured.weight - (unpressured.curationWeight ?? 0);
+        const pressuredOnlySeeds = await packets.buildRequestPacket({
+            workspaceId, sessionId, loopId, provider: mockWithCapacity(floorEstimate + 50), currentTurnSeq: 2, initialMessages: messages, gitStatus: null,
+        });
+        assert.deepEqual(parseGauge(pressuredOnlySeeds).largest, [], "under pressure, _plurnk mcp:// and skill:// seeds stay excluded from largest");
+
+        // _plurnk non-reference row (workspace://) and model-origin mcp:// read DO surface in largest.
+        await engine.dispatch({
+            workspaceId, sessionId, loopId, turnId: turn1, sequence: 3, origin: "_plurnk",
+            statement: readStmt(urlPath("workspace", "/survey.txt"), { marks: [1, -1] }),
+        });
+        const turn2 = await insertTurn(db, loopId, 2, 200);
+        await engine.dispatch({
+            workspaceId, sessionId, loopId, turnId: turn2, sequence: 1, origin: "model",
+            statement: readStmt({ ...urlPath("mcp", "/plurnk.md"), hostname: null }, { marks: [1, -1] }),
+        });
+        const withEligible = await packets.buildRequestPacket({
+            workspaceId, sessionId, loopId, provider: mockWithCapacity(100_000), currentTurnSeq: 3, initialMessages: messages, gitStatus: null,
+        });
+        const eligiblePaths = (parseGauge(withEligible).largest ?? []).map((item) => item.path);
+        assert.deepEqual(
+            eligiblePaths,
+            ["log:///1/2/1/read", "log:///1/1/3/read"],
+            "model mcp:// read and _plurnk workspace:// read appear in largest while _plurnk mcp:///skill:// seeds do not",
+        );
+
+        // Explicit kill on a _plurnk mcp:// reference seed still succeeds 200.
+        const turn3 = await insertTurn(db, loopId, 3, 200);
+        const killSeed = await engine.dispatch({
+            workspaceId, sessionId, loopId, turnId: turn3, sequence: 1, origin: "model",
+            statement: killStmt(urlPath("log", "/1/1/1/read")),
+        });
+        assert.equal(killSeed.status, 200);
     } finally {
         await db.close();
     }

@@ -416,7 +416,9 @@ export default class PacketBuilder {
             const curationTargets = unchangedLog
                 ? renderedLog.curationTargets.filter((_, index) => {
                     if (omittedStubIndices.has(index)) return false;
-                    const rowId = log[index]?.id;
+                    const row = log[index];
+                    if (row?.origin === "_plurnk" && (row.target?.scheme === "mcp" || row.target?.scheme === "skill")) return false;
+                    const rowId = row?.id;
                     return typeof rowId !== "number" || !openMessageLogIds.has(rowId);
                 })
                 : [];
