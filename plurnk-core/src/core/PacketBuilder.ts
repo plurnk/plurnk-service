@@ -591,7 +591,15 @@ export default class PacketBuilder {
     }
 
     static #logRowToNotice(
-        row: StoredLogRow & { id: number; active: number; retired_count?: number; trimmed_count?: number; retired_messages?: string | null },
+        row: StoredLogRow & {
+            id: number;
+            active: number;
+            retired_count?: number;
+            trimmed_count?: number;
+            retired_messages?: string | null;
+            retired_open_messages?: string | null;
+            retired_turn1_items?: string | null;
+        },
         projectRoot: string | null,
     ): Notice {
         const entry = PacketWire.entryView(row);
@@ -675,12 +683,71 @@ export default class PacketBuilder {
             const retired = isSafeInteger(row.retired_count) && row.retired_count > 0 ? row.retired_count : 0;
             const trimmed = isSafeInteger(row.trimmed_count) && row.trimmed_count > 0 ? row.trimmed_count : 0;
             const matched = isSafeInteger(rx?.matched) && rx.matched >= 0 ? rx.matched : retired + trimmed;
-            const parsedRetiredMessages: unknown = typeof row.retired_messages === "string" && row.retired_messages.length > 0
-                ? JSON.parse(row.retired_messages)
+            const parseStringList = (raw: string | null | undefined): string[] => {
+                if (typeof raw !== "string" || raw.length === 0) return [];
+                const parsed: unknown = JSON.parse(raw);
+                return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === "string" && item.length > 0) : [];
+            };
+            const retiredMessages = parseStringList(row.retired_messages);
+            const retiredOpenMessages = parseStringList(row.retired_open_messages);
+            const parsedTurn1Raw: unknown = typeof row.retired_turn1_items === "string" && row.retired_turn1_items.length > 0
+                ? JSON.parse(row.retired_turn1_items)
                 : null;
-            const retiredMessages: string[] = Array.isArray(parsedRetiredMessages)
-                ? parsedRetiredMessages.filter((item): item is string => typeof item === "string" && item.length > 0)
-                : [];
+            const seenTurn1Targets = new Set<string>();
+            const retiredTurn1Items: Array<{ readonly op: "read" | "find"; readonly target: string }> = [];
+            if (Array.isArray(parsedTurn1Raw)) {
+                for (const rawItem of parsedTurn1Raw) {
+                    const itemRecord = typeof rawItem === "string" ? PacketRowFacts.safeParse(rawItem) : rawItem;
+                    if (!isRecord(itemRecord) || (itemRecord.op !== "read" && itemRecord.op !== "find")) continue;
+                    const itemIdentity = PacketRowFacts.rowIdentity({
+                        coordinate: "1/1/1",
+                        origin: "_plurnk",
+                        op: itemRecord.op,
+                        target: {
+                            scheme: typeof itemRecord.scheme === "string" ? itemRecord.scheme : null,
+                            hostname: typeof itemRecord.hostname === "string" ? itemRecord.hostname : null,
+                            pathname: typeof itemRecord.pathname === "string" ? itemRecord.pathname : null,
+                        },
+                        tx: typeof itemRecord.tx === "string" ? itemRecord.tx : null,
+                        mimetype_tx: itemRecord.mimetype_tx,
+                    }, { projectRoot });
+                    const targetText = itemIdentity.target;
+                    if (targetText === null || targetText.length === 0 || seenTurn1Targets.has(targetText)) continue;
+                    seenTurn1Targets.add(targetText);
+                    retiredTurn1Items.push({ op: itemRecord.op, target: targetText });
+                }
+            }
+            const subject = identity.op === null
+                ? `${row.status_rx}:`
+                : `${row.status_rx} ${identity.renderedLeaf}${identity.description === null ? "" : ` ${identity.description}`}:`;
+            if (retiredOpenMessages.length > 0 || retiredTurn1Items.length > 0) {
+                const openClause = retiredOpenMessages.length > 0
+                    ? `open ${retiredOpenMessages.length === 1 ? "message" : "messages"} ${retiredOpenMessages.join(", ")}`
+                    : null;
+                const turn1Clause = retiredTurn1Items.length > 0
+                    ? `Turn-1 orientation (${retiredTurn1Items.map(({ target }) => target).join(", ")})`
+                    : null;
+                const including = [openClause, turn1Clause].filter((part): part is string => part !== null).join(" and ");
+                const countClause = retired > 0 && trimmed === 0
+                    ? `Retired ${retired} log ${retired === 1 ? "entry" : "entries"}, including ${including}.`
+                    : `Retired ${retired} and trimmed ${trimmed} log entries, including ${including}.`;
+                const sampleRead = retiredTurn1Items.find(({ op, target }) => op === "read" && target === "mcp:///plurnk.md")?.target
+                    ?? retiredTurn1Items.find(({ op }) => op === "read")?.target
+                    ?? retiredOpenMessages[0]
+                    ?? null;
+                const sampleFind = retiredTurn1Items.find(({ op }) => op === "find")?.target ?? "*";
+                const example = sampleRead !== null
+                    ? `mcp({ server: "plurnk", tool: "read", arguments: { path: ${JSON.stringify(sampleRead)}, range: "1,-1" } })`
+                    : `mcp({ server: "plurnk", tool: "find", arguments: { path: ${JSON.stringify(sampleFind)} } })`;
+                const hasFind = retiredTurn1Items.some(({ op }) => op === "find");
+                const recoveryClause = `${hasFind ? "Re-read or re-find" : "Re-read"} any still needed (e.g. \`${example}\`).`;
+                return Validator.assertNotice({
+                    source: "engine:log",
+                    kind: "log_curated",
+                    level: "warn",
+                    message: `${subject} ${countClause} ${recoveryClause}`,
+                });
+            }
             const retiredSuffix = retiredMessages.length > 0 ? ` (${retiredMessages.join(", ")})` : "";
             const detail = retired > 0 && trimmed === 0
                 ? `Retired ${retired} log ${retired === 1 ? "entry" : "entries"}${retiredSuffix}.`
@@ -689,9 +756,6 @@ export default class PacketBuilder {
                     : retired > 0 && trimmed > 0
                         ? `Retired ${retired} and trimmed ${trimmed} log entries${retiredSuffix}.`
                         : `Curated ${matched} log ${matched === 1 ? "entry" : "entries"}.`;
-            const subject = identity.op === null
-                ? `${row.status_rx}:`
-                : `${row.status_rx} ${identity.renderedLeaf}${identity.description === null ? "" : ` ${identity.description}`}:`;
             return Validator.assertNotice({
                 source: "engine:log",
                 kind: "log_curated",
@@ -722,7 +786,15 @@ export default class PacketBuilder {
         paired: ReadonlyMap<string, unknown>,
     ): Promise<{ notices: Notice[]; maxLogId: number }> {
         const [rows, highWater] = await Promise.all([
-            this.#db.engine_render_log_notices.all<StoredLogRow & { id: number; active: number; retired_count?: number; trimmed_count?: number; retired_messages?: string | null }>({ loop_id: loopId }),
+            this.#db.engine_render_log_notices.all<StoredLogRow & {
+                id: number;
+                active: number;
+                retired_count?: number;
+                trimmed_count?: number;
+                retired_messages?: string | null;
+                retired_open_messages?: string | null;
+                retired_turn1_items?: string | null;
+            }>({ loop_id: loopId }),
             this.#db.engine_log_notice_high_water.get<{ max_id: number }>({ loop_id: loopId }),
         ]);
         const maxLogId = highWater?.max_id ?? 0;

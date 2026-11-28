@@ -1655,7 +1655,7 @@ test("{§operation-results} {§tokenomics} over-budget curation mandate and inli
             source: "engine:capacity",
             kind: "budget_exceeded",
             level: "warn",
-            message: 'Context exceeds budget. YOU MUST ONLY kill, move or note this turn. Use `mcp({ server: "plurnk", tool: "kill", arguments: { path: "log:///1/[2-9]/*/{read,note,sh}" } })` to retire `log:///` items.',
+            message: 'Context exceeds budget. YOU MUST ONLY kill, move or note this turn. Use `mcp({ server: "plurnk", tool: "kill", arguments: { path: "log:///..." } })` to retire `log:///` items.',
         },
         {
             source: "engine:log",
@@ -1665,7 +1665,7 @@ test("{§operation-results} {§tokenomics} over-budget curation mandate and inli
         },
     ]);
     assert.equal(out, [
-        '> [!WARNING]\n> Context exceeds budget. YOU MUST ONLY kill, move or note this turn. Use `mcp({ server: "plurnk", tool: "kill", arguments: { path: "log:///1/[2-9]/*/{read,note,sh}" } })` to retire `log:///` items. [budget_exceeded]',
+        '> [!WARNING]\n> Context exceeds budget. YOU MUST ONLY kill, move or note this turn. Use `mcp({ server: "plurnk", tool: "kill", arguments: { path: "log:///..." } })` to retire `log:///` items. [budget_exceeded]',
         "> [!CAUTION]\n> kill log:///1/1/99/read -> 404: No log entry at 1/1/99. [log_entry_not_found]",
     ].join("\n\n"));
 });

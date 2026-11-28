@@ -120,7 +120,11 @@ test("{§log-history-projection} {§emission-history} {§tokenomics}: 100 succes
         const gauge4 = JSON.parse(packetSection(p4, "budget")) as { tokens: number; percent?: number; largest?: Array<{ path: string }> };
         assert.equal(gauge4.tokens, 0, "curatable log weight returns strictly to 0 after 101 sequential kills");
         assert.equal(gauge4.largest, undefined, "omitted emission stubs never appear in largest");
-        assert.match(packetSection(p4, "notices"), /^> \[!NOTE\]\n> 200 kill \(log:\/\/\/1\/\[1-2\]\/\*\): Retired \d+ log entries \(message:\/\/alice\/00\)\. \[log_curated\]$/u, "prior 100 log_curated notices vanished on T+2 and retired inbound send names message://alice/00");
+        assert.match(
+            packetSection(p4, "notices"),
+            /^> \[!WARNING\]\n> 200 kill \(log:\/\/\/1\/\[1-2\]\/\*\): Retired \d+ log entries, including open message message:\/\/alice\/00(?: and Turn-1 orientation \([^)]+\))?\. Re-read(?: or re-find)? any still needed \(e\.g\. `mcp\(\{ server: "plurnk", tool: "read", arguments: \{ path: "[^"]+", range: "1,-1" \} \}\)`\)\. \[log_curated\]$/u,
+            "prior 100 log_curated notices vanished on T+2 and retired unanswered message://alice/00 surfaces a one-turn [!WARNING]",
+        );
     } finally {
         await db.close();
     }
