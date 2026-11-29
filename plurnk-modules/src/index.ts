@@ -241,7 +241,15 @@ export interface ContainedConfiguration {
     readonly message: string;
 }
 
+// {§module-contract} Read-only quiescence and next-wake contribution reported by a started module.
+export interface ModuleQuiescence {
+    readonly blockers?: readonly string[];
+    readonly nextWakeAt?: string | null;
+}
+
 export interface StartedModule {
+    // {§module-contract} Optional activity-plane blockers and earliest RFC 3339 wake timestamp.
+    quiescence?(): ModuleQuiescence | Promise<ModuleQuiescence>;
     // {§module-shutdown-order} Producers settle before observers are released.
     stop?(): void | Promise<void>;
     close?(): void | Promise<void>;
