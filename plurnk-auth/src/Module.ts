@@ -1,6 +1,7 @@
 import {
     Problems,
     buildCorsHeaders,
+    discoverAuthorizationServerMetadata,
     resolvePublicOrigin,
     type ProblemDetails,
     type RequestHeaders,
@@ -8,6 +9,13 @@ import {
 import { InFlightTracker, writeHttpProblem, type ApplicationPort } from "@plurnk/plurnk-contracts/port";
 import type { DaemonModule, ModuleSetupSeam } from "@plurnk/plurnk-modules";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import {
+    AUTH_CALLBACK_PATH,
+    AUTH_CALLBACK_SCRIPT_PATH,
+    CALLBACK_HTML,
+    CALLBACK_MODULE_JS,
+    callbackSecurityHeaders,
+} from "./CallbackPage.ts";
 import type OidcVerifier from "./OidcVerifier.ts";
 import { resolveModuleOptions, type ModuleOptions, type ResolvedModuleOptions } from "./config.ts";
 
@@ -17,7 +25,8 @@ export type AuthSetupSeam = Pick<ModuleSetupSeam, "credentials" | "httpAddress">
 export type AuthPort = Pick<ApplicationPort, "credentials" | "httpAddress" | "registerHttpRoute">;
 
 const PROTECTED_RESOURCE_PATH = "/.well-known/oauth-protected-resource";
-const AUTH_MOUNTS = [PROTECTED_RESOURCE_PATH] as const;
+const METADATA_MOUNTS = [PROTECTED_RESOURCE_PATH] as const;
+const LOCAL_CALLBACK_MOUNTS = [PROTECTED_RESOURCE_PATH, AUTH_CALLBACK_SCRIPT_PATH, AUTH_CALLBACK_PATH] as const;
 
 const authProblem = (code: string, status: number, detail: string, extensions: Readonly<Record<string, unknown>> = {}): ProblemDetails =>
     Problems.create("auth:http", code, status, detail, extensions);
@@ -25,7 +34,9 @@ const authProblem = (code: string, status: number, detail: string, extensions: R
 // {§auth-oauth} — optional OIDC / OAuth 2.1 resource-server module.
 export default class Module implements DaemonModule<AuthSetupSeam, AuthPort> {
     readonly #opts: ResolvedModuleOptions;
+    readonly #hostsLocalCallback: boolean;
     #verifierPromise: Promise<OidcVerifier> | null = null;
+    #tokenOriginPromise: Promise<string | null> | null = null;
     readonly #inFlight = new InFlightTracker();
     #listener!: AuthSetupSeam["httpAddress"];
     #started = false;
@@ -34,7 +45,14 @@ export default class Module implements DaemonModule<AuthSetupSeam, AuthPort> {
 
     private constructor(options: ModuleOptions) {
         this.#opts = resolveModuleOptions(options);
-        this.mounts = Object.freeze(this.#opts.authenticates ? [...AUTH_MOUNTS] : []);
+        this.#hostsLocalCallback = this.#opts.authenticates && this.#opts.callbackUrl.length === 0;
+        this.mounts = Object.freeze(
+            !this.#opts.authenticates
+                ? []
+                : this.#hostsLocalCallback
+                    ? [...LOCAL_CALLBACK_MOUNTS]
+                    : [...METADATA_MOUNTS],
+        );
     }
 
     static create(options: ModuleOptions = {}): Module {
@@ -80,7 +98,7 @@ export default class Module implements DaemonModule<AuthSetupSeam, AuthPort> {
         this.#listener = () => seam.httpAddress();
         const route = (req: IncomingMessage, res: ServerResponse): Promise<void> =>
             this.#inFlight.track(this.#route(req, res));
-        for (const prefix of AUTH_MOUNTS) seam.registerHttpRoute(prefix, route);
+        for (const prefix of this.mounts) seam.registerHttpRoute(prefix, route);
         this.#started = true;
         this.#stopping = false;
     }
@@ -108,13 +126,78 @@ export default class Module implements DaemonModule<AuthSetupSeam, AuthPort> {
         });
     }
 
+    async #callbackConnectOrigins(): Promise<readonly string[]> {
+        const issuerOrigin = new URL(this.#opts.issuer).origin;
+        if (this.#tokenOriginPromise === null) {
+            const pending = discoverAuthorizationServerMetadata(
+                this.#opts.issuer,
+                this.#opts.fetch ?? globalThis.fetch,
+            ).then((meta) => new URL(meta.tokenEndpoint).origin).catch(() => {
+                if (this.#tokenOriginPromise === pending) this.#tokenOriginPromise = null;
+                return null;
+            });
+            this.#tokenOriginPromise = pending;
+        }
+        const tokenOrigin = await this.#tokenOriginPromise;
+        return tokenOrigin !== null && tokenOrigin !== issuerOrigin
+            ? [issuerOrigin, tokenOrigin]
+            : [issuerOrigin];
+    }
+
+    async #serveCallback(req: IncomingMessage, res: ServerResponse, pathname: string): Promise<void> {
+        if (pathname !== AUTH_CALLBACK_PATH && pathname !== AUTH_CALLBACK_SCRIPT_PATH) {
+            writeHttpProblem(
+                res,
+                authProblem("route-not-found", 404, "The requested HTTP route does not exist.", { stage: "routing", retryable: false }),
+                { "cache-control": "no-store" },
+            );
+            return;
+        }
+        if (req.method !== "GET" && req.method !== "HEAD") {
+            writeHttpProblem(
+                res,
+                authProblem("method-not-allowed", 405, "Only GET and HEAD are supported on the OAuth callback surface.", { stage: "routing", retryable: false }),
+                { "cache-control": "no-store", allow: "GET, HEAD" },
+            );
+            return;
+        }
+        if (pathname === AUTH_CALLBACK_SCRIPT_PATH) {
+            res.writeHead(200, {
+                "content-type": "text/javascript; charset=utf-8",
+                "content-length": Buffer.byteLength(CALLBACK_MODULE_JS),
+                "cache-control": "no-store",
+                "referrer-policy": "no-referrer",
+                "x-content-type-options": "nosniff",
+            });
+            res.end(req.method === "HEAD" ? undefined : CALLBACK_MODULE_JS);
+            return;
+        }
+        const connectOrigins = await this.#callbackConnectOrigins();
+        res.writeHead(200, {
+            ...callbackSecurityHeaders(connectOrigins),
+            "content-type": "text/html; charset=utf-8",
+            "content-length": Buffer.byteLength(CALLBACK_HTML),
+        });
+        res.end(req.method === "HEAD" ? undefined : CALLBACK_HTML);
+    }
+
     async #route(req: IncomingMessage, res: ServerResponse): Promise<void> {
+        const pathname = new URL(req.url ?? "/", "http://listener").pathname;
+        const isCallbackRoute = this.#hostsLocalCallback
+            && (pathname === AUTH_CALLBACK_PATH
+                || pathname.startsWith(`${AUTH_CALLBACK_PATH}/`)
+                || pathname === AUTH_CALLBACK_SCRIPT_PATH
+                || pathname.startsWith(`${AUTH_CALLBACK_SCRIPT_PATH}/`));
         if (this.#stopping) {
             writeHttpProblem(
                 res,
                 authProblem("service-stopping", 503, "The service is shutting down.", { stage: "shutdown", retryable: true }),
-                this.#corsHeaders(),
+                isCallbackRoute ? { "cache-control": "no-store" } : this.#corsHeaders(),
             );
+            return;
+        }
+        if (isCallbackRoute) {
+            await this.#serveCallback(req, res, pathname);
             return;
         }
         if (req.method === "OPTIONS") {
@@ -125,7 +208,6 @@ export default class Module implements DaemonModule<AuthSetupSeam, AuthPort> {
             res.end();
             return;
         }
-        const pathname = new URL(req.url ?? "/", "http://listener").pathname;
         if (pathname !== PROTECTED_RESOURCE_PATH) {
             writeHttpProblem(
                 res,
