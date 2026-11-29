@@ -51,11 +51,15 @@ const entries = (lines) => {
         const m = SUBJECT.exec(line);
         if (m === null) continue;
         const [, type, scope, bang, rest] = m;
-        // A subject may name a SPEC tag with its sign or an angle-bracket placeholder;
-        // the changelog is prose, so the sign goes and HTML-like placeholders are escaped.
-        const text = (scope === undefined ? rest : `${scope}: ${rest}`)
+        // A subject may name a SPEC tag with its sign, an angle-bracket placeholder, or a
+        // boundary underscore (`_plurnk`, `FOO_*`) outside inline code; escape Markdown traps.
+        const raw = (scope === undefined ? rest : `${scope}: ${rest}`)
             .replaceAll("§", "")
             .replace(/<(?=[A-Za-z])/gu, "\\<");
+        const text = raw
+            .split(/(`[^`]*`)/gu)
+            .map((part, index) => index % 2 === 1 ? part : part.replace(/(?<!\w)_|_(?!\w)/gu, "\\_"))
+            .join("");
         if (bang === "!") breaking.push(text);
         else if (groups.has(type)) groups.get(type).push(text);
     }
