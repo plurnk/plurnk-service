@@ -34,6 +34,7 @@ import type {
     ProposalProjection,
     ProviderAccounting,
     RollbackReport,
+    ServiceQuiescence,
 } from "@plurnk/plurnk-contracts";
 
 export interface AcpInitializeMetadata {
@@ -251,6 +252,10 @@ export interface PlurnkActionMap {
     readonly "service.update": {
         readonly params: Readonly<Record<string, never>>;
         readonly result: ApplicationServiceUpdateResult;
+    };
+    readonly "service.quiescence": {
+        readonly params: Readonly<Record<string, never>>;
+        readonly result: ServiceQuiescence;
     };
     readonly "workspace.create": {
         readonly params: {

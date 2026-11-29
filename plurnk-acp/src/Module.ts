@@ -15,7 +15,7 @@ import { methods, type SessionUpdate } from "@agentclientprotocol/sdk/experiment
 import { resolvePublicOrigin } from "@plurnk/plurnk-contracts";
 import { InFlightTracker, attachSseKeepAlive, type ApplicationPort } from "@plurnk/plurnk-contracts/port";
 import { MessageScheme, type SchemeRegistrationSeam } from "@plurnk/plurnk-schemes";
-import type { DaemonModule, ModuleSetupSeam } from "@plurnk/plurnk-modules";
+import type { DaemonModule, ModuleQuiescence, ModuleSetupSeam } from "@plurnk/plurnk-modules";
 import { createConnectionAgent } from "./agent.ts";
 import { resolveModuleOptions, type ModuleOptions, type ResolvedModuleOptions } from "./config.ts";
 import {
@@ -49,6 +49,7 @@ interface RequestConnectionContext {
     readonly name?: string;
     readonly canDelegateActor: boolean;
     readonly origin: string;
+    readonly trackHttpRequest?: boolean;
 }
 
 export default class Module implements DaemonModule<AcpSetupSeam> {
@@ -67,6 +68,8 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
     readonly #streamOffsets = new Map<string, number>();
     readonly #optionSync = new OptionSyncTracker();
     readonly #inFlight = new InFlightTracker();
+    #activeHttpRequests = 0;
+    #quiescenceProbeHttpRequests = 0;
     #activated = false;
     #stopped = false;
 
@@ -129,6 +132,17 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
         this.#activated = true;
     }
 
+    // {§acp-daemon-client} — active WebSockets, open GET SSE streams, and non-probe HTTP requests.
+    quiescence(): ModuleQuiescence {
+        const activeHttp = Math.max(0, this.#activeHttpRequests - this.#quiescenceProbeHttpRequests);
+        const connected =
+            (this.#wss?.clients.size ?? 0) > 0
+            || this.#sseResponses.size > 0
+            || activeHttp > 0
+            || this.#inFlight.size > 0;
+        return { blockers: connected ? ["acp:connected"] : [] };
+    }
+
     stop(): void {
         this.#stopped = true;
     }
@@ -178,6 +192,16 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
             requestHandle: () => this.#requestContext.getStore()?.handle,
             requestName: () => this.#requestContext.getStore()?.name,
             requestCanDelegateActor: () => this.#requestContext.getStore()?.canDelegateActor,
+            withQuiescenceProbe: async <T>(run: () => Promise<T>): Promise<T> => {
+                const tracked = this.#requestContext.getStore()?.trackHttpRequest === true;
+                if (!tracked) return run();
+                this.#quiescenceProbeHttpRequests += 1;
+                try {
+                    return await run();
+                } finally {
+                    this.#quiescenceProbeHttpRequests -= 1;
+                }
+            },
             notifyPeerSession: this.#notifyPeerSession,
             broadcastSessionUpdate: this.#broadcastSessionUpdate,
         };
@@ -185,6 +209,18 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
 
     #httpOrigin(req?: IncomingMessage): string {
         return resolvePublicOrigin(req, this.#seam.httpAddress(), this.#seam?.credentials);
+    }
+
+    #trackHttpRequest(res: ServerResponse): void {
+        this.#activeHttpRequests += 1;
+        let released = false;
+        const release = (): void => {
+            if (released) return;
+            released = true;
+            this.#activeHttpRequests -= 1;
+        };
+        res.once("finish", release);
+        res.once("close", release);
     }
 
     async #route(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -229,6 +265,7 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
         }
 
         if (isEntryRead && entryMatch !== null) {
+            this.#trackHttpRequest(res);
             await handleEntryRoute(
                 this.#seam,
                 res,
@@ -242,6 +279,7 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
 
         const messagesMatch = /^\/acp\/([1-9]\d*)\/([1-9]\d*)\/messages$/.exec(url.pathname);
         if (messagesMatch !== null && req.method === "GET") {
+            this.#trackHttpRequest(res);
             await handleMessagesRoute(
                 this.#seam,
                 this.#opts,
@@ -288,7 +326,8 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                     res.write(": heartbeat\n\n");
                 }
             };
-            if (req.method === "GET") {
+            const isGetStream = req.method === "GET";
+            if (isGetStream) {
                 this.#sseResponses.add(res);
                 attachSseKeepAlive(req, res, {
                     heartbeatMs: this.#opts.heartbeatMs,
@@ -297,6 +336,8 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                         this.#sseResponses.delete(res);
                     },
                 });
+            } else {
+                this.#trackHttpRequest(res);
             }
             this.#requestContext.run(
                 {
@@ -305,6 +346,7 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                     ...(admission.name !== undefined ? { name: admission.name } : {}),
                     canDelegateActor: admission.canDelegateActor === true,
                     origin: this.#httpOrigin(req),
+                    trackHttpRequest: !isGetStream,
                 },
                 () => {
                     this.#nodeHttpHandler(req, res);

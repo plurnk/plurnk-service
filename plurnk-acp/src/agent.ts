@@ -47,6 +47,7 @@ export const createConnectionAgent = (
 
     const actionCallbacks = {
         excerptChars: opts.excerptChars,
+        ...(host.withQuiescenceProbe !== undefined ? { withQuiescenceProbe: host.withQuiescenceProbe } : {}),
         onWorkspaceRenamed: (workspaceId: number, name: string) =>
             applyWorkspaceRenamed(peers, notifyPeerSession, workspaceId, name),
         onAuthStatusChanged: notifyAuthStatusChanged,
