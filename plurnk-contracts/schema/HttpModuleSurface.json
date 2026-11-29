@@ -1,0 +1,31 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.plurnk.xyz/v0/HttpModuleSurface.json",
+    "title": "HttpModuleSurface",
+    "description": "A user-facing HTTP entry surface mounted on the daemon's shared listener by a DaemonModule.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["id", "path", "label"],
+    "properties": {
+        "id": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,31}$"
+        },
+        "path": {
+            "type": "string",
+            "pattern": "^/(?!/)(?!.*\\\\)[^?#\\u0000-\\u001f\\u007f]*$"
+        },
+        "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80,
+            "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+        },
+        "glyph": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 16,
+            "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+        }
+    }
+}

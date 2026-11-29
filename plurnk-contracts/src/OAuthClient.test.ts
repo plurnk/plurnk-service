@@ -1,16 +1,26 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import test from "node:test";
 import {
+    BrowserOAuthClient,
+    OIDC_GRANT_STORAGE_KEY,
+    OIDC_PKCE_STORAGE_KEY,
     SingleFlightRefresh,
     buildAuthorizationServerMetadataUrls,
     discoverAuthorizationServerMetadata,
     discoverProtectedResourceMetadata,
     generatePkcePair,
     isAllowedOAuthUrl,
+    normalizeOAuthReturnTo,
     parseJwtExpiresAt,
     parseWwwAuthenticateResourceMetadata,
     resolveTokenExpiresAt,
+    selectOAuthBearerToken,
+    withOAuthAccessTokenQuery,
+    type OAuthLockCoordinator,
+    type OAuthStorageLike,
 } from "./OAuthClient.ts";
+import Validator from "./Validator.ts";
 
 test("{§client-oauth-pkce} validates OAuth URLs, parses WWW-Authenticate, builds RFC 8414 path-aware metadata URLs, and discovers metadata", async () => {
     assert.equal(isAllowedOAuthUrl("https://auth.example.com/realms/main"), true);
@@ -129,4 +139,226 @@ test("{§client-oauth-pkce} generates S256 PKCE pairs, preserves short-lived exp
     assert.deepEqual(await Promise.all([p1, p2]), [42, 42]);
     assert.equal(calls, 1);
     assert.equal(singleFlight.has("https://plurnk.example.com"), false);
+    assert.equal(resolveTokenExpiresAt("12", "opaque", 1_000_000), 1_012_000);
+});
+
+const createMemoryStorage = (): OAuthStorageLike & { readonly map: Map<string, string> } => {
+    const map = new Map<string, string>();
+    return {
+        map,
+        getItem: (key) => map.get(key) ?? null,
+        setItem: (key, value) => { map.set(key, value); },
+        removeItem: (key) => { map.delete(key); },
+    };
+};
+
+const createMockLocks = (): OAuthLockCoordinator => {
+    const queues = new Map<string, Promise<void>>();
+    return {
+        async request<T>(name: string, callback: () => Promise<T>): Promise<T> {
+            const previous = queues.get(name) ?? Promise.resolve();
+            const release = Promise.withResolvers<void>();
+            const current = previous.then(() => release.promise);
+            queues.set(name, current);
+            await previous;
+            try {
+                return await callback();
+            } finally {
+                release.resolve();
+                if (queues.get(name) === current) queues.delete(name);
+            }
+        },
+    };
+};
+
+test("{§client-oauth-pkce} BrowserOAuthClient coordinates PKCE S256 login, /auth/callback exchange, returnTo safety, and cross-tab Web Locks refresh rotation", async () => {
+    assert.equal(selectOAuthBearerToken({ access_token: "a.b.c", id_token: "d.e.f" }), "a.b.c");
+    assert.equal(selectOAuthBearerToken({ access_token: "opaque-token", id_token: "d.e.f" }), "d.e.f");
+    assert.equal(selectOAuthBearerToken({ access_token: "opaque-only" }), "opaque-only");
+    assert.equal(selectOAuthBearerToken({}), null);
+
+    for (const [raw, expected] of [
+        ["/xr/?view=room#top", "/xr/?view=room#top"],
+        ["/~/workspace1#session1", "/~/workspace1#session1"],
+        ["/auth/callback?code=1", "/"],
+        ["/auth/callback.js", "/"],
+        ["//evil.example/path", "/"],
+        ["/\\evil.example", "/"],
+        ["https://evil.example/xr/", "/"],
+        ["", "/"],
+    ] as const) {
+        assert.equal(normalizeOAuthReturnTo(raw), expected);
+    }
+
+    assert.equal(
+        withOAuthAccessTokenQuery("/notifications", "jwt.tok.sig", "https://plurnk.example.com"),
+        "https://plurnk.example.com/notifications?access_token=jwt.tok.sig",
+    );
+    assert.equal(withOAuthAccessTokenQuery("/notifications", null, "https://plurnk.example.com"), "/notifications");
+
+    const sharedLocal = createMemoryStorage();
+    const tabASession = createMemoryStorage();
+    const sharedLocks = createMockLocks();
+    let clock = 10_000;
+    let storedChallenge = "";
+    let activeRefreshToken = "rt-initial";
+    let refreshCalls = 0;
+
+    const idpFetch: typeof fetch = async (input, init) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (url === "https://plurnk.example.com/.well-known/oauth-protected-resource") {
+            return new Response(JSON.stringify({
+                resource: "https://plurnk.example.com",
+                authorization_servers: ["https://idp.example.com"],
+                client_id: "plurnk-public",
+                redirect_uri: "https://plurnk.example.com/auth/callback",
+                scopes_supported: ["openid", "profile"],
+            }), { status: 200 });
+        }
+        if (url === "https://idp.example.com/.well-known/oauth-authorization-server") {
+            return new Response(JSON.stringify({
+                issuer: "https://idp.example.com",
+                authorization_endpoint: "https://idp.example.com/authorize",
+                token_endpoint: "https://idp.example.com/token",
+                code_challenge_methods_supported: ["S256"],
+            }), { status: 200 });
+        }
+        if (url === "https://idp.example.com/token" && init?.method === "POST") {
+            const params = new URLSearchParams(typeof init.body === "string" ? init.body : "");
+            const grantType = params.get("grant_type");
+            if (grantType === "authorization_code") {
+                const verifier = params.get("code_verifier") ?? "";
+                const computed = createHash("sha256").update(verifier).digest("base64url");
+                if (params.get("code") !== "auth-code-1" || computed !== storedChallenge) {
+                    return new Response(JSON.stringify({ error: "invalid_grant" }), { status: 400 });
+                }
+                return new Response(JSON.stringify({
+                    access_token: "opaque-at",
+                    id_token: "hdr.initial-jwt.sig",
+                    refresh_token: activeRefreshToken,
+                    expires_in: 60,
+                }), { status: 200 });
+            }
+            if (grantType === "refresh_token") {
+                refreshCalls += 1;
+                const presented = params.get("refresh_token");
+                // One-time rotating refresh token: presenting an already-rotated token fails 400!
+                if (presented !== activeRefreshToken) {
+                    return new Response(JSON.stringify({ error: "invalid_grant" }), { status: 400 });
+                }
+                activeRefreshToken = `rt-rotated-${refreshCalls}`;
+                return new Response(JSON.stringify({
+                    access_token: `hdr.refreshed-${refreshCalls}.sig`,
+                    refresh_token: activeRefreshToken,
+                    expires_in: 120,
+                }), { status: 200 });
+            }
+        }
+        return new Response("Not Found", { status: 404 });
+    };
+
+    const tabWeb = new BrowserOAuthClient({
+        acpOrigin: "https://plurnk.example.com",
+        webOrigin: "https://plurnk.example.com",
+        localStorage: sharedLocal,
+        sessionStorage: tabASession,
+        locks: sharedLocks,
+        fetch: idpFetch,
+        now: () => clock,
+    });
+    const tabXr = new BrowserOAuthClient({
+        acpOrigin: "https://plurnk.example.com",
+        webOrigin: "https://plurnk.example.com",
+        localStorage: sharedLocal,
+        sessionStorage: createMemoryStorage(),
+        locks: sharedLocks,
+        fetch: idpFetch,
+        now: () => clock,
+    });
+
+    try {
+        // 1. Loopback / signed-out fast path makes zero network calls.
+        assert.deepEqual(await tabXr.accessHeaders(), {});
+
+        // 2. Cold 401 on /xr/ starts PKCE S256 login preserving returnTo="/xr/".
+        let redirectedTo = "";
+        const recovery = await tabWeb.recoverFromUnauthorized({
+            returnTo: "/xr/",
+            navigate: (url) => { redirectedTo = url; },
+        });
+        assert.equal(recovery.status, "redirecting");
+        const authUrl = new URL(redirectedTo);
+        assert.equal(authUrl.origin + authUrl.pathname, "https://idp.example.com/authorize");
+        assert.equal(authUrl.searchParams.get("client_id"), "plurnk-public");
+        assert.equal(authUrl.searchParams.get("code_challenge_method"), "S256");
+        storedChallenge = authUrl.searchParams.get("code_challenge") ?? "";
+        const state = authUrl.searchParams.get("state") ?? "";
+        assert.equal(tabASession.map.has(OIDC_PKCE_STORAGE_KEY), true);
+
+        // 3. /auth/callback exchanges code, clears sessionStorage PKCE, writes localStorage grant, and redirects to /xr/.
+        let replacedTo = "";
+        const completed = await tabWeb.completeCallback({
+            search: `?code=auth-code-1&state=${encodeURIComponent(state)}`,
+            replace: (url) => { replacedTo = url; },
+        });
+        assert.equal(completed.ok, true);
+        assert.equal(replacedTo, "/xr/");
+        assert.equal(tabASession.map.has(OIDC_PKCE_STORAGE_KEY), false);
+        assert.equal(sharedLocal.map.has(OIDC_GRANT_STORAGE_KEY), true);
+
+        // 4. /xr/ immediately observes the same-origin grant with zero extra login!
+        assert.deepEqual(await tabXr.accessHeaders(), { Authorization: "Bearer hdr.initial-jwt.sig" });
+
+        // 5. Advance clock past expiry: concurrent refresh across tabWeb (`/`) and tabXr (`/xr/`)
+        // serializes via Web Locks so ONLY ONE refresh_token POST hits the IdP and both tabs get the rotated JWT!
+        clock = 75_000;
+        const [tokWeb, tokXr] = await Promise.all([
+            tabWeb.ensureValidAccessToken(),
+            tabXr.ensureValidAccessToken(),
+        ]);
+        assert.equal(refreshCalls, 1);
+        assert.equal(tokWeb, "hdr.refreshed-1.sig");
+        assert.equal(tokXr, "hdr.refreshed-1.sig");
+        assert.equal(tabXr.readGrant()?.refreshToken, "rt-rotated-1");
+
+        // 6. State mismatch and OAuth error handling on /auth/callback.
+        const badState = await tabWeb.completeCallback({ search: "?code=abc&state=wrong" });
+        assert.equal(badState.ok, false);
+        const refused = await tabWeb.completeCallback({ search: "?error=access_denied&error_description=Cancelled" });
+        assert.equal(refused.ok, false);
+        if (!refused.ok) assert.equal(refused.message, "Cancelled");
+    } finally {
+        tabWeb.close();
+        tabXr.close();
+    }
+});
+
+test("{§mcp-server-definition} Validator.assertHttpModuleSurface enforces slug, origin-relative path, label, and glyph invariants", () => {
+    const valid = Validator.assertHttpModuleSurface({
+        id: "xr",
+        path: "/xr/",
+        label: "Watch room",
+        glyph: "🥽",
+    });
+    assert.equal(valid.id, "xr");
+    assert.equal(valid.path, "/xr/");
+    assert.equal(Validator.assertHttpModuleSurface({ id: "ops-2", path: "/ops", label: "Ops" }).glyph, undefined);
+
+    for (const invalid of [
+        null,
+        { id: "XR", path: "/xr/", label: "Watch" },
+        { id: "-bad", path: "/xr/", label: "Watch" },
+        { id: "xr", path: "//evil.example/xr", label: "Watch" },
+        { id: "xr", path: "/\\evil", label: "Watch" },
+        { id: "xr", path: "xr/", label: "Watch" },
+        { id: "xr", path: "/xr/?q=1", label: "Watch" },
+        { id: "xr", path: "/xr/#frag", label: "Watch" },
+        { id: "xr", path: "/xr/", label: "" },
+        { id: "xr", path: "/xr/", label: "Bad\nLabel" },
+        { id: "xr", path: "/xr/", label: "Watch", glyph: "" },
+        { id: "xr", path: "/xr/", label: "Watch", extra: true },
+    ]) {
+        assert.equal(Validator.validateHttpModuleSurface(invalid).valid, false);
+        assert.throws(() => Validator.assertHttpModuleSurface(invalid));
+    }
 });

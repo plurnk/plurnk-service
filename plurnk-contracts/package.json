@@ -37,6 +37,11 @@
             "types": "./dist/src/ApplicationPort.d.ts",
             "default": "./dist/src/ApplicationPort.js"
         },
+        "./oauth": {
+            "plurnk-dev": "./src/OAuthClient.ts",
+            "types": "./dist/src/OAuthClient.d.ts",
+            "default": "./dist/src/OAuthClient.js"
+        },
         "./package.json": "./package.json",
         "./schema/*.json": {
             "plurnk-dev": "./schema/*.json",

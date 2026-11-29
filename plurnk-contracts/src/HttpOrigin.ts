@@ -1,6 +1,9 @@
 import type { CredentialAuthority } from "./Application.ts";
+import { isLoopbackHost } from "./guards.ts";
 import Problems from "./Problems.ts";
 import type { ProblemDetails } from "./types.generated.ts";
+
+export { isLoopbackHost };
 
 /**
  * {§http-host} {§http-admission} A request as far as its headers (and optional socket endpoint),
@@ -16,22 +19,6 @@ export interface RequestHeaders {
 
 const firstHeader = (raw: string | readonly string[] | undefined): string | undefined =>
     typeof raw === "string" ? raw : Array.isArray(raw) ? raw[0] : undefined;
-
-/**
- * {§http-admission} Recognizes IPv4/IPv6 loopback hostnames and IPv4-mapped IPv6 loopback addresses.
- */
-export const isLoopbackHost = (hostname: string | undefined): boolean => {
-    if (typeof hostname !== "string" || hostname.length === 0) return false;
-    const lower = hostname.toLowerCase();
-    return (
-        lower === "127.0.0.1"
-        || lower === "localhost"
-        || lower === "::1"
-        || lower === "[::1]"
-        || lower === "::ffff:127.0.0.1"
-        || lower === "[::ffff:127.0.0.1]"
-    );
-};
 
 const isWildcardBindHost = (host: string): boolean =>
     host === "0.0.0.0" || host === "::" || host === "[::]";

@@ -58,6 +58,11 @@ try {
 
     await writeFile(join(tempDir, "consume.js"), `
 import * as Contracts from "@plurnk/plurnk-contracts";
+import { BrowserOAuthClient, OIDC_GRANT_STORAGE_KEY } from "@plurnk/plurnk-contracts/oauth";
+
+if (typeof BrowserOAuthClient !== "function" || OIDC_GRANT_STORAGE_KEY !== "plurnk_oidc_grant") {
+    throw new Error("oauth subpath export is broken");
+}
 
 const expectedRootValues = ${JSON.stringify(expectedRootValues)};
 const rootValues = Object.keys(Contracts).sort();

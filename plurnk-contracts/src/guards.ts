@@ -10,3 +10,19 @@ export const isSafeInteger = (value: unknown): value is number => Number.isSafeI
 // else. Node's `ErrnoException` is this shape; the guard needs no Node type to say so.
 export const errnoCode = (cause: unknown): string | undefined =>
     typeof cause === "object" && cause !== null && "code" in cause && typeof cause.code === "string" ? cause.code : undefined;
+
+/**
+ * {§http-admission} Recognizes IPv4/IPv6 loopback hostnames and IPv4-mapped IPv6 loopback addresses.
+ */
+export const isLoopbackHost = (hostname: string | undefined): boolean => {
+    if (typeof hostname !== "string" || hostname.length === 0) return false;
+    const lower = hostname.toLowerCase();
+    return (
+        lower === "127.0.0.1"
+        || lower === "localhost"
+        || lower === "::1"
+        || lower === "[::1]"
+        || lower === "::ffff:127.0.0.1"
+        || lower === "[::ffff:127.0.0.1]"
+    );
+};

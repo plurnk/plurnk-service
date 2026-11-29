@@ -18,8 +18,9 @@ import rangeExtentSchema from "../schema/RangeExtent.json" with { type: "json" }
 import proposalProjectionSchema from "../schema/ProposalProjection.json" with { type: "json" };
 import proposalDispositionSchema from "../schema/ProposalDisposition.json" with { type: "json" };
 import sessionOwnerSchema from "../schema/SessionOwner.json" with { type: "json" };
-import type { SessionOwner, RollbackReport, AcpDiscovery, ClientDisplayCapabilities, ClientInteractionProjection, ClientInteractionRequest, ClientInteractionResolution, ConfigListQuery, ConfigListResult, ConfigMutationResult, DaemonNotificationEnvelope, EntryReadResult, FunctionalityDiscoverResult, FunctionalityListQuery, FunctionalityListResult, FunctionalityMutationResult, McpOAuth, McpServerDefinition, ModelCatalogPage, ModelCatalogQuery, ModelProvidersResult, ModelReadiness, ModelRoute, Notice, OperationResult, ProblemDetails, ProblemProjection, ProposalProjection, RangeExtent, Effort, SkillDefinition, TextRegion, JsonSchema, ParsedPath, PlurnkStatement } from "./types.generated.ts";
+import type { SessionOwner, RollbackReport, AcpDiscovery, ClientDisplayCapabilities, ClientInteractionProjection, ClientInteractionRequest, ClientInteractionResolution, ConfigListQuery, ConfigListResult, ConfigMutationResult, DaemonNotificationEnvelope, EntryReadResult, FunctionalityDiscoverResult, FunctionalityListQuery, FunctionalityListResult, FunctionalityMutationResult, HttpModuleSurface, McpOAuth, McpServerDefinition, ModelCatalogPage, ModelCatalogQuery, ModelProvidersResult, ModelReadiness, ModelRoute, Notice, OperationResult, ProblemDetails, ProblemProjection, ProposalProjection, RangeExtent, Effort, SkillDefinition, TextRegion, JsonSchema, ParsedPath, PlurnkStatement } from "./types.generated.ts";
 import clientDisplayCapabilitiesSchema from "../schema/ClientDisplayCapabilities.json" with { type: "json" };
+import httpModuleSurfaceSchema from "../schema/HttpModuleSurface.json" with { type: "json" };
 import mcpServerDefinitionSchema from "../schema/McpServerDefinition.json" with { type: "json" };
 import skillDefinitionSchema from "../schema/SkillDefinition.json" with { type: "json" };
 import mcpOAuthSchema from "../schema/McpOAuth.json" with { type: "json" };
@@ -73,6 +74,7 @@ export default class Validator {
         resourceSelectionSchema,
         acpDiscoverySchema,
         clientDisplayCapabilitiesSchema,
+        httpModuleSurfaceSchema,
         clientInteractionProjectionSchema,
         clientInteractionRequestSchema,
         clientInteractionResolutionSchema,
@@ -445,6 +447,14 @@ export default class Validator {
 
     static assertAcpDiscovery(value: unknown): AcpDiscovery {
         return Validator.#assert<AcpDiscovery>(acpDiscoverySchema, "ACP discovery manifest", value);
+    }
+
+    static validateHttpModuleSurface(value: unknown): ValidationResult {
+        return Validator.validateJsonSchemaInstance(httpModuleSurfaceSchema, value);
+    }
+
+    static assertHttpModuleSurface(value: unknown): HttpModuleSurface {
+        return Validator.#assert<HttpModuleSurface>(httpModuleSurfaceSchema, "HttpModuleSurface", value);
     }
 
     static validateDaemonNotification(value: unknown): ValidationResult {

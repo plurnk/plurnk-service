@@ -12,6 +12,7 @@ test("{§proposal-and-model-contracts} ProposalProjection's op keywords are the 
 test("{§whitespace-contract} the package root exposes exactly the supported runtime values", () => {
     assert.deepEqual(Object.keys(Contracts).toSorted(), [
         "APPLICATION_RUNTIME_STREAM_EVENTS",
+        "BrowserOAuthClient",
         "DAEMON_NOTIFICATION_CONTROL_EVENTS",
         "DAEMON_NOTIFICATION_EVENTS",
         "DAEMON_NOTIFICATION_STREAM_EVENTS",
@@ -25,6 +26,10 @@ test("{§whitespace-contract} the package root exposes exactly the supported run
         "MAX_TIMER_MS",
         "MCP_WIRE_TOOL",
         "MCP_WORKSPACE_TRANSPORTS",
+        "OIDC_BROADCAST_CHANNEL",
+        "OIDC_GRANT_STORAGE_KEY",
+        "OIDC_PKCE_STORAGE_KEY",
+        "OIDC_REFRESH_LOCK_PREFIX",
         "PLURNK_OPS",
         "PROJECT_ROOT_CONFINEMENTS",
         "PROPOSAL_POLICIES",
@@ -88,6 +93,7 @@ test("{§whitespace-contract} the package root exposes exactly the supported run
         "longestCommonPrefix",
         "matchesNotificationFilter",
         "normalizeExteriorActorProfiles",
+        "normalizeOAuthReturnTo",
         "parseExteriorActor",
         "parseFamilyCommand",
         "parseJwtExpiresAt",
@@ -104,6 +110,7 @@ test("{§whitespace-contract} the package root exposes exactly the supported run
         "resolveTokenExpiresAt",
         "sanitizeActorDisplayName",
         "sanitizeActorHandle",
+        "selectOAuthBearerToken",
         "selectSessionLoop",
         "summarizeOperation",
         "toDaemonControlEnvelope",
@@ -111,6 +118,7 @@ test("{§whitespace-contract} the package root exposes exactly the supported run
         "tokenizeSlashArgs",
         "toolKindOf",
         "watchSessionKey",
+        "withOAuthAccessTokenQuery",
         "writtenOp",
     ]);
 });
