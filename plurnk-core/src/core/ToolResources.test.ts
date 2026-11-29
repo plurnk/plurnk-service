@@ -508,7 +508,7 @@ test("{§functionality-model-projection} {§tools-resource-materialization} rend
     );
     assert.match(
         indexDoc.content,
-        /^`edit` `\{"path": ""\}` — Create a file or entry, or edit existing text by pattern or inclusive line range \("@a1b2c", "@a1b2c,@d3e4f", "1,-1", "0" to prepend, "-1" to append\)\. Prefer pattern replacement or @hash anchors to avoid stale targets\./m,
+        /^`edit` `\{"path": ""\}` — Create a file or entry, or replace text by pattern or range \("@a1b2c" from read's N<@hash> gutter, "@a1b2c,@d3e4f", "@a1b2c,1,@a1b2c,3" \[SC,EC\), "1,-1", "0" prepend, "-1" append\)\./m,
     );
     assert.doesNotMatch(
         indexDoc.content,

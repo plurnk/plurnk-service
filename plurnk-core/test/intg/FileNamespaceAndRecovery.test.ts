@@ -274,7 +274,7 @@ for (const form of ["absolute", "home", "literal"] as const) test(`{§fs-namespa
                 } else {
                     assert.ok(normalized.some(({ message }) => message === "Path resolved to 'source.txt'."));
                     assert.ok(normalized.some(({ message }) => message === "Path resolved to 'copied.txt'."));
-                    assert.match(userText(provider.received[2]), /YOU SHOULD address the resolved path\. Path resolved to 'source\.txt'\. \[path_normalized\]/u, "the normalization reaches the next model packet");
+                    assert.match(userText(provider.received[2]), /Address the resolved path directly\. Path resolved to 'source\.txt'\. \[path_normalized\]/u, "the normalization reaches the next model packet");
                 }
 
                 for (const target of [relativeSource, spelling("source.txt"), source, pathToFileURL(source).href]) {
@@ -313,7 +313,7 @@ test("{§fs-namespace} normalization notices follow authored operands, producer 
                 assert.equal(result.status, projectRoot === null && target === absolute ? 404 : 200, `${projectRoot}: ${origin} ${target}`);
             }
             assert.deepEqual(notices.filter(({ kind }) => kind === "path_normalized"), projectRoot !== null && projectRoot !== "/" ? [{
-                source: "scheme:file", kind: "path_normalized", level: "warn", directive: "YOU SHOULD address the resolved path.", message: "Path resolved to 'probe.txt'.",
+                source: "scheme:file", kind: "path_normalized", level: "warn", directive: "Address the resolved path directly.", message: "Path resolved to 'probe.txt'.",
             }] : []);
             notices.length = 0;
             for (const origin of ["_plurnk", "model"] as const) {
@@ -327,7 +327,7 @@ test("{§fs-namespace} normalization notices follow authored operands, producer 
             const homeKey = projectRoot === null ? null : relative(projectRoot, join(homedir(), "probe.txt"));
             const homeAddress = homeKey !== null && homeKey.startsWith("../") ? join(homedir(), "probe.txt") : homeKey;
             assert.deepEqual(notices.filter(({ kind }) => kind === "path_normalized"), projectRoot !== null && projectRoot !== "/" ? [{
-                source: "scheme:file", kind: "path_normalized", level: "warn", directive: "YOU SHOULD address the resolved path.", message: `Path resolved to '${homeAddress}'.`,
+                source: "scheme:file", kind: "path_normalized", level: "warn", directive: "Address the resolved path directly.", message: `Path resolved to '${homeAddress}'.`,
             }] : []);
             notices.length = 0;
             // An absolute spelling of a path beyond the root is already its canonical address: no notice.

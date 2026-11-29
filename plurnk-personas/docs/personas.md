@@ -14,10 +14,10 @@ A Persona is a reusable operating identity (`name` and `description` frontmatter
 Environment definitions (`PLURNK_PERSONAS_<alias>`) override filesystem roots, and the `personas` tool or `edit` on `persona://` creates a workspace override above that:
 
 ```sh
-PLURNK_PERSONAS_reviewer='{"source":"/srv/personas/reviewer"}'
-PLURNK_PERSONAS_professor='{"description":"Rigorous first-principles teacher.","body":"Explain from invariants before examples.","effort":"high"}'
+PLURNK_PERSONAS_example_file='{"source":"/srv/personas/example-file"}'
+PLURNK_PERSONAS_example_persona='{"description":"Concise persona summary.","body":"Standing instructions for sessions bound to this persona.","effort":"high"}'
 PLURNK_PERSONAS_ENABLED=1
-PLURNK_PERSONAS_reviewer_ENABLED=0
+PLURNK_PERSONAS_example_file_ENABLED=0
 ```
 
 ## Reading, applying, and editing
@@ -31,8 +31,8 @@ PLURNK_PERSONAS_reviewer_ENABLED=0
 | `personas` arguments | Effect |
 | --- | --- |
 | `{}` | List personas with origin, model/effort selectors, and status. |
-| `{"alias": "professor"}` | Inspect one persona definition (read-only; `404` when absent). |
+| `{"alias": "example-persona"}` | Inspect one persona definition (read-only; `404` when absent). |
 | `{"discover": true}` | List candidate personas from active configuration roots (`"discover": "<query>"` filters; `"discover": {"source": "<path>"}` inspects a file or directory). |
-| `{"alias": "professor", "description": "...", "body": "...", "model"?: "...", "effort"?: "high"}` | Bind and enable an inline workspace persona (or `{"alias": "...", "source": "<path>", ...}` from a path). |
-| `{"alias": "professor", "enabled": false}` | Disable (`false`) or re-enable (`true`) a persona. |
-| `{"alias": "professor", "remove": true}` | Remove a workspace override and restore any inherited definition. |
+| `{"alias": "example-persona", "description": "...", "body": "...", "model"?: "...", "effort"?: "high"}` | Bind and enable an inline workspace persona (or `{"alias": "...", "source": "<path>", ...}` from a path). |
+| `{"alias": "example-persona", "enabled": false}` | Disable (`false`) or re-enable (`true`) a persona. |
+| `{"alias": "example-persona", "remove": true}` | Remove a workspace override and restore any inherited definition. |

@@ -66,7 +66,7 @@ test("{§log-history-projection} {§tokenomics}: 100 missed log:/// kill 404s ad
         const p3 = await getPacket(db, t3.turnId);
         assert.equal(
             packetSection(p3, "notices"),
-            "> [!NOTE]\n> Only note performed. If done, resolve Open Message(s) with done tool. [open_messages_unresolved]",
+            "> [!NOTE]\n> Only `note` performed; Open Messages remain unresolved (`mcp({ server: \"plurnk\", tool: \"done\", aside: \"...\", arguments: { text: \"...\" } })` resolves an Open Message). [open_messages_unresolved]",
             "all 100 miss notices vanish on T+2 after T+1 emission completes",
         );
     } finally {
@@ -122,7 +122,7 @@ test("{§log-history-projection} {§emission-history} {§tokenomics}: 100 succes
         assert.equal(gauge4.largest, undefined, "omitted emission stubs never appear in largest");
         assert.match(
             packetSection(p4, "notices"),
-            /^> \[!WARNING\]\n> 200 kill \(log:\/\/\/1\/\[1-2\]\/\*\): Retired \d+ log entries, including open message message:\/\/alice\/00(?: and Turn-1 orientation \([^)]+\))?\. Re-read(?: or re-find)? any still needed \(e\.g\. `mcp\(\{ server: "plurnk", tool: "read", arguments: \{ path: "[^"]+", range: "1,-1" \} \}\)`\)\. \[log_curated\]$/u,
+            /^> \[!WARNING\]\n> 200 kill \(log:\/\/\/1\/\[1-2\]\/\*\): Retired \d+ log entries, including open message message:\/\/alice\/00(?: and Turn-1 orientation \([^)]+\))?\. Re-read(?: or re-find)? any still needed \(e\.g\. `mcp\(\{ server: "plurnk", tool: "read", aside: "\.\.\.", arguments: \{ path: "[^"]+", range: "1,-1" \} \}\)`\)\. \[log_curated\]$/u,
             "prior 100 log_curated notices vanished on T+2 and retired unanswered message://alice/00 surfaces a one-turn [!WARNING]",
         );
     } finally {
@@ -202,7 +202,7 @@ test("{§log-history-projection} {§operation-results}: 204 and 304 matrix separ
         const p3 = await getPacket(db, t3.turnId);
         assert.equal(
             packetSection(p3, "notices"),
-            "> [!NOTE]\n> Only note performed. If done, resolve Open Message(s) with done tool. [open_messages_unresolved]",
+            "> [!NOTE]\n> Only `note` performed; Open Messages remain unresolved (`mcp({ server: \"plurnk\", tool: \"done\", aside: \"...\", arguments: { text: \"...\" } })` resolves an Open Message). [open_messages_unresolved]",
             "204/304 notices clear after one consumed packet while note-only turn reminds of Open Message",
         );
         assert.ok(logEntries(p3).some((e) => e.logPath.endsWith("/find") && e.status === 204), "find 204 remains active until curated");
@@ -340,7 +340,7 @@ test("{§log-history-projection} {§operation-results}: >=400 matrix separates s
         const p3 = await getPacket(db, t3.turnId);
         assert.equal(
             packetSection(p3, "notices"),
-            "> [!NOTE]\n> Only note performed. If done, resolve Open Message(s) with done tool. [open_messages_unresolved]",
+            "> [!NOTE]\n> Only `note` performed; Open Messages remain unresolved (`mcp({ server: \"plurnk\", tool: \"done\", aside: \"...\", arguments: { text: \"...\" } })` resolves an Open Message). [open_messages_unresolved]",
             "all pointers and inline notices expire after one turn",
         );
     } finally {
@@ -473,7 +473,7 @@ test("{§operation-results} {§log-history-projection}: loop_notices and notice_
         const pFinal = await getPacket(db2, final.turnId);
         assert.equal(
             packetSection(pFinal, "notices"),
-            "> [!NOTE]\n> Only note performed. If done, resolve Open Message(s) with done tool. [open_messages_unresolved]",
+            "> [!NOTE]\n> Only `note` performed; Open Messages remain unresolved (`mcp({ server: \"plurnk\", tool: \"done\", aside: \"...\", arguments: { text: \"...\" } })` resolves an Open Message). [open_messages_unresolved]",
             "both loop_notices and notice_log_cursor clear after resumed turn completes",
         );
     } finally {

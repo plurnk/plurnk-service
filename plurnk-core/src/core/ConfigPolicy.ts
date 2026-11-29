@@ -310,7 +310,7 @@ export default class ConfigPolicy {
                     status: 403,
                     code: "config-family-managed",
                     detail: `${key} belongs to the '${hostOnly.family}' Functionality family and cannot be edited through config.`,
-                    recovery: `Manage it with service.${hostOnly.family}.* or workspace.${hostOnly.family}.* actions instead.`,
+                    recovery: `Manage this definition through service.${hostOnly.family}.* or workspace.${hostOnly.family}.* actions.`,
                     extensions: { key, scope, family: hostOnly.family },
                 };
             }
@@ -355,7 +355,7 @@ export default class ConfigPolicy {
                     status: 400,
                     code: "config-scope-unsupported",
                     detail: `${key} is a daemon-wide configuration key and has no workspace scope.`,
-                    recovery: "Set this key at service scope (service.config.set) instead.",
+                    recovery: "Set this key at service scope (service.config.set).",
                     extensions: { key, scope, workspaceKeys: [...WORKSPACE_KEYS] },
                 };
             }

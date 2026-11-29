@@ -148,7 +148,7 @@ const windowOverflowFailure = (overflow: WindowOverflow): SchemeResult => Result
 );
 
 // {§tokenomics} — over budget emits one packet-scoped notice (`budget_exceeded`); the gauge is the one home for the numbers.
-const OVER_BUDGET_DETAIL = 'Context exceeds budget. YOU MUST ONLY kill, move or note this turn. Use `mcp({ server: "plurnk", tool: "kill", arguments: { path: "log:///..." } })` to retire `log:///` items.';
+const OVER_BUDGET_DETAIL = 'Context exceeds budget; new `read` and `find` bodies fail `413` until `log:///` items are retired with `mcp({ server: "plurnk", tool: "kill", aside: "...", arguments: { path: "log:///..." } })` or moved.';
 // {§operation-results} — said once, in the next packet, of a continuing turn that executed only non-`plurnk.*` calls.
 const CONTINUED_WITHOUT_NOTE = "The turn continued without a `note`.";
 
@@ -495,6 +495,7 @@ export default class TurnRunner {
                 }
                 return await this.#rejectExhaustedEmission(args, request, emission);
             }
+            emission = await this.#normalizeAdmittedEmission(args, emission);
             await this.#recordAdmittedEmission(args, request, emission);
             // {§provider-inference-admission}: release the active physical lane into inter-turn
             // handoff before executing admitted statements so BARE, proposals, client interactions,
@@ -873,6 +874,31 @@ export default class TurnRunner {
     // Phase 5, admitted — the emission's notices, then {§packet}: admitted
     // emission data extends the packet while provider-call metadata remains on the
     // Turn row.
+    async #normalizeAdmittedEmission(
+        { workspaceId }: TurnArgs,
+        emission: ProviderEmission,
+    ): Promise<ProviderEmission> {
+        const { split } = emission;
+        const normalizedOps = await this.#dispatcher.normalizeAnchorPatterns(split.packetAssistant.ops, {
+            workspaceId,
+            origin: "model",
+        });
+        if (normalizedOps === split.packetAssistant.ops) return emission;
+        const ops = [...normalizedOps];
+        return {
+            ...emission,
+            split: {
+                ...split,
+                packetAssistant: {
+                    ...split.packetAssistant,
+                    ops,
+                    ...(split.sourceBacked && ops.length > 0 ? { content: TurnOps.renderEmission(ops) } : {}),
+                },
+                emissionStatements: split.emissionStatements === null ? null : [...ops],
+            },
+        };
+    }
+
     async #recordAdmittedEmission({ provider, workspaceId, sessionId, loopId }: TurnArgs, request: TurnRequest, emission: ProviderEmission): Promise<void> {
         const { split, response } = emission;
         const { packetAssistant, callMetadata } = split; // raw assistant content is opaque — split, never interpreted — {§provider-surface}
@@ -1000,7 +1026,7 @@ export default class TurnRunner {
                 source: "engine:turn",
                 kind: "open_messages_unresolved",
                 level: "info",
-                message: "Only note performed. If done, resolve Open Message(s) with done tool.",
+                message: 'Only `note` performed; Open Messages remain unresolved (`mcp({ server: "plurnk", tool: "done", aside: "...", arguments: { text: "..." } })` resolves an Open Message).',
             });
         }
         if (executed.status === 102 && ops.length > 0

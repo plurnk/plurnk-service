@@ -497,6 +497,13 @@ test("{§diagnostic-observation} Notice accepts open producer observations and t
             kind: "turn_awaiting_model",
             level: "info",
         },
+        {
+            source: "engine:emission",
+            kind: "emission_prose",
+            level: "warn",
+            directive: "Emit operations as `mcp` tool calls.",
+            message: "Discarded prose outside `mcp` tool calls.",
+        },
     ] as const) {
         assert.equal(Validator.assertNotice(notice), notice);
     }
@@ -509,6 +516,8 @@ test("{§diagnostic-observation} Notice rejects missing and malformed contract f
         { source: "grammar", kind: "parse_error" },
         { source: "grammar", kind: "parse_error", level: "debug" },
         { source: "Grammar:Bad", kind: "x", level: "error" },
+        { source: "grammar", kind: "parse_error", level: "error", directive: "" },
+        { source: "grammar", kind: "parse_error", level: "error", directive: "   " },
         {
             source: "grammar",
             kind: "parse_error",

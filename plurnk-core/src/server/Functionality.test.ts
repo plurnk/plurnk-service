@@ -757,11 +757,11 @@ test("{§functionality-model-projection} each family tool exposes its declarativ
             options: addSchema.properties.options,
             enabled: {
                 type: "boolean",
-                description: "Enable (true) or disable (false) the definition.",
+                description: "Pass with alias alone ({ alias, enabled }) to enable (true) or disable (false) an existing definition in place without overriding its source.",
             },
             remove: {
                 type: "boolean",
-                description: "Set true to remove the local definition and restore inheritance.",
+                description: "Set true with alias alone ({ alias, remove: true }) to remove a workspace override and restore inheritance.",
             },
             discover: {
                 type: ["string", "object"],
@@ -1138,7 +1138,7 @@ test("{§functionality-model-projection} {§schedule-delivery} schedule projecti
         family: "schedule",
         alias: "sync",
         executed: false,
-        hint: 'Inspected only (not executed). Pass { "alias": "sync", "trigger": true } to execute.',
+        hint: 'Definition state returned; pass { "alias": "sync", "trigger": true } to execute.',
         definition: { alias: "sync", origin: "workspace", state: "active", definition: { rule: "manual", run: [{ server: "sh", tool: "sh", arguments: { command: "echo ok" } }] } },
     });
 
@@ -1174,5 +1174,37 @@ test("{§client-collection-browsing} {§functionality-model-projection} Function
         params: { query: "git", state: "disabled", offset: 0, limit: 1 },
         caller: "operation",
     });
+    const schemaWithReadOnlyAndList = {
+        ...inputSchemas,
+        add: {
+            type: "object",
+            required: ["alias", "source"],
+            properties: {
+                alias: { type: "string" },
+                source: { type: "string" },
+                commit: { type: "string", readOnly: true },
+            },
+        },
+        list: {
+            type: "object",
+            properties: {
+                query: { type: "string" },
+                offset: { type: "integer" },
+            },
+        },
+    };
+    const ordered = new FunctionalityManager({
+        family: "skills",
+        workspaceId: 1,
+        coordinator,
+        inputSchemas: schemaWithReadOnlyAndList,
+        discovery: { inputs: ["source"] },
+    });
+    const [orderedTool] = ordered.toolRegistry().tools;
+    assert.deepEqual(
+        Object.keys((orderedTool.invocation.inputSchema?.properties ?? {}) as Record<string, unknown>),
+        ["alias", "source", "enabled", "remove", "discover", "query", "offset"],
+        "readOnly fields are omitted and mutation/discovery keys precede list filters",
+    );
 });
 });

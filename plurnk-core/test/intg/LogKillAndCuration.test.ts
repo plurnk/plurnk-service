@@ -1253,7 +1253,7 @@ test("{§log-kill-scope} {§parse-recovery} {§operation-results}: a missed log 
             assert.match(notices, /404 kill \(log:\/\/\/9\/9\/9\):/u, "missed log KILL surfaces once in ## Notices");
             assert.match(
                 notices,
-                /> \[!WARNING\]\n> 200 kill \(log:\/\/\/1\/2\/1\/send\): Retired 1 log entry, including open message message:\/\/[A-Za-z0-9_-]+\/00\. Re-read any still needed \(e\.g\. `mcp\(\{ server: "plurnk", tool: "read", arguments: \{ path: "message:\/\/[A-Za-z0-9_-]+\/00", range: "1,-1" \} \}\)`\)\. \[log_curated\]/u,
+                /> \[!WARNING\]\n> 200 kill \(log:\/\/\/1\/2\/1\/send\): Retired 1 log entry, including open message message:\/\/[A-Za-z0-9_-]+\/00\. Re-read any still needed \(e\.g\. `mcp\(\{ server: "plurnk", tool: "read", aside: "\.\.\.", arguments: \{ path: "message:\/\/[A-Za-z0-9_-]+\/00", range: "1,-1" \} \}\)`\)\. \[log_curated\]/u,
                 "retiring an unanswered inbound message SEND emits a one-turn [!WARNING] naming its message://<session>/<key> recovery call",
             );
         } finally { ws.close(); }

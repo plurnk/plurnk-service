@@ -9,7 +9,7 @@ type OwnerRow = { address: string; tools: string; interactive: number };
 // {§session-ownership} Presence is deliberately absent: disconnect does not erase capabilities.
 export default class SessionOwners {
     static readonly UNATTENDED_RECOVERY =
-        "Nobody is present to answer. Decide from what you already have, or conclude stating what you could not resolve.";
+        "The session owner does not receive interactive questions; proceed from available context or conclude with done or fail.";
     static async register(db: Db, workspaceId: number, owner: SessionOwner): Promise<void> {
         const exact = Validator.assertSessionOwner(owner);
         if (exact.address === "_plurnk") throw new OperationFailureError(Results.failure(

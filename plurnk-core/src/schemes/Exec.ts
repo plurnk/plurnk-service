@@ -618,7 +618,7 @@ export default class Exec extends CoreSchemeAdapterBase implements Pick<SchemeHa
                     runtime,
                     "scratch-unavailable",
                     `The execution scratch directory \`${scratch.directory}\` named by ${ExecScratch.KNOB} cannot be created or written (${unavailable}), so the ${runtime} source \`${execTarget.raw}\` cannot be realized.`,
-                    `The operator points ${ExecScratch.KNOB} at a writable absolute directory the ${runtime} executor can also read; meanwhile, target a program file the executor can reach, or put the command beneath a ${runtime} heading with no target.`,
+                    `The operator points ${ExecScratch.KNOB} at a writable absolute directory the ${runtime} executor can also read; meanwhile, target a program file the executor can reach, or pass inline source via \`mcp({ server: "plurnk", tool: "${runtime}", aside: "...", arguments: { text: "..." } })\`.`,
                     { target: execTarget.raw, scratch: scratch.directory, configuration: ExecScratch.KNOB },
                 );
             }

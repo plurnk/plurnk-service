@@ -8,8 +8,8 @@ Schedules manage recurring rules, one-shot timers, reusable manual scripts (`rul
 | `{"alias": "sync"}` | Inspect one schedule read-only (`executed: false`; `404` when absent). |
 | `{"discover": true}` | Return the current time in the effective `TZ` without persisting anything. |
 | `{"discover": "+15m"}` | Return current time and preview occurrences of `<rule>` (cron, `RRULE`, ISO-8601 timestamp, or `+duration` / `PT...`). |
-| `{"alias": "daily", "rule": "0 9 * * *", "target": "session://triage", "prompt": "..."}` | Arm an agentic schedule (auto-creates `session://triage` if absent; optional `"persona"`). |
-| `{"alias": "sync", "run": [{"server": "plurnk", "tool": "sh", "arguments": {"command": "..."}}]}` | Save a reusable `"manual"` scripted `_plurnk` action (omit `rule` or set `"manual"` for reusable triggers; set `"once"` for single-shot, or a timed rule). |
+| `{"alias": "daily", "rule": "0 9 * * *", "target": "session://exampleSession", "prompt": "..."}` | Arm an agentic schedule (auto-creates `session://exampleSession` if absent; optional `"persona"`). |
+| `{"alias": "sync", "run": [{"server": "plurnk", "tool": "sh", "arguments": {"text": "..."}}]}` | Save a reusable `"manual"` scripted `_plurnk` action (omit `rule` or set `"manual"` for reusable triggers; set `"once"` for single-shot, or a timed rule). |
 | `{"alias": "sync", "trigger": true}` | Execute `<alias>` immediately on demand and return compact per-step `results` for scripted runs. |
 | `{"alias": "todo-1", "status": "done"}` | Mark an obligation `done` (`open` reopens; `remove: true` dismisses). |
 | `{"alias": "daily", "enabled": false}` | Disarm (`false`) or re-arm/retry (`true`) an item. |

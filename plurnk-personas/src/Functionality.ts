@@ -153,12 +153,12 @@ export default class PersonasFunctionality implements FunctionalityAdapter<never
     readonly namespaceOwner = PERSONAS_OWNER;
     readonly scopes = ["service", "workspace"] as const;
     readonly aliasPattern = SKILL_NAME;
-    readonly summary = "List ({}) or manage personas.";
+    readonly summary = "List or manage personas.";
     readonly definitionSchema: JsonSchema = PERSONA_DEFINITION_SCHEMA;
     readonly example = {
-        alias: "professor",
-        description: "Rigorous first-principles teacher.",
-        body: "Explain from invariants before examples.",
+        alias: "example-persona",
+        description: "Concise persona summary.",
+        body: "Standing instructions for sessions bound to this persona.",
         effort: "high" as const,
     };
     readonly docsDir = resolve(import.meta.dirname, "..");

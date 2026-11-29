@@ -1610,16 +1610,16 @@ test("{§tokenomics} log render: EDIT@200 with no tx → meta line only (defensi
 test("{§operation-results} a notice is one callout: the level picks it, the directive leads, the kind closes", () => {
     const out = PacketWire.renderNotices([
         { source: "engine:slicer", kind: "edit_merged", level: "warn",
-            directive: "YOU SHOULD verify the merged edit before building on it.", message: "edit resolution applied: adjacent; the row's merged fact has the coordinates." },
+            directive: "Inspect the row's merged coordinates before editing adjacent lines.", message: "edit resolution applied: adjacent; the row's merged fact has the coordinates." },
         { source: "engine:grammar", kind: "invalid_emission", level: "error",
-            directive: "YOU MUST respond with `mcp` tool calls.",
+            directive: "Emit operations as `mcp` tool calls.",
             message: "Response rejected before dispatch;\n no operations were performed.", position: { type: "content-offset", line: 2, column: 4 } },
         { source: "provider:test", kind: "output_unaccounted", level: "warn",
             message: "5000 output tokens billed; 1 visible across content and reasoning.", position: { type: "content-offset", line: 1, column: 0 } },
     ]);
     assert.equal(out, [
-        "> [!WARNING]\n> YOU SHOULD verify the merged edit before building on it. edit resolution applied: adjacent; the row's merged fact has the coordinates. [edit_merged]",
-        "> [!CAUTION]\n> YOU MUST respond with `mcp` tool calls. Response rejected before dispatch; no operations were performed. @ 2:4 [invalid_emission]",
+        "> [!WARNING]\n> Inspect the row's merged coordinates before editing adjacent lines. edit resolution applied: adjacent; the row's merged fact has the coordinates. [edit_merged]",
+        "> [!CAUTION]\n> Emit operations as `mcp` tool calls. Response rejected before dispatch; no operations were performed. @ 2:4 [invalid_emission]",
         "> [!WARNING]\n> 5000 output tokens billed; 1 visible across content and reasoning. @ 1:0 [output_unaccounted]",
     ].join("\n\n"), "an environment notice carries no directive; whitespace is normalized; a blank line separates callouts");
     assert.doesNotMatch(out, /\{"/, "no JSON dump");
@@ -1655,7 +1655,7 @@ test("{§operation-results} {§tokenomics} over-budget curation mandate and inli
             source: "engine:capacity",
             kind: "budget_exceeded",
             level: "warn",
-            message: 'Context exceeds budget. YOU MUST ONLY kill, move or note this turn. Use `mcp({ server: "plurnk", tool: "kill", arguments: { path: "log:///..." } })` to retire `log:///` items.',
+            message: 'Context exceeds budget; new `read` and `find` bodies fail `413` until `log:///` items are retired with `mcp({ server: "plurnk", tool: "kill", aside: "...", arguments: { path: "log:///..." } })` or moved.',
         },
         {
             source: "engine:log",
@@ -1665,7 +1665,7 @@ test("{§operation-results} {§tokenomics} over-budget curation mandate and inli
         },
     ]);
     assert.equal(out, [
-        '> [!WARNING]\n> Context exceeds budget. YOU MUST ONLY kill, move or note this turn. Use `mcp({ server: "plurnk", tool: "kill", arguments: { path: "log:///..." } })` to retire `log:///` items. [budget_exceeded]',
+        '> [!WARNING]\n> Context exceeds budget; new `read` and `find` bodies fail `413` until `log:///` items are retired with `mcp({ server: "plurnk", tool: "kill", aside: "...", arguments: { path: "log:///..." } })` or moved. [budget_exceeded]',
         "> [!CAUTION]\n> kill log:///1/1/99/read -> 404: No log entry at 1/1/99. [log_entry_not_found]",
     ].join("\n\n"));
 });

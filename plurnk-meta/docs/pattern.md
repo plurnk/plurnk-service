@@ -6,7 +6,7 @@ Select text, JSON, XML/HTML, or symbol spans with literal, glob, regex, full-tex
 
 A `path` chooses resources; a `pattern` selects within the addressed channel with identical semantics across operations:
 - `find`: reports matching resources and match regions.
-- `read`: shows matching source lines and match locations (surrounding context displayed by `read` is not part of the match).
+- `read`: shows matching source lines and match locations (`region` marks each exact match span within the displayed context).
 - `edit`: replaces each selected span with literal `text` (`""` deletes; edits that break a validated JSON/XML/HTML/etc. format are rejected with `422 edit-format-invalid`).
 - `copy` / `move` / `kill`: copies, moves, or deletes the selected spans (multiple fragments concatenate in source order without separators).
 - Percent-encode path characters that collide with URI/glob syntax in `file:///` or relative paths (`#` as `%23`, `%` as `%25`, `\` as `%5C`).
@@ -46,7 +46,7 @@ For source `const first = connect(); const second = connect();`:
 | `<root><item id="old">A</item><other>B</other></root>` | `{"path": "items.xml", "pattern": "//item/@id", "text": "new"}` | `<root><item id="new">A</item><other>B</other></root>` (`//item/@id` selects `old` inside `id="old"`; `kill` empties the value to `id=""`) |
 | `<root><item>A</item><other>B</other></root>` | `{"path": "items.xml", "pattern": "//item/text()", "text": "C"}` | `<root><item>C</item><other>B</other></root>` (`//item/text()` selects direct text nodes) |
 | `<root><item>A</item><other>B</other></root>` | `{"path": "items.xml", "pattern": "//item", "text": "<label>C</label>"}` | `<root><label>C</label><other>B</other></root>` (`//item` selects the whole element) |
-| `{"host":"old","port":80}` | `{"path": "settings.json", "pattern": "$.host", "text": "\"new\""}` | `{"host":"new","port":80}` (`$.host` selects `"old"` with quotes; unquoted `"text": "new"` breaks JSON and is rejected `422 edit-format-invalid`) |
+| `{"host":"old","port":80}` | `{"path": "settings.json", "pattern": "$.host", "text": "\"new\""}` | `{"host":"new","port":80}` (`$.host` selects `"old"` with quotes; on string slices, non-JSON `text` is auto-quoted as a string, while malformed JSON on non-string nodes fails `422 edit-format-invalid`) |
 
 The selected value includes its original quotes and escapes, not the property name or colon. The replacement `text` is literal source text: `"text": "null"` assigns JSON `null`, while `"text": "\"null\""` assigns the string `"null"`. In arrays, `$[0]` selects the element value without adjacent commas; replace the containing array to add or remove elements structurally.
 

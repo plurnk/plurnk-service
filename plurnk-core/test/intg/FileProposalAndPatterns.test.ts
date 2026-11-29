@@ -25,7 +25,7 @@ import { join } from "node:path";
 import { Mock } from "@plurnk/plurnk-providers";
 import { hermeticGitEnv } from "../../src/core/git-env.ts";
 import { rpcCall, connect, withDaemon, runLoopToTerminal, subscribeNotifications, waitFor } from "./_rpc.ts";
-import { makeMockResponse, fixtureExecutors } from "./_mock.ts";
+import { makeMockResponse, mcpMockTurn, fixtureExecutors } from "./_mock.ts";
 import { PlurnkParser } from "@plurnk/plurnk-parser";
 import { createHash } from "node:crypto";
 import { type Db } from "../../src/core/Db.ts";
@@ -1647,5 +1647,116 @@ test("{§derivation-dedup-parallel} {§fs-write-surface}: file edit exceeding PL
         await rm(root, { recursive: true, force: true });
     }
 });
+
+test("{§op-methods-op-dispatch} {§parse-recovery} {§emission-history}: @hash in pattern normalizes to range and manifests canonical range in ops:// and assistant replay when matching an existing line anchor, falling through as pattern otherwise", async (t) => {
+    serverProposals(t, "accept");
+    const db = await openMigrated();
+    try {
+        await DEFAULT_MIMETYPES.ready();
+        const workspaceId = await insertWorkspace(db, `anchor-pattern-reno-${crypto.randomUUID()}`);
+        const sessionId = await insertSession(db, workspaceId, null, "editor");
+        const loopId = await insertLoop(db, sessionId, 1, "Edit anchored lines and CSS tokens.");
+        const engine = new Engine({ db, schemes: new SchemeRegistry(), mimetypes: DEFAULT_MIMETYPES });
+
+        const initialNotes = "alpha\nbeta\ngamma\ndelta";
+        const initialAnchors = LineAnchors.tokens("workspace:///notes.txt", initialNotes);
+        const betaAnchor = initialAnchors[1];
+        const afterBetaNotes = "alpha\nbeta-updated\ngamma\ndelta";
+        const afterBetaAnchors = LineAnchors.tokens("workspace:///notes.txt", afterBetaNotes);
+        const gammaAnchor = afterBetaAnchors[2];
+        const deltaAnchor = afterBetaAnchors[3];
+        const finalNotes = "alpha\nbeta-updated\ngamma-delta-merged";
+        const finalAnchors = LineAnchors.tokens("workspace:///notes.txt", finalNotes);
+
+        const provider = new Mock({
+            contextWindow: 100_000,
+            responses: [
+                mcpMockTurn([
+                    `await plurnk.edit({"path":"workspace:///notes.txt","text":${JSON.stringify(initialNotes)}});`,
+                    'await plurnk.read({"path":"workspace:///notes.txt","range":"1,-1"});',
+                    'await plurnk.edit({"path":"workspace:///styles.css","text":"@media screen { color: red; }"});',
+                ].join("\n\n")),
+                mcpMockTurn([
+                    `await plurnk.edit({"path":"workspace:///notes.txt","pattern":${JSON.stringify(betaAnchor)},"text":"beta-updated"});`,
+                    'await plurnk.read({"path":"workspace:///notes.txt","range":"1,-1"});',
+                    'await plurnk.edit({"path":"workspace:///styles.css","pattern":"@media","text":"@container"});',
+                    'await plurnk.edit({"path":"workspace:///styles.css","pattern":"@param","text":"unused"});',
+                ].join("\n\n")),
+                mcpMockTurn([
+                    `await plurnk.edit({"path":"workspace:///notes.txt","pattern":${JSON.stringify(`${gammaAnchor},${deltaAnchor}`)},"text":"gamma-delta-merged"});`,
+                ].join("\n\n")),
+                mcpMockTurn([
+                    `await plurnk.read({"path":"workspace:///notes.txt","pattern":${JSON.stringify(finalAnchors[2])}});`,
+                ].join("\n\n")),
+                mcpMockTurn('await plurnk.done({"text":"All anchor-in-pattern edits verified."});'),
+            ],
+        });
+
+        const settled = await engine.runLoop({
+            workspaceId,
+            sessionId,
+            loopId,
+            provider,
+            messages: [],
+            maxTurns: 8,
+        });
+        assert.equal(settled.result.status, 200);
+
+        const finalBody = await db.test_get_channel_by_pathname.get<{ content: string }>({ pathname: "/notes.txt", name: "body" });
+        assert.equal(finalBody?.content, finalNotes, "both single and span @hash-in-pattern edits replaced the anchored lines");
+
+        const cssBody = await db.test_get_channel_by_pathname.get<{ content: string }>({ pathname: "/styles.css", name: "body" });
+        assert.equal(cssBody?.content, "@container screen { color: red; }", "non-anchor @media fell through as a literal pattern edit");
+
+        // Packet sent on the final turn (received[4]) carries assistant toolCalls replay from earlier turns.
+        const finalPacketMessages = provider.received[4];
+        const assistantToolCalls = finalPacketMessages
+            .filter((m) => m.role === "assistant")
+            .flatMap((m) => (m.toolCalls ?? []).map((c) => c.arguments));
+
+        assert.ok(
+            assistantToolCalls.some((call) =>
+                isRecordWithArgs(call, "edit", { path: "workspace:///notes.txt", range: betaAnchor, text: "beta-updated" })),
+            `single @hash in pattern manifests in assistant replay as canonical range call: ${JSON.stringify(assistantToolCalls)}`,
+        );
+        assert.ok(
+            assistantToolCalls.some((call) =>
+                isRecordWithArgs(call, "edit", { path: "workspace:///notes.txt", range: `${gammaAnchor},${deltaAnchor}`, text: "gamma-delta-merged" })),
+            `span @hash1,@hash2 in pattern manifests in assistant replay as canonical range call: ${JSON.stringify(assistantToolCalls)}`,
+        );
+        assert.ok(
+            assistantToolCalls.some((call) =>
+                isRecordWithArgs(call, "edit", { path: "workspace:///styles.css", pattern: "@media", text: "@container" })),
+            "non-anchor @media retains pattern in assistant replay",
+        );
+        assert.ok(
+            assistantToolCalls.some((call) =>
+                isRecordWithArgs(call, "read", { path: "workspace:///notes.txt", range: finalAnchors[2] })),
+            "@hash in read pattern manifests in assistant replay as canonical range call",
+        );
+
+        const opsSources = await db.test_turn_sources.all<{ kind: string; content: string }>({ session_id: sessionId });
+        const opsTexts = opsSources.filter((s) => s.kind === "ops").map((s) => s.content).join("\n");
+        assert.match(opsTexts, new RegExp(`"range":\\s*${JSON.stringify(betaAnchor)}`, "u"), "ops:// records canonical range");
+        assert.doesNotMatch(opsTexts, new RegExp(`"pattern":\\s*${JSON.stringify(betaAnchor)}`, "u"), "ops:// omits superseded pattern");
+    } finally {
+        await db.close();
+    }
 });
+});
+
+function isRecordWithArgs(
+    value: unknown,
+    tool: string,
+    expectedArgs: Readonly<Record<string, string>>,
+): boolean {
+    if (typeof value !== "object" || value === null) return false;
+    const rec = value as Record<string, unknown>;
+    if (rec.server !== "plurnk" || rec.tool !== tool || typeof rec.arguments !== "object" || rec.arguments === null) {
+        return false;
+    }
+    const args = rec.arguments as Record<string, unknown>;
+    return Object.entries(expectedArgs).every(([k, v]) => args[k] === v)
+        && (Object.hasOwn(expectedArgs, "pattern") || !Object.hasOwn(args, "pattern"));
+}
 

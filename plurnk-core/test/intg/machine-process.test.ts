@@ -540,7 +540,7 @@ test("{§log-history-projection} {§operation-results} a KILL that worked never 
             assert.deepEqual(rows(afterCuration, "kill"), [], "neither 200 log KILLs nor stateless 404 log KILLs enter ## Log or tool-error replay");
             const notices3 = await noticesOf(3);
             assert.match(notices3, /200 kill \(log:\/\/\/1\/\*\*\/read\): Trimmed \d+ log entr(?:y|ies)\. \[log_curated\]/u);
-            assert.match(notices3, /200 kill \(log:\/\/\/1\/\*\*\/edit\): Retired 1 log entry\. \[log_curated\]/u);
+            assert.match(notices3, /200 kill \(log:\/\/\/1\/\*\*\/edit\): Retired 1 log entry \([^)]+\)\. \[log_curated\]/u);
             assert.match(notices3, /404 kill \(log:\/\/\/9\/9\/9\):/u, "missed log KILL surfaces once in Notices");
             assert.equal(row(afterCuration, "edit"), undefined, "the killed EDIT row is retired from the projection");
             const trimmed = rows(afterCuration, "read").find(({ logPath }) => logPath === "log:///1/2/4/read");
@@ -559,7 +559,7 @@ test("{§log-history-projection} {§operation-results} a KILL that worked never 
             ], "active stateful receipts stay in the cached prefix until curated");
             assert.equal(
                 await noticesOf(5),
-                "> [!NOTE]\n> Only note performed. If done, resolve Open Message(s) with done tool. [open_messages_unresolved]",
+                "> [!NOTE]\n> Only `note` performed; Open Messages remain unresolved (`mcp({ server: \"plurnk\", tool: \"done\", aside: \"...\", arguments: { text: \"...\" } })` resolves an Open Message). [open_messages_unresolved]",
             );
             const history = await db.test_log_entries_by_loop.all<{
                 op: string | null; pathname: string | null; scheme: string | null;

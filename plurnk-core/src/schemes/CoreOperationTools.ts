@@ -53,7 +53,7 @@ const CORE_OPERATION_SPECS: readonly CoreOperationToolSpec[] = [
                 text: { type: "string", description: "Conclusion, finding, or plan to persist across turns." },
             },
             examples: [
-                { text: "Collector.delete skips fast-delete when signals exist." },
+                { text: "example.ts line 42 returns null on an empty input." },
             ],
         },
         details: "Each note records an immutable `note://<session>/<loop>/<turn>/<item>` source and an active `log:///<loop>/<turn>/<item>/note` row; `kill` on `log:///<loop>/<turn>/<item>` curates the active log row.",
@@ -102,7 +102,7 @@ const CORE_OPERATION_SPECS: readonly CoreOperationToolSpec[] = [
     {
         op: "edit",
         target: "edit",
-        summary: "Create a file or entry, or edit existing text by pattern or inclusive line range (\"@a1b2c\", \"@a1b2c,@d3e4f\", \"1,-1\", \"0\" to prepend, \"-1\" to append). Prefer pattern replacement or @hash anchors to avoid stale targets.",
+        summary: "Create a file or entry, or replace text by pattern or range (\"@a1b2c\" from read's N<@hash> gutter, \"@a1b2c,@d3e4f\", \"@a1b2c,1,@a1b2c,3\" [SC,EC), \"1,-1\", \"0\" prepend, \"-1\" append).",
         inputSchema: {
             type: "object",
             additionalProperties: false,
@@ -111,7 +111,7 @@ const CORE_OPERATION_SPECS: readonly CoreOperationToolSpec[] = [
                 path: { type: "string", minLength: 1, description: "Project path, in-database URI (`workspace:///...` or `session://<name>/...`), or glob/extglob." },
                 range: {
                     type: "string",
-                    description: "1-based inclusive line or Unicode code-point column scope: `@a1b2c` or `42` (replace that single line, from read's `1<@a1b2c>` prefix on editable entries or 1-based line number); `@a1b2c,@d3e4f` or `42,50` (inclusive line span — replaces both boundary lines and everything between; `1,-1` replaces the whole entry); `@a1b2c,5,@a1b2c,8` or `42,5,42,8` (column span [SC, EC), e.g. `bar` in `foo bar baz`); `@a1b2c,1,@a1b2c,1` or `42,1,42,1` (zero-width insert strictly before that line — never after; to add lines after `@a1b2c`, replace `@a1b2c` with that line followed by the new lines); `0` / `-1` (insert line(s) before first / after last line; trailing newline optional).",
+                    description: "1-based inclusive line or Unicode code-point column scope: `@a1b2c` or `42` (replace that single line, from read's `1<@a1b2c>` prefix on editable entries or 1-based line number); `@a1b2c,@d3e4f` or `42,50` (inclusive line span — replaces both boundary lines and everything between; `1,-1` replaces the whole entry); `@a1b2c,5,@a1b2c,8` or `42,5,42,8` (column span [SC, EC), e.g. `bar` in `foo bar baz`); `@a1b2c,1,@a1b2c,1` or `42,1,42,1` (zero-width whole-line insert before that line); `0` / `-1` (insert line(s) before first / after last line; trailing newline optional).",
                 },
                 pattern: { type: "string", description: "Pattern whose matches are replaced by text (see skill://plurnk/pattern.md)." },
                 text: { type: "string", description: "Literal replacement text or file content (empty string deletes)." },
@@ -124,7 +124,7 @@ const CORE_OPERATION_SPECS: readonly CoreOperationToolSpec[] = [
                 { path: "src/**/*.js", pattern: "/foo/", text: "bar" },
             ],
         },
-        details: "",
+        details: "Read prefixes editable lines with an N<@a1b2c> gutter (read-only lines with N:); line and column numbers start at 1 immediately after >.",
     },
     {
         op: "copy",
@@ -139,6 +139,7 @@ const CORE_OPERATION_SPECS: readonly CoreOperationToolSpec[] = [
                 to: { ...SELECTION_ENDPOINT_SCHEMA, description: "Destination path or selection ({ path, range?, pattern?, headers? })." },
             },
             examples: [
+                { from: "source.txt", to: "copy.txt" },
                 { from: "exec:///sh/ab3d5678", to: "build.log" },
             ],
         },
@@ -147,7 +148,7 @@ const CORE_OPERATION_SPECS: readonly CoreOperationToolSpec[] = [
     {
         op: "move",
         target: "move",
-        summary: "Move files, entries, streams, or text regions.",
+        summary: "Move files, entries, curatable log:/// items, or text regions.",
         inputSchema: {
             type: "object",
             additionalProperties: false,
@@ -186,7 +187,7 @@ const CORE_OPERATION_SPECS: readonly CoreOperationToolSpec[] = [
     {
         op: "work",
         target: "work",
-        summary: "Delegate a task to a child session (target: \"session://<name>\") with a fresh log.",
+        summary: "Delegate a task to a child session (\"session://<name>\") with a fresh log.",
         inputSchema: {
             type: "object",
             additionalProperties: false,
@@ -208,7 +209,7 @@ const CORE_OPERATION_SPECS: readonly CoreOperationToolSpec[] = [
     {
         op: "fork",
         target: "fork",
-        summary: "Delegate a task to a child session (target: \"session://<name>\") initialized with a copy of this session's log.",
+        summary: "Branch this session into a child session (\"session://<name>\") initialized with a copy of this session's log and scratch.",
         inputSchema: {
             type: "object",
             additionalProperties: false,

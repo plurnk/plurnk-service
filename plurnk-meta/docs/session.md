@@ -8,18 +8,18 @@ Coordinate sessions (`work`, `fork`, `send`, `wait`, `kill`, `done`, `fail`), re
 | --- | --- | --- |
 | `session://exampleSessionName` | Named session (authority-only: no path, query, or fragment) | `work`/`fork` create; `send` messages; `read` collects; `kill` terminates. |
 | `message://exampleSessionName/00` | Retained message | `read`/`find`/`copy` inspect; `send`/`done`/`fail` reply. Source is immutable. |
-| `ops://exampleSessionName/1` | Loop conclusion (`<session>/<loop>`) | `read`/`find`/`copy` inspect; source is immutable. |
-| `session://exampleSessionName/example.md` | In-database session scratch entry (not on disk) | Read and write from any session in the workspace (`kill` deletes the entry, not the session); project files on disk use plain relative paths. |
+| `ops://exampleSessionName/1` | Loop conclusion (`<session>/<loop>`; `<session>/<loop>/<turn>` reads one turn's operations) | `read`/`find`/`copy` inspect; source is immutable. |
+| `session://exampleSessionName/example.md` | In-database session scratch entry | Read and write from any session in the workspace (`kill` deletes that entry; `kill` on `session://<name>` cancels the session); project files on disk use plain relative paths. |
 | `session://exampleSessionName/AGENTS.md` | Session instruction sheet | Read automatically by `exampleSessionName` when created or updated. |
 | `persona://examplePersona/PERSONA.md` | Discovered persona role | `read`/`find` inspect; bind via `persona` on `work`/`fork` (or `copy` to `session://<name>/AGENTS.md`). |
-| `workspace:///example.md` | Shared in-database workspace entry (not on disk) | Read and write from any session in the workspace; project files on disk use plain relative paths. |
+| `workspace:///example.md` | Shared in-database workspace entry | Read and write from any session in the workspace; project files on disk use plain relative paths. |
 
 - **Channels & projections**: entries with a readable projection (HTML, notebooks) expose `#readable` (`text/markdown`) alongside the default source channel (`body`); `#readable` updates automatically on source writes.
 - **Media retention**: reading an image, PDF, or audio resource attaches the native media (captioned with its `log:///` coordinate) on supporting model routes until you `kill` that `read` log row.
 
 ## Delegation
 
-`work` starts a fresh log with the task prompt; `fork` copies your history and named scratch into the new session, then diverges. `send` to an existing session (`session://<name>`) delivers a follow-up task. Session names match `[A-Za-z0-9][A-Za-z0-9_-]{0,62}` (case-sensitive, authority-only `session://<name>` with no path or query; omit `target` on `work`/`fork` to auto-mint a name).
+`work` starts a fresh log with the task prompt; `fork` branches the calling session into a new child session (`target: "session://<name>"`), copying the caller's log and `session://<caller>/*` scratch entries into `session://<child>/*` before diverging. `send` to an existing session (`session://<name>`) delivers a follow-up task. Session names match `[A-Za-z0-9][A-Za-z0-9_-]{0,62}` (case-sensitive, authority-only `session://<name>` with no path or query; omit `target` on `work`/`fork` to auto-mint a name).
 
 - **Role & route options (`persona`, `model`, `effort`, `AGENTS.md`)**: pass `persona` (`"examplePersona"`), `model`, and/or `effort` on `work`/`fork` when creating a child session, and/or write custom instructions to `session://child/AGENTS.md` so the child's next turn reads them automatically.
 - **Parent visibility**: parents observe a direct child's mutations, messages, executor calls, and spawns in their own log without waking; child exploration and curation (`note`, `read`, `find`, `bare`, `wait`, log `kill`) stay local to the child.
@@ -33,7 +33,7 @@ Coordinate sessions (`work`, `fork`, `send`, `wait`, `kill`, `done`, `fail`), re
 | `read` `{"path": "session://child"}` | Collect the child's latest loop outcome (`425` while the child is still running). |
 | `kill` `{"path": "session://child"}` | Cancel the child session and its descendants (history remains readable; a later `send` starts a new loop). |
 
-`note` and successful curation do not require another observation turn before concluding.
+`note` and `kill` curation can accompany `done` or `fail` in the concluding turn.
 
 ## Messages
 
@@ -59,4 +59,4 @@ Coordinate sessions (`work`, `fork`, `send`, `wait`, `kill`, `done`, `fail`), re
 | `reasoning://<session>/<loop>/<turn>` | Provider reasoning (when exposed) or harness turn rationale. |
 | `note://<session>/<loop>/<turn>/<item>` | Literal `note` body (searchable via `find` and readable after log curation or `fork`). |
 
-`kill` on a `log:///` `read` row curates only the log projection, never the underlying turn source.
+`kill` on a `log:///` `read` row retires only the log projection; `ops://`, `reasoning://`, and `note://` remain readable.

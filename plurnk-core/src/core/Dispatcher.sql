@@ -49,3 +49,19 @@ WHERE session_id = $session_id AND kind = 'ambient';
 SELECT 1 AS pending FROM unobserved_session_completions
 WHERE session_id = $session_id
 LIMIT 1;
+
+-- PREP: engine_workspace_published_anchor_receipts
+-- {§op-methods-op-dispatch} {§parse-recovery}: match an `@hash` against every READ
+-- `$.lineAnchors` array and every mutation receipt's `$.effects[*].context` in the workspace.
+SELECT candidates.op AS op,
+       CAST(rx_c.content AS TEXT) AS rx
+FROM (
+    SELECT DISTINCT r.op AS op, r.rx_content_id AS content_id
+    FROM sessions s
+    JOIN log_entry_rows r ON r.session_id = s.id
+    WHERE s.workspace_id = $workspace_id
+      AND r.op IN ('read', 'edit', 'copy', 'move', 'kill')
+      AND r.mimetype_rx = 'application/json'
+) candidates
+JOIN contents rx_c ON rx_c.id = candidates.content_id
+WHERE instr(CAST(rx_c.content AS TEXT), $anchor) > 0;

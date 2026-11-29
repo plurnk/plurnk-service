@@ -1,5 +1,11 @@
 # @plurnk/plurnk-skills
 
+## 3.3.1
+
+### Patch Changes
+
+- Canonicalize `"alias"` in `source-required` recovery, trim duplicate `{}` summary prose, use shape-neutral placeholder examples, and align `skills.md` and `commit` diagnostics with affirmative mechanism phrasing (#1611).
+
 ## 3.3.0
 
 ### Minor Changes

@@ -1,5 +1,11 @@
 # @plurnk/plurnk-mcp
 
+## 5.2.1
+
+### Patch Changes
+
+- Trim duplicate `{}` summary prose and align `mcp.md` with affirmative mechanism phrasing (#1611).
+
 ## 5.2.0
 
 ### Minor Changes

@@ -268,7 +268,7 @@ export default class MembersFunctionality implements FunctionalityAdapter<never,
     readonly family = MEMBERS_FAMILY;
     readonly namespaceOwner = MEMBERS_OWNER;
     readonly scopes = ["workspace"] as const;
-    readonly summary = "List ({}) or manage file membership.";
+    readonly summary = "List or manage file membership.";
     readonly definitionSchema = DEFINITION;
     readonly aliasPattern = GLOB;
     readonly addressing: FunctionalityAddressing = {
@@ -498,7 +498,7 @@ export default class MembersFunctionality implements FunctionalityAdapter<never,
                 throw refuse("model-scope", 403, "The model may not change membership here: the members scope is none.", {
                     scope,
                     glob,
-                    recovery: "A client or operator definition can admit it; that is the user's to give: ask them.",
+                    recovery: "Only client or operator members definitions apply when PLURNK_SERVICE_MEMBERS_MODEL_SCOPE is none.",
                 });
             }
             if (rootPolicy.mode === "confined" && root !== null) {
@@ -517,7 +517,7 @@ export default class MembersFunctionality implements FunctionalityAdapter<never,
                 throw refuse("model-scope", 403, `The effective members scope '${scope}' does not admit '${glob}'.`, {
                     scope,
                     glob,
-                    recovery: "A client or operator definition can admit it; that is the user's to give: ask them.",
+                    recovery: "Name a path or glob inside the workspace project root, or admit outside-root paths via client or operator members definitions.",
                 });
             }
             admitted.set(glob, {

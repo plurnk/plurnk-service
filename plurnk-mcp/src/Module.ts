@@ -216,7 +216,7 @@ export default class Module implements DaemonModule<SetupSeam> {
             family: FAMILY,
             namespaceOwner: OWNER,
             scopes: ["service", "workspace"],
-            summary: "List ({}) or manage MCP servers.",
+            summary: "List or manage MCP servers.",
             aliasPattern: SERVER_NAME,
             definitionSchema: MCP_DEFINITION,
             example: { alias: "example-server", type: "stdio", command: "npx", args: ["-y", "example-mcp-server@1.0.0"] },

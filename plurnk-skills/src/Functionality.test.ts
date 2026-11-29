@@ -124,7 +124,7 @@ test("{§skills-module} invalid disabled definitions still fail validation; abse
         message: "PLURNK_SKILLS_review must contain a definition; use PLURNK_SKILLS_review_ENABLED=0 to disable a defined resource.",
     });
     assert.throws(() => serviceSkills({ ...base, PLURNK_SKILLS_review: JSON.stringify({ source: "https://forge.example/skills.git", commit: "a".repeat(40) }) }), {
-        message: "PLURNK_SKILLS_review: commit is service-recorded; configure a Git ref instead.",
+        message: "PLURNK_SKILLS_review: commit is service-recorded; configure a Git ref.",
     });
     for (const definition of [
         { source: "/srv/review", ref: "main" },
@@ -320,7 +320,7 @@ test("{§skills-hotload} {§skills-sources} {§skills-module} local folder prepa
     await assert.rejects(() => family.admit({ alias: "Bad_Name", source: skillDir }, { workspaceId: 1 }), /invalid/u);
     await assert.rejects(
         () => family.admit({ alias: "local-skill", source: skillDir, commit: "a".repeat(40) }, { workspaceId: 1 }),
-        /name a ref instead/u,
+        /pass ref to select a branch or tag/u,
     );
     await assert.rejects(
         () => family.admit({ alias: "local-skill" }, { workspaceId: 1 }),

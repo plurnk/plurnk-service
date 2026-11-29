@@ -1,6 +1,6 @@
 # members
 
-Membership is the only door to the project's files. What you can `edit` is `(tracked ∪ include ∪ created) − exclude`. When `PLURNK_MEMBERS_AUTO_ADD=1` (default), `find` lists unignored, unexcluded untracked files inside the project root as `untracked`, and reading or matching inside one proposes its admission as a member (`member_added` notice on acceptance).
+Membership is the only door to the project's files. What you can `edit` is `(tracked ∪ include ∪ created) − exclude`. When `PLURNK_MEMBERS_AUTO_ADD` is enabled, `find` lists unignored, unexcluded untracked files inside the project root as `untracked`, and reading or matching inside one proposes its admission as a member (`member_added` notice on acceptance).
 
 ## What makes a file visible
 

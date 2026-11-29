@@ -1060,7 +1060,7 @@ for (const [label, owner] of [
 
 test("{§operation-results}: the owner ring's refusal says why the tool is gone and what to do instead", () => {
     assert.equal(SessionOwners.UNATTENDED_RECOVERY,
-        "Nobody is present to answer. Decide from what you already have, or conclude stating what you could not resolve.");
+        "The session owner does not receive interactive questions; proceed from available context or conclude with done or fail.");
 });
 
 test("{§core-extension-composition} {§executor-policy} {§question-tool}: PLURNK_EXECS_ONLY='' disables host subprocess executors fail-closed while preserving FunctionalityManager and workspace MCP runtimes", async () => {

@@ -621,7 +621,7 @@ describe("note-continuity", () => {
 type Row = { op: string | null; origin: string };
 
 // {§operation-results} {§diagnostic-observation} — the card's command as the notice's directive, in callout form.
-const NOTICE = "> [!WARNING]\n> YOU SHOULD take at least one `note` each turn to record your conclusions, findings, and plans. The turn continued without a `note`. [continued_without_note]";
+const NOTICE = "> [!WARNING]\n> Record conclusions, findings, and plans with `note` alongside tool calls. The turn continued without a `note`. [continued_without_note]";
 
 const makeCrmEngine = async (db: Db, schemes = new SchemeRegistry()): Promise<{ engine: Engine; schemes: SchemeRegistry }> => {
     const base = await testExecutors();
@@ -803,7 +803,7 @@ test("{§operation-results} {§loop-completion}: a turn that emits DONE beside u
         assert.equal(first.status, 102);
         const final = await engine.runTurn({ ...context, provider, messages: [] });
         assert.equal(final.status, 200);
-        assert.equal(await noticesOf(db, final.turnId), '> [!NOTE]\n> All Open Work resolved, but 1 operation delivered unread log receipts. Submit `mcp({ server: "plurnk", tool: "done", arguments: { text: "" } })` if already finished. [results_pending]');
+        assert.equal(await noticesOf(db, final.turnId), '> [!NOTE]\n> All Open Work resolved; 1 operation delivered unread log receipts (`mcp({ server: "plurnk", tool: "done", aside: "...", arguments: { text: "" } })` concludes the loop). [results_pending]');
     } finally { await db.close(); }
 });
 

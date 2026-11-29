@@ -15,8 +15,8 @@ Surfaces run from least to most code and trust:
 - **An MCP server** (`.agents/mcp.json` or `mcp` tool on `plurnk`): when Plurnk calls external tools, resources, or prompts from a `stdio` process or `streamable-http` endpoint without modifying the daemon (`{"discover": "<topic>"}` on `plurnk` `mcp` searches `PLURNK_MCP_REGISTRY_URL` up to `PLURNK_MCP_REGISTRY_LIMIT`; `mcp:///plurnk/mcp.json`).
 - **An ACP v2 client** (`/acp`): when an external application, IDE, or chat bridge drives sessions, prompts, and permission gates from outside the daemon.
 - **A notification consumer** (`GET /notifications`): when an external watcher subscribes to `DaemonNotification` SSE events (`loop/terminated`, `loop/interaction`, `notice/event`, ...).
-- **A `@plurnk/*` framework package** (`package.json#plurnk`): when adding a built-in runtime (`exec`), address scheme (`scheme`), media-type reader (`mimetype`), or model provider (`provider`) installed in the daemon's own `node_modules` at startup (never loaded from a project directory; `PLURNK_EXTENSIONS_TRUSTED_ONLY` restricts imports to `@plurnk/plurnk-service`'s root manifest).
-- **A `DaemonModule`** (`@plurnk/plurnk-modules`): when composing a first-party functionality family, listener mount, or lifecycle observer statically in `@plurnk/plurnk-service` (`ServiceModules`; never discovered dynamically from a project directory or `node_modules`).
+- **A `@plurnk/*` framework package** (`package.json#plurnk`): when adding a built-in runtime (`exec`), address scheme (`scheme`), media-type reader (`mimetype`), or model provider (`provider`) discovered exclusively from the daemon's own `node_modules` at startup (`PLURNK_EXTENSIONS_TRUSTED_ONLY` restricts imports to `@plurnk/plurnk-service`'s root manifest).
+- **A `DaemonModule`** (`@plurnk/plurnk-modules`): when composing a first-party functionality family, listener mount, or lifecycle observer statically in `@plurnk/plurnk-service` (`ServiceModules`).
 
 ## Surfaces and wire shapes
 

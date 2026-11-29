@@ -1,5 +1,11 @@
 # @plurnk/plurnk-meta
 
+## 4.1.1
+
+### Patch Changes
+
+- Clarify `session://` scratch copying on self-branching `fork`, `ops://` conclusion vs. turn-program addressing, JSONPath string-slice auto-quoting vs. `422 edit-format-invalid` in `pattern.md`, and affirmative mechanism phrasing across `SKILL.md`, `extensibility.md`, `session.md`, and `pattern.md` (#1611).
+
 ## 4.1.0
 
 ### Minor Changes
