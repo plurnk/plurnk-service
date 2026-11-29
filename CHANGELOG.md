@@ -8,6 +8,29 @@ Issue numbers (`#N`) reference our private development forge rather than public
 GitHub issues — our apologies for the opaque provenance; open public bug reports
 and questions on [GitHub issues](https://github.com/plurnk/plurnk-service/issues).
 
+## 10.0.1 — 2026-11-29
+
+Fixes:
+
+- core: keep 4-part column coordinates out of edit summary (#1611)
+- core: exclude Turn-1 init from largest and clarify edit/done/fail summaries (#1609)
+- core: warn once on open-message and Turn-1 kills and narrow bulk kill examples (#1609)
+- core: spell kill in budget_exceeded, omit \_plurnk refs from largest, clarify edit (#1609)
+- core: scope PLURNK_EXECS\_* to host exec packages and preserve module runtimes (#1608)
+- core: suggest empty text: "" in unread-receipts done notice (#1603)
+
+Refactors:
+
+- core: calm notices, truthful schemas, and @hash pattern RENO (#1611)
+
+Documentation:
+
+- changelog: regenerate root changelog and lock plurnk-web for v10.0.0 (#1599)
+
+Reverts:
+
+- core: restore clean v10.0.0 edit/done/fail summaries for modelcomm baseline (#1609)
+
 ## 10.0.0 — 2026-11-27
 
 Features:
@@ -323,10 +346,10 @@ Fixes:
 - core: surface heavy log outliers on large-window budgets (#1454)
 - build: inline packed sourcemaps and point bugs.url at GitHub (#1451)
 - meta: add recipes chapter summary and align Turn-0 catalog test (#1448)
-- core: eliminate LoopDocs _plurnk churn and transient card ENOENTs (#1442)
-- acp: honor _meta.plurnk.interactive and tools on owner registration (#0)
+- core: eliminate LoopDocs \_plurnk churn and transient card ENOENTs (#1442)
+- acp: honor \_meta.plurnk.interactive and tools on owner registration (#0)
 - acp: reset SessionTranslator replay state and bump plurnk-modules 4.2.0 (#1439)
-- acp: select workspace by projectRoot and emit _plurnk_telemetry (#1436)
+- acp: select workspace by projectRoot and emit \_plurnk_telemetry (#1436)
 - acp: suppress internal log noise, project outside as thought, and isolate principals (#1436)
 - acp: import isRecord in Module.ts for peer voice guard (#1436)
 - acp: inline message chunks, single prompt chunk, and multi-principal scoping (#1436)
@@ -565,7 +588,7 @@ Documentation:
 
 Features:
 
-- core: split plurnk_* families and introduce plurnk:// and mcp:// (#1352, #1353)
+- core: split plurnk\_* families and introduce plurnk:// and mcp:// (#1352, #1353)
 - parser: recover native WAIT tool calls, comma-separated regex lists, and target lists (#1354)
 - core: load .env.local above .env in XDG config (#1351)
 - core: support AGENTS.local.md across policy roots and subtrees (#1350)
@@ -953,7 +976,7 @@ Breaking:
 - an observed delegation is a subagent run of the call that opened it (#1141)
 - core: every obligation records its opener; a call is answered by its discharge (#1141)
 - the client types need no Node; the application port is its own entry (#1137)
-- core: migration 30 moves client workers into _plurnk; only a model worker starts one (#1132)
+- core: migration 30 moves client workers into \_plurnk; only a model worker starts one (#1132)
 - core: a person's client operations journal in the runtime worker; client workers go (#1132)
 - a thread names its worker, which only an act addressed to it creates (#1134)
 - LOOK is retired; a thread names a worker, and the coined conversation is gone (#1133)
@@ -1220,7 +1243,7 @@ Reverts:
 
 Features:
 
-- core: a PLURNK_* key the operator's file sets and no package declares is named (#1040)
+- core: a PLURNK\_* key the operator's file sets and no package declares is named (#1040)
 - digest: the worker summary measures the room against the provider's count (#1036)
 - a2a: a Context is one conversation worker and each Task one of its loops (#1034)
 - core: offer question only to workers whose owner would receive it (#1022)
@@ -2119,7 +2142,7 @@ Performance:
 Refactors:
 
 - contracts: retire reserved worker names; plurnk mints freely (#660)
-- core: the runtime actor is named _plurnk and found by origin (#660)
+- core: the runtime actor is named \_plurnk and found by origin (#660)
 - core: executions dispatch by runtime tag; the EXEC name is gone (#659)
 - contracts: an execution is its runtime fence, never an EXEC op (#659)
 - types: narrow instead of assert where the guard exists (#638)
@@ -2327,7 +2350,7 @@ Refactors:
 - lifecycle: derive turn disposition from TASK inventory (#578)
 - language: carry task inventory on NEXT and WAIT (#578)
 - language: adopt executable fences and native dispositions (#578)
-- lane: move every taught and tested lane from 0 to _ (#515)
+- lane: move every taught and tested lane from 0 to \_ (#515)
 - packet: retire Resources and repair reference maintenance (#576)
 - skills: compose the Plurnk configuration tree (#569)
 - exec: restore tool-owned invocation metadata (#569)
