@@ -977,6 +977,22 @@ test("{§op-shapes} {§matcher-prefix-claims} {§parse-recovery} {§whitespace-c
         assert.equal(Validator.validatePlurnkStatement(missing).valid, false);
         assert.equal(Validator.validatePlurnkStatement({ ...missing, body: "Do the assigned work" }).valid, true);
     }
+    assert.equal(
+        Validator.validatePlurnkStatement({
+            ...baseFields("fork"),
+            body: "Branch from scout",
+            from: urlTarget("session://scout", "session", "scout", ""),
+        }).valid,
+        true,
+    );
+    assert.equal(
+        Validator.validatePlurnkStatement({
+            ...baseFields("work"),
+            body: "Work has no donor",
+            from: urlTarget("session://scout", "session", "scout", ""),
+        }).valid,
+        false,
+    );
 
     assert.equal(Validator.validatePlurnkStatement({ ...baseFields("wait"), body: null, seconds: 30 }).valid, true);
     assert.equal(Validator.validatePlurnkStatement({ ...execFields(), runtime: "js", target: { kind: "local", raw: "tool.py" }, lineMarker: { marks: [60, 5] } }).valid, true);
