@@ -508,12 +508,12 @@ test("{§functionality-model-projection} {§tools-resource-materialization} rend
     );
     assert.match(
         indexDoc.content,
-        /^`edit` `\{"path": ""\}` — Create a file or entry, or replace text by pattern or range \("@a1b2c" from read's N<@hash> gutter, "@a1b2c,@d3e4f", "@a1b2c,1,@a1b2c,3" \[SC,EC\), "1,-1", "0" prepend, "-1" append\)\./m,
+        /^`edit` `\{"path": ""\}` — Create a file or entry, or edit existing text by pattern or inclusive line range \("@a1b2c" from read's N<@hash> gutter, "@a1b2c,@d3e4f", "1,-1", "0" to prepend, "-1" to append\)\. Prefer pattern replacement or @hash anchors to avoid stale targets\./m,
     );
     assert.doesNotMatch(
         indexDoc.content,
-        /@a1b2c,1,@a1b2c,1/,
-        "zero-width insert-before stays in edit.json rather than the 1-line server summary",
+        /@a1b2c,1,@a1b2c,1|\[SC,EC\)|@a1b2c,1,@a1b2c,3/,
+        "4-coordinate column and zero-width insert ranges stay in edit.json rather than the 1-line server summary",
     );
     assert.doesNotMatch(indexDoc.content, /Schema: mcp:\/\/\/plurnk\//);
     assert.doesNotMatch(indexDoc.content, /plurnk\.\w+\(/, "mcp:///plurnk.md contains zero call-syntax examples");
