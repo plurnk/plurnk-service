@@ -616,6 +616,7 @@ export class BrowserOAuthClient {
     #notifyListeners(broadcast = false): void {
         if (broadcast && this.#channel !== null) {
             try {
+                // oxlint-disable-next-line unicorn/require-post-message-target-origin -- BroadcastChannel.postMessage is same-origin by specification and takes one argument
                 this.#channel.postMessage("grant-changed");
             } catch {
                 /* BroadcastChannel closed */
