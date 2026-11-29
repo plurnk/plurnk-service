@@ -286,6 +286,10 @@ export class OpenWorkCoordinator {
         return this.#seam !== null;
     }
 
+    get activeSamples(): number {
+        return this.#pending.size;
+    }
+
     attachSeam(seam: StartSeam): void {
         if (this.#seam === seam) return;
         this.#unsubscribe?.();

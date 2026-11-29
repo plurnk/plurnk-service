@@ -1296,3 +1296,61 @@ test("{§mcp-skills} workspace.mcp.skills lists, verifies, and fetches static an
         await h.module.stop();
     }
 });
+
+test("{§mcp-module} module quiescence reports mcp:active on in-flight tool calls and mcp:resident on Open Work servers", async (t) => {
+    const toolEntered = Promise.withResolvers<void>();
+    const releaseTool = Promise.withResolvers<void>();
+    const server = new McpServer({ name: "quiescence-srv", version: "1.0.0" });
+    server.registerTool(
+        "slow_echo",
+        { inputSchema: z.object({ msg: z.string() }) },
+        async ({ msg }) => {
+            toolEntered.resolve();
+            await releaseTool.promise;
+            return { content: [{ type: "text", text: msg }] };
+        },
+    );
+    const handler = createMcpHandler(() => server);
+    t.after(() => handler.close());
+    const served = await serveMcpHttp(t, handler);
+
+    const h = harness();
+    await h.setup();
+    try {
+        assert.deepEqual(h.module.quiescence(), { blockers: [] });
+
+        const nonResident = httpServer("slow-srv", served.url);
+        const prepared = await h.lane(1, new Map([["slow-srv", nonResident]]));
+        assert.deepEqual(h.module.quiescence(), { blockers: [] }, "connected non-resident server is quiescent when idle");
+
+        const executor = prepared.runtimes.find((r) => r.decl.name === "slow-srv")!.executor;
+        const inFlight = executor.run({
+            runtime: "slow-srv",
+            target: "slow_echo",
+            body: JSON.stringify({ msg: "hold" }),
+            signal: new AbortController().signal,
+            write: () => {},
+            setState: () => {},
+            emit: () => {},
+            interact: async () => ({ action: "cancel" }),
+            entry: async () => "/slow-srv/1",
+        } as unknown as Parameters<typeof executor.run>[0]);
+        await toolEntered.promise;
+        assert.deepEqual(h.module.quiescence(), { blockers: ["mcp:active"] });
+
+        releaseTool.resolve();
+        await inFlight;
+        assert.deepEqual(h.module.quiescence(), { blockers: [] });
+
+        const residentDef: McpServerDefinition = {
+            ...httpServer("resident-srv", served.url),
+            plurnkSession: "inbox",
+        };
+        await h.lane(1, new Map([["resident-srv", residentDef]]));
+        assert.deepEqual(h.module.quiescence(), { blockers: ["mcp:resident"] });
+    } finally {
+        releaseTool.resolve();
+        await h.teardown(1);
+        await h.module.stop();
+    }
+});

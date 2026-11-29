@@ -11,7 +11,7 @@ import type {
 } from "@modelcontextprotocol/server";
 import { Problems, admitBrowserOrigin, isRecord } from "@plurnk/plurnk-contracts";
 import { InFlightTracker, writeHttpProblem, type ApplicationPort } from "@plurnk/plurnk-contracts/port";
-import type { DaemonModule } from "@plurnk/plurnk-modules";
+import type { DaemonModule, ModuleQuiescence } from "@plurnk/plurnk-modules";
 import { allowOrigin as readAllowOrigin } from "./config.ts";
 import {
     MCP_SERVER_SUBSCRIBED_EVENTS,
@@ -116,6 +116,12 @@ export default class McpServerModule implements DaemonModule<never> {
             }) ?? null;
         seam.registerHttpRoute("/mcp", (req, res) => this.#inFlight.track(this.#route(req, res)));
         this.#activated = true;
+    }
+
+    // {§mcp-http-server} — active `/mcp` HTTP requests and open SSE subscription streams.
+    quiescence(): ModuleQuiescence {
+        const connected = this.#activeExchanges.size > 0 || this.#inFlight.size > 0;
+        return { blockers: connected ? ["mcp:connected"] : [] };
     }
 
     stop(): void {

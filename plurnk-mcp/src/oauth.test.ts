@@ -178,12 +178,14 @@ test("{§mcp-host-composition} a signed-in grant that lapses mid-run keeps its a
         const started = await h.action(1, "workspace.mcp.oauth.begin", {
             alias: "oauth", redirectUrl: "http://127.0.0.1:54321/callback",
         }) as { authorization: { url: string } };
+        assert.deepEqual(h.module.quiescence(), { blockers: ["oauth:pending"] });
         const callback = new URL("http://127.0.0.1:54321/callback");
         callback.searchParams.set("code", "fixture-code");
         callback.searchParams.set("state", new URL(started.authorization.url).searchParams.get("state")!);
         callback.searchParams.set("iss", origin);
         await h.action(1, "workspace.mcp.oauth.complete", { alias: "oauth", callbackUrl: callback.href });
         await h.settleRefreshes();
+        assert.deepEqual(h.module.quiescence(), { blockers: [] });
     };
     try {
         await h.lane(1, new Map([["oauth", definition]]));
@@ -1170,12 +1172,14 @@ test("{§oauth-continuation} {§functionality-coordinator} daemon-wide service.m
             redirectUrl,
         }) as { status: number; authorization: { url: string } };
         assert.equal(started.status, 202);
+        assert.deepEqual(h.module.quiescence(), { blockers: ["oauth:pending"] });
         const callback = fixtureCallback(redirectUrl, started.authorization.url, origin);
         const completed = await h.serviceAction("service.mcp.oauth.complete", {
             alias: "shared-oauth",
             callbackUrl: callback,
         }) as { status: number };
         assert.equal(completed.status, 202);
+        assert.deepEqual(h.module.quiescence(), { blockers: [] });
         await h.settleRefreshes();
 
         // Encrypted grant lives under serviceStateDirectory (never inside workspace 1's directory).

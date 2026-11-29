@@ -26,7 +26,7 @@ import {
 } from "@plurnk/plurnk-contracts";
 import type { RuntimeRegistration } from "@plurnk/plurnk-execs";
 import type { RuntimeSchemeFacet } from "@plurnk/plurnk-schemes";
-import type { ContainedConfiguration, DaemonModule, FunctionalitySeam, ModuleSetupSeam } from "@plurnk/plurnk-modules";
+import type { ContainedConfiguration, DaemonModule, FunctionalitySeam, ModuleQuiescence, ModuleSetupSeam } from "@plurnk/plurnk-modules";
 import { ConfigurationError, isPublicUrl } from "@plurnk/plurnk-meta";
 
 import type ServerConnection from "./client.ts";
@@ -1825,6 +1825,25 @@ export default class Module implements DaemonModule<SetupSeam> {
         this.#dirty.delete(key);
         clearTimeout(this.#refreshTimers.get(key));
         this.#refreshTimers.delete(key);
+    }
+
+    // {§mcp-module} — active outbound/inbound MCP operations, resident Open Work servers, and pending PKCE sign-ins.
+    quiescence(): ModuleQuiescence {
+        const blockers: string[] = [];
+        const hasActiveRequests =
+            [...this.#connections].some((connection) => connection.activeRequests > 0)
+            || this.#openWork.activeSamples > 0
+            || this.#refreshTimers.size > 0;
+        if (hasActiveRequests) {
+            blockers.push("mcp:active");
+        }
+        if (this.#residentLeases.size > 0) {
+            blockers.push("mcp:resident");
+        }
+        if (this.#pending.size > 0 || this.#servicePending.size > 0 || this.#authorizing.size > 0) {
+            blockers.push("oauth:pending");
+        }
+        return { blockers };
     }
 
     stop(): Promise<void> {
