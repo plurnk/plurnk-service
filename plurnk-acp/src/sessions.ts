@@ -7,7 +7,9 @@ import {
     type AgentContext,
     type AuthAccount,
     type AuthStatusResponse,
+    type BackgroundWork,
     type SessionUpdate,
+    type Usage,
 } from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import {
     Problems,
@@ -21,8 +23,11 @@ import {
     type ProposalProjection,
 } from "@plurnk/plurnk-contracts";
 import type { ApplicationPort } from "@plurnk/plurnk-contracts/port";
+import type { ProviderAccounting } from "@plurnk/plurnk-providers";
 import type { AcpDescendantState } from "./client.ts";
-import SessionTranslator from "./SessionTranslator.ts";
+import SessionTranslator, { terminalIdForEntry } from "./SessionTranslator.ts";
+
+type StreamProjectionItem = Awaited<ReturnType<ApplicationPort["readStreams"]>>[number];
 
 export const OWNER_ADDRESS = "acp://operator";
 
@@ -35,6 +40,8 @@ export interface BoundSession {
     readonly sessionId: number;
     readonly sessionName: string;
     readonly translator: SessionTranslator;
+    background: BackgroundWork[];
+    foregroundState: "idle" | "running" | "requires_action";
     heldUpdates?: SessionUpdate[];
 }
 
@@ -117,6 +124,88 @@ export const buildSessionDescendants = (
                 ...interactions.filter((i) => i.sessionId === s.id),
             ],
         }));
+
+export const buildBackgroundWork = (
+    workspaceId: number,
+    sessionId: number,
+    streams: readonly StreamProjectionItem[],
+    workspaceSessions: readonly ApplicationSessionProjection[],
+    proposals: readonly ProposalProjection[] = [],
+    interactions: readonly ClientInteractionProjection[] = [],
+): BackgroundWork[] => {
+    const items: BackgroundWork[] = [];
+    for (const s of streams) {
+        if (s.target.startsWith("exec://")) {
+            items.push({
+                type: "terminal",
+                terminalId: terminalIdForEntry(s.entryId),
+                _meta: { plurnk: { ...s } },
+            });
+        } else if (
+            isSafeInteger(s.loopSeq) &&
+            isSafeInteger(s.turnSeq) &&
+            isSafeInteger(s.sequence)
+        ) {
+            items.push({
+                type: "tool_call",
+                toolCallId: `${s.loopSeq}/${s.turnSeq}/${s.sequence}`,
+                _meta: { plurnk: { ...s } },
+            });
+        } else {
+            items.push({
+                type: "terminal",
+                terminalId: terminalIdForEntry(s.entryId),
+                _meta: { plurnk: { ...s } },
+            });
+        }
+    }
+    for (const d of workspaceSessions) {
+        if (d.archivedAt !== null || !isDescendantSession(workspaceSessions, d.id, sessionId)) continue;
+        const hasGate =
+            proposals.some((p) => p.sessionId === d.id && p.disposition.decision === "review") ||
+            interactions.some((i) => i.sessionId === d.id);
+        const isActive =
+            hasGate ||
+            d.lifecycle === "running" ||
+            d.lifecycle === "queued" ||
+            d.lifecycle === "parked";
+        if (!isActive) continue;
+        items.push({
+            type: "subagent",
+            sessionId: formatSessionId(workspaceId, d.name),
+            _meta: {
+                plurnk: {
+                    id: d.id,
+                    name: d.name,
+                    parentSessionId: d.parentSessionId,
+                    kind: d.kind,
+                    lifecycle: d.lifecycle,
+                },
+            },
+        });
+    }
+    return items;
+};
+
+export const toAcpUsage = (
+    providerUsage: ProviderAccounting["usage"] | null | undefined,
+): Usage | null => {
+    if (providerUsage === null || providerUsage === undefined) return null;
+    const inputTokens = providerUsage.inputTokens ?? 0;
+    const outputTokens = providerUsage.outputTokens ?? 0;
+    const totalTokens = providerUsage.totalTokens ?? inputTokens + outputTokens;
+    const reasoningTokens = providerUsage.outputTokenDetails?.reasoningTokens ?? null;
+    const cacheReadTokens = providerUsage.inputTokenDetails?.cacheReadTokens ?? null;
+    const cacheWriteTokens = providerUsage.inputTokenDetails?.cacheWriteTokens ?? null;
+    return {
+        totalTokens,
+        inputTokens,
+        outputTokens,
+        ...(reasoningTokens === null ? {} : { thoughtTokens: reasoningTokens }),
+        ...(cacheReadTokens === null ? {} : { cachedReadTokens: cacheReadTokens }),
+        ...(cacheWriteTokens === null ? {} : { cachedWriteTokens: cacheWriteTokens }),
+    };
+};
 
 export const selectBoundSessionForTarget = (
     peer: AcpPeer,
@@ -360,7 +449,12 @@ export const toRequestError = (err: unknown): RequestError => {
     const problem = extractProblemFromError(err);
     if (problem !== null) {
         const slug = typeof problem.code === "string" ? problem.code : problem.type;
-        const code = problem.status === 404 ? -32002 : -32000;
+        const code =
+            problem.status === 404
+                ? -32002
+                : problem.type.endsWith("/cursor-invalid") || slug.endsWith("cursor-invalid")
+                  ? -32602
+                  : -32000;
         return new RequestError(code, `${problem.detail} (${slug})`, { ...problem, problem });
     }
     return RequestError.internalError(err instanceof Error ? { detail: err.message } : undefined);
@@ -424,6 +518,7 @@ export const extractPlurnkMeta = (meta: unknown): {
     readonly workspaceId?: number;
     readonly workspaceName?: string;
     readonly sessionName?: string;
+    readonly fromSession?: string;
     readonly reason?: string;
     readonly create?: boolean;
     readonly activate?: boolean;
@@ -462,6 +557,11 @@ export const extractPlurnkMeta = (meta: unknown): {
             : typeof p.name === "string" && p.name.trim().length > 0
                 ? p.name.trim()
                 : undefined;
+    const fromSession = typeof p.fromSession === "string" && p.fromSession.trim().length > 0
+        ? p.fromSession.trim()
+        : typeof p.from === "string" && p.from.trim().length > 0
+            ? p.from.trim()
+            : undefined;
     const reason = typeof p.reason === "string" && p.reason.trim().length > 0 ? p.reason.trim() : undefined;
     const create = typeof p.create === "boolean" ? p.create : undefined;
     const activate = typeof p.activate === "boolean" ? p.activate : undefined;
@@ -528,6 +628,7 @@ export const extractPlurnkMeta = (meta: unknown): {
         ...(workspaceId !== undefined ? { workspaceId } : {}),
         ...(workspaceName !== undefined ? { workspaceName } : {}),
         ...(sessionName !== undefined ? { sessionName } : {}),
+        ...(fromSession !== undefined ? { fromSession } : {}),
         ...(reason !== undefined ? { reason } : {}),
         ...(create !== undefined ? { create } : {}),
         ...(activate !== undefined ? { activate } : {}),
@@ -982,6 +1083,8 @@ export const resolveSessionBinding = async (
         sessionId: session.id,
         sessionName: session.name,
         translator,
+        background: existingBound?.background ?? [],
+        foregroundState: existingBound?.foregroundState ?? "idle",
     };
     peer.sessions.set(acpSessionId, bound);
     if (canonicalSessionId !== acpSessionId) {

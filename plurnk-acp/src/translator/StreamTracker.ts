@@ -33,6 +33,7 @@ export class StreamCorrelationTracker {
     readonly #concludedByTarget = new Map<string, ConcludedStreamTombstone>();
     readonly #emittedConfigurationNotices = new Set<string>();
     readonly #announcedSubagents = new Set<string>();
+    readonly #announcedCursors = new Set<string>();
 
     constructor(maxTombstones = 256) {
         this.#maxTombstones =
@@ -47,6 +48,7 @@ export class StreamCorrelationTracker {
         this.#concludedByTarget.clear();
         this.#emittedConfigurationNotices.clear();
         this.#announcedSubagents.clear();
+        this.#announcedCursors.clear();
     }
 
     resetForReplay(): void {
@@ -56,6 +58,7 @@ export class StreamCorrelationTracker {
         this.#concludedByEntryId.clear();
         this.#concludedByTarget.clear();
         this.#announcedSubagents.clear();
+        this.#announcedCursors.clear();
     }
 
     hasStreamedReasoning(turnKey: string): boolean {
@@ -76,6 +79,10 @@ export class StreamCorrelationTracker {
 
     rememberSubagent(referencedSessionId: string): boolean {
         return addBoundedSetEntry(this.#announcedSubagents, referencedSessionId);
+    }
+
+    rememberCursor(cursorId: string): boolean {
+        return addBoundedSetEntry(this.#announcedCursors, cursorId, 1024);
     }
 
     rememberActive(entryId: number, target: string, coordinate: string): void {

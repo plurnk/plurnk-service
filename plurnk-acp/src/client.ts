@@ -118,23 +118,6 @@ export interface AcpDescendantState {
     readonly gates: ReadonlyArray<ProposalProjection | ClientInteractionProjection>;
 }
 
-export interface AcpStreamState {
-    readonly entryId: number;
-    readonly sessionId: number;
-    readonly target: string;
-    readonly openedAt?: string;
-    readonly op?: string;
-    readonly aside?: string;
-    readonly loopSeq?: number;
-    readonly turnSeq?: number;
-    readonly sequence?: number;
-    readonly channels: ReadonlyArray<{
-        readonly channel: string;
-        readonly state: string;
-        readonly mimetype: string;
-    }>;
-}
-
 export interface AcpSpendState {
     readonly requests: number;
     readonly usage: ProviderAccounting["usage"];
@@ -190,7 +173,6 @@ export interface AcpSessionStatus {
     readonly claimedAt: number | null;
     readonly terminatedAt: number | null;
     readonly descendants: readonly AcpDescendantState[];
-    readonly streams: readonly AcpStreamState[];
     readonly spend: AcpSpendState;
     readonly inbox: readonly AcpInboxItem[];
     readonly openMessages?: readonly AcpInboxItem[];

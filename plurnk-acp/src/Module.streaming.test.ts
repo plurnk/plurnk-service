@@ -658,13 +658,14 @@ describe("{§acp-event-translation} plurnk-acp streaming & projection", { concur
             sessionId: 1,
             target: "gitea://1",
         });
-        assert.equal(concludedUpdates.length, 3);
+        assert.equal(concludedUpdates.length, 4);
         assert.equal(concludedUpdates[1]?.update.sessionUpdate, "tool_call_update");
         if (concludedUpdates[1]?.update.sessionUpdate === "tool_call_update") {
             assert.equal(concludedUpdates[1].update.toolCallId, "1/1/3");
             assert.equal(concludedUpdates[1].update.status, "completed");
         }
         assert.equal(concludedUpdates[2]?.update.sessionUpdate, "plan_update");
+        assert.equal(concludedUpdates[3]?.update.sessionUpdate, "cursor_update");
 
         // 2. Raced order: terminalConcluded (entries.id = 43, target = "exec:///sh/00000002") arrives BEFORE logEntry (log_entries.id = 501)
         const preConcluded = translator.terminalConcluded(43, 200, {

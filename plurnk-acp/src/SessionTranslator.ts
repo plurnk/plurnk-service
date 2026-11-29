@@ -1,6 +1,7 @@
 // {§acp-plurnk-metadata} {§acp-history-window} Pure standard ACP v2 projection from daemon events onto ACP v2 SessionUpdate notifications.
 
 import type {
+    CursorAnchor,
     SessionUpdate,
     ToolCallContent,
     ToolCallStatus,
@@ -117,6 +118,19 @@ export default class SessionTranslator {
     }): void {
         if (modes.reasoning !== undefined) this.#reasoningMode = modes.reasoning;
         if (modes.bodies !== undefined) this.#bodiesMode = modes.bodies;
+    }
+
+    #emitCursor(updates: AcpSessionUpdate[], cursorId: string, anchor: CursorAnchor): void {
+        if (!this.#streams.rememberCursor(cursorId)) return;
+        updates.push({
+            sessionId: this.#acpSessionId,
+            update: {
+                sessionUpdate: "cursor_update",
+                cursorId,
+                anchor,
+                capabilities: { fork: {} },
+            },
+        });
     }
 
     static coordinateOf(row: { readonly loopSeq?: unknown; readonly turnSeq?: unknown; readonly sequence?: unknown }): string {
@@ -364,6 +378,13 @@ export default class SessionTranslator {
                     },
                 },
             });
+            if (entry.state !== "proposed") {
+                this.#emitCursor(updates, `after:${coordinate}`, {
+                    type: "agent_message",
+                    messageId: coordinate,
+                    position: "after",
+                });
+            }
             return updates;
         }
 
@@ -400,6 +421,13 @@ export default class SessionTranslator {
                     _meta: { plurnk: opMeta },
                 },
             });
+            if (dischargeStatus === "completed" || dischargeStatus === "failed") {
+                this.#emitCursor(updates, `after:${coordinate}`, {
+                    type: "tool_call",
+                    toolCallId: targetCallId,
+                    position: "after",
+                });
+            }
             const nextPlanStatus: "in_progress" | "completed" | "cancelled" =
                 dischargeStatus === "completed"
                     ? "completed"
@@ -449,6 +477,11 @@ export default class SessionTranslator {
                     },
                 },
             });
+            this.#emitCursor(updates, `before:${coordinate}`, {
+                type: "user_message",
+                messageId,
+                position: "before",
+            });
             return updates;
         }
 
@@ -471,6 +504,11 @@ export default class SessionTranslator {
                         ...(contentBlocks.length === 0 ? {} : { content: contentBlocks }),
                         _meta: { plurnk: opMeta },
                     },
+                });
+                this.#emitCursor(updates, `after:${coordinate}`, {
+                    type: "tool_call",
+                    toolCallId: coordinate,
+                    position: "after",
                 });
                 return updates;
             }
@@ -668,6 +706,14 @@ export default class SessionTranslator {
                 );
             }
 
+            if (status === "completed" || status === "failed") {
+                this.#emitCursor(updates, `after:${coordinate}`, {
+                    type: "tool_call",
+                    toolCallId: coordinate,
+                    position: "after",
+                });
+            }
+
             const trimmedAside = comment === null ? "" : comment.trim();
             if (entry.origin === "model" && trimmedAside.length > 0 && !/^(?:fact|idea|plan)$/iu.test(trimmedAside)) {
                 const planMeta = {
@@ -779,6 +825,11 @@ export default class SessionTranslator {
         if (settledPlan !== null) {
             updates.push(settledPlan);
         }
+        this.#emitCursor(updates, `after:${toolCallId}`, {
+            type: "tool_call",
+            toolCallId,
+            position: "after",
+        });
         return updates;
     }
 

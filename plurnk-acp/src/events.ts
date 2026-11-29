@@ -31,6 +31,7 @@ import type SessionTranslator from "./SessionTranslator.ts";
 import { buildAvailableCommands } from "./session-commands.ts";
 import { buildConfigOptions, type SessionPolicyHint } from "./session-options.ts";
 import {
+    buildBackgroundWork,
     buildSessionDescendants,
     formatSessionId,
     isDescendantSession,
@@ -410,6 +411,89 @@ export const applyWorkspaceRenamed = (
     }
 };
 
+const syncSessionBackground = async (
+    seam: ApplicationPort,
+    peers: ReadonlySet<AcpPeer>,
+    notifyPeerSession: (peer: AcpPeer, sessionId: string, update: SessionUpdate) => void,
+    workspaceId: number,
+    sessionId: number,
+    options?: { readonly emitStateUpdate?: boolean },
+): Promise<void> => {
+    const boundTargets: Array<{ readonly peer: AcpPeer; readonly session: BoundSession }> = [];
+    for (const peer of peers) {
+        const visited = new Set<BoundSession>();
+        for (const session of peer.sessions.values()) {
+            if (visited.has(session)) continue;
+            visited.add(session);
+            if (session.workspaceId === workspaceId && session.sessionId === sessionId) {
+                boundTargets.push({ peer, session });
+            }
+        }
+    }
+    if (boundTargets.length === 0) return;
+    const [streams, workspaceSessions, proposals, interactions] = await Promise.all([
+        seam.readStreams({ workspaceId, sessionId }),
+        seam.listSessions(workspaceId),
+        seam.pendingProposals(workspaceId),
+        seam.pendingClientInteractions(workspaceId),
+    ]);
+    const nextBackground = buildBackgroundWork(
+        workspaceId,
+        sessionId,
+        streams,
+        workspaceSessions,
+        proposals,
+        interactions,
+    );
+    const nextJson = JSON.stringify(nextBackground);
+    for (const { peer, session } of boundTargets) {
+        if (!peers.has(peer)) continue;
+        const prevJson = JSON.stringify(session.background);
+        if (prevJson === nextJson) continue;
+        const prevSubagents = new Set<string>();
+        const prevTerminals = new Set<string>();
+        for (const item of session.background) {
+            if (item.type === "subagent" && typeof item.sessionId === "string") {
+                prevSubagents.add(item.sessionId);
+            } else if (item.type === "terminal" && typeof item.terminalId === "string") {
+                prevTerminals.add(item.terminalId);
+            }
+        }
+        session.background = [...nextBackground];
+        if (options?.emitStateUpdate === false) continue;
+        for (const bg of nextBackground) {
+            if (bg.type === "terminal" && typeof bg.terminalId === "string" && !prevTerminals.has(bg.terminalId)) {
+                const bgMeta = isRecord(bg._meta) ? bg._meta : undefined;
+                notifyPeerSession(peer, session.acpSessionId, {
+                    sessionUpdate: "terminal_update",
+                    terminalId: bg.terminalId,
+                    capabilities: { cancel: {} },
+                    ...(bgMeta !== undefined ? { _meta: bgMeta } : {}),
+                });
+            } else if (bg.type === "subagent" && typeof bg.sessionId === "string" && !prevSubagents.has(bg.sessionId)) {
+                const bgMeta = isRecord(bg._meta) ? bg._meta : undefined;
+                const plurnkRec = bgMeta !== undefined && isRecord(bgMeta.plurnk) ? bgMeta.plurnk : null;
+                const childName = typeof plurnkRec?.name === "string" ? plurnkRec.name : bg.sessionId;
+                notifyPeerSession(peer, session.acpSessionId, {
+                    sessionUpdate: "subagent_update",
+                    sessionId: bg.sessionId,
+                    title: childName,
+                    capabilities: { cancel: {} },
+                    state: { state: "running" },
+                    ...(bgMeta !== undefined ? { _meta: bgMeta } : {}),
+                });
+            }
+        }
+        const nextStateUpdate: SessionUpdate =
+            session.foregroundState === "running"
+                ? { sessionUpdate: "state_update", state: "running", background: nextBackground }
+                : session.foregroundState === "requires_action"
+                  ? { sessionUpdate: "state_update", state: "requires_action", background: nextBackground }
+                  : { sessionUpdate: "state_update", state: "idle", background: nextBackground };
+        notifyPeerSession(peer, session.acpSessionId, nextStateUpdate);
+    }
+};
+
 const handleLogEntryEvent = (
     ctx: DaemonEventDispatchContext,
     workspaceId: number,
@@ -427,6 +511,14 @@ const handleLogEntryEvent = (
     if (isLogEntryPayload(params)) {
         enqueueOrRunSessionEvent(ctx, workspaceId, sessionId, async () => {
             broadcastSessionUpdate(workspaceId, sessionId, (s) => s.translator.logEntry(params));
+            const entryAttrs = attrRecord(entryRec.attrs);
+            if (
+                typeof entryAttrs.stream === "string" ||
+                entryRec.op === "work" ||
+                entryRec.op === "fork"
+            ) {
+                await syncSessionBackground(seam, peers, notifyPeerSession, workspaceId, sessionId);
+            }
             if (
                 (entryRec.origin === "_plurnk" && entryRec.op === "send") ||
                 (entryRec.origin === "model" && (entryRec.op === "done" || entryRec.op === "fail"))
@@ -545,6 +637,9 @@ const handleLogEntryEvent = (
                             _meta: enrichedChildMeta,
                         });
                     }
+                    void syncSessionBackground(seam, peers, notifyPeerSession, workspaceId, session.sessionId).catch(
+                        () => undefined,
+                    );
                 }
             }
         });
@@ -585,7 +680,7 @@ export const dispatchDaemonEvent = (
                 ...(typeof params.sequence === "number" ? { sequence: params.sequence } : {}),
             };
             const streamOffsetPrefix = `${workspaceId}:${entryId}:`;
-            enqueueOrRunSessionEvent(ctx, workspaceId, sessionId, () => {
+            enqueueOrRunSessionEvent(ctx, workspaceId, sessionId, async () => {
                 for (const key of [...ctx.streamOffsets.keys()]) {
                     if (key.startsWith(streamOffsetPrefix)) {
                         ctx.streamOffsets.delete(key);
@@ -594,6 +689,7 @@ export const dispatchDaemonEvent = (
                 broadcastSessionUpdate(workspaceId, sessionId, (s) =>
                     s.translator.terminalConcluded(entryId, status, concludedMeta),
                 );
+                await syncSessionBackground(seam, peers, notifyPeerSession, workspaceId, sessionId);
             });
             break;
         }
@@ -602,6 +698,9 @@ export const dispatchDaemonEvent = (
             const sessionId = params.sessionId;
             gates.cancelSessionGates(workspaceId, sessionId);
             enqueueOrRunSessionEvent(ctx, workspaceId, sessionId, async () => {
+                await syncSessionBackground(seam, peers, notifyPeerSession, workspaceId, sessionId, {
+                    emitStateUpdate: false,
+                });
                 const [spend, rawInbox, rawOpenMessages] = await Promise.all([
                     seam.sessionAccounting({ workspaceId, sessionId }),
                     seam.readInbox({ workspaceId, sessionId }),
@@ -657,11 +756,12 @@ export const dispatchDaemonEvent = (
                             },
                         });
                         void Promise.all([
+                            syncSessionBackground(seam, peers, notifyPeerSession, workspaceId, session.sessionId),
                             seam.sessionAccounting({ workspaceId, sessionId: session.sessionId }),
                             seam.pendingProposals(workspaceId),
                             seam.pendingClientInteractions(workspaceId),
                         ])
-                            .then(([spend, proposals, interactions]) => {
+                            .then(([, spend, proposals, interactions]) => {
                                 notifyPeerSession(peer, session.acpSessionId, {
                                     sessionUpdate: "_plurnk_telemetry",
                                     _meta: {
@@ -999,6 +1099,9 @@ export const dispatchRuntimeStreamEvent = (
                     },
                 },
             ]);
+            enqueueOrRunSessionEvent(ctx, workspaceId, sessionId, async () => {
+                await syncSessionBackground(seam, peers, notifyPeerSession, workspaceId, sessionId);
+            });
             if (target === null || channel === null) break;
             const contentLength = typeof params.contentLength === "number" ? params.contentLength : 0;
             const offsetKey = `${workspaceId}:${entryId}:${channel}`;

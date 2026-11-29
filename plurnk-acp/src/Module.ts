@@ -405,15 +405,34 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
 
     #notifyPeerSession = (peer: AcpPeer, sessionId: string, update: SessionUpdate): void => {
         if (peer.client === null) return;
-        const heldTarget = peer.sessions.get(sessionId);
-        if (heldTarget?.heldUpdates !== undefined) {
-            heldTarget.heldUpdates.push(update);
+        const bound = peer.sessions.get(sessionId);
+        if (bound?.heldUpdates !== undefined) {
+            bound.heldUpdates.push(update);
             return;
+        }
+        let deliveredUpdate = update;
+        if (update.sessionUpdate === "state_update") {
+            if (bound !== undefined) {
+                if (
+                    update.state === "idle" ||
+                    update.state === "running" ||
+                    update.state === "requires_action"
+                ) {
+                    bound.foregroundState = update.state;
+                }
+                if (update.background === undefined) {
+                    deliveredUpdate = { ...update, background: bound.background };
+                } else if (Array.isArray(update.background)) {
+                    bound.background = [...update.background];
+                }
+            } else if (update.background === undefined) {
+                deliveredUpdate = { ...update, background: [] };
+            }
         }
         void peer.client
             .notify(methods.client.session.update, {
                 sessionId,
-                update,
+                update: deliveredUpdate,
             })
             .catch(() => undefined);
     };

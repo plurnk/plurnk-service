@@ -1056,7 +1056,75 @@ export const createHarness = async (options?: {
                 },
             };
         },
-        forkSession: async ({ workspaceId, sessionId, name }) => {
+        forkSession: async ({ workspaceId, sessionId, fromSessionId, cursorId, name }) => {
+            const donorId = fromSessionId ?? sessionId;
+            const donorEntries = logs
+                .filter((e) => e.sessionId === donorId)
+                .toSorted((a, b) => a.id - b.id);
+            let throughId: number | null = null;
+            if (cursorId !== undefined && cursorId !== null) {
+                const match = /^(before|after):([1-9]\d*)\/([1-9]\d*)\/([1-9]\d*)$/u.exec(cursorId);
+                if (match === null) {
+                    const err: ProblemError = new Error(`Cursor '${cursorId}' is not a valid fork cursor.`);
+                    err.problem = {
+                        type: "https://problems.plurnk.xyz/daemon/session/cursor-invalid",
+                        title: "Cursor invalid",
+                        status: 400,
+                        code: "daemon/session/cursor-invalid",
+                        detail: `Cursor '${cursorId}' is not a valid fork cursor.`,
+                    };
+                    throw err;
+                }
+                const pos = match[1];
+                const lSeq = Number(match[2]);
+                const tSeq = Number(match[3]);
+                const seq = Number(match[4]);
+                const anchorIdx = donorEntries.findIndex(
+                    (e) => e.loopSeq === lSeq && e.turnSeq === tSeq && e.sequence === seq,
+                );
+                if (anchorIdx === -1) {
+                    const err: ProblemError = new Error(`Cursor '${cursorId}' does not exist in this session.`);
+                    err.problem = {
+                        type: "https://problems.plurnk.xyz/daemon/session/cursor-invalid",
+                        title: "Cursor invalid",
+                        status: 400,
+                        code: "daemon/session/cursor-invalid",
+                        detail: `Cursor '${cursorId}' does not exist in this session.`,
+                    };
+                    throw err;
+                }
+                const anchor = donorEntries[anchorIdx];
+                if (anchor === undefined) {
+                    throw new Error(`Unexpected missing anchor at ${anchorIdx}`);
+                }
+                if (pos === "before") {
+                    if (!(anchor.origin === "_plurnk" && anchor.op === "send")) {
+                        const err: ProblemError = new Error(`Cursor '${cursorId}' is not a forkable message boundary.`);
+                        err.problem = {
+                            type: "https://problems.plurnk.xyz/daemon/session/cursor-invalid",
+                            title: "Cursor invalid",
+                            status: 400,
+                            code: "daemon/session/cursor-invalid",
+                            detail: `Cursor '${cursorId}' is not a forkable message boundary.`,
+                        };
+                        throw err;
+                    }
+                    throughId = anchorIdx > 0 ? (donorEntries[anchorIdx - 1]?.id ?? 0) : 0;
+                } else {
+                    if (anchor.state === "proposed") {
+                        const err: ProblemError = new Error(`Cursor '${cursorId}' is not a settled forkable boundary.`);
+                        err.problem = {
+                            type: "https://problems.plurnk.xyz/daemon/session/cursor-invalid",
+                            title: "Cursor invalid",
+                            status: 400,
+                            code: "daemon/session/cursor-invalid",
+                            detail: `Cursor '${cursorId}' is not a settled forkable boundary.`,
+                        };
+                        throw err;
+                    }
+                    throughId = anchor.id;
+                }
+            }
             const created: ApplicationSessionProjection & { workspaceId: number } = {
                 id: sessions.length + 1,
                 workspaceId,
@@ -1070,10 +1138,25 @@ export const createHarness = async (options?: {
                 archivedAt: null,
             };
             sessions.push(created);
-            if (sessionPolicies.has(sessionId)) {
-                sessionPolicies.set(created.id, sessionPolicies.get(sessionId) ?? null);
+            let nextLogId = Math.max(0, ...logs.map((e) => e.id)) + 1;
+            for (const entry of donorEntries) {
+                if (throughId !== null && entry.id > throughId) continue;
+                logs.push({
+                    ...entry,
+                    id: nextLogId++,
+                    sessionId: created.id,
+                    sessionName: created.name,
+                });
             }
-            return { sessionId: created.id, sessionName: created.name, parentSessionId: sessionId };
+            if (sessionPolicies.has(donorId)) {
+                sessionPolicies.set(created.id, sessionPolicies.get(donorId) ?? null);
+            }
+            return {
+                sessionId: created.id,
+                sessionName: created.name,
+                parentSessionId: sessionId,
+                sourceSessionId: donorId,
+            };
         },
         createSession: async ({ workspaceId, name }) => {
             if (name === "_plurnk") {
