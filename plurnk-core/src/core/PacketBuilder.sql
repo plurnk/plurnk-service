@@ -265,7 +265,8 @@ SELECT
     le.state, le.outcome, le.initial_folded, le.folded,
     le.source, le.weight, le.attrs,
     -- {§turn-source-resources}: an emission row names its author, the producer of its turn.
-    t.producer
+    t.producer,
+    t.kind AS turn_kind
 FROM active_log_entries le
 JOIN turns t ON t.id = le.turn_id
 JOIN loops l ON l.id = le.loop_id

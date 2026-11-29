@@ -11,12 +11,13 @@
   disables host executors fail-closed while preserving `FunctionalityManager`
   (`mcp`, `env`, `skills`, `personas`, `schedule`, `members`, `question`) and
   module/MCP protocol runtimes (#1608).
-- Spell the working `kill` call form in `budget_exceeded`, omit `_plurnk`-origin
-  `mcp://` and `skill://` reference seeds from `## Log Curation.largest` while
-  emitting a one-turn `warn` `log_curated` recovery notice when unanswered Open
-  Messages or Turn-1 orientation entries are retired, update `kill`'s bulk glob
-  example to Turn `2+` (`log:///1/[2-7]/*/{read,sh}`), and clarify `@hash`
-  `range` vs `pattern` usage on `edit` (#1609).
+- Spell the working `kill` call form in `budget_exceeded`, omit Turn-1 `_plurnk`
+  initialization rows and `_plurnk`-origin `mcp://`/`skill://` reference seeds
+  from `## Log Curation.largest` while emitting a one-turn `warn` `log_curated`
+  recovery notice when unanswered Open Messages or Turn-1 orientation entries
+  are retired, update `kill`'s bulk glob example to Turn `2+`
+  (`log:///1/[2-7]/*/{read,sh}`), and clarify `edit`, `done`, and `fail` tool
+  summaries (#1609).
 - Pull bundled dependencies to `npm latest` and enforce cross-repo manifest floor
   and lockfile drift checks (#1606).
 - Updated dependencies
