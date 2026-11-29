@@ -1,0 +1,30 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.plurnk.xyz/v0/ServiceQuiescence.json",
+    "title": "ServiceQuiescence",
+    "description": "Read-only daemon quiescence and next-wake projection across all activity planes.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["idle", "idleSince", "blockers", "nextWakeAt"],
+    "properties": {
+        "idle": {
+            "type": "boolean"
+        },
+        "idleSince": {
+            "type": ["string", "null"],
+            "minLength": 1
+        },
+        "blockers": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9:_-]{0,63}$"
+            }
+        },
+        "nextWakeAt": {
+            "type": ["string", "null"],
+            "minLength": 1
+        }
+    }
+}
