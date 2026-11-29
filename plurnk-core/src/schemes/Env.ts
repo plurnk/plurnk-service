@@ -284,11 +284,11 @@ export default class EnvScheme implements RuntimeSchemeFacet {
                 OWNER,
                 "session-unsupported",
                 400,
-                `Session '_plurnk' keeps no session environment overrides; edit env:///${named.name} instead.`,
+                `Session '_plurnk' keeps no session environment overrides; edit env:///${named.name}.`,
                 {},
                 {
                     target: named.uri,
-                    recovery: `mcp({ server: "plurnk", tool: "edit", arguments: { path: "env:///${named.name}", text: "..." } })`,
+                    recovery: `mcp({ server: "plurnk", tool: "edit", aside: "...", arguments: { path: "env:///${named.name}", text: "..." } })`,
                     retryable: false,
                 },
             );

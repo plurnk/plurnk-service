@@ -19,8 +19,24 @@
   (`log:///1/[2-7]/*/{read,sh}`) (#1609).
 - Pull bundled dependencies to `npm latest` and enforce cross-repo manifest floor
   and lockfile drift checks (#1606).
+- Unify calm, factual runtime notices and refusals (`budget_exceeded`,
+  `continued_without_note`, `open_messages_unresolved`, `results_pending`,
+  `log_curated`, `path_normalized`, `read_fanout_bounded`, `edit_merged`,
+  `UNATTENDED_RECOVERY`, and `Exec` `scratch-unavailable`), normalize model-authored
+  `@hash` scopes supplied in `pattern` onto `range`, omit `readOnly` definition
+  fields and order mutation and discovery properties ahead of list pagination in
+  `#familyInputSchema`, and align `CoreOperationTools`, `QuestionTool`, and
+  `docs/*.md` with `TEACHING.md` (#1611).
 - Updated dependencies
   - @plurnk/plurnk-contracts@11.0.1
+  - @plurnk/plurnk-mcp@5.2.1
+  - @plurnk/plurnk-meta@4.1.1
+  - @plurnk/plurnk-mimetypes-image@2.1.3
+  - @plurnk/plurnk-personas@1.2.1
+  - @plurnk/plurnk-providers@7.1.1
+  - @plurnk/plurnk-schedule@4.1.1
+  - @plurnk/plurnk-schemes-http@3.1.2
+  - @plurnk/plurnk-skills@3.3.1
 
 ## 10.0.0
 

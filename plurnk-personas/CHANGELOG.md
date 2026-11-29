@@ -1,5 +1,11 @@
 # @plurnk/plurnk-personas
 
+## 1.2.1
+
+### Patch Changes
+
+- Trim duplicate `{}` summary prose and use shape-neutral placeholder examples in `personas` and `personas.md` (#1611).
+
 ## 1.2.0
 
 ### Minor Changes

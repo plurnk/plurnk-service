@@ -6,6 +6,7 @@ import type { Db } from "./Db.ts";
 import type { WriterTier } from "./scheme-types.ts";
 import Results, { OperationFailureError } from "./results.ts";
 import Turn from "./Turn.ts";
+import TurnOps from "./TurnOps.ts";
 import type NoticeChannel from "./NoticeChannel.ts";
 import type ProblemLog from "./ProblemLog.ts";
 import type { MintedProblem } from "./ProblemLog.ts";
@@ -170,7 +171,22 @@ export default class AdmittedTurnExecutor {
         const pendingEngineErrors: EngineProblemKind[] = [];
         let realCommands = 0;
         let droppedCount = 0;
-        const scheduled = scheduleTurnOps(statements);
+        const normalizedStatements = await this.#dispatcher.normalizeAnchorPatterns(statements, {
+            workspaceId,
+            origin,
+        });
+        const statementsNormalized = normalizedStatements !== statements;
+        const effectiveSource = statementsNormalized && source !== null
+            ? TurnOps.renderEmission(normalizedStatements)
+            : source;
+        const effectiveEmission = statementsNormalized && emission !== null
+            ? {
+                ...emission,
+                statements: [...normalizedStatements],
+                content: TurnOps.renderEmission(normalizedStatements),
+            }
+            : emission;
+        const scheduled = scheduleTurnOps(normalizedStatements);
         const executed: PlurnkStatement[] = [];
         const logSelectionMaxId = (await this.#db.engine_log_selection_high_water.get<{ max_id: number }>({
             session_id: sessionId,
@@ -185,15 +201,15 @@ export default class AdmittedTurnExecutor {
         const outcomes: StrikeOutcome[] = [];
         let progressed = false;
         const results: DispatchResult[] = [];
-        if (source !== null) {
-            await Turn.recordSource(this.#db, turnId, "ops", source, {
+        if (effectiveSource !== null) {
+            await Turn.recordSource(this.#db, turnId, "ops", effectiveSource, {
                 modelCallId: sourceModelCallId,
             });
         }
         // {§turn-source-resources} — the turn's next sequence after its recorded inputs and before its
         // operations, written after the selection snapshot so the emission's own program cannot select it.
-        if (emission !== null) {
-            const id = await this.#dispatcher.writeEmission({ ...emission, sessionId, loopId, turnId, sequence: rowSequence++ });
+        if (effectiveEmission !== null) {
+            const id = await this.#dispatcher.writeEmission({ ...effectiveEmission, sessionId, loopId, turnId, sequence: rowSequence++ });
             onDispatch?.(id);
             await onSettled?.(id);
         }
@@ -256,7 +272,7 @@ export default class AdmittedTurnExecutor {
         let workspaceFilesDirty = false;
 
         try {
-        const emissionIndices = new Map(emission?.statements.map((statement, index) => [statement, index]));
+        const emissionIndices = new Map(effectiveEmission?.statements.map((statement, index) => [statement, index]));
         for (const [index, scheduledStatement] of scheduled.entries()) {
             const emissionIndex = emissionIndices.get(scheduledStatement);
             signal?.throwIfAborted();
@@ -367,7 +383,7 @@ export default class AdmittedTurnExecutor {
                     source: "engine:slicer",
                     kind: "edit_merged",
                     level: "warn",
-                    directive: "YOU SHOULD verify the merged edit before building on it.",
+                    directive: "Inspect the row's merged coordinates before editing adjacent lines.",
                     message: `edit resolution applied: ${rule}; the row's merged fact has the coordinates.`,
                 });
             }

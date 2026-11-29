@@ -572,7 +572,7 @@ test("{§exec-target-routing} an unusable scratch directory refuses the executio
         );
         assert.equal(
             refused.problem?.recovery,
-            "The operator points PLURNK_SERVICE_EXEC_SCRATCH at a writable absolute directory the tool executor can also read; meanwhile, target a program file the executor can reach, or put the command beneath a tool heading with no target.",
+            'The operator points PLURNK_SERVICE_EXEC_SCRATCH at a writable absolute directory the tool executor can also read; meanwhile, target a program file the executor can reach, or pass inline source via `mcp({ server: "plurnk", tool: "tool", aside: "...", arguments: { text: "..." } })`.',
         );
         assert.equal(refused.problem?.scratch, occupied);
         assert.equal(refused.problem?.configuration, "PLURNK_SERVICE_EXEC_SCRATCH");

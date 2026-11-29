@@ -1356,11 +1356,11 @@ for (const completionFirst of [false, true]) {
             assert.equal(first.status, 102);
             assert.deepEqual(await speech(f), ["Delivered answer."], "delivery does not wait for observation");
             assert.equal((await f.db.test_get_channel_by_pathname.get({ pathname: "/answer", name: "body" }))?.content, "42");
-            assert.ok(f.notices.some(({ message }) => message === 'All Open Work resolved, but 1 operation delivered unread log receipts. Submit `mcp({ server: "plurnk", tool: "done", arguments: { text: "" } })` if already finished.'));
+            assert.ok(f.notices.some(({ message }) => message === 'All Open Work resolved; 1 operation delivered unread log receipts (`mcp({ server: "plurnk", tool: "done", aside: "...", arguments: { text: "" } })` concludes the loop).'));
             const second = await f.turn();
             assert.equal(second.status, 200);
             const packet = JSON.parse((await f.db.test_get_packet.get<{ packet: string }>({ id: second.turnId }))!.packet);
-            assert.match(packetSection(packet, "notices"), /> \[!NOTE\]\n> All Open Work resolved, but 1 operation delivered unread log receipts\. Submit `mcp\(\{ server: "plurnk", tool: "done", arguments: \{ text: "" \} \}\)` if already finished\. \[results_pending\]/u);
+            assert.match(packetSection(packet, "notices"), /> \[!NOTE\]\n> All Open Work resolved; 1 operation delivered unread log receipts \(`mcp\(\{ server: "plurnk", tool: "done", aside: "\.\.\.", arguments: \{ text: "" \} \}\)` concludes the loop\)\. \[results_pending\]/u);
             assert.deepEqual(await speech(f), ["Delivered answer."], "settlement does not replay or erase the reply");
         });
     }
@@ -1372,11 +1372,11 @@ for (const completionFirst of [false, true]) {
         const f = await setup([response((completionFirst ? [reply, edit, read] : [edit, read, reply]).join("\n\n")), response('plurnk.done({"text":""})')]);
         t.after(() => f.db.close());
         assert.equal((await f.turn()).status, 102);
-        assert.ok(f.notices.some(({ message }) => message === 'All Open Work resolved, but 2 operations delivered unread log receipts. Submit `mcp({ server: "plurnk", tool: "done", arguments: { text: "" } })` if already finished.'));
+        assert.ok(f.notices.some(({ message }) => message === 'All Open Work resolved; 2 operations delivered unread log receipts (`mcp({ server: "plurnk", tool: "done", aside: "...", arguments: { text: "" } })` concludes the loop).'));
         const second = await f.turn();
         assert.equal(second.status, 200);
         const packet = JSON.parse((await f.db.test_get_packet.get<{ packet: string }>({ id: second.turnId }))!.packet);
-        assert.match(packetSection(packet, "notices"), /> \[!NOTE\]\n> All Open Work resolved, but 2 operations delivered unread log receipts\. Submit `mcp\(\{ server: "plurnk", tool: "done", arguments: \{ text: "" \} \}\)` if already finished\. \[results_pending\]/u);
+        assert.match(packetSection(packet, "notices"), /> \[!NOTE\]\n> All Open Work resolved; 2 operations delivered unread log receipts \(`mcp\(\{ server: "plurnk", tool: "done", aside: "\.\.\.", arguments: \{ text: "" \} \}\)` concludes the loop\)\. \[results_pending\]/u);
     });
 
     test(`{§loop-completion}: curation ${completionFirst ? "after" : "before"} completion runs without extending the loop`, async (t) => {
@@ -1481,11 +1481,11 @@ test("{§outside-text} {§operation-results}: a continuing turn performing only 
     assert.ok(f1.notices.some((n) =>
         n.kind === "open_messages_unresolved"
         && n.level === "info"
-        && n.message === "Only note performed. If done, resolve Open Message(s) with done tool."));
+        && n.message === 'Only `note` performed; Open Messages remain unresolved (`mcp({ server: "plurnk", tool: "done", aside: "...", arguments: { text: "..." } })` resolves an Open Message).'));
     const t2 = await f1.turn();
     assert.equal(t2.status, 200);
     const p2 = JSON.parse((await f1.db.test_get_packet.get<{ packet: string }>({ id: t2.turnId }))!.packet);
-    assert.match(packetSection(p2, "notices"), /> \[!NOTE\]\n> Only note performed\. If done, resolve Open Message\(s\) with done tool\. \[open_messages_unresolved\]/u);
+    assert.match(packetSection(p2, "notices"), /> \[!NOTE\]\n> Only `note` performed; Open Messages remain unresolved \(`mcp\(\{ server: "plurnk", tool: "done", aside: "\.\.\.", arguments: \{ text: "\.\.\." \} \}\)` resolves an Open Message\)\. \[open_messages_unresolved\]/u);
 
     const fNoteTool = await setup([
         response('plurnk.note({"text":"Thinking through both."})'),
@@ -1506,7 +1506,7 @@ test("{§outside-text} {§operation-results}: a continuing turn performing only 
     assert.ok(fNoteTool.notices.some((n) =>
         n.kind === "open_messages_unresolved"
         && n.level === "info"
-        && n.message === "Only note performed. If done, resolve Open Message(s) with done tool."));
+        && n.message === 'Only `note` performed; Open Messages remain unresolved (`mcp({ server: "plurnk", tool: "done", aside: "...", arguments: { text: "..." } })` resolves an Open Message).'));
 });
 });
 

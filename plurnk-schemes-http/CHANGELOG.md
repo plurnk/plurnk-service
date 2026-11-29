@@ -1,5 +1,11 @@
 # @plurnk/plurnk-schemes-http
 
+## 3.1.2
+
+### Patch Changes
+
+- Align `https.md` HTTP and WebSocket reference tables with affirmative mechanism phrasing (#1611).
+
 ## 3.1.1
 
 ### Patch Changes

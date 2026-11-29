@@ -98,7 +98,7 @@ export const serviceSkills = (env: NodeJS.ProcessEnv = process.env): ReadonlyMap
             throw new ConfigurationError(key, `${key} must contain a complete SkillDefinition.`, { cause });
         }
         if (definition.source === undefined) throw new ConfigurationError(key, `${key}: a configured skill requires a source.`);
-        if (definition.commit !== undefined) throw new ConfigurationError(key, `${key}: commit is service-recorded; configure a Git ref instead.`);
+        if (definition.commit !== undefined) throw new ConfigurationError(key, `${key}: commit is service-recorded; configure a Git ref.`);
         try {
             const mcp = SkillSource.mcp(definition.source);
             const remote = mcp === null ? SkillSource.remote(definition.source) : null;
@@ -115,9 +115,9 @@ export default class SkillsFunctionality implements FunctionalityAdapter<never, 
     readonly family = SKILLS_FAMILY;
     readonly aliasPattern = SKILL_NAME;
     readonly namespaceOwner = SKILLS_OWNER;
-    readonly summary = "List ({}) or manage skills.";
+    readonly summary = "List or manage skills.";
     readonly definitionSchema: JsonSchema = DEFINITION;
-    readonly example = { alias: "sql-formatter", source: "https://git.example/acme/skills.git" };
+    readonly example = { alias: "example-skill", source: "https://git.example/acme/skills.git" };
     readonly scopes = ["service", "workspace"] as const;
     readonly docsDir = resolve(import.meta.dirname, "..");
     readonly discovery: FunctionalityDiscovery = {
@@ -562,12 +562,12 @@ export default class SkillsFunctionality implements FunctionalityAdapter<never, 
             throw actionError("definition-invalid", 400, "The Agent Skill definition is invalid.", { retryable: false }, cause);
         }
         if (definition.commit !== undefined) {
-            throw actionError("definition-invalid", 400, "The service records the commit a skill was added at; name a ref instead.", { alias, retryable: false });
+            throw actionError("definition-invalid", 400, "The service records commit on skill admission; pass ref to select a branch or tag.", { alias, retryable: false });
         }
         if (definition.source === undefined) {
             throw actionError("source-required", 400, `Adding '${alias}' requires the source that provides it.`, {
                 alias,
-                recovery: `mcp({ server: "plurnk", tool: "skills", arguments: ${JSON.stringify({ name: alias, source: "<source>" })} })`,
+                recovery: `mcp({ server: "plurnk", tool: "skills", aside: "...", arguments: ${JSON.stringify({ alias, source: "<source>" })} })`,
                 retryable: false,
             });
         }

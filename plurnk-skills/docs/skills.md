@@ -1,6 +1,6 @@
 # skills
 
-An Agent Skill is a directory holding `SKILL.md` (`name` and `description` frontmatter, then instructions) and optional sibling references, scripts, and assets. Enabled skills appear at turn 0 as `skill://<name>/SKILL.md`; nothing is injected until read.
+An Agent Skill is a directory holding `SKILL.md` (`name` and `description` frontmatter, then instructions) and optional sibling references, scripts, and assets. Enabled skills appear at turn 0 as `skill://<name>/SKILL.md`; `read` loads skill files on demand.
 
 ## Where skills come from
 
@@ -15,9 +15,9 @@ An Agent Skill is a directory holding `SKILL.md` (`name` and `description` front
 Environment definitions (`PLURNK_SKILLS_<alias>`) override filesystem roots, and the `skills` tool creates a workspace override above that:
 
 ```sh
-PLURNK_SKILLS_code_review='{"source":"/srv/skills/code-review"}'
+PLURNK_SKILLS_example_skill='{"source":"/srv/skills/example-skill"}'
 PLURNK_SKILLS_ENABLED=1
-PLURNK_SKILLS_code_review_ENABLED=0
+PLURNK_SKILLS_example_skill_ENABLED=0
 ```
 
 ## Reading and authoring a skill
@@ -31,10 +31,10 @@ PLURNK_SKILLS_code_review_ENABLED=0
 | `skills` arguments | Effect |
 | --- | --- |
 | `{}` (or `{"query"?, "state"?, "origin"?, "offset"?, "limit"?}`) | List skills with status, provenance, and any Problem, optionally filtered and paginated. |
-| `{"alias": "sql-formatter"}` | Inspect one skill definition (read-only; `404` when absent). |
+| `{"alias": "example-skill"}` | Inspect one skill definition (read-only; `404` when absent). |
 | `{"discover": "<source>", "query"?, "cursor"?, "limit"?}` | Inspect a source (git `https`/`ssh` URL, `<server>:///skills`, folder, `SKILL.md`, or `.zip`/`.tar` archive) and return addable candidates without installing. |
-| `{"alias": "sql-formatter", "source": "https://git.example/acme/skills.git", "ref"?: "main"}` | Bind and enable skill `alias` from `source` (optional git branch/tag `ref`). |
-| `{"alias": "sql-formatter", "enabled": false}` | Disable (`false`) or re-enable (`true`) a skill without removing its definition. |
-| `{"alias": "sql-formatter", "remove": true}` | Remove a workspace override and restore any inherited definition. |
+| `{"alias": "example-skill", "source": "https://git.example/acme/skills.git", "ref"?: "main"}` | Bind and enable skill `alias` from `source` (optional git branch/tag `ref`). |
+| `{"alias": "example-skill", "enabled": false}` | Disable (`false`) or re-enable (`true`) a skill without removing its definition. |
+| `{"alias": "example-skill", "remove": true}` | Remove a workspace override and restore any inherited definition. |
 
 - Local folders and `SKILL.md` paths stay live references; git, MCP, and archive sources materialize into workspace storage pinned to their commit or manifest digest.

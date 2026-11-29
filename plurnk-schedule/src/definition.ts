@@ -64,7 +64,7 @@ const SCHEDULED_TOOL_CALL_SCHEMA: JsonSchema = Object.freeze({
         server: {
             type: "string",
             minLength: 1,
-            description: "Target runtime or enabled MCP server (for example 'plurnk', 'sh', or an MCP server alias).",
+            description: "Target runtime ('plurnk') or enabled MCP server alias.",
         },
         tool: {
             type: "string",

@@ -346,7 +346,7 @@ export default class FunctionalityManager extends BaseExecutor {
         }
         if (isRecord(schema.properties)) {
             for (const [key, prop] of Object.entries(schema.properties)) {
-                if (isRecord(prop)) {
+                if (isRecord(prop) && prop.readOnly !== true) {
                     FunctionalityManager.#mergeProperty(properties, key, prop);
                 }
             }
@@ -366,7 +366,7 @@ export default class FunctionalityManager extends BaseExecutor {
     static #familyInputSchema(entry: FunctionalityFamilyEntry, verbs: readonly FunctionalityVerb[]): JsonSchema {
         const rawProperties: Record<string, JsonSchema> = {};
         const defs: Record<string, JsonSchema> = {};
-        for (const verb of ["add", "replace", "enable", "disable", "remove", "list"] as const) {
+        for (const verb of ["add", "replace", "enable", "disable", "remove"] as const) {
             if (verbs.includes(verb)) {
                 FunctionalityManager.#collectSchemaProperties(entry.inputSchemas[verb], rawProperties, defs);
             }
@@ -396,13 +396,17 @@ export default class FunctionalityManager extends BaseExecutor {
         if (verbs.includes("enable") || verbs.includes("disable")) {
             properties.enabled = {
                 type: "boolean",
-                description: "Enable (true) or disable (false) the definition.",
+                description: entry.family === "members"
+                    ? "Enable (true) or disable (false) the path rule ({ path, enabled })."
+                    : "Pass with alias alone ({ alias, enabled }) to enable (true) or disable (false) an existing definition in place without overriding its source.",
             };
         }
         if (verbs.includes("remove")) {
             properties.remove = {
                 type: "boolean",
-                description: "Set true to remove the local definition and restore inheritance.",
+                description: entry.family === "members"
+                    ? "Set true with path ({ path, remove: true }) to remove the workspace rule."
+                    : "Set true with alias alone ({ alias, remove: true }) to remove a workspace override and restore inheritance.",
             };
         }
         if (entry.family === "schedule") {
@@ -437,6 +441,14 @@ export default class FunctionalityManager extends BaseExecutor {
                     additionalProperties: false,
                 }),
             };
+        }
+        if (verbs.includes("list")) {
+            const listProperties: Record<string, JsonSchema> = {};
+            FunctionalityManager.#collectSchemaProperties(entry.inputSchemas.list, listProperties, defs);
+            for (const [key, prop] of Object.entries(listProperties)) {
+                if (key === "scope") continue;
+                FunctionalityManager.#mergeProperty(properties, key, prop);
+            }
         }
         return {
             type: "object",
@@ -831,7 +843,7 @@ export default class FunctionalityManager extends BaseExecutor {
                         family: "schedule",
                         alias,
                         executed: false,
-                        hint: `Inspected only (not executed). Pass { "alias": ${JSON.stringify(alias)}, "trigger": true } to execute.`,
+                        hint: `Definition state returned; pass { "alias": ${JSON.stringify(alias)}, "trigger": true } to execute.`,
                         definition: found,
                     };
                 } else {

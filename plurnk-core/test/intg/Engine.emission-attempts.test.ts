@@ -2001,7 +2001,7 @@ test("{§operation-results} a length finish surfaces the output allowance on the
         const notices = packetSection(packet, "notices");
         assert.match(
             notices,
-            /^> YOU SHOULD emit fewer or shorter operations per turn\. Emission truncated at the output allowance \(\d+ tokens\)\. \[output_truncated\]$/m,
+            /^> Emit fewer or shorter operations per turn to stay within the output allowance\. Emission truncated at the output allowance \(\d+ tokens\)\. \[output_truncated\]$/m,
             "the ceiling cut names its cause and the number",
         );
     } finally { await db.close(); }
@@ -2026,7 +2026,7 @@ test("{§outside-text} (#478) a cut too deep to parse names the truncation, neve
         assert.equal(provider.packets.length, 3);
         assert.match(
             provider.packets[1],
-            /> YOU SHOULD emit fewer or shorter operations per turn\. Emission truncated at the output allowance \(\d+ tokens\); no authored operations were performed\. \[output_truncated\]/,
+            /> Emit fewer or shorter operations per turn to stay within the output allowance\. Emission truncated at the output allowance \(\d+ tokens\); no authored operations were performed\. \[output_truncated\]/,
             "the next packet names the engine's cut and the recovery fact",
         );
         assert.doesNotMatch(provider.packets[1], /Parser: /, "the parser's symptom never blames the model for the ceiling's cut");

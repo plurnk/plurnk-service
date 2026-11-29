@@ -5,7 +5,7 @@ description: Index of Plurnk operating environment and configuration references.
 
 # Plurnk
 
-Plurnk is a persistent operating environment shared by `model`, `client`, and `_plurnk` principals across `workspace:///`, `session://`, `env://`, `schedule://`, `persona://`, `skill://`, and `mcp://` (with or without a filesystem `project_root`): prefer native URI schemes, `pattern` selection, and `schedule` obligations over ad-hoc shell polling or scratch scripts.
+Plurnk is a persistent operating environment shared by `model`, `client`, and `_plurnk` principals across `workspace:///`, `session://`, `log:///`, `ops://`, `message://`, `exec:///`, `env://`, `schedule://`, `persona://`, `skill://`, `mcp://`, and `http(s)://` (with or without a filesystem `project_root`), with structured `pattern` selection and durable `schedule` obligations.
 
 | Need | Reference (relative to `skill://plurnk/` unless a URI or command) |
 | --- | --- |

@@ -465,7 +465,7 @@ test("{§tokenomics} {§operation-results}: over budget but under the wall, the 
         const notices = packetSection(packet, "notices");
         assert.match(
             notices,
-            /Context exceeds budget\. YOU MUST ONLY kill, move or note this turn\. Use `mcp\(\{ server: "plurnk", tool: "kill", arguments: \{ path: "log:\/\/\/\.\.\." \} \}\)` to retire `log:\/\/\/` items\. \[budget_exceeded\]/u,
+            /Context exceeds budget; new `read` and `find` bodies fail `413` until `log:\/\/\/` items are retired with `mcp\(\{ server: "plurnk", tool: "kill", aside: "\.\.\.", arguments: \{ path: "log:\/\/\/\.\.\." \} \}\)` or moved\. \[budget_exceeded\]/u,
         );
         assert.ok(
             liveNotices.some((n) => n.source === "engine:capacity" && n.kind === "budget_exceeded"),

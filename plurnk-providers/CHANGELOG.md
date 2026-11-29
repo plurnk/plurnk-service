@@ -1,5 +1,11 @@
 # @plurnk/plurnk-providers
 
+## 7.1.1
+
+### Patch Changes
+
+- Name `409 effort-unsupported` directly in `models.md` (#1611).
+
 ## 7.1.0
 
 ### Minor Changes

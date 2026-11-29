@@ -1,9 +1,9 @@
-import { parsePath, targetMembers } from "@plurnk/plurnk-parser";
+import { PlurnkParser, parsePath, targetMembers } from "@plurnk/plurnk-parser";
 import { ConfigurationError } from "@plurnk/plurnk-meta";
 import AmbientMembers from "./AmbientMembers.ts";
 import { TurnDisposition, PathSyntax, Validator, isExecution, isRecord } from "@plurnk/plurnk-contracts";
 import Turn from "./Turn.ts";
-import type { BareStatement, DispositionStatement, DoneStatement, EditStatement, FailStatement, FindStatement, KillStatement, ParsedPath, PlurnkStatement, ReadStatement, SendStatement } from "@plurnk/plurnk-contracts";
+import type { BareStatement, DispositionStatement, DoneStatement, EditStatement, FailStatement, FindStatement, KillStatement, MatcherBody, ParsedPath, PlurnkStatement, ReadStatement, ResourceSelection, SendStatement, TextLineMarker } from "@plurnk/plurnk-contracts";
 import type { Mimetypes } from "@plurnk/plurnk-mimetypes/runtime";
 import type { Db } from "./Db.ts";
 import type SchemeRegistry from "./SchemeRegistry.ts";
@@ -39,6 +39,7 @@ import SessionControlHandler from "./SessionControlHandler.ts";
 import KillHandler from "./KillHandler.ts";
 import TurnDispositionHandler, { type CompletionEvidence, type PacketBoundaries } from "./TurnDispositionHandler.ts";
 import LogWriter from "./LogWriter.ts";
+import LogBody from "./LogBody.ts";
 import LogEntryProjection from "./LogEntryProjection.ts";
 import DataStatementRunner from "./DataStatementRunner.ts";
 import ResourceBindings from "./ResourceBindings.ts";
@@ -46,6 +47,7 @@ import type EditSequence from "./EditSequence.ts";
 import EntryRepresentation from "./EntryRepresentation.ts";
 import DispatchAdmission from "./DispatchAdmission.ts";
 import TurnSourceWriter from "./TurnSourceWriter.ts";
+import { LineAnchors } from "../content/index.ts";
 
 
 export type DispatchContext = {
@@ -355,9 +357,117 @@ export default class Dispatcher {
         return edit;
     }
 
+    static #candidateAnchorMarker(matcher: MatcherBody | null): TextLineMarker | null {
+        if (matcher === null || matcher.dialect !== "glob" || !matcher.raw.includes("@")) return null;
+        const parsed = PlurnkParser.lowerToolCall("plurnk", "read", { path: "x", range: matcher.raw });
+        if (parsed.items.length !== 1 || parsed.items[0].kind !== "statement" || parsed.items[0].statement.op !== "read") {
+            return null;
+        }
+        const marker = parsed.items[0].statement.lineMarker;
+        return marker !== null && LineAnchors.hasAnchor(marker) ? marker : null;
+    }
+
+    static #hasCandidateAnchorPattern(statements: readonly PlurnkStatement[]): boolean {
+        return statements.some((statement) => {
+            if (isExecution(statement)) return false;
+            if (statement.op === "read" || statement.op === "edit" || statement.op === "kill") {
+                return statement.lineMarker === null && Dispatcher.#candidateAnchorMarker(statement.matcher) !== null;
+            }
+            if (statement.op === "copy" || statement.op === "move") {
+                return (statement.source.lineMarker === null && Dispatcher.#candidateAnchorMarker(statement.source.matcher) !== null)
+                    || (statement.destination.lineMarker === null && Dispatcher.#candidateAnchorMarker(statement.destination.matcher) !== null);
+            }
+            return false;
+        });
+    }
+
+    async #hasPublishedAnchor(workspaceId: number, candidate: TextLineMarker): Promise<boolean> {
+        const anchors = new Set(candidate.marks.flatMap((mark) => typeof mark === "string" ? [mark.slice(0, 6)] : []));
+        if (anchors.size === 0) return false;
+        for (const anchor of anchors) {
+            if (!LineAnchors.isAnchor(anchor)) return false;
+            const rows = await this.#db.engine_workspace_published_anchor_receipts.all<{ op: string; rx: string }>({
+                workspace_id: workspaceId,
+                anchor,
+            });
+            const anchoredLine = new RegExp(`(?:^|\\n) *[1-9]\\d*<${anchor}>`, "u");
+            const matched = rows.some(({ op, rx }) => {
+                try {
+                    const parsed: unknown = JSON.parse(rx);
+                    if (!isRecord(parsed)) return false;
+                    if (op === "read") {
+                        return Array.isArray(parsed.lineAnchors) && parsed.lineAnchors.includes(anchor);
+                    }
+                    const body = LogBody.resolve({
+                        op,
+                        attrs: null,
+                        tx: null,
+                        rx: parsed,
+                        mimetypeTx: "application/json",
+                        mimetypeRx: "application/json",
+                    });
+                    return anchoredLine.test(body.content);
+                } catch {
+                    return false;
+                }
+            });
+            if (!matched) return false;
+        }
+        return true;
+    }
+
+    // {§op-methods-op-dispatch} {§parse-recovery} — when a model supplies an `@hash` line anchor inside `pattern`
+    // with no `range` and every `@hash` matches a line anchor published in the workspace, normalize the
+    // statement to `range` (`lineMarker`) so execution, `ops://`, and `assistant` replay manifest the canonical
+    // `range` call; non-matching strings (`@media`, `@param`) fall through unchanged as `pattern`.
+    async normalizeAnchorPatterns(
+        statements: readonly PlurnkStatement[],
+        context: { readonly workspaceId: number; readonly origin: WriterTier },
+    ): Promise<readonly PlurnkStatement[]> {
+        if (context.origin !== "model" || !Dispatcher.#hasCandidateAnchorPattern(statements)) {
+            return statements;
+        }
+        let changed = false;
+        const normalizeEndpoint = async (selection: ResourceSelection): Promise<ResourceSelection> => {
+            if (selection.lineMarker !== null) return selection;
+            const candidate = Dispatcher.#candidateAnchorMarker(selection.matcher);
+            if (candidate === null || !(await this.#hasPublishedAnchor(context.workspaceId, candidate))) {
+                return selection;
+            }
+            changed = true;
+            return { ...selection, lineMarker: candidate, matcher: null };
+        };
+        const out: PlurnkStatement[] = [];
+        for (const statement of statements) {
+            if (!isExecution(statement) && (statement.op === "read" || statement.op === "edit" || statement.op === "kill") && statement.lineMarker === null) {
+                const candidate = Dispatcher.#candidateAnchorMarker(statement.matcher);
+                if (candidate !== null && await this.#hasPublishedAnchor(context.workspaceId, candidate)) {
+                    changed = true;
+                    out.push({ ...statement, lineMarker: candidate, matcher: null });
+                    continue;
+                }
+            } else if (!isExecution(statement) && (statement.op === "copy" || statement.op === "move")) {
+                const source = await normalizeEndpoint(statement.source);
+                const destination = await normalizeEndpoint(statement.destination);
+                if (source !== statement.source || destination !== statement.destination) {
+                    out.push({ ...statement, source, destination });
+                    continue;
+                }
+            }
+            out.push(statement);
+        }
+        return changed ? out : statements;
+    }
+
     async dispatch(context: DispatchContext): Promise<DispatchExecution> {
-        await this.#noticeFilePaths(context);
-        return this.#dispatch(context);
+        const effectiveContext = context.emissionIndex === undefined
+            ? {
+                ...context,
+                statement: (await this.normalizeAnchorPatterns([context.statement], context))[0],
+            }
+            : context;
+        await this.#noticeFilePaths(effectiveContext);
+        return this.#dispatch(effectiveContext);
     }
 
     // {§fs-namespace} Authored operands, once, before internal fan-out: an absolute or home spelling
@@ -383,7 +493,7 @@ export default class Dispatcher {
             if (address === null || address.startsWith("file://") || address === pathname) continue;
             this.#notices.push(workspaceId, sessionId, loopId, {
                 source: "scheme:file", kind: "path_normalized", level: "warn",
-                directive: "YOU SHOULD address the resolved path.",
+                directive: "Address the resolved path directly.",
                 message: `Path resolved to '${address || "."}'.`,
             });
         }
@@ -477,7 +587,7 @@ export default class Dispatcher {
         if (statement.op === "read" && found.matched > found.targets.length) {
             this.#notices.push(ctx.workspaceId, ctx.sessionId, ctx.loopId, {
                 source: "engine:dispatcher", kind: "read_fanout_bounded", level: "warn",
-                directive: "YOU SHOULD narrow the glob, or find first.",
+                directive: "Narrow the glob or page with find first.",
                 message: `read ${statement.target!.raw} matched ${found.matched} paths; the first ${found.targets.length} were selected.`,
             });
         }

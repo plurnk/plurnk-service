@@ -5,6 +5,7 @@
 ### Patch Changes
 
 - Bump `@cfworker/json-schema` to `^4.1.7` (#1606).
+- Relax `Notice.directive` from the `YOU MUST` / `YOU SHOULD` prefix regex to any non-blank string so runtime advisories stay calm and factual while preserving the session operating card's singular `YOU MUST` directive, mark `SkillDefinition.commit` `readOnly`, and state on `plurnk.md` that `log:///` `kill` calls and the calls whose log entries they retire are hidden from tool-call history (#1611).
 
 ## 11.0.0
 

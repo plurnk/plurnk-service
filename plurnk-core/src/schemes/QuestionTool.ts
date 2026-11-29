@@ -64,16 +64,7 @@ const QUESTION_INPUT_SCHEMA = {
 
 const QUESTION_SUMMARY = "Ask the user to answer a question.";
 
-const QUESTION_DETAILS = `## Inputs
-
-| Field | Contract |
-| --- | --- |
-| \`text\` | The question shown to the user (non-empty string). |
-| \`options\` | Optional multiple-choice options (\`string\` or \`{ value, title?, description? }\`). |
-| \`multi\` | Optional \`true\` to allow selecting multiple options (\`false\` by default). |
-| \`schema\` | Optional JSON Schema object (\`{ type: "object", properties, required? }\`) the user's answer must satisfy. |
-
-The result is \`{ "action": "accept", "content": <answer> }\`, \`{ "action": "decline" }\`, or \`{ "action": "cancel" }\`; a waiting loop resumes when the answer arrives.`;
+const QUESTION_DETAILS = "Prompts with `text` (plus optional `options`, `multi`, or `schema`) and returns `{ \"action\": \"accept\", \"content\": <answer> }`, `{ \"action\": \"decline\" }`, or `{ \"action\": \"cancel\" }`; a waiting loop resumes when the answer arrives.";
 
 const lowerOptionsProperty = (
     options: readonly unknown[],

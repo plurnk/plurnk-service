@@ -599,6 +599,7 @@ export default class PacketBuilder {
             retired_messages?: string | null;
             retired_open_messages?: string | null;
             retired_turn1_items?: string | null;
+            retired_targets?: string | null;
         },
         projectRoot: string | null,
     ): Notice {
@@ -737,8 +738,8 @@ export default class PacketBuilder {
                     ?? null;
                 const sampleFind = retiredTurn1Items.find(({ op }) => op === "find")?.target ?? "*";
                 const example = sampleRead !== null
-                    ? `mcp({ server: "plurnk", tool: "read", arguments: { path: ${JSON.stringify(sampleRead)}, range: "1,-1" } })`
-                    : `mcp({ server: "plurnk", tool: "find", arguments: { path: ${JSON.stringify(sampleFind)} } })`;
+                    ? `mcp({ server: "plurnk", tool: "read", aside: "...", arguments: { path: ${JSON.stringify(sampleRead)}, range: "1,-1" } })`
+                    : `mcp({ server: "plurnk", tool: "find", aside: "...", arguments: { path: ${JSON.stringify(sampleFind)} } })`;
                 const hasFind = retiredTurn1Items.some(({ op }) => op === "find");
                 const recoveryClause = `${hasFind ? "Re-read or re-find" : "Re-read"} any still needed (e.g. \`${example}\`).`;
                 return Validator.assertNotice({
@@ -748,7 +749,37 @@ export default class PacketBuilder {
                     message: `${subject} ${countClause} ${recoveryClause}`,
                 });
             }
-            const retiredSuffix = retiredMessages.length > 0 ? ` (${retiredMessages.join(", ")})` : "";
+            const parsedRetiredTargetsRaw: unknown = typeof row.retired_targets === "string" && row.retired_targets.length > 0
+                ? JSON.parse(row.retired_targets)
+                : null;
+            const retiredTargetLabels: string[] = [...retiredMessages];
+            const seenRetiredTargets = new Set<string>(retiredTargetLabels);
+            if (Array.isArray(parsedRetiredTargetsRaw)) {
+                for (const rawItem of parsedRetiredTargetsRaw) {
+                    const itemRecord = typeof rawItem === "string" ? PacketRowFacts.safeParse(rawItem) : rawItem;
+                    if (!isRecord(itemRecord) || typeof itemRecord.op !== "string") continue;
+                    const itemIdentity = PacketRowFacts.rowIdentity({
+                        coordinate: "1/1/1",
+                        origin: "_plurnk",
+                        op: itemRecord.op,
+                        target: {
+                            scheme: typeof itemRecord.scheme === "string" ? itemRecord.scheme : null,
+                            hostname: typeof itemRecord.hostname === "string" ? itemRecord.hostname : null,
+                            pathname: typeof itemRecord.pathname === "string" ? itemRecord.pathname : null,
+                        },
+                        tx: typeof itemRecord.tx === "string" ? itemRecord.tx : null,
+                        mimetype_tx: itemRecord.mimetype_tx,
+                    }, { projectRoot });
+                    const targetText = itemIdentity.target;
+                    if (targetText === null || targetText.length === 0 || seenRetiredTargets.has(targetText)) continue;
+                    seenRetiredTargets.add(targetText);
+                    retiredTargetLabels.push(targetText);
+                }
+            }
+            const formattedTargets = retiredTargetLabels.length > 3
+                ? `${retiredTargetLabels.slice(0, 3).join(", ")}, ...`
+                : retiredTargetLabels.join(", ");
+            const retiredSuffix = formattedTargets.length > 0 ? ` (${formattedTargets})` : "";
             const detail = retired > 0 && trimmed === 0
                 ? `Retired ${retired} log ${retired === 1 ? "entry" : "entries"}${retiredSuffix}.`
                 : trimmed > 0 && retired === 0
@@ -794,6 +825,7 @@ export default class PacketBuilder {
                 retired_messages?: string | null;
                 retired_open_messages?: string | null;
                 retired_turn1_items?: string | null;
+                retired_targets?: string | null;
             }>({ loop_id: loopId }),
             this.#db.engine_log_notice_high_water.get<{ max_id: number }>({ loop_id: loopId }),
         ]);

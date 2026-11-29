@@ -834,7 +834,7 @@ test("{§tokenomics}: calibrated on prose, unmeasured dense code is budgeted 1:1
         assert.equal(rows.filter(({ logPath }) => logPath.endsWith("/error")).length, 0, "{§tokenomics}: soft budget overflow never writes a synthetic log row");
         assert.match(
             packetSection(packet, "notices"),
-            /Context exceeds budget\. YOU MUST ONLY kill, move or note this turn\. Use `mcp\(\{ server: "plurnk", tool: "kill", arguments: \{ path: "log:\/\/\/\.\.\." \} \}\)` to retire `log:\/\/\/` items\. \[budget_exceeded\]/u,
+            /Context exceeds budget; new `read` and `find` bodies fail `413` until `log:\/\/\/` items are retired with `mcp\(\{ server: "plurnk", tool: "kill", aside: "\.\.\.", arguments: \{ path: "log:\/\/\/\.\.\." \} \}\)` or moved\. \[budget_exceeded\]/u,
             "{§tokenomics}: the over-budget notice rides ## Notices on the request that fits",
         );
         const calls = await db.test_model_calls.all<{ capacity: string | null }>({ turn_id: result.turnId });
@@ -1347,7 +1347,7 @@ test("{§log-wire-format} scoped and whole KILL reclaim stable costs without alt
     assert.equal((await f.engine.dispatch({ ...args, sequence: 6, statement: killStmt(urlPath("log", "/1/1/2/read")) })).status, 200);
     const killed = await f.build();
     assert.equal(logEntries(killed).some(({ logPath: path }) => path === read.logPath), false);
-    assert.match(packetSection(killed, "notices"), /200 kill \(log:\/\/\/1\/1\/2\/read\): Retired 1 log entry\. \[log_curated\]/u);
+    assert.match(packetSection(killed, "notices"), /200 kill \(log:\/\/\/1\/1\/2\/read\): Retired 1 log entry \([^)]+\)\. \[log_curated\]/u);
     await f.packets.acknowledgeNotices(killed);
     const settled = await f.build();
     assert.equal(packetSection(settled, "notices"), "");
@@ -1723,7 +1723,7 @@ test("{§tokenomics} {§log-history-projection} {§operation-results}: unanswere
         const l2PacketWarn = JSON.parse((await db.test_get_packet.get<{ packet: string }>({ id: l2t2.turnId }))!.packet) as RequestPacket;
         assert.match(
             packetSection(l2PacketWarn, "notices"),
-            /^> \[!WARNING\]\n> 200 kill \(log:\/\/\/2\/\*\/1\/send\): Retired 1 log entry, including open message message:\/\/alice\/01\. Re-read any still needed \(e\.g\. `mcp\(\{ server: "plurnk", tool: "read", arguments: \{ path: "message:\/\/alice\/01", range: "1,-1" \} \}\)`\)\. \[log_curated\]/mu,
+            /^> \[!WARNING\]\n> 200 kill \(log:\/\/\/2\/\*\/1\/send\): Retired 1 log entry, including open message message:\/\/alice\/01\. Re-read any still needed \(e\.g\. `mcp\(\{ server: "plurnk", tool: "read", aside: "\.\.\.", arguments: \{ path: "message:\/\/alice\/01", range: "1,-1" \} \}\)`\)\. \[log_curated\]/mu,
             "explicit kill on an unanswered arrival row warns once with exact recovery call",
         );
         const l2PacketAfter = await packets.buildRequestPacket({
@@ -1848,7 +1848,7 @@ test("{§tokenomics}: _plurnk-origin mcp:// and skill:// reference seeds are exc
         });
         assert.match(
             packetSection(initWarnPacket, "notices"),
-            /^> \[!WARNING\]\n> 200 kill \(log:\/\/\/2\/1\/\*\): Retired 2 log entries, including Turn-1 orientation \(mcp:\/\/\/plurnk\.md, workspace:\/\/\/\*\)\. Re-read or re-find any still needed \(e\.g\. `mcp\(\{ server: "plurnk", tool: "read", arguments: \{ path: "mcp:\/\/\/plurnk\.md", range: "1,-1" \} \}\)`\)\. \[log_curated\]$/mu,
+            /^> \[!WARNING\]\n> 200 kill \(log:\/\/\/2\/1\/\*\): Retired 2 log entries, including Turn-1 orientation \(mcp:\/\/\/plurnk\.md, workspace:\/\/\/\*\)\. Re-read or re-find any still needed \(e\.g\. `mcp\(\{ server: "plurnk", tool: "read", aside: "\.\.\.", arguments: \{ path: "mcp:\/\/\/plurnk\.md", range: "1,-1" \} \}\)`\)\. \[log_curated\]$/mu,
             "killing Turn-1 initialization entries emits a one-turn [!WARNING] naming retired orientation targets and recovery",
         );
         await packets.acknowledgeNotices(initWarnPacket);

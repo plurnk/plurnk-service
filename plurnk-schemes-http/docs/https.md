@@ -11,7 +11,7 @@ Read and modify web resources through addressable http, https, ws, wss, and sse 
 | `read` `{"path": "https://…", "range"?: "…", "headers"?: {…}}` | GET if needed | Acquire/reuse the complete response, then return the selected scoped text (`#readable` for HTML Markdown) |
 | `find` `{"path": "https://…", "pattern": "…"}` | GET if needed | Return matching text regions for a scoped `read` (glob paths search only already-materialized workspace entries) |
 | `send` `{"target": "https://…", "text": "…", "headers"?: {…}}` | POST | Submit the body and stream the response |
-| `edit` `{"path": "https://…", "text": "…", "headers"?: {…}}` | PUT | Replace the whole remote resource; a line scope does not apply |
+| `edit` `{"path": "https://…", "text": "…", "headers"?: {…}}` | PUT | Replace the whole remote resource (without `range`) |
 | `kill` `{"path": "https://…"}` | none | Cancel a live acquisition of the address, or forget its stored response |
 | `kill` `{"path": "https://…", "remote": true}` | DELETE | Delete the remote resource and stream the response |
 
@@ -37,16 +37,16 @@ Read and modify web resources through addressable http, https, ws, wss, and sse 
 | --- | --- |
 | `read` `{"path": "wss://host/path"}` | Claim the address, connect, mark `messages` active on `open` (`102`), and stream inbound text frames |
 | Second `read` of the same address | Read the retained representation on the existing connection without reconnecting |
-| `edit` `{"path": "wss://host/path", "text": "..."}` | Propose one whole text frame through an open connection, sent on acceptance (no ranges) |
+| `edit` `{"path": "wss://host/path", "text": "..."}` | Propose one whole text frame through an open connection, sent on acceptance |
 | `send` `{"target": "wss://host/path", "text": "..."}` | Propose one whole text frame, sent on acceptance (may follow the opening `read` in the same turn) |
 | `kill` `{"path": "wss://host/path"}` | Close or cancel the connection (`404` when no connection exists) |
 
 | Connection state | Meaning | `edit` or directed `send` |
 | --- | --- | --- |
-| `claimed` | Address reserved while setup runs | `409`; no second connection is created |
-| `connecting` | Socket exists but has not emitted `open` | `409`; wait for the active stream event |
+| `claimed` | Address reserved while setup runs | `409`; single connection per address |
+| `connecting` | Socket exists before `open` | `409`; wait for the active stream event |
 | `open` | `open` observed and socket is open | Proposes one whole text frame, sent on acceptance |
 | `settling` | Terminal transition owns cleanup | `409`; wait for cleanup before another `read` |
 
 - Close before `open` returns `502`; after `open`, close, cancellation, or error settles the subscription without rewriting the initial `read`.
-- Connection identity is `(workspace, protocol, host, port, path, query)`; `messages` is the only channel, text frames only (`415` on binary frames), no automatic reconnection (`read` again after settlement), and no custom request headers.
+- Connection identity is `(workspace, protocol, host, port, path, query)`; `messages` is the single text-frame channel (`415` on binary frames) using standard handshake headers; a new `read` after settlement opens a fresh connection.

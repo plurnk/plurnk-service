@@ -1,5 +1,11 @@
 # @plurnk/plurnk-schedule
 
+## 4.1.1
+
+### Patch Changes
+
+- Align `schedule.md` and `SCHEDULED_TOOL_CALL_SCHEMA` with canonical `plurnk.sh` `{"text": "..."}` and `'plurnk'` / MCP server addressing, and trim duplicate `{}` summary prose (#1611).
+
 ## 4.1.0
 
 ### Minor Changes

@@ -48,12 +48,11 @@ const comparePosition = (
     b: { line: number; column: number },
 ): number => a.line - b.line || a.column - b.column;
 
-// {§diagnostic-observation} — what each notice of the model's own output asks of it: MUST where the card says MUST
-// or the output was refused, SHOULD where a near-miss was accepted.
+// {§diagnostic-observation} — calm, factual model-facing lead sentence for observations of the model's output.
 export const DIRECTIVE = Object.freeze({
-    note: "YOU SHOULD take at least one `note` each turn to record your conclusions, findings, and plans.",
-    emission: "YOU MUST respond with `mcp` tool calls (`{\"server\":...,\"tool\":...,\"arguments\":{...}}`).",
-    output: "YOU SHOULD emit fewer or shorter operations per turn.",
+    note: "Record conclusions, findings, and plans with `note` alongside tool calls.",
+    emission: 'Emit operations as `mcp` tool calls (`{"server":"...","tool":"...","aside":"...","arguments":{...}}`).',
+    output: "Emit fewer or shorter operations per turn to stay within the output allowance.",
 });
 
 export default class EmissionSplit {
