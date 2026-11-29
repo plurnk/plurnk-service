@@ -640,6 +640,9 @@
                 "target": {
                     "$ref": "#/$defs/PathOrNull"
                 },
+                "from": {
+                    "$ref": "#/$defs/PathOrNull"
+                },
                 "lineMarker": {
                     "type": "null"
                 },

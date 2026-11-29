@@ -33,6 +33,7 @@ import {
     applyAcpMcpServers,
     applySystemPrompt,
     assertSinglePortSecurity,
+    buildBackgroundWork,
     buildSessionDescendants,
     extractPlurnkMeta,
     formatSessionId,
@@ -40,6 +41,7 @@ import {
     lookupSessionTarget,
     resolveSessionBinding,
     selectBoundSessionForTarget,
+    toAcpUsage,
     toRequestError,
     tryListProviders,
     type BoundSession,
@@ -333,15 +335,71 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
             const activeLoop = selectSessionLoop(loops);
             const lifecycle = activeLoop !== null ? lifecycleOfLoopStatus(activeLoop.status) : "idle";
             const hasPendingAction = sessionProposals.length > 0 || sessionInteractions.length > 0;
+            const resumeBackground = buildBackgroundWork(
+                bound.workspaceId,
+                bound.sessionId,
+                streams,
+                workspaceSessions,
+                mergedProposals,
+                mergedInteractions,
+            );
+            bound.background = resumeBackground;
+
+            const replayedTerminals = new Set<string>();
+            const replayedSubagents = new Set<string>();
+            if (shouldReplay) {
+                for (const { update } of replayed) {
+                    if (update.sessionUpdate === "terminal_update" && typeof update.terminalId === "string") {
+                        replayedTerminals.add(update.terminalId);
+                    } else if (update.sessionUpdate === "subagent_update" && typeof update.sessionId === "string") {
+                        replayedSubagents.add(update.sessionId);
+                    }
+                }
+            }
+            const announcedSubagents = new Set<number>();
+            for (const bg of resumeBackground) {
+                if (bg.type === "terminal" && typeof bg.terminalId === "string" && !replayedTerminals.has(bg.terminalId)) {
+                    const bgMeta = isRecord(bg._meta) ? bg._meta : undefined;
+                    notifyPeerSession(peer, bound.acpSessionId, {
+                        sessionUpdate: "terminal_update",
+                        terminalId: bg.terminalId,
+                        capabilities: { cancel: {} },
+                        ...(bgMeta !== undefined ? { _meta: bgMeta } : {}),
+                    });
+                } else if (bg.type === "subagent" && typeof bg.sessionId === "string" && !replayedSubagents.has(bg.sessionId)) {
+                    const bgMeta = isRecord(bg._meta) ? bg._meta : undefined;
+                    const plurnkRec = bgMeta !== undefined && isRecord(bgMeta.plurnk) ? bgMeta.plurnk : null;
+                    const childId = typeof plurnkRec?.id === "number" ? plurnkRec.id : null;
+                    const childName = typeof plurnkRec?.name === "string" ? plurnkRec.name : bg.sessionId;
+                    const childHasGate =
+                        childId !== null &&
+                        (sessionProposals.some((p) => p.sessionId === childId) ||
+                            sessionInteractions.some((i) => i.sessionId === childId));
+                    if (childId !== null) {
+                        announcedSubagents.add(childId);
+                    }
+                    notifyPeerSession(peer, bound.acpSessionId, {
+                        sessionUpdate: "subagent_update",
+                        sessionId: bg.sessionId,
+                        title: childName,
+                        capabilities: { cancel: {} },
+                        state: childHasGate ? { state: "requires_action" } : { state: "running" },
+                        ...(bgMeta !== undefined ? { _meta: bgMeta } : {}),
+                    });
+                }
+            }
+
+            const resumeUsage = toAcpUsage(spend.usage ?? spend.knownUsage);
 
             const currentState: SessionUpdate = hasPendingAction
-                ? { sessionUpdate: "state_update", state: "requires_action" }
+                ? { sessionUpdate: "state_update", state: "requires_action", background: resumeBackground }
                 : lifecycle === "running" || lifecycle === "queued"
-                  ? { sessionUpdate: "state_update", state: "running" }
+                  ? { sessionUpdate: "state_update", state: "running", background: resumeBackground }
                   : lifecycle === "parked" && activeLoop !== null
                     ? {
                           sessionUpdate: "state_update",
                           state: "running",
+                          background: resumeBackground,
                           _meta: {
                               plurnk: {
                                   status: {
@@ -365,11 +423,15 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
                               },
                           },
                       }
-                    : { sessionUpdate: "state_update", state: "idle" };
+                    : {
+                          sessionUpdate: "state_update",
+                          state: "idle",
+                          background: resumeBackground,
+                          ...(resumeUsage !== null ? { usage: resumeUsage } : {}),
+                      };
 
             notifyPeerSession(peer, bound.acpSessionId, currentState);
 
-            const announcedSubagents = new Set<number>();
             for (const proposal of sessionProposals) {
                 if (proposal.sessionId !== bound.sessionId && !announcedSubagents.has(proposal.sessionId)) {
                     announcedSubagents.add(proposal.sessionId);
@@ -461,7 +523,6 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
                             inbox: projectInboxItems(inbox, bound.acpSessionId, resumeOrigin, bound.workspaceId, bound.sessionId),
                             openMessages: projectInboxItems(openMessages, bound.acpSessionId, resumeOrigin, bound.workspaceId, bound.sessionId),
                             spend,
-                            streams,
                         },
                         budget,
                         ...(providerCatalog.aliases !== null ? { providers: providerCatalog.aliases } : {}),
@@ -557,6 +618,14 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
         peer.client = ctx.client;
         try {
             assertSinglePortSecurity(ctx.params);
+            const rawCursorId: unknown = ctx.params.cursorId;
+            if (
+                rawCursorId !== undefined &&
+                rawCursorId !== null &&
+                (typeof rawCursorId !== "string" || rawCursorId.length === 0)
+            ) {
+                throw new RequestError(-32602, "Fork 'cursorId' must be a non-empty string or null.");
+            }
             const plurnkMeta = extractPlurnkMeta(ctx.params._meta);
             const parent = peer.sessions.get(ctx.params.sessionId)
                 ?? (await resolveSessionBinding(
@@ -569,9 +638,24 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
                     undefined,
                     opts.historyPageChars,
                 ));
+            let fromSessionId: number | undefined;
+            if (plurnkMeta.fromSession !== undefined) {
+                const donorTarget = await lookupSessionTarget(
+                    seam,
+                    plurnkMeta.fromSession,
+                    ctx.params.cwd,
+                    { plurnk: { workspaceId: parent.workspaceId } },
+                );
+                if (donorTarget.workspaceId !== parent.workspaceId) {
+                    throw new RequestError(-32602, "Fork donor session must belong to the same workspace.");
+                }
+                fromSessionId = donorTarget.session.id;
+            }
             const forked = await seam.forkSession({
                 workspaceId: parent.workspaceId,
                 sessionId: parent.sessionId,
+                ...(fromSessionId !== undefined ? { fromSessionId } : {}),
+                ...(typeof rawCursorId === "string" ? { cursorId: rawCursorId } : {}),
                 ...(plurnkMeta.sessionName !== undefined ? { name: plurnkMeta.sessionName } : {}),
             });
             const forkedSession = await seam.readSession({

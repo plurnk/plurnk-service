@@ -139,7 +139,8 @@ export const replaySessionHistory = (
             while (
                 idx < loopUpdates.length &&
                 (loopUpdates[idx].update.sessionUpdate === "user_message_chunk" ||
-                    loopUpdates[idx].update.sessionUpdate === "user_message")
+                    loopUpdates[idx].update.sessionUpdate === "user_message" ||
+                    (idx > 0 && loopUpdates[idx].update.sessionUpdate === "cursor_update"))
             ) {
                 openingUpdates.push(loopUpdates[idx]);
                 idx += 1;
@@ -152,7 +153,11 @@ export const replaySessionHistory = (
                     : undefined;
                 const turnSeq = isSafeInteger(meta?.turnSeq) ? meta.turnSeq : null;
                 const prev = turnBuckets.at(-1);
-                if (prev !== undefined && prev.turnSeq === turnSeq && turnSeq !== null) {
+                if (
+                    prev !== undefined &&
+                    ((prev.turnSeq === turnSeq && turnSeq !== null) ||
+                        item.update.sessionUpdate === "cursor_update")
+                ) {
                     prev.items.push(item);
                 } else {
                     turnBuckets.push({ turnSeq, items: [item], chars: 0 });

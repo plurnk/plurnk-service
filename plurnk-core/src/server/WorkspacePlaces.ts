@@ -25,7 +25,7 @@ import { Knob } from "@plurnk/plurnk-meta";
 import type { ProviderAccounting } from "@plurnk/plurnk-providers";
 import type { Db } from "../core/Db.ts";
 import Engine from "../core/Engine.ts";
-import Fork from "../core/fork.ts";
+import Fork, { ForkCursorInvalidError } from "../core/fork.ts";
 import type HostPaths from "../core/HostPaths.ts";
 import ProjectRootPolicy from "../core/ProjectRootPolicy.ts";
 import Results from "../core/results.ts";
@@ -635,21 +635,66 @@ export default class WorkspacePlaces {
     }
 
     // {§session-scheme} — branch a session's log while sharing its workspace.
-    // Core owns the workspace check and immutable session-name admission.
-    async forkSession(args: { workspaceId: number; sessionId: number; name?: string }): Promise<{ sessionId: number; sessionName: string | null; parentSessionId: number }> {
+    // Core owns the workspace check, optional donor/cursor cut resolution, and immutable session-name admission.
+    async forkSession(args: {
+        workspaceId: number;
+        sessionId: number;
+        fromSessionId?: number;
+        cursorId?: string | null;
+        name?: string;
+    }): Promise<{ sessionId: number; sessionName: string | null; parentSessionId: number; sourceSessionId?: number }> {
         const workspaceId = ClientInput.assertId("run.fork", "workspaceId", args.workspaceId);
         const sessionId = ClientInput.assertId("run.fork", "sessionId", args.sessionId);
+        const sourceSessionId = args.fromSessionId === undefined
+            ? sessionId
+            : ClientInput.assertId("run.fork", "fromSessionId", args.fromSessionId);
         const name = ClientInput.assertOptionalSessionName("run.fork", "name", args.name);
         // {§machine-processes} A branch is a model's: only a model session's log forks.
         await this.#sessionModels().assertModelSession(workspaceId, sessionId);
+        if (sourceSessionId !== sessionId) {
+            await this.#sessionModels().assertModelSession(workspaceId, sourceSessionId);
+        }
+        let throughLogEntryId: number | null = null;
+        if (args.cursorId !== undefined && args.cursorId !== null) {
+            if (typeof args.cursorId !== "string" || args.cursorId.length === 0) {
+                throw daemonFailure(
+                    "daemon:session",
+                    "cursor-invalid",
+                    400,
+                    "Cursor id must be a non-empty string.",
+                    { workspaceId, sessionId: sourceSessionId, retryable: false },
+                );
+            }
+            try {
+                throughLogEntryId = await Fork.resolveCursorThroughId(this.#db, sourceSessionId, args.cursorId);
+            } catch (error) {
+                if (!(error instanceof ForkCursorInvalidError)) throw error;
+                throw daemonFailure(
+                    "daemon:session",
+                    "cursor-invalid",
+                    400,
+                    error.message,
+                    { workspaceId, sessionId: sourceSessionId, cursorId: error.cursorId, retryable: false },
+                );
+            }
+        }
         let branchSessionId;
-        try { branchSessionId = await Fork.fork(this.#db, sessionId, name); }
-        catch (error) {
+        try {
+            branchSessionId = await Fork.fork(this.#db, sessionId, name, undefined, {
+                sourceSessionId,
+                throughLogEntryId,
+            });
+        } catch (error) {
             if (name === undefined || !(error instanceof SessionNameConflictError)) throw error;
             throw await this.#sessionNameConflict(workspaceId, name);
         }
         const branch = await this.#db.envelope_get_session_by_id.get<{ name: string }>({ id: branchSessionId });
         await this.announceSessionCreated(workspaceId, branchSessionId);
-        return { sessionId: branchSessionId, sessionName: branch?.name ?? null, parentSessionId: sessionId };
+        return {
+            sessionId: branchSessionId,
+            sessionName: branch?.name ?? null,
+            parentSessionId: sessionId,
+            sourceSessionId,
+        };
     }
 }

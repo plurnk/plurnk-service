@@ -1222,7 +1222,7 @@ describe("{§acp-daemon-client} plurnk-acp Module", { concurrency: true }, () =>
                         const scoutStatusWhilePublished = await scoutConn.request(methods.agent.session.status, {
                             sessionId: "gookie#gookie",
                         });
-                        assert.deepEqual(scoutStatusWhilePublished.state, { state: "running" });
+                        assert.deepEqual(scoutStatusWhilePublished.state, { state: "running", background: [] });
                     });
                 });
             });
@@ -1470,6 +1470,254 @@ describe("{§acp-daemon-client} plurnk-acp Module", { concurrency: true }, () =>
                 assert.ok(openingSendIdx > subagentIdx, "tool_call_update carries ACPv2 2.7.0 SessionReference after subagent_update");
             });
             h.port.runLoop = origRunLoop;
+        } finally {
+            await h.close();
+        }
+    });
+
+    test("{§acp-plurnk-metadata} {§acp-status-descendants} {§acp-overview}: state_update.background, IdleStateUpdate.usage, cursor_update, and session/fork cursorId (#1607)", async () => {
+        const h = await createHarness({ authMode: "none" });
+        try {
+            // Seed open background terminal, open background tool_call stream, active subagent, and historical log entries
+            h.port.sessions.push({
+                id: 2,
+                workspaceId: 1,
+                name: "scout",
+                createdAt: "2026-10-25T00:00:00.000Z",
+                origin: "model",
+                owner: "acp://operator",
+                parentSessionId: 1,
+                kind: "work",
+                lifecycle: "running",
+                archivedAt: null,
+            });
+            h.port.streams.push(
+                {
+                    entryId: 700,
+                    sessionId: 1,
+                    target: "exec:///sh/bg-daemon",
+                    loopSeq: 1,
+                    turnSeq: 2,
+                    sequence: 1,
+                    channels: [{ channel: "stdout", state: "active", mimetype: "text/plain" }],
+                },
+                {
+                    entryId: 701,
+                    sessionId: 1,
+                    target: "mcp://watcher/events",
+                    loopSeq: 1,
+                    turnSeq: 2,
+                    sequence: 2,
+                    channels: [{ channel: "body", state: "active", mimetype: "application/json" }],
+                },
+            );
+            h.port.logs.push(
+                makeLogEntry({
+                    id: 10,
+                    sessionId: 1,
+                    sessionName: "session1",
+                    loopId: 1,
+                    loopSeq: 1,
+                    turnId: 1,
+                    turnSeq: 1,
+                    sequence: 1,
+                    origin: "_plurnk",
+                    op: "send",
+                    source: "acp://operator/sessions/1%23session1/messages/msg-open",
+                    tx: { body: "First prompt" },
+                    rx: { status: 200 },
+                    attrs: { kind: "message" },
+                }),
+                makeLogEntry({
+                    id: 11,
+                    sessionId: 1,
+                    sessionName: "session1",
+                    loopId: 1,
+                    loopSeq: 1,
+                    turnId: 2,
+                    turnSeq: 2,
+                    sequence: 1,
+                    origin: "model",
+                    op: "read",
+                    scheme: "file",
+                    pathname: "/alpha.ts",
+                    tx: { target: { raw: "file:///alpha.ts" } },
+                    rx: { status: 200, content: "const a = 1;" },
+                }),
+                makeLogEntry({
+                    id: 12,
+                    sessionId: 1,
+                    sessionName: "session1",
+                    loopId: 1,
+                    loopSeq: 1,
+                    turnId: 3,
+                    turnSeq: 3,
+                    sequence: 1,
+                    origin: "model",
+                    op: "done",
+                    tx: { body: "All set." },
+                    rx: { status: 200, repliedTo: ["message://session1/00"], completion: 200 },
+                }),
+            );
+
+            const updates: SessionUpdate[] = [];
+            const clientApp = createAcpClient().onNotification(methods.client.session.update, ({ params }) => {
+                updates.push(params.update);
+            });
+
+            const stream = createWebSocketStream(h.wsUrl, { WebSocket: WsConstructor });
+            await clientApp.connectWith(stream, async (conn) => {
+                await conn.initialized;
+
+                const resumed = await conn.request(methods.agent.session.resume, {
+                    sessionId: "1#session1",
+                    cwd: "/workspace/alpha",
+                    replayFrom: { type: "start" },
+                });
+
+                // Retired _meta.plurnk.status.streams is completely erased
+                const statusMeta = (resumed._meta as { plurnk?: { status?: Record<string, unknown> } } | undefined)?.plurnk?.status;
+                assert.ok(statusMeta !== undefined);
+                assert.equal("streams" in statusMeta, false, "retired status.streams must be absent");
+
+                await waitFor(() => updates.some((u) => u.sessionUpdate === "state_update"));
+
+                // Verify cursor_update anchors emitted during replay
+                const cursors = updates.filter(
+                    (u): u is Extract<SessionUpdate, { sessionUpdate: "cursor_update" }> =>
+                        u.sessionUpdate === "cursor_update",
+                );
+                assert.deepEqual(
+                    cursors.map((c) => ({ cursorId: c.cursorId, anchor: c.anchor, capabilities: c.capabilities })),
+                    [
+                        {
+                            cursorId: "before:1/1/1",
+                            anchor: { type: "user_message", messageId: "msg-open", position: "before" },
+                            capabilities: { fork: {} },
+                        },
+                        {
+                            cursorId: "after:1/2/1",
+                            anchor: { type: "tool_call", toolCallId: "1/2/1", position: "after" },
+                            capabilities: { fork: {} },
+                        },
+                        {
+                            cursorId: "after:1/3/1",
+                            anchor: { type: "agent_message", messageId: "1/3/1", position: "after" },
+                            capabilities: { fork: {} },
+                        },
+                    ],
+                );
+
+                // Verify terminal_update & subagent_update precede currentState (state_update)
+                const termIdx = updates.findIndex(
+                    (u) => u.sessionUpdate === "terminal_update" && u.terminalId === "term:700",
+                );
+                const subIdx = updates.findIndex(
+                    (u) => u.sessionUpdate === "subagent_update" && u.sessionId === "1#scout",
+                );
+                const stateIdx = updates.findIndex((u) => u.sessionUpdate === "state_update");
+                assert.ok(termIdx >= 0 && termIdx < stateIdx, "terminal_update precedes state_update.background");
+                assert.ok(subIdx >= 0 && subIdx < stateIdx, "subagent_update precedes state_update.background");
+
+                const resumeState = updates[stateIdx] as Extract<SessionUpdate, { sessionUpdate: "state_update"; state: "idle" }>;
+                assert.equal(resumeState.state, "idle");
+                assert.equal(resumeState.stopReason, undefined, "resume idle omits stopReason");
+                assert.ok(resumeState.usage !== undefined && resumeState.usage !== null, "resume idle includes usage");
+                assert.equal(resumeState.usage.totalTokens, 150);
+                assert.deepEqual(
+                    (Array.isArray(resumeState.background) ? resumeState.background : []).map((b) =>
+                        b.type === "terminal" && typeof b.terminalId === "string"
+                            ? `terminal:${b.terminalId}`
+                            : b.type === "tool_call" && typeof b.toolCallId === "string"
+                              ? `tool_call:${b.toolCallId}`
+                              : b.type === "subagent" && typeof b.sessionId === "string"
+                                ? `subagent:${b.sessionId}`
+                                : b.type,
+                    ),
+                    ["terminal:term:700", "tool_call:1/2/2", "subagent:1#scout"],
+                );
+
+                // session/status also returns background & usage
+                const statusResp = await conn.request(methods.agent.session.status, { sessionId: "1#session1" });
+                assert.equal(statusResp.status, "open");
+                if (statusResp.status === "open" && statusResp.state) {
+                    assert.equal(statusResp.state.state, "idle");
+                    assert.equal(Array.isArray(statusResp.state.background) ? statusResp.state.background.length : -1, 3);
+                }
+
+                // Concluding terminal removes it from background AFTER terminal_update
+                const beforeConclude = updates.length;
+                h.port.streams.splice(0, 1);
+                h.port.emitEvent(1, "stream/concluded", {
+                    entryId: 700,
+                    sessionId: 1,
+                    target: "exec:///sh/bg-daemon",
+                    result: { status: 200, exitCode: 0 },
+                });
+                await waitFor(() =>
+                    updates
+                        .slice(beforeConclude)
+                        .some(
+                            (u) =>
+                                u.sessionUpdate === "state_update" &&
+                                Array.isArray(u.background) &&
+                                u.background.length === 2,
+                        ),
+                );
+                const postSlice = updates.slice(beforeConclude);
+                const concludedTermIdx = postSlice.findIndex(
+                    (u) => u.sessionUpdate === "terminal_update" && u.terminalId === "term:700",
+                );
+                const updatedBgIdx = postSlice.findIndex((u) => u.sessionUpdate === "state_update");
+                assert.ok(
+                    concludedTermIdx >= 0 && concludedTermIdx < updatedBgIdx,
+                    "concluding terminal_update precedes state_update removing terminal from background",
+                );
+
+                // Point-in-time session/fork({ cursorId }) cuts history at "after:1/2/1" (omitting 1/3/1)
+                const forkedMid = await conn.request(methods.agent.session.fork, {
+                    sessionId: "1#session1",
+                    cursorId: "after:1/2/1",
+                    cwd: "/workspace/alpha",
+                });
+                updates.length = 0;
+                await conn.request(methods.agent.session.resume, {
+                    sessionId: forkedMid.sessionId,
+                    cwd: "/workspace/alpha",
+                    replayFrom: { type: "start" },
+                });
+                await waitFor(() => updates.some((u) => u.sessionUpdate === "replay_complete"));
+                assert.equal(
+                    updates.some((u) => u.sessionUpdate === "tool_call_update" && u.toolCallId === "1/2/1"),
+                    true,
+                    "forked session includes 1/2/1",
+                );
+                assert.equal(
+                    updates.some((u) => u.sessionUpdate === "agent_message_chunk"),
+                    false,
+                    "forked session omits post-cursor 1/3/1 agent_message",
+                );
+
+                // Unknown and malformed cursorId reject with -32602
+                await assert.rejects(
+                    () =>
+                        conn.request(methods.agent.session.fork, {
+                            sessionId: "1#session1",
+                            cursorId: "after:99/1/1",
+                            cwd: "/workspace/alpha",
+                        }),
+                    (err: { code?: number }) => err.code === -32602,
+                );
+                await assert.rejects(
+                    () =>
+                        conn.request(methods.agent.session.fork, {
+                            sessionId: "1#session1",
+                            cursorId: "",
+                            cwd: "/workspace/alpha",
+                        }),
+                    (err: { code?: number }) => err.code === -32602,
+                );
+            });
         } finally {
             await h.close();
         }

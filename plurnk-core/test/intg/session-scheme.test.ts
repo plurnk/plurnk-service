@@ -1636,4 +1636,124 @@ test("{§session-scheme} {§persona-discovery}: work and fork bind durable perso
     const criticRow = await db.envelope_get_session_by_name.get<{ persona: string | null }>({ workspace_id: workspaceId, name: "auditor-critic" });
     assert.equal(criticRow?.persona, "critic", "explicit persona on fork overrides inherited persona");
 });
+
+test("{§session-scheme} {§machine-processes}: cross-session donor fork (`from`) branches donor history and scratch under caller supervision, refusing absent or busy donors", async () => {
+    await using db = await openMigrated();
+    const calls: Array<Record<string, unknown>> = [];
+    const injectSession = async (args: Record<string, unknown>) => {
+        calls.push(args);
+        return { action: "enqueued_new_loop" as const, loopId: 1, message: "message://child/00" };
+    };
+    const engine = new Engine({
+        db,
+        schemes: new SchemeRegistry(),
+        injectSession,
+        resolvePersona: async (_wsId, name) =>
+            name === "scout-persona"
+                ? { name: "scout-persona", description: "Scout", body: "Scout context.", source: "/personas/scout.md" }
+                : null,
+    });
+    const workspaceId = await insertWorkspace(db, `donor-fork-${crypto.randomUUID()}`);
+    const coordinatorId = await insertSession(db, workspaceId, null, "coordinator");
+    const coordLoop = await insertLoop(db, coordinatorId, 1, "coordinate");
+    const coordTurn = await insertTurn(db, coordLoop, 1, 102);
+
+    const mkFork = (name: string, fromName: string, text: string) => ({
+        headers: null,
+        op: "fork" as const,
+        aside: null,
+        target: parsePath(`session://${name}`),
+        from: parsePath(`session://${fromName}`),
+        lineMarker: null,
+        body: text,
+        position: { line: 1, column: 1 },
+    });
+
+    const missingDonor = await engine.dispatch({
+        statement: mkFork("spec-ghost", "missing", "analyze"),
+        workspaceId, sessionId: coordinatorId, loopId: coordLoop, turnId: coordTurn, sequence: 1, origin: "model",
+    });
+    assert.equal(missingDonor.status, 404);
+    assert.match(JSON.stringify(missingDonor), /fork-donor-not-found/);
+
+    const scoutId = await insertSession(db, workspaceId, coordinatorId, "scout");
+    await db.session_persona_update.get({ workspace_id: workspaceId, id: scoutId, persona: "scout-persona" });
+    const scoutLoop = await insertLoop(db, scoutId, 1, "explore");
+    const scoutTurn = await insertTurn(db, scoutLoop, 1, 102);
+    await engine.dispatch({
+        statement: {
+            headers: null,
+            op: "edit",
+            aside: null,
+            target: parsePath("session://scout/findings.md"),
+            lineMarker: null,
+            matcher: null,
+            body: "curated scout findings",
+            position: { line: 1, column: 1 },
+        },
+        workspaceId, sessionId: scoutId, loopId: scoutLoop, turnId: scoutTurn, sequence: 1, origin: "model",
+    });
+
+    const busyDonor = await engine.dispatch({
+        statement: mkFork("spec-busy", "scout", "analyze"),
+        workspaceId, sessionId: coordinatorId, loopId: coordLoop, turnId: coordTurn, sequence: 2, origin: "model",
+    });
+    assert.equal(busyDonor.status, 425);
+    assert.match(JSON.stringify(busyDonor), /donor-busy/);
+
+    await db.test_set_loop_status.run({ id: scoutLoop, status: 200, terminal_result: '{"status":200}' });
+
+    const branched = await engine.dispatch({
+        statement: mkFork("spec-a", "scout", "implement A"),
+        workspaceId, sessionId: coordinatorId, loopId: coordLoop, turnId: coordTurn, sequence: 3, origin: "model",
+    });
+    assert.equal(branched.status, 200, JSON.stringify(branched));
+    const specRow = await db.session_resolve_by_name.get<{ id: number }>({ workspace_id: workspaceId, name: "spec-a" });
+    assert.ok(specRow);
+
+    const provenance = await db.test_session_fork_provenance.get<{
+        id: number;
+        name: string;
+        parent_session_id: number | null;
+        fork_source_session_id: number | null;
+        fork_through_log_entry_id: number | null;
+        persona: string | null;
+        model_route_id: number | null;
+        effort: string | null;
+    }>({ id: specRow.id });
+    assert.deepEqual(
+        { ...provenance },
+        {
+            id: specRow.id,
+            name: "spec-a",
+            parent_session_id: coordinatorId,
+            fork_source_session_id: scoutId,
+            fork_through_log_entry_id: null,
+            persona: "scout-persona",
+            model_route_id: null,
+            effort: null,
+        },
+        "supervision stays under coordinator while history, scratch, and persona come from scout",
+    );
+
+    const specLog = await db.engine_render_log.all<{ op: string; pathname: string }>({ session_id: specRow.id });
+    assert.deepEqual(specLog.map((r) => `${r.op}:${r.pathname}`), ["edit:/findings.md"]);
+
+    const readScratch = await engine.dispatch({
+        statement: {
+            headers: null,
+            op: "read",
+            aside: null,
+            target: parsePath("session://spec-a/findings.md"),
+            lineMarker: { marks: [1, -1] },
+            matcher: null,
+            body: null,
+            position: { line: 1, column: 1 },
+        },
+        workspaceId, sessionId: coordinatorId, loopId: coordLoop, turnId: coordTurn, sequence: 4, origin: "model",
+    });
+    assert.equal(readScratch.status, 200);
+    assert.match(JSON.stringify(readScratch), /curated scout findings/);
+    assert.equal(calls.length, 1);
+});
 });

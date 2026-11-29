@@ -10,6 +10,8 @@ export interface SessionNameClaim {
 interface AutoSessionOptions {
     workspaceId: number;
     parentSessionId?: number;
+    forkSourceSessionId?: number;
+    forkThroughLogEntryId?: number | null;
     owner?: string;
     forkSnapshot?: boolean;
     persona?: string | null;
@@ -68,6 +70,8 @@ export default class SessionName {
                 workspace_id: workspaceId,
                 name: SessionName.assert(SessionName.short()),
                 parent_session_id: parentSessionId ?? null,
+                fork_source_session_id: options.forkSourceSessionId ?? null,
+                fork_through_log_entry_id: options.forkThroughLogEntryId ?? null,
                 owner: options.owner ?? "_plurnk",
                 fork_snapshot: forkSnapshot ? 1 : 0,
                 persona: options.persona ?? null,
@@ -81,6 +85,8 @@ export default class SessionName {
             workspace_id: options.workspaceId,
             name: SessionName.assert(name),
             parent_session_id: options.parentSessionId ?? null,
+            fork_source_session_id: options.forkSourceSessionId ?? null,
+            fork_through_log_entry_id: options.forkThroughLogEntryId ?? null,
             owner: options.owner ?? "_plurnk",
             fork_snapshot: options.forkSnapshot ? 1 : 0,
             persona: options.persona ?? null,

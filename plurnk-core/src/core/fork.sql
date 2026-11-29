@@ -11,18 +11,41 @@ CREATE TRIGGER sessions_fork_copies_history
 AFTER INSERT ON sessions
 WHEN NEW.fork_event_boundary IS NOT NULL
 BEGIN
-    -- Loops: inherited history, never live work — a non-terminal status is clamped to 200 and
-    -- given a plain success result ({§machine-processes}).
+    -- Loops: inherited history, never live work — a non-terminal status or a loop cut mid-history
+    -- is clamped to 200 and given a plain success result ({§machine-processes}).
     INSERT INTO loops (
         session_id, sequence, status, prompt, prompt_source, model_route_id,
-        child_model_route_id, effort, max_turns, terminal_result
+        child_model_route_id, effort, max_turns, proposal_policy, terminal_result
     )
     SELECT NEW.id, l.sequence,
-           CASE WHEN l.status IN (200, 413, 429, 499, 500, 504, 508) THEN l.status ELSE 200 END,
-           l.prompt, l.prompt_source, l.model_route_id, l.child_model_route_id, l.effort, l.max_turns,
-           CASE WHEN l.status IN (200, 413, 429, 499, 500, 504, 508) THEN l.terminal_result ELSE '{"status":200}' END
+           CASE WHEN (
+                    NEW.fork_through_log_entry_id IS NULL
+                    OR NOT EXISTS (
+                        SELECT 1 FROM log_entry_rows le
+                        WHERE le.loop_id = l.id AND le.id > NEW.fork_through_log_entry_id
+                    )
+                )
+                AND l.status IN (200, 413, 429, 499, 500, 504, 508)
+                THEN l.status ELSE 200 END,
+           l.prompt, l.prompt_source, l.model_route_id, l.child_model_route_id, l.effort, l.max_turns, l.proposal_policy,
+           CASE WHEN (
+                    NEW.fork_through_log_entry_id IS NULL
+                    OR NOT EXISTS (
+                        SELECT 1 FROM log_entry_rows le
+                        WHERE le.loop_id = l.id AND le.id > NEW.fork_through_log_entry_id
+                    )
+                )
+                AND l.status IN (200, 413, 429, 499, 500, 504, 508)
+                THEN l.terminal_result ELSE '{"status":200}' END
     FROM loops l
-    WHERE l.session_id = NEW.parent_session_id
+    WHERE l.session_id = COALESCE(NEW.fork_source_session_id, NEW.parent_session_id)
+      AND (
+          NEW.fork_through_log_entry_id IS NULL
+          OR EXISTS (
+              SELECT 1 FROM log_entry_rows le
+              WHERE le.loop_id = l.id AND le.id <= NEW.fork_through_log_entry_id
+          )
+      )
     ORDER BY l.id;
 
     -- A forked loop is a new durable resource: a failure result identifies the branch loop.
@@ -30,7 +53,7 @@ BEGIN
     SET terminal_result = json_set(terminal_result, '$.problem.instance', 'ops://' || NEW.name || '/' || sequence)
     WHERE session_id = NEW.id
       AND json_extract(terminal_result, '$.problem.instance') =
-          'ops://' || (SELECT name FROM sessions WHERE id = NEW.parent_session_id) || '/' || sequence;
+          'ops://' || (SELECT name FROM sessions WHERE id = COALESCE(NEW.fork_source_session_id, NEW.parent_session_id)) || '/' || sequence;
 
     -- Turns, loop remapped. Model calls, admission rows and provider requests stay with the
     -- source ({§machine-processes}).
@@ -44,7 +67,14 @@ BEGIN
     FROM turns t
     JOIN loops ol ON ol.id = t.loop_id
     JOIN loops nl ON nl.session_id = NEW.id AND nl.sequence = ol.sequence
-    WHERE ol.session_id = NEW.parent_session_id
+    WHERE ol.session_id = COALESCE(NEW.fork_source_session_id, NEW.parent_session_id)
+      AND (
+          NEW.fork_through_log_entry_id IS NULL
+          OR EXISTS (
+              SELECT 1 FROM log_entry_rows le
+              WHERE le.turn_id = t.id AND le.id <= NEW.fork_through_log_entry_id
+          )
+      )
     ORDER BY t.id;
 
     -- {§packet}: a turn's composition is copied; the items are shared by hash.
@@ -55,7 +85,7 @@ BEGIN
     JOIN loops ol ON ol.id = ot.loop_id
     JOIN loops nl ON nl.session_id = NEW.id AND nl.sequence = ol.sequence
     JOIN turns nt ON nt.loop_id = nl.id AND nt.sequence = ot.sequence
-    WHERE ol.session_id = NEW.parent_session_id;
+    WHERE ol.session_id = COALESCE(NEW.fork_source_session_id, NEW.parent_session_id);
 
     INSERT INTO turn_section_items (turn_id, section, position, item_hash)
     SELECT nt.id, tsi.section, tsi.position, tsi.item_hash
@@ -64,7 +94,7 @@ BEGIN
     JOIN loops ol ON ol.id = ot.loop_id
     JOIN loops nl ON nl.session_id = NEW.id AND nl.sequence = ol.sequence
     JOIN turns nt ON nt.loop_id = nl.id AND nt.sequence = ot.sequence
-    WHERE ol.session_id = NEW.parent_session_id;
+    WHERE ol.session_id = COALESCE(NEW.fork_source_session_id, NEW.parent_session_id);
 
     INSERT INTO turn_source_rows (turn_id, kind, sequence, content_id, deep_hash)
     SELECT nt.id, s.kind, s.sequence, s.content_id, s.deep_hash
@@ -73,7 +103,7 @@ BEGIN
     JOIN loops ol ON ol.id = ot.loop_id
     JOIN loops nl ON nl.session_id = NEW.id AND nl.sequence = ol.sequence
     JOIN turns nt ON nt.loop_id = nl.id AND nt.sequence = ot.sequence
-    WHERE ol.session_id = NEW.parent_session_id;
+    WHERE ol.session_id = COALESCE(NEW.fork_source_session_id, NEW.parent_session_id);
 
     -- Log rows: durable events with their attribution, as inherited history. Each copied row
     -- passes through the log's own triggers exactly as the original did.
@@ -93,15 +123,42 @@ BEGIN
     JOIN loops ol ON ol.id = e.loop_id
     JOIN loops nl ON nl.session_id = NEW.id AND nl.sequence = ol.sequence
     JOIN turns nt ON nt.loop_id = nl.id AND nt.sequence = ot.sequence
-    WHERE e.session_id = NEW.parent_session_id
+    WHERE e.session_id = COALESCE(NEW.fork_source_session_id, NEW.parent_session_id)
+      AND (NEW.fork_through_log_entry_id IS NULL OR e.id <= NEW.fork_through_log_entry_id)
     ORDER BY e.id;
 
-    -- Current projection: membership and folded intervals.
+    -- Current projection: membership and folded intervals, reconstructed at fork_through_log_entry_id when cut.
     UPDATE log_entry_projections
     SET active = source.active,
         folded = source.folded
     FROM (
-        SELECT ne.id AS log_entry_id, op.active, op.folded
+        SELECT ne.id AS log_entry_id,
+               CASE WHEN NEW.fork_through_log_entry_id IS NULL THEN op.active
+                    ELSE COALESCE(
+                        (SELECT ef.active_after FROM log_curation_effects ef
+                         WHERE ef.target_log_entry_id = oe.id
+                           AND ef.operation_log_entry_id <= NEW.fork_through_log_entry_id
+                         ORDER BY ef.operation_log_entry_id DESC LIMIT 1),
+                        (SELECT ef.active_before FROM log_curation_effects ef
+                         WHERE ef.target_log_entry_id = oe.id
+                           AND ef.operation_log_entry_id > NEW.fork_through_log_entry_id
+                         ORDER BY ef.operation_log_entry_id ASC LIMIT 1),
+                        op.active
+                    )
+               END AS active,
+               CASE WHEN NEW.fork_through_log_entry_id IS NULL THEN op.folded
+                    ELSE COALESCE(
+                        (SELECT ef.folded_after FROM log_curation_effects ef
+                         WHERE ef.target_log_entry_id = oe.id
+                           AND ef.operation_log_entry_id <= NEW.fork_through_log_entry_id
+                         ORDER BY ef.operation_log_entry_id DESC LIMIT 1),
+                        (SELECT ef.folded_before FROM log_curation_effects ef
+                         WHERE ef.target_log_entry_id = oe.id
+                           AND ef.operation_log_entry_id > NEW.fork_through_log_entry_id
+                         ORDER BY ef.operation_log_entry_id ASC LIMIT 1),
+                        op.folded
+                    )
+               END AS folded
         FROM log_entries oe
         JOIN log_entry_projections op ON op.log_entry_id = oe.id
         JOIN turns ot ON ot.id = oe.turn_id
@@ -109,7 +166,8 @@ BEGIN
         JOIN loops nl ON nl.session_id = NEW.id AND nl.sequence = ol.sequence
         JOIN turns nt ON nt.loop_id = nl.id AND nt.sequence = ot.sequence
         JOIN log_entries ne ON ne.turn_id = nt.id AND ne.sequence = oe.sequence
-        WHERE oe.session_id = NEW.parent_session_id
+        WHERE oe.session_id = COALESCE(NEW.fork_source_session_id, NEW.parent_session_id)
+          AND (NEW.fork_through_log_entry_id IS NULL OR oe.id <= NEW.fork_through_log_entry_id)
     ) AS source
     WHERE log_entry_projections.log_entry_id = source.log_entry_id;
 
@@ -132,7 +190,11 @@ BEGIN
     JOIN loops ntgl ON ntgl.session_id = NEW.id AND ntgl.sequence = otgl.sequence
     JOIN turns ntgt ON ntgt.loop_id = ntgl.id AND ntgt.sequence = otgt.sequence
     JOIN log_entries ntg ON ntg.turn_id = ntgt.id AND ntg.sequence = otg.sequence
-    WHERE oop.session_id = NEW.parent_session_id
+    WHERE oop.session_id = COALESCE(NEW.fork_source_session_id, NEW.parent_session_id)
+      AND (
+          NEW.fork_through_log_entry_id IS NULL
+          OR (oop.id <= NEW.fork_through_log_entry_id AND otg.id <= NEW.fork_through_log_entry_id)
+      )
     ORDER BY ef.operation_log_entry_id, ef.target_log_entry_id;
 
     -- Named scratch under the source's authority becomes the branch's; a live producer cannot be
@@ -141,7 +203,7 @@ BEGIN
     SELECT NEW.workspace_id, e.scheme, NEW.name, e.pathname, e.attributes
     FROM entries e
     WHERE e.workspace_id = NEW.workspace_id
-      AND e.authority = (SELECT name FROM sessions WHERE id = NEW.parent_session_id)
+      AND e.authority = (SELECT name FROM sessions WHERE id = COALESCE(NEW.fork_source_session_id, NEW.parent_session_id))
       AND e.scheme = 'session'
       AND NOT EXISTS (SELECT 1 FROM entry_channels c WHERE c.entry_id = e.id AND c.state = 'active')
     ORDER BY e.id;
@@ -153,7 +215,32 @@ BEGIN
     JOIN entries ne ON ne.workspace_id = oe.workspace_id AND ne.scheme = oe.scheme
                    AND ne.pathname = oe.pathname AND ne.authority = NEW.name
     WHERE oe.workspace_id = NEW.workspace_id
-      AND oe.authority = (SELECT name FROM sessions WHERE id = NEW.parent_session_id)
+      AND oe.authority = (SELECT name FROM sessions WHERE id = COALESCE(NEW.fork_source_session_id, NEW.parent_session_id))
       AND oe.scheme = 'session'
       AND NOT EXISTS (SELECT 1 FROM entry_channels a WHERE a.entry_id = oe.id AND a.state = 'active');
 END;
+
+-- PREP: fork_resolve_anchor
+SELECT e.id, e.origin, e.source, e.op, e.state, e.status_rx, e.attrs,
+       CASE WHEN e.status_rx < 400 AND json_type(e.attrs, '$.stream') = 'text' THEN (
+           SELECT COUNT(*)
+           FROM subscriptions s
+           JOIN entries en ON en.id = s.entry_id
+           WHERE s.session_id = $session_id
+             AND s.closed_at IS NULL
+             AND en.scheme || '://' || en.authority || en.pathname = json_extract(e.attrs, '$.stream')
+       ) ELSE 0 END AS open_stream_count
+FROM loops l
+JOIN turns t ON t.loop_id = l.id AND t.sequence = $turn_seq
+JOIN log_entry_rows e ON e.turn_id = t.id AND e.sequence = $sequence
+WHERE l.session_id = $session_id AND l.sequence = $loop_seq;
+
+-- PREP: fork_entry_before_anchor
+SELECT COALESCE(MAX(e.id), 0) AS through_id
+FROM log_entry_rows e
+WHERE e.session_id = $session_id AND e.id < $anchor_id;
+
+-- PREP: fork_session_quiescent
+SELECT
+    (SELECT COUNT(*) FROM loops l WHERE l.session_id = $session_id AND l.status IN (100, 102, 202)) AS active_loops,
+    (SELECT COUNT(*) FROM subscriptions s WHERE s.session_id = $session_id AND s.closed_at IS NULL) AS open_streams;

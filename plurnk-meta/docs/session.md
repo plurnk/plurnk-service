@@ -19,7 +19,7 @@ Coordinate sessions (`work`, `fork`, `send`, `wait`, `kill`, `done`, `fail`), re
 
 ## Delegation
 
-`work` starts a fresh log with the task prompt; `fork` branches the calling session into a new child session (`target: "session://<name>"`), copying the caller's log and `session://<caller>/*` scratch entries into `session://<child>/*` before diverging. `send` to an existing session (`session://<name>`) delivers a follow-up task. Session names match `[A-Za-z0-9][A-Za-z0-9_-]{0,62}` (case-sensitive, authority-only `session://<name>` with no path or query; omit `target` on `work`/`fork` to auto-mint a name).
+`work` starts a fresh log with the task prompt; `fork` branches a settled log into a new child session (`target: "session://<name>"`, optional `from: "session://<donor>"` defaulting to the calling session), copying the donor's log and `session://<donor>/*` scratch entries into `session://<child>/*` while supervising `<child>` under the caller. `send` to an existing session (`session://<name>`) delivers a follow-up task. Session names match `[A-Za-z0-9][A-Za-z0-9_-]{0,62}` (case-sensitive, authority-only `session://<name>` with no path or query; omit `target` on `work`/`fork` to auto-mint a name).
 
 - **Role & route options (`persona`, `model`, `effort`, `AGENTS.md`)**: pass `persona` (`"examplePersona"`), `model`, and/or `effort` on `work`/`fork` when creating a child session, and/or write custom instructions to `session://child/AGENTS.md` so the child's next turn reads them automatically.
 - **Parent visibility**: parents observe a direct child's mutations, messages, executor calls, and spawns in their own log without waking; child exploration and curation (`note`, `read`, `find`, `bare`, `wait`, log `kill`) stay local to the child.

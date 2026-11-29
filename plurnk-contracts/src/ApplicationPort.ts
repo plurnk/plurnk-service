@@ -301,11 +301,14 @@ export interface ApplicationPort extends HttpHost {
     forkSession(args: {
         readonly workspaceId: number;
         readonly sessionId: number;
+        readonly fromSessionId?: number;
+        readonly cursorId?: string | null;
         readonly name?: string;
     }): Promise<{
         readonly sessionId: number;
         readonly sessionName: string | null;
         readonly parentSessionId: number;
+        readonly sourceSessionId?: number;
     }>;
     createSession(args: ApplicationSessionCreation): Promise<{ readonly sessionId: number; readonly sessionName: string }>;
     readSessionModel(args: {

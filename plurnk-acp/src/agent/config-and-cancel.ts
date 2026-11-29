@@ -31,10 +31,12 @@ import {
 import {
     OWNER_ADDRESS,
     buildAuthStatus,
+    buildBackgroundWork,
     extractPlurnkMeta,
     isDescendantSession,
     lookupSessionTarget,
     resolveSessionBinding,
+    toAcpUsage,
     toRequestError,
     tryListProviders,
 } from "../sessions.ts";
@@ -192,11 +194,13 @@ export const registerConfigAndCancelHandlers = (app: AgentApp, rt: AgentPeerRunt
             if (!isOpen) {
                 return { status: "saved" };
             }
-            const [loops, proposals, interactions, workspaceSessions] = await Promise.all([
+            const [loops, proposals, interactions, workspaceSessions, streams, spend] = await Promise.all([
                 seam.listSessionLoops({ workspaceId: target.workspaceId, sessionId: target.session.id }),
                 seam.pendingProposals(target.workspaceId),
                 seam.pendingClientInteractions(target.workspaceId),
                 seam.listSessions(target.workspaceId),
+                seam.readStreams({ workspaceId: target.workspaceId, sessionId: target.session.id }),
+                seam.sessionAccounting({ workspaceId: target.workspaceId, sessionId: target.session.id }),
             ]);
             const hasPendingProposal = proposals.some(
                 (p) =>
@@ -211,12 +215,25 @@ export const registerConfigAndCancelHandlers = (app: AgentApp, rt: AgentPeerRunt
             );
             const activeLoop = selectSessionLoop(loops);
             const lifecycle = activeLoop !== null ? lifecycleOfLoopStatus(activeLoop.status) : "idle";
+            const background = buildBackgroundWork(
+                target.workspaceId,
+                target.session.id,
+                streams,
+                workspaceSessions,
+                proposals,
+                interactions,
+            );
+            const idleUsage = toAcpUsage(spend.usage ?? spend.knownUsage);
             const state: StateUpdate =
                 hasPendingProposal || hasPendingInteraction
-                    ? { state: "requires_action" }
+                    ? { state: "requires_action", background }
                     : lifecycle === "running" || lifecycle === "queued"
-                      ? { state: "running" }
-                      : { state: "idle" };
+                      ? { state: "running", background }
+                      : {
+                            state: "idle",
+                            background,
+                            ...(idleUsage !== null ? { usage: idleUsage } : {}),
+                        };
             return { status: "open", state };
         } catch (err) {
             throw toRequestError(err);

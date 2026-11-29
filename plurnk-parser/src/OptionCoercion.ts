@@ -536,6 +536,10 @@ export const SPAWN_DELEGATION_KEYS: ReadonlySet<string> = new Set([
     ...DELEGATION_KEYS, "persona", "model", "effort",
 ]);
 
+export const FORK_DELEGATION_KEYS: ReadonlySet<string> = new Set([
+    ...SPAWN_DELEGATION_KEYS, "from",
+]);
+
 export const SEND_KEYS: ReadonlySet<string> = new Set([
     "target", "targets", "to", "recipient", "recipients", "path", "paths", "uri", "uris", "resource", "resources", "session",
     "actor", "headers", "attachments", "text", "content", "body", "message", "json", "aside",

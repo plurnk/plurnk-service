@@ -924,6 +924,30 @@ test("{§application-session-observation} the client-interface seam — forkSess
             assert.equal(problem.type, "https://problems.plurnk.xyz/daemon/session/workspace-mismatch");
             assert.equal(problem.status, 409);
             assert.equal(problem.actualWorkspaceId, other.id);
+
+            const sourceLog = await daemon.readLog({ workspaceId: created.id, sessionId: sourceSession });
+            const msgRow = sourceLog.find((r) => r.origin === "_plurnk" && r.op === "send");
+            assert.ok(msgRow, "source session has an inbound message row");
+            const cursorBranch = await daemon.forkSession({
+                workspaceId: created.id,
+                sessionId: branch.sessionId,
+                fromSessionId: sourceSession,
+                cursorId: `before:${msgRow.loopSeq}/${msgRow.turnSeq}/${msgRow.sequence}`,
+                name: "Rewound_branch",
+            });
+            assert.equal(cursorBranch.parentSessionId, branch.sessionId);
+            assert.equal(cursorBranch.sourceSessionId, sourceSession);
+            const rewoundLog = await daemon.readLog({ workspaceId: created.id, sessionId: cursorBranch.sessionId });
+            assert.ok(rewoundLog.length < sourceLog.length, "cursor cut omitted the message and subsequent turn entries");
+            assert.equal(rewoundLog.some((r) => r.op === "done"), false, "post-cursor done entry is absent from rewound branch");
+
+            const badCursor = await rejectedProblem(() => daemon.forkSession({
+                workspaceId: created.id,
+                sessionId: sourceSession,
+                cursorId: "after:99/1/1",
+            }));
+            assert.equal(badCursor.type, "https://problems.plurnk.xyz/daemon/session/cursor-invalid");
+            assert.equal(badCursor.status, 400);
         } finally { ws.close(); }
     });
 });
