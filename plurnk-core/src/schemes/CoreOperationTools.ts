@@ -209,13 +209,14 @@ const CORE_OPERATION_SPECS: readonly CoreOperationToolSpec[] = [
     {
         op: "fork",
         target: "fork",
-        summary: "Branch this session into a child session (\"session://<name>\") initialized with a copy of this session's log and scratch.",
+        summary: "Branch this session (or a quiescent donor session via `from`) into a child session (\"session://<name>\") initialized with a copy of the donor's log and scratch.",
         inputSchema: {
             type: "object",
             additionalProperties: false,
             required: ["text"],
             properties: {
                 target: { type: "string", description: "Child session URI (e.g. \"session://child\")." },
+                from: { type: "string", description: "Optional quiescent donor session URI (e.g. \"session://scout\") whose settled log and scratch seed the forked child while keeping supervision under this session." },
                 text: { type: "string", description: "Task prompt for the forked child session." },
                 persona: { type: "string", minLength: 1, description: "Optional workspace persona name overriding the inherited persona on the forked session." },
                 model: { type: "string", minLength: 1, description: "Optional model alias or provider/model selector overriding the inherited model." },
@@ -223,6 +224,7 @@ const CORE_OPERATION_SPECS: readonly CoreOperationToolSpec[] = [
             },
             examples: [
                 { target: "session://branchSession", text: "Explore the alternative approach from our current state." },
+                { from: "session://scout", target: "session://specialistA", text: "Implement subsystem A using scout's curated context." },
             ],
         },
         details: "",

@@ -1033,7 +1033,13 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         return this.#places.createSession(args);
     }
 
-    forkSession(args: { workspaceId: number; sessionId: number; name?: string }): Promise<{ sessionId: number; sessionName: string | null; parentSessionId: number }> {
+    forkSession(args: {
+        workspaceId: number;
+        sessionId: number;
+        fromSessionId?: number;
+        cursorId?: string | null;
+        name?: string;
+    }): Promise<{ sessionId: number; sessionName: string | null; parentSessionId: number; sourceSessionId?: number }> {
         this.#syncEnvironment();
         return this.#places.forkSession(args);
     }

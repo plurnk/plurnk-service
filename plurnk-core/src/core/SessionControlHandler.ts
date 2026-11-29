@@ -89,6 +89,65 @@ export default class SessionControlHandler {
             }
         }
 
+        let donorSession: { readonly id: number; readonly name: string } | undefined;
+        if (statement.op === "fork" && statement.from !== undefined && statement.from !== null) {
+            const donorAddress = SessionControlAddress.resolve(statement.from, "fork");
+            if (!donorAddress.ok) return donorAddress.result;
+            let donorName: string;
+            try {
+                donorName = SessionName.assert(donorAddress.authority);
+            } catch (error) {
+                if (!(error instanceof SessionNameError)) throw error;
+                return this.#failure(
+                    `session-${error.code}`,
+                    400,
+                    error.message,
+                    {},
+                    {
+                        operation: "fork",
+                        field: "from",
+                        session: error.sessionName,
+                        recovery: error.recovery,
+                        retryable: false,
+                    },
+                );
+            }
+            const donorRow = await this.#db.envelope_get_session_by_name.get<{ id: number; origin: string }>({
+                workspace_id: ctx.workspaceId,
+                name: donorName,
+            });
+            if (donorRow === undefined || donorRow.origin !== "model") {
+                return this.#failure(
+                    "fork-donor-not-found",
+                    404,
+                    `Donor session '${donorName}' does not exist in this workspace.`,
+                    {},
+                    {
+                        operation: "fork",
+                        session: donorName,
+                        recovery: 'Find existing sessions with `mcp({ server: "plurnk", tool: "find", arguments: { path: "session://*" } })` or omit `from` to branch the current session.',
+                        retryable: false,
+                    },
+                );
+            }
+            const callerSessionId = ctx.client === undefined ? ctx.sessionId : ctx.client.contextSessionId;
+            if (donorRow.id !== callerSessionId && !(await Fork.isQuiescent(this.#db, donorRow.id))) {
+                return this.#failure(
+                    "donor-busy",
+                    425,
+                    `Donor session '${donorName}' has active work; wait for it to settle before branching from it.`,
+                    {},
+                    {
+                        operation: "fork",
+                        session: donorName,
+                        recovery: 'Yield with `mcp({ server: "plurnk", tool: "wait", arguments: {} })` until the donor session settles, then retry `fork`.',
+                        retryable: true,
+                    },
+                );
+            }
+            donorSession = { id: donorRow.id, name: donorName };
+        }
+
         let matchedPersona: ApplicationPersonaProjection | null = null;
         if (statement.persona !== undefined) {
             matchedPersona = (await this.#resolvePersona?.(ctx.workspaceId, statement.persona)) ?? null;
@@ -155,7 +214,7 @@ export default class SessionControlHandler {
 
         let sessionId: number;
         try {
-            const created = await this.#createSession(statement, ctx, name, matchedPersona?.name);
+            const created = await this.#createSession(statement, ctx, name, matchedPersona?.name, donorSession?.id);
             if ("status" in created) return created;
             sessionId = created.id;
         } catch (error) {
@@ -182,17 +241,20 @@ export default class SessionControlHandler {
                 },
             );
         }
-        const session = await this.#db.session_get.get<{ name: string }>({ id: sessionId });
+        const session = await this.#db.session_get.get<{ name: string; model_route_id: number | null }>({ id: sessionId });
         if (session === undefined) throw new Error("session control: created session was not found");
         const opener = SessionControlHandler.opener(ctx);
+        const inheritFromCallerLoop =
+            ctx.client === undefined &&
+            (donorSession === undefined || donorSession.id === ctx.sessionId || session.model_route_id === null);
         const { message } = await ctx.injectSession({
             workspaceId: ctx.workspaceId,
             sessionId,
             sourceLoopId: ctx.loopId,
             prompt,
             created: true,
-            // {§session-model-selection} A model's child inherits its loop's model; a session a person starts runs its own.
-            ...(ctx.client === undefined ? { spawn: true } as const : {}),
+            // {§session-model-selection} A model's child inherits its loop's model unless branching a distinct donor that already holds a model policy; a session a person starts runs its own.
+            ...(inheritFromCallerLoop ? { spawn: true } as const : {}),
             ...(spawnOverride === undefined ? {} : { spawnOverride }),
             ...(opener === undefined ? {} : { opener }),
         });
@@ -247,24 +309,43 @@ export default class SessionControlHandler {
         ctx: PlurnkSchemeContext,
         name: string | undefined,
         persona: string | undefined,
+        donorSessionId?: number,
     ): Promise<{ readonly id: number } | DispatchResult> {
         const claim = (options: { workspaceId: number; parentSessionId?: number; owner?: string; persona?: string }) => name === undefined
             ? SessionName.claimAuto(this.#db, options)
             : SessionName.claimNamed(this.#db, name, options);
         if (ctx.client === undefined) {
-            if (statement.op === "fork") return { id: await Fork.fork(this.#db, ctx.sessionId, name, persona) };
+            if (statement.op === "fork") {
+                return {
+                    id: await Fork.fork(
+                        this.#db,
+                        ctx.sessionId,
+                        name,
+                        persona,
+                        donorSessionId === undefined ? undefined : { sourceSessionId: donorSessionId },
+                    ),
+                };
+            }
             const parent = await this.#db.session_get.get<{ workspace_id: number }>({ id: ctx.sessionId });
             if (parent?.workspace_id !== ctx.workspaceId) throw new Error("session control: parent is absent from this workspace");
             return claim({ workspaceId: ctx.workspaceId, parentSessionId: ctx.sessionId, ...(persona === undefined ? {} : { persona }) });
         }
         if (statement.op === "fork") {
-            const acted = ctx.client.contextSessionId;
+            const acted = ctx.client.contextSessionId ?? donorSessionId ?? null;
             if (acted === null) {
                 return this.#failure("fork-unaddressed", 404, "This client operation acts for no session, so fork has no log to branch.", {}, {
                     operation: "fork", retryable: false,
                 });
             }
-            return { id: await Fork.fork(this.#db, acted, name, persona) };
+            return {
+                id: await Fork.fork(
+                    this.#db,
+                    acted,
+                    name,
+                    persona,
+                    donorSessionId === undefined ? undefined : { sourceSessionId: donorSessionId },
+                ),
+            };
         }
         const person = await this.#db.envelope_client_operation_person.get<{ person: string }>({ loop_id: ctx.loopId });
         if (person === undefined) throw new Error("session control: a client operation's loop names no person");

@@ -200,7 +200,7 @@ WHERE id = $session_id
 -- The LEFT JOIN returns the boundary even when the window contains no event.
 WITH observation AS (
     SELECT w.ambient_event_cursor AS cursor,
-           w.parent_session_id,
+           COALESCE(w.fork_source_session_id, w.parent_session_id) AS fork_donor_session_id,
            w.fork_event_boundary,
            COALESCE(
                (SELECT MAX(ae.id) FROM ambient_events ae WHERE ae.workspace_id = $workspace_id),
@@ -230,7 +230,7 @@ LEFT JOIN ambient_events ae
      OR ae.workspace_broadcast = 1
      OR (
          o.fork_event_boundary IS NOT NULL
-         AND ae.recipient_session_id = o.parent_session_id
+         AND ae.recipient_session_id = o.fork_donor_session_id
          AND ae.id <= o.fork_event_boundary
      )
  )

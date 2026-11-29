@@ -906,6 +906,11 @@ JOIN sessions s ON s.id = ae.recipient_session_id
 WHERE ae.recipient_session_id = $recipient_session_id AND ae.kind = 'reply'
 ORDER BY ae.id ASC;
 
+-- PREP: test_session_fork_provenance
+SELECT id, name, parent_session_id, fork_source_session_id, fork_through_log_entry_id, persona, model_route_id, effort
+FROM sessions
+WHERE id = $id;
+
 -- EXEC: test_refuse_recovery_turn_settlement
 -- {§session-causal-admission}: fail after the loop transition, inside durable settlement.
 CREATE TRIGGER test_refuse_recovery_turn_settlement

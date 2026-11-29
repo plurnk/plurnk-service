@@ -46,17 +46,17 @@ WHERE session_id = $session_id
 DROP TRIGGER IF EXISTS sessions_inherit_module_state;
 CREATE TRIGGER sessions_inherit_module_state
 AFTER INSERT ON sessions
-WHEN NEW.parent_session_id IS NOT NULL
+WHEN COALESCE(NEW.fork_source_session_id, NEW.parent_session_id) IS NOT NULL
 BEGIN
     INSERT INTO session_module_state (session_id, namespace_owner, state)
     SELECT NEW.id, s.namespace_owner,
            json_set(s.state, '$.definitions', json(coalesce(
                (SELECT json_group_object(key,
                            json(CASE WHEN json_extract(value, '$.inherited') IS NULL
-                                THEN json_set(value, '$.inherited', (SELECT name FROM sessions WHERE id = NEW.parent_session_id))
+                                THEN json_set(value, '$.inherited', (SELECT name FROM sessions WHERE id = COALESCE(NEW.fork_source_session_id, NEW.parent_session_id)))
                                 ELSE json(value) END))
                 FROM json_each(s.state, '$.definitions')),
                '{}')))
     FROM session_module_state s
-    WHERE s.session_id = NEW.parent_session_id;
+    WHERE s.session_id = COALESCE(NEW.fork_source_session_id, NEW.parent_session_id);
 END;
