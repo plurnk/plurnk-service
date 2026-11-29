@@ -102,7 +102,7 @@ const CORE_OPERATION_SPECS: readonly CoreOperationToolSpec[] = [
     {
         op: "edit",
         target: "edit",
-        summary: "Create a file or entry, or edit existing text by pattern (\"/regex/\" or literal) or inclusive line range (\"@a1b2c\", \"@a1b2c,@d3e4f\", \"1,-1\", \"0\" to prepend, \"-1\" to append). Pass @hash anchors in range (never pattern or text); to insert lines, replace the adjacent @hash line with the combined existing and new line text.",
+        summary: "Create a file or entry, or edit existing text by pattern or inclusive line range (\"@a1b2c\", \"@a1b2c,@d3e4f\", \"1,-1\", \"0\" to prepend, \"-1\" to append). Prefer pattern replacement or @hash anchors to avoid stale targets.",
         inputSchema: {
             type: "object",
             additionalProperties: false,
@@ -282,7 +282,7 @@ const CORE_OPERATION_SPECS: readonly CoreOperationToolSpec[] = [
     {
         op: "done",
         target: "done",
-        summary: "Deliver the final response to resolve an Open Message (pass target: \"message://<session>/<id>\" when multiple are open).",
+        summary: "Deliver the final response to resolve an Open Message.",
         inputSchema: {
             type: "object",
             additionalProperties: false,
@@ -301,7 +301,7 @@ const CORE_OPERATION_SPECS: readonly CoreOperationToolSpec[] = [
     {
         op: "fail",
         target: "fail",
-        summary: "Resolve an Open Message as failed (pass target: \"message://<session>/<id>\" when multiple are open).",
+        summary: "Resolve an Open Message as failed.",
         inputSchema: {
             type: "object",
             additionalProperties: false,
