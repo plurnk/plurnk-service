@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
-import type { FunctionalityPreparationActivity, ProviderAccounting, RollbackReport } from "./types.generated.ts";
+import type { FunctionalityPreparationActivity, HttpModuleSurface, ProviderAccounting, RollbackReport } from "./types.generated.ts";
 import type { ExteriorActorProfile } from "./ActorIdentity.ts";
 import type { ApplicationInboxMessage, ApplicationMessage, MessageResource } from "./MessageResource.ts";
 import type { ApplicationStream } from "./ApplicationStream.ts";
@@ -87,6 +87,8 @@ export interface ApplicationPort extends HttpHost {
     readonly credentials: CredentialAuthority;
     /** {§operator-config-workspace-settings} Operator-enforced daemon confinement policy. */
     daemonPolicy?(): ApplicationDaemonPolicy;
+    /** {§module-contract} User-facing HTTP entry surfaces mounted by active daemon modules. */
+    listHttpSurfaces?(): readonly HttpModuleSurface[];
     registerSessionOwner(workspaceId: number, owner: SessionOwner): Promise<void>;
     claimSessionOwner(args: { readonly workspaceId: number; readonly sessionId: number; readonly owner: string }): Promise<SessionOwner>;
     configurationNotices(workspaceId?: number): readonly Notice[];

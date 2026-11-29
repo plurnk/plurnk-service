@@ -66,6 +66,11 @@ export const registerConfigAndCancelHandlers = (app: AgentApp, rt: AgentPeerRunt
             isRecord(ctx.params.capabilities.session.commands.skill);
         peers.add(peer);
         const policy = seam.daemonPolicy?.();
+        const surfaces = seam.listHttpSurfaces?.() ?? [];
+        const plurnkMeta = {
+            ...(policy !== undefined ? { policy } : {}),
+            ...(surfaces.length > 0 ? { surfaces } : {}),
+        };
         return {
             protocolVersion: PROTOCOL_VERSION,
             info: {
@@ -94,7 +99,7 @@ export const registerConfigAndCancelHandlers = (app: AgentApp, rt: AgentPeerRunt
                 auth: { status: {} },
                 providers: {},
             },
-            ...(policy !== undefined ? { _meta: { plurnk: { policy } } } : {}),
+            ...(Object.keys(plurnkMeta).length > 0 ? { _meta: { plurnk: plurnkMeta } } : {}),
         };
     });
 

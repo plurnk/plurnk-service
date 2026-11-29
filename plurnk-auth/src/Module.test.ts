@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import test from "node:test";
+import { BrowserOAuthClient, OIDC_GRANT_STORAGE_KEY, OIDC_PKCE_STORAGE_KEY } from "@plurnk/plurnk-contracts";
 import daemonModuleEntry from "./daemon-module.ts";
 import { bootAuthModule, FLOOR, startMockOidcProvider } from "../test/harness.ts";
 import { Module } from "./index.ts";
@@ -43,7 +45,11 @@ test("[{§auth-oauth}] {§auth-configuration} RFC 9728 protected-resource metada
     });
     t.after(() => hosted.close());
 
-    assert.deepEqual(hosted.module.mounts, ["/.well-known/oauth-protected-resource"]);
+    assert.deepEqual(hosted.module.mounts, [
+        "/.well-known/oauth-protected-resource",
+        "/auth/callback.js",
+        "/auth/callback",
+    ]);
     assert.equal(hosted.credentials.face()?.issuer(), hosted.base);
     assert.equal(
         hosted.credentials.face()?.issuer({
@@ -96,6 +102,9 @@ test("[{§auth-oauth}] {§auth-configuration} RFC 9728 protected-resource metada
         PLURNK_AUTH_ALLOW_ORIGIN: "",
     });
     t.after(() => customCallback.close());
+
+    assert.deepEqual(customCallback.module.mounts, ["/.well-known/oauth-protected-resource"]);
+    assert.equal((await fetch(`${customCallback.base}/auth/callback`)).status, 404);
 
     const cbRes = await fetch(`${customCallback.base}/.well-known/oauth-protected-resource`);
     assert.equal(cbRes.status, 200);
@@ -255,4 +264,135 @@ test("[{§auth-oauth}] {§auth-configuration} PLURNK_AUTH_DELEGATES grants canDe
     // Listing a subject in PLURNK_AUTH_DELEGATES never bypasses PLURNK_AUTH_USERS admission.
     const unadmittedToken = await idp.sign({ sub: "unadmitted-bridge", aud: "plurnk-cli" });
     assert.equal(await hosted.credentials.verify(unadmittedToken), null);
+});
+
+test("[{§auth-oauth}] {§client-oauth-pkce} /auth/callback and /auth/callback.js serve strict-CSP PKCE completion interoperable with BrowserOAuthClient", async (t) => {
+    const idpOrigin = "https://idp.example.com";
+    const tokenOrigin = "https://tokens.idp.example.com";
+    let expectedChallenge = "";
+
+    const mockFetch: typeof fetch = async (input, init) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (url === `${idpOrigin}/.well-known/oauth-authorization-server`) {
+            return new Response(JSON.stringify({
+                issuer: idpOrigin,
+                authorization_endpoint: `${idpOrigin}/authorize`,
+                token_endpoint: `${tokenOrigin}/oauth/token`,
+                code_challenge_methods_supported: ["S256"],
+            }), { status: 200 });
+        }
+        if (url === `${tokenOrigin}/oauth/token` && init?.method === "POST") {
+            const params = new URLSearchParams(typeof init.body === "string" ? init.body : "");
+            const verifier = params.get("code_verifier") ?? "";
+            const challenge = createHash("sha256").update(verifier).digest("base64url");
+            if (params.get("code") !== "pkce-code-77" || challenge !== expectedChallenge) {
+                return new Response(JSON.stringify({ error: "invalid_grant" }), { status: 400 });
+            }
+            return new Response(JSON.stringify({
+                access_token: "hdr.callback-jwt.sig",
+                refresh_token: "rt-callback-1",
+                expires_in: 300,
+            }), { status: 200 });
+        }
+        return new Response("Not Found", { status: 404 });
+    };
+
+    const hosted = await bootAuthModule({
+        PLURNK_AUTH_ISSUER: idpOrigin,
+        PLURNK_AUTH_CLIENT_ID: "plurnk-xr-test",
+    }, { fetch: mockFetch });
+    t.after(() => hosted.close());
+
+    const htmlRes = await fetch(`${hosted.base}/auth/callback?code=pkce-code-77&state=st`);
+    assert.equal(htmlRes.status, 200);
+    assert.equal(htmlRes.headers.get("content-type"), "text/html; charset=utf-8");
+    assert.equal(htmlRes.headers.get("referrer-policy"), "no-referrer");
+    assert.equal(htmlRes.headers.get("x-frame-options"), "DENY");
+    const csp = htmlRes.headers.get("content-security-policy") ?? "";
+    assert.match(csp, /script-src 'self'/u);
+    assert.ok(csp.includes(`connect-src 'self' ${idpOrigin} ${tokenOrigin}`), `expected both issuer and token origins in CSP: ${csp}`);
+    const html = await htmlRes.text();
+    assert.match(html, /<script type="module" src="\/auth\/callback\.js"><\/script>/u);
+    assert.doesNotMatch(html, /<script>(?!<\/script>)/u);
+
+    const headCb = await fetch(`${hosted.base}/auth/callback`, { method: "HEAD" });
+    assert.equal(headCb.status, 200);
+    assert.equal(await headCb.text(), "");
+    assert.equal((await fetch(`${hosted.base}/auth/callback`, { method: "POST" })).status, 405);
+    assert.equal((await fetch(`${hosted.base}/auth/callback/subpath`)).status, 404);
+
+    const jsRes = await fetch(`${hosted.base}/auth/callback.js`);
+    assert.equal(jsRes.status, 200);
+    assert.equal(jsRes.headers.get("content-type"), "text/javascript; charset=utf-8");
+    const jsSource = await jsRes.text();
+    assert.equal((await fetch(`${hosted.base}/auth/callback.js`, { method: "HEAD" })).status, 200);
+
+    // Execute the exact served `/auth/callback.js` module against a PKCE transaction created by BrowserOAuthClient!
+    const localMap = new Map<string, string>();
+    const sessionMap = new Map<string, string>();
+    const localStorageStub = {
+        getItem: (k: string) => localMap.get(k) ?? null,
+        setItem: (k: string, v: string) => { localMap.set(k, v); },
+        removeItem: (k: string) => { localMap.delete(k); },
+    };
+    const sessionStorageStub = {
+        getItem: (k: string) => sessionMap.get(k) ?? null,
+        setItem: (k: string, v: string) => { sessionMap.set(k, v); },
+        removeItem: (k: string) => { sessionMap.delete(k); },
+    };
+
+    const browserClient = new BrowserOAuthClient({
+        acpOrigin: hosted.base,
+        webOrigin: hosted.base,
+        localStorage: localStorageStub,
+        sessionStorage: sessionStorageStub,
+        fetch: async (input, init) => {
+            const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+            if (url.startsWith(hosted.base)) return fetch(input, init);
+            return mockFetch(input, init);
+        },
+    });
+    try {
+        let authRedirect = "";
+        const started = await browserClient.recoverFromUnauthorized({
+            returnTo: "/xr/",
+            navigate: (url) => { authRedirect = url; },
+        });
+        assert.equal(started.status, "redirecting");
+        const parsedAuth = new URL(authRedirect);
+        expectedChallenge = parsedAuth.searchParams.get("code_challenge") ?? "";
+        const state = parsedAuth.searchParams.get("state") ?? "";
+        assert.equal(sessionMap.has(OIDC_PKCE_STORAGE_KEY), true);
+
+        const callbackMod = await import(
+            `data:text/javascript;base64,${Buffer.from(jsSource, "utf8").toString("base64")}`
+        ) as {
+            runAuthCallback: (opts: {
+                search: string;
+                fetchImpl: typeof fetch;
+                localStorage: typeof localStorageStub;
+                sessionStorage: typeof sessionStorageStub;
+                replace: (url: string) => void;
+            }) => Promise<{ ok: boolean; returnTo: string }>;
+        };
+
+        let destination = "";
+        const outcome = await callbackMod.runAuthCallback({
+            search: `?code=pkce-code-77&state=${encodeURIComponent(state)}`,
+            fetchImpl: mockFetch,
+            localStorage: localStorageStub,
+            sessionStorage: sessionStorageStub,
+            replace: (url) => { destination = url; },
+        });
+        assert.equal(outcome.ok, true);
+        assert.equal(destination, "/xr/");
+        assert.equal(sessionMap.has(OIDC_PKCE_STORAGE_KEY), false);
+        assert.equal(localMap.has(OIDC_GRANT_STORAGE_KEY), true);
+        assert.deepEqual(await browserClient.accessHeaders(), { Authorization: "Bearer hdr.callback-jwt.sig" });
+    } finally {
+        browserClient.close();
+    }
+
+    hosted.module.stop();
+    assert.equal((await fetch(`${hosted.base}/auth/callback`)).status, 503);
 });

@@ -64,6 +64,7 @@ import { loadCatalogCache } from "@plurnk/plurnk-models";
 import type {
     ClientToolCallInput,
     DaemonModule,
+    HttpModuleSurface,
     ModuleActionContext,
     ModuleActionDescriptor,
     ModuleActionRegistration,
@@ -315,6 +316,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
             configuration: this.#configuration,
             residency: this.#residency,
             workspaceGate: this.#workspaceGate,
+            discoveryCwd: this.#discoveryCwd,
             syncEnvironment: () => {
                 this.#syncEnvironment();
             },
@@ -1093,6 +1095,10 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
 
     httpAddress(): { readonly host: string; readonly port: number } {
         return this.#modules.httpAddress();
+    }
+
+    listHttpSurfaces(): readonly HttpModuleSurface[] {
+        return this.#modules.listSurfaces();
     }
 
     registerModuleAction(registration: ModuleActionRegistration): void {

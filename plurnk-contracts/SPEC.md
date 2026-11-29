@@ -10,9 +10,10 @@
 | Approval ownership and proposal policies | `SessionOwner`, `ProposalPolicy`, `PROPOSAL_POLICIES` |
 | Durable effort and model catalog discovery | `Effort`, `EFFORTS`, `ModelRoute`, `ModelCatalogQuery`, `ModelCatalogPage`, `ModelProvidersResult`, `ModelReadiness` |
 | Stopped-world proposals and client interactions | `ProposalDisposition`, `ProposalProjection`, `ClientInteractionRequest`, `ClientInteractionProjection`, `ClientInteractionResolution` |
-| Client capability presentation | `ClientDisplayCapabilities` |
+| Client capability presentation & HTTP module surfaces | `ClientDisplayCapabilities`, `HttpModuleSurface` |
 | Exterior actor parsing and attribution | `parseExteriorActor`, `extractActor`, `extractExteriorActorId`, `normalizeExteriorActorProfiles`, `actorsMatch`, `isDefaultExteriorActor`, `sanitizeActorHandle`, `sanitizeActorDisplayName`, `formatExteriorActorInput`, `ExteriorActor`, `ExteriorActorProfile`, `ExteriorActorInput` |
-| Daemon module application port (package dependency-direction seam) | `ApplicationPort`, from `@plurnk/plurnk-contracts/port` |
+| Daemon module application port (package dependency-direction seam) | `ApplicationPort` (`listHttpSurfaces`), from `@plurnk/plurnk-contracts/port` |
+| Zero-dependency browser/Node OAuth 2.1 PKCE client | `BrowserOAuthClient`, `OIDC_GRANT_STORAGE_KEY`, `OIDC_PKCE_STORAGE_KEY`, `OIDC_REFRESH_LOCK_PREFIX`, `selectOAuthBearerToken`, `normalizeOAuthReturnTo`, `withOAuthAccessTokenQuery`, from `@plurnk/plurnk-contracts` and `@plurnk/plurnk-contracts/oauth` |
 | Workspace MCP and Agent Skills definitions | `McpServerDefinition`, `McpOAuth`, `SkillDefinition` |
 | Session Functionality lifecycle projections | `FunctionalityProvenance`, `FunctionalityCandidate`, `FunctionalityDiscoverQuery`, `FunctionalityDiscoverResult`, `FunctionalityDefinitionState` (`origin: "host" \| "service" \| "workspace" \| "session"`), `FunctionalityListResult`, `FunctionalityMutationResult` |
 | Dedicated client configuration plane | `ConfigEntry`, `ConfigListQuery`, `ConfigListResult`, `ConfigMutationResult`, `ApplicationConfigPolicy` |
@@ -184,7 +185,7 @@ flowchart LR
 
 ### §mcp-server-definition Client display capabilities, MCP servers, and skills
 
-- **`ClientDisplayCapabilities`**: Ordered array of closed discriminated objects (`{ kind: "scheme", scheme, display }` or `{ kind: "mimetype", mimetype, display }`), where `display.glyph` is an optional non-empty opaque string.
+- **`ClientDisplayCapabilities` and `HttpModuleSurface`**: `ClientDisplayCapabilities` is an ordered array of closed discriminated objects (`{ kind: "scheme", scheme, display }` or `{ kind: "mimetype", mimetype, display }`), where `display.glyph` is an optional non-empty opaque string. `HttpModuleSurface` (`Validator.assertHttpModuleSurface`) describes a user-facing HTTP entry surface (`{ id, path, label, glyph? }`) mounted on the daemon's shared listener by a `DaemonModule` ({§module-contract}).
 - **`McpServerDefinition` and `McpOAuth`**: Closed union of `stdio` (`command`, optional `args`, `env`, `cwd`, `plurnkWorkspace`, `plurnkSession`) and `streamable-http` (`url`, optional `headers`, `authorization`, `plurnkWorkspace`, `plurnkSession`) definitions. `McpOAuth` (`Validator.assertMcpOAuth`) validates interactive OAuth (`callbackUrl`, mutually exclusive HTTPS Client ID Metadata Document URL / pre-registered client ID + `${NAME}` secret / Dynamic Client Registration, optional `issuer` and `authorizationParams`) and `client_credentials` grants.
 - **`SkillDefinition`**: Workspace skill definition (optional `source`, `ref`, `commit`; skill alias validated against `SKILL_NAME`) validated by `Validator.assertSkillDefinition`.
 
@@ -262,13 +263,14 @@ All first-party interactive surfaces (CLI, Term, and Web) share one DOM-safe, ru
 - **Unified prompt & macro grammar**: `parseScheduleFamilyArgs` (`SCHEDULE_USAGE`, `SCHEDULE_ADD_FLAGS`) parses `list`, `show`/`inspect`, `discover`, `add`/`replace` (`--manual` \| `--once` \| `--rule <r>`, prompt `--target`/`--prompt`/`--persona`/`--catchup` or macro `--step <server>.<tool> ['<json>'] [--aside <label>]` / `--run '<json>'`), `run`, `done`, `reopen`, `enable`, `disable`, and `remove`.
 - **Inspect, receipts, and `409 already-done` recovery**: `formatScheduleInspect` and `formatScheduleStepReceipts` render single-alias definitions and per-step macro `results[]`; `extractScheduleProblem` unwraps RFC 9457 `ProblemDetails` from client or JSON-RPC errors and supplies `recovery: "/schedule reopen <alias>"` on `409 already-done` conflicts when absent.
 
-### §client-oauth-pkce OAuth 2.1 PKCE discovery, JWT expiry, and single-flight refresh
+### §client-oauth-pkce OAuth 2.1 PKCE discovery, JWT expiry, and cross-tab single-flight refresh
 
 | Helper | Contract |
 | --- | --- |
 | `isAllowedOAuthUrl`, `parseWwwAuthenticateResourceMetadata` | Admits only credential-free `https:` URLs and loopback `http:` URLs (`127.0.0.1`, `localhost`, `::1`, {§http-admission}); extracts validated `resource_metadata` URLs from `WWW-Authenticate: Bearer`. |
 | `discoverProtectedResourceMetadata`, `buildAuthorizationServerMetadataUrls`, `discoverAuthorizationServerMetadata` | Fetches RFC 9728 Protected Resource Metadata and discovers path-aware RFC 8414 / OIDC Authorization Server Metadata, enforcing exact issuer equality and PKCE `S256` support. |
-| `generatePkcePair`, `parseJwtExpiresAt`, `resolveTokenExpiresAt`, `SingleFlightRefresh` | Generates Web Crypto `S256` PKCE verifiers/challenges; preserves short-lived `expires_in` (`<= 10s`) and JWT `exp` timestamps faithfully without fabricating TTLs for opaque tokens; deduplicates concurrent 401 token-refresh calls per origin key. |
+| `generatePkcePair`, `parseJwtExpiresAt`, `resolveTokenExpiresAt`, `SingleFlightRefresh` | Generates Web Crypto `S256` PKCE verifiers/challenges; preserves short-lived `expires_in` (`<= 10s`, numeric or numeric-string) and JWT `exp` timestamps faithfully without fabricating TTLs for opaque tokens; deduplicates concurrent 401 token-refresh calls per origin key. |
+| `BrowserOAuthClient`, `selectOAuthBearerToken`, `normalizeOAuthReturnTo`, `withOAuthAccessTokenQuery` | Exported from `@plurnk/plurnk-contracts` and zero-dependency `@plurnk/plurnk-contracts/oauth`. Manages `localStorage["plurnk_oidc_grant"]` (`OAuthStoredGrant`) and tab-ephemeral `sessionStorage["plurnk_oidc_pkce"]` (`OAuthPkceTransaction`), returns `{}` immediately when no grant exists for `acpOrigin`, serializes `refresh_token` rotation across browser tabs via Web Locks (`navigator.locks` under `plurnk:oauth:refresh:<origin>`, re-reading storage inside the lock so sibling tabs reuse rotated grants with zero duplicate token calls), notifies listeners via `BroadcastChannel` and `storage` events, initiates PKCE `S256` login on `401`, and completes `/auth/callback` exchanges (`access_token` when 3-part JWT or `id_token` absent, else `id_token`). |
 
 ### §client-config-options Session config option flattening, model ranking, and per-model effort
 

@@ -1,11 +1,12 @@
-import { dirname } from "node:path";
-import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import createAcpModule from "@plurnk/plurnk-acp/module";
 import createAuthModule from "@plurnk/plurnk-auth/module";
 import { errnoCode, isRecord } from "@plurnk/plurnk-contracts";
 import { configuredDefinitions, validateConfiguration as validateMcp } from "@plurnk/plurnk-mcp";
 import createMcpModules from "@plurnk/plurnk-mcp/module";
-import { ConfigurationError } from "@plurnk/plurnk-meta";
+import Meta, { ConfigurationError } from "@plurnk/plurnk-meta";
 import type { DaemonModule } from "@plurnk/plurnk-modules";
 import { validateConfiguration as validateSchedule } from "@plurnk/plurnk-schedule";
 import createScheduleModule from "@plurnk/plurnk-schedule/module";
@@ -25,6 +26,19 @@ export interface ComposedDaemonModules {
 }
 
 const isDaemonModule = (value: unknown): value is DaemonModule<HostSetupSeam> => isRecord(value);
+
+const normalizeFactoryResult = (specifier: string, value: unknown): readonly DaemonModule<HostSetupSeam>[] => {
+    if (Array.isArray(value)) {
+        if (!value.every(isDaemonModule)) {
+            throw new Error(`module '${specifier}' factory returned a non-object module entry`);
+        }
+        return value;
+    }
+    if (!isDaemonModule(value)) {
+        throw new Error(`optional module '${specifier}' factory returned no object`);
+    }
+    return [value];
+};
 
 const loadOptionalModule = async (owner: string, specifier: string): Promise<readonly DaemonModule<HostSetupSeam>[]> => {
     let manifestUrl: string;
@@ -46,11 +60,34 @@ const loadOptionalModule = async (owner: string, specifier: string): Promise<rea
     if (!isRecord(mod) || typeof mod.default !== "function") {
         throw new Error(`optional module '${specifier}' has no default factory export`);
     }
-    const instance: unknown = Reflect.apply(mod.default, undefined, []);
-    if (!isDaemonModule(instance)) {
-        throw new Error(`optional module '${specifier}' factory returned no object`);
+    const instance: unknown = await Reflect.apply(mod.default, undefined, []);
+    return normalizeFactoryResult(specifier, instance);
+};
+
+const loadDiscoveredModule = async (
+    dir: string,
+    packageName: string,
+    plurnk: Readonly<Record<string, unknown>>,
+): Promise<readonly DaemonModule<HostSetupSeam>[]> => {
+    if (!await isCompatibleOptionalPackage(dir, packageName)) return [];
+    const rawExport = plurnk.export ?? "./module";
+    if (typeof rawExport !== "string" || (rawExport !== "." && !rawExport.startsWith("./"))) {
+        throw new Error(`module '${packageName}': plurnk.export must be '.' or a './...' subpath export`);
     }
-    return [instance];
+    const specifier = rawExport === "." ? packageName : `${packageName}${rawExport.slice(1)}`;
+    let href: string;
+    try {
+        const selfRequire = createRequire(join(dir, "package.json"));
+        href = pathToFileURL(selfRequire.resolve(specifier)).href;
+    } catch (cause) {
+        throw new Error(`module '${packageName}' export '${rawExport}' could not be resolved`, { cause });
+    }
+    const mod: unknown = await import(href);
+    if (!isRecord(mod) || typeof mod.default !== "function") {
+        throw new Error(`module '${specifier}' has no default factory export`);
+    }
+    const instance: unknown = await Reflect.apply(mod.default, undefined, []);
+    return normalizeFactoryResult(specifier, instance);
 };
 
 const FIRST_PARTY_MODULES: ReadonlyArray<{
@@ -67,12 +104,21 @@ const FIRST_PARTY_MODULES: ReadonlyArray<{
     { owner: "@plurnk/plurnk-web", create: () => loadOptionalModule("@plurnk/plurnk-web", "@plurnk/plurnk-web/module") },
 ];
 
-// {§observability-boundary} {§module-lifecycle} — first-party daemon modules are composed statically
-// by `@plurnk/plurnk-service` (with optional modules omitted when `--omit=optional` excludes them);
-// explicit host or test registrations under the same owner take precedence.
+const BUILTIN_MODULE_OWNERS: ReadonlySet<string> = new Set(FIRST_PARTY_MODULES.map(({ owner }) => owner));
+
+// {§observability-boundary} {§module-lifecycle} {§extension-discovery} — built-in first-party daemon
+// modules compose alongside installed `@plurnk/*` packages declaring `plurnk.kind === "module"`
+// (with optional or peer-incompatible modules skipped cleanly); explicit registrations under the
+// same owner take precedence.
 export default class ServiceModules {
-    static async compose({ registered = new Set<string>() }: {
+    static async compose({
+        registered = new Set<string>(),
+        cwd,
+        packageDirs,
+    }: {
         readonly registered?: ReadonlySet<string>;
+        readonly cwd?: string;
+        readonly packageDirs?: readonly string[];
     } = {}): Promise<ComposedDaemonModules> {
         const modules: ComposedDaemonModule[] = [];
         const configurationErrors: Array<{ owner: string; cause: ConfigurationError }> = [];
@@ -83,6 +129,21 @@ export default class ServiceModules {
             } catch (cause) {
                 if (!(cause instanceof ConfigurationError)) throw cause;
                 configurationErrors.push({ owner: `module:${owner}`, cause });
+            }
+        }
+        const { admitted } = await Meta.scanKind("module", {
+            ...(cwd === undefined ? {} : { cwd }),
+            ...(packageDirs === undefined ? {} : { packageDirs }),
+        });
+        for (const pkg of admitted.toSorted((a, b) => a.packageName.localeCompare(b.packageName))) {
+            if (registered.has(pkg.packageName) || BUILTIN_MODULE_OWNERS.has(pkg.packageName)) continue;
+            try {
+                for (const module of await loadDiscoveredModule(pkg.dir, pkg.packageName, pkg.plurnk)) {
+                    modules.push({ owner: pkg.packageName, module });
+                }
+            } catch (cause) {
+                if (!(cause instanceof ConfigurationError)) throw cause;
+                configurationErrors.push({ owner: `module:${pkg.packageName}`, cause });
             }
         }
         return { modules, configurationErrors };

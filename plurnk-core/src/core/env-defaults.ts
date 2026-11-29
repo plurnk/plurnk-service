@@ -3,6 +3,75 @@ import { parseEnv } from "node:util";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import Meta, { type PackageCandidate } from "@plurnk/plurnk-meta";
+import modulesManifest from "@plurnk/plurnk-modules/package.json" with { type: "json" };
+
+type SemverTuple = readonly [number, number, number];
+
+const parseSemverTuple = (raw: string): SemverTuple | null => {
+    const match = /^v?(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:[-+].*)?$/u.exec(raw.trim());
+    if (match === null) return null;
+    const major = Number.parseInt(match[1] ?? "", 10);
+    const minor = match[2] !== undefined ? Number.parseInt(match[2], 10) : 0;
+    const patch = match[3] !== undefined ? Number.parseInt(match[3], 10) : 0;
+    if (!Number.isSafeInteger(major) || !Number.isSafeInteger(minor) || !Number.isSafeInteger(patch)) return null;
+    return [major, minor, patch];
+};
+
+const compareSemver = (left: SemverTuple, right: SemverTuple): number => {
+    if (left[0] !== right[0]) return left[0] - right[0];
+    if (left[1] !== right[1]) return left[1] - right[1];
+    return left[2] - right[2];
+};
+
+const satisfiesComparator = (token: string, actual: SemverTuple): boolean => {
+    if (token === "" || token === "*" || token === "x" || token === "X") return true;
+    const wildcard = /^v?(\d+)(?:\.(\d+|x|X|\*))?(?:\.(x|X|\*))?$/u.exec(token);
+    if (wildcard !== null) {
+        const major = Number.parseInt(wildcard[1] ?? "", 10);
+        if (actual[0] !== major) return false;
+        const minorPart = wildcard[2];
+        if (minorPart === undefined || minorPart === "x" || minorPart === "X" || minorPart === "*") return true;
+        return actual[1] === Number.parseInt(minorPart, 10);
+    }
+    const opMatch = /^(\^|~|>=|<=|>|<|=)?v?(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:[-+].*)?$/u.exec(token);
+    if (opMatch === null) return false;
+    const op = opMatch[1] ?? "=";
+    const major = Number.parseInt(opMatch[2] ?? "", 10);
+    const hasMinor = opMatch[3] !== undefined;
+    const minor = hasMinor ? Number.parseInt(opMatch[3] ?? "", 10) : 0;
+    const patch = opMatch[4] !== undefined ? Number.parseInt(opMatch[4] ?? "", 10) : 0;
+    const target: SemverTuple = [major, minor, patch];
+    if (op === "^") {
+        if (compareSemver(actual, target) < 0) return false;
+        if (major > 0) return actual[0] === major;
+        if (hasMinor && minor > 0) return actual[0] === 0 && actual[1] === minor;
+        return hasMinor ? compareSemver(actual, target) === 0 : actual[0] === 0;
+    }
+    if (op === "~") {
+        if (compareSemver(actual, target) < 0) return false;
+        return hasMinor ? actual[0] === major && actual[1] === minor : actual[0] === major;
+    }
+    if (op === ">=") return compareSemver(actual, target) >= 0;
+    if (op === ">") return compareSemver(actual, target) > 0;
+    if (op === "<=") return compareSemver(actual, target) <= 0;
+    if (op === "<") return compareSemver(actual, target) < 0;
+    return compareSemver(actual, target) === 0;
+};
+
+export const satisfiesSemverRange = (range: string, actualVersion: string): boolean => {
+    const actual = parseSemverTuple(actualVersion);
+    if (actual === null) return false;
+    const trimmed = range.trim();
+    if (trimmed.length === 0) return true;
+    return trimmed.split("||").some((branch) => {
+        const tokens = branch
+            .trim()
+            .replace(/([><=~^])\s+/gu, "$1")
+            .split(/\s+/u)
+            .filter((t) => t.length > 0);
+        return tokens.length > 0 && tokens.every((tok) => satisfiesComparator(tok, actual));
+    });
+};
 
 // {§module-lifecycle} Minimum compatible major version for optional first-party daemon modules.
 const OPTIONAL_MODULE_MIN_MAJOR: Readonly<Record<string, number>> = Object.freeze({
@@ -12,7 +81,6 @@ const OPTIONAL_MODULE_MIN_MAJOR: Readonly<Record<string, number>> = Object.freez
 
 export const isCompatibleOptionalPackage = async (dir: string, packageName: string): Promise<boolean> => {
     const minMajor = OPTIONAL_MODULE_MIN_MAJOR[packageName];
-    if (minMajor === undefined) return true;
     let raw: string;
     try {
         raw = await readFile(join(dir, "package.json"), "utf8");
@@ -20,10 +88,25 @@ export const isCompatibleOptionalPackage = async (dir: string, packageName: stri
         if (errnoCode(cause) === "ENOENT") return false;
         throw cause;
     }
-    const parsed: unknown = JSON.parse(raw);
-    if (!isRecord(parsed) || typeof parsed.version !== "string") return false;
-    const major = Number.parseInt(parsed.version.split(".")[0] ?? "", 10);
-    return Number.isSafeInteger(major) && major >= minMajor;
+    let parsed: unknown;
+    try {
+        parsed = JSON.parse(raw);
+    } catch {
+        return minMajor === undefined;
+    }
+    if (!isRecord(parsed)) return minMajor === undefined;
+    if (minMajor !== undefined) {
+        if (typeof parsed.version !== "string") return false;
+        const major = Number.parseInt(parsed.version.split(".")[0] ?? "", 10);
+        if (!Number.isSafeInteger(major) || major < minMajor) return false;
+    }
+    if (isRecord(parsed.plurnk) && parsed.plurnk.kind === "module" && isRecord(parsed.peerDependencies)) {
+        const peerModules = parsed.peerDependencies["@plurnk/plurnk-modules"];
+        if (typeof peerModules === "string" && !satisfiesSemverRange(peerModules, modulesManifest.version)) {
+            return false;
+        }
+    }
+    return true;
 };
 
 // Each first-party `@plurnk/*` package owns its configuration keys and panel ({§operator-config-precedence}).

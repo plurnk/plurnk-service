@@ -20,6 +20,7 @@ import type {
     FunctionalityPrepared,
     FunctionalityScope,
     FunctionalityServiceDefinition,
+    HttpModuleSurface,
     JsonSchema,
     Notice,
     PlurnkStatement,
@@ -246,12 +247,17 @@ export interface StartedModule {
     close?(): void | Promise<void>;
 }
 
+export type { HttpModuleSurface };
+
 // {§module-contract} `setup` establishes every capability the host may demand during recovery;
 // `start` opens exterior ingress only after durable recovery is complete ({§module-lifecycle}).
 export interface DaemonModule<SetupSeam = ModuleSetupSeam, StartSeam = ApplicationPort> extends StartedModule {
     // {§module-contract} The HTTP route prefixes this module mounts at `start`, claimed before any
     // module sets up.
     readonly mounts?: readonly string[];
+    // {§module-contract} User-facing HTTP entry surfaces covered by this module's claimed `mounts`,
+    // advertised on `/acp` `initialize` when mounted on a listener.
+    readonly surfaces?: readonly HttpModuleSurface[];
     // {§module-contract} Settings this module contained, read by the host at registration.
     readonly contained?: readonly ContainedConfiguration[];
     setup?(seam: SetupSeam): void | Promise<void>;

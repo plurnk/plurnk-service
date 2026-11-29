@@ -24,7 +24,7 @@ Enumeration (`Meta.packageDirs`) is symlink-aware across Node's ancestor resolut
 | Surface | Contract |
 | --- | --- |
 | Layer ownership | `plurnk-meta` owns Node package enumeration, first-party `@plurnk/*` admission, exact `kind` identity, and attribution normalization. Each kind's framework owns kind-field validation, deterministic ordering/collisions, and code loading. The composed host arbitrates cross-kind collisions. |
-| `plurnk.kind` values | `"exec"` (`runtimes[]` or `runtimesModule`), `"mimetype"` (`handlers[]`), `"provider"` (singular `name`), `"scheme"` (`schemes[]` or singular `name` shorthand). |
+| `plurnk.kind` values | `"exec"` (`runtimes[]` or `runtimesModule`), `"mimetype"` (`handlers[]`), `"module"` (optional `export` subpath defaulting to `"./module"`), `"provider"` (singular `name`), `"scheme"` (`schemes[]` or singular `name` shorthand). |
 | Manifest read (`Meta.readManifest(dir, kind?)`) | Reads `package.json#plurnk` for `@plurnk/*` packages (`packageName` = npm `name`). Returns `null` for missing/malformed manifests, non-objects, non-`@plurnk/*` or unnamed packages, absent declarations, or other kinds; propagates `AbortSignal` aborts. |
 | Attribution (`plurnk.attribution` / `attributions(context)`) | Static `plurnk.attribution` (`string \| string[] \| null`) and optional synchronous runtime `attributions({ workspaceId, sessionId, primarySessionId, loop, turn, attempt })` normalize via `Meta.normalizeAttribution` / `Meta.runtimeAttribution` into readonly ordered lists (`packageAttributions`). Tags starting with `@plurnk/` are reserved to `@plurnk/*` packages; malformed declarations or thrown functions fail at the package boundary. The host flattens, deduplicates, and sorts tags as an opaque folksonomy. |
 

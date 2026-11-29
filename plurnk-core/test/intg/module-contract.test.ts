@@ -12,7 +12,8 @@ import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/pro
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { isCompatibleOptionalPackage } from "../../src/core/env-defaults.ts";
+import { isCompatibleOptionalPackage, satisfiesSemverRange } from "../../src/core/env-defaults.ts";
+import ServiceModules from "../../src/server/ServiceModules.ts";
 import { type ApplicationPort, type HttpRouteHandler } from "@plurnk/plurnk-contracts/port";
 import { Mimetypes } from "@plurnk/plurnk-mimetypes/runtime";
 import { type SkillTree } from "@plurnk/plurnk-agent-skills";
@@ -257,6 +258,106 @@ test("{§provided-skills-module-slice} host-composed references are supplied as 
     assert.ok((await tree.list()).includes("configuration/.env.defaults"));
     const document = tree.resource("SKILL.md");
     assert.equal(new TextDecoder().decode(await document.read(1, (await document.size())!)), tree.document.source);
+});
+
+test("{§module-contract} {§module-lifecycle} {§extension-discovery} ServiceModules discovers plurnk.kind === 'module' plugins, enforces @plurnk/plurnk-modules peer ranges, and validates HTTP surfaces", async (t) => {
+    assert.equal(satisfiesSemverRange("^5.0.0", "5.2.0"), true);
+    assert.equal(satisfiesSemverRange("^5.2.0", "5.2.0"), true);
+    assert.equal(satisfiesSemverRange("^5.3.0", "5.2.0"), false);
+    assert.equal(satisfiesSemverRange("^4.0.0", "5.2.0"), false);
+    assert.equal(satisfiesSemverRange(">=5.0.0 <6.0.0", "5.2.0"), true);
+    assert.equal(satisfiesSemverRange("^4.0.0 || ^5.0.0", "5.2.0"), true);
+    assert.equal(satisfiesSemverRange("5.x", "5.2.0"), true);
+
+    const pluginRoot = await mkdtemp(join(tmpdir(), "plurnk-module-plugin-"));
+    t.after(() => rm(pluginRoot, { recursive: true, force: true }));
+
+    const xrDir = join(pluginRoot, "plurnk-xr");
+    const staleDir = join(pluginRoot, "plurnk-stale");
+    await mkdir(xrDir, { recursive: true });
+    await mkdir(staleDir, { recursive: true });
+
+    await writeFile(join(xrDir, "package.json"), JSON.stringify({
+        name: "@plurnk/plurnk-xr",
+        version: "1.0.0",
+        type: "module",
+        peerDependencies: { "@plurnk/plurnk-modules": "^5.0.0" },
+        exports: { "./module": "./module.js", "./package.json": "./package.json" },
+        plurnk: { kind: "module" },
+    }));
+    await writeFile(join(xrDir, "module.js"), [
+        "export default () => ({",
+        '    mounts: ["/xr"],',
+        '    surfaces: [{ id: "xr", path: "/xr/", label: "Watch room", glyph: "🥽" }],',
+        "    start(port) {",
+        '        port.registerHttpRoute("/xr", (_req, res) => { res.writeHead(200); res.end("xr-ok"); });',
+        "    },",
+        "});",
+        "",
+    ].join("\n"));
+
+    await writeFile(join(staleDir, "package.json"), JSON.stringify({
+        name: "@plurnk/plurnk-stale",
+        version: "1.0.0",
+        type: "module",
+        peerDependencies: { "@plurnk/plurnk-modules": "^4.0.0" },
+        exports: { "./module": "./module.js", "./package.json": "./package.json" },
+        plurnk: { kind: "module" },
+    }));
+    await writeFile(join(staleDir, "module.js"), "export default () => ({ mounts: ['/stale'] });\n");
+
+    assert.equal(await isCompatibleOptionalPackage(xrDir, "@plurnk/plurnk-xr"), true);
+    assert.equal(await isCompatibleOptionalPackage(staleDir, "@plurnk/plurnk-stale"), false);
+
+    const composed = await ServiceModules.compose({ packageDirs: [xrDir, staleDir] });
+    assert.equal(composed.modules.some(({ owner }) => owner === "@plurnk/plurnk-xr"), true);
+    assert.equal(composed.modules.some(({ owner }) => owner === "@plurnk/plurnk-stale"), false);
+
+    // Explicit registration under the same owner overrides discovered plugin.
+    const overridden = await ServiceModules.compose({
+        registered: new Set(["@plurnk/plurnk-xr"]),
+        packageDirs: [xrDir],
+    });
+    assert.equal(overridden.modules.some(({ owner }) => owner === "@plurnk/plurnk-xr"), false);
+
+    // End-to-end surface registration, cover check, duplicate id rejection, and listenerless omission on Daemon:
+    environment(t, {});
+    const { daemon, get } = await boot(t, false);
+    const xrModule = composed.modules.find(({ owner }) => owner === "@plurnk/plurnk-xr")!.module;
+    daemon.registerModule(xrModule, "@plurnk/plurnk-xr");
+    await daemon.start();
+    assert.equal(await get("/xr/"), "xr-ok");
+    assert.deepEqual(daemon.listHttpSurfaces(), [
+        { id: "xr", path: "/xr/", label: "Watch room", glyph: "🥽" },
+    ]);
+
+    // Listenerless daemon omits mounted modules and their surfaces.
+    const headlessDb = await openMigrated();
+    const headlessDaemon = new Daemon({ db: headlessDb, hostPaths, provider: new Mock({ contextWindow: 32_768, responses: [] }) });
+    headlessDaemon.registerModule(xrModule, "@plurnk/plurnk-xr");
+    t.after(async () => { await headlessDaemon.stop(); await headlessDb.close(); });
+    await headlessDaemon.start();
+    assert.deepEqual(headlessDaemon.listHttpSurfaces(), []);
+
+    // Surface outside module's own mounts fails boot before setup.
+    const badDb = await openMigrated();
+    const badHttp = await bindListener();
+    const badDaemon = new Daemon({ db: badDb, hostPaths, provider: new Mock({ contextWindow: 32_768, responses: [] }), http: badHttp });
+    badDaemon.registerModule({
+        mounts: ["/xr"],
+        surfaces: [{ id: "escape", path: "/other/", label: "Escape" }],
+    }, "@plurnk/bad-surface");
+    t.after(async () => { await badDaemon.stop(); await badHttp.close(); await badDb.close(); });
+    await assert.rejects(badDaemon.start(), /not covered by its claimed mounts/u);
+
+    // Duplicate surface id across two modules fails boot naming both owners.
+    const dupDb = await openMigrated();
+    const dupHttp = await bindListener();
+    const dupDaemon = new Daemon({ db: dupDb, hostPaths, provider: new Mock({ contextWindow: 32_768, responses: [] }), http: dupHttp });
+    dupDaemon.registerModule({ mounts: ["/one"], surfaces: [{ id: "dup", path: "/one", label: "One" }] }, "@plurnk/one");
+    dupDaemon.registerModule({ mounts: ["/two"], surfaces: [{ id: "dup", path: "/two", label: "Two" }] }, "@plurnk/two");
+    t.after(async () => { await dupDaemon.stop(); await dupHttp.close(); await dupDb.close(); });
+    await assert.rejects(dupDaemon.start(), /HTTP surface 'dup' is claimed by both '@plurnk\/one' and '@plurnk\/two'/u);
 });
 
 // {§module-contract} — registered modules make the failure order observable.
@@ -1650,9 +1751,21 @@ test("{§acp-http-authorization} ACP serves /acp without occupying the root", as
     assert.equal((await get("/")).status, 404);
 });
 
-test("{§auth-oauth} an authenticating AuthModule claims protected-resource metadata beside /acp, never the root", async (t) => {
-    const auth = AuthModule.create({ issuer: "https://id.example.com", clientId: "plurnk-web" });
-    assert.deepEqual(auth.mounts, ["/.well-known/oauth-protected-resource"]);
+test("{§auth-oauth} an authenticating AuthModule claims protected-resource metadata and local OAuth callback beside /acp, never the root", async (t) => {
+    const auth = AuthModule.create({
+        issuer: "https://id.example.com",
+        clientId: "plurnk-web",
+        fetch: async () => new Response("offline", { status: 503 }),
+    });
+    assert.deepEqual(auth.mounts, [
+        "/.well-known/oauth-protected-resource",
+        "/auth/callback.js",
+        "/auth/callback",
+    ]);
+    assert.deepEqual(
+        AuthModule.create({ issuer: "https://id.example.com", callbackUrl: "https://web.example.com/auth/callback" }).mounts,
+        ["/.well-known/oauth-protected-resource"],
+    );
     const client = AcpModule.create();
     const { daemon, get, port } = await fixture(t, client);
     daemon.registerModule(auth, "@plurnk/plurnk-auth");
@@ -1663,6 +1776,7 @@ test("{§auth-oauth} an authenticating AuthModule claims protected-resource meta
     assert.equal(metadata.resource, `http://127.0.0.1:${port}`);
     assert.deepEqual(metadata.authorization_servers, ["https://id.example.com"]);
     assert.equal(metadata.client_id, "plurnk-web");
+    assert.equal((await get("/auth/callback")).status, 200);
     assert.equal((await get("/")).status, 404);
     const acpRefused = await fetch(`http://127.0.0.1:${port}/acp`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
     assert.equal(acpRefused.status, 401);

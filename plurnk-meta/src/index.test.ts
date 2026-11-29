@@ -32,6 +32,7 @@ test("{§teaching-corpus} teaching corpus: the meta owner publishes one exact im
 
 test("{§extension-discovery} declaresKind: one exact string identifies one kind", () => {
     assert.equal(Meta.declaresKind({ kind: "exec" }, "exec"), true);
+    assert.equal(Meta.declaresKind({ kind: "module" }, "module"), true);
     assert.equal(Meta.declaresKind({ kind: "scheme" }, "exec"), false);
     assert.equal(Meta.declaresKind(null, "exec"), false);
 });
@@ -172,7 +173,7 @@ test("{§extension-discovery} packageDirs: merges npm's nested peer graph with a
     }
 });
 
-test("{§extension-discovery} readManifest and scanKind: admit only first-party @plurnk/* package.json#plurnk declarations across the four kinds", async () => {
+test("{§extension-discovery} readManifest and scanKind: admit only first-party @plurnk/* package.json#plurnk declarations across the five kinds", async () => {
     const root = await mkdtemp(join(tmpdir(), "extensions-manifest-"));
     try {
         const pkg = async (name: string, content: string): Promise<string> => {
@@ -181,6 +182,17 @@ test("{§extension-discovery} readManifest and scanKind: admit only first-party 
             return join(root, name);
         };
         const exec = await pkg("exec", JSON.stringify({ name: "@plurnk/plurnk-execs-test", plurnk: { kind: "exec", runtimes: [], attribution: "@plurnk/core" } }));
+        const modPkg = await pkg("module", JSON.stringify({ name: "@plurnk/plurnk-mod-test", plurnk: { kind: "module", export: "./module" } }));
+        assert.deepEqual(await Meta.readManifest(modPkg, "module"), {
+            manifestPath: join(modPkg, "package.json"),
+            packageName: "@plurnk/plurnk-mod-test",
+            plurnk: { kind: "module", export: "./module" },
+        });
+        assert.deepEqual(await Meta.readManifest(modPkg), {
+            manifestPath: join(modPkg, "package.json"),
+            packageName: "@plurnk/plurnk-mod-test",
+            plurnk: { kind: "module", export: "./module" },
+        });
         assert.deepEqual(await Meta.readManifest(exec, "exec"), {
             manifestPath: join(exec, "package.json"),
             packageName: "@plurnk/plurnk-execs-test",

@@ -1,7 +1,7 @@
 // The daemon's modules: the first-party modules the service composes and any explicit registrations,
 // their HTTP mount claims, their setup/start/stop/close phases, and the actions they register. Split out
 // of Daemon, which keeps the delegating seam entry points and the boot sequence that runs each phase.
-import type { DaemonModule, ModuleActionContext, ModuleActionDescriptor, ModuleActionRegistration, StartedModule } from "@plurnk/plurnk-modules";
+import type { DaemonModule, HttpModuleSurface, ModuleActionContext, ModuleActionDescriptor, ModuleActionRegistration, StartedModule } from "@plurnk/plurnk-modules";
 import type { ApplicationPort, HttpRouteHandler, HttpUpgradeHandler } from "@plurnk/plurnk-contracts/port";
 import { Validator } from "@plurnk/plurnk-contracts";
 import { ConfigurationError } from "@plurnk/plurnk-meta";
@@ -29,20 +29,23 @@ export default class DaemonModules {
     readonly #residency: WorkspaceResidency;
     readonly #workspaceGate: WorkspaceGate;
     readonly #syncEnvironment: (() => void) | undefined;
+    readonly #discoveryCwd: string | undefined;
     #modules: RegisteredModule[] = [];
-    // {§module-contract} — each claimed prefix's owner, and the claims mounted at start.
+    // {§module-contract} — each claimed prefix's owner, validated HTTP surfaces, and the claims mounted at start.
     readonly #mountClaims = new Map<string, string>();
+    readonly #surfaceClaims = new Map<string, { readonly owner: string; readonly surface: HttpModuleSurface }>();
     readonly #mounted = new Set<string>();
     #lifetimes: StartedModule[] = [];
     readonly #actions = new Map<string, ModuleActionRegistration>();
 
-    constructor({ db, http, configuration, residency, workspaceGate, syncEnvironment }: {
+    constructor({ db, http, configuration, residency, workspaceGate, syncEnvironment, discoveryCwd }: {
         db: Db;
         http: HttpListener | null;
         configuration: ConfigurationDiagnostics;
         residency: WorkspaceResidency;
         workspaceGate: WorkspaceGate;
         syncEnvironment?: () => void;
+        discoveryCwd?: string;
     }) {
         this.#db = db;
         this.#http = http;
@@ -50,6 +53,7 @@ export default class DaemonModules {
         this.#residency = residency;
         this.#workspaceGate = workspaceGate;
         this.#syncEnvironment = syncEnvironment;
+        this.#discoveryCwd = discoveryCwd;
     }
 
     // {§module-lifecycle} — `owner` is the module's package name; diagnostics name it.
@@ -63,6 +67,7 @@ export default class DaemonModules {
     async setup(seam: HostSetupSeam): Promise<void> {
         const composed = await ServiceModules.compose({
             registered: new Set(this.#modules.map(({ owner }) => owner)),
+            ...(this.#discoveryCwd === undefined ? {} : { cwd: this.#discoveryCwd }),
         });
         for (const { owner, cause } of composed.configurationErrors) this.#configuration.record(owner, cause);
         for (const { module, owner } of composed.modules) {
@@ -100,11 +105,13 @@ export default class DaemonModules {
         }
     }
 
-    // {§module-contract} — every prefix is claimed before any module sets up: one owner per
-    // prefix, including the optional root mount.
+    // {§module-contract} — every prefix and user-facing HTTP surface is claimed before any module
+    // sets up: one owner per prefix and surface id, and every surface path must fall under one of
+    // that same module's claimed mounts.
     #claimMounts(): void {
         for (const { module, owner } of this.#modules) {
-            for (const prefix of module.mounts ?? []) {
+            const mounts = module.mounts ?? [];
+            for (const prefix of mounts) {
                 if (!HttpListener.isPrefix(prefix)) {
                     throw new Error(`module '${owner}' declares HTTP mount '${prefix}', which is not an absolute pathname prefix`);
                 }
@@ -112,7 +119,37 @@ export default class DaemonModules {
                 if (holder !== undefined) throw new Error(`HTTP mount '${prefix}' is claimed by both '${holder}' and '${owner}'`);
                 this.#mountClaims.set(prefix, owner);
             }
+            for (const rawSurface of module.surfaces ?? []) {
+                let surface: HttpModuleSurface;
+                try {
+                    surface = Validator.assertHttpModuleSurface(rawSurface);
+                } catch (cause) {
+                    throw new Error(
+                        `module '${owner}' declares an invalid HTTP surface: ${cause instanceof Error ? cause.message : String(cause)}`,
+                        { cause },
+                    );
+                }
+                const covered = mounts.some(
+                    (prefix) => prefix === "/" || surface.path === prefix || surface.path.startsWith(`${prefix}/`),
+                );
+                if (!covered) {
+                    throw new Error(
+                        `module '${owner}' declares HTTP surface '${surface.id}' at '${surface.path}', which is not covered by its claimed mounts`,
+                    );
+                }
+                const holder = this.#surfaceClaims.get(surface.id);
+                if (holder !== undefined) {
+                    throw new Error(`HTTP surface '${surface.id}' is claimed by both '${holder.owner}' and '${owner}'`);
+                }
+                this.#surfaceClaims.set(surface.id, { owner, surface });
+            }
         }
+    }
+
+    listSurfaces(): readonly HttpModuleSurface[] {
+        return [...this.#surfaceClaims.values()]
+            .map(({ surface }) => surface)
+            .toSorted((left, right) => left.id.localeCompare(right.id));
     }
 
     // {§module-contract} — the listener is admitted once every module has started and every
