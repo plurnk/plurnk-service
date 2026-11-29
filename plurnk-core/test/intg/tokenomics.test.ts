@@ -1829,6 +1829,14 @@ test("{§tokenomics}: _plurnk-origin mcp:// and skill:// reference seeds are exc
             statement: findStmt(urlPath("workspace", "/*"), null, null),
         });
         await Turn.complete(db, initTurn.id, 200);
+        const beforeInitKill = await packets.buildRequestPacket({
+            workspaceId, sessionId, loopId: initLoop, provider: mockWithCapacity(floorEstimate + 50), currentTurnSeq: 2, initialMessages: messages, gitStatus: null,
+        });
+        assert.equal(
+            (parseGauge(beforeInitKill).largest ?? []).some((item) => item.path.startsWith("log:///2/1/")),
+            false,
+            "Turn-1 _plurnk initialization rows (including workspace find) are excluded from largest",
+        );
         const initKillTurn = await insertTurn(db, initLoop, 2, 102);
         const killInit = await engine.dispatch({
             workspaceId, sessionId, loopId: initLoop, turnId: initKillTurn, sequence: 1, origin: "model",

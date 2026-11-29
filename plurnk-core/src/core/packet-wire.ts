@@ -31,6 +31,7 @@ export interface StoredLogRow {
     status_rx: number; rx: string; mimetype_rx: string;
     tx: string; mimetype_tx: string; initial_folded: string; folded: string; source: string | null; attrs: string | null;
     producer: string;
+    turn_kind?: string;
 }
 
 export interface LogEntryView {
@@ -51,6 +52,7 @@ export interface LogEntryView {
     attrs?: unknown;
     // {§turn-source-resources}: the producer of the row's turn, which authored an emission row's emission.
     producer?: unknown;
+    turnKind?: unknown;
     lineAnchors?: readonly string[];
     lineNumberWidth?: number;
 }
@@ -478,6 +480,7 @@ export default class PacketWire {
             source: r.source,
             attrs: r.attrs === null ? null : JSON.parse(r.attrs),
             producer: r.producer,
+            ...(typeof r.turn_kind === "string" ? { turnKind: r.turn_kind } : {}),
             ...(lineAnchors === undefined ? {} : { lineAnchors }),
             ...(rawLineNumberWidth === undefined ? {} : { lineNumberWidth: rawLineNumberWidth }),
         };
