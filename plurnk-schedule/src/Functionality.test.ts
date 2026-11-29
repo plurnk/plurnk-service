@@ -1053,3 +1053,103 @@ test("{§schedule-residency} archiving a workspace evicts its in-RAM scheduler m
     const afterRestore = mod.functionality.scheduler.ledgerEntry(1, "beat");
     assert.equal(afterRestore?.lastFiredAt, FIRST, "durable ledger reloaded cleanly on re-sync");
 });
+
+test("{§schedule-residency} module quiescence reports earliest armed nextWakeAt and schedule:delivering while in flight", async (t) => {
+    const time = new FakeTime();
+    const mod = Module.init({
+        env: { TZ: "UTC", PLURNK_SCHEDULE_ENABLED: "1", PLURNK_SCHEDULE_PREVIEW_OCCURRENCES: "3" },
+        clock: time.clock,
+        timers: time.api,
+        report: () => {},
+    });
+    const actions = new Map<string, (params: Readonly<Record<string, unknown>>) => Promise<unknown>>();
+    const defs = new Map<string, ScheduleDefinition>();
+    const handle: FunctionalityFamilyHandle = {
+        refresh: async () => {},
+        invoke: async () => ({
+            status: 200,
+            body: {
+                family: "schedule",
+                definitions: [...defs.entries()].map(([alias, definition]) => ({
+                    alias,
+                    origin: "workspace",
+                    state: "active",
+                    definition,
+                })),
+                offset: 0,
+                total: defs.size,
+            },
+        }),
+    };
+    mod.setup({
+        registerFunctionalityAdapter: () => handle,
+        readWorkspaceEnvironment: async () => () => ({ TZ: "UTC" }),
+        readSessionEnvironment: async () => () => ({ TZ: "UTC" }),
+        lowerClientCalls: async (calls) => calls.map((call) => ({
+            kind: "call",
+            verb: call.tool,
+            target: `${call.server}:///ok`,
+        })) as unknown as readonly import("@plurnk/plurnk-contracts").PlurnkStatement[],
+        registerModuleAction: (reg) => {
+            actions.set(reg.name, async (params) => reg.handler(params, { scope: "workspace", workspaceId: 1 }));
+        },
+    });
+
+    let releaseDispatch: (() => void) | null = null;
+    const enteredDispatch = new Promise<void>((resolveEntered) => {
+        mod.functionality.scheduler.start({
+            listSessions: async () => [],
+            runLoop: async () => ({}),
+            dispatchClientAction: async () => {
+                resolveEntered();
+                await new Promise<void>((resolveRelease) => { releaseDispatch = resolveRelease; });
+                return [{ status: 200, loopId: 7 }];
+            },
+        });
+    });
+    t.after(() => mod.functionality.scheduler.close());
+
+    assert.deepEqual(mod.quiescence(), { blockers: [], nextWakeAt: null });
+
+    const hourlyAdmitted = await mod.functionality.admit(
+        { alias: "hourly", rule: "0 * * * *", target: "session://ops", prompt: "Hourly." },
+        { workspaceId: 1 },
+    ) as { alias: string; definition: ScheduleDefinition };
+    const soonAdmitted = await mod.functionality.admit(
+        { alias: "soon", rule: "+10s", target: "session://ops", prompt: "Soon." },
+        { workspaceId: 1 },
+    ) as { alias: string; definition: ScheduleDefinition };
+    const manualRun: ScheduleDefinition = { rule: "manual", run: [{ server: "sh", tool: "sh", arguments: { command: "echo hi" } }] };
+    defs.set("hourly", hourlyAdmitted.definition);
+    defs.set("soon", soonAdmitted.definition);
+    defs.set("manual-job", manualRun);
+
+    const prepared = await mod.functionality.prepare(preparation(1, {
+        hourly: hourlyAdmitted.definition,
+        soon: soonAdmitted.definition,
+        "manual-job": manualRun,
+    }));
+    prepared.publish();
+    await prepared.commit();
+
+    const armedQuiescence = mod.quiescence();
+    assert.deepEqual(armedQuiescence.blockers, []);
+    assert.equal(armedQuiescence.nextWakeAt, new Date(Math.floor(NOW / 1000) * 1000 + 10_000).toISOString());
+
+    const running = actions.get("workspace.schedule.run")!({ alias: "manual-job" });
+    await enteredDispatch;
+    assert.deepEqual(mod.quiescence(), {
+        blockers: ["schedule:delivering"],
+        nextWakeAt: armedQuiescence.nextWakeAt,
+    });
+
+    releaseDispatch!();
+    await running;
+    assert.deepEqual(mod.quiescence(), {
+        blockers: [],
+        nextWakeAt: armedQuiescence.nextWakeAt,
+    });
+
+    await mod.functionality.scheduler.sync(1, new Map(), { preserveLedger: true });
+    assert.deepEqual(mod.quiescence(), { blockers: [], nextWakeAt: null });
+});

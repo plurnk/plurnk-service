@@ -367,6 +367,26 @@ export default class Scheduler {
             .toSorted();
     }
 
+    // {§schedule-residency} — active schedule deliveries and earliest armed wake instant.
+    quiescence(): { readonly blockers: readonly string[]; readonly nextWakeAt: string | null } {
+        const delivering =
+            this.#runningAliases.size > 0
+            || this.#inFlightLoops.size > 0
+            || this.#pending.size > 0
+            || this.#streamWaiters.size > 0;
+        let earliestDueMs: number | null = null;
+        for (const armed of this.#armed.values()) {
+            if (armed.delivering) continue;
+            if (earliestDueMs === null || armed.dueMs < earliestDueMs) {
+                earliestDueMs = armed.dueMs;
+            }
+        }
+        return {
+            blockers: delivering ? ["schedule:delivering"] : [],
+            nextWakeAt: earliestDueMs === null ? null : new Date(earliestDueMs).toISOString(),
+        };
+    }
+
     // {§schedule-residency} — reconcile published workspace rules, durable ledger entries, and armed timers.
     // Pass `preserveLedger: true` when temporarily disarming an archived workspace without forgetting its ledger.
     sync(
