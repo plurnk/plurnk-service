@@ -220,7 +220,7 @@ export const questionRegisteredTool: RuntimeRegisteredTool = {
 };
 
 export default class QuestionTool extends BaseExecutor {
-    constructor(metadata: ExecutorMetadata = { runtime: "plurnk", glyph: "🔌" }) {
+    constructor(metadata: ExecutorMetadata = { runtime: "plurnk", glyph: "❓" }) {
         super(metadata);
     }
 

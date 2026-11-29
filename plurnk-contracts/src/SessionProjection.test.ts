@@ -149,4 +149,10 @@ test("{§client-session-status} {§client-diagnostics} projects session clock/ph
     });
     assert.equal(editOp.curated, false);
     assert.equal(editOp.target, "src/index.ts");
+
+    const findOp = summarizeOperation({
+        op: "find",
+        target: "workspace:///*",
+    });
+    assert.equal(findOp.glyph, "🔍");
 });

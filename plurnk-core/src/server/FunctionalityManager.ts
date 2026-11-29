@@ -82,7 +82,7 @@ const describeValueKind = (value: unknown): string => {
 
 export const plurnkRuntimeDecl: RuntimeDecl & { readonly glyph: string } = {
     name: "plurnk",
-    glyph: "🔌",
+    glyph: "🐹",
     summary: {
         from: "tools",
         description: "Core operations, code execution, workspace configuration, and user questions.",

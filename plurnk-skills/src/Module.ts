@@ -52,6 +52,7 @@ export default class Module implements DaemonModule<SetupSeam> {
         this.#functionality = functionality;
         functionality.attach(seam.registerFunctionalityAdapter(functionality));
         await seam.registerResourceTreeScheme("skill", {
+            glyph: "📚",
             trees: (workspaceId) => functionality.trees(workspaceId),
             refusal: Module.#refusal,
         });

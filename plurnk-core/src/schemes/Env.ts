@@ -56,6 +56,7 @@ const nameOf = (pathname: string): string | null => {
 
 export default class EnvScheme implements RuntimeSchemeFacet {
     readonly manifest: NonNullable<RuntimeSchemeFacet["manifest"]> = {
+        glyph: "🔐",
         authority: "resource",
         channels: {},
         defaultChannel: "body",

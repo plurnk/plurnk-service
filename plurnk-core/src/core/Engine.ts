@@ -347,7 +347,7 @@ export default class Engine {
                     manifest: {
                         ...OutputScheme.manifestFromRuntime({
                             name,
-                            glyph: "🧩",
+                            glyph: facet.manifest?.glyph ?? "🧩",
                             channels: { readable: "text/markdown", results: "application/json" },
                             defaultChannel: "body",
                             traits,

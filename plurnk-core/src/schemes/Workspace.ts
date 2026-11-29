@@ -20,6 +20,7 @@ import SchemeCtxImpl from "../core/caps/SchemeCtxImpl.ts";
 export default class Workspace extends CoreSchemeAdapterBase {
     static manifest: SchemeManifest = {
         name: "workspace",
+        glyph: "🗂️",
         authority: "namespace",
         // {§channel-selection} — `readable` is the source's derived projection, never written.
         channels: { readable: "text/markdown" },

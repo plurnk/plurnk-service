@@ -246,7 +246,7 @@ export const formatProblemSummary = (rawProblem: Partial<ProblemDetails> | Recor
 };
 
 const OPERATION_GLYPHS: Readonly<Record<string, string>> = Object.freeze({
-    find: "⌕",
+    find: "🔍",
     read: "📖",
     edit: "✎",
     copy: "⎘",

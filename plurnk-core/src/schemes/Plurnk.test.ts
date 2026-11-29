@@ -4,7 +4,13 @@ import { parsePath } from "@plurnk/plurnk-parser";
 import { coreRepresentationProvider } from "../core/CoreSchemeServices.ts";
 import type { Db } from "../core/Db.ts";
 import type { PlurnkSchemeContext } from "../core/scheme-types.ts";
+import { plurnkRuntimeDecl } from "../server/FunctionalityManager.ts";
+import EnvScheme from "./Env.ts";
 import Plurnk from "./Plurnk.ts";
+import QuestionTool from "./QuestionTool.ts";
+import ResourceTreeScheme from "./ResourceTreeScheme.ts";
+import Session from "./Session.ts";
+import Workspace from "./Workspace.ts";
 
 const makeContext = (opts: {
     readonly workspaceId?: number;
@@ -328,5 +334,26 @@ describe("Plurnk scheme core representation", () => {
         );
         assert.ok("result" in hidden);
         assert.equal(hidden.result.status, 404);
+    });
+
+    test("{§session-scheme} {§resource-tree-scheme} {§tools-resource-materialization}: core schemes, resource-tree schemes, and plurnk runtime expose unified display glyphs", () => {
+        assert.equal(Workspace.manifest.glyph, "🗂️");
+        assert.equal(Session.manifest.glyph, "💬");
+        assert.equal(new Plurnk("plurnk").manifest.glyph, "🐹");
+        assert.equal(new Plurnk("mcp").manifest.glyph, "🔌");
+        const envFacet = new EnvScheme({
+            resolveWorkspace: async () => ({ merged: {}, declarations: new Map(), origins: new Map() } as never),
+            resolveSession: async () => null,
+            sessionOverrides: async () => ({}),
+            listSessionScopes: async () => [],
+            writeProjection: async () => ({ status: 200 }),
+            deleteProjection: async () => undefined,
+            invoke: async () => ({}),
+        });
+        assert.equal(envFacet.manifest.glyph, "🔐");
+        const treeScheme = new ResourceTreeScheme("skill", { glyph: "📚", trees: () => new Map() });
+        assert.equal(treeScheme.manifest.glyph, "📚");
+        assert.equal(plurnkRuntimeDecl.glyph, "🐹");
+        assert.equal(new QuestionTool().glyph, "❓");
     });
 });

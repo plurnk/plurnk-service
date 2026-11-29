@@ -158,6 +158,7 @@ export default class Plurnk extends CoreSchemeAdapterBase {
         super();
         this.#manifest = {
             name,
+            glyph: name === "mcp" ? "🔌" : "🐹",
             authority: "namespace",
             channels: { readable: "text/markdown" },
             defaultChannel: "body",
