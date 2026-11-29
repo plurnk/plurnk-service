@@ -40,7 +40,7 @@ export interface PackageCandidate {
     name: string;
 }
 
-const EXTENSION_KINDS = ["exec", "mimetype", "provider", "scheme"] as const;
+const EXTENSION_KINDS = ["exec", "mimetype", "module", "provider", "scheme"] as const;
 export type ExtensionKind = typeof EXTENSION_KINDS[number];
 
 // {§extension-discovery} — one first-party (@plurnk/*) extension declaration, projected to its owning kind.
