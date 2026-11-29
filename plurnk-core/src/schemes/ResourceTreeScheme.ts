@@ -47,6 +47,7 @@ export default class ResourceTreeScheme extends CoreSchemeAdapterBase implements
         this.manifest = {
             name, authority: "resource", channels: {}, defaultChannel: "body",
             category: "data",
+            ...(source.glyph === undefined ? {} : { glyph: source.glyph }),
             writableBy: source.writableBy === undefined ? ["_plurnk"] : [...source.writableBy],
             volatile: false,
             folderScopes: true,

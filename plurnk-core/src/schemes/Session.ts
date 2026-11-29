@@ -29,6 +29,7 @@ import { MessageAttachments } from "@plurnk/plurnk-schemes";
 export default class Session extends CoreSchemeAdapterBase {
     static manifest: SchemeManifest = {
         name: "session",
+        glyph: "💬",
         authority: "resource",
         // {§channel-selection} — `readable` is the source's derived projection, never written.
         channels: { readable: "text/markdown" },

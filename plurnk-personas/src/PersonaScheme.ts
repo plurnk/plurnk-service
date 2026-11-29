@@ -56,6 +56,7 @@ export const personaTreeRefusal: NonNullable<ResourceTreeSource["refusal"]> = (c
 };
 
 export class PersonaScheme implements ResourceTreeSource {
+    readonly glyph = "🎭";
     readonly writableBy: readonly WriterTier[] = ["model", "client", "_plurnk"];
     readonly textEditScopes = true;
     readonly refusal: (cause: unknown, address: EntryCoordinate) => RepresentationPreparationResult | null = personaTreeRefusal;

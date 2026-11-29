@@ -106,7 +106,7 @@ export interface RuntimeSchemeFacet {
     // contract: whether the URI authority names the resource, their channels, the one a
     // fragmentless address reads and a subscription publishes, and who may write them. `claims`
     // always sees the authority folded into the pathname.
-    readonly manifest?: Partial<Pick<SchemeManifest, "authority" | "channels" | "defaultChannel" | "writableBy" | "folderScopes">>;
+    readonly manifest?: Partial<Pick<SchemeManifest, "authority" | "channels" | "defaultChannel" | "writableBy" | "folderScopes" | "glyph">>;
     prepareRepresentation?(
         request: RepresentationPreparationRequest,
         ctx: SchemeCtx,
@@ -145,6 +145,7 @@ export interface ResourceTreeSource {
     // Translate only recognized source failures. null leaves normal missing-file
     // handling or the original unexpected exception with the host.
     refusal?(cause: unknown, address: EntryCoordinate): RepresentationPreparationResult | null;
+    readonly glyph?: string;
     readonly writableBy?: readonly WriterTier[];
     readonly textEditScopes?: boolean;
     normalizeAddress?(target: ParsedPath, options?: { readonly forFind?: boolean }): EntryCoordinate;

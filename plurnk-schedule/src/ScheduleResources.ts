@@ -23,6 +23,7 @@ export default class ScheduleResources extends FunctionalityResourceFacet {
             scheme: "schedule",
             handle,
             manifest: {
+                glyph: "⏰",
                 writableBy: ["model", "client", "_plurnk"],
             },
             claims: (pathname) => /^\/rules(?:\/|$)/u.test(pathname) || aliasFromPath(pathname) !== null,
