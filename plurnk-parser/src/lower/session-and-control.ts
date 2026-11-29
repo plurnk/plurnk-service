@@ -16,6 +16,7 @@ import {
 import {
     CONCLUSION_KEYS,
     DELEGATION_KEYS,
+    FORK_DELEGATION_KEYS,
     NOTE_KEYS,
     SEND_KEYS,
     SPAWN_DELEGATION_KEYS,
@@ -87,7 +88,7 @@ const extractSpawnOptions = (
     record: Readonly<Record<string, unknown>>,
     recovery: string,
     pos: Position,
-): { readonly persona?: string; readonly model?: string; readonly effort?: string } => {
+): { readonly from?: ParsedPath | null; readonly persona?: string; readonly model?: string; readonly effort?: string } => {
     const readOpt = (field: "persona" | "model" | "effort"): string | undefined => {
         const raw = record[field];
         if (raw === undefined || raw === null || raw === "") return undefined;
@@ -96,10 +97,23 @@ const extractSpawnOptions = (
         }
         return raw.trim();
     };
+    let from: ParsedPath | undefined;
+    if (op === "fork" && record.from !== undefined && record.from !== null && record.from !== "") {
+        if (typeof record.from !== "string" || record.from.trim().length === 0) {
+            throw new PlurnkParseError(pos.line, pos.column, "visitor", "fork from must be a URI string.", "error", recovery);
+        }
+        const trimmed = record.from.trim();
+        const normalized = !trimmed.includes("://") && !trimmed.includes("/") ? `session://${trimmed}` : trimmed;
+        const parsed = parsePath(normalized, pos);
+        if (parsed !== null) {
+            from = parsed;
+        }
+    }
     const persona = readOpt("persona");
     const model = readOpt("model");
     const effort = readOpt("effort");
     return {
+        ...(from === undefined ? {} : { from }),
         ...(persona === undefined ? {} : { persona }),
         ...(model === undefined ? {} : { model }),
         ...(effort === undefined ? {} : { effort }),
@@ -114,22 +128,23 @@ export const buildDelegation = (
     const pos = ctx.position();
     const defaultAside = ctx.defaultAside();
     const recovery = `mcp({ server: "plurnk", tool: "${op}", arguments: { text: "..." } })`;
+    const allowedKeys = op === "bare" ? DELEGATION_KEYS : op === "fork" ? FORK_DELEGATION_KEYS : SPAWN_DELEGATION_KEYS;
     if (typeof args[0] === "string" && typeof args[1] === "string") {
         const target = op === "bare" ? null : parsePath(args[0], pos);
         const trailingOpts = op !== "bare" && isRecord(args[2])
-            ? (ctx.checkKeys(args[2], SPAWN_DELEGATION_KEYS, `plurnk.${op}`, recovery, pos), extractSpawnOptions(op, args[2], recovery, pos))
+            ? (ctx.checkKeys(args[2], allowedKeys, `plurnk.${op}`, recovery, pos), extractSpawnOptions(op, args[2], recovery, pos))
             : {};
         return ctx.emitStatement({ op, aside: defaultAside, target, lineMarker: null, body: ctx.coerceArgString(args, 1), ...trailingOpts, position: pos });
     }
     if (typeof args[0] === "string") {
         const trailingOpts = op !== "bare" && isRecord(args[1])
-            ? (ctx.checkKeys(args[1], SPAWN_DELEGATION_KEYS, `plurnk.${op}`, recovery, pos), extractSpawnOptions(op, args[1], recovery, pos))
+            ? (ctx.checkKeys(args[1], allowedKeys, `plurnk.${op}`, recovery, pos), extractSpawnOptions(op, args[1], recovery, pos))
             : {};
         return ctx.emitStatement({ op, aside: defaultAside, target: null, lineMarker: null, body: ctx.coerceArgString(args, 0), ...trailingOpts, position: pos });
     }
     if (isRecord(args[0])) {
         const first = args[0];
-        ctx.checkKeys(first, op === "bare" ? DELEGATION_KEYS : SPAWN_DELEGATION_KEYS, `plurnk.${op}`, recovery, pos);
+        ctx.checkKeys(first, allowedKeys, `plurnk.${op}`, recovery, pos);
         if (
             op !== "bare" &&
             first.session !== undefined &&

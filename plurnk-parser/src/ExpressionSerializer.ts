@@ -192,6 +192,9 @@ export const toMcpCall = (statement: PlurnkStatement): McpToolCallPayload => {
         case "fork": {
             const args: Record<string, unknown> = {};
             if (statement.target !== null) args.target = spelledTarget(statement.target);
+            if (statement.op === "fork" && statement.from !== undefined && statement.from !== null) {
+                args.from = spelledTarget(statement.from);
+            }
             args.text = statement.body;
             if (statement.persona !== undefined) args.persona = statement.persona;
             if (statement.model !== undefined) args.model = statement.model;

@@ -598,4 +598,54 @@ describe("StatementLowering and ExpressionSerializer", () => {
         });
         assert.equal(blankActor.items[0]?.kind, "error");
     });
+
+    test("{§op-shapes} {§slot-order} {§parser-lowering}: plurnk.fork lowers optional from donor URI, coerces bare session names, refuses from on work, and round-trips through toMcpCall and stringify", () => {
+        const lowered = PlurnkParser.lowerToolCall("plurnk", "fork", {
+            from: "session://scout",
+            target: "session://spec1",
+            text: "Audit module A",
+            persona: "auditor",
+        });
+        assert.equal(lowered.items.length, 1);
+        assert.equal(lowered.items[0]?.kind, "statement");
+        if (lowered.items[0]?.kind === "statement" && lowered.items[0].statement.op === "fork") {
+            assert.equal(lowered.items[0].statement.from?.raw, "session://scout");
+            const call = PlurnkParser.toMcpCall(lowered.items[0].statement);
+            assert.equal(call.arguments.from, "session://scout");
+            assert.equal(call.arguments.target, "session://spec1");
+            const printed = PlurnkParser.stringify([lowered.items[0].statement]);
+            const reparsed = PlurnkParser.parseStatements(printed);
+            assert.equal(reparsed.items[0]?.kind, "statement");
+            if (reparsed.items[0]?.kind === "statement" && reparsed.items[0].statement.op === "fork") {
+                assert.equal(reparsed.items[0].statement.from?.raw, "session://scout");
+                assert.equal(reparsed.items[0].statement.target?.raw, "session://spec1");
+            }
+        }
+
+        const bareDonor = PlurnkParser.lowerMcpCall({
+            name: "mcp",
+            arguments: {
+                server: "plurnk",
+                tool: "fork",
+                aside: "branch from scout",
+                arguments: { from: "scout", text: "Specialize" },
+            },
+        });
+        assert.equal(bareDonor.items[0]?.kind, "statement");
+        if (bareDonor.items[0]?.kind === "statement" && bareDonor.items[0].statement.op === "fork") {
+            assert.equal(bareDonor.items[0].statement.from?.raw, "session://scout");
+        }
+
+        const badFrom = PlurnkParser.lowerToolCall("plurnk", "fork", {
+            from: 123,
+            text: "Specialize",
+        });
+        assert.equal(badFrom.items[0]?.kind, "error");
+
+        const workWithFrom = PlurnkParser.lowerToolCall("plurnk", "work", {
+            from: "session://scout",
+            text: "Work cannot specify from",
+        });
+        assert.equal(workWithFrom.items[0]?.kind, "error");
+    });
 });
