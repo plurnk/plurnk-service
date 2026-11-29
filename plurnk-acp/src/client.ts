@@ -21,6 +21,7 @@ import type {
     FunctionalityListQuery,
     FunctionalityListResult,
     FunctionalityPreparationActivity,
+    HttpModuleSurface,
     LogEntryWire,
     LoopLifecycle,
     McpOAuthBeginResult,
@@ -37,6 +38,7 @@ import type {
 
 export interface AcpInitializeMetadata {
     readonly policy?: ApplicationDaemonPolicy;
+    readonly surfaces?: readonly HttpModuleSurface[];
 }
 
 export interface AcpThoughtMetadata {

@@ -8,7 +8,7 @@ import {
 } from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import { createWebSocketStream } from "@agentclientprotocol/sdk/experimental/ws-client";
 import { createHttpStream } from "@agentclientprotocol/sdk/experimental/http-client";
-import { Problems, type ApplicationDaemonPolicy } from "@plurnk/plurnk-contracts";
+import { Problems, type ApplicationDaemonPolicy, type HttpModuleSurface } from "@plurnk/plurnk-contracts";
 import { WsConstructor, createAcpClient, createHarness } from "../test/harness.ts";
 
 describe("{§acp-daemon-client} {§operator-config-workspace-settings} plurnk-acp project-root confinement", { concurrency: true }, () => {
@@ -24,6 +24,10 @@ describe("{§acp-daemon-client} {§operator-config-workspace-settings} plurnk-ac
             };
             const h = await createHarness();
             h.port.daemonPolicy = () => policy;
+            const surfaces: readonly HttpModuleSurface[] = mode === "unrestricted"
+                ? [{ id: "xr", path: "/xr/", label: "Watch room", glyph: "🥽" }]
+                : [];
+            h.port.listHttpSurfaces = () => surfaces;
             try {
                 const stream = createWebSocketStream(h.wsUrl, { WebSocket: WsConstructor });
                 const app = createRawAcpClient();
@@ -33,8 +37,13 @@ describe("{§acp-daemon-client} {§operator-config-workspace-settings} plurnk-ac
                         info: { name: "test-client", version: "1.0.0" },
                         capabilities: {},
                     });
-                    const meta = (init._meta as { plurnk?: { policy?: ApplicationDaemonPolicy } } | undefined)?.plurnk;
+                    const meta = (init._meta as { plurnk?: { policy?: ApplicationDaemonPolicy; surfaces?: readonly HttpModuleSurface[] } } | undefined)?.plurnk;
                     assert.deepEqual(meta?.policy, policy);
+                    if (mode === "unrestricted") {
+                        assert.deepEqual(meta?.surfaces, surfaces);
+                    } else {
+                        assert.equal(meta?.surfaces, undefined, "empty surfaces list is omitted from _meta.plurnk");
+                    }
                     if (mode === "none") {
                         assert.equal(init.capabilities?.session?.additionalDirectories, undefined);
                     } else {
