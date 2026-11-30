@@ -130,6 +130,13 @@ const BUILTIN_ACTIONS: Readonly<
             },
         },
     },
+    "service.quiescence": {
+        scope: "daemon",
+        inputSchema: EMPTY_OBJECT_SCHEMA,
+        outputSchema: {
+            $ref: "https://schemas.plurnk.xyz/v0/ServiceQuiescence.json",
+        },
+    },
     "workspace.create": {
         scope: "daemon",
         inputSchema: {
@@ -510,6 +517,7 @@ const resolveActionTarget = async (
 
 export interface PlurnkActionCallbacks {
     readonly excerptChars?: number;
+    readonly withQuiescenceProbe?: <T>(run: () => Promise<T>) => Promise<T>;
     readonly onWorkspaceRenamed?: (workspaceId: number, name: string) => void;
     readonly onAuthStatusChanged?: () => void;
     readonly getCommandsGeneration?: (workspaceId: number) => number;
@@ -638,6 +646,16 @@ export const handlePlurnkAction = async (
             throw RequestError.internalError({ detail: "models.providers is not supported by this daemon." });
         }
         return await seam.listModelProviders();
+    }
+
+    if (kind === "service.quiescence") {
+        if (typeof seam.quiescence !== "function") {
+            throw RequestError.internalError({ detail: "service.quiescence is not supported by this daemon." });
+        }
+        const invoke = () => seam.quiescence!();
+        return callbacks?.withQuiescenceProbe !== undefined
+            ? await callbacks.withQuiescenceProbe(invoke)
+            : await invoke();
     }
 
     if (kind === "service.update") {

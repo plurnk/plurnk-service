@@ -17,13 +17,30 @@ import type WorkspaceResidency from "./WorkspaceResidency.ts";
 
 export const recoverDaemonLifecycle = async (args: {
     readonly db: Db;
+    readonly engine: Engine;
     readonly drains: DrainSupervisor;
     readonly isStarted: () => boolean;
 }): Promise<void> => {
-    const { db, drains, isStarted } = args;
+    const { db, engine, drains, isStarted } = args;
     await db.recovery_settle_process_owners({});
 
     const systemPrompt = await readInstructionsSystem(); // {§packet-inject}
+    await engine.rehydrateGatesAfterRecovery(async ({ workspaceId, sessionId, loopId }) => {
+        if (!isStarted()) return;
+        const woke = await engine.wakeGatedLoop(loopId);
+        if (!woke) return;
+        const freshSystemPrompt = await readInstructionsSystem();
+        const started = await drains.ensureDrain({
+            workspaceId,
+            sessionId,
+            systemPrompt: freshSystemPrompt,
+        });
+        started?.drainPromise.catch((err: unknown) => {
+            if (isStarted()) {
+                console.error(`resumed proposal drain failed for session ${sessionId}:`, err);
+            }
+        });
+    });
     const queued = await db.recovery_queued_sessions.all<{
         session_id: number;
         workspace_id: number;
@@ -97,14 +114,29 @@ export const stopDaemon = async (args: {
     } = args;
 
     const derivationAbort = new DOMException("daemon stopping", "AbortError");
+    const shutdown = deadline ?? new StopDeadline();
     retention?.stop();
-    engine.cancelAllProposals("daemon_stopping");
+    const exec = schemes.get("exec");
+    const questionStartupResult = exec instanceof Exec
+        ? await shutdown.settle("await question startups", () => exec.awaitQuestionStartups())
+        : null;
+    if (exec instanceof Exec) {
+        exec.wakeAllTurnSettlements();
+    }
+    const suspendedProposalSessions = engine.suspendProposalsForShutdown();
+    const questionSessions = exec instanceof Exec ? exec.questionActiveSessionIds() : [];
+    const gateSessionIds = [...new Set([...suspendedProposalSessions, ...questionSessions])];
+    const gateSuspendResult = gateSessionIds.length > 0
+        ? await shutdown.settle("suspend gate drains", () => drains.awaitSessionsDrained(gateSessionIds))
+        : null;
+    const questionSuspendResult = await shutdown.settle(
+        "suspend question interactions",
+        () => engine.suspendQuestionsForShutdown(),
+    );
     engine.cancelDerivations(derivationAbort);
     drains.beginStop("daemon_stopping");
     clientOperations.beginStop("daemon_stopping");
     residency.beginStop();
-
-    const shutdown = deadline ?? new StopDeadline();
 
     // Stop accepting external work immediately, but do not await listener
     // closure before cancelling active sessions: an SSE connection may itself be
@@ -121,7 +153,6 @@ export const stopDaemon = async (args: {
     const functionalityResult = await shutdown.settle("functionality publications", () => functionality.settle());
     const moduleStopResult = await moduleStop;
     const streamingResult = await shutdown.settle("streaming schemes idle", async () => {
-        const exec = schemes.get("exec");
         if (!(exec instanceof Exec)) return;
         await exec.idle();
     });
@@ -135,9 +166,13 @@ export const stopDaemon = async (args: {
     // {§content-store} — the operator's retention runs once more before the statistics.
     const collectResult = await shutdown.settle("retention", async () => retention?.run());
     const optimizeResult = await shutdown.settle("database optimize", () => db.maintenance_optimize.run({}));
+    const checkpointResult = await shutdown.settle("database wal checkpoint", () => db.maintenance_wal_checkpoint_truncate.run({}));
     const flattenErrors = (reason: unknown): readonly unknown[] =>
         reason instanceof AggregateError ? reason.errors.flatMap(flattenErrors) : [reason];
     const closeErrors = [
+        ...(questionStartupResult === null ? [] : [questionStartupResult]),
+        ...(gateSuspendResult === null ? [] : [gateSuspendResult]),
+        questionSuspendResult,
         moduleStopResult,
         moduleCloseResult,
         residencyResult,
@@ -151,6 +186,7 @@ export const stopDaemon = async (args: {
         schemeResult,
         wakeResult,
         optimizeResult,
+        checkpointResult,
     ]
         .filter((result): result is PromiseRejectedResult => result.status === "rejected")
         .flatMap((result) => flattenErrors(result.reason))

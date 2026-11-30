@@ -1930,3 +1930,68 @@ test("{§mcp-http-server} external /mcp send exposes optional actor, honors loop
         name: "Bob",
     });
 });
+
+test("{§mcp-http-server} server module quiescence reports mcp:connected during active requests and clears once settled", async (t) => {
+    const dispatchEntered = Promise.withResolvers<void>();
+    const releaseDispatch = Promise.withResolvers<void>();
+    const h = await createHarness(t, {
+        catalogTools: [
+            {
+                name: "note",
+                description: "Record note.",
+                inputSchema: {
+                    type: "object",
+                    properties: { text: { type: "string" } },
+                    required: ["text"],
+                },
+            },
+        ],
+        onDispatch: async () => {
+            dispatchEntered.resolve();
+            await releaseDispatch.promise;
+            return [{ status: 200, content: "settled" }];
+        },
+    });
+    assert.deepEqual(h.mod.quiescence(), { blockers: [] });
+
+    // 2025-era legacy `initialize` populates `#legacySessions` without pinning `mcp:connected` once the HTTP POST settles.
+    const legacyInit = await fetch(`${h.baseUrl}/mcp`, {
+        method: "POST",
+        headers: {
+            "content-type": "application/json",
+            accept: "application/json, text/event-stream",
+        },
+        body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "initialize",
+            params: {
+                protocolVersion: "2025-11-25",
+                capabilities: {},
+                clientInfo: { name: "one-shot-cli", version: "1.0.0" },
+            },
+        }),
+    });
+    assert.equal(legacyInit.status, 200);
+    assert.ok(legacyInit.headers.get("mcp-session-id"));
+    await legacyInit.text();
+    assert.deepEqual(h.mod.quiescence(), { blockers: [] }, "idle legacy Mcp-Session-Id cache never pins hibernation");
+
+    const client = new Client({ name: "quiescence-probe", version: "1.0.0" });
+    await client.connect(new StreamableHTTPClientTransport(new URL(`${h.baseUrl}/mcp`)));
+    assert.deepEqual(h.mod.quiescence(), { blockers: [] });
+
+    const callPromise = client.callTool({ name: "note", arguments: { text: "hold" } });
+    await dispatchEntered.promise;
+    assert.deepEqual(h.mod.quiescence(), { blockers: ["mcp:connected"] });
+
+    releaseDispatch.resolve();
+    const res = await callPromise;
+    assert.equal(res.isError, undefined);
+    await client.close();
+    const deadline = Date.now() + 1_000;
+    while ((h.mod.quiescence().blockers?.length ?? 0) > 0 && Date.now() < deadline) {
+        await new Promise<void>((resolve) => setTimeout(resolve, 10));
+    }
+    assert.deepEqual(h.mod.quiescence(), { blockers: [] });
+});

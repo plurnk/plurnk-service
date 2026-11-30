@@ -7,7 +7,7 @@ import {
 } from "@plurnk/plurnk-contracts";
 import type { ApplicationPort } from "@plurnk/plurnk-contracts/port";
 import { ConfigurationError } from "@plurnk/plurnk-meta";
-import type { DaemonModule, FunctionalitySeam } from "@plurnk/plurnk-modules";
+import type { DaemonModule, FunctionalitySeam, ModuleQuiescence } from "@plurnk/plurnk-modules";
 import type { RuntimeSchemeFacet } from "@plurnk/plurnk-schemes";
 import { isUntimedRule, readDefinition } from "./definition.ts";
 import ScheduleFunctionality, {
@@ -222,6 +222,10 @@ export default class Module implements DaemonModule<SetupSeam, StartSeam> {
             if ("archivedAt" in workspace && workspace.archivedAt !== null && workspace.archivedAt !== undefined) continue;
             await this.#syncWorkspace(workspace.id);
         }
+    }
+
+    quiescence(): ModuleQuiescence {
+        return this.#functionality.scheduler.quiescence();
     }
 
     stop(): Promise<void> {

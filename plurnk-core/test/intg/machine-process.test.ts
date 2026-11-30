@@ -906,6 +906,7 @@ const V9_0_0_CHILD_MODEL: BaselineChapter = Object.freeze({ version: 29, label: 
 const V9_0_0: BaselineChapter = Object.freeze({ version: 30, label: "9.0.0", shape: "fc7f63e9e5279c87e4840577091907c758ad3e5f3a38ef34cb4ab3f3a887aaf9" });
 const V10_0_0: BaselineChapter = Object.freeze({ version: 31, label: "10.0.0 service tier", shape: "5f5fe323b1933256a41740507325eadf7691e60551ffaf225c625c9e61e3a980" });
 const V10_1_0_FORK_DONOR: BaselineChapter = Object.freeze({ version: 32, label: "10.1.0 fork donor and cursor", shape: "f31c33c900b5bd88937f251c8eb34eda1aa3b663a8eed65f87c85a9c4ab9fb19" });
+const V10_1_0_ACTIVE_LOOPS: BaselineChapter = Object.freeze({ version: 33, label: "10.1.0 active loop status index", shape: "e01c99baac789e2110c3d59d08150ae602660aa9c1e0c22c272e33a828364c6a" });
 
 const REPO_ROOT = resolve(dirname(MIGRATIONS_DIR), "..");
 
@@ -1049,14 +1050,14 @@ test("{§db-migrations}: a database from before the 8.0.0 support floor or from 
             new RegExp(`database schema \\(version ${version}\\) precedes the 8\\.0\\.0 support floor \\(schema version 25\\); point PLURNK_SERVICE_DB_PATH at a new file or move the database`),
         );
     }
-    for (const futureVersion of [33, 99]) {
-        const newerPath = await baseline(t, V10_1_0_FORK_DONOR);
+    for (const futureVersion of [34, 99]) {
+        const newerPath = await baseline(t, V10_1_0_ACTIVE_LOOPS);
         const raw = new DatabaseSync(newerPath);
         try { raw.exec(`PRAGMA user_version = ${futureVersion};`); }
         finally { raw.close(); }
         await assert.rejects(
             () => openMigrated(newerPath),
-            new RegExp(`database schema \\(version ${futureVersion}\\) is newer than this build \\(schema version 32\\); run the @plurnk/plurnk-service release that wrote it or point PLURNK_SERVICE_DB_PATH at another file`),
+            new RegExp(`database schema \\(version ${futureVersion}\\) is newer than this build \\(schema version 33\\); run the @plurnk/plurnk-service release that wrote it or point PLURNK_SERVICE_DB_PATH at another file`),
         );
     }
 });
@@ -1064,7 +1065,7 @@ test("{§db-migrations}: a database from before the 8.0.0 support floor or from 
 test("{§db-migrations}: versions are consecutive from the 8.0.0 baseline and a fresh database lands on the last", async () => {
     const versions = SqlRiteCore.loadChunks({ dir: MIGRATIONS_DIR }).MIGRATE.map(({ version }) => version);
     assert.deepEqual(versions, versions.map((_, index) => index + V8_0_0_BASELINE.version), "versions are numbered consecutively from the 8.0.0 baseline with no gaps");
-    assert.equal(versions.at(-1), V10_1_0_FORK_DONOR.version, "the latest chapter version is present");
+    assert.equal(versions.at(-1), V10_1_0_ACTIVE_LOOPS.version, "the latest chapter version is present");
     const db = await openMigrated();
     try {
         const row = await db.test_schema_version.get<{ v: number }>({});
@@ -1121,7 +1122,7 @@ test("{§db-migrations} {§execution-output-identity}: tagged 8.0.0 (v25) keeps 
 
     const after = new DatabaseSync(path);
     try {
-        assert.equal((after.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, V10_1_0_FORK_DONOR.version);
+        assert.equal((after.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, V10_1_0_ACTIVE_LOOPS.version);
         assert.deepEqual(after.prepare("PRAGMA foreign_key_check").all(), []);
         assert.ok(after.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'workspaces_project_root'").get(), "workspaces_project_root index added");
         assert.deepEqual(
@@ -1158,7 +1159,7 @@ for (const release of [V7_0_0, V6_1_0, V6_0_0, V5_3_0, V5_2_0, V5_0_0, V4_3_3, V
     });
 }
 
-for (const chapter of [V8_0_0_BASELINE, V9_0_0_EXEC_STREAMS, V9_0_0_PROPOSAL_POLICY, V9_0_0_SCHEDULE_RULES, V9_0_0_CHILD_MODEL, V9_0_0, V10_0_0, V10_1_0_FORK_DONOR]) {
+for (const chapter of [V8_0_0_BASELINE, V9_0_0_EXEC_STREAMS, V9_0_0_PROPOSAL_POLICY, V9_0_0_SCHEDULE_RULES, V9_0_0_CHILD_MODEL, V9_0_0, V10_0_0, V10_1_0_FORK_DONOR, V10_1_0_ACTIVE_LOOPS]) {
     test(`{§db-migrations}: versions 25-${chapter.version} keep the ${chapter.label} shape`, async (t) => {
         assert.equal(shape(await baseline(t, chapter)), chapter.shape, `a baseline migration changed shape; add the next MIGRATE version instead of editing versions 25-${chapter.version}`);
     });
@@ -1184,7 +1185,7 @@ test("{§db-migrations} {§schedule-rule}: chapter 028 migrates persisted rule:n
 
     const after = new DatabaseSync(path);
     try {
-        assert.equal((after.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, V10_1_0_FORK_DONOR.version);
+        assert.equal((after.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, V10_1_0_ACTIVE_LOOPS.version);
         const row = after.prepare("SELECT state FROM workspace_module_state WHERE workspace_id = 1 AND namespace_owner = '@plurnk/plurnk-schedule'").get() as { state: string };
         const parsed = JSON.parse(row.state) as {
             version: number;
@@ -1222,7 +1223,7 @@ test("{§db-migrations} {§session-model-selection}: chapter 029 renames child-m
 
     const after = new DatabaseSync(path);
     try {
-        assert.equal((after.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, V10_1_0_FORK_DONOR.version);
+        assert.equal((after.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, V10_1_0_ACTIVE_LOOPS.version);
         assert.deepEqual(after.prepare("PRAGMA foreign_key_check").all(), []);
         assert.deepEqual(
             { ...(after.prepare("SELECT child_model_route_id FROM sessions WHERE id = 1").get() as Record<string, unknown>) },
@@ -1258,7 +1259,7 @@ test("{§db-migrations} {§persona-discovery}: chapter 030 migrates persisted wo
 
     const after = new DatabaseSync(path);
     try {
-        assert.equal((after.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, V10_1_0_FORK_DONOR.version);
+        assert.equal((after.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, V10_1_0_ACTIVE_LOOPS.version);
         const row = after.prepare("SELECT state FROM workspace_module_state WHERE workspace_id = 1 AND namespace_owner = '@plurnk/plurnk-personas'").get() as { state: string } | undefined;
         assert.ok(row !== undefined);
         assert.match(row.state, /"professor"/u);
@@ -1297,7 +1298,7 @@ test("{§db-migrations} {§operator-config-workspace-settings} {§functionality-
 
     const after = new DatabaseSync(path);
     try {
-        assert.equal((after.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, V10_1_0_FORK_DONOR.version);
+        assert.equal((after.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, V10_1_0_ACTIVE_LOOPS.version);
         assert.deepEqual(after.prepare("PRAGMA foreign_key_check").all(), []);
         const cfgRows = after.prepare("SELECT key, value FROM workspace_config WHERE workspace_id = 1 ORDER BY key").all() as Array<{ key: string; value: string }>;
         assert.deepEqual(cfgRows.map((r) => ({ ...r })), [
@@ -1351,7 +1352,7 @@ test("{§db-migrations} {§machine-processes}: chapter 032 upgrades v31 database
     try {
         await SqlRiteCore.registerFunctions(raw, sqlFunctionPaths);
         raw.exec("PRAGMA foreign_keys = ON;");
-        assert.equal((raw.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 32);
+        assert.equal((raw.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, V10_1_0_ACTIVE_LOOPS.version);
         assert.throws(
             () => raw.exec("INSERT INTO sessions (workspace_id, name, origin, fork_source_session_id) VALUES (1, 'bad-nonfork', 'model', 2);"),
             /fork source must be a model session in the same workspace and fork cut requires a fork session/,
@@ -1379,6 +1380,38 @@ test("{§db-migrations} {§machine-processes}: chapter 032 upgrades v31 database
             fork_through_log_entry_id: number | null;
         };
         assert.deepEqual({ ...afterDonorDeleted }, { fork_source_session_id: null, fork_through_log_entry_id: 0 });
+    } finally {
+        raw.close();
+    }
+});
+
+test("{§db-migrations} {§service-quiescence}: chapter 033 upgrades v32 databases and adds partial index loops_active_status", async (t) => {
+    const path = await baseline(t, V10_1_0_FORK_DONOR);
+    const before = new DatabaseSync(path);
+    try {
+        before.exec(`
+            PRAGMA foreign_keys = ON;
+            INSERT INTO workspaces (id, name) VALUES (1, 'ws-active-idx');
+            INSERT INTO session_owners (workspace_id, address, tools, interactive) VALUES (1, '_plurnk', '[]', 0);
+            INSERT INTO sessions (id, workspace_id, name, origin) VALUES (1, 1, 'root', 'model');
+            INSERT INTO loops (id, session_id, sequence, status, prompt, max_turns, terminal_result) VALUES
+                (1, 1, 1, 200, 'done', -1, '{"status":200}'),
+                (2, 1, 2, 102, 'running', -1, NULL);
+        `);
+    } finally {
+        before.close();
+    }
+    const upgraded = await openMigrated(path);
+    try {
+        const rows = await upgraded.quiescence_active_loop_ids.all<{ id: number }>({});
+        assert.deepEqual(rows.map(({ id }) => id), [2]);
+    } finally {
+        await upgraded.close();
+    }
+    const raw = new DatabaseSync(path);
+    try {
+        assert.equal((raw.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 33);
+        assert.ok(raw.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'loops_active_status'").get());
     } finally {
         raw.close();
     }

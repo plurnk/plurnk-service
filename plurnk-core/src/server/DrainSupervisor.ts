@@ -127,6 +127,23 @@ export default class DrainSupervisor {
         return this.#admission.activeWorkspaceLockCount;
     }
 
+    // {§service-quiescence} — true while any session actor is actively draining, coalescing,
+    // settling, holding a periodic wait-poll timer, or holding a workspace admission lock,
+    // excluding sessions paused solely on an indefinite human `review` proposal.
+    hasActiveWork(proposalPausedSessions?: ReadonlySet<number>): boolean {
+        if (this.#settlementTasks.size > 0 || this.#admission.activeWorkspaceLockCount > 0) {
+            return true;
+        }
+        for (const proc of this.#sessions.values()) {
+            if (proc.activeTimerCount > 0) return true;
+            const state = proc.state;
+            if (state === "idle" || state === "stopped") continue;
+            if (state === "running" && proposalPausedSessions?.has(proc.sessionId) === true) continue;
+            return true;
+        }
+        return false;
+    }
+
     sessionState(sessionId: number): SessionProcessState {
         return this.#peekSession(sessionId)?.state ?? "stopped";
     }
@@ -167,6 +184,14 @@ export default class DrainSupervisor {
         const failures = this.#settlementFailures.splice(0);
         if (failures.length > 0) {
             throw new AggregateError(failures, "session lifecycle settlement failed");
+        }
+    }
+
+    async awaitSessionsDrained(sessionIds: readonly number[]): Promise<void> {
+        for (;;) {
+            const pending = sessionIds.flatMap((id) => this.#peekSession(id)?.activePromises() ?? []);
+            if (pending.length === 0) break;
+            await Promise.allSettled(pending);
         }
     }
 
@@ -291,6 +316,7 @@ export default class DrainSupervisor {
             reason,
             includeRoot,
         );
+        await this.#engine.cancelRehydratedProposalsForLoops?.(loops.map((l) => l.loopId));
         await Promise.all([...subscriptions.values()].flat().map(({ id }) => this.#engine.cancelSubscription(id)));
 
         const subscriptionBarriers = new Map<number, ReadonlyArray<Promise<void>>>();

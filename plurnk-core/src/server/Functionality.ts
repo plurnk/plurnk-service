@@ -315,6 +315,10 @@ export default class Functionality {
         this.#host = host;
     }
 
+    hasActivePreparations(): boolean {
+        return this.#admissions.size > 0 || this.#preparations.size > 0;
+    }
+
     // {§functionality-adapter} — registration publishes the family's client
     // actions and its workspace capability provider at once.
     register(adapter: HostFunctionalityAdapter): FunctionalityFamilyHandle {

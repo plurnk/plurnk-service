@@ -27,7 +27,48 @@ WHERE id = $loop_id AND status = 202
   AND ($revision IS NULL OR wait_revision = $revision)
   AND ($due_at IS NULL OR wait_poll_at <= $due_at)
   AND ($event_only = 0 OR observed_wake_revision < (SELECT wake_revision FROM sessions WHERE id = loops.session_id))
+  AND NOT EXISTS (
+      SELECT 1 FROM log_entry_rows le
+      WHERE le.loop_id = loops.id
+        AND le.state = 'proposed'
+        AND NOT EXISTS (SELECT 1 FROM proposal_decisions pd WHERE pd.log_entry_id = le.id)
+  )
 RETURNING id;
+
+-- PREP: lifecycle_wake_gated_loop
+UPDATE loops
+SET status = 100,
+    wait_poll_at = NULL
+WHERE id = $loop_id AND status = 202
+RETURNING id;
+
+-- PREP: lifecycle_loop_question_only_hold
+SELECT CASE
+    WHEN held.sessions = 0
+     AND held.messages = 0
+     AND held.streams > 0
+     AND NOT EXISTS (
+         SELECT 1
+         FROM subscriptions sub
+         JOIN entries e ON e.id = sub.entry_id
+         WHERE sub.session_id = l.session_id
+           AND sub.closed_at IS NULL
+           AND sub.detached = 0
+           AND NOT (
+               e.scheme = 'exec'
+               AND e.attributes IS NOT NULL
+               AND (
+                   json_extract(e.attributes, '$.question') IS 1
+                   OR json_extract(e.attributes, '$.interactionId') IS NOT NULL
+               )
+           )
+     )
+    THEN 1
+    ELSE 0
+END AS only_question
+FROM loops l
+JOIN loop_obligations held ON held.loop_id = l.id
+WHERE l.id = $loop_id;
 
 -- PREP: lifecycle_parked_loops
 SELECT id, wait_revision, wait_poll_at

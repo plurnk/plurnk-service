@@ -89,7 +89,9 @@ export default class DaemonModules {
         }
         this.#claimMounts();
         for (const { module } of this.#modules) {
-            if (module.stop !== undefined || module.close !== undefined) this.#lifetimes.push(module);
+            if (module.stop !== undefined || module.close !== undefined || module.quiescence !== undefined) {
+                this.#lifetimes.push(module);
+            }
             await module.setup?.(seam);
         }
     }
@@ -273,6 +275,33 @@ export default class DaemonModules {
         } finally {
             releaseCapabilities?.();
         }
+    }
+
+    // {§service-quiescence} — aggregate blockers and earliest armed wake across started modules.
+    async quiescence(): Promise<{ readonly blockers: readonly string[]; readonly nextWakeAt: string | null }> {
+        const blockers = new Set<string>();
+        let earliestMs = Number.POSITIVE_INFINITY;
+        let nextWakeAt: string | null = null;
+        const snapshots = await Promise.all(
+            this.#lifetimes.map(async (lifetime) => lifetime.quiescence?.()),
+        );
+        for (const snapshot of snapshots) {
+            if (snapshot === undefined) continue;
+            for (const blocker of snapshot.blockers ?? []) {
+                if (blocker.length > 0) blockers.add(blocker);
+            }
+            if (typeof snapshot.nextWakeAt === "string" && snapshot.nextWakeAt.length > 0) {
+                const ms = Date.parse(snapshot.nextWakeAt);
+                if (!Number.isNaN(ms) && ms < earliestMs) {
+                    earliestMs = ms;
+                    nextWakeAt = snapshot.nextWakeAt;
+                }
+            }
+        }
+        return {
+            blockers: [...blockers].toSorted(),
+            nextWakeAt,
+        };
     }
 
     // {§module-shutdown-order} The lifetimes in reverse order, taken once: each phase runs them all and reports every

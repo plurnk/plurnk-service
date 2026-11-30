@@ -59,6 +59,10 @@ Operator configuration; ~/.config/plurnk/.env when XDG_CONFIG_HOME is unset.
 .I plurnk.service
 Optional systemd user unit shipped in the package; installation is manual.
 .TP
+.I plurnk.socket
+Optional systemd user socket unit shipped in the package;
+installation is manual.
+.TP
 .I plurnk.nginx.conf
 Optional nginx front shipped in the package: TLS, headers, sign-in throttling.
 .SH SEE ALSO

@@ -19,3 +19,10 @@ WHERE e.workspace_id = $workspace_id AND e.scheme = 'exec' AND e.authority = $au
 UPDATE entries
    SET attributes = json_set(attributes, '$.env', json($env))
  WHERE id = $entry_id AND output = 1;
+
+-- {§question-tool} — bind an output stream entry (`exec:///plurnk/<id>`) to its durable
+-- `client_interactions.id` so graceful shutdown and boot recovery rehydrate the exact pair.
+-- PREP: execution_record_interaction
+UPDATE entries
+   SET attributes = json_set(attributes, '$.interactionId', $interaction_id)
+ WHERE id = $entry_id AND output = 1;

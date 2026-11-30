@@ -21,6 +21,7 @@ export interface ConnectionAgentContext {
     readonly requestHandle?: () => string | undefined;
     readonly requestName?: () => string | undefined;
     readonly requestCanDelegateActor?: () => boolean | undefined;
+    readonly withQuiescenceProbe?: <T>(run: () => Promise<T>) => Promise<T>;
     readonly notifyPeerSession: (peer: AcpPeer, sessionId: string, update: SessionUpdate) => void;
     readonly broadcastSessionUpdate: (
         workspaceId: number,

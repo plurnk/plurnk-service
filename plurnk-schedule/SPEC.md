@@ -27,7 +27,7 @@ The module holds at most one armed occurrence per enabled `open` `(workspace, al
 
 ## §schedule-residency 4. Residency, Environment, and Problems
 
-- **Residency**: Cooling a workspace leaves its timers armed; archiving a workspace disarms its timers while preserving its ledger until unarchived; `disable` and `remove` disarm through the published rule set (`remove` clears the ledger entry). At daemon start the module syncs every unarchived workspace's enabled definitions.
+- **Residency & quiescence**: Cooling a workspace leaves its timers armed; archiving a workspace disarms its timers while preserving its ledger until unarchived; `disable` and `remove` disarm through the published rule set (`remove` clears the ledger entry). At daemon start the module syncs every unarchived workspace's enabled definitions. `quiescence()` ({§module-contract}) reports `"schedule:delivering"` while any occurrence, scripted step wait, or tracked `prompt` loop settlement is in flight, and reports `nextWakeAt` as the earliest armed non-delivering occurrence's RFC 3339 UTC timestamp (`null` when none is armed).
 - **Environment**: `PLURNK_SCHEDULE_<alias>` holds one complete JSON definition ({§env-knob}); `PLURNK_SCHEDULE_ENABLED=1` arms host-origin rules by default, and `<alias>_ENABLED=0` retains a rule without arming it.
 
 | Problem code | Status | Contract |

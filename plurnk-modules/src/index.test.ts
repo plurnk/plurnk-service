@@ -3,7 +3,7 @@
 import test from "node:test";
 import { strict as assert } from "node:assert";
 import * as contract from "./index.ts";
-import type { DaemonModule, FunctionalityAdapter, FunctionalitySeam, HttpModuleSurface, ModuleSetupSeam } from "./index.ts";
+import type { DaemonModule, FunctionalityAdapter, FunctionalitySeam, HttpModuleSurface, ModuleQuiescence, ModuleSetupSeam } from "./index.ts";
 import type { ApplicationPort } from "@plurnk/plurnk-contracts/port";
 
 type Assignable<From, To> = [From] extends [To] ? true : false;
@@ -33,6 +33,7 @@ test("{§module-contract} what a family owns is not in the base slice", () => {
     const schemes: Assignable<ModuleSetupSeam, { registerScheme(name: string, handler: object): Promise<void> }> = false;
     const execs: Assignable<ModuleSetupSeam, { registerRuntimes(runtimes: readonly unknown[]): void }> = false;
     const surface: HttpModuleSurface = { id: "xr", path: "/xr/", label: "Watch room", glyph: "🥽" };
-    const mod: DaemonModule<NarrowSetup, NarrowStart> = { mounts: ["/xr"], surfaces: [surface] };
-    assert.deepEqual([schemes, execs, mod.surfaces?.[0]?.id], [false, false, "xr"]);
+    const quiescence = (): ModuleQuiescence => ({ blockers: ["xr:connected"], nextWakeAt: null });
+    const mod: DaemonModule<NarrowSetup, NarrowStart> = { mounts: ["/xr"], surfaces: [surface], quiescence };
+    assert.deepEqual([schemes, execs, mod.surfaces?.[0]?.id, mod.quiescence?.()], [false, false, "xr", { blockers: ["xr:connected"], nextWakeAt: null }]);
 });

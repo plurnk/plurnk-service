@@ -110,7 +110,7 @@ export type DrainEngine = Pick<
     | "cancelSubscription"
     | "subscriptionConcluded"
     | "reapLoopStreams"
->;
+> & Partial<Pick<Engine, "cancelRehydratedProposalsForLoops">>;
 
 export type EmitEvent = <E extends DaemonNotificationEvent>(
     workspaceId: number,

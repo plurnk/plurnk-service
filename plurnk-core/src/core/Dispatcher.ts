@@ -874,6 +874,43 @@ export default class Dispatcher {
         return Dispatcher.#singleExecution(post);
     }
 
+    // {§proposal} {§session-causal-admission} Resume a proposed row whose decision arrived after a
+    // graceful daemon restart, running under the same resource-binding and edit-merge scope as live dispatch.
+    async settleRehydratedProposal(
+        context: DispatchContext,
+        originalResult: DispatchResult,
+        logEntryId: number,
+        resolution: AppliedProposalResolution,
+    ): Promise<DispatchExecution> {
+        const { statement, workspaceId, sessionId, loopId, turnId } = context;
+        const execution = await ResourceBindings.using(
+            this.#schemes,
+            this.#buildSchemeCtx(context),
+            async (schemeCtx) => {
+                const initialSettlement = await this.#applyProposal(context, schemeCtx, originalResult, resolution, logEntryId);
+                const effective = await this.#resourceMutations.settleProposal({
+                    statement,
+                    result: originalResult,
+                    settlement: initialSettlement,
+                    ctx: schemeCtx,
+                    ids: { workspaceId, sessionId, loopId, turnId, logEntryId },
+                });
+                const post = await this.#proposals.applyResolution(logEntryId, effective);
+                await this.#notifySettled(context, logEntryId);
+                return Dispatcher.#singleExecution(post);
+            },
+        );
+        let { result } = execution;
+        const edit = statement.op === "edit"
+            ? statement
+            : statement.op === "kill" ? this.#scopedEntryEdits.get(statement) : undefined;
+        if (edit !== undefined) {
+            result = this.#resourceMutations.withMergeFacts(edit, result);
+            this.#resourceMutations.settleEdit(edit, result);
+        }
+        return { ...execution, result };
+    }
+
     // {§tokenomics} — a result the model asked for arrives whole when it fits the remaining budget;
     // otherwise the row is its size and address — a READ of lines above the longest prefix of them that
     // fits — and the result stays where it was read from.
@@ -996,9 +1033,9 @@ export default class Dispatcher {
                     notice: (notice) => this.#notices.push(workspaceId, sessionId, loopId, notice),
                 }),
             } : {}),
-            requestInteraction: (request, signal = this.#loopSignal(loopId)) => this.#interactions.request(
+            requestInteraction: (request, signal = this.#loopSignal(loopId), entryId) => this.#interactions.request(
                 request,
-                { workspaceId, sessionId, loopId, turnId },
+                { workspaceId, sessionId, loopId, turnId, ...(entryId === undefined ? {} : { entryId }) },
                 signal,
             ),
             referenceVisibility: () => this.#admission.referenceVisibility(context),

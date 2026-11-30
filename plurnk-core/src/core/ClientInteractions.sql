@@ -38,3 +38,31 @@ WHERE i.id = $interaction_id;
 DELETE FROM client_interactions
 WHERE id = $interaction_id
 RETURNING id;
+
+-- PREP: client_interaction_list_rehydratable
+-- {§question-tool} {§session-causal-admission} — surviving `question` interactions on parked (`202`)
+-- loops paired 1-to-1 with their open `exec:///plurnk/<id>` output stream subscription.
+SELECT i.id AS interactionId,
+       w.workspace_id AS workspaceId,
+       i.session_id AS sessionId,
+       i.loop_id AS loopId,
+       i.turn_id AS turnId,
+       i.recipient,
+       i.request,
+       e.id AS entryId,
+       e.pathname AS pathname,
+       sub.id AS subscriptionId,
+       sub.source AS source
+FROM client_interactions i
+JOIN sessions w ON w.id = i.session_id
+JOIN loops l ON l.id = i.loop_id
+JOIN entries e ON e.workspace_id = w.workspace_id
+  AND e.scheme = 'exec'
+  AND e.output = 1
+  AND json_extract(e.attributes, '$.interactionId') = i.id
+JOIN subscriptions sub ON sub.entry_id = e.id
+  AND sub.session_id = i.session_id
+  AND sub.closed_at IS NULL
+WHERE l.status = 202
+  AND json_extract(i.request, '$.toolName') = 'question'
+ORDER BY i.id;

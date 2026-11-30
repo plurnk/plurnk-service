@@ -362,3 +362,39 @@ test("{§mcp-server-definition} Validator.assertHttpModuleSurface enforces slug,
         assert.throws(() => Validator.assertHttpModuleSurface(invalid));
     }
 });
+
+test("{§application-session-observation} Validator.assertServiceQuiescence enforces idle, idleSince, blocker slug, and nextWakeAt invariants", () => {
+    const idleState = Validator.assertServiceQuiescence({
+        idle: true,
+        idleSince: "2026-11-29T18:00:00.000Z",
+        blockers: [],
+        nextWakeAt: "2026-11-29T19:00:00.000Z",
+    });
+    assert.equal(idleState.idle, true);
+    assert.equal(idleState.nextWakeAt, "2026-11-29T19:00:00.000Z");
+
+    const activeState = Validator.assertServiceQuiescence({
+        idle: false,
+        idleSince: null,
+        blockers: ["loop:active", "mcp:resident"],
+        nextWakeAt: null,
+    });
+    assert.equal(activeState.idle, false);
+    assert.deepEqual(activeState.blockers, ["loop:active", "mcp:resident"]);
+
+    for (const invalid of [
+        null,
+        { idle: true, idleSince: null, blockers: [], nextWakeAt: null },
+        { idle: true, idleSince: "2026-11-29T18:00:00.000Z", blockers: ["loop:active"], nextWakeAt: null },
+        { idle: false, idleSince: null, blockers: [], nextWakeAt: null },
+        { idle: false, idleSince: "2026-11-29T18:00:00.000Z", blockers: ["loop:active"], nextWakeAt: null },
+        { idle: true, idleSince: "not-a-timestamp", blockers: [], nextWakeAt: null },
+        { idle: true, idleSince: "2026-11-29T18:00:00.000Z", blockers: [], nextWakeAt: "not-a-timestamp" },
+        { idle: false, idleSince: null, blockers: ["UPPERCASE"], nextWakeAt: null },
+        { idle: false, idleSince: null, blockers: ["loop:active", "loop:active"], nextWakeAt: null },
+        { idle: true, idleSince: "2026-11-29T18:00:00.000Z", blockers: [], nextWakeAt: null, extra: true },
+    ]) {
+        assert.throws(() => Validator.assertServiceQuiescence(invalid));
+    }
+    assert.equal(Validator.validateServiceQuiescence({ idle: false, idleSince: null, blockers: ["UPPERCASE"], nextWakeAt: null }).valid, false);
+});

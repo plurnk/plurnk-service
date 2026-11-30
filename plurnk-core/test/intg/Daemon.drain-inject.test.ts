@@ -1128,11 +1128,13 @@ type Ends = { daemon: Daemon; workspaceId: number; sessionId: number; expire: ()
 const QUESTION = "await plurnk.question({\"message\":\"Which branch?\",\"requestedSchema\":{\"type\":\"object\",\"properties\":{\"branch\":{\"type\":\"string\"}}}});";
 const WAIT = "await plurnk.wait({\"text\":\"Awaiting an answer.\"});";
 
-// A parked loop neither executes nor ends at shutdown: cancellation is the way it ends. A loop that left its interaction
-// open works on, so its next call is held while it ends; the turn ceiling ends it before that call.
+// A parked loop — and a turn held on a review proposal or question+wait, which graceful shutdown parks ({§proposal},
+// {§question-tool}) — neither executes nor ends at shutdown: cancellation or timeout is the way it ends. A loop that
+// left its interaction open without wait works on, so its next call is held while it ends; the turn ceiling ends it
+// before that call.
 const CASES: ReadonlyArray<{ gate: "proposal" | "interaction"; op: string; holder: Holder; emission: string; endings: readonly Ending[] }> = [
-    { gate: "proposal", op: "sh", holder: "turn", emission: "await plurnk.sh({\"command\":\"echo held\"});", endings: ["cancellation", "timeout", "shutdown"] },
-    { gate: "interaction", op: "plurnk", holder: "turn", emission: `${QUESTION}\n${WAIT}`, endings: ["cancellation", "timeout", "shutdown"] },
+    { gate: "proposal", op: "sh", holder: "turn", emission: "await plurnk.sh({\"command\":\"echo held\"});", endings: ["cancellation", "timeout"] },
+    { gate: "interaction", op: "plurnk", holder: "turn", emission: `${QUESTION}\n${WAIT}`, endings: ["cancellation", "timeout"] },
     { gate: "interaction", op: "plurnk", holder: "parked", emission: `${QUESTION}\n${WAIT}`, endings: ["cancellation"] },
     { gate: "interaction", op: "plurnk", holder: "stream", emission: QUESTION, endings: ["cancellation", "timeout", "shutdown", "turn ceiling"] },
 ];

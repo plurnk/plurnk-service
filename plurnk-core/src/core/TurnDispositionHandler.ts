@@ -73,7 +73,10 @@ export default class TurnDispositionHandler {
             const seconds = waits.length === 0 ? configured
                 : Math.min(...waits.map((statement) => statement.seconds ?? configured));
             if (seconds === 0) return { status: 102 };
-            const pollAt = Math.ceil(Date.now() + seconds * 1000);
+            const explicitSeconds = waits.some((statement) => statement.seconds != null);
+            const questionOnly = !explicitSeconds
+                && (await this.#db.lifecycle_loop_question_only_hold.get<{ only_question: number }>({ loop_id: ctx.loopId }))?.only_question === 1;
+            const pollAt = questionOnly ? undefined : Math.ceil(Date.now() + seconds * 1000);
             return { status: await this.#lifecycle.park(ctx.loopId, { wakenBy: "obligations", pollAt }) ? 202 : await this.#lifecycle.status(ctx.loopId) };
         }
         if (decision.status !== 200 || ctx.origin !== "model") return decision;

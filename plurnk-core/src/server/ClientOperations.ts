@@ -86,6 +86,10 @@ export default class ClientOperations {
         this.#scope.abort(reason);
     }
 
+    hasActiveOperations(): boolean {
+        return this.#loops.size > 0;
+    }
+
     // Every operation in flight has settled its loop.
     async idle(): Promise<void> {
         await Promise.all([...this.#loops.values()].map(({ settled }) => settled));

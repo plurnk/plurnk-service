@@ -7,8 +7,23 @@ import {
     type LoopGateSettledNotification,
 } from "@plurnk/plurnk-contracts";
 import type { Db } from "./Db.ts";
+import GracefulGateSuspendError from "./GracefulGateSuspendError.ts";
 import SessionOwners from "./SessionOwners.ts";
 import Results, { OperationFailureError } from "./results.ts";
+
+export interface RehydratableQuestionRow {
+    readonly interactionId: number;
+    readonly workspaceId: number;
+    readonly sessionId: number;
+    readonly loopId: number;
+    readonly turnId: number;
+    readonly recipient: string;
+    readonly request: string;
+    readonly entryId: number;
+    readonly pathname: string;
+    readonly subscriptionId: number;
+    readonly source: string | null;
+}
 
 export interface ClientInteractionPendingEvent extends ClientInteractionProjection {
     readonly workspaceId: number;
@@ -37,6 +52,7 @@ interface Settlement {
 interface InteractionWaiter {
     readonly request: ClientInteractionRequest;
     settle(settlement: Settlement): Promise<unknown>;
+    suspend(): void;
 }
 
 const pendingFailure = (interactionId: number): OperationFailureError =>
@@ -73,6 +89,7 @@ const unsupportedInteraction = (loopId: number, toolName: string): OperationFail
 export default class ClientInteractions {
     readonly #db: Db;
     readonly #pending = new Map<number, InteractionWaiter>();
+    readonly #registering = new Set<Promise<void>>();
     readonly #listeners: Array<(event: ClientInteractionPendingEvent) => void> = [];
     readonly #settledListeners: Array<(event: ClientInteractionSettledEvent) => void> = [];
 
@@ -96,31 +113,92 @@ export default class ClientInteractions {
 
     async request(
         request: ClientInteractionRequest,
-        ids: { workspaceId: number; sessionId: number; loopId: number; turnId: number },
+        ids: { workspaceId: number; sessionId: number; loopId: number; turnId: number; entryId?: number },
         signal?: AbortSignal,
     ): Promise<ClientInteractionResolution> {
         const exact = structuredClone(Validator.assertClientInteractionRequest(request));
         signal?.throwIfAborted();
-        const recipient = await this.recipient(ids.sessionId, exact.toolName);
-        if (recipient === null) throw unsupportedInteraction(ids.loopId, exact.toolName);
-        const inserted = await this.#db.client_interaction_insert.get<{ id: number }>({
-            workspace_id: ids.workspaceId,
-            session_id: ids.sessionId,
-            loop_id: ids.loopId,
-            turn_id: ids.turnId,
-            recipient,
-            request: JSON.stringify(exact),
-        });
-        if (inserted === undefined) {
-            throw new Error(
-                `Client interaction coordinates do not identify one operation: session ${ids.sessionId}, loop ${ids.loopId}, turn ${ids.turnId}.`,
-            );
+        const registration = Promise.withResolvers<void>();
+        this.#registering.add(registration.promise);
+        let waiterPromise: Promise<ClientInteractionResolution>;
+        try {
+            const recipient = await this.recipient(ids.sessionId, exact.toolName);
+            if (recipient === null) throw unsupportedInteraction(ids.loopId, exact.toolName);
+            const inserted = await this.#db.client_interaction_insert.get<{ id: number }>({
+                workspace_id: ids.workspaceId,
+                session_id: ids.sessionId,
+                loop_id: ids.loopId,
+                turn_id: ids.turnId,
+                recipient,
+                request: JSON.stringify(exact),
+            });
+            if (inserted === undefined) {
+                throw new Error(
+                    `Client interaction coordinates do not identify one operation: session ${ids.sessionId}, loop ${ids.loopId}, turn ${ids.turnId}.`,
+                );
+            }
+            const interactionId = inserted.id;
+            if (ids.entryId !== undefined && exact.toolName === "question") {
+                await this.#db.execution_record_interaction.run({
+                    entry_id: ids.entryId,
+                    interaction_id: interactionId,
+                });
+            }
+            waiterPromise = this.#bindWaiter(interactionId, exact, recipient, ids, signal, true);
+        } finally {
+            this.#registering.delete(registration.promise);
+            registration.resolve();
         }
+        return waiterPromise;
+    }
 
+    rehydrate(row: RehydratableQuestionRow, signal?: AbortSignal): Promise<ClientInteractionResolution> {
+        const parsed: unknown = JSON.parse(row.request);
+        const exact = Validator.assertClientInteractionRequest(parsed);
+        return this.#bindWaiter(
+            row.interactionId,
+            exact,
+            row.recipient,
+            {
+                workspaceId: row.workspaceId,
+                sessionId: row.sessionId,
+                loopId: row.loopId,
+                turnId: row.turnId,
+            },
+            signal,
+            false,
+        );
+    }
+
+    async suspendQuestionsForShutdown(): Promise<void> {
+        while (this.#registering.size > 0) {
+            await Promise.allSettled([...this.#registering]);
+        }
+        for (const waiter of [...this.#pending.values()]) {
+            if (waiter.request.toolName === "question") {
+                waiter.suspend();
+            }
+        }
+    }
+
+    hasEphemeralPending(): boolean {
+        for (const waiter of this.#pending.values()) {
+            if (waiter.request.toolName !== "question") return true;
+        }
+        return false;
+    }
+
+    #bindWaiter(
+        interactionId: number,
+        exact: ClientInteractionRequest,
+        recipient: string,
+        ids: { workspaceId: number; sessionId: number; loopId: number; turnId: number },
+        signal: AbortSignal | undefined,
+        emitPendingNow: boolean,
+    ): Promise<ClientInteractionResolution> {
         const deferred = Promise.withResolvers<ClientInteractionResolution>();
-        const interactionId = inserted.id;
         let settled = false;
-        let notifiedPending = false;
+        let notifiedPending = !emitPendingNow;
         const onAbort = (): void => {
             void waiter.settle({
                 rejection: signal?.reason ?? new DOMException("Operation aborted", "AbortError"),
@@ -128,6 +206,13 @@ export default class ClientInteractions {
         };
         const waiter: InteractionWaiter = {
             request: exact,
+            suspend: (): void => {
+                if (settled) return;
+                settled = true;
+                this.#pending.delete(interactionId);
+                signal?.removeEventListener("abort", onAbort);
+                deferred.reject(new GracefulGateSuspendError());
+            },
             settle: async (settlement): Promise<unknown> => {
                 if (settled) return pendingFailure(interactionId);
                 settled = true;
@@ -178,23 +263,25 @@ export default class ClientInteractions {
         this.#pending.set(interactionId, waiter);
         signal?.addEventListener("abort", onAbort, { once: true });
 
-        const event: ClientInteractionPendingEvent = {
-            ...Validator.assertClientInteractionProjection({
-                interactionId,
-                sessionId: ids.sessionId,
-                loopId: ids.loopId,
-                turnId: ids.turnId,
-                recipient,
-                request: exact,
-            }),
-            workspaceId: ids.workspaceId,
-        };
-        notifiedPending = true;
-        for (const listener of this.#listeners) {
-            try {
-                listener(event);
-            } catch (cause) {
-                console.error("client interaction pending observer failed:", cause);
+        if (emitPendingNow) {
+            const event: ClientInteractionPendingEvent = {
+                ...Validator.assertClientInteractionProjection({
+                    interactionId,
+                    sessionId: ids.sessionId,
+                    loopId: ids.loopId,
+                    turnId: ids.turnId,
+                    recipient,
+                    request: exact,
+                }),
+                workspaceId: ids.workspaceId,
+            };
+            notifiedPending = true;
+            for (const listener of this.#listeners) {
+                try {
+                    listener(event);
+                } catch (cause) {
+                    console.error("client interaction pending observer failed:", cause);
+                }
             }
         }
         if (signal?.aborted) onAbort();

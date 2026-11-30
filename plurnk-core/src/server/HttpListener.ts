@@ -13,6 +13,7 @@ import {
     type HttpRouteHandler,
     type HttpUpgradeHandler,
 } from "@plurnk/plurnk-contracts/port";
+import { ConfigurationError } from "@plurnk/plurnk-meta";
 
 interface Mount {
     readonly prefix: string;
@@ -22,19 +23,60 @@ interface Mount {
 
 export default class HttpListener implements HttpHost {
     static readonly #HEALTH_PATHS = new Set(["/health", "/healthz"]);
+    static readonly #PROBE_PATHS = new Set(["/health", "/healthz", "/quiescence"]);
     static readonly #HEALTH_BODY = JSON.stringify({ status: "pass" });
     readonly #server: Server;
     readonly #host: string;
+    readonly #inheritedFd: boolean;
     readonly #onHealthProbe: (() => void | Promise<void>) | undefined;
+    readonly #onActivity: ((pathname: string) => void) | undefined;
     #mounts: readonly Mount[] = [];
     #admitted = false;
     #closing: Promise<void> | null = null;
 
-    private constructor(host: string, onHealthProbe?: () => void | Promise<void>) {
+    private constructor(
+        host: string,
+        inheritedFd: boolean,
+        onHealthProbe?: () => void | Promise<void>,
+        onActivity?: (pathname: string) => void,
+    ) {
         this.#host = host;
+        this.#inheritedFd = inheritedFd;
         this.#onHealthProbe = onHealthProbe;
+        this.#onActivity = onActivity;
         this.#server = createServer((req, res) => { void this.#dispatch(req, res); });
         this.#server.on("upgrade", (req, socket, head) => { void this.#upgrade(req, socket, head); });
+    }
+
+    // {§startup-admission} {§http-host} — consume systemd `sd_listen_fds(3)` socket activation
+    // once at startup and scrub `LISTEN_*` from the environment so child subprocesses never inherit it.
+    static consumeSocketActivation(
+        env: NodeJS.ProcessEnv = process.env,
+        pid: number = process.pid,
+    ): number | null {
+        const rawPid = env.LISTEN_PID;
+        const rawFds = env.LISTEN_FDS;
+        delete env.LISTEN_PID;
+        delete env.LISTEN_FDS;
+        delete env.LISTEN_FDNAMES;
+        if (rawPid === undefined || rawPid.trim() !== String(pid)) return null;
+        if (rawFds === undefined) return null;
+        const trimmedFds = rawFds.trim();
+        if (trimmedFds === "" || trimmedFds === "0") return null;
+        if (!/^\d+$/u.test(trimmedFds)) {
+            throw new ConfigurationError(
+                "LISTEN_FDS",
+                `LISTEN_FDS must be a non-negative integer; got ${JSON.stringify(rawFds)}.`,
+            );
+        }
+        const count = Number.parseInt(trimmedFds, 10);
+        if (count !== 1) {
+            throw new ConfigurationError(
+                "LISTEN_FDS",
+                `PLURNK binds one HTTP listener and accepts LISTEN_FDS=1 (fd 3); got LISTEN_FDS=${count}.`,
+            );
+        }
+        return 3;
     }
 
     // {§startup-admission} — a lost bind race rejects with the socket's own error, before
@@ -42,9 +84,12 @@ export default class HttpListener implements HttpHost {
     static async bind(options: {
         readonly host: string;
         readonly port: number;
+        readonly fd?: number | null;
         readonly onHealthProbe?: () => void | Promise<void>;
+        readonly onActivity?: (pathname: string) => void;
     }): Promise<HttpListener> {
-        const listener = new HttpListener(options.host, options.onHealthProbe);
+        const inheritedFd = options.fd != null;
+        const listener = new HttpListener(options.host, inheritedFd, options.onHealthProbe, options.onActivity);
         await new Promise<void>((resolve, reject) => {
             const onError = (cause: Error): void => {
                 listener.#server.off("listening", onListening);
@@ -56,7 +101,11 @@ export default class HttpListener implements HttpHost {
             };
             listener.#server.once("error", onError);
             listener.#server.once("listening", onListening);
-            listener.#server.listen(options.port, options.host);
+            if (options.fd != null) {
+                listener.#server.listen({ fd: options.fd });
+            } else {
+                listener.#server.listen(options.port, options.host);
+            }
         });
         return listener;
     }
@@ -64,7 +113,8 @@ export default class HttpListener implements HttpHost {
     httpAddress(): { readonly host: string; readonly port: number } {
         const address = this.#server.address();
         if (address === null || typeof address === "string") throw new Error("http listener: not bound to a TCP address");
-        return { host: this.#host, port: address.port };
+        const host = this.#inheritedFd && address.address.length > 0 ? address.address : this.#host;
+        return { host, port: address.port };
     }
 
     // A prefix is an absolute pathname. "/" is the root and receives what nothing longer claims;
@@ -179,6 +229,9 @@ export default class HttpListener implements HttpHost {
             ));
             return;
         }
+        if (!HttpListener.#PROBE_PATHS.has(pathname) && !pathname.startsWith("/quiescence/")) {
+            this.#onActivity?.(pathname);
+        }
         try {
             await handler(req, res);
         } catch (cause) {
@@ -224,6 +277,9 @@ export default class HttpListener implements HttpHost {
                 { stage: "routing", retryable: false },
             ));
             return;
+        }
+        if (!HttpListener.#PROBE_PATHS.has(pathname) && !pathname.startsWith("/quiescence/")) {
+            this.#onActivity?.(pathname);
         }
         try {
             await handler(req, socket, head);

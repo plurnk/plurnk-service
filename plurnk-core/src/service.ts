@@ -56,6 +56,7 @@ const RELOADABLE_DIAGNOSTIC_OWNERS = new Set([
     "client-config",
     "updater",
     "notifications",
+    "idle-hibernation",
     "retention",
     "workspace-config",
 ]);
@@ -88,6 +89,7 @@ export default class Service {
     static #cascade: OperatorEnvCascade | null = null;
     static #defaultsMap = new Map<string, { value: string; owner: string }>();
     static #declares: (key: string) => boolean = () => false;
+    static #socketActivation: { readonly fd: number | null; readonly error: unknown } = { fd: null, error: null };
 
     // The node_modules holding the service's extension deps (exec/scheme/mimetype), resolved
     // from this file's REAL location by the shared membership walk. Falls back to CWD.
@@ -509,14 +511,22 @@ export default class Service {
         };
 
         // {§startup-admission}: the daemon's one listener wins the configured
-        // address before anything may mutate durable state ({§http-host}). It answers 503
-        // until daemon activation admits it, after every module has started.
+        // address (or adopts systemd LISTEN_FDS=1 fd 3) before anything may mutate
+        // durable state ({§http-host}). It answers 503 until daemon activation admits it,
+        // after every module has started.
+        if (Service.#socketActivation.error !== null) {
+            throw Service.#socketActivation.error;
+        }
         const listener = await HttpListener.bind({
             host,
             port,
+            fd: Service.#socketActivation.fd,
             onHealthProbe: async () => {
                 await daemon?.reloadEnvironmentNow();
                 await lockWriteChain;
+            },
+            onActivity: () => {
+                daemon?.noteActivity();
             },
         });
         let db: Db | null = null;
@@ -584,18 +594,17 @@ export default class Service {
             await queueLockAnnotation(routeText);
             process.stdout.write(`plurnk-service acp=${acpUrl} db=${JSON.stringify(dbPath)} route=${JSON.stringify(routeText)}\n`);
 
-            process.on("SIGHUP", () => {
-                void (async () => {
-                    try {
-                        await daemon?.reloadEnvironmentNow({ force: true });
-                        await lockWriteChain;
-                    } catch (cause) {
-                        console.error("plurnk-service SIGHUP reload failed:", cause);
-                    }
-                })();
-            });
-
+            let shuttingDown = false;
+            let idleTimer: ReturnType<typeof setTimeout> | null = null;
+            const clearIdleTimer = (): void => {
+                if (idleTimer !== null) {
+                    clearTimeout(idleTimer);
+                    idleTimer = null;
+                }
+            };
             const shutdown = (): void => {
+                shuttingDown = true;
+                clearIdleTimer();
                 teardown.request(
                     (cause) => {
                         process.exitCode = 1;
@@ -609,6 +618,72 @@ export default class Service {
                     () => process.exit(process.exitCode ?? 0),
                 );
             };
+            const armIdleMonitor = (): void => {
+                clearIdleTimer();
+                if (shuttingDown || daemon === null) return;
+                let idleExitSeconds = 0;
+                try {
+                    idleExitSeconds = DaemonClass.idleExitSeconds();
+                } catch {
+                    idleExitSeconds = 0;
+                }
+                if (idleExitSeconds <= 0) return;
+                const step = Math.min(1000, Math.max(100, Math.floor((idleExitSeconds * 1000) / 4)));
+                idleTimer = setTimeout(() => {
+                    idleTimer = null;
+                    void (async () => {
+                        if (shuttingDown || daemon === null) return;
+                        let thresholdSeconds = 0;
+                        try {
+                            thresholdSeconds = DaemonClass.idleExitSeconds();
+                        } catch {
+                            thresholdSeconds = 0;
+                        }
+                        if (thresholdSeconds <= 0) return;
+                        const generationBefore = daemon.activityGeneration;
+                        const snapshot = await daemon.quiescence();
+                        if (
+                            !shuttingDown
+                            && daemon !== null
+                            && daemon.activityGeneration === generationBefore
+                            && snapshot.idle
+                            && snapshot.idleSince !== null
+                            && Date.now() - Date.parse(snapshot.idleSince) >= thresholdSeconds * 1000
+                        ) {
+                            shuttingDown = true;
+                            // {§service-quiescence}: close the HTTP listener synchronously before stopping the
+                            // daemon so arriving socket-activated TCP SYNs queue in the kernel backlog instead
+                            // of receiving 503 service-stopping from the exiting incarnation.
+                            const listenerClosed = listener.close();
+                            process.stderr.write(
+                                `plurnk-service: idle for ${thresholdSeconds}s (since ${snapshot.idleSince}); hibernating\n`,
+                            );
+                            await listenerClosed;
+                            shutdown();
+                            return;
+                        }
+                        armIdleMonitor();
+                    })().catch((cause: unknown) => {
+                        console.error("plurnk-service idle monitor failed:", cause);
+                        armIdleMonitor();
+                    });
+                }, step);
+                idleTimer.unref();
+            };
+
+            process.on("SIGHUP", () => {
+                void (async () => {
+                    try {
+                        await daemon?.reloadEnvironmentNow({ force: true });
+                        await lockWriteChain;
+                        armIdleMonitor();
+                    } catch (cause) {
+                        console.error("plurnk-service SIGHUP reload failed:", cause);
+                    }
+                })();
+            });
+
+            armIdleMonitor();
             process.on("SIGINT", shutdown);
             process.on("SIGTERM", shutdown);
         } catch (cause) {
@@ -931,6 +1006,7 @@ export default class Service {
                 templates: {
                     installGuide: Paths.installGuide,
                     systemdUnit: Paths.systemdUnit,
+                    systemdSocket: Paths.systemdSocket,
                     nginxConfig: Paths.nginxConfig,
                 },
                 entries: showAll ? entries : overridden,
@@ -979,6 +1055,7 @@ export default class Service {
                 "templates:",
                 `  install guide: ${Paths.installGuide}`,
                 `  systemd unit template (user scope): ${Paths.systemdUnit} (skill://plurnk/configuration/plurnk.service)`,
+                `  systemd socket template (user scope): ${Paths.systemdSocket} (skill://plurnk/configuration/plurnk.socket)`,
                 `  nginx reverse proxy: ${Paths.nginxConfig} (skill://plurnk/configuration/plurnk.nginx.conf)`,
                 "effective: plurnk-service config show",
                 "defaults: plurnk-service config defaults",
@@ -1068,6 +1145,17 @@ export default class Service {
     }
 
     static async main(): Promise<void> {
+        {
+            const { default: HttpListener } = await import("./server/HttpListener.ts");
+            try {
+                Service.#socketActivation = {
+                    fd: HttpListener.consumeSocketActivation(process.env, process.pid),
+                    error: null,
+                };
+            } catch (error) {
+                Service.#socketActivation = { fd: null, error };
+            }
+        }
         const bootEnv = OperatorEnvCascade.snapshotEnv(process.env);
         const envFiles = Service.#envFileArgs().map(({ path, required }) => ({
             path: Service.#hostPaths.expandUserPath(path),

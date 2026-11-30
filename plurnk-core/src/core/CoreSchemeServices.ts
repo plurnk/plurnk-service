@@ -40,7 +40,7 @@ export interface CoreSchemeServices {
     readonly referenceVisibility: (ctx: PlurnkSchemeContext) => Promise<(pathname: string) => boolean>;
     readonly requestInteraction: (
         request: ClientInteractionRequest,
-        ids: { workspaceId: number; sessionId: number; loopId: number; turnId: number },
+        ids: { workspaceId: number; sessionId: number; loopId: number; turnId: number; entryId?: number },
         signal?: AbortSignal,
     ) => Promise<ClientInteractionResolution>;
     readonly liveSubscriptions: LiveSubscriptions;
@@ -126,11 +126,12 @@ export abstract class CoreSchemeAdapterBase implements CoreSchemeAdapter {
             settleDerivations: () => services.settleDerivations(this.coreContext(ctx)),
             pushNotice: (notice) => services.pushNotice(ctx.workspaceId, ctx.sessionId, ctx.loopId, notice),
             referenceVisibility: () => services.referenceVisibility(this.coreContext(ctx)),
-            requestInteraction: (request, signal = ctx.signal) => services.requestInteraction(request, {
+            requestInteraction: (request, signal = ctx.signal, entryId) => services.requestInteraction(request, {
                 workspaceId: ctx.workspaceId,
                 sessionId: ctx.sessionId,
                 loopId: ctx.loopId,
                 turnId: ctx.turnId,
+                ...(entryId === undefined ? {} : { entryId }),
             }, signal),
         };
     }

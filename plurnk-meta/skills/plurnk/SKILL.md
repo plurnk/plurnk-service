@@ -10,8 +10,8 @@ Plurnk is a persistent operating environment shared by `model`, `client`, and `_
 | Need | Reference (relative to `skill://plurnk/` unless a URI or command) |
 | --- | --- |
 | Configuration cascade, persistence, permissions, skills, personas | [Configuration](configuration.md) |
-| Daemon status, effective configuration, and validation | `plurnk-service config`, `plurnk-service config show`, `plurnk-service config check`, `GET /health` |
-| Systemd user service unit and nginx reverse-proxy templates | [plurnk.service](configuration/plurnk.service), [plurnk.nginx.conf](configuration/plurnk.nginx.conf) |
+| Daemon status, effective configuration, and validation | `plurnk-service config`, `plurnk-service config show`, `plurnk-service config check`, `GET /health`, `GET /quiescence` |
+| Systemd user service/socket units and nginx reverse-proxy templates | [plurnk.service](configuration/plurnk.service), [plurnk.socket](configuration/plurnk.socket), [plurnk.nginx.conf](configuration/plurnk.nginx.conf) |
 | Copy/move operands, source regions, destination placement | [Copy and move](copy-move.md) |
 | Line, column, and `@hash` anchor `range`s and replacement semantics | `mcp:///plurnk/edit.json`, [Copy and move](copy-move.md) |
 | Model routes, reasoning, output and context limits, cost | [Models](configuration/models.md) |

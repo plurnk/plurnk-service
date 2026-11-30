@@ -13,6 +13,7 @@ import type { MintedProblem } from "./ProblemLog.ts";
 import StrikeRail, { isProgress, type StrikeOutcome } from "./StrikeRail.ts";
 import type Dispatcher from "./Dispatcher.ts";
 import type { DispatchResult } from "./Dispatcher.ts";
+import type { AppliedProposalResolution } from "./ProposalLifecycle.ts";
 import { observed } from "../observe/spans.ts";
 import { OPS_DISPATCHED, recordCounter } from "../observe/metrics.ts";
 import { scheduleTurnOps } from "./turn-scheduler.ts";
@@ -433,6 +434,295 @@ export default class AdmittedTurnExecutor {
             progressed,
             fingerprint: emptyTurn ? StrikeRail.fingerprintEmptyTurn(source ?? "") : StrikeRail.fingerprintTurn(executed, results),
             emptyTurn: emptyRecovery,
+        };
+    }
+
+    // {§proposal} {§session-causal-admission} Complete an open model inference turn that suspended on
+    // a human `review` proposal before graceful daemon shutdown and woke once its decision was recorded.
+    async resumeAdmittedTurn({
+        statements,
+        workspaceId,
+        sessionId,
+        loopId,
+        turnId,
+        maxCommands = Number.POSITIVE_INFINITY,
+        completionAllowed = true,
+        bare,
+        onBeforeBare,
+        fit,
+        signal,
+        onDispatch,
+        onSettled,
+    }: {
+        statements: readonly PlurnkStatement[];
+        workspaceId: number;
+        sessionId: number;
+        loopId: number;
+        turnId: number;
+        maxCommands?: number;
+        completionAllowed?: boolean;
+        bare?: BareExecution;
+        onBeforeBare?: () => void;
+        fit?: ContextFit;
+        signal?: AbortSignal;
+        onDispatch?: (logEntryId: number) => void;
+        onSettled?: (logEntryId: number) => void | Promise<void>;
+    }): Promise<AdmittedTurnResult> {
+        const proposalRow = await this.#db.turn_rehydrated_proposal.get<{
+            id: number;
+            sequence: number;
+            rx: string;
+            attrs: string;
+            decision: "accept" | "reject" | "cancel";
+            body: string | null;
+            outcome: string | null;
+        }>({ turn_id: turnId });
+        if (proposalRow === undefined) {
+            throw new Error(`Turn ${turnId} resumed without a decided proposed row.`);
+        }
+        const dispositions = statements.filter(TurnDisposition.is);
+        const finalOp = dispositions.at(-1);
+        const normalizedStatements = await this.#dispatcher.normalizeAnchorPatterns(statements, {
+            workspaceId,
+            origin: "model",
+        });
+        const scheduled = scheduleTurnOps(normalizedStatements);
+        const rawAttrs: unknown = JSON.parse(proposalRow.attrs);
+        const attrsRecord = isRecord(rawAttrs) ? { ...rawAttrs } : {};
+        const emissionIndex = typeof attrsRecord.emissionIndex === "number" ? attrsRecord.emissionIndex : undefined;
+        delete attrsRecord.emissionIndex;
+        const baseRx = Results.fromRow(proposalRow.rx);
+        const originalResult: DispatchResult = {
+            ...baseRx,
+            ...(Object.keys(attrsRecord).length > 0 ? { attrs: attrsRecord } : {}),
+        };
+        const targetStmt = emissionIndex !== undefined ? normalizedStatements[emissionIndex] : undefined;
+        let scheduledIndex = targetStmt !== undefined ? scheduled.indexOf(targetStmt) : -1;
+        if (scheduledIndex < 0) {
+            scheduledIndex = 0;
+        }
+        const proposedStatement = scheduled[scheduledIndex];
+        if (proposedStatement === undefined) {
+            throw new Error(`Turn ${turnId} has no statement at scheduled index ${scheduledIndex}.`);
+        }
+
+        const logSelectionMaxId = (await this.#db.engine_log_selection_high_water.get<{ max_id: number }>({
+            session_id: sessionId,
+        }))?.max_id ?? 0;
+        const editSequence = scheduled.some((statement) =>
+            (statement.op === "edit" || statement.op === "kill") && LineAnchors.hasAnchor(statement.lineMarker))
+            ? new EditSequence() : undefined;
+
+        const hasActiveTurnSpawns = (): boolean => {
+            const execHandler = this.#schemes.get("exec");
+            return settlesTurnSpawns(execHandler) && execHandler.hasActiveTurnSpawns(sessionId, turnId);
+        };
+        const settleStatementSpawns = async (): Promise<void> => {
+            const execHandler = this.#schemes.get("exec");
+            if (!settlesTurnSpawns(execHandler)) return;
+            const hasUnpublished = await this.#db.drain_has_unpublished_messages.get({ loop_id: loopId }) !== undefined;
+            await execHandler.settleTurnSpawns(sessionId, turnId, hasUnpublished ? 0 : readOptimisticSettlementMs(), signal, loopId);
+            const inlineClosed = execHandler.drainInlineSettled(sessionId, turnId);
+            if (inlineClosed > 0) {
+                await Turn.acknowledgeInlineSpawns(this.#db, turnId, inlineClosed);
+            }
+        };
+        const clearInlineSpawns = (): void => {
+            const execHandler = this.#schemes.get("exec");
+            if (settlesTurnSpawns(execHandler)) execHandler.drainInlineSettled(sessionId, turnId);
+        };
+
+        const waits: DispositionStatement[] = [];
+        const outcomes: StrikeOutcome[] = [];
+        const executed: PlurnkStatement[] = [];
+        const results: DispatchResult[] = [];
+        let progressed = false;
+        let realCommands = scheduledIndex;
+        let droppedCount = 0;
+        let rowSequence = proposalRow.sequence;
+        let workspaceFilesDirty = false;
+        let bareResults: ReadonlyMap<BareStatement, BareBatchResult> = new Map();
+
+        const resolution: AppliedProposalResolution = {
+            decision: proposalRow.decision,
+            ...(proposalRow.body === null ? {} : { body: proposalRow.body }),
+            ...(proposalRow.outcome === null ? {} : { outcome: proposalRow.outcome }),
+        };
+
+        try {
+            const settledFirst = await this.#dispatcher.settleRehydratedProposal(
+                {
+                    statement: proposedStatement,
+                    emissionIndex,
+                    workspaceId,
+                    sessionId,
+                    loopId,
+                    turnId,
+                    sequence: rowSequence,
+                    origin: "model",
+                    logSelectionMaxId,
+                    editSequence,
+                    remainingCommands: maxCommands - realCommands,
+                    failOnOperationError: false,
+                    ...(fit === undefined ? {} : { fit: reserved(fit, scheduled.length - scheduledIndex - 1) }),
+                    onDispatch,
+                    onSettled,
+                },
+                originalResult,
+                proposalRow.id,
+                resolution,
+            );
+            outcomes.push({
+                op: writtenOp(proposedStatement),
+                status: settledFirst.result.status,
+                problemType: settledFirst.result.problem?.type ?? null,
+            });
+            progressed ||= isProgress(proposedStatement, settledFirst.result.status);
+            executed.push(proposedStatement);
+            results.push(settledFirst.result);
+            if (!TurnDisposition.is(proposedStatement)) realCommands += settledFirst.commandsExecuted;
+            droppedCount += settledFirst.commandsOmitted;
+            rowSequence += Results.rowsWritten(settledFirst.result);
+            for (const rule of mergedRules(settledFirst.result)) {
+                this.#notices.push(workspaceId, sessionId, loopId, {
+                    source: "engine:slicer",
+                    kind: "edit_merged",
+                    level: "warn",
+                    directive: "Inspect the row's merged coordinates before editing adjacent lines.",
+                    message: `edit resolution applied: ${rule}; the row's merged fact has the coordinates.`,
+                });
+            }
+            if ("runtime" in proposedStatement && proposedStatement.runtime !== "plurnk" && settledFirst.result.status < 400) {
+                await settleStatementSpawns();
+                workspaceFilesDirty = true;
+            }
+            if (TurnDisposition.is(proposedStatement) && settledFirst.result.status < 400) {
+                waits.push(proposedStatement);
+            }
+
+            const emissionIndices = new Map(normalizedStatements.map((statement, idx) => [statement, idx]));
+            for (let index = scheduledIndex + 1; index < scheduled.length; index++) {
+                const statement = scheduled[index];
+                const nextEmissionIndex = emissionIndices.get(statement);
+                signal?.throwIfAborted();
+                if (!TurnDisposition.is(statement) && realCommands >= maxCommands) {
+                    droppedCount++;
+                    continue;
+                }
+                if (statement === finalOp) {
+                    await settleStatementSpawns();
+                }
+                if (observesWorkspaceFiles(statement) && (workspaceFilesDirty || hasActiveTurnSpawns())) {
+                    await this.#reconcileWorkspaceFiles?.({ workspaceId, sessionId, loopId, turnId });
+                    workspaceFilesDirty = hasActiveTurnSpawns();
+                }
+                let dispatchResult: DispatchResult;
+                let commandsExecuted = 1;
+                let commandsOmitted = 0;
+                if (statement.op === "bare") {
+                    if (bare === undefined) {
+                        throw new Error("model turnOps cannot execute bare without provider acquisition context");
+                    }
+                    if (!bareResults.has(statement)) {
+                        const bareStatements: BareStatement[] = [];
+                        for (const candidate of scheduled.slice(index)) {
+                            if (candidate.op !== "bare" || bareStatements.length >= maxCommands - realCommands) break;
+                            bareStatements.push(candidate);
+                        }
+                        onBeforeBare?.();
+                        const batch = await this.#bareBatch.runBareBatch({
+                            statements: bareStatements,
+                            preparePrompt: (bareStatement) => this.#dispatcher.prepareBarePrompt({
+                                statement: bareStatement, workspaceId, sessionId, loopId, turnId, origin: "model",
+                                sequence: rowSequence + bareStatements.indexOf(bareStatement),
+                            }),
+                            provider: bare.provider,
+                            turnId,
+                            workspaceId,
+                            sessionId,
+                            loopId,
+                            loopSequence: bare.loopSequence,
+                            turnSequence: bare.turnSequence,
+                            signal: bare.signal,
+                            notice: (notice) => this.#notices.push(workspaceId, sessionId, loopId, notice),
+                        });
+                        bareResults = new Map(batch.map((item) => [item.statement, item]));
+                    }
+                    const bareResult = bareResults.get(statement)!;
+                    dispatchResult = await this.#dispatcher.recordBareResult({
+                        statement,
+                        emissionIndex: nextEmissionIndex,
+                        workspaceId,
+                        sessionId,
+                        loopId,
+                        turnId,
+                        sequence: rowSequence,
+                        origin: "model",
+                        onDispatch,
+                        onSettled,
+                    }, bareResult.result, bareResult.modelCallId);
+                } else {
+                    const execution = await this.#dispatcher.dispatch({
+                        statement,
+                        emissionIndex: nextEmissionIndex,
+                        workspaceId,
+                        sessionId,
+                        loopId,
+                        turnId,
+                        sequence: rowSequence,
+                        origin: "model",
+                        logSelectionMaxId,
+                        editSequence,
+                        remainingCommands: maxCommands - realCommands,
+                        failOnOperationError: false,
+                        ...(fit === undefined ? {} : { fit: reserved(fit, scheduled.length - index - 1) }),
+                        onDispatch,
+                        onSettled,
+                    });
+                    ({ result: dispatchResult, commandsExecuted, commandsOmitted } = execution);
+                }
+                outcomes.push({ op: writtenOp(statement), status: dispatchResult.status, problemType: dispatchResult.problem?.type ?? null });
+                progressed ||= isProgress(statement, dispatchResult.status);
+                executed.push(statement);
+                results.push(dispatchResult);
+                if (!TurnDisposition.is(statement)) realCommands += commandsExecuted;
+                droppedCount += commandsOmitted;
+                rowSequence += Results.rowsWritten(dispatchResult);
+                for (const rule of mergedRules(dispatchResult)) {
+                    this.#notices.push(workspaceId, sessionId, loopId, {
+                        source: "engine:slicer",
+                        kind: "edit_merged",
+                        level: "warn",
+                        directive: "Inspect the row's merged coordinates before editing adjacent lines.",
+                        message: `edit resolution applied: ${rule}; the row's merged fact has the coordinates.`,
+                    });
+                }
+                if ("runtime" in statement && statement.runtime !== "plurnk" && dispatchResult.status < 400) {
+                    await settleStatementSpawns();
+                    workspaceFilesDirty = true;
+                }
+                if (TurnDisposition.is(statement) && dispatchResult.status < 400) waits.push(statement);
+            }
+            signal?.throwIfAborted();
+            if (finalOp === undefined) {
+                await settleStatementSpawns();
+            }
+        } finally {
+            clearInlineSpawns();
+        }
+        const completionEligible = completionAllowed && droppedCount === 0;
+        const turnStatus = await this.#dispatcher.settleProgram(
+            { workspaceId, sessionId, loopId, turnId, origin: "model" },
+            waits,
+            completionEligible,
+        );
+        await Turn.complete(this.#db, turnId, turnStatus);
+        return {
+            status: turnStatus,
+            outcomes,
+            progressed,
+            fingerprint: StrikeRail.fingerprintTurn(executed, results),
+            emptyTurn: false,
         };
     }
 

@@ -149,6 +149,12 @@ export default class LoopLifecycle {
         })) !== undefined;
     }
 
+    async wakeGated(loopId: number): Promise<boolean> {
+        return (await this.#db.lifecycle_wake_gated_loop.get<{ id: number }>({
+            loop_id: loopId,
+        })) !== undefined;
+    }
+
     async wake(loopId: number, condition: { revision?: number; dueAt?: number; eventOnly?: boolean } = {}): Promise<boolean> {
         return (await this.#db.lifecycle_wake_loop.get<{ id: number }>({
             loop_id: loopId,

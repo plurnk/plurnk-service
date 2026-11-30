@@ -5,7 +5,9 @@ import {
     type ContentBlock,
     type SessionUpdate,
 } from "@agentclientprotocol/sdk/experimental/v2/unstable";
+import { createHttpStream } from "@agentclientprotocol/sdk/experimental/http-client";
 import { createWebSocketStream } from "@agentclientprotocol/sdk/experimental/ws-client";
+import { Validator } from "@plurnk/plurnk-contracts";
 import Module from "./Module.ts";
 import type { AcpPlusState, ActionOutcome } from "./client.ts";
 import {
@@ -1718,6 +1720,90 @@ describe("{§acp-daemon-client} plurnk-acp Module", { concurrency: true }, () =>
                     (err: { code?: number }) => err.code === -32602,
                 );
             });
+        } finally {
+            await h.close();
+        }
+    });
+
+    test("{§acp-daemon-client} {§acp-action-binding}: module quiescence tracks live WebSockets, SSE streams, and non-probe HTTP requests without pinning stateless HTTP peers", async () => {
+        const h = await createHarness();
+        try {
+            h.port.quiescence = async () => {
+                const modQ = h.acpModule.quiescence();
+                const blockers = [...(modQ.blockers ?? [])];
+                return {
+                    idle: blockers.length === 0,
+                    idleSince: blockers.length === 0 ? "2026-11-29T00:00:00.000Z" : null,
+                    blockers,
+                    nextWakeAt: null,
+                };
+            };
+
+            assert.deepEqual(h.acpModule.quiescence(), { blockers: [] });
+
+            // 1. Stateless HTTP initialize without GET SSE or DELETE /acp never pins acp:connected
+            const initRes = await fetch(h.baseUrl, {
+                method: "POST",
+                headers: {
+                    "content-type": "application/json",
+                    accept: "application/json, text/event-stream",
+                },
+                body: JSON.stringify({
+                    jsonrpc: "2.0",
+                    id: 1,
+                    method: "initialize",
+                    params: { protocolVersion: 2, info: { name: "cli-probe", version: "1.0.0" } },
+                }),
+            });
+            assert.equal(initRes.status, 200);
+            const connId = initRes.headers.get("acp-connection-id");
+            assert.ok(typeof connId === "string" && connId.length > 0);
+            await initRes.text();
+            await waitFor(() => (h.acpModule.quiescence().blockers?.length ?? 0) === 0);
+            assert.deepEqual(h.acpModule.quiescence(), { blockers: [] }, "closed stateless HTTP peer never pins acp:connected");
+
+            // 2. Open GET /acp SSE stream blocks quiescence until aborted
+            const sseAbort = new AbortController();
+            const sseRes = await fetch(h.baseUrl, {
+                method: "GET",
+                headers: {
+                    accept: "text/event-stream",
+                    "acp-connection-id": connId,
+                },
+                signal: sseAbort.signal,
+            });
+            assert.equal(sseRes.status, 200);
+            assert.deepEqual(h.acpModule.quiescence(), { blockers: ["acp:connected"] });
+            sseAbort.abort();
+            await sseRes.body?.cancel().catch(() => undefined);
+            await waitFor(() => (h.acpModule.quiescence().blockers?.length ?? 0) === 0);
+
+            // 3. createHttpStream invokes service.quiescence and releases acp:connected once closed
+            const httpStream = createHttpStream(h.baseUrl);
+            const httpApp = createAcpClient();
+            await httpApp.connectWith(httpStream, async (conn) => {
+                await conn.initialized;
+                const httpQuiescence = Validator.assertServiceQuiescence(
+                    await conn.request("_plurnk/action", { kind: "service.quiescence", params: {} }),
+                );
+                assert.equal(httpQuiescence.idle, false);
+                assert.deepEqual(httpQuiescence.blockers, ["acp:connected"]);
+            });
+            await waitFor(() => (h.acpModule.quiescence().blockers?.length ?? 0) === 0);
+
+            // 4. Connected WebSocket peer blocks quiescence until closed
+            const stream = createWebSocketStream(h.wsUrl, { WebSocket: WsConstructor });
+            const app = createAcpClient();
+            await app.connectWith(stream, async (conn) => {
+                await conn.initialized;
+                assert.deepEqual(h.acpModule.quiescence(), { blockers: ["acp:connected"] });
+                const wsQuiescence = Validator.assertServiceQuiescence(
+                    await conn.request("_plurnk/action", { kind: "service.quiescence", params: {} }),
+                );
+                assert.equal(wsQuiescence.idle, false);
+                assert.deepEqual(wsQuiescence.blockers, ["acp:connected"]);
+            });
+            await waitFor(() => (h.acpModule.quiescence().blockers?.length ?? 0) === 0);
         } finally {
             await h.close();
         }

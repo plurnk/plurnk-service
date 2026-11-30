@@ -384,3 +384,134 @@ for (const [failure, row] of Object.entries(FAILING_UPGRADES)) {
         } finally { await listener.close(); }
     });
 }
+
+test("{§startup-admission} {§http-host} consumeSocketActivation enforces sd_listen_fds(3) PID matching, single-fd admission, and unconditional LISTEN_* scrubbing", () => {
+    const scrubCheck = (env: NodeJS.ProcessEnv): void => {
+        assert.equal(env.LISTEN_PID, undefined);
+        assert.equal(env.LISTEN_FDS, undefined);
+        assert.equal(env.LISTEN_FDNAMES, undefined);
+    };
+
+    const unsetEnv: NodeJS.ProcessEnv = {};
+    assert.equal(HttpListener.consumeSocketActivation(unsetEnv, 4242), null);
+    scrubCheck(unsetEnv);
+
+    const wrongPidEnv: NodeJS.ProcessEnv = { LISTEN_PID: "9999", LISTEN_FDS: "1", LISTEN_FDNAMES: "http" };
+    assert.equal(HttpListener.consumeSocketActivation(wrongPidEnv, 4242), null);
+    scrubCheck(wrongPidEnv);
+
+    const zeroFdsEnv: NodeJS.ProcessEnv = { LISTEN_PID: "4242", LISTEN_FDS: "0", LISTEN_FDNAMES: "http" };
+    assert.equal(HttpListener.consumeSocketActivation(zeroFdsEnv, 4242), null);
+    scrubCheck(zeroFdsEnv);
+
+    const validEnv: NodeJS.ProcessEnv = { LISTEN_PID: "4242", LISTEN_FDS: "1", LISTEN_FDNAMES: "plurnk.socket" };
+    assert.equal(HttpListener.consumeSocketActivation(validEnv, 4242), 3);
+    scrubCheck(validEnv);
+
+    const multiFdEnv: NodeJS.ProcessEnv = { LISTEN_PID: "4242", LISTEN_FDS: "2", LISTEN_FDNAMES: "a:b" };
+    assert.throws(() => HttpListener.consumeSocketActivation(multiFdEnv, 4242), /LISTEN_FDS=1/u);
+    scrubCheck(multiFdEnv);
+
+    const malformedEnv: NodeJS.ProcessEnv = { LISTEN_PID: "4242", LISTEN_FDS: "abc" };
+    assert.throws(() => HttpListener.consumeSocketActivation(malformedEnv, 4242), /non-negative integer/u);
+    scrubCheck(malformedEnv);
+});
+
+test("{§http-host} {§service-quiescence} onActivity fires for non-probe routes and upgrades while ignoring /health, /healthz, and /quiescence", async () => {
+    const seen: string[] = [];
+    const listener = await HttpListener.bind({
+        host: "127.0.0.1",
+        port: 0,
+        onActivity: (pathname) => { seen.push(pathname); },
+    });
+    try {
+        const { port } = listener.httpAddress();
+        listener.registerHttpRoute("/quiescence", reply("quiescence"));
+        listener.registerHttpRoute("/acp", reply("acp"));
+        listener.admit();
+
+        await get(port, "/health");
+        await get(port, "/healthz");
+        await get(port, "/quiescence");
+        assert.deepEqual(seen, [], "readiness and quiescence probes never trigger onActivity");
+
+        await get(port, "/acp");
+        assert.deepEqual(seen, ["/acp"]);
+    } finally {
+        await listener.close();
+    }
+});
+
+test("{§startup-admission} {§http-host} socket-activated HttpListener ({ fd: 3 }) serves queued kernel backlog connections across two incarnations", async () => {
+    const { execFile } = await import("node:child_process");
+    const { promisify } = await import("node:util");
+    const execFileAsync = promisify(execFile);
+    const workerUrl = new URL("./HttpListener.ts", import.meta.url).href;
+    const pySupervisor = `
+import os, socket, subprocess, sys, urllib.request, threading
+
+sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+sock.bind(("127.0.0.1", 0))
+sock.listen(16)
+port = sock.getsockname()[1]
+
+worker_code = """
+import HttpListener from ${JSON.stringify(workerUrl)};
+const label = process.env.WORKER_LABEL;
+const fd = HttpListener.consumeSocketActivation(process.env, process.pid);
+if (fd !== 3) throw new Error("expected fd 3, got " + String(fd));
+if (process.env.LISTEN_FDS !== undefined || process.env.LISTEN_PID !== undefined) {
+    throw new Error("LISTEN_* leaked into worker env");
+}
+const listener = await HttpListener.bind({ host: "127.0.0.1", port: 0, fd });
+listener.registerHttpRoute("/acp", (_req, res) => {
+    res.writeHead(200, { "connection": "close" });
+    res.end(label);
+    setImmediate(async () => {
+        await listener.close();
+        process.exit(0);
+    });
+});
+listener.admit();
+"""
+
+def spawn_incarnation(label):
+    def pass_fd3():
+        if sock.fileno() != 3:
+            os.dup2(sock.fileno(), 3)
+        os.set_inheritable(3, True)
+    env = dict(os.environ)
+    env["WORKER_LABEL"] = label
+    env["LISTEN_FDS"] = "1"
+    env["LISTEN_FDNAMES"] = "plurnk.socket"
+    wrapper = "import os; os.environ['LISTEN_PID'] = str(os.getpid()); os.execvp(os.environ['NODE_BIN'], [os.environ['NODE_BIN'], '--conditions=plurnk-dev', '--input-type=module', '-e', os.environ['WORKER_CODE']])"
+    env["NODE_BIN"] = sys.executable_node
+    env["WORKER_CODE"] = worker_code
+    return subprocess.Popen([sys.executable, "-c", wrapper], env=env, preexec_fn=pass_fd3, close_fds=True, pass_fds=(3,))
+
+sys.executable_node = sys.argv[1]
+
+p1 = spawn_incarnation("incarnation-1")
+with urllib.request.urlopen(f"http://127.0.0.1:{port}/acp", timeout=10) as r1:
+    body1 = r1.read().decode("utf-8")
+assert body1 == "incarnation-1", body1
+assert p1.wait(timeout=10) == 0
+
+result_box = []
+def fetch_while_hibernated():
+    with urllib.request.urlopen(f"http://127.0.0.1:{port}/acp", timeout=10) as r2:
+        result_box.append(r2.read().decode("utf-8"))
+
+t = threading.Thread(target=fetch_while_hibernated)
+t.start()
+p2 = spawn_incarnation("incarnation-2")
+t.join(timeout=10)
+assert result_box == ["incarnation-2"], result_box
+assert p2.wait(timeout=10) == 0
+sock.close()
+print("SOCKET_ACTIVATION_OK")
+`;
+    const { stdout } = await execFileAsync("python3", ["-c", pySupervisor, process.execPath], { timeout: 20_000 });
+    assert.equal(stdout.trim(), "SOCKET_ACTIVATION_OK");
+});

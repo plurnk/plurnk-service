@@ -118,6 +118,10 @@ export default class WorkspaceDerivations {
         return this.#workspaceWarmStatus.get(workspaceId) ?? null;
     }
 
+    hasActiveWarms(): boolean {
+        return this.#workspaceWarms.size > 0;
+    }
+
     evict(workspaceId: number): void {
         if (!this.#workspaceWarms.has(workspaceId)) {
             this.#workspaceWarmStatus.delete(workspaceId);

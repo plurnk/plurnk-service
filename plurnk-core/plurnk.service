@@ -25,6 +25,8 @@
 # any of this machine's addresses. Beyond a network you trust, front it with plurnk.nginx.conf.
 # Memory posture: cap V8 young-gen nursery per isolate and glibc thread arenas; on tightly
 # constrained multi-tenant hosts, add --max-old-space-size=128 --max-semi-space-size=2.
+# Scale-to-zero hibernation: install plurnk.socket beside plurnk.service, enable plurnk.socket
+# instead of plurnk.service, and set PLURNK_SERVICE_IDLE_EXIT_SEC=300 in ~/.config/plurnk/.env.
 [Unit]
 Description=PLURNK agentic-development daemon
 After=network.target

@@ -20,6 +20,7 @@ test("{§teaching-corpus} {§tools-resource-materialization} listing is lazy and
         "configuration/models.md",
         "configuration/plurnk.nginx.conf",
         "configuration/plurnk.service",
+        "configuration/plurnk.socket",
         "copy-move.md",
         "https.md",
         "pattern.md",
@@ -27,6 +28,7 @@ test("{§teaching-corpus} {§tools-resource-materialization} listing is lazy and
     ]);
     assert.deepEqual(listed, listed.toSorted(), "the tree lists in one order");
     assert.equal(await tree.resource("configuration/plurnk.service").nativePath?.(), Paths.systemdUnit);
+    assert.equal(await tree.resource("configuration/plurnk.socket").nativePath?.(), Paths.systemdSocket);
     assert.equal(await tree.resource("configuration/plurnk.nginx.conf").nativePath?.(), Paths.nginxConfig);
     const configuration = tree.resource("configuration.md");
     assert.equal(await configuration.nativePath?.(), Paths.configuration);

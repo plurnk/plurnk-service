@@ -24,7 +24,7 @@ import {
 } from "@plurnk/plurnk-contracts";
 import { attachSseKeepAlive, writeHttpProblem, type ApplicationPort } from "@plurnk/plurnk-contracts/port";
 import { Knob } from "@plurnk/plurnk-meta";
-import type { DaemonModule } from "@plurnk/plurnk-modules";
+import type { DaemonModule, ModuleQuiescence } from "@plurnk/plurnk-modules";
 import { OperationFailureError } from "../core/results.ts";
 
 interface ActiveConnection {
@@ -106,6 +106,12 @@ export default class NotificationsEndpoint implements DaemonModule {
         for (const conn of [...this.#connections]) {
             conn.close();
         }
+    }
+
+    quiescence(): ModuleQuiescence {
+        return {
+            blockers: this.#connections.size > 0 ? ["http:watch"] : [],
+        };
     }
 
     async #route(req: IncomingMessage, res: ServerResponse): Promise<void> {

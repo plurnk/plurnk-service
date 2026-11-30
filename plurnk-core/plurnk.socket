@@ -1,0 +1,29 @@
+# plurnk-service systemd user socket unit ({§installation}, {§service-quiescence}).
+# Holds the daemon's HTTP/WebSocket listener in systemd so plurnk.service can start on first
+# connection and optionally hibernate to 0 MB RSS after idle timeout (PLURNK_SERVICE_IDLE_EXIT_SEC).
+#
+# Locate:   plurnk-service config   (prints the installed path of this template)
+# Install:  mkdir -p ~/.config/systemd/user
+#           cp "$(npm root -g)/@plurnk/plurnk-service/plurnk.service" ~/.config/systemd/user/
+#           cp "$(npm root -g)/@plurnk/plurnk-service/plurnk.socket" ~/.config/systemd/user/
+#           # Optional scale-to-zero hibernation after 5 minutes idle:
+#           # plurnk-service config set PLURNK_SERVICE_IDLE_EXIT_SEC 300  (host-only: set in ~/.config/plurnk/.env)
+#           systemctl --user daemon-reload
+#           systemctl --user disable --now plurnk.service
+#           systemctl --user enable --now plurnk.socket
+#           loginctl enable-linger "$USER"
+#
+# Keep ListenStream= aligned with PLURNK_HOST:PLURNK_PORT (default 127.0.0.1:1066).
+# Armed cron/one-shot schedules hold the daemon resident by default (PLURNK_SERVICE_IDLE_SCHEDULE_MODE=hold);
+# set PLURNK_SERVICE_IDLE_SCHEDULE_MODE=delegate only when an external timer wakes the socket at nextWakeAt.
+[Unit]
+Description=PLURNK agentic-development daemon socket
+
+[Socket]
+ListenStream=127.0.0.1:1066
+NoDelay=true
+ReusePort=false
+Service=plurnk.service
+
+[Install]
+WantedBy=sockets.target
