@@ -56,8 +56,9 @@ SELECT CASE
            AND sub.detached = 0
            AND NOT (
                e.scheme = 'exec'
+               AND e.attributes IS NOT NULL
                AND (
-                   json_extract(e.attributes, '$.question') = 1
+                   json_extract(e.attributes, '$.question') IS 1
                    OR json_extract(e.attributes, '$.interactionId') IS NOT NULL
                )
            )
