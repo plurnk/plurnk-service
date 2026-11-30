@@ -26,7 +26,7 @@
     "dependencies": {
         "@plurnk/plurnk-contracts": "^11.0.0",
         "@plurnk/plurnk-meta": "^4.1.0",
-        "jose": "^6.2.18"
+        "jose": "^6.2.19"
     },
     "peerDependencies": {
         "@plurnk/plurnk-modules": "^5.0.0"
