@@ -17,7 +17,7 @@ export default class PathGlob {
         return minimatch(pathname, pattern, options);
     }
 
-    static iterate(pattern: string, cwd: string): AsyncGenerator<string, void, void> {
+    static iterate(pattern: string, cwd: string): AsyncIterableIterator<string> {
         return globIterate(pattern, { ...options, cwd });
     }
 

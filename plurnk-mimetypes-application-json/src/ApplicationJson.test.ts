@@ -409,11 +409,11 @@ describe("{§json-strictness} structural match regions", () => {
         { pattern: "$['a/b~c']", selected: '"escaped"' },
         { pattern: "$.list[0]['0']", selected: '"nested"' },
         { pattern: "$.list[1]", selected: '"array"' },
-        { pattern: "$.quoted", selected: '"a\\\"b"' },
+        { pattern: "$.quoted", selected: '"a\\"b"' },
         { pattern: "$.unicode", selected: '"\\u0061"' },
     ]) {
         it(`{§json-strictness} ${pattern} retains the exact value spelling at its JSON Pointer`, async () => {
-            const source = '{"":"empty","0":"zero","01":"leading","a/b~c":"escaped","list":[{"0":"nested"},"array"],"quoted":"a\\\"b","unicode":"\\u0061"}';
+            const source = '{"":"empty","0":"zero","01":"leading","a/b~c":"escaped","list":[{"0":"nested"},"array"],"quoted":"a\\"b","unicode":"\\u0061"}';
             const [match] = await h.query(source, "jsonpath", pattern);
             assert.ok(match?.regions?.length === 1, JSON.stringify(match));
             const [region] = match.regions;
