@@ -744,13 +744,7 @@ export default class Engine {
         return { loopId, turnSeq, messageId: appended.id };
     }
 
-    publishPassiveTurn(args: {
-        workspaceId: number;
-        sessionId: number;
-        loopId: number;
-        onDispatch?: (logEntryId: number) => void;
-        onSettled?: (logEntryId: number) => void | Promise<void>;
-    }): Promise<{ turnSeq: number } | undefined> {
+    publishPassiveTurn(args: Parameters<TurnRunner["publishPassiveTurn"]>[0]): Promise<{ turnSeq: number } | undefined> {
         return this.#withPromptWriteLock(args.loopId, () => this.#turnRunner.publishPassiveTurn(args));
     }
 
