@@ -32,9 +32,10 @@ flowchart LR
         notifications["/notifications<br/>DaemonNotification SSE"]
         oauth["/.well-known/oauth-protected-resource<br/>Optional OIDC Resource Metadata"]
         web["/<br/>@plurnk/plurnk-web"]
+        xr["/xr<br/>@plurnk/plurnk-xr"]
         health["/health · /healthz<br/>application/health+json"]
         core["Core VM · Session Graph · SQLite WAL + FTS5"]
-        acp & mcp & notifications & oauth & web & health --> core
+        acp & mcp & notifications & oauth & web & xr & health --> core
     end
 
     subgraph Outbound["Providers, Tools & Workspace"]
@@ -64,6 +65,7 @@ flowchart LR
 | `/notifications` | `@plurnk/plurnk-service` | `GET /notifications[/<workspace>[/<session>]]` SSE stream of discrete `DaemonNotification` envelopes with `Last-Event-ID` replay ([guide](plurnk-core/docs/notifications.md)). |
 | `/.well-known/oauth-protected-resource` | `@plurnk/plurnk-auth` | Optional RFC 9728 Protected Resource Metadata + `jose` JWT verification when `PLURNK_AUTH_ISSUER` is configured. |
 | `/` | `@plurnk/plurnk-web` | Browser client mounted by default via `optionalDependencies` (`--omit=optional` omits). |
+| `/xr` | `@plurnk/plurnk-xr` | WebXR and spatial-audio peripheral awareness surface mounted by default via `optionalDependencies` (`--omit=optional` omits). |
 | `/health`, `/healthz` | `@plurnk/plurnk-service` | Unauthenticated `GET`/`HEAD` readiness probes (`200` `{"status":"pass"}` or `503 service-starting`). |
 
 ## Reference
@@ -75,7 +77,7 @@ flowchart LR
 | Security & operator assurance | [SECURITY.md](SECURITY.md) · [ASSURANCE.md](ASSURANCE.md) |
 | Operations, contracts & parser | [plurnk.md](plurnk-contracts/plurnk.md) · [Contracts](plurnk-contracts/README.md) · [Parser](plurnk-parser/README.md) |
 | Model routes, catalog & providers | [Providers](plurnk-providers/README.md) · [Models](plurnk-models/README.md) · [Aliases](plurnk-aliases/README.md) |
-| Client, auth & web faces | [ACP](plurnk-acp/README.md) · [OAuth 2.1](plurnk-auth/README.md) · [Web](https://github.com/plurnk/plurnk-web) |
+| Client, auth & web faces | [ACP](plurnk-acp/README.md) · [OAuth 2.1](plurnk-auth/README.md) · [Web](https://github.com/plurnk/plurnk-web) · [XR](https://github.com/plurnk/plurnk-xr) |
 | Tools, skills, personas & schedules | [MCP](plurnk-mcp/README.md) · [Skills](plurnk-skills/README.md) · [Personas](plurnk-personas/README.md) · [Schedule](plurnk-schedule/README.md) |
 | Extension frameworks & modules | [Extensibility](ARCHITECTURE.md#extensibility) · [Modules](plurnk-modules/README.md) · [Schemes](plurnk-schemes/README.md) ([HTTP](plurnk-schemes-http/README.md)) · [Execs](plurnk-execs/README.md) · [Mimetypes](plurnk-mimetypes/README.md) |
 | Observability & forensics | [OpenTelemetry](plurnk-otel/README.md) · [Digest](plurnk-digest/README.md) |

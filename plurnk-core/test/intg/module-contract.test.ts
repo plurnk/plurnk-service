@@ -141,7 +141,16 @@ const isCompatibleWebInstalled = async (): Promise<boolean> => {
     }
 };
 
-test("{§module-contract} {§module-lifecycle} {§bundled-set} @plurnk/plurnk-web composes statically at its compatible major and omits older majors cleanly", async (t) => {
+const isCompatibleXrInstalled = async (): Promise<boolean> => {
+    try {
+        const manifestUrl = import.meta.resolve("@plurnk/plurnk-xr/package.json");
+        return await isCompatibleOptionalPackage(dirname(fileURLToPath(manifestUrl)), "@plurnk/plurnk-xr");
+    } catch {
+        return false;
+    }
+};
+
+test("{§module-contract} {§module-lifecycle} {§bundled-set} @plurnk/plurnk-web and @plurnk/plurnk-xr compose at their compatible majors and omit older majors cleanly", async (t) => {
     environment(t, {});
     const { daemon, get } = await boot(t, false);
     await daemon.start();
@@ -150,6 +159,13 @@ test("{§module-contract} {§module-lifecycle} {§bundled-set} @plurnk/plurnk-we
     } else {
         const httpPort = daemon.httpAddress().port;
         assert.equal((await fetch(`http://127.0.0.1:${httpPort}/`)).status, 404);
+    }
+    if (await isCompatibleXrInstalled()) {
+        assert.match(await get("/xr/"), /<!doctype html>/iu);
+        assert.equal(daemon.listHttpSurfaces().some(({ id, path }) => id === "xr" && path === "/xr/"), true);
+    } else {
+        const httpPort = daemon.httpAddress().port;
+        assert.equal((await fetch(`http://127.0.0.1:${httpPort}/xr/`)).status, 404);
     }
 });
 
@@ -166,6 +182,7 @@ test("{§module-contract} a daemon without a listener leaves out every module th
         [`module:${CLIENT_INTERFACE}`, "info"],
         ["module:@plurnk/plurnk-mcp", "info"],
         ...(await isCompatibleWebInstalled() ? [["module:@plurnk/plurnk-web", "info"]] : []),
+        ...(await isCompatibleXrInstalled() ? [["module:@plurnk/plurnk-xr", "info"]] : []),
         [`module:${WITNESS_A}`, "info"],
     ].toSorted(([a = ""], [b = ""]) => a.localeCompare(b));
     assert.deepEqual(
@@ -344,7 +361,7 @@ test("{§module-contract} {§module-lifecycle} {§extension-discovery} ServiceMo
     const badHttp = await bindListener();
     const badDaemon = new Daemon({ db: badDb, hostPaths, provider: new Mock({ contextWindow: 32_768, responses: [] }), http: badHttp });
     badDaemon.registerModule({
-        mounts: ["/xr"],
+        mounts: ["/bad"],
         surfaces: [{ id: "escape", path: "/other/", label: "Escape" }],
     }, "@plurnk/bad-surface");
     t.after(async () => { await badDaemon.stop(); await badHttp.close(); await badDb.close(); });

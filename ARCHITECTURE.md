@@ -82,8 +82,9 @@ flowchart LR
     core["plurnk-service<br/>composed daemon (:1066)"]
     core --> acp["plurnk-acp (/acp)"]
     core --> web["plurnk-web (/)"]
+    core --> xr["plurnk-xr (/xr)"]
     core --> notifications["GET /notifications SSE"]
-    acp & web --> clients["CLI · Term · Browser · IDEs"]
+    acp & web & xr --> clients["CLI · Term · Browser · XR · IDEs"]
 ```
 
 [`plurnk-contracts/plurnk.md`](./plurnk-contracts/plurnk.md) is the session operating card; models emit
@@ -113,7 +114,7 @@ replayed as matched canonical tool calls and results ({§emission-history}).
 | Scheduled session messages | `@plurnk/plurnk-schedule` | [`plurnk-schedule/SPEC.md`](./plurnk-schedule/SPEC.md) |
 | OpenTelemetry SDK module | `@plurnk/plurnk-otel` | [`plurnk-otel/SPEC.md`](./plurnk-otel/SPEC.md) |
 | Forensic reports, snapshots, and interviews | `@plurnk/plurnk-digest` | [`plurnk-digest/SPEC.md`](./plurnk-digest/SPEC.md) |
-| CLI, Term (`@plurnk/plurnk`), and browser UI (`@plurnk/plurnk-web`) | Separate client repositories | Consume ACP (and `/` module seams); own presentation only. |
+| CLI, Term (`@plurnk/plurnk`), browser UI (`@plurnk/plurnk-web`), and XR surface (`@plurnk/plurnk-xr`) | Separate client repositories | Consume ACP / Watch SSE (and `/` or `/xr` module seams); own presentation only. |
 
 Framework packages define extension contracts; first-party `@plurnk/*` extensions implement them; core
 composes them without absorbing domain logic. Frameworks never depend on extensions of their kind; the
