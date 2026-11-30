@@ -359,6 +359,20 @@
                 "actor": {
                     "$ref": "#/$defs/ActorOrNull"
                 },
+                "reply": {
+                    "description": "Optional reply obligation flag on `session://` targets; `false` delivers without requiring a reply.",
+                    "type": [
+                        "boolean",
+                        "null"
+                    ]
+                },
+                "wake": {
+                    "description": "Optional recipient wake flag when `reply` is `false`; defaults to `reply`.",
+                    "type": [
+                        "boolean",
+                        "null"
+                    ]
+                },
                 "position": {
                     "$ref": "#/$defs/PositionRef"
                 }

@@ -100,15 +100,35 @@ const createHarness = (opts: {
                 if (loop_id !== null) {
                     const row = loops.get(loop_id);
                     return row !== undefined && row.sessionId === session_id && [100, 102, 202].includes(row.status)
-                        ? { id: row.id }
+                        ? { id: row.id, sequence: row.sequence, status: row.status }
                         : undefined;
                 }
                 const running = [...loops.values()].find((l) => l.sessionId === session_id && l.status === 102);
-                if (running !== undefined) return { id: running.id };
+                if (running !== undefined) return { id: running.id, sequence: running.sequence, status: running.status };
                 const parked = [...loops.values()]
                     .filter((l) => l.sessionId === session_id && l.status === 202)
                     .toSorted((a, b) => a.sequence - b.sequence)[0];
-                return parked === undefined ? undefined : { id: parked.id };
+                return parked === undefined ? undefined : { id: parked.id, sequence: parked.sequence, status: parked.status };
+            },
+        },
+        drain_passive_message_recipient: {
+            get: async ({ session_id, loop_id }: { session_id: number; loop_id: number | null }) => {
+                if (loop_id !== null) {
+                    const row = loops.get(loop_id);
+                    return row !== undefined && row.sessionId === session_id && [100, 102, 202].includes(row.status)
+                        ? { id: row.id, sequence: row.sequence, status: row.status }
+                        : undefined;
+                }
+                const running = [...loops.values()].find((l) => l.sessionId === session_id && l.status === 102);
+                if (running !== undefined) return { id: running.id, sequence: running.sequence, status: running.status };
+                const parked = [...loops.values()]
+                    .filter((l) => l.sessionId === session_id && l.status === 202)
+                    .toSorted((a, b) => a.sequence - b.sequence)[0];
+                if (parked !== undefined) return { id: parked.id, sequence: parked.sequence, status: parked.status };
+                const queued = [...loops.values()]
+                    .filter((l) => l.sessionId === session_id && l.status === 100)
+                    .toSorted((a, b) => a.sequence - b.sequence)[0];
+                return queued === undefined ? undefined : { id: queued.id, sequence: queued.sequence, status: queued.status };
             },
         },
         drain_get_loop_max_turns: {
@@ -156,6 +176,15 @@ const createHarness = (opts: {
                 const row = loops.get(loop_id);
                 return row !== undefined && row.unpublishedMessages > 0 ? { id: 1 } : undefined;
             },
+        },
+        drain_has_unpublished_waking_messages: {
+            get: async ({ loop_id }: { loop_id: number }) => {
+                const row = loops.get(loop_id);
+                return row !== undefined && row.unpublishedMessages > 0 ? { pending: 1 } : undefined;
+            },
+        },
+        drain_settle_message_passive: {
+            run: async () => ({ changes: 1 }),
         },
         drain_find_slept_loop: {
             get: async ({ session_id }: { session_id: number }) => {

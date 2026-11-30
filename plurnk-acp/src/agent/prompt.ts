@@ -52,6 +52,19 @@ export const registerSessionPromptHandler = (app: AgentApp, rt: AgentPeerRuntime
     app.onRequest(methods.agent.session.prompt, async (ctx): Promise<PromptResponse> => {
         peer.client = ctx.client;
         try {
+            const plurnkMeta = extractPlurnkMeta(ctx.params._meta);
+            const effectiveReply = plurnkMeta.reply ?? true;
+            const effectiveWake = plurnkMeta.wake ?? effectiveReply;
+            const bindingMeta =
+                !effectiveWake && isRecord(ctx.params._meta) && isRecord(ctx.params._meta.plurnk)
+                    ? {
+                          ...ctx.params._meta,
+                          plurnk: {
+                              ...ctx.params._meta.plurnk,
+                              activate: false,
+                          },
+                      }
+                    : ctx.params._meta;
             const existingBound = peer.sessions.get(ctx.params.sessionId);
             const bound = existingBound
                 ?? (await resolveSessionBinding(
@@ -61,10 +74,9 @@ export const registerSessionPromptHandler = (app: AgentApp, rt: AgentPeerRuntime
                     ctx.params.sessionId,
                     undefined,
                     true,
-                    ctx.params._meta,
+                    bindingMeta,
                     opts.historyPageChars,
                 ));
-            const plurnkMeta = extractPlurnkMeta(ctx.params._meta);
             if (
                 existingBound !== undefined &&
                 plurnkMeta.control !== false &&
@@ -380,24 +392,27 @@ export const registerSessionPromptHandler = (app: AgentApp, rt: AgentPeerRuntime
                     },
                 },
             });
-            broadcastSessionUpdate(bound.workspaceId, bound.sessionId, (s) => [
-                {
-                    sessionId: s.acpSessionId,
-                    update: {
-                        sessionUpdate: "state_update",
-                        state: "running",
-                        _meta: {
-                            plurnk: {
-                                actor: displayActor,
-                                ...(actorProfile !== undefined ? { actorProfile } : {}),
+            if (effectiveWake) {
+                broadcastSessionUpdate(bound.workspaceId, bound.sessionId, (s) => [
+                    {
+                        sessionId: s.acpSessionId,
+                        update: {
+                            sessionUpdate: "state_update",
+                            state: "running",
+                            _meta: {
+                                plurnk: {
+                                    actor: displayActor,
+                                    ...(actorProfile !== undefined ? { actorProfile } : {}),
+                                },
                             },
                         },
                     },
-                },
-            ]);
+                ]);
+            }
 
             const maxTurns = plurnkMeta.maxTurns ?? opts.maxTurns;
             const broadcastPromptRefusal = (problem: ProblemDetails): void => {
+                if (!effectiveWake) return;
                 broadcastSessionUpdate(bound.workspaceId, bound.sessionId, (s) => [
                     {
                         sessionId: s.acpSessionId,
@@ -436,6 +451,8 @@ export const registerSessionPromptHandler = (app: AgentApp, rt: AgentPeerRuntime
                     ...(plurnkMeta.proposalPolicy !== undefined ? { proposalPolicy: plurnkMeta.proposalPolicy } : {}),
                     ...(mergedOpenPaths.length > 0 ? { openPaths: mergedOpenPaths } : {}),
                     ...(plurnkMeta.envelope !== undefined ? { envelope: plurnkMeta.envelope } : {}),
+                    ...(plurnkMeta.reply !== undefined ? { reply: plurnkMeta.reply } : {}),
+                    ...(plurnkMeta.wake !== undefined ? { wake: plurnkMeta.wake } : {}),
                 });
             } catch (runErr) {
                 const reqErr = toRequestError(runErr);
@@ -487,6 +504,7 @@ export const registerSessionPromptHandler = (app: AgentApp, rt: AgentPeerRuntime
                         workspaceId: bound.workspaceId,
                         sessionId: bound.sessionId,
                         loopId: ack.loopId,
+                        action: ack.action,
                         ...(typeof ack.resource === "string" ? { resource: ack.resource } : {}),
                         ...(actorProfile !== undefined ? { actor: actorProfile.handle, actorProfile } : {}),
                         workspace: {

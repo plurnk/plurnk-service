@@ -228,6 +228,7 @@ BEGIN
     JOIN loop_messages m ON m.id = (
         SELECT id FROM loop_messages
         WHERE loop_id = NEW.id AND ordinal > 1 AND log_entry_id IS NULL
+          AND COALESCE(json_extract(evidence, '$.wake'), 1) != 0
         ORDER BY ordinal ASC LIMIT 1
     )
     WHERE w.id = NEW.session_id
@@ -243,6 +244,7 @@ BEGIN
         SELECT id, ROW_NUMBER() OVER (ORDER BY ordinal ASC) AS new_ordinal
         FROM loop_messages
         WHERE loop_id = NEW.id AND ordinal > 1 AND log_entry_id IS NULL
+          AND COALESCE(json_extract(evidence, '$.wake'), 1) != 0
     ) AS orphaned
     WHERE loop_messages.id = orphaned.id
       AND EXISTS (SELECT 1 FROM loops WHERE orphan_source_loop_id = NEW.id AND status = 100);

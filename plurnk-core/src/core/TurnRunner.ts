@@ -339,6 +339,7 @@ export default class TurnRunner {
             problems: this.#problems,
             dispatcher: this.#dispatcher,
             bareBatch: this.#bareBatch,
+            publishPassiveTurn: (passiveArgs) => this.publishPassiveTurn(passiveArgs),
             reconcileWorkspaceFiles: async (coords) => {
                 const systemCtx = this.#schemeContext(coords, coords.turnId);
                 const fsDivergences = await GitMembership.indexGitMembership(systemCtx);
@@ -698,19 +699,23 @@ export default class TurnRunner {
     // Pre-model writes. Each message the model has not seen yet becomes an inbound `SEND`
     // row; model operations continue the same turn sequence after these rows. Returns the
     // next action index and the messages' open paths.
-    // {§message-arrival}: the loop contains every message that arrived before this
-    // boundary. Publish each unpublished inbox row oldest-first, exactly once, as an inbound
-    // SEND row ({§message-arrival}); its selected paths ride along for the READs that follow.
-    async #publishMessages(
-        { workspaceId, sessionId, loopId, onDispatch, onSettled }: TurnArgs,
+    async #publishMessageRows(
+        { workspaceId, sessionId, loopId, onDispatch, onSettled }: Pick<TurnArgs, "workspaceId" | "sessionId" | "loopId"> & Partial<Pick<TurnArgs, "onDispatch" | "onSettled">>,
         turnId: number,
+        unpublished: ReadonlyArray<{
+            id: number;
+            ordinal: number;
+            source: string | null;
+            body: string;
+            open_paths: string;
+            evidence: string;
+            path: string;
+            durable_path: string;
+        }>,
         fit: ContextFit,
     ): Promise<{ nextActionIndex: number; openPaths: string[] }> {
         let nextActionIndex = 1;
         const openPaths: string[] = [];
-        const unpublished = await this.#db.drain_unpublished_messages_for_loop.all<{
-            id: number; ordinal: number; source: string | null; body: string; open_paths: string; evidence: string; path: string; durable_path: string;
-        }>({ loop_id: loopId });
         const selected = unpublished.map((message) => assertOpenPaths(JSON.parse(message.open_paths) as unknown, `Message ${message.id} open_paths`));
         const pendingPaths = selected.reduce((count, paths) => count + paths.length, 0);
         for (const [index, message] of unpublished.entries()) {
@@ -739,10 +744,60 @@ export default class TurnRunner {
         return { nextActionIndex, openPaths };
     }
 
+    // {§message-arrival}: the loop contains every message that arrived before this
+    // boundary. Publish each unpublished inbox row oldest-first, exactly once, as an inbound
+    // SEND row ({§message-arrival}); its selected paths ride along for the READs that follow.
+    async #publishMessages(
+        args: TurnArgs,
+        turnId: number,
+        fit: ContextFit,
+    ): Promise<{ nextActionIndex: number; openPaths: string[] }> {
+        const unpublished = await this.#db.drain_unpublished_messages_for_loop.all<{
+            id: number; ordinal: number; source: string | null; body: string; open_paths: string; evidence: string; path: string; durable_path: string;
+        }>({ loop_id: args.loopId });
+        return this.#publishMessageRows(args, turnId, unpublished, fit);
+    }
+
+    // {§message-arrival}: publish non-waking (`wake: false`) arrivals in a `_plurnk` maintenance turn
+    // without starting or extending model inference.
+    async publishPassiveTurn(
+        args: Pick<TurnArgs, "workspaceId" | "sessionId" | "loopId"> & Partial<Pick<TurnArgs, "onDispatch" | "onSettled">>,
+    ): Promise<{ turnSeq: number } | undefined> {
+        const unpublished = await this.#db.drain_unpublished_passive_messages_for_loop.all<{
+            id: number; ordinal: number; source: string | null; body: string; open_paths: string; evidence: string; path: string; durable_path: string;
+        }>({ loop_id: args.loopId });
+        if (unpublished.length === 0) return undefined;
+        await this.#db.engine_initialize_ambient_cursor.get({
+            workspace_id: args.workspaceId,
+            session_id: args.sessionId,
+        });
+        const turn = await Turn.open(this.#db, {
+            loopId: args.loopId,
+            producer: "_plurnk",
+            kind: "maintenance",
+        });
+        let turnOpen = true;
+        const unboundedFit: ContextFit = { remaining: async () => null };
+        try {
+            const { nextActionIndex, openPaths } = await this.#publishMessageRows(args, turn.id, unpublished, unboundedFit);
+            if (openPaths.length > 0) {
+                await this.#readOpenPaths(args, turn.id, openPaths, nextActionIndex, unboundedFit);
+            }
+            turnOpen = false;
+            await Turn.complete(this.#db, turn.id, 200);
+            return { turnSeq: turn.sequence };
+        } catch (cause) {
+            if (turnOpen) {
+                await Turn.failOpen(this.#db, turn.id, 500).catch(() => {});
+            }
+            throw cause;
+        }
+    }
+
     // {§methods-workspace-create}: selected resources belong to the message.
     // Publish it, then dispatch ordinary core READs in that same turn;
     // missing/non-member paths retain their normal 4xx. Returns the next action index.
-    async #readOpenPaths({ workspaceId, sessionId, loopId, onDispatch, onSettled }: TurnArgs, turnId: number, openPaths: string[], fromSequence: number, fit: ContextFit): Promise<number> {
+    async #readOpenPaths({ workspaceId, sessionId, loopId, onDispatch, onSettled }: Pick<TurnArgs, "workspaceId" | "sessionId" | "loopId"> & Partial<Pick<TurnArgs, "onDispatch" | "onSettled">>, turnId: number, openPaths: string[], fromSequence: number, fit: ContextFit): Promise<number> {
         let nextActionIndex = fromSequence;
         for (const [index, raw] of openPaths.entries()) {
             const resourceRead: ReadStatement = {

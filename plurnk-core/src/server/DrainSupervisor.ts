@@ -197,6 +197,7 @@ export default class DrainSupervisor {
 
     async inject(args: DrainInjectionArgs): Promise<DrainInjectionResult> {
         const delivery = await this.#admission.admitMessage(args);
+        if (args.wake === false) return delivery;
         const started = await this.ensureDrain({
             workspaceId: args.workspaceId,
             sessionId: args.sessionId,

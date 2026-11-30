@@ -305,6 +305,7 @@ export default class Session extends CoreSchemeAdapterBase {
             (typeof rawActor !== "string" || rawActor.length > 0)
                 ? rawActor
                 : undefined;
+        const hasDeliveryOptions = typeof statement.reply === "boolean" || typeof statement.wake === "boolean";
         // An entry is not a message recipient ({§op-methods-op-dispatch}).
         if (Session.#entryPath(statement.target) !== "") {
             if (requestedActor !== undefined) {
@@ -317,7 +318,33 @@ export default class Session extends CoreSchemeAdapterBase {
                     { operation: "send", retryable: false },
                 );
             }
+            if (hasDeliveryOptions) {
+                return Results.failure(
+                    "scheme:session",
+                    "reply-options-unsupported",
+                    400,
+                    "send with reply or wake requires a pathless session://<name> target.",
+                    {},
+                    { operation: "send", retryable: false },
+                );
+            }
             return EntrySend.sendToWorkspaceEntry(statement, core, Session.manifest);
+        }
+        const effectiveReply = statement.reply ?? true;
+        const effectiveWake = statement.wake ?? effectiveReply;
+        if (effectiveReply && !effectiveWake) {
+            return Results.failure(
+                "scheme:session",
+                "wake-required-for-reply",
+                400,
+                "send with wake: false requires reply: false.",
+                {},
+                {
+                    operation: "send",
+                    recovery: 'Write `mcp({ server: "plurnk", tool: "send", arguments: { target: "session://name", text: "...", reply: false } })`.',
+                    retryable: false,
+                },
+            );
         }
         if (requestedActor !== undefined) {
             if (core.writer === "model") {
@@ -381,6 +408,8 @@ export default class Session extends CoreSchemeAdapterBase {
             ...(captured.attachments.length === 0 ? {} : { attachments: captured.attachments }),
             ...(opener === undefined ? {} : { opener }),
             ...(requestedActor === undefined ? {} : { actor: requestedActor }),
+            ...(typeof statement.reply === "boolean" ? { reply: statement.reply } : {}),
+            ...(typeof statement.wake === "boolean" ? { wake: statement.wake } : {}),
         });
         return {
             status: 200,

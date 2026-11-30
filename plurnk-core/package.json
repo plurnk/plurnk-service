@@ -103,7 +103,7 @@
         "@plurnk/plurnk-skills": "3.3.1",
         "@possumtech/sqlrite": "^7.0.0",
         "diff": "^9.0.0",
-        "glob": "^14.0.7",
+        "glob": "^15.0.0",
         "minimatch": "^11.0.9"
     },
     "optionalDependencies": {
@@ -147,7 +147,7 @@
         "@plurnk/plurnk-otel": "1.0.5",
         "@plurnk/plurnk-schemes-http": "3.1.2",
         "@plurnk/plurnk-web": "^5.0.1",
-        "@plurnk/plurnk-xr": "^1.0.0"
+        "@plurnk/plurnk-xr": "^1.0.1"
     },
     "devDependencies": {
         "@modelcontextprotocol/server": "2.4.0",

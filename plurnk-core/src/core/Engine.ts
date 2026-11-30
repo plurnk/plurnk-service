@@ -732,11 +732,26 @@ export default class Engine {
             opened_turn_id: opener?.turnId ?? null, opened_sequence: opener?.sequence ?? null,
         });
         if (appended === undefined) return null;
-        const execHandler = this.#schemes.get("exec");
-        if (execHandler !== undefined && "wakeTurnSettlement" in execHandler && typeof execHandler.wakeTurnSettlement === "function") {
-            execHandler.wakeTurnSettlement(loopId);
+        if (evidence.reply === false) {
+            await this.#db.drain_settle_message_passive.run({ message_id: appended.id });
+        }
+        if (evidence.wake !== false) {
+            const execHandler = this.#schemes.get("exec");
+            if (execHandler !== undefined && "wakeTurnSettlement" in execHandler && typeof execHandler.wakeTurnSettlement === "function") {
+                execHandler.wakeTurnSettlement(loopId);
+            }
         }
         return { loopId, turnSeq, messageId: appended.id };
+    }
+
+    publishPassiveTurn(args: {
+        workspaceId: number;
+        sessionId: number;
+        loopId: number;
+        onDispatch?: (logEntryId: number) => void;
+        onSettled?: (logEntryId: number) => void | Promise<void>;
+    }): Promise<{ turnSeq: number } | undefined> {
+        return this.#withPromptWriteLock(args.loopId, () => this.#turnRunner.publishPassiveTurn(args));
     }
 
     async runLoop(...args: Parameters<LoopDriver["runLoop"]>): ReturnType<LoopDriver["runLoop"]> {

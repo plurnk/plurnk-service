@@ -729,7 +729,9 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         selector?: string;
         childSelector?: string | null;
         proposalPolicy?: ProposalPolicy | null;
-    }): Promise<SchemeResult & { action: "injected_next_turn" | "enqueued_new_loop"; loopId: number; turnSeq?: number }> {
+        reply?: boolean;
+        wake?: boolean;
+    }): Promise<SchemeResult & { action: "injected_next_turn" | "enqueued_new_loop" | "published_passive"; loopId: number; turnSeq?: number }> {
         this.#syncEnvironment();
         return this.#delivery.runLoop(args);
     }

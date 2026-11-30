@@ -96,7 +96,9 @@ export type InjectSessionNotify = (args: {
     opener?: MessageOpener;
     // Optional exterior actor attribution for client/runtime SEND to session://<name> ({§send}, {§message-arrival}).
     actor?: ExteriorActorInput;
-}) => Promise<{ action: "injected_next_turn" | "enqueued_new_loop"; loopId: number; message: string }>;
+    reply?: boolean;
+    wake?: boolean;
+}) => Promise<{ action: "injected_next_turn" | "enqueued_new_loop" | "published_passive"; loopId: number; message: string }>;
 
 // Abort a session's in-flight work by id — the session:// op family's KILL primitive
 // (terminate). The daemon wires this to Daemon.cancelDrain: aborts the session's

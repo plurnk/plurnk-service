@@ -427,12 +427,14 @@ test("{§session-scheme}: all Session names are literal; tilde is not an alias",
         const sessionId = await insertSession(db, workspaceId, null, "actor");
         const loopId = await insertLoop(db, sessionId, 1, "go");
         const turnId = await insertTurn(db, loopId, 1, 102);
+        const clientTurnId = await insertOperationTurn(db, loopId, 2, "client");
         let sequence = 0;
-        const dispatch = (statement: PlurnkStatement) => engine.dispatch({ statement, workspaceId, sessionId, loopId, turnId, sequence: ++sequence, origin: "model" });
+        const dispatch = (statement: PlurnkStatement, origin: "model" | "client" = "model") =>
+            engine.dispatch({ statement, workspaceId, sessionId, loopId, turnId: origin === "client" ? clientTurnId : turnId, sequence: ++sequence, origin });
         assert.equal((await dispatch(spawnedSession("self", "be the literally named session"))).status, 200);
         const named = await db.session_resolve_by_name.get<{ id: number }>({ workspace_id: workspaceId, name: "self" });
         assert.ok(named);
-        assert.equal((await dispatch(sendStmt(sessionPath("actor"), "message the caller"))).status, 200);
+        assert.equal((await dispatch(sendStmt(sessionPath("actor"), "message the caller"), "client")).status, 200);
         assert.equal((await dispatch(sendStmt(sessionPath("self"), "message the named session"))).status, 200);
         assert.deepEqual(calls.slice(1).map(({ sessionId: id }) => id), [sessionId, named.id]);
         assert.equal((await dispatch(sendStmt(sessionPath("~"), "no alias"))).status, 404);

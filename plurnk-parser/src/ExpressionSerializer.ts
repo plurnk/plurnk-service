@@ -217,6 +217,8 @@ export const toMcpCall = (statement: PlurnkStatement): McpToolCallPayload => {
             } else if (statement.actor !== undefined && statement.actor !== null && typeof statement.actor === "object") {
                 args.actor = statement.actor;
             }
+            if (typeof statement.reply === "boolean") args.reply = statement.reply;
+            if (typeof statement.wake === "boolean") args.wake = statement.wake;
             if (statement.headers !== null) args.headers = statement.headers;
             if (statement.attachments !== null) args.attachments = statement.attachments;
             if (statement.body !== null && statement.body.raw.length > 0) args.text = statement.body.raw;

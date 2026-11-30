@@ -15,6 +15,7 @@ import {
 } from "@plurnk/plurnk-contracts";
 import { Knob } from "@plurnk/plurnk-meta";
 import { aggregateProviderAccounting, type ProviderSpec } from "@plurnk/plurnk-providers";
+import AdministrativeLoop from "../core/AdministrativeLoop.ts";
 import type { MessageOpener, WakeSessionPayload } from "../core/ChannelWrite.ts";
 import type { Db } from "../core/Db.ts";
 import type Engine from "../core/Engine.ts";
@@ -27,6 +28,7 @@ import WorkspaceConfig from "../core/WorkspaceConfig.ts";
 import { LOOP_TERMINALS, recordCounter } from "../observe/metrics.ts";
 import { observed } from "../observe/spans.ts";
 import { daemonFailure } from "./daemon-results.ts";
+import Envelope from "./envelope.ts";
 import { routeForSpec } from "./model-route.ts";
 import NotificationsEndpoint from "./NotificationsEndpoint.ts";
 
@@ -71,10 +73,12 @@ export type DrainInjectionArgs = {
     openPaths?: string[];
     // {§loop-completion} — the session's own operation that sends the message.
     opener?: MessageOpener;
+    reply?: boolean;
+    wake?: boolean;
 };
 
 export type AdmittedDelivery = {
-    action: "injected_next_turn" | "enqueued_new_loop";
+    action: "injected_next_turn" | "enqueued_new_loop" | "published_passive";
     loopId: number;
     messageId: number;
     turnSeq?: number;
@@ -110,7 +114,7 @@ export type DrainEngine = Pick<
     | "cancelSubscription"
     | "subscriptionConcluded"
     | "reapLoopStreams"
-> & Partial<Pick<Engine, "cancelRehydratedProposalsForLoops">>;
+> & Partial<Pick<Engine, "cancelRehydratedProposalsForLoops" | "publishPassiveTurn">>;
 
 export type EmitEvent = <E extends DaemonNotificationEvent>(
     workspaceId: number,
@@ -365,6 +369,7 @@ export default class SessionProcess {
         return this.#enqueueControl(async () => {
             if (!this.#isAcceptingWork()) throw new Error("The daemon is not accepting work.");
             const { workspaceId, prompt } = args;
+            const isPassive = args.wake === false;
             const resolvePolicy = async (activeLoopId: number | undefined): Promise<DrainPolicyResolution> => {
                 if (args.resolvePolicy !== undefined) return args.resolvePolicy({ activeLoopId });
                 if (args.providerSpec === undefined || args.effort === undefined) {
@@ -376,10 +381,15 @@ export default class SessionProcess {
                     childProviderSpec: args.childProviderSpec ?? null,
                 };
             };
-            const active = await this.#db.drain_message_recipient.get<{ id: number }>({
-                session_id: this.sessionId,
-                loop_id: args.loopId ?? null,
-            });
+            const active = await (isPassive
+                ? this.#db.drain_passive_message_recipient.get<{ id: number; sequence: number; status: number }>({
+                    session_id: this.sessionId,
+                    loop_id: args.loopId ?? null,
+                })
+                : this.#db.drain_message_recipient.get<{ id: number; sequence: number; status: number }>({
+                    session_id: this.sessionId,
+                    loop_id: args.loopId ?? null,
+                }));
             if (active === undefined && args.loopId !== undefined) {
                 throw new OperationFailureError(Results.failure(
                     "daemon:admission",
@@ -395,7 +405,9 @@ export default class SessionProcess {
                     active.id,
                     args.turnCeiling?.source === "explicit" ? args.turnCeiling.effective : undefined,
                 );
-                await resolvePolicy(active.id);
+                if (!isPassive || args.resolvePolicy !== undefined || (args.providerSpec !== undefined && args.effort !== undefined)) {
+                    await resolvePolicy(active.id);
+                }
                 const result = await this.#engine.injectIntoLoop(
                     active.id,
                     prompt,
@@ -411,6 +423,28 @@ export default class SessionProcess {
                             loop_id: result.loopId,
                             proposal_policy: args.proposalPolicy,
                         });
+                    }
+                    if (isPassive) {
+                        if (active.status === 202) {
+                            const published = await this.#engine.publishPassiveTurn?.({
+                                workspaceId,
+                                sessionId: this.sessionId,
+                                loopId: result.loopId,
+                                onSettled: (id) => this.#emitLogEntry(workspaceId, id),
+                            });
+                            return {
+                                action: "published_passive",
+                                loopId: result.loopId,
+                                messageId: result.messageId,
+                                ...(published === undefined ? {} : { turnSeq: published.turnSeq }),
+                            };
+                        }
+                        return {
+                            action: "injected_next_turn",
+                            loopId: result.loopId,
+                            messageId: result.messageId,
+                            turnSeq: result.turnSeq,
+                        };
                     }
                     await this.#wakeLoopLocked(workspaceId, result.loopId);
                     return {
@@ -429,6 +463,53 @@ export default class SessionProcess {
                         {},
                         { loopId: args.loopId, sessionId: this.sessionId, retryable: false },
                     ));
+                }
+            }
+            if (isPassive) {
+                if (args.resolvePolicy !== undefined) {
+                    await args.resolvePolicy({ activeLoopId: undefined });
+                }
+                const adminLoop = await AdministrativeLoop.open(this.#db, this.sessionId, args.source);
+                try {
+                    const injected = await this.#engine.injectIntoLoop(
+                        adminLoop.id,
+                        prompt,
+                        args.openPaths ?? [],
+                        args.source,
+                        args.evidence,
+                        args.messageAddress,
+                        args.opener,
+                    );
+                    if (injected === null) {
+                        throw new Error("admitDelivery: passive message enqueue returned no row");
+                    }
+                    const published = await this.#engine.publishPassiveTurn?.({
+                        workspaceId,
+                        sessionId: this.sessionId,
+                        loopId: adminLoop.id,
+                        onSettled: (id) => this.#emitLogEntry(workspaceId, id),
+                    });
+                    await Envelope.closeClientLoop(this.#db, adminLoop.id, { status: 200 });
+                    return {
+                        action: "published_passive",
+                        loopId: adminLoop.id,
+                        messageId: injected.messageId,
+                        ...(published === undefined ? {} : { turnSeq: published.turnSeq }),
+                    };
+                } catch (cause) {
+                    const detail = ErrorDetail.preview(cause);
+                    const failure = cause instanceof OperationFailureError
+                        ? cause.result
+                        : Results.failure(
+                            "daemon:admission",
+                            "passive-publish-failed",
+                            500,
+                            detail.length > 0 ? detail : "Passive message publication failed.",
+                            {},
+                            { retryable: false },
+                        );
+                    await Envelope.closeClientLoop(this.#db, adminLoop.id, failure).catch(() => {});
+                    throw cause;
                 }
             }
             const freshPolicy = await resolvePolicy(undefined);
@@ -749,7 +830,13 @@ export default class SessionProcess {
             if (this.#isAcceptingWork()) {
                 this.#reconcileTimersFromWaits(workspaceId, systemPrompt, waits);
             }
-            const unpublished = await this.#db.drain_unpublished_messages_for_loop.get<{ id: number }>({
+            await this.#engine.publishPassiveTurn?.({
+                workspaceId,
+                sessionId: this.sessionId,
+                loopId,
+                onSettled: (id) => this.#emitLogEntry(workspaceId, id),
+            });
+            const unpublished = await this.#db.drain_has_unpublished_waking_messages.get<{ pending: number }>({
                 loop_id: loopId,
             });
             if (unpublished !== undefined) {
@@ -784,6 +871,12 @@ export default class SessionProcess {
     ): Promise<DrainLoopResult> {
         this.#settlingCount++;
         try {
+            await this.#engine.publishPassiveTurn?.({
+                workspaceId,
+                sessionId: this.sessionId,
+                loopId,
+                onSettled: (id) => this.#emitLogEntry(workspaceId, id),
+            });
             const cancelled = await this.#lifecycle.cancelled(loopId);
             if (!cancelled) {
                 await this.#reapLoop(loopId);
@@ -1247,6 +1340,9 @@ export default class SessionProcess {
             opened_sequence: args.opener?.sequence ?? null,
         });
         if (seeded === undefined) throw new Error("enqueueFreshLoop: message enqueue returned no row");
+        if (args.evidence?.reply === false) {
+            await this.#db.drain_settle_message_passive.run({ message_id: seeded.id });
+        }
         return { loopId: loopRow.id, messageId: seeded.id };
     }
 

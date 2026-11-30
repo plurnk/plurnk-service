@@ -542,7 +542,7 @@ export const FORK_DELEGATION_KEYS: ReadonlySet<string> = new Set([
 
 export const SEND_KEYS: ReadonlySet<string> = new Set([
     "target", "targets", "to", "recipient", "recipients", "path", "paths", "uri", "uris", "resource", "resources", "session",
-    "actor", "headers", "attachments", "text", "content", "body", "message", "json", "aside",
+    "actor", "reply", "wake", "headers", "attachments", "text", "content", "body", "message", "json", "aside",
 ]);
 
 export const CONCLUSION_KEYS: ReadonlySet<string> = new Set([
@@ -654,6 +654,44 @@ export const toRemote = (value: unknown, pos: Position): boolean | null => {
             'Write `remote: true`.');
     }
     return value;
+};
+
+export const toSendDeliveryOptions = (
+    record: Readonly<Record<string, unknown>>,
+    pos: Position,
+): { readonly reply?: boolean; readonly wake?: boolean } => {
+    let reply: boolean | undefined;
+    if (record.reply !== undefined && record.reply !== null) {
+        if (typeof record.reply !== "boolean") {
+            throw new PlurnkParseError(
+                pos.line,
+                pos.column,
+                "visitor",
+                "`reply` must be a boolean.",
+                "error",
+                "Write `reply: false` or `reply: true`, or omit `reply`.",
+            );
+        }
+        reply = record.reply;
+    }
+    let wake: boolean | undefined;
+    if (record.wake !== undefined && record.wake !== null) {
+        if (typeof record.wake !== "boolean") {
+            throw new PlurnkParseError(
+                pos.line,
+                pos.column,
+                "visitor",
+                "`wake` must be a boolean.",
+                "error",
+                "Write `wake: false` or `wake: true`, or omit `wake`.",
+            );
+        }
+        wake = record.wake;
+    }
+    return {
+        ...(reply === undefined ? {} : { reply }),
+        ...(wake === undefined ? {} : { wake }),
+    };
 };
 
 const ACTOR_RECOVERY =

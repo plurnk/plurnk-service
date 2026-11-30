@@ -22,6 +22,8 @@ export interface MessageEvidence {
     readonly attachments?: readonly MessageResourceReceipt[];
     readonly actor?: ExteriorActorProfile;
     readonly actorPrefix?: string;
+    readonly reply?: boolean;
+    readonly wake?: boolean;
 }
 
 export interface ApplicationMessage {

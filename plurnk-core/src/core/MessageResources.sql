@@ -66,7 +66,8 @@ SELECT count(*) AS count FROM unanswered_messages WHERE loop_id = $loop_id;
 -- {§message-completion}: any completed request wins; all-cancelled is cancellation.
 SELECT CASE WHEN COUNT(*) > 0 AND MIN(c.status) = 499 THEN 499 ELSE 200 END AS status
 FROM message_completions c JOIN loop_messages m ON m.id = c.message_id
-WHERE m.loop_id = $loop_id;
+WHERE m.loop_id = $loop_id
+  AND COALESCE(json_extract(m.evidence, '$.reply'), 1) != 0;
 
 -- PREP: message_complete_turn_on_wait
 -- {§loop-completion} {§message-completion}: a turn with a resolved reply send and an idle wait
