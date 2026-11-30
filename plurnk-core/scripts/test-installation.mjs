@@ -495,6 +495,7 @@ writeFileSync(packedSkillScript, [
 ].join("\n"));
 const packedSkillDb = resolve(sandbox, "packed-skills.db");
 const skillBoot = await bootStart({ PLURNK_SERVICE_DB_PATH: packedSkillDb }, async (address) => {
+    const xrRes = await fetch(`${new URL(address).origin}/xr/`);
     const primary = await acpAction(address, "workspace.create", { projectRoot: packedSkillProject });
     await acpAction(address, "workspace.create", { name: "packed-dormant-two" });
     await acpAction(address, "workspace.create", { name: "packed-dormant-three" });
@@ -532,6 +533,7 @@ const skillBoot = await bootStart({ PLURNK_SERVICE_DB_PATH: packedSkillDb }, asy
         text: `plurnk.read(${JSON.stringify({ path: anchorTarget })})`,
     }, anchorWorkspace.workspaceName)).results[0];
     return {
+        xrStatus: xrRes.status,
         primary,
         sourceLookup,
         sourceRead,
@@ -547,6 +549,10 @@ const skillBoot = await bootStart({ PLURNK_SERVICE_DB_PATH: packedSkillDb }, asy
 ok(
     skillBoot.listening === true && skillBoot.probeError === undefined,
     "the packed ACP workspace bootstrap accepts a conventional project skill without a provider",
+);
+ok(
+    skillBoot.probeResult?.xrStatus === 200,
+    "standard install mounts @plurnk/plurnk-xr at `/xr/` by default ({§bundled-set})",
 );
 // {§op-shapes}: an authored READ is never rewritten into a FIND — a matcher
 // selects the region and the READ renders it. The survey of paths is FIND, and only FIND.
@@ -864,6 +870,7 @@ try {
     const leanMods = resolve(leanSandbox, "node_modules", "@plurnk");
     for (const omitted of [
         "plurnk-web",
+        "plurnk-xr",
         "plurnk-otel",
         "plurnk-schemes-http",
         "plurnk-execs-common",
@@ -910,6 +917,7 @@ try {
             void (async () => {
                 const origin = new URL(address).origin;
                 const rootRes = await fetch(`${origin}/`);
+                const xrRes = await fetch(`${origin}/xr/`);
                 const ws = await acpAction(address, "workspace.create", { name: "lean-workspace" });
                 await acpAction(address, "op.exec", {
                     text: 'plurnk.edit({"path":"workspace:///lean.md","content":"lean kernel works"})',
@@ -923,7 +931,7 @@ try {
                 const readHttpsDoc = (await acpAction(address, "op.exec", {
                     text: 'plurnk.read({"path":"skill://plurnk/https.md","range":"1,-1"})',
                 }, ws.workspaceName)).results[0];
-                return { rootStatus: rootRes.status, readLean, readSkill, readHttpsDoc };
+                return { rootStatus: rootRes.status, xrStatus: xrRes.status, readLean, readSkill, readHttpsDoc };
             })().then(
                 (value) => { probeResult = value; child.kill("SIGTERM"); },
                 (cause) => { probeError = cause; child.kill("SIGTERM"); },
@@ -937,11 +945,12 @@ try {
         leanBoot.listening === true
             && leanBoot.probeError === undefined
             && leanBoot.probeResult?.rootStatus === 404
+            && leanBoot.probeResult?.xrStatus === 404
             && leanBoot.probeResult?.readLean?.status === 200
             && leanBoot.probeResult?.readLean?.content === "lean kernel works"
             && leanBoot.probeResult?.readSkill?.status === 200
             && leanBoot.probeResult?.readHttpsDoc?.status === 404,
-        "a --omit=optional install boots cleanly, returns 404 at `/`, serves ACP + VM channels, and omits https.md from skill://plurnk ({§bundled-set})",
+        "a --omit=optional install boots cleanly, returns 404 at `/` and `/xr/`, serves ACP + VM channels, and omits https.md from skill://plurnk ({§bundled-set})",
     );
     if (leanBoot.probeError !== undefined) console.error(leanBoot.probeError);
 } finally {
