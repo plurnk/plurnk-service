@@ -4,8 +4,14 @@ import Engine from "../../src/core/Engine.ts";
 import SchemeRegistry from "../../src/core/SchemeRegistry.ts";
 import LogEntryProjection from "../../src/core/LogEntryProjection.ts";
 import SessionOverview from "../../src/server/SessionOverview.ts";
+import NotificationsEndpoint from "../../src/server/NotificationsEndpoint.ts";
 import { PlurnkParser } from "@plurnk/plurnk-parser";
-import { type Notice } from "@plurnk/plurnk-contracts";
+import {
+    hydrateWatchState,
+    projectWatchOverview,
+    reduceWatchNotification,
+    type Notice,
+} from "@plurnk/plurnk-contracts";
 import { Mock, type MockResponse, ModelProvider } from "@plurnk/plurnk-providers";
 import { DEFAULT_MIMETYPES } from "./_scheme.ts";
 import { insertLoop, insertSession, insertWorkspace, openMigrated, seedEntryWithChannel } from "./_db.ts";
@@ -807,13 +813,21 @@ test("{§message-completion} {§application-session-observation} a session's lat
     assert.deepEqual([cancelled?.completion, cancelled?.excerpt], [499, "Stopped: the"], "a cancelling reply finishes too");
     assert.ok((cancelled?.id ?? 0) > (answered?.id ?? 0));
     await run(alice, await ask(4), said("await plurnk.done({});", "await plurnk.done({\"text\":\"Speech after the completion.\"});"));
-    const empty = await replyOf(alice);
-    assert.deepEqual([empty?.completion, empty?.excerpt, empty?.continued], [200, "", false],
-        "an empty completion is the latest finished reply, and speech that completed nothing never replaces it");
-    await run(alice, await ask(5), said("await plurnk.done({\"target\":\"acp://operator/threads/alice/messages/missing\",\"text\":\"Lost.\"});"));
-    assert.equal((await replyOf(alice))?.id, empty?.id, "a failed delivery finishes nothing");
+    assert.equal(
+        (await replyOf(alice))?.id,
+        cancelled?.id,
+        "neither a silent empty completion nor speech after completion replaces an earlier finished reply",
+    );
+    await run(alice, await ask(5, "session://peer"), said("await plurnk.done({\"text\":\"Lateral peer answer.\"});"));
+    assert.equal(
+        (await replyOf(alice))?.id,
+        cancelled?.id,
+        "a lateral peer-only completion never replaces the session's exterior finished reply",
+    );
+    await run(alice, await ask(6), said("await plurnk.done({\"target\":\"acp://operator/threads/alice/messages/missing\",\"text\":\"Lost.\"});"));
+    assert.equal((await replyOf(alice))?.id, cancelled?.id, "a failed delivery finishes nothing");
     // {§loop-completion}: a message another session sent, left open by a loop that ended.
-    const abandoned = await ask(6, "session://boss");
+    const abandoned = await ask(7, "session://boss");
     await db.test_set_loop_status.run({
         id: abandoned,
         status: 499,
@@ -837,13 +851,15 @@ test("{§message-completion} {§application-session-observation} a session's lat
         "loops_settle_mailbox_on_terminate settles the unanswered message 499 with response_id = NULL",
     );
     const after = await placeOf(alice);
-    assert.equal(after?.reply?.id, empty?.id, "response-less 'DOWN' 499 settlement is not the model's reply");
+    assert.equal(after?.reply?.id, cancelled?.id, "response-less 'DOWN' 499 settlement is not the model's reply");
     assert.notEqual(after?.lifecycle, "completed", "the lifecycle is the newest loop's, whatever the latest reply");
 
     const scout = await insertSession(db, workspaceId, alice, "scout");
-    await run(scout, await insertLoop(db, scout, 1, "Scout the field."), said("await plurnk.done({\"text\":\"Scouted.\"});"));
-    assert.deepEqual([(await replyOf(scout))?.excerpt, (await replyOf(alice))?.id], ["Scouted.", empty?.id], "a child's reply is the child's");
-    await run(alice, await ask(7), said("await plurnk.fork({\"target\":\"session://twin\",\"prompt\":\"Carry on from here.\"});"));
+    const scoutLoop = await insertLoop(db, scout, 1);
+    await engine.injectIntoLoop(scoutLoop, "Scout the field.", [], "session://alice");
+    await run(scout, scoutLoop, said("await plurnk.done({\"text\":\"Scouted.\"});"));
+    assert.deepEqual([(await replyOf(scout))?.excerpt, (await replyOf(alice))?.id], ["Scouted.", cancelled?.id], "a delegated child's answer to its parent is the child's reply");
+    await run(alice, await ask(8), said("await plurnk.fork({\"target\":\"session://twin\",\"prompt\":\"Carry on from here.\"});"));
     const twin = (await read()).sessions.find(({ name }) => name === "twin");
     assert.deepEqual([twin?.kind, twin?.reply], ["fork", null], "a fork's copied history holds no reply of its own");
     await insertSession(db, workspaceId, null, `_bookkeeping-${crypto.randomUUID()}`, "_plurnk");
@@ -906,4 +922,321 @@ test("{§message-completion} {§application-session-observation} a session's lat
     assert.deepEqual([gated.sessions.map(({ id, gates }) => [id, gates]), gated.omitted], [[[scout, 0], [alice, 0], [dormant, 2], [twinId, 0]], 0],
         "the first in order, and every active or gated place, with its gates");
 });
+});
+
+describe("self-session-send-reno-and-watch-reply", () => {
+    test("{§op-methods-op-dispatch} {§parse-recovery} {§message-completion}: model self-session SEND normalizes to canonical DONE when concluding or targetless SEND alongside sibling work, while ambiguous or empty forms fail cleanly (#1614)", async (approvalContext) => {
+        serverProposals(approvalContext, "accept");
+        const mock = new Mock({
+            contextWindow: 32_768,
+            responses: [
+                // Loop 1: single Open Message + companion note + self-session send -> canonical DONE in 1 turn
+                mcpMockTurn(
+                    'await plurnk.note({"text":"Checked context."});\n\n' +
+                        'await plurnk.send({"target":"session://chat","text":"Direct self-send answer."});',
+                ),
+                // Loop 2, Turn 1: sibling read + self-session send -> canonical targetless SEND (leaves Open Message open)
+                mcpMockTurn(
+                    'await plurnk.read({"path":"skill://plurnk/session.md","range":"1,5"});\n\n' +
+                        'await plurnk.send({"target":"session://chat","text":"Checking session reference..."});',
+                ),
+                // Loop 2, Turn 2: conclude after reading
+                mcpMockTurn('await plurnk.done({"text":"Finished after reading."});'),
+                // Loop 3, Turn 1: two Open Messages (alice + bob) -> self-session send RENOs to targetless DONE (400 send-target-required)
+                mcpMockTurn('await plurnk.send({"target":"session://chat","text":"Ambiguous reply."});'),
+                // Loop 3, Turn 2: empty self-send has no payload -> stays SEND and fails 422 message-empty
+                mcpMockTurn('await plurnk.send({"target":"session://chat","text":""});'),
+                // Loop 3, Turn 3: resolve both explicitly
+                mcpMockTurn(
+                    'await plurnk.done({"target":"message://chat/alice_00","text":"For Alice."});\n\n' +
+                        'await plurnk.done({"target":"message://chat/bob_00","text":"For Bob."});',
+                ),
+            ],
+        });
+
+        await withDaemon(mock, async (db, daemon, addr) => {
+            const ws = await connect(addr);
+            try {
+                const workspace = await rpcCall(ws, 1, "workspace.create", { name: "self-send-reno" });
+                const workspaceId = (workspace.result as { id: number }).id;
+                const { sessionId } = await daemon.createSession({ workspaceId, name: "chat" });
+                const { sessionId: observerId } = await daemon.createSession({ workspaceId, name: "observer" });
+
+                const repliedEvents: Array<{ sessionId: number; loopSeq: number; excerpt: string }> = [];
+                const unsub = daemon.subscribeToEvents((_wsId, method, params) => {
+                    if (method === "session/replied") {
+                        const p = params as { sessionId: number; loopSeq: number; reply: { excerpt: string } };
+                        repliedEvents.push({ sessionId: p.sessionId, loopSeq: p.loopSeq, excerpt: p.reply.excerpt });
+                    }
+                });
+
+                try {
+                    const engine = new Engine({
+                        db,
+                        schemes: new SchemeRegistry(),
+                        mimetypes: DEFAULT_MIMETYPES,
+                        injectSession: async ({ sessionId: targetId, prompt }) => ({
+                            action: "enqueued_new_loop",
+                            loopId: targetId,
+                            message: `message://chat/${prompt.length}`,
+                        }),
+                    });
+                    // 1. Single Open Message + self-session send -> 1-turn DONE
+                    const loop1 = await runLoopToTerminal(ws, 2, {
+                        workspaceId,
+                        sessionId,
+                        prompt: "Hello there!",
+                        source: "acp://hazool17/sessions/1%23chat/messages/m1",
+                        actor: { id: "tg:101", handle: "hazool17" },
+                    });
+                    assert.equal(loop1.finalStatus, 200, "self-session send with 1 open message concludes 200 in 1 turn");
+                    assert.equal((await daemon.readOpenMessages({ workspaceId, sessionId })).length, 0);
+
+                    const logs1 = await daemon.readLog({ workspaceId, sessionId, loopSeq: 1 });
+                    const doneRow1 = logs1.find((row) => row.origin === "model" && row.op === "done");
+                    assert.ok(doneRow1 !== undefined, "committed log entry is canonical done");
+                    assert.equal(
+                        logs1.some((row) => row.origin === "model" && row.op === "send"),
+                        false,
+                        "no self-injected send row was recorded",
+                    );
+                    const ops1 = await clientRead(engine, db, {
+                        workspaceId,
+                        sessionId: observerId,
+                        statement: statement(`await plurnk.read({"path":"ops://chat/1/${doneRow1.turnSeq}"});`),
+                    });
+                    assert.equal(ops1.status, 200);
+                    assert.ok("content" in ops1);
+                    assert.match(String(ops1.content), /plurnk\.done\(\{"text":"Direct self-send answer\."\}\)/u);
+                    assert.doesNotMatch(String(ops1.content), /session:\/\/chat/u);
+                    assert.deepEqual(repliedEvents, [
+                        { sessionId, loopSeq: 1, excerpt: "Direct self-send answer." },
+                    ]);
+
+                    // 2. Sibling read + self-session send -> targetless progress SEND, then DONE on turn 2
+                    const loop2 = await runLoopToTerminal(ws, 3, {
+                        workspaceId,
+                        sessionId,
+                        prompt: "Read the reference first.",
+                        source: "acp://hazool17/sessions/1%23chat/messages/m2",
+                        actor: { id: "tg:101", handle: "hazool17" },
+                    });
+                    assert.equal(loop2.finalStatus, 200);
+                    const logs2 = await daemon.readLog({ workspaceId, sessionId, loopSeq: 2 });
+                    const sendRow2 = logs2.find((row) => row.origin === "model" && row.op === "send");
+                    assert.ok(sendRow2 !== undefined, "sibling read kept self-send as canonical targetless send");
+                    const ops2Turn1 = await clientRead(engine, db, {
+                        workspaceId,
+                        sessionId: observerId,
+                        statement: statement(`await plurnk.read({"path":"ops://chat/2/${sendRow2.turnSeq}"});`),
+                    });
+                    assert.equal(ops2Turn1.status, 200);
+                    assert.ok("content" in ops2Turn1);
+                    assert.match(String(ops2Turn1.content), /plurnk\.send\(\{"text":"Checking session reference\.\.\."\}\)/u);
+                    assert.doesNotMatch(String(ops2Turn1.content), /session:\/\/chat/u);
+
+                    // 3. Two Open Messages (alice + bob) -> targetless DONE fails 400 send-target-required with done recovery; empty self-send fails 422 message-empty
+                    const loop3Id = await insertLoop(db, sessionId, 3);
+                    await engine.injectIntoLoop(loop3Id, "Question from Alice.", [], "acp://alice/messages/a1", {
+                        actor: { id: "tg:201", handle: "alice" },
+                    });
+                    await engine.injectIntoLoop(loop3Id, "Question from Bob.", [], "acp://bob/messages/b1", {
+                        actor: { id: "tg:202", handle: "bob" },
+                    });
+                    const loop3Res = await engine.runLoop({
+                        provider: mock,
+                        workspaceId,
+                        sessionId,
+                        loopId: loop3Id,
+                        maxTurns: 5,
+                        messages: [],
+                    });
+                    assert.equal(loop3Res.result.status, 200);
+                    const logs3 = await daemon.readLog({ workspaceId, sessionId, loopSeq: 3 });
+                    const ambiguousDone = logs3.find((row) => row.origin === "model" && row.op === "done" && row.statusRx === 400);
+                    assert.ok(ambiguousDone !== undefined, "ambiguous self-send normalized to done and failed 400 send-target-required");
+                    assert.match(JSON.stringify(ambiguousDone.rx), /send-target-required/u);
+                    assert.match(JSON.stringify(ambiguousDone.rx), /message:\/\/chat\/alice_00/u);
+                    assert.match(JSON.stringify(ambiguousDone.rx), /message:\/\/chat\/bob_00/u);
+                    const emptySend = logs3.find((row) => row.origin === "model" && row.op === "send" && row.statusRx === 422);
+                    assert.ok(emptySend !== undefined, "empty self-send stayed send and failed 422 message-empty");
+                } finally {
+                    unsub();
+                }
+            } finally {
+                ws.close();
+            }
+        });
+    });
+
+    test("{§message-completion} {§application-session-observation} {§notifications}: silent DONE and lateral peer completions suppress Watch session/replied while delegated child conclusions emit and WatchStore stays homomorphic (#1614)", async (approvalContext) => {
+        serverProposals(approvalContext, "accept");
+        const mock = new Mock({
+            contextWindow: 32_768,
+            responses: [
+                // 1. Exterior prompt on chat -> spoken DONE ("Initial exterior answer.")
+                makeMockResponse('await plurnk.done({"text":"Initial exterior answer."});', 10),
+                // 2. Follow-up exterior prompt on chat -> silent DONE ({ text: "" })
+                makeMockResponse('await plurnk.done({"text":""});', 10),
+                // 3. Peer session sends lateral message to chat, then parks waiting for reply
+                makeMockResponse(
+                    'await plurnk.send({"target":"session://chat","text":"Lateral peer question?"});\n\n' +
+                        'await plurnk.wait({});',
+                    10,
+                ),
+                // 4. chat answers lateral peer message via DONE ("Lateral answer to peer.")
+                makeMockResponse('await plurnk.done({"text":"Lateral answer to peer."});', 10),
+                // 5. Peer receives chat's reply and concludes its own exterior prompt ("Peer report.")
+                makeMockResponse('await plurnk.done({"text":"Peer report."});', 10),
+                // 6. chat spawns delegated child worker via work and waits
+                makeMockResponse(
+                    'await plurnk.work({"target":"session://worker","prompt":"Summarize findings."});\n\n' +
+                        'await plurnk.wait({});',
+                    10,
+                ),
+                // 7. worker concludes its parent-delegated task ("Worker summary.")
+                makeMockResponse('await plurnk.done({"text":"Worker summary."});', 10),
+                // 8. chat finishes after worker concludes ("Final exterior synthesis.")
+                makeMockResponse('await plurnk.done({"text":"Final exterior synthesis."});', 10),
+            ],
+        });
+
+        await withDaemon(mock, async (_db, daemon, addr) => {
+            const ws = await connect(addr);
+            try {
+                const workspace = await rpcCall(ws, 1, "workspace.create", { name: "watch-reply-hygiene" });
+                const workspaceId = (workspace.result as { id: number }).id;
+                const chat = await daemon.createSession({ workspaceId, name: "chat" });
+                const peer = await daemon.createSession({ workspaceId, name: "peer" });
+
+                const initialOverview = await daemon.readSessionOverview({
+                    workspaceId,
+                    limit: NotificationsEndpoint.sessionsLimit(),
+                    excerptChars: NotificationsEndpoint.excerptChars(),
+                });
+                let watch = hydrateWatchState({
+                    ...initialOverview,
+                    epoch: daemon.notificationEpoch,
+                });
+                const repliedNotifications: Array<{ sessionId: number; excerpt: string }> = [];
+                const unsub = daemon.subscribeToEvents((eventWorkspaceId, method, params, notification) => {
+                    if (eventWorkspaceId === workspaceId && notification !== undefined) {
+                        const reduced = reduceWatchNotification(watch, notification);
+                        assert.equal(reduced.resyncRequired, false);
+                        watch = reduced.state;
+                    }
+                    if (method === "session/replied") {
+                        const p = params as { sessionId: number; reply: { excerpt: string } };
+                        repliedNotifications.push({ sessionId: p.sessionId, excerpt: p.reply.excerpt });
+                    }
+                });
+
+                const assertHomomorphic = async (label: string) => {
+                    const projected = projectWatchOverview(watch, {
+                        limit: NotificationsEndpoint.sessionsLimit(),
+                    });
+                    const dbOverview = await daemon.readSessionOverview({
+                        workspaceId,
+                        limit: NotificationsEndpoint.sessionsLimit(),
+                        excerptChars: NotificationsEndpoint.excerptChars(),
+                    });
+                    assert.deepEqual(projected, dbOverview, `WatchStore === readSessionOverview (${label})`);
+                    return dbOverview;
+                };
+
+                try {
+                    // Step 1: Exterior spoken reply on chat
+                    assert.equal(
+                        (await runLoopToTerminal(ws, 2, {
+                            workspaceId,
+                            sessionId: chat.sessionId,
+                            prompt: "Give an exterior answer.",
+                            source: "acp://owner/messages/1",
+                        })).finalStatus,
+                        200,
+                    );
+                    await assertHomomorphic("after exterior spoken reply");
+                    assert.deepEqual(repliedNotifications, [
+                        { sessionId: chat.sessionId, excerpt: "Initial exterior answer." },
+                    ]);
+
+                    // Step 2: Silent done({ text: "" }) on chat -> zero new session/replied, preserves "Initial exterior answer."
+                    assert.equal(
+                        (await runLoopToTerminal(ws, 3, {
+                            workspaceId,
+                            sessionId: chat.sessionId,
+                            prompt: "Just overheard chatter.",
+                            source: "acp://chatter/messages/2",
+                        })).finalStatus,
+                        200,
+                    );
+                    const afterSilent = await assertHomomorphic("after silent done");
+                    assert.equal(
+                        afterSilent.sessions.find((s) => s.id === chat.sessionId)?.reply?.excerpt,
+                        "Initial exterior answer.",
+                        "silent done preserves prior exterior reply in overview",
+                    );
+                    assert.equal(repliedNotifications.length, 1, "silent done emits zero session/replied");
+
+                    // Step 3-5: Lateral peer -> chat -> peer
+                    assert.equal(
+                        (await runLoopToTerminal(ws, 4, {
+                            workspaceId,
+                            sessionId: peer.sessionId,
+                            prompt: "Ask chat laterally.",
+                            source: "acp://owner/messages/3",
+                        })).finalStatus,
+                        200,
+                    );
+                    const afterLateral = await assertHomomorphic("after lateral peer exchange");
+                    assert.equal(
+                        afterLateral.sessions.find((s) => s.id === chat.sessionId)?.reply?.excerpt,
+                        "Initial exterior answer.",
+                        "lateral peer completion does not overwrite chat's exterior reply",
+                    );
+                    assert.equal(
+                        afterLateral.sessions.find((s) => s.id === peer.sessionId)?.reply?.excerpt,
+                        "Peer report.",
+                    );
+                    assert.deepEqual(
+                        repliedNotifications,
+                        [
+                            { sessionId: chat.sessionId, excerpt: "Initial exterior answer." },
+                            { sessionId: peer.sessionId, excerpt: "Peer report." },
+                        ],
+                        "lateral reply on chat stayed off Watch session/replied while peer's exterior conclusion emitted",
+                    );
+
+                    // Step 6-8: Parent-delegated work child -> worker's conclusion DOES emit session/replied and populate worker.reply
+                    assert.equal(
+                        (await runLoopToTerminal(ws, 5, {
+                            workspaceId,
+                            sessionId: chat.sessionId,
+                            prompt: "Delegate to worker.",
+                            source: "acp://owner/messages/4",
+                        })).finalStatus,
+                        200,
+                    );
+                    const afterDelegation = await assertHomomorphic("after delegated child conclusion");
+                    const workerOverview = afterDelegation.sessions.find((s) => s.name === "worker");
+                    assert.equal(
+                        workerOverview?.reply?.excerpt,
+                        "Worker summary.",
+                        "parent-delegated child conclusion populates worker.reply",
+                    );
+                    assert.equal(
+                        afterDelegation.sessions.find((s) => s.id === chat.sessionId)?.reply?.excerpt,
+                        "Final exterior synthesis.",
+                    );
+                    assert.equal(repliedNotifications.length, 4);
+                    assert.equal(repliedNotifications[2]?.excerpt, "Worker summary.");
+                    assert.equal(repliedNotifications[3]?.excerpt, "Final exterior synthesis.");
+                } finally {
+                    unsub();
+                }
+            } finally {
+                ws.close();
+            }
+        });
+    });
 });

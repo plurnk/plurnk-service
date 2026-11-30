@@ -14,6 +14,7 @@ import type ClientInteractions from "./ClientInteractions.ts";
 import type { AppliedProposalResolution, ProposalSettlement } from "./ProposalLifecycle.ts";
 import { foldAuthorityIntoPath, renderAddress, renderTarget, schemeNameOf } from "./plurnk-uri.ts";
 import SessionName from "./SessionName.ts";
+import SessionControlAddress from "./SessionControlAddress.ts";
 import Namespace from "./namespace.ts";
 import FileAddress from "./FileAddress.ts";
 import type { WriterTier, PlurnkSchemeContext } from "./scheme-types.ts";
@@ -416,18 +417,106 @@ export default class Dispatcher {
         return true;
     }
 
+    static #isSelfSessionSendCandidate(statement: PlurnkStatement): statement is SendStatement {
+        if (isExecution(statement) || statement.op !== "send") return false;
+        if (statement.headers !== null) return false;
+        if (
+            statement.actor !== undefined
+            && statement.actor !== null
+            && (typeof statement.actor !== "string" || statement.actor.length > 0)
+        ) {
+            return false;
+        }
+        const hasPayload = (statement.body !== null && statement.body.raw.trim().length > 0)
+            || (statement.attachments !== null && statement.attachments.length > 0);
+        if (!hasPayload) return false;
+        return SessionControlAddress.resolve(statement.target, "send").ok;
+    }
+
+    static #isNonReceiptCompanion(statement: PlurnkStatement): boolean {
+        if (isExecution(statement)) return false;
+        if (statement.op === "note") return true;
+        return statement.op === "kill" && schemeNameOf(statement.target) === "log";
+    }
+
     // {§op-methods-op-dispatch} {§parse-recovery} — when a model supplies an `@hash` line anchor inside `pattern`
     // with no `range` and every `@hash` matches a line anchor published in the workspace, normalize the
-    // statement to `range` (`lineMarker`) so execution, `ops://`, and `assistant` replay manifest the canonical
-    // `range` call; non-matching strings (`@media`, `@param`) fall through unchanged as `pattern`.
+    // statement to `range` (`lineMarker`), and when a model targets its own `session://<self>` address on a
+    // payload-bearing `send`, normalize to canonical targetless `done` (or targetless `send` when sibling
+    // operations or live obligations remain) so execution, `ops://`, and `assistant` replay manifest canonical calls.
     async normalizeAnchorPatterns(
         statements: readonly PlurnkStatement[],
-        context: { readonly workspaceId: number; readonly origin: WriterTier },
+        context: {
+            readonly workspaceId: number;
+            readonly sessionId?: number;
+            readonly loopId?: number;
+            readonly origin: WriterTier;
+        },
     ): Promise<readonly PlurnkStatement[]> {
-        if (context.origin !== "model" || !Dispatcher.#hasCandidateAnchorPattern(statements)) {
+        if (context.origin !== "model") {
+            return statements;
+        }
+        const hasAnchorCandidate = Dispatcher.#hasCandidateAnchorPattern(statements);
+        const hasSelfSendCandidate =
+            context.sessionId !== undefined
+            && context.loopId !== undefined
+            && statements.some(Dispatcher.#isSelfSessionSendCandidate);
+        if (!hasAnchorCandidate && !hasSelfSendCandidate) {
             return statements;
         }
         let changed = false;
+        let working: readonly PlurnkStatement[] = statements;
+        if (hasSelfSendCandidate && context.sessionId !== undefined && context.loopId !== undefined) {
+            let sessionName: string | null = null;
+            try {
+                sessionName = await SessionName.forId(this.#db, context.sessionId);
+            } catch {
+                sessionName = null;
+            }
+            if (sessionName !== null) {
+                const matchingIndices = new Set<number>();
+                for (const [idx, stmt] of working.entries()) {
+                    if (!Dispatcher.#isSelfSessionSendCandidate(stmt)) continue;
+                    const resolved = SessionControlAddress.resolve(stmt.target, "send");
+                    if (resolved.ok && resolved.authority === sessionName) {
+                        matchingIndices.add(idx);
+                    }
+                }
+                if (matchingIndices.size > 0) {
+                    const [openRows, held] = await Promise.all([
+                        this.#db.engine_open_messages.all<{ key_path: string }>({ loop_id: context.loopId }),
+                        this.#db.loop_live_obligations.get<{ streams: 0 | 1; sessions: 0 | 1; messages: 0 | 1 }>({
+                            loop_id: context.loopId,
+                        }),
+                    ]);
+                    const noHeldObligations =
+                        held !== undefined && held.streams === 0 && held.sessions === 0 && held.messages === 0;
+                    changed = true;
+                    working = working.map((stmt, idx): PlurnkStatement => {
+                        if (!matchingIndices.has(idx) || isExecution(stmt) || stmt.op !== "send") return stmt;
+                        const hasSiblingWorkOp = working.some(
+                            (other, otherIdx) => otherIdx !== idx && !Dispatcher.#isNonReceiptCompanion(other),
+                        );
+                        if (openRows.length >= 1 && !hasSiblingWorkOp && noHeldObligations) {
+                            const doneStmt: DoneStatement = {
+                                op: "done",
+                                aside: stmt.aside,
+                                target: null,
+                                lineMarker: null,
+                                attachments: stmt.attachments,
+                                body: stmt.body,
+                                position: stmt.position,
+                            };
+                            return doneStmt;
+                        }
+                        return { ...stmt, target: null };
+                    });
+                }
+            }
+        }
+        if (!hasAnchorCandidate) {
+            return changed ? working : statements;
+        }
         const normalizeEndpoint = async (selection: ResourceSelection): Promise<ResourceSelection> => {
             if (selection.lineMarker !== null) return selection;
             const candidate = Dispatcher.#candidateAnchorMarker(selection.matcher);
@@ -438,7 +527,7 @@ export default class Dispatcher {
             return { ...selection, lineMarker: candidate, matcher: null };
         };
         const out: PlurnkStatement[] = [];
-        for (const statement of statements) {
+        for (const statement of working) {
             if (!isExecution(statement) && (statement.op === "read" || statement.op === "edit" || statement.op === "kill") && statement.lineMarker === null) {
                 const candidate = Dispatcher.#candidateAnchorMarker(statement.matcher);
                 if (candidate !== null && await this.#hasPublishedAnchor(context.workspaceId, candidate)) {

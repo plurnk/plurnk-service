@@ -265,13 +265,13 @@ const CORE_OPERATION_SPECS: readonly CoreOperationToolSpec[] = [
     {
         op: "send",
         target: "send",
-        summary: "Deliver a continuing progress update, or send a message to a session://<name> or stream target.",
+        summary: "Deliver a continuing progress update, or send a message to another session (session://<name>) or stream target.",
         inputSchema: {
             type: "object",
             additionalProperties: false,
             required: ["text"],
             properties: {
-                target: { type: "string", description: "Recipient URI (e.g. \"session://child\" or \"message://<session>/<id>\"). Iff there is only one Open Message, URI is optional." },
+                target: { type: "string", description: "Recipient URI (e.g. \"session://child\" for another session, or \"message://<session>/<id>\"). Iff there is only one Open Message, URI is optional." },
                 text: { type: "string", description: "Message text to deliver." },
                 attachments: ATTACHMENTS_SCHEMA,
                 headers: HEADERS_SCHEMA,
@@ -292,7 +292,7 @@ const CORE_OPERATION_SPECS: readonly CoreOperationToolSpec[] = [
             required: ["text"],
             properties: {
                 target: { type: "string", description: "Message URI (\"message://<session>/<id>\") to resolve. Iff there is only one Open Message, URI is optional." },
-                text: { type: "string", description: "Final deliverable response." },
+                text: { type: "string", description: "Final deliverable response (or \"\" to resolve silently when no spoken reply is needed)." },
                 attachments: ATTACHMENTS_SCHEMA,
             },
             examples: [

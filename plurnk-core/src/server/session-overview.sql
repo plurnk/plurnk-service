@@ -35,6 +35,25 @@ LEFT JOIN log_entries reply ON reply.id = (
                THEN json_extract(le.rx, '$.completion') END,
           (SELECT MIN(c.status) FROM message_completions c WHERE c.response_id = le.id)
       ) IN (200, 499)
+      AND length(trim(COALESCE(
+          CASE WHEN json_valid(le.tx) THEN
+              COALESCE(json_extract(le.tx, '$.body.raw'),
+                       CASE WHEN json_type(le.tx, '$.body') = 'text' THEN json_extract(le.tx, '$.body') END)
+          END,
+          ''
+      ), char(9) || char(10) || char(13) || ' ')) > 0
+      AND (
+          NOT (le.mimetype_rx = 'application/json' AND json_valid(le.rx) AND json_type(le.rx, '$.repliedTo') = 'array')
+          OR json_array_length(le.rx, '$.repliedTo') = 0
+          OR EXISTS (
+              SELECT 1
+              FROM json_each(le.rx, '$.repliedTo') addr
+              JOIN message_sources m ON m.workspace_id = w.workspace_id AND m.key_path = addr.value
+              WHERE m.source IS NULL
+                 OR m.source NOT LIKE 'session://%'
+                 OR (parent.name IS NOT NULL AND m.source = 'session://' || parent.name)
+          )
+      )
     ORDER BY le.id DESC
     LIMIT 1)
 LEFT JOIN loops reply_loop ON reply_loop.id = reply.loop_id
@@ -77,6 +96,7 @@ SELECT le.id, le.at AS replyAt,
        END AS words
 FROM log_entries le
 JOIN sessions s ON s.id = le.session_id
+LEFT JOIN sessions parent ON parent.id = s.parent_session_id
 JOIN loops reply_loop ON reply_loop.id = le.loop_id
 JOIN turns reply_turn ON reply_turn.id = le.turn_id
 WHERE le.id = $entry_id
@@ -85,4 +105,23 @@ WHERE le.id = $entry_id
   AND le.origin = 'model'
   AND le.op IN ('send', 'done', 'fail')
   AND le.state = 'resolved'
-  AND le.status_rx < 400;
+  AND le.status_rx < 400
+  AND length(trim(COALESCE(
+      CASE WHEN json_valid(le.tx) THEN
+          COALESCE(json_extract(le.tx, '$.body.raw'),
+                   CASE WHEN json_type(le.tx, '$.body') = 'text' THEN json_extract(le.tx, '$.body') END)
+      END,
+      ''
+  ), char(9) || char(10) || char(13) || ' ')) > 0
+  AND (
+      NOT (le.mimetype_rx = 'application/json' AND json_valid(le.rx) AND json_type(le.rx, '$.repliedTo') = 'array')
+      OR json_array_length(le.rx, '$.repliedTo') = 0
+      OR EXISTS (
+          SELECT 1
+          FROM json_each(le.rx, '$.repliedTo') addr
+          JOIN message_sources m ON m.workspace_id = s.workspace_id AND m.key_path = addr.value
+          WHERE m.source IS NULL
+             OR m.source NOT LIKE 'session://%'
+             OR (parent.name IS NOT NULL AND m.source = 'session://' || parent.name)
+      )
+  );

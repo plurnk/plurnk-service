@@ -174,6 +174,8 @@ export default class AdmittedTurnExecutor {
         let droppedCount = 0;
         const normalizedStatements = await this.#dispatcher.normalizeAnchorPatterns(statements, {
             workspaceId,
+            sessionId,
+            loopId,
             origin,
         });
         const statementsNormalized = normalizedStatements !== statements;
