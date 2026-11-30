@@ -117,6 +117,13 @@ export default class WorkspaceCapabilities {
         return this.#states.get(workspaceId)?.phase === "active";
     }
 
+    hasActiveTransitions(): boolean {
+        for (const { transition } of this.#states.values()) {
+            if (transition !== null) return true;
+        }
+        return false;
+    }
+
     beginStop(): void {
         if (this.signal.aborted) return;
         this.#lifetime.abort(new DOMException("Workspace Functionality is stopping.", "AbortError"));

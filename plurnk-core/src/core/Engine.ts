@@ -124,6 +124,10 @@ export default class Engine {
         return this.#derivations.status(workspaceId);
     }
 
+    hasActiveDerivations(): boolean {
+        return this.#derivations.hasActiveWarms();
+    }
+
     evictWorkspaceCaches(workspaceId: number): void {
         this.#derivations.evict(workspaceId);
         this.#dispatcher.evictWorkspaceCache(workspaceId);
@@ -587,6 +591,13 @@ export default class Engine {
 
     hasEphemeralClientInteractions(): boolean {
         return this.#interactions.hasEphemeralPending();
+    }
+
+    indefiniteReviewWaitState(): {
+        readonly loopIds: ReadonlySet<number>;
+        readonly sessionIds: ReadonlySet<number>;
+    } {
+        return this.#proposals.indefiniteReviewWaitState();
     }
 
     wakeGatedLoop(loopId: number): Promise<boolean> {

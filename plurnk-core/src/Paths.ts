@@ -25,6 +25,7 @@ export default class Paths {
     static installGuide = resolve(Paths.#PACKAGE_ROOT, "INSTALL.md");
     static configuration = resolve(Paths.#PACKAGE_ROOT, "docs/configuration.md");
     static systemdUnit = resolve(Paths.#PACKAGE_ROOT, "plurnk.service");
+    static systemdSocket = resolve(Paths.#PACKAGE_ROOT, "plurnk.socket");
     static nginxConfig = resolve(Paths.#PACKAGE_ROOT, "plurnk.nginx.conf");
 
     static teachingSource(source: TeachingCorpusSource): string {

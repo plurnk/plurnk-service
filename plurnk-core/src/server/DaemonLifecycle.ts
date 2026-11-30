@@ -153,7 +153,6 @@ export const stopDaemon = async (args: {
     const functionalityResult = await shutdown.settle("functionality publications", () => functionality.settle());
     const moduleStopResult = await moduleStop;
     const streamingResult = await shutdown.settle("streaming schemes idle", async () => {
-        const exec = schemes.get("exec");
         if (!(exec instanceof Exec)) return;
         await exec.idle();
     });

@@ -71,6 +71,7 @@ export default class WorkspaceResidency {
     settle(): Promise<void> { return this.#capabilities.settle(); }
     activeWorkspaceIds(): number[] { return this.#capabilities.activeWorkspaceIds(); }
     isActive(workspaceId: number): boolean { return this.#capabilities.isActive(workspaceId); }
+    hasActiveTransitions(): boolean { return this.#capabilities.hasActiveTransitions(); }
     retain(workspaceId: number): WorkspaceCapabilityRelease { return this.#capabilities.retain(workspaceId); }
 
     registerProvider(namespaceOwner: string, provider: WorkspaceCapabilityProvider): void {

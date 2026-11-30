@@ -7,6 +7,7 @@ import {
 } from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import { createHttpStream } from "@agentclientprotocol/sdk/experimental/http-client";
 import { createWebSocketStream } from "@agentclientprotocol/sdk/experimental/ws-client";
+import { Validator } from "@plurnk/plurnk-contracts";
 import Module from "./Module.ts";
 import type { AcpPlusState, ActionOutcome } from "./client.ts";
 import {
@@ -1782,10 +1783,9 @@ describe("{§acp-daemon-client} plurnk-acp Module", { concurrency: true }, () =>
             const httpApp = createAcpClient();
             await httpApp.connectWith(httpStream, async (conn) => {
                 await conn.initialized;
-                const httpQuiescence = (await conn.request(
-                    "_plurnk/action",
-                    { kind: "service.quiescence", params: {} },
-                )) as { idle: boolean; blockers: string[] };
+                const httpQuiescence = Validator.assertServiceQuiescence(
+                    await conn.request("_plurnk/action", { kind: "service.quiescence", params: {} }),
+                );
                 assert.equal(httpQuiescence.idle, false);
                 assert.deepEqual(httpQuiescence.blockers, ["acp:connected"]);
             });
@@ -1797,10 +1797,9 @@ describe("{§acp-daemon-client} plurnk-acp Module", { concurrency: true }, () =>
             await app.connectWith(stream, async (conn) => {
                 await conn.initialized;
                 assert.deepEqual(h.acpModule.quiescence(), { blockers: ["acp:connected"] });
-                const wsQuiescence = (await conn.request(
-                    "_plurnk/action",
-                    { kind: "service.quiescence", params: {} },
-                )) as { idle: boolean; blockers: string[] };
+                const wsQuiescence = Validator.assertServiceQuiescence(
+                    await conn.request("_plurnk/action", { kind: "service.quiescence", params: {} }),
+                );
                 assert.equal(wsQuiescence.idle, false);
                 assert.deepEqual(wsQuiescence.blockers, ["acp:connected"]);
             });

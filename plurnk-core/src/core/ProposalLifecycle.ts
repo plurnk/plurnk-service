@@ -446,6 +446,24 @@ export default class ProposalLifecycle {
         }
     }
 
+    // {§service-quiescence} — loops and sessions paused solely on an indefinite human `review`
+    // proposal (`expiresAt === null`), so idle hibernation treats pre- and post-restart human
+    // gates symmetrically.
+    indefiniteReviewWaitState(): {
+        readonly loopIds: ReadonlySet<number>;
+        readonly sessionIds: ReadonlySet<number>;
+    } {
+        const loopIds = new Set<number>();
+        const sessionIds = new Set<number>();
+        for (const waiter of this.#pending.values()) {
+            if (waiter.notifiedReview === true && waiter.disposition?.decision === "review" && waiter.expiresAt === null) {
+                if (waiter.loopId !== undefined) loopIds.add(waiter.loopId);
+                if (waiter.sessionId !== undefined) sessionIds.add(waiter.sessionId);
+            }
+        }
+        return { loopIds, sessionIds };
+    }
+
     // {§proposal} {§session-causal-admission}: graceful shutdown detaches undecided human `review`
     // proposal waiters (parking their loops at `202` without recording a cancellation decision),
     // while cancelling non-review waiters as `daemon_stopping`. Returns affected session IDs.

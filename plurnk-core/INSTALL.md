@@ -20,11 +20,12 @@ First start seeds `~/.config/plurnk/.env` and `AGENTS.md` once; `plurnk` autosta
 
 ### Linux `systemd --user` & `nginx`
 
-Templates ship in `@plurnk/plurnk-service`: [`plurnk.service`](./plurnk.service) (`skill://plurnk/configuration/plurnk.service`) and [`plurnk.nginx.conf`](./plurnk.nginx.conf) (`skill://plurnk/configuration/plurnk.nginx.conf`).
+Templates ship in `@plurnk/plurnk-service`: [`plurnk.service`](./plurnk.service) (`skill://plurnk/configuration/plurnk.service`), [`plurnk.socket`](./plurnk.socket) (`skill://plurnk/configuration/plurnk.socket`), and [`plurnk.nginx.conf`](./plurnk.nginx.conf) (`skill://plurnk/configuration/plurnk.nginx.conf`).
 
 | Concern | Rule |
 | --- | --- |
 | User unit (`~/.config/systemd/user/plurnk.service`) | Inherits `~/.config/environment.d/*.conf` (`0600`) for provider API keys without copying secrets into `~/.config/plurnk/.env`. Run `loginctl enable-linger "$USER"` to survive logout. |
+| Socket activation & idle hibernation (`~/.config/systemd/user/plurnk.socket`) | Optional scale-to-zero posture: enable `plurnk.socket` (which passes `LISTEN_FDS=1` fd 3 to `plurnk.service` on first request) and set `PLURNK_SERVICE_IDLE_EXIT_SEC` (for example `300`) so the daemon checkpoints its SQLite WAL and exits `0` to `0 MB` RSS when quiescent (`GET /quiescence`), preserving pending human `review` proposals and `question` interactions across restarts. `PLURNK_SERVICE_IDLE_SCHEDULE_MODE=hold` (default) keeps the daemon resident while schedules are armed; `delegate` allows idle exit beyond `PLURNK_SERVICE_IDLE_SCHEDULE_HORIZON_SEC` while publishing `nextWakeAt`. |
 | Hot-reload vs. restart | `.env`, `.env.local`, and `--config` reload automatically at turn/model/capability/`/health` boundaries or via `plurnk-service reload` / `systemctl --user reload plurnk`. Listener/storage/auth keys (`PLURNK_HOST`, `PLURNK_PORT`, `PLURNK_SERVICE_DB_PATH`, `PLURNK_SERVICE_STATE_ROOT`, `PLURNK_SERVICE_SQLITE_*`, `PLURNK_AUTH_*`) and `environment.d` require `restart`. |
 | Network exposure | Set `PLURNK_HOST=0.0.0.0` on a trusted LAN; front untrusted networks with an authenticating TLS edge proxy (Caddy, `oauth2-proxy`, Cloudflare Access, Authelia, Tailscale Serve, or [`plurnk.nginx.conf`](./plurnk.nginx.conf)) and/or configure `PLURNK_AUTH_ISSUER` + `PLURNK_AUTH_CLIENT_ID` + `PLURNK_AUTH_USERS`. `/health` and `/healthz` answer `200` `{"status":"pass"}` (`503` while starting). |
 

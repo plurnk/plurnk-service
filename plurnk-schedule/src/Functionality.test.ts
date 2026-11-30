@@ -6,6 +6,7 @@ import {
     toDaemonNotification,
     type ApplicationEventHandler,
     type FunctionalityFamilyHandle,
+    type PlurnkStatement,
 } from "@plurnk/plurnk-contracts";
 import ScheduleFunctionality, { ScheduleFunctionalityError } from "./Functionality.ts";
 import Module from "./Module.ts";
@@ -1085,11 +1086,14 @@ test("{§schedule-residency} module quiescence reports earliest armed nextWakeAt
         registerFunctionalityAdapter: () => handle,
         readWorkspaceEnvironment: async () => () => ({ TZ: "UTC" }),
         readSessionEnvironment: async () => () => ({ TZ: "UTC" }),
-        lowerClientCalls: async (calls) => calls.map((call) => ({
-            kind: "call",
-            verb: call.tool,
-            target: `${call.server}:///ok`,
-        })) as unknown as readonly import("@plurnk/plurnk-contracts").PlurnkStatement[],
+        lowerClientCalls: async (calls): Promise<readonly PlurnkStatement[]> => calls.map(() => ({
+            op: "note",
+            aside: null,
+            target: null,
+            lineMarker: null,
+            body: "ok",
+            position: { line: 1, column: 1 },
+        })),
         registerModuleAction: (reg) => {
             actions.set(reg.name, async (params) => reg.handler(params, { scope: "workspace", workspaceId: 1 }));
         },

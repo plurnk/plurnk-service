@@ -24,6 +24,7 @@ const projections = new Map([
             "INSTALL.md",
             // {§operator-config-precedence} {§operator-config-precedence} — available to npm consumers, not only source checkouts.
             "plurnk.service",
+            "plurnk.socket",
             "plurnk.nginx.conf",
             "docs/configuration.md",
             "docs/copy-move.md",

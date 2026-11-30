@@ -491,12 +491,9 @@ export default class AdmittedTurnExecutor {
         const attrsRecord = isRecord(rawAttrs) ? { ...rawAttrs } : {};
         const emissionIndex = typeof attrsRecord.emissionIndex === "number" ? attrsRecord.emissionIndex : undefined;
         delete attrsRecord.emissionIndex;
-        const rawRx: unknown = JSON.parse(proposalRow.rx);
-        if (!isRecord(rawRx) || typeof rawRx.status !== "number") {
-            throw new Error(`Proposed row ${proposalRow.id} has invalid rx JSON.`);
-        }
+        const baseRx = Results.fromRow(proposalRow.rx);
         const originalResult: DispatchResult = {
-            ...(rawRx as DispatchResult),
+            ...baseRx,
             ...(Object.keys(attrsRecord).length > 0 ? { attrs: attrsRecord } : {}),
         };
         const targetStmt = emissionIndex !== undefined ? normalizedStatements[emissionIndex] : undefined;

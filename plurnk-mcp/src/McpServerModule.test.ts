@@ -1990,7 +1990,7 @@ test("{§mcp-http-server} server module quiescence reports mcp:connected during 
     assert.equal(res.isError, undefined);
     await client.close();
     const deadline = Date.now() + 1_000;
-    while (h.mod.quiescence().blockers.length > 0 && Date.now() < deadline) {
+    while ((h.mod.quiescence().blockers?.length ?? 0) > 0 && Date.now() < deadline) {
         await new Promise<void>((resolve) => setTimeout(resolve, 10));
     }
     assert.deepEqual(h.mod.quiescence(), { blockers: [] });

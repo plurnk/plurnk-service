@@ -1,0 +1,374 @@
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import test, { describe } from "node:test";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { PROTOCOL_VERSION, client as createAcpClient, methods as acpMethods } from "@agentclientprotocol/sdk/experimental/v2/unstable";
+import { createWebSocketStream } from "@agentclientprotocol/sdk/experimental/ws-client";
+import { Validator, type ServiceQuiescence } from "@plurnk/plurnk-contracts";
+import { Mock } from "@plurnk/plurnk-providers";
+import ConfigPolicy from "../../src/core/ConfigPolicy.ts";
+import Daemon from "../../src/server/Daemon.ts";
+import HttpListener from "../../src/server/HttpListener.ts";
+import { ownSession, TEST_OWNER } from "./_approval.ts";
+import { openMigrated, rootWorkspace } from "./_db.ts";
+import { makeMockResponse } from "./_mock.ts";
+import { viableWindow } from "./_provider.ts";
+import { waitForDb } from "./_rpc.ts";
+
+const execFileAsync = promisify(execFile);
+
+const getQuiescence = async (
+    baseUrl: string,
+    headers: Readonly<Record<string, string>> = {},
+): Promise<{ status: number; body: ServiceQuiescence }> => {
+    const res = await fetch(`${baseUrl}/quiescence`, { headers });
+    const json: unknown = await res.json();
+    return { status: res.status, body: Validator.assertServiceQuiescence(json) };
+};
+
+describe("Daemon.service-quiescence", () => {
+    test("{§operator-config-precedence} {§service-quiescence}: idle hibernation knobs are host-only confinement keys", () => {
+        for (const key of [
+            "PLURNK_SERVICE_IDLE_EXIT_SEC",
+            "PLURNK_SERVICE_IDLE_SCHEDULE_MODE",
+            "PLURNK_SERVICE_IDLE_SCHEDULE_HORIZON_SEC",
+        ]) {
+            assert.deepEqual(ConfigPolicy.classifyHostOnly(key), { kind: "confinement" }, key);
+            assert.equal(ConfigPolicy.isHostOnly(key), true, key);
+        }
+    });
+
+    test("{§service-quiescence} {§http-host}: GET /quiescence enforces HTTP methods, bearer auth, non-perturbing probes, and full blocker + schedule matrix", async () => {
+        const prevMode = process.env.PLURNK_SERVICE_IDLE_SCHEDULE_MODE;
+        const prevHorizon = process.env.PLURNK_SERVICE_IDLE_SCHEDULE_HORIZON_SEC;
+        const prevOpt = process.env.PLURNK_SERVICE_OPTIMISTIC_WAIT_MS;
+        process.env.PLURNK_SERVICE_OPTIMISTIC_WAIT_MS = "0";
+
+        const db = await openMigrated();
+        const root = await mkdtemp(join(tmpdir(), "plurnk-quiescence-"));
+        let daemon: Daemon | undefined;
+        let listener: HttpListener | undefined;
+        try {
+            const releaseFile = join(root, "release-sh");
+            const mock = new Mock({
+                contextWindow: viableWindow(),
+                responses: [
+                    makeMockResponse(
+                        `await plurnk.sh(${JSON.stringify({ command: `while [ ! -f "${releaseFile}" ]; do sleep 0.02; done && echo done` })});\n\nawait plurnk.wait({"text":"Wait for shell."});`,
+                    ),
+                    makeMockResponse('await plurnk.done({"text":"Shell finished."});'),
+                    makeMockResponse('await plurnk.edit({"path":"gated.txt","content":"human-reviewed"});'),
+                    makeMockResponse('await plurnk.done({"text":"Edit accepted."});'),
+                    makeMockResponse('await plurnk.question({"text":"Ready?","options":["yes","no"]});\n\nawait plurnk.wait({"text":"Wait for answer."});'),
+                    makeMockResponse('await plurnk.done({"text":"Question answered."});'),
+                ],
+            });
+            listener = await HttpListener.bind({
+                host: "127.0.0.1",
+                port: 0,
+                onActivity: () => { daemon?.noteActivity(); },
+            });
+            daemon = new Daemon({ db, provider: mock, http: listener });
+            await daemon.start();
+            const addr = listener.httpAddress();
+            const baseUrl = `http://${addr.host}:${addr.port}`;
+
+            // 1. Method & path guards + non-perturbing GET /quiescence and /health
+            const optRes = await fetch(`${baseUrl}/quiescence`, { method: "OPTIONS" });
+            assert.equal(optRes.status, 204);
+            const headRes = await fetch(`${baseUrl}/quiescence`, { method: "HEAD" });
+            assert.equal(headRes.status, 200);
+            assert.equal(await headRes.text(), "");
+            const postRes = await fetch(`${baseUrl}/quiescence`, { method: "POST" });
+            assert.equal(postRes.status, 405);
+            const subRes = await fetch(`${baseUrl}/quiescence/sub`);
+            assert.equal(subRes.status, 404);
+
+            const q0 = (await getQuiescence(baseUrl)).body;
+            assert.equal(q0.idle, true);
+            assert.deepEqual(q0.blockers, []);
+            assert.equal(q0.nextWakeAt, null);
+            assert.notEqual(q0.idleSince, null);
+
+            await fetch(`${baseUrl}/health`);
+            const q0AfterProbe = (await getQuiescence(baseUrl)).body;
+            assert.equal(q0AfterProbe.idleSince, q0.idleSince, "/health and /quiescence never reset idleSince");
+
+            // 2. Open GET /notifications SSE stream -> "http:watch"
+            const sseAbort = new AbortController();
+            const sseRes = await fetch(`${baseUrl}/notifications?since=now`, {
+                headers: { accept: "text/event-stream" },
+                signal: sseAbort.signal,
+            });
+            assert.equal(sseRes.status, 200);
+            const qWatch = (await getQuiescence(baseUrl)).body;
+            assert.equal(qWatch.idle, false);
+            assert.equal(qWatch.idleSince, null);
+            assert.ok(qWatch.blockers.includes("http:watch"), `expected http:watch in ${JSON.stringify(qWatch.blockers)}`);
+            sseAbort.abort();
+            await waitForDb(
+                async () => (await getQuiescence(baseUrl)).body,
+                (snap) => snap.idle && !snap.blockers.includes("http:watch"),
+            );
+
+            // 3. Connected ACP WebSocket client + service.quiescence action -> "acp:connected"
+            const app = createAcpClient().onConnect((conn) => {
+                void conn.agent.request(acpMethods.agent.initialize, {
+                    protocolVersion: PROTOCOL_VERSION,
+                    info: { name: "quiescence-test", version: "1.0.0" },
+                    capabilities: {},
+                });
+            });
+            await app.connectWith(
+                createWebSocketStream(`ws://${addr.host}:${addr.port}/acp`),
+                async (conn) => {
+                    await conn.initialized;
+                    const viaAcp = Validator.assertServiceQuiescence(
+                        await conn.request("_plurnk/action", { kind: "service.quiescence", params: {} }),
+                    );
+                    assert.equal(viaAcp.idle, false);
+                    assert.ok(viaAcp.blockers.includes("acp:connected"));
+                },
+            );
+            await waitForDb(
+                async () => (await getQuiescence(baseUrl)).body,
+                (snap) => snap.idle && !snap.blockers.includes("acp:connected"),
+            );
+
+            // 4. Running background sh command -> "exec:running" + "loop:running"
+            const ws = await daemon.createWorkspace({ name: "quiescence-ws", projectRoot: root });
+            await rootWorkspace(db, ws.workspaceId, root);
+            const { sessionId } = await daemon.createSession({ workspaceId: ws.workspaceId, name: "worker" });
+            await ownSession(db, ws.workspaceId, sessionId);
+            await daemon.setWorkspaceProposalPolicy({ workspaceId: ws.workspaceId, policy: "accept" });
+
+            const shRun = await daemon.runLoop({ workspaceId: ws.workspaceId, sessionId, prompt: "Run background sh." });
+            const qExec = await waitForDb(
+                async () => (await getQuiescence(baseUrl)).body,
+                (snap) => snap.blockers.includes("exec:running"),
+            );
+            assert.equal(qExec.idle, false);
+            assert.ok(qExec.blockers.includes("loop:running"));
+            const { writeFile } = await import("node:fs/promises");
+            await writeFile(releaseFile, "go", "utf8");
+            await waitForDb(
+                () => db.test_get_loop_status.get<{ status: number }>({ id: shRun.loopId }),
+                (row) => row?.status === 200,
+            );
+            await waitForDb(async () => (await getQuiescence(baseUrl)).body, (snap) => snap.idle);
+
+            // 5. Pending human `review` proposal (before any restart!) AND pending `plurnk.question` allow quiescence!
+            await daemon.setWorkspaceProposalPolicy({ workspaceId: ws.workspaceId, policy: "review" });
+            const propRun = await daemon.runLoop({ workspaceId: ws.workspaceId, sessionId, prompt: "Propose edit." });
+            const [prop] = await waitForDb(() => daemon!.pendingProposals(ws.workspaceId), (items) => items.length === 1);
+            const qDuringReview = await waitForDb(
+                async () => (await getQuiescence(baseUrl)).body,
+                (snap) => snap.idle,
+            );
+            assert.deepEqual(qDuringReview.blockers, [], "indefinite human review proposal does not block quiescence");
+            await daemon.resolveProposal(prop.logEntryId, { decision: "accept" }, { workspaceId: ws.workspaceId, address: TEST_OWNER });
+            await waitForDb(
+                () => db.test_get_loop_status.get<{ status: number }>({ id: propRun.loopId }),
+                (row) => row?.status === 200,
+            );
+
+            const qRun = await daemon.runLoop({ workspaceId: ws.workspaceId, sessionId, prompt: "Ask question." });
+            const [qPending] = await waitForDb(() => daemon!.pendingClientInteractions(ws.workspaceId), (items) => items.length === 1);
+            await waitForDb(
+                () => db.test_get_loop_status.get<{ status: number }>({ id: qRun.loopId }),
+                (row) => row?.status === 202,
+            );
+            const qDuringQuestion = (await getQuiescence(baseUrl)).body;
+            assert.equal(qDuringQuestion.idle, true, "durable parked plurnk.question does not block quiescence");
+            assert.deepEqual(qDuringQuestion.blockers, []);
+            await daemon.resolveClientInteraction(
+                qPending.interactionId,
+                { action: "accept", content: { answer: "yes" } },
+                { workspaceId: ws.workspaceId, address: TEST_OWNER },
+            );
+            await waitForDb(
+                () => db.test_get_loop_status.get<{ status: number }>({ id: qRun.loopId }),
+                (row) => row?.status === 200,
+            );
+
+            // 6. Schedule horizon & mode matrix (imminent vs hold vs delegate)
+            process.env.PLURNK_SERVICE_IDLE_SCHEDULE_HORIZON_SEC = "60";
+            process.env.PLURNK_SERVICE_IDLE_SCHEDULE_MODE = "delegate";
+            await daemon.invokeModuleAction(
+                "workspace.schedule.add",
+                {
+                    alias: "imminent-job",
+                    rule: "+20s",
+                    target: "session://worker",
+                    prompt: "Wake soon.",
+                },
+                { scope: "workspace", workspaceId: ws.workspaceId },
+            );
+            const qImminent = (await getQuiescence(baseUrl)).body;
+            assert.equal(qImminent.idle, false);
+            assert.deepEqual(qImminent.blockers, ["schedule:imminent"]);
+            assert.notEqual(qImminent.nextWakeAt, null);
+            await daemon.invokeModuleAction(
+                "workspace.schedule.remove",
+                { alias: "imminent-job" },
+                { scope: "workspace", workspaceId: ws.workspaceId },
+            );
+
+            await daemon.invokeModuleAction(
+                "workspace.schedule.add",
+                {
+                    alias: "later-job",
+                    rule: "+1h",
+                    target: "session://worker",
+                    prompt: "Wake in an hour.",
+                },
+                { scope: "workspace", workspaceId: ws.workspaceId },
+            );
+            process.env.PLURNK_SERVICE_IDLE_SCHEDULE_MODE = "hold";
+            const qHold = (await getQuiescence(baseUrl)).body;
+            assert.equal(qHold.idle, false);
+            assert.deepEqual(qHold.blockers, ["schedule:armed"]);
+            assert.notEqual(qHold.nextWakeAt, null);
+
+            process.env.PLURNK_SERVICE_IDLE_SCHEDULE_MODE = "delegate";
+            const qDelegate = (await getQuiescence(baseUrl)).body;
+            assert.equal(qDelegate.idle, true);
+            assert.deepEqual(qDelegate.blockers, []);
+            assert.equal(qDelegate.nextWakeAt, qHold.nextWakeAt);
+
+            // 7. Bearer authentication enforcement when CredentialFace is published
+            daemon.credentials.publish({
+                issuer: () => "https://issuer.example.test",
+                verify: async (token) => (token === "secret-quiescence-token" ? { subject: "op" } : null),
+            });
+            const unauth = await fetch(`${baseUrl}/quiescence`);
+            assert.equal(unauth.status, 401);
+            const queryAttempt = await fetch(`${baseUrl}/quiescence?access_token=secret-quiescence-token`);
+            assert.equal(queryAttempt.status, 401, "GET /quiescence refuses query-string bearer tokens");
+            const authed = await getQuiescence(baseUrl, { authorization: "Bearer secret-quiescence-token" });
+            assert.equal(authed.status, 200);
+            assert.equal(authed.body.idle, true);
+        } finally {
+            if (prevMode === undefined) delete process.env.PLURNK_SERVICE_IDLE_SCHEDULE_MODE;
+            else process.env.PLURNK_SERVICE_IDLE_SCHEDULE_MODE = prevMode;
+            if (prevHorizon === undefined) delete process.env.PLURNK_SERVICE_IDLE_SCHEDULE_HORIZON_SEC;
+            else process.env.PLURNK_SERVICE_IDLE_SCHEDULE_HORIZON_SEC = prevHorizon;
+            if (prevOpt === undefined) delete process.env.PLURNK_SERVICE_OPTIMISTIC_WAIT_MS;
+            else process.env.PLURNK_SERVICE_OPTIMISTIC_WAIT_MS = prevOpt;
+            await daemon?.stop();
+            await listener?.close();
+            await db.close();
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
+    test("{§service-quiescence} {§startup-admission} {§installation}: socket-activated plurnk-service start self-hibernates to exit 0 on PLURNK_SERVICE_IDLE_EXIT_SEC and wakes cleanly on queued TCP connection", async () => {
+        const scratch = await mkdtemp(join(tmpdir(), "plurnk-hibernation-e2e-"));
+        const serviceScript = resolve(fileURLToPath(new URL("../../src/service.ts", import.meta.url)));
+        try {
+            const pyDriver = `
+import json, os, socket, subprocess, sys, threading, time, urllib.error, urllib.request
+
+node_bin = sys.argv[1]
+service_script = sys.argv[2]
+scratch = sys.argv[3]
+
+sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+sock.bind(("127.0.0.1", 0))
+sock.listen(16)
+port = sock.getsockname()[1]
+
+def spawn_daemon():
+    def pass_fd3():
+        if sock.fileno() != 3:
+            os.dup2(sock.fileno(), 3)
+        os.set_inheritable(3, True)
+    env = dict(os.environ)
+    env["PLURNK_SERVICE_STATE_ROOT"] = scratch
+    env["PLURNK_SERVICE_DB_PATH"] = os.path.join(scratch, "data", "plurnk", "plurnk.db")
+    env["PLURNK_HOST"] = "127.0.0.1"
+    env["PLURNK_PORT"] = str(port)
+    env["PLURNK_AUTH_ISSUER"] = ""
+    env["PLURNK_MODEL"] = ""
+    env["PLURNK_SERVICE_IDLE_EXIT_SEC"] = "1"
+    env["PLURNK_SERVICE_SQLITE_WORKER"] = "0"
+    env["PLURNK_SERVICE_SQLITE_READERS"] = "0"
+    env["LISTEN_FDS"] = "1"
+    env["LISTEN_FDNAMES"] = "plurnk.socket"
+    env["NODE_BIN"] = node_bin
+    env["SERVICE_SCRIPT"] = service_script
+    wrapper = "import os; os.environ['LISTEN_PID'] = str(os.getpid()); os.execvp(os.environ['NODE_BIN'], [os.environ['NODE_BIN'], '--conditions=plurnk-dev', os.environ['SERVICE_SCRIPT'], 'start'])"
+    return subprocess.Popen(
+        [sys.executable, "-c", wrapper],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        preexec_fn=pass_fd3,
+        close_fds=True,
+        pass_fds=(3,),
+    )
+
+# Incarnation 1: boot via LISTEN_FDS=1, wait for readiness line, inspect /quiescence, then let it self-hibernate!
+d1 = spawn_daemon()
+ready1 = d1.stdout.readline().strip()
+assert f"acp=http://127.0.0.1:{port}/acp" in ready1, ready1
+
+with urllib.request.urlopen(f"http://127.0.0.1:{port}/quiescence", timeout=10) as r:
+    q1 = json.loads(r.read().decode("utf-8"))
+assert q1["idle"] is True, q1
+
+rc1 = d1.wait(timeout=15)
+err1 = d1.stderr.read()
+assert rc1 == 0, f"expected exit 0, got {rc1}: {err1}"
+assert "hibernating" in err1, err1
+
+# Verify WAL was truncated/checkpointed cleanly on hibernate
+wal_path = os.path.join(scratch, "data", "plurnk", "plurnk.db-wal")
+if os.path.exists(wal_path):
+    assert os.path.getsize(wal_path) == 0, f"expected truncated WAL, got {os.path.getsize(wal_path)} bytes"
+
+# Queue a client HTTP request while NO daemon process exists, then spawn incarnation 2 to wake and serve it!
+wake_box = []
+def client_wake():
+    for _ in range(60):
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/quiescence", timeout=15) as r2:
+                if r2.status == 200:
+                    wake_box.append(json.loads(r2.read().decode("utf-8")))
+                    return
+        except urllib.error.HTTPError as e:
+            if e.code != 503:
+                raise
+        time.sleep(0.05)
+
+t = threading.Thread(target=client_wake)
+t.start()
+d2 = spawn_daemon()
+ready2 = d2.stdout.readline().strip()
+assert f"acp=http://127.0.0.1:{port}/acp" in ready2, ready2
+t.join(timeout=15)
+assert len(wake_box) == 1 and wake_box[0]["idle"] is True, wake_box
+
+rc2 = d2.wait(timeout=15)
+assert rc2 == 0
+sock.close()
+print("HIBERNATION_E2E_OK")
+`;
+            const { stdout } = await execFileAsync(
+                "python3",
+                ["-c", pyDriver, process.execPath, serviceScript, scratch],
+                { timeout: 28_000 },
+            );
+            assert.equal(stdout.trim(), "HIBERNATION_E2E_OK");
+            assert.ok(await readFile(join(scratch, "data", "plurnk", "plurnk.db")));
+        } finally {
+            await rm(scratch, { recursive: true, force: true });
+        }
+    });
+});

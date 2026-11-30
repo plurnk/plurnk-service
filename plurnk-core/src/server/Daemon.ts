@@ -54,11 +54,12 @@ import {
     type ProposalProjection,
     type ProposalResolution,
     type RollbackReport,
+    type ServiceQuiescence,
     type SessionOwner,
 } from "@plurnk/plurnk-contracts";
 import type { ApplicationPort, HttpRouteHandler, HttpUpgradeHandler } from "@plurnk/plurnk-contracts/port";
 import { RuntimeDeclaration, type RuntimeRegistration } from "@plurnk/plurnk-execs";
-import { ConfigurationError } from "@plurnk/plurnk-meta";
+import { ConfigurationError, Knob } from "@plurnk/plurnk-meta";
 import { Mimetypes } from "@plurnk/plurnk-mimetypes/runtime";
 import { loadCatalogCache } from "@plurnk/plurnk-models";
 import type {
@@ -148,6 +149,7 @@ import type {
 import NotificationHub, { type NotifyTarget } from "./NotificationHub.ts";
 import NotificationsEndpoint from "./NotificationsEndpoint.ts";
 import PlurnkSkill from "./PlurnkSkill.ts";
+import QuiescenceEndpoint from "./QuiescenceEndpoint.ts";
 import Retention, { retentionPolicy } from "./Retention.ts";
 import SessionModels, { type EffortSource } from "./SessionModels.ts";
 import WorkspacePlaces from "./WorkspacePlaces.ts";
@@ -161,6 +163,24 @@ type DrainRunLoopArgs = Parameters<DrainCallbacks["runLoop"]>[0];
 type DrainRunLoopResult = Awaited<ReturnType<DrainCallbacks["runLoop"]>>;
 
 export default class Daemon implements ApplicationPort, HostSetupSeam {
+    static idleExitSeconds(): number {
+        return Knob.integer("PLURNK_SERVICE_IDLE_EXIT_SEC", 0);
+    }
+
+    static idleScheduleMode(): "hold" | "delegate" {
+        return Knob.choice("PLURNK_SERVICE_IDLE_SCHEDULE_MODE", ["hold", "delegate"] as const);
+    }
+
+    static idleScheduleHorizonSeconds(): number {
+        return Knob.integer("PLURNK_SERVICE_IDLE_SCHEDULE_HORIZON_SEC", 0);
+    }
+
+    static validateIdleConfiguration(): void {
+        Daemon.idleExitSeconds();
+        Daemon.idleScheduleMode();
+        Daemon.idleScheduleHorizonSeconds();
+    }
+
     static validateConfiguration(): void {
         ConfigPolicy.validateAllowlist(process.env);
         ProjectRootPolicy.parse();
@@ -174,6 +194,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         ServiceUpdater.validateConfiguration();
         NotificationsEndpoint.heartbeatMs();
         NotificationsEndpoint.bufferSize();
+        Daemon.validateIdleConfiguration();
         validateAttributionHeadersFromEnv(process.env);
     }
 
@@ -199,6 +220,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
             NotificationsEndpoint.sessionsLimit();
             NotificationsEndpoint.excerptChars();
         });
+        configuration.captureSync("idle-hibernation", () => Daemon.validateIdleConfiguration());
         configuration.captureSync("workspace-config", () => {
             agentRootScopes();
             serviceMembers();
@@ -246,6 +268,8 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
     readonly #places: WorkspacePlaces;
     readonly #reloadEnvironment: ((options?: { readonly force?: boolean }) => { readonly generation: number }) | undefined;
     readonly #workspaceEnvGenerations = new Map<number, number>();
+    #idleSinceMs: number | null = Date.now();
+    #activityGeneration = 0;
 
     constructor({
         db,
@@ -323,7 +347,14 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         });
         if (this.#http !== null) {
             this.#modules.register(new NotificationsEndpoint(), "@plurnk/plurnk-service");
+            this.#modules.register(new QuiescenceEndpoint(), "@plurnk/plurnk-service");
         }
+        this.#notifications.subscribeToEvents(() => {
+            this.noteActivity();
+        });
+        this.#notifications.subscribeToRuntimeStream(() => {
+            this.noteActivity();
+        });
         this.#functionality = new Functionality({
             signal: this.#residency.signal,
             registerModuleAction: (registration) => this.registerModuleAction(registration),
@@ -1291,6 +1322,84 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
 
     get engine(): Engine { return this.#engine; }
     get drains(): DrainSupervisor { return this.#drains; }
+    get activityGeneration(): number { return this.#activityGeneration; }
+
+    noteActivity(): void {
+        this.#activityGeneration++;
+        this.#idleSinceMs = null;
+    }
+
+    // {§service-quiescence} — daemon-wide idle readiness snapshot across loops, spawns,
+    // derivations, ephemeral interactions, module connections, and armed schedules.
+    async quiescence(): Promise<ServiceQuiescence> {
+        const now = Date.now();
+        const blockers = new Set<string>();
+        const paused = this.#engine.indefiniteReviewWaitState();
+        const activeLoopRows = await this.#db.quiescence_active_loop_ids.all<{ id: number }>({});
+        const hasRunningDbLoop = activeLoopRows.some(({ id }) => !paused.loopIds.has(id));
+        if (
+            this.#clientOperations.hasActiveOperations()
+            || this.#drains.hasActiveWork(paused.sessionIds)
+            || hasRunningDbLoop
+        ) {
+            blockers.add("loop:running");
+        }
+        const exec = this.#schemes.get("exec");
+        if (exec instanceof Exec && exec.hasActiveNonQuestionSpawns()) {
+            blockers.add("exec:running");
+        }
+        if (this.#engine.hasActiveDerivations()) {
+            blockers.add("workspace:deriving");
+        }
+        if (this.#residency.hasActiveTransitions() || this.#functionality.hasActivePreparations()) {
+            blockers.add("workspace:preparing");
+        }
+        if (this.#engine.hasEphemeralClientInteractions()) {
+            blockers.add("interaction:ephemeral");
+        }
+        const moduleQuiescence = await this.#modules.quiescence();
+        for (const blocker of moduleQuiescence.blockers) {
+            blockers.add(blocker);
+        }
+        const { nextWakeAt } = moduleQuiescence;
+        if (nextWakeAt !== null) {
+            let mode: "hold" | "delegate" = "hold";
+            let horizonSeconds = 60;
+            try {
+                mode = Daemon.idleScheduleMode();
+            } catch {
+                mode = "hold";
+            }
+            try {
+                horizonSeconds = Daemon.idleScheduleHorizonSeconds();
+            } catch {
+                horizonSeconds = 60;
+            }
+            const remainingMs = Date.parse(nextWakeAt) - now;
+            if (!Number.isNaN(remainingMs) && remainingMs <= horizonSeconds * 1000) {
+                blockers.add("schedule:imminent");
+            } else if (mode === "hold") {
+                blockers.add("schedule:armed");
+            }
+        }
+        const sortedBlockers = [...blockers].toSorted();
+        if (sortedBlockers.length > 0) {
+            this.#idleSinceMs = null;
+            return Validator.assertServiceQuiescence({
+                idle: false,
+                idleSince: null,
+                blockers: sortedBlockers,
+                nextWakeAt,
+            });
+        }
+        this.#idleSinceMs ??= now;
+        return Validator.assertServiceQuiescence({
+            idle: true,
+            idleSince: new Date(this.#idleSinceMs).toISOString(),
+            blockers: [],
+            nextWakeAt,
+        });
+    }
     configurationNotices(workspaceId?: number): readonly Notice[] {
         this.#syncEnvironment();
         if (workspaceId === undefined) return this.#configuration.notices();
@@ -1327,6 +1436,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
             NotificationsEndpoint.sessionsLimit();
             NotificationsEndpoint.excerptChars();
         });
+        await this.#configuration.capture("idle-hibernation", () => Daemon.validateIdleConfiguration());
         await this.#configuration.capture("provider-attribution", () => validateAttributionHeadersFromEnv(process.env));
         this.#retention = await this.#configuration.capture("retention", () => new Retention(this.#db, retentionPolicy()));
         this.#clientOperations.start();

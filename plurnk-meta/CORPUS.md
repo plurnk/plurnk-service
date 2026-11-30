@@ -9,7 +9,7 @@ Authored defaults published by `@plurnk/plurnk-meta` and consumed by
 | Source                          | Consumer admission                                                           |
 | ------------------------------- | ---------------------------------------------------------------------------- |
 | `docs/*.md`                     | Built-in reference pages (`session.md`, `pattern.md`) composed into `skill://plurnk/`. |
-| `skills/plurnk/**`              | Standard skill entry (`SKILL.md`) and reference chapter (`extensibility.md`); Core composes its package-owned and generated resources (`configuration.md`, `copy-move.md`, `https.md`, `pattern.md`, `session.md`, `configuration/extensibility.md`, `configuration/models.md`, `configuration/plurnk.service`, `configuration/plurnk.nginx.conf`, `configuration/.env.defaults`). |
+| `skills/plurnk/**`              | Standard skill entry (`SKILL.md`) and reference chapter (`extensibility.md`); Core composes its package-owned and generated resources (`configuration.md`, `copy-move.md`, `https.md`, `pattern.md`, `session.md`, `configuration/extensibility.md`, `configuration/models.md`, `configuration/plurnk.service`, `configuration/plurnk.socket`, `configuration/plurnk.nginx.conf`, `configuration/.env.defaults`). |
 
 Core embeds Functionality and executor `docs/*.md` into their `mcp:///plurnk/<tool>.json`
 tool definitions, composes reference chapters into `skill://plurnk/`, and surveys
