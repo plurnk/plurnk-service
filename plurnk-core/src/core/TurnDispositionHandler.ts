@@ -64,7 +64,12 @@ export default class TurnDispositionHandler {
         return { status: 102, detail: "Nothing is in flight. Continuing." };
     }
 
-    async settle(ctx: TurnContext, waits: readonly DispositionStatement[], completionAllowed: boolean): Promise<DispatchResult> {
+    async settle(
+        ctx: TurnContext,
+        waits: readonly DispositionStatement[],
+        completionAllowed: boolean,
+        flushPassive?: () => Promise<void>,
+    ): Promise<DispatchResult> {
         const status = await this.#lifecycle.status(ctx.loopId);
         if (![100, 102, 202].includes(status)) return { status };
         const decision = await this.#assess(ctx, waits.length > 0, completionAllowed);
@@ -73,6 +78,7 @@ export default class TurnDispositionHandler {
             const seconds = waits.length === 0 ? configured
                 : Math.min(...waits.map((statement) => statement.seconds ?? configured));
             if (seconds === 0) return { status: 102 };
+            await flushPassive?.();
             const explicitSeconds = waits.some((statement) => statement.seconds != null);
             const questionOnly = !explicitSeconds
                 && (await this.#db.lifecycle_loop_question_only_hold.get<{ only_question: number }>({ loop_id: ctx.loopId }))?.only_question === 1;
@@ -80,6 +86,7 @@ export default class TurnDispositionHandler {
             return { status: await this.#lifecycle.park(ctx.loopId, { wakenBy: "obligations", pollAt }) ? 202 : await this.#lifecycle.status(ctx.loopId) };
         }
         if (decision.status !== 200 || ctx.origin !== "model") return decision;
+        await flushPassive?.();
         const outcome = await this.#db.message_completion_outcome.get<{ status: 200 | 499 }>({ loop_id: ctx.loopId });
         const result = outcome!.status === 200 ? TerminalResult.success(null)
             : Results.failure("engine:messages", "cancelled", 499, "All messages were cancelled.", {}, { retryable: false });
@@ -94,7 +101,7 @@ export default class TurnDispositionHandler {
         if (![100, 102, 202].includes(status)) return { status: 102, detail: "This loop is already concluded." };
         // Administrative programs do not conclude the session's model loop (including turn0).
         if (origin !== "model") return { status: 200 };
-        const arrival = await this.#db.drain_has_unpublished_messages.get({ loop_id: loopId });
+        const arrival = await this.#db.drain_has_unpublished_waking_messages.get({ loop_id: loopId });
         if (arrival !== undefined) return { status: 102 };
         const recovery = await this.#unobservedFailureCount(turnId) > 0;
         if ((recovery || !completionAllowed) && !wait) return { status: 102 };

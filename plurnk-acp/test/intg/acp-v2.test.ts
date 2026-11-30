@@ -12,7 +12,9 @@ import {
 } from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import { createWebSocketStream } from "@agentclientprotocol/sdk/experimental/ws-client";
 import { createHttpStream } from "@agentclientprotocol/sdk/experimental/http-client";
+import { join } from "node:path";
 import { WsConstructor, createAcpClient, createHarness } from "../harness.ts";
+import { bindListener, openTestDatabase, SERVICE } from "./_helpers.ts";
 
 // Compile-time & runtime exhaustiveness over `@agentclientprotocol/sdk/experimental/v2/unstable` ({§acp-first-party-client-conformance}, #1359, #1396).
 const AGENT_METHOD_POSTURE = {
@@ -375,3 +377,178 @@ test("{§acp-first-party-client-conformance}: stock @agentclientprotocol/sdk v2 
         await h.close();
     }
 });
+
+test(
+    "{§acp-http-authorization} {§acp-plurnk-metadata} {§send}: ACP session/prompt supports passive (reply: false) and cast (reply: false, wake: true) multi-actor delivery without spurious running state_update (#1615)",
+    { timeout: 30_000 },
+    async () => {
+        await import(join(SERVICE, "test/setup.ts"));
+        const [{ default: Daemon }, { mcpMockTurn, userText }, { waitFor }, { Mock }] = await Promise.all([
+            import(join(SERVICE, "src/server/Daemon.ts")),
+            import(join(SERVICE, "test/intg/_mock.ts")),
+            import(join(SERVICE, "test/intg/_rpc.ts")),
+            import("@plurnk/plurnk-providers"),
+        ]);
+        const mock = new Mock({
+            contextWindow: 32_768,
+            responses: [
+                // 1. Active cast wakes session with zero Open Messages -> notes and concludes 200
+                mcpMockTurn('await plurnk.note({"text":"Noted cast notification."});'),
+                // 2. Waking prompt sees prior passive + cast messages in Log, answers single Open Message cleanly
+                mcpMockTurn('await plurnk.done({"text":"Summary of room conversation."});'),
+            ],
+        });
+        const db = await openTestDatabase();
+        const http = await bindListener();
+        const daemon = new Daemon({
+            db,
+            http,
+            nodeModulesPath: join(SERVICE, "node_modules"),
+            provider: mock,
+        });
+
+        try {
+            await daemon.start();
+            const wsUrl = `ws://127.0.0.1:${http.httpAddress().port}/acp`;
+            const updates: SessionUpdateType[] = [];
+            const wsStream = createWebSocketStream(wsUrl, { WebSocket: WsConstructor });
+            const app = createAcpClient().onNotification(methods.client.session.update, ({ params }) => {
+                updates.push(params.update);
+            });
+
+            await app.connectWith(wsStream, async (ctx) => {
+                await ctx.initialized;
+                const created = await ctx.request(methods.agent.session.new, {
+                    cwd: "/tmp",
+                    _meta: { plurnk: { workspaceName: "acp-passive-room", projectRoot: null, sessionName: "room" } },
+                });
+                const sessionId = created.sessionId;
+                updates.length = 0;
+
+                // 1. Invalid combinations fail -32602 without emitting running state_update
+                await assert.rejects(
+                    () =>
+                        ctx.request(methods.agent.session.prompt, {
+                            sessionId,
+                            prompt: [{ type: "text", text: "Invalid" }],
+                            _meta: { plurnk: { messageId: "bad-wake", wake: false } },
+                        }),
+                    (err: { code?: number; message?: string }) =>
+                        err.code === -32602 && /wake-required-for-reply/u.test(err.message ?? ""),
+                );
+                await assert.rejects(
+                    () =>
+                        ctx.request(methods.agent.session.prompt, {
+                            sessionId,
+                            prompt: [{ type: "text", text: "Invalid" }],
+                            _meta: { plurnk: { messageId: "bad-type", reply: "no" } },
+                        }),
+                    (err: { code?: number }) => err.code === -32602,
+                );
+                assert.equal(
+                    updates.some((u) => SessionUpdate.isStateUpdate(u) && u.state === "running"),
+                    false,
+                    "refused flags never broadcast running state_update",
+                );
+
+                // 2. Passive multi-actor prompts: publish user_message_chunk immediately, keep state idle, zero LLM calls
+                const pAlice = await ctx.request(methods.agent.session.prompt, {
+                    sessionId,
+                    prompt: [{ type: "text", text: "Alice passive chatter" }],
+                    _meta: {
+                        plurnk: {
+                            messageId: "msg-alice-1",
+                            actor: { id: "tg:101", handle: "alice", name: "Alice" },
+                            reply: false,
+                        },
+                    },
+                });
+                assert.equal((pAlice._meta?.plurnk as { action?: string } | undefined)?.action, "published_passive");
+
+                const pBob = await ctx.request(methods.agent.session.prompt, {
+                    sessionId,
+                    prompt: [{ type: "text", text: "Bob passive chatter" }],
+                    _meta: {
+                        plurnk: {
+                            messageId: "msg-bob-1",
+                            actor: { id: "tg:102", handle: "bob", name: "Bob" },
+                            reply: false,
+                            wake: false,
+                        },
+                    },
+                });
+                assert.equal((pBob._meta?.plurnk as { action?: string } | undefined)?.action, "published_passive");
+
+                await waitFor(
+                    () => updates.filter((u) => SessionUpdate.isUserMessageChunk(u)),
+                    (chunks: SessionUpdateType[]) => chunks.length === 2,
+                    { timeoutMs: 5_000 },
+                );
+                assert.equal(
+                    updates.some((u) => SessionUpdate.isStateUpdate(u) && u.state === "running"),
+                    false,
+                    "passive prompts do not flip ACP session into running",
+                );
+                assert.equal(mock.received.length, 0, "passive prompts do not run inference");
+                const statusIdle = await ctx.request(methods.agent.session.status, { sessionId });
+                assert.equal(statusIdle.status, "open");
+                if (statusIdle.status === "open") {
+                    assert.equal(statusIdle.state?.state, "idle");
+                }
+
+                // 3. Active cast (reply: false, wake: true): wakes immediately with zero Open Messages and settles idle
+                const castAck = await ctx.request(methods.agent.session.prompt, {
+                    sessionId,
+                    prompt: [{ type: "text", text: "System cast alert" }],
+                    _meta: {
+                        plurnk: {
+                            messageId: "msg-cast-1",
+                            actor: { id: "tg:103", handle: "alertbot" },
+                            reply: false,
+                            wake: true,
+                        },
+                    },
+                });
+                assert.equal((castAck._meta?.plurnk as { action?: string } | undefined)?.action, "enqueued_new_loop");
+                await waitFor(
+                    () => updates.filter((u) => SessionUpdate.isStateUpdate(u) && u.state === "idle"),
+                    (idles: SessionUpdateType[]) => idles.length >= 1,
+                    { timeoutMs: 10_000 },
+                );
+                assert.equal(mock.received.length, 1);
+
+                // 4. Waking prompt sees Alice, Bob, and alertbot in context and resolves its single Open Message cleanly
+                updates.length = 0;
+                await ctx.request(methods.agent.session.prompt, {
+                    sessionId,
+                    prompt: [{ type: "text", text: "@bot summarize what happened" }],
+                    _meta: {
+                        plurnk: {
+                            messageId: "msg-hazool-1",
+                            actor: { id: "tg:1", handle: "hazool17" },
+                        },
+                    },
+                });
+                await waitFor(
+                    () => updates.filter((u) => SessionUpdate.isAgentMessageChunk(u)),
+                    (chunks: SessionUpdateType[]) => chunks.length >= 1,
+                    { timeoutMs: 10_000 },
+                );
+                await waitFor(
+                    () => updates.filter((u) => SessionUpdate.isStateUpdate(u) && u.state === "idle"),
+                    (idles: SessionUpdateType[]) => idles.length >= 1,
+                    { timeoutMs: 10_000 },
+                );
+                assert.equal(mock.received.length, 2);
+                const summaryPacket = userText(mock.received[1]);
+                assert.match(summaryPacket, /Alice passive chatter/u);
+                assert.match(summaryPacket, /Bob passive chatter/u);
+                assert.match(summaryPacket, /System cast alert/u);
+            });
+        } finally {
+            await daemon.stop();
+            await http.close();
+            await db.close();
+        }
+    },
+);

@@ -467,6 +467,40 @@ export default class ClientInput {
         }
     }
 
+    static assertDeliveryFlags(
+        context: string,
+        reply: unknown,
+        wake: unknown,
+    ): { readonly reply: boolean; readonly wake: boolean } {
+        if (reply !== undefined && typeof reply !== "boolean") {
+            ClientInput.#invalid(
+                context,
+                "flag-invalid",
+                "reply is not a boolean.",
+                { field: "reply", recovery: "Provide a boolean reply or omit reply." },
+            );
+        }
+        if (wake !== undefined && typeof wake !== "boolean") {
+            ClientInput.#invalid(
+                context,
+                "flag-invalid",
+                "wake is not a boolean.",
+                { field: "wake", recovery: "Provide a boolean wake or omit wake." },
+            );
+        }
+        const effectiveReply = reply ?? true;
+        const effectiveWake = wake ?? effectiveReply;
+        if (effectiveReply && !effectiveWake) {
+            ClientInput.#invalid(
+                context,
+                "wake-required-for-reply",
+                `${context} with wake: false requires reply: false.`,
+                { field: "wake", recovery: "Pass reply: false when wake is false, or omit wake." },
+            );
+        }
+        return { reply: effectiveReply, wake: effectiveWake };
+    }
+
     // {§emission-admission} — workspace-stable frontend id (e.g. "@plurnk/plurnk/6.0.0"), stored with the
     // workspace and never forwarded to a provider. Self-identified.
     static assertOptionalClient(context: string, value: unknown): string | undefined {

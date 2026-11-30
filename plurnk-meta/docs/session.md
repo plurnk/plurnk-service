@@ -43,7 +43,7 @@ Coordinate sessions (`work`, `fork`, `send`, `wait`, `kill`, `done`, `fail`), re
 | --- | --- |
 | `done` `{ target?, text, attachments? }` | Complete and resolve the Open Message (`text: ""` resolves silently when no spoken reply is needed). |
 | `fail` `{ target?, text, attachments? }` | Fail and resolve the Open Message without cancelling the session. |
-| `send` `{ target?, text, attachments? }` | Send a progress update while leaving the Open Message unresolved (or send a message to another session when `target` is `session://<peer>`). |
+| `send` `{ target?, text, attachments?, reply?, wake? }` | Send a progress update while leaving the Open Message unresolved, or send a message to another session when `target` is `session://<peer>` (`reply: false` delivers passively without an Open Message; `reply: false, wake: true` wakes without requiring a reply). |
 
 `attachments` (`["report.pdf", "workspace:///example.md"]`) are materialized for the recipient as `message://<recipient>/<id>/<index>-<basename>`.
 

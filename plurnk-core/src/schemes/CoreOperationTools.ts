@@ -275,6 +275,8 @@ const CORE_OPERATION_SPECS: readonly CoreOperationToolSpec[] = [
                 text: { type: "string", description: "Message text to deliver." },
                 attachments: ATTACHMENTS_SCHEMA,
                 headers: HEADERS_SCHEMA,
+                reply: { type: "boolean", description: "On session://<name> targets, whether the recipient must resolve this message (default true; false delivers without creating an Open Message)." },
+                wake: { type: "boolean", description: "On session://<name> targets with reply: false, whether to wake the recipient session immediately (default false; true sends an active non-obligating notification)." },
             },
             examples: [
                 { text: "a continuing progress update response" },

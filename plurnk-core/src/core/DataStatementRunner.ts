@@ -192,6 +192,19 @@ export default class DataStatementRunner {
                 );
             }
         }
+        if (statement.op === "send" && (typeof statement.reply === "boolean" || typeof statement.wake === "boolean") && schemeName !== "session") {
+            return this.#failure(
+                "reply-options-unsupported",
+                400,
+                `send on '${schemeName}' does not accept reply or wake; reply and wake require a pathless session://<name> target.`,
+                {},
+                {
+                    scheme: schemeName,
+                    operation: statement.op,
+                    retryable: false,
+                },
+            );
+        }
         if (statement.op === "send" && statement.attachments !== null && schemeName !== "session" && schemeName !== "message" && schemeName !== "http" && schemeName !== "https" && schemeName !== "ws" && schemeName !== "wss") {
             return this.#failure(
                 "attachments-unsupported",

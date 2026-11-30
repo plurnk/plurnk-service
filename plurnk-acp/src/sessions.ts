@@ -539,6 +539,8 @@ export const extractPlurnkMeta = (meta: unknown): {
     readonly proposalPolicy?: "review" | "accept" | "reject" | null;
     readonly openPaths?: string[];
     readonly envelope?: Readonly<Record<string, unknown>>;
+    readonly reply?: boolean;
+    readonly wake?: boolean;
 } => {
     if (!isRecord(meta) || !isRecord(meta.plurnk)) return {};
     const p = meta.plurnk;
@@ -624,6 +626,29 @@ export const extractPlurnkMeta = (meta: unknown): {
         ? p.openPaths.filter((x): x is string => typeof x === "string")
         : undefined;
     const envelope = isRecord(p.envelope) ? p.envelope : undefined;
+    if (p.reply !== undefined && typeof p.reply !== "boolean") {
+        throw RequestError.invalidParams({
+            detail: "_meta.plurnk.reply must be a boolean.",
+        });
+    }
+    if (p.wake !== undefined && typeof p.wake !== "boolean") {
+        throw RequestError.invalidParams({
+            detail: "_meta.plurnk.wake must be a boolean.",
+        });
+    }
+    const reply = p.reply;
+    const wake = p.wake;
+    const effectiveReply = reply ?? true;
+    const effectiveWake = wake ?? effectiveReply;
+    if (effectiveReply && !effectiveWake) {
+        const problem = Problems.create(
+            "acp",
+            "wake-required-for-reply",
+            400,
+            "_meta.plurnk.wake: false requires _meta.plurnk.reply: false.",
+        );
+        throw new RequestError(-32602, `${problem.detail} (wake-required-for-reply)`, { ...problem, problem });
+    }
     return {
         ...(workspaceId !== undefined ? { workspaceId } : {}),
         ...(workspaceName !== undefined ? { workspaceName } : {}),
@@ -649,6 +674,8 @@ export const extractPlurnkMeta = (meta: unknown): {
         ...(proposalPolicy !== undefined ? { proposalPolicy } : {}),
         ...(openPaths !== undefined ? { openPaths } : {}),
         ...(envelope !== undefined ? { envelope } : {}),
+        ...(reply !== undefined ? { reply } : {}),
+        ...(wake !== undefined ? { wake } : {}),
     };
 };
 

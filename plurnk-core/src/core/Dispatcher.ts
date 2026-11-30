@@ -420,6 +420,7 @@ export default class Dispatcher {
     static #isSelfSessionSendCandidate(statement: PlurnkStatement): statement is SendStatement {
         if (isExecution(statement) || statement.op !== "send") return false;
         if (statement.headers !== null) return false;
+        if (typeof statement.reply === "boolean" || typeof statement.wake === "boolean") return false;
         if (
             statement.actor !== undefined
             && statement.actor !== null
@@ -1186,6 +1187,15 @@ export default class Dispatcher {
                 { operation: "send", retryable: false },
             );
         }
+        if (statement.op === "send" && (typeof statement.reply === "boolean" || typeof statement.wake === "boolean")) {
+            return Dispatcher.#failure(
+                "reply-options-unsupported",
+                400,
+                "send with reply or wake requires a pathless session://<name> target.",
+                {},
+                { operation: "send", retryable: false },
+            );
+        }
         if (statement.op === "send" && statement.headers !== null) {
             return Dispatcher.#failure(
                 "headers-unsupported", 400, "send without an http(s):// target does not accept headers.", {},
@@ -1283,8 +1293,13 @@ export default class Dispatcher {
             ...(captured.attachments.length === 0 ? {} : { attachments: MessageAttachments.receipts(captured.attachments) }) };
     }
 
-    async settleProgram(ctx: { workspaceId: number; sessionId: number; loopId: number; turnId: number; origin: WriterTier }, waits: readonly DispositionStatement[], completionAllowed: boolean): Promise<number> {
-        const result = await this.#disposition.settle(ctx, waits, completionAllowed);
+    async settleProgram(
+        ctx: { workspaceId: number; sessionId: number; loopId: number; turnId: number; origin: WriterTier },
+        waits: readonly DispositionStatement[],
+        completionAllowed: boolean,
+        flushPassive?: () => Promise<void>,
+    ): Promise<number> {
+        const result = await this.#disposition.settle(ctx, waits, completionAllowed, flushPassive);
         if (typeof result.detail === "string") this.#notices.push(ctx.workspaceId, ctx.sessionId, ctx.loopId, {
             source: "engine:turn", kind: "results_pending", level: "info", message: result.detail,
         });

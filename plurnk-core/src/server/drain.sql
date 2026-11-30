@@ -54,11 +54,20 @@ SELECT max_turns FROM loops WHERE id = $loop_id;
 
 -- PREP: drain_message_recipient
 -- {§session-wait-timing} {§session-wait-timing}
-SELECT id, sequence FROM loops
+SELECT id, sequence, status FROM loops
 WHERE session_id = $session_id
   AND (($loop_id IS NULL AND status IN (102, 202))
     OR (id = $loop_id AND status IN (100, 102, 202)))
 ORDER BY (status = 102) DESC, sequence ASC
+LIMIT 1;
+
+-- PREP: drain_passive_message_recipient
+-- {§session-wait-timing} {§message-arrival}: passive (`wake: false`) arrivals also fold onto a queued (`100`) loop.
+SELECT id, sequence, status FROM loops
+WHERE session_id = $session_id
+  AND (($loop_id IS NULL AND status IN (100, 102, 202))
+    OR (id = $loop_id AND status IN (100, 102, 202)))
+ORDER BY (status = 102) DESC, (status = 202) DESC, sequence ASC
 LIMIT 1;
 
 -- PREP: drain_message_source
@@ -166,6 +175,30 @@ ORDER BY ordinal ASC;
 SELECT 1 AS pending
 FROM loop_messages
 WHERE loop_id = $loop_id AND log_entry_id IS NULL
+LIMIT 1;
+
+-- PREP: drain_settle_message_passive
+-- {§message-completion}: non-obligating arrivals settle immediately with response_id = NULL and status = 200.
+INSERT INTO message_completions (message_id, response_id, status)
+VALUES ($message_id, NULL, 200)
+ON CONFLICT (message_id) DO NOTHING;
+
+-- PREP: drain_unpublished_passive_messages_for_loop
+-- {§message-arrival}: unpublished non-waking messages awaiting immediate or turn-tail maintenance publication.
+SELECT id, ordinal, source, body, open_paths, evidence, key_path AS path, path AS durable_path
+FROM message_sources
+WHERE loop_id = $loop_id
+  AND log_entry_id IS NULL
+  AND COALESCE(json_extract(evidence, '$.wake'), 1) = 0
+ORDER BY ordinal ASC;
+
+-- PREP: drain_has_unpublished_waking_messages
+-- {§message-arrival}: whether an unpublished waking arrival requires another inference turn or immediate wake.
+SELECT 1 AS pending
+FROM loop_messages
+WHERE loop_id = $loop_id
+  AND log_entry_id IS NULL
+  AND COALESCE(json_extract(evidence, '$.wake'), 1) != 0
 LIMIT 1;
 
 -- PREP: drain_publish_message

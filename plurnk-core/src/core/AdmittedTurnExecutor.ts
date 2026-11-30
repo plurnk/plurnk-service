@@ -68,15 +68,29 @@ export default class AdmittedTurnExecutor {
     readonly #problems: ProblemLog;
     readonly #dispatcher: Dispatcher;
     readonly #bareBatch: BareBatchRunner;
+    readonly #publishPassiveTurn: ((args: {
+        workspaceId: number;
+        sessionId: number;
+        loopId: number;
+        onDispatch?: (logEntryId: number) => void;
+        onSettled?: (logEntryId: number) => void | Promise<void>;
+    }) => Promise<{ turnSeq: number } | undefined>) | undefined;
     readonly #reconcileWorkspaceFiles: ((args: { workspaceId: number; sessionId: number; loopId: number; turnId: number }) => Promise<void>) | undefined;
 
-    constructor({ db, schemes, notices, problems, dispatcher, bareBatch, reconcileWorkspaceFiles }: {
+    constructor({ db, schemes, notices, problems, dispatcher, bareBatch, publishPassiveTurn, reconcileWorkspaceFiles }: {
         db: Db;
         schemes: SchemeRegistry;
         notices: NoticeChannel;
         problems: ProblemLog;
         dispatcher: Dispatcher;
         bareBatch: BareBatchRunner;
+        publishPassiveTurn?: (args: {
+            workspaceId: number;
+            sessionId: number;
+            loopId: number;
+            onDispatch?: (logEntryId: number) => void;
+            onSettled?: (logEntryId: number) => void | Promise<void>;
+        }) => Promise<{ turnSeq: number } | undefined>;
         reconcileWorkspaceFiles?: (args: { workspaceId: number; sessionId: number; loopId: number; turnId: number }) => Promise<void>;
     }) {
         this.#db = db;
@@ -85,6 +99,7 @@ export default class AdmittedTurnExecutor {
         this.#problems = problems;
         this.#dispatcher = dispatcher;
         this.#bareBatch = bareBatch;
+        this.#publishPassiveTurn = publishPassiveTurn;
         this.#reconcileWorkspaceFiles = reconcileWorkspaceFiles;
     }
 
@@ -261,7 +276,7 @@ export default class AdmittedTurnExecutor {
         const settleStatementSpawns = async (): Promise<void> => {
             const execHandler = this.#schemes.get("exec");
             if (!settlesTurnSpawns(execHandler)) return;
-            const hasUnpublished = await this.#db.drain_has_unpublished_messages.get({ loop_id: loopId }) !== undefined;
+            const hasUnpublished = await this.#db.drain_has_unpublished_waking_messages.get({ loop_id: loopId }) !== undefined;
             await execHandler.settleTurnSpawns(sessionId, turnId, hasUnpublished ? 0 : readOptimisticSettlementMs(), signal, loopId);
             const inlineClosed = execHandler.drainInlineSettled(sessionId, turnId);
             if (inlineClosed > 0) {
@@ -428,7 +443,12 @@ export default class AdmittedTurnExecutor {
                 await onSettled?.(recorded.id);
             }
         }
-        const turnStatus = await this.#dispatcher.settleProgram({ workspaceId, sessionId, loopId, turnId, origin }, waits, completionEligible);
+        const flushPassive = this.#publishPassiveTurn === undefined
+            ? undefined
+            : async (): Promise<void> => {
+                await this.#publishPassiveTurn?.({ workspaceId, sessionId, loopId, onDispatch, onSettled });
+            };
+        const turnStatus = await this.#dispatcher.settleProgram({ workspaceId, sessionId, loopId, turnId, origin }, waits, completionEligible, flushPassive);
         await Turn.complete(this.#db, turnId, turnStatus);
         return {
             status: turnStatus,
@@ -522,7 +542,7 @@ export default class AdmittedTurnExecutor {
         const settleStatementSpawns = async (): Promise<void> => {
             const execHandler = this.#schemes.get("exec");
             if (!settlesTurnSpawns(execHandler)) return;
-            const hasUnpublished = await this.#db.drain_has_unpublished_messages.get({ loop_id: loopId }) !== undefined;
+            const hasUnpublished = await this.#db.drain_has_unpublished_waking_messages.get({ loop_id: loopId }) !== undefined;
             await execHandler.settleTurnSpawns(sessionId, turnId, hasUnpublished ? 0 : readOptimisticSettlementMs(), signal, loopId);
             const inlineClosed = execHandler.drainInlineSettled(sessionId, turnId);
             if (inlineClosed > 0) {
@@ -713,10 +733,16 @@ export default class AdmittedTurnExecutor {
             clearInlineSpawns();
         }
         const completionEligible = completionAllowed && droppedCount === 0;
+        const flushPassive = this.#publishPassiveTurn === undefined
+            ? undefined
+            : async (): Promise<void> => {
+                await this.#publishPassiveTurn?.({ workspaceId, sessionId, loopId, onDispatch, onSettled });
+            };
         const turnStatus = await this.#dispatcher.settleProgram(
             { workspaceId, sessionId, loopId, turnId, origin: "model" },
             waits,
             completionEligible,
+            flushPassive,
         );
         await Turn.complete(this.#db, turnId, turnStatus);
         return {

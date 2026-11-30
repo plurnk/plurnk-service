@@ -144,6 +144,8 @@ export interface ApplicationPort extends HttpHost {
         readonly selector?: string;
         readonly childSelector?: string | null;
         readonly proposalPolicy?: ProposalPolicy | null;
+        readonly reply?: boolean;
+        readonly wake?: boolean;
     }): Promise<ApplicationLoopAdmission>;
     cancelDrain(sessionId: number, reason?: string): boolean;
     cancelSession(args: {

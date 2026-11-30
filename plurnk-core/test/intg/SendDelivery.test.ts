@@ -19,8 +19,8 @@ import { lastReply, logEntries } from "./_packet.ts";
 import { statement } from "./reasoning-fixture.ts";
 import { clientRead } from "./_client-read.ts";
 import { liveLoop } from "../_live-harness.ts";
-import { connect, rpcCall, withDaemon, runLoopToTerminal } from "./_rpc.ts";
-import { makeMockResponse, mcpMockTurn, parseDsl } from "./_mock.ts";
+import { connect, rpcCall, withDaemon, runLoopToTerminal, waitFor } from "./_rpc.ts";
+import { makeMockResponse, mcpMockTurn, parseDsl, userText } from "./_mock.ts";
 import { serverProposals } from "./_approval.ts";
 
 describe("live-harness-response", () => {
@@ -1233,6 +1233,316 @@ describe("self-session-send-reno-and-watch-reply", () => {
                     assert.equal(repliedNotifications[3]?.excerpt, "Final exterior synthesis.");
                 } finally {
                     unsub();
+                }
+            } finally {
+                ws.close();
+            }
+        });
+    });
+});
+
+describe("passive-and-cast-message-delivery", () => {
+    test("{§send} {§message-completion} {§message-arrival} {§methods}: passive (reply: false) and cast (reply: false, wake: true) delivery across idle, modelless, parked (202), and running (102) sessions, plus refusal matrix (#1615)", async (approvalContext) => {
+        serverProposals(approvalContext, "accept");
+        const helperTurnGate = Promise.withResolvers<void>();
+        const runningTurnGate = Promise.withResolvers<void>();
+        const runningTurnEntered = Promise.withResolvers<void>();
+        let callIndex = 0;
+
+        class ScriptedProvider extends Mock {
+            override async generate(...args: Parameters<Mock["generate"]>): ReturnType<Mock["generate"]> {
+                const idx = callIndex++;
+                if (idx === 2) {
+                    await helperTurnGate.promise;
+                } else if (idx === 4) {
+                    runningTurnEntered.resolve();
+                    await runningTurnGate.promise;
+                }
+                return super.generate(...args);
+            }
+        }
+
+        const provider = new ScriptedProvider({
+            contextWindow: 32_768,
+            responses: [
+                // Call 0: room woken after 2 passive arrivals -> sees both in Log, only owner's message in Open Messages
+                mcpMockTurn('await plurnk.done({"text":"Summarized Alice and Bob."});'),
+                // Call 1: room spawns helper child and parks 202
+                mcpMockTurn(
+                    'await plurnk.work({"target":"session://helper","text":"Hold until released."});\n\n' +
+                        'await plurnk.wait({});',
+                ),
+                // Call 2: helper held on helperTurnGate until passive message is sent to parked room, then concludes
+                mcpMockTurn('await plurnk.done({"text":"Helper finished."});'),
+                // Call 3: room wakes when helper concludes -> sees passive message sent while parked 202
+                mcpMockTurn('await plurnk.done({"text":"Finished after parked passive arrival."});'),
+                // Call 4: room running 102 (held at gate while passive message folds in) -> fails obligating message 499
+                mcpMockTurn('await plurnk.fail({"text":"Cannot fulfill obligating request."});'),
+                // Call 5: sender session sends cast (reply: false, wake: true) to room + concludes its own prompt in 1 turn
+                mcpMockTurn(
+                    'await plurnk.send({"target":"session://room","text":"Deploy started.","reply":false,"wake":true});\n\n' +
+                        'await plurnk.done({"text":"Cast dispatched."});',
+                ),
+                // Call 6: room wakes from cast with zero Open Messages -> notes and concludes 200 without needing done
+                mcpMockTurn('await plurnk.note({"text":"Observed deploy cast."});'),
+                // Call 7: model send refusal matrix (wake: false without reply: false, and reply: false on targetless/non-session targets)
+                mcpMockTurn(
+                    'await plurnk.send({"target":"session://room","text":"Bad1","wake":false});\n\n' +
+                        'await plurnk.send({"target":"session://room","text":"Bad2","reply":true,"wake":false});\n\n' +
+                        'await plurnk.send({"text":"Bad3","reply":false});\n\n' +
+                        'await plurnk.send({"target":"workspace:///doc.txt","text":"Bad4","reply":false});\n\n' +
+                        'await plurnk.send({"target":"session://room/doc.txt","text":"Bad5","reply":false});',
+                ),
+                // Call 8: conclude sender's refusal test loop
+                mcpMockTurn('await plurnk.done({"text":"Refusal matrix verified."});'),
+            ],
+        });
+        await withDaemon(provider, async (_db, daemon, addr) => {
+            const ws = await connect(addr);
+            try {
+                // 1. Modelless workspace: waking runLoop fails, passive runLoop succeeds 200 without model route!
+                const modellessWs = await daemon.createWorkspace({
+                    name: "modelless-passive",
+                    config: { PLURNK_MODEL: "" },
+                });
+                const modellessRoom = await daemon.createSession({
+                    workspaceId: modellessWs.workspaceId,
+                    name: "lobby",
+                });
+                await assert.rejects(
+                    () =>
+                        daemon.runLoop({
+                            workspaceId: modellessWs.workspaceId,
+                            sessionId: modellessRoom.sessionId,
+                            prompt: "Needs a model",
+                        }),
+                    /No provider is configured/u,
+                );
+                const modellessPassive = await daemon.runLoop({
+                    workspaceId: modellessWs.workspaceId,
+                    sessionId: modellessRoom.sessionId,
+                    prompt: "Passive note in modelless lobby.",
+                    source: "acp://alice/messages/m0",
+                    actor: { id: "tg:1", handle: "alice" },
+                    reply: false,
+                });
+                assert.equal(modellessPassive.status, 200);
+                assert.equal(modellessPassive.action, "published_passive");
+                assert.equal(
+                    (await daemon.readOpenMessages({
+                        workspaceId: modellessWs.workspaceId,
+                        sessionId: modellessRoom.sessionId,
+                    })).length,
+                    0,
+                );
+                assert.equal(
+                    (await daemon.readSession({
+                        workspaceId: modellessWs.workspaceId,
+                        identity: { id: modellessRoom.sessionId },
+                    }))?.lifecycle,
+                    "idle",
+                    "maintenance-only passive publication leaves modelless session lifecycle idle",
+                );
+
+                // 2. Seam input refusal: wake: false without reply: false
+                const wsRes = await rpcCall(ws, 1, "workspace.create", { name: "passive-cast-matrix" });
+                const workspaceId = (wsRes.result as { id: number }).id;
+                const room = await daemon.createSession({ workspaceId, name: "room" });
+                const sender = await daemon.createSession({ workspaceId, name: "sender" });
+
+                for (const badFlags of [{ wake: false }, { reply: true, wake: false }] as const) {
+                    await assert.rejects(
+                        () =>
+                            daemon.runLoop({
+                                workspaceId,
+                                sessionId: room.sessionId,
+                                prompt: "Invalid flags",
+                                ...badFlags,
+                            }),
+                        /wake-required-for-reply|requires reply: false/u,
+                    );
+                }
+
+                // Track runtime log/entry events for room
+                const roomArrivalBodies: string[] = [];
+                const offRuntime = daemon.subscribeToRuntimeStream((eventWsId, method, params) => {
+                    if (eventWsId === workspaceId && method === "log/entry") {
+                        const entry = (params as { entry: { sessionId: number; attrs?: { kind?: string }; tx?: unknown } }).entry;
+                        if (entry.sessionId === room.sessionId && entry.attrs?.kind === "message") {
+                            roomArrivalBodies.push(JSON.stringify(entry.tx));
+                        }
+                    }
+                });
+
+                try {
+                    // 3. Idle configured session: two passive multi-actor messages -> zero LLM calls, zero Open Messages, immediate log/entry
+                    const p1 = await daemon.runLoop({
+                        workspaceId,
+                        sessionId: room.sessionId,
+                        prompt: "Alice: good morning everyone!",
+                        source: "acp://alice/messages/p1",
+                        actor: { id: "tg:10", handle: "alice" },
+                        reply: false,
+                    });
+                    const p2 = await daemon.runLoop({
+                        workspaceId,
+                        sessionId: room.sessionId,
+                        prompt: "Bob: morning Alice!",
+                        source: "acp://bob/messages/p2",
+                        actor: { id: "tg:11", handle: "bob" },
+                        reply: false,
+                        wake: false,
+                    });
+                    assert.equal(p1.action, "published_passive");
+                    assert.equal(p2.action, "published_passive");
+                    assert.equal(provider.received.length, 0, "passive arrivals on idle session invoke zero inference calls");
+                    assert.equal((await daemon.readOpenMessages({ workspaceId, sessionId: room.sessionId })).length, 0);
+                    assert.equal(roomArrivalBodies.length, 2, "both passive arrivals emitted live log/entry immediately");
+
+                    // Waking call arrives -> Turn 0 init still runs, both passive messages appear in packet Log, only 1 Open Message!
+                    const wake1 = await runLoopToTerminal(ws, 2, {
+                        workspaceId,
+                        sessionId: room.sessionId,
+                        prompt: "Summarize the room chatter.",
+                        source: "acp://owner/messages/w1",
+                    });
+                    assert.equal(wake1.finalStatus, 200);
+                    assert.equal(provider.received.length, 1);
+                    const firstPacketText = userText(provider.received[0]);
+                    assert.match(firstPacketText, /Alice: good morning everyone!/u);
+                    assert.match(firstPacketText, /Bob: morning Alice!/u);
+
+                    // 4. Parked (202) session: passive message publishes immediately without waking the parked loop
+                    const parkedPromise = new Promise<void>((resolve) => {
+                        const off = daemon.subscribeToEvents((_w, method, params) => {
+                            if (method === "loop/parked" && (params as { sessionId?: number }).sessionId === room.sessionId) {
+                                off();
+                                resolve();
+                            }
+                        });
+                    });
+                    const parkedTerminated = new Promise<{ status: number }>((resolve) => {
+                        const off = daemon.subscribeToEvents((_w, method, params) => {
+                            if (method === "loop/terminated" && (params as { sessionId?: number }).sessionId === room.sessionId) {
+                                off();
+                                resolve((params as { result: { status: number } }).result);
+                            }
+                        });
+                    });
+                    await daemon.runLoop({
+                        workspaceId,
+                        sessionId: room.sessionId,
+                        prompt: "Run slow stream.",
+                        source: "acp://owner/messages/w2",
+                    });
+                    await parkedPromise;
+                    const passiveWhileParked = await daemon.runLoop({
+                        workspaceId,
+                        sessionId: room.sessionId,
+                        prompt: "Carol: passive note while parked.",
+                        source: "acp://carol/messages/p3",
+                        actor: { id: "tg:12", handle: "carol" },
+                        reply: false,
+                    });
+                    assert.equal(passiveWhileParked.action, "published_passive");
+                    assert.equal(
+                        (await daemon.readSession({ workspaceId, identity: { id: room.sessionId } }))?.lifecycle,
+                        "parked",
+                        "passive arrival leaves parked (202) loop parked without waking",
+                    );
+                    assert.equal(
+                        (await daemon.readOpenMessages({ workspaceId, sessionId: room.sessionId })).length,
+                        1,
+                        "only w2 remains an Open Message; Carol's passive note added none",
+                    );
+                    helperTurnGate.resolve();
+                    assert.equal((await parkedTerminated).status, 200);
+                    const postParkPacket = userText(provider.received[3]);
+                    assert.match(postParkPacket, /Carol: passive note while parked\./u);
+
+                    // 5. Running (102) session + all-499 FAIL outcome isolation:
+                    // Fold a passive message while Call 4 is mid-flight; Call 4 emits FAIL (499).
+                    // Passive message flushes in trailing maintenance turn with zero extra LLM call, and loop still settles 499!
+                    const runningTerminated = new Promise<{ status: number }>((resolve) => {
+                        const off = daemon.subscribeToEvents((_w, method, params) => {
+                            if (method === "loop/terminated" && (params as { sessionId?: number }).sessionId === room.sessionId) {
+                                off();
+                                resolve((params as { result: { status: number } }).result);
+                            }
+                        });
+                    });
+                    await daemon.runLoop({
+                        workspaceId,
+                        sessionId: room.sessionId,
+                        prompt: "Do impossible thing.",
+                        source: "acp://owner/messages/w3",
+                    });
+                    await runningTurnEntered.promise;
+                    const foldedPassive = await daemon.runLoop({
+                        workspaceId,
+                        sessionId: room.sessionId,
+                        prompt: "Dave: passive note mid-turn.",
+                        source: "acp://dave/messages/p4",
+                        actor: { id: "tg:13", handle: "dave" },
+                        reply: false,
+                    });
+                    assert.equal(foldedPassive.action, "injected_next_turn");
+                    runningTurnGate.resolve();
+                    const failedOutcome = await runningTerminated;
+                    assert.equal(
+                        failedOutcome.status,
+                        499,
+                        "pre-settled 200 passive arrival does not mask an all-499 obligating FAIL outcome",
+                    );
+                    assert.equal(provider.received.length, 5, "trailing passive arrival caused zero extra inference call");
+                    await waitFor(
+                        () => roomArrivalBodies,
+                        (bodies) => bodies.some((b) => b.includes("Dave: passive note mid-turn.")),
+                        { timeoutMs: 5_000 },
+                    );
+
+                    // 6. Active cast (reply: false, wake: true) via peer session send:
+                    // sender dispatches cast + done in 1 turn (zero sender hold!) while room wakes with zero Open Messages and concludes 200 after note!
+                    const roomCastDone = new Promise<{ status: number }>((resolve) => {
+                        const off = daemon.subscribeToEvents((_w, method, params) => {
+                            if (method === "loop/terminated" && (params as { sessionId?: number }).sessionId === room.sessionId) {
+                                off();
+                                resolve((params as { result: { status: number } }).result);
+                            }
+                        });
+                    });
+                    const senderCastLoop = await runLoopToTerminal(ws, 3, {
+                        workspaceId,
+                        sessionId: sender.sessionId,
+                        prompt: "Notify room via cast.",
+                        source: "acp://owner/messages/s1",
+                    });
+                    assert.equal(senderCastLoop.finalStatus, 200, "sender concluded in 1 turn with zero message obligation hold");
+                    assert.equal((await roomCastDone).status, 200, "room woke on cast and concluded 200 after note without needing done");
+                    const castPacketText = userText(provider.received[6]);
+                    assert.match(castPacketText, /Deploy started\./u);
+                    assert.match(castPacketText, /Dave: passive note mid-turn\./u);
+
+                    // 7. Model send refusal matrix (wake-required-for-reply & reply-options-unsupported)
+                    const refusalLoop = await runLoopToTerminal(ws, 4, {
+                        workspaceId,
+                        sessionId: sender.sessionId,
+                        prompt: "Exercise send option refusals.",
+                        source: "acp://owner/messages/s2",
+                    });
+                    assert.equal(refusalLoop.finalStatus, 200);
+                    const senderLogs = await daemon.readLog({ workspaceId, sessionId: sender.sessionId });
+                    const failedSends = senderLogs
+                        .filter((row) => row.origin === "model" && row.op === "send" && row.statusRx === 400)
+                        .toSorted((a, b) => a.id - b.id);
+                    assert.equal(failedSends.length, 5);
+                    assert.match(JSON.stringify(failedSends[0]?.rx), /wake-required-for-reply/u);
+                    assert.match(JSON.stringify(failedSends[1]?.rx), /wake-required-for-reply/u);
+                    assert.match(JSON.stringify(failedSends[2]?.rx), /reply-options-unsupported/u);
+                    assert.match(JSON.stringify(failedSends[3]?.rx), /reply-options-unsupported/u);
+                    assert.match(JSON.stringify(failedSends[4]?.rx), /reply-options-unsupported/u);
+                } finally {
+                    offRuntime();
                 }
             } finally {
                 ws.close();

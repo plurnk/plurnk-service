@@ -316,7 +316,7 @@ export type LogEntryWire = LogAddressColumns & {
 };
 /** {§methods} A prompt's admission: its acknowledgement, the loop it landed on and how it landed. */
 export type ApplicationLoopAdmission = OperationResult & {
-    readonly action: "injected_next_turn" | "enqueued_new_loop";
+    readonly action: "injected_next_turn" | "enqueued_new_loop" | "published_passive";
     readonly loopId: number;
     readonly turnSeq?: number;
 };

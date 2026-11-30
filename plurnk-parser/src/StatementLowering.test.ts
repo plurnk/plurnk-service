@@ -597,6 +597,45 @@ describe("StatementLowering and ExpressionSerializer", () => {
             actor: "   ",
         });
         assert.equal(blankActor.items[0]?.kind, "error");
+
+        for (const [reply, wake] of [
+            [false, undefined],
+            [false, false],
+            [false, true],
+            [true, true],
+        ] as const) {
+            const delivery = PlurnkParser.lowerToolCall("plurnk", "send", {
+                target: "session://gookie",
+                text: "FYI",
+                reply,
+                ...(wake === undefined ? {} : { wake }),
+            });
+            assert.equal(delivery.items.length, 1);
+            assert.equal(delivery.items[0]?.kind, "statement");
+            if (delivery.items[0]?.kind === "statement" && delivery.items[0].statement.op === "send") {
+                assert.equal(delivery.items[0].statement.reply, reply);
+                assert.equal(delivery.items[0].statement.wake, wake);
+                const call = PlurnkParser.toMcpCall(delivery.items[0].statement);
+                assert.equal(call.arguments.reply, reply);
+                assert.equal(call.arguments.wake, wake);
+                const printed = PlurnkParser.stringify([delivery.items[0].statement]);
+                const reparsed = PlurnkParser.parseStatements(printed);
+                assert.equal(reparsed.items[0]?.kind, "statement");
+                if (reparsed.items[0]?.kind === "statement" && reparsed.items[0].statement.op === "send") {
+                    assert.equal(reparsed.items[0].statement.reply, reply);
+                    assert.equal(reparsed.items[0].statement.wake, wake);
+                }
+            }
+        }
+
+        for (const bad of [{ reply: "no" }, { wake: 1 }] as const) {
+            const invalid = PlurnkParser.lowerToolCall("plurnk", "send", {
+                target: "session://gookie",
+                text: "Hello",
+                ...bad,
+            });
+            assert.equal(invalid.items[0]?.kind, "error");
+        }
     });
 
     test("{§op-shapes} {§slot-order} {§parser-lowering}: plurnk.fork lowers optional from donor URI, coerces bare session names, refuses from on work, and round-trips through toMcpCall and stringify", () => {

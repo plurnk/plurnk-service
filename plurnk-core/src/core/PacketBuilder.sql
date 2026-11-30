@@ -190,6 +190,7 @@ WHERE le.loop_id = $loop_id
       AND t.kind = 'maintenance'
       AND COALESCE(le.status_rx, 200) < 400
       AND le.source IS NULL
+      AND COALESCE(json_extract(le.attrs, '$.kind'), '') != 'message'
   )
   AND (
       le.status_rx >= 400
@@ -309,6 +310,7 @@ WHERE le.session_id = $session_id
       AND t.kind = 'maintenance'
       AND COALESCE(le.status_rx, 200) < 400
       AND le.source IS NULL
+      AND COALESCE(json_extract(le.attrs, '$.kind'), '') != 'message'
   )
 ORDER BY l.sequence, t.sequence, le.sequence;
 

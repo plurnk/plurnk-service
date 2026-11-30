@@ -27,6 +27,7 @@ import {
     toAttachments,
     toHeaders,
     toSendBody,
+    toSendDeliveryOptions,
     toStringValue,
 } from "../OptionCoercion.ts";
 import { parsePath, targetMembers } from "../TargetSyntax.ts";
@@ -231,6 +232,7 @@ export const buildSend = (ctx: LoweringContext, args: readonly unknown[]): SendS
         let headers: Record<string, string> | null = null;
         let attachments: string[] | null = null;
         let actor: ReturnType<typeof toActor>;
+        let deliveryFields: ReturnType<typeof toSendDeliveryOptions> = {};
         let body: SendBody | null = null;
         if (typeof args[1] === "string") {
             const str = ctx.coerceArgString(args, 1);
@@ -240,6 +242,7 @@ export const buildSend = (ctx: LoweringContext, args: readonly unknown[]): SendS
             ctx.checkKeys(second, SEND_KEYS, "plurnk.send", recovery, pos);
             aside = ctx.resolveAside(second);
             actor = toActor(second.actor, pos);
+            deliveryFields = toSendDeliveryOptions(second, pos);
             headers = toHeaders(second.headers, pos);
             attachments = toAttachments(second.attachments, pos);
             const rawText = second.text ?? second.content ?? second.body ?? second.message;
@@ -249,17 +252,17 @@ export const buildSend = (ctx: LoweringContext, args: readonly unknown[]): SendS
         }
         const actorField = actor === undefined ? {} : { actor };
         if (targets.length === 0) {
-            return ctx.emitStatement({ op: "send", aside, target: null, lineMarker: null, headers, attachments, body, ...actorField, position: pos });
+            return ctx.emitStatement({ op: "send", aside, target: null, lineMarker: null, headers, attachments, body, ...actorField, ...deliveryFields, position: pos });
         }
         if (targets.length === 1) {
-            return ctx.emitStatement({ op: "send", aside, target: targets[0], lineMarker: null, headers, attachments, body, ...actorField, position: pos });
+            return ctx.emitStatement({ op: "send", aside, target: targets[0], lineMarker: null, headers, attachments, body, ...actorField, ...deliveryFields, position: pos });
         }
         if (targets.every((t) => t.kind === "url" && isMessageReplyScheme(t.scheme))) {
             const combined = parsePath(targets.map((t) => t.raw).join(","), pos)!;
-            return ctx.emitStatement({ op: "send", aside, target: combined, lineMarker: null, headers, attachments, body, ...actorField, position: pos });
+            return ctx.emitStatement({ op: "send", aside, target: combined, lineMarker: null, headers, attachments, body, ...actorField, ...deliveryFields, position: pos });
         }
         return targets.map((target) =>
-            ctx.emitStatement({ op: "send", aside, target, lineMarker: null, headers, attachments, body, ...actorField, position: pos }),
+            ctx.emitStatement({ op: "send", aside, target, lineMarker: null, headers, attachments, body, ...actorField, ...deliveryFields, position: pos }),
         );
     }
     if (typeof args[0] === "string") {
@@ -299,6 +302,7 @@ export const buildSend = (ctx: LoweringContext, args: readonly unknown[]): SendS
         const aside = ctx.resolveAside(first);
         const actor = toActor(first.actor, pos);
         const actorField = actor === undefined ? {} : { actor };
+        const deliveryFields = toSendDeliveryOptions(first, pos);
         const headers = toHeaders(first.headers, pos);
         const attachments = toAttachments(first.attachments, pos);
         const rawText = first.text ?? first.content ?? first.body ?? first.message;
@@ -306,17 +310,17 @@ export const buildSend = (ctx: LoweringContext, args: readonly unknown[]): SendS
             ? { raw: JSON.stringify(first.json), json: first.json }
             : (rawText === undefined || rawText === null || rawText === "" ? null : toSendBody(ctx.coerceBodyString(rawText)));
         if (targets.length === 0) {
-            return ctx.emitStatement({ op: "send", aside, target: null, lineMarker: null, headers, attachments, body, ...actorField, position: pos });
+            return ctx.emitStatement({ op: "send", aside, target: null, lineMarker: null, headers, attachments, body, ...actorField, ...deliveryFields, position: pos });
         }
         if (targets.length === 1) {
-            return ctx.emitStatement({ op: "send", aside, target: targets[0], lineMarker: null, headers, attachments, body, ...actorField, position: pos });
+            return ctx.emitStatement({ op: "send", aside, target: targets[0], lineMarker: null, headers, attachments, body, ...actorField, ...deliveryFields, position: pos });
         }
         if (targets.every((t) => t.kind === "url" && isMessageReplyScheme(t.scheme))) {
             const combined = parsePath(targets.map((t) => t.raw).join(","), pos)!;
-            return ctx.emitStatement({ op: "send", aside, target: combined, lineMarker: null, headers, attachments, body, ...actorField, position: pos });
+            return ctx.emitStatement({ op: "send", aside, target: combined, lineMarker: null, headers, attachments, body, ...actorField, ...deliveryFields, position: pos });
         }
         return targets.map((target) =>
-            ctx.emitStatement({ op: "send", aside, target, lineMarker: null, headers, attachments, body, ...actorField, position: pos }),
+            ctx.emitStatement({ op: "send", aside, target, lineMarker: null, headers, attachments, body, ...actorField, ...deliveryFields, position: pos }),
         );
     }
     return ctx.emitStatement({ op: "send", aside: defaultAside, target: null, lineMarker: null, headers: null, attachments: null, body: toSendBody(toStringValue(args[0])), position: pos });
