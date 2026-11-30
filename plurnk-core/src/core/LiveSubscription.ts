@@ -37,6 +37,16 @@ export default class LiveSubscription {
         }, options.identity.sessionId, options.reaperLoopId);
     }
 
+    // {§question-tool} Detach process-local ownership on graceful shutdown without closing SQLite subscription state.
+    detach(): void {
+        if (this.#closed) return;
+        this.#closed = true;
+        const { registry, identity, release } = this.#options;
+        registry.unregister(identity.subscriptionId);
+        release();
+        registry.delivered(identity.subscriptionId);
+    }
+
     close(result: ChannelProducerResult, summary = "", channelResults?: Readonly<Record<string, ChannelProducerResult>>): Promise<void> {
         if (this.#closed) return Promise.resolve();
         if (this.#closing !== null) return this.#closing;

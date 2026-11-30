@@ -22,7 +22,8 @@ import StrikeRail from "./StrikeRail.ts";
 import PacketBuilder from "./PacketBuilder.ts";
 import ProposalLifecycle from "./ProposalLifecycle.ts";
 import type { ProposalPendingEvent } from "./ProposalLifecycle.ts";
-import ClientInteractions, { type ClientInteractionPendingEvent } from "./ClientInteractions.ts";
+import ClientInteractions, { type ClientInteractionPendingEvent, type RehydratableQuestionRow } from "./ClientInteractions.ts";
+import Exec from "../schemes/Exec.ts";
 import Dispatcher from "./Dispatcher.ts";
 import EntryAddressBinding from "./EntryAddressBinding.ts";
 import type { ClientEntryAcquisition, DispatchContext, DispatchResult } from "./Dispatcher.ts";
@@ -574,6 +575,43 @@ export default class Engine {
 
     cancelAllProposals(outcome: string): void {
         this.#proposals.cancelAll(outcome);
+    }
+
+    suspendProposalsForShutdown(): number[] {
+        return this.#proposals.suspendForShutdown();
+    }
+
+    suspendQuestionsForShutdown(): Promise<void> {
+        return this.#interactions.suspendQuestionsForShutdown();
+    }
+
+    hasEphemeralClientInteractions(): boolean {
+        return this.#interactions.hasEphemeralPending();
+    }
+
+    wakeGatedLoop(loopId: number): Promise<boolean> {
+        return this.#lifecycle.wakeGated(loopId);
+    }
+
+    cancelRehydratedProposalsForLoops(loopIds: readonly number[]): Promise<void> {
+        return this.#proposals.cancelRehydratedForLoops(loopIds);
+    }
+
+    async rehydrateGatesAfterRecovery(
+        onProposalResolved: (info: { readonly workspaceId: number; readonly sessionId: number; readonly loopId: number }) => void | Promise<void>,
+    ): Promise<void> {
+        await this.#proposals.rehydratePending(onProposalResolved);
+        const exec = this.#schemes.get("exec");
+        if (exec instanceof Exec) {
+            const rows = await this.#db.client_interaction_list_rehydratable.all<RehydratableQuestionRow>({});
+            exec.rehydrateQuestionInteractions({
+                db: this.#db,
+                rows,
+                rehydrateInteraction: (row, signal) => this.#interactions.rehydrate(row, signal),
+                streamEventNotify: this.#notify.streamEventNotify,
+                wakeSessionNotify: this.#notify.wakeSessionNotify,
+            });
+        }
     }
 
     resolveProposal(logEntryId: number, resolution: ProposalResolution, resolver: string = "_plurnk"): Promise<void> {

@@ -83,3 +83,29 @@ WHERE id = (SELECT loop_id FROM turns WHERE id = $turn_id AND completed_at IS NU
 SELECT l.sequence AS loop_seq, t.sequence AS turn_seq
 FROM loops l, turns t
 WHERE l.id = $loop_id AND t.id = $turn_id;
+
+-- PREP: turn_open_for_loop
+SELECT id, sequence, packet
+FROM turns
+WHERE loop_id = $loop_id
+  AND producer = 'model'
+  AND kind = 'inference'
+  AND completed_at IS NULL
+  AND packet IS NOT NULL
+ORDER BY id DESC
+LIMIT 1;
+
+-- PREP: turn_rehydrated_proposal
+SELECT le.id AS id,
+       le.sequence AS sequence,
+       le.rx AS rx,
+       le.attrs AS attrs,
+       pd.decision AS decision,
+       pd.body AS body,
+       pd.outcome AS outcome
+FROM log_entries le
+JOIN proposal_decisions pd ON pd.log_entry_id = le.id
+WHERE le.turn_id = $turn_id
+  AND le.state = 'proposed'
+ORDER BY le.sequence ASC
+LIMIT 1;

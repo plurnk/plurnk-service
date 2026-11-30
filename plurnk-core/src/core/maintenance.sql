@@ -9,3 +9,7 @@ PRAGMA optimize;
 -- after workspace cooling and periodic retention sweeps (#1579).
 -- PREP: maintenance_shrink_memory
 PRAGMA shrink_memory;
+
+-- {§content-store} Checkpoint and truncate `-wal` to zero bytes on graceful daemon shutdown.
+-- PREP: maintenance_wal_checkpoint_truncate
+PRAGMA wal_checkpoint(TRUNCATE);

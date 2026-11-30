@@ -37,3 +37,26 @@ JOIN session_owners o ON o.workspace_id = r.workspace_id AND o.address = r.owner
 JOIN loops l ON l.id = le.loop_id
 JOIN turns t ON t.id = le.turn_id
 WHERE le.id = $log_entry_id AND le.state = 'proposed';
+
+-- PREP: proposal_list_rehydratable
+-- {§proposal} {§session-causal-admission} — surviving undecided `proposed` rows on parked (`202`)
+-- loops whose model inference turn remained open across graceful shutdown.
+SELECT le.id AS logEntryId, r.workspace_id AS workspaceId,
+    le.session_id AS sessionId, r.name AS session, le.loop_id AS loopId, le.turn_id AS turnId,
+    l.sequence AS loopSeq, t.sequence AS turnSeq, le.sequence,
+    le.op, le.signal, le.scheme, le.hostname, le.port, le.pathname, le.query,
+    le.rx, le.attrs, r.owner, o.tools AS owner_tools, o.interactive AS owner_interactive, t.kind AS turn_kind,
+    t.producer AS turn_producer, w.project_root AS project_root, w.settings AS workspace_settings,
+    (SELECT wc.value FROM workspace_config wc WHERE wc.workspace_id = w.id AND wc.key = 'PLURNK_SERVICE_PROPOSALS') AS workspace_proposal_policy,
+    r.proposal_policy AS session_proposal_policy, l.proposal_policy AS loop_proposal_policy
+FROM log_entries le
+JOIN sessions r ON r.id = le.session_id
+JOIN workspaces w ON w.id = r.workspace_id
+JOIN session_owners o ON o.workspace_id = r.workspace_id AND o.address = r.owner
+JOIN loops l ON l.id = le.loop_id
+JOIN turns t ON t.id = le.turn_id
+WHERE le.state = 'proposed'
+  AND l.status = 202
+  AND t.completed_at IS NULL
+  AND NOT EXISTS (SELECT 1 FROM proposal_decisions pd WHERE pd.log_entry_id = le.id)
+ORDER BY le.id;

@@ -108,5 +108,6 @@ export interface PlurnkSchemeContext {
     readonly requestInteraction?: (
         request: ClientInteractionRequest,
         signal?: AbortSignal,
+        entryId?: number,
     ) => Promise<ClientInteractionResolution>;
 }

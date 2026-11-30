@@ -1358,6 +1358,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         this.#residency.publish();
         await recoverDaemonLifecycle({
             db: this.#db,
+            engine: this.#engine,
             drains: this.#drains,
             isStarted: () => this.#started,
         });

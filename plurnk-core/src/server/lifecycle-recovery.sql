@@ -71,18 +71,26 @@ SELECT mc.id, json_object(
 FROM model_calls mc
 WHERE (SELECT state FROM inference_calls WHERE id = mc.id) = 'pending';
 
--- Every open turn has lost its process-local producer, including a narrow crash
--- window after its loop parked or queued. Provider evidence settles first; then
--- the producer-neutral lifecycle closes every unfinished container without
--- fabricating packet evidence.
+-- Every open turn has lost its process-local producer, except a model inference turn
+-- whose loop cleanly parked (`202`) on an undecided human `review` proposal.
 UPDATE turns
 SET status = 500,
     completed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-WHERE completed_at IS NULL;
+WHERE completed_at IS NULL
+  AND NOT (
+      producer = 'model'
+      AND kind = 'inference'
+      AND (SELECT status FROM loops WHERE id = turns.loop_id) = 202
+      AND EXISTS (
+          SELECT 1 FROM log_entry_rows le
+          WHERE le.turn_id = turns.id
+            AND le.state = 'proposed'
+            AND NOT EXISTS (SELECT 1 FROM proposal_decisions pd WHERE pd.log_entry_id = le.id)
+      )
+  );
 
--- {§session-causal-admission} Every proposed row depended on a
--- process-local resolution waiter. At boot that owner is necessarily gone, so
--- terminalize the occurrence before {§methods} can open to clients.
+-- {§session-causal-admission} Terminalize every proposed row whose loop did not cleanly
+-- park (`202`) on an undecided human `review` gate before shutdown.
 UPDATE log_entries
 SET state = 'failed',
     outcome = 'owner_vanished',
@@ -110,20 +118,50 @@ SET state = 'failed',
     -- canonical log body, so their stored curation weight is exactly zero.
     weight = 0,
     deep_hash = NULL
-WHERE state = 'proposed';
+WHERE state = 'proposed'
+  AND NOT (
+      (SELECT status FROM loops WHERE id = log_entries.loop_id) = 202
+      AND (SELECT completed_at FROM turns WHERE id = log_entries.turn_id) IS NULL
+      AND NOT EXISTS (SELECT 1 FROM proposal_decisions pd WHERE pd.log_entry_id = log_entries.id)
+  );
 
--- The durable request can be re-presented only while its exact process-local
--- awaiting owner exists. No response was recorded, so recovery removes the
--- orphan instead of fabricating a cancellation or replaying its operation.
-DELETE FROM client_interactions;
+-- Remove ephemeral or orphaned client interactions while preserving `question` gates
+-- on parked (`202`) loops whose `exec:///plurnk/<id>` stream subscription remains open.
+DELETE FROM client_interactions
+WHERE NOT (
+    json_extract(request, '$.toolName') = 'question'
+    AND (SELECT status FROM loops WHERE id = client_interactions.loop_id) = 202
+    AND EXISTS (
+        SELECT 1
+        FROM subscriptions sub
+        JOIN entries e ON e.id = sub.entry_id
+        WHERE sub.session_id = client_interactions.session_id
+          AND sub.closed_at IS NULL
+          AND e.scheme = 'exec'
+          AND e.output = 1
+          AND json_extract(e.attributes, '$.interactionId') = client_interactions.id
+    )
+);
 
--- Every open subscription belonged to a callable in the prior process. Mark its
--- active content terminal before closing the durable row.
+-- Every open subscription belonged to a callable in the prior process, except an open
+-- `exec:///plurnk/<id>` subscription paired with a surviving `question` interaction.
 UPDATE entry_channels
 SET state = 'errored'
 WHERE state = 'active'
   AND entry_id IN (
-      SELECT entry_id FROM subscriptions WHERE closed_at IS NULL
+      SELECT sub.entry_id
+      FROM subscriptions sub
+      JOIN entries e ON e.id = sub.entry_id
+      WHERE sub.closed_at IS NULL
+        AND NOT (
+            e.scheme = 'exec'
+            AND e.output = 1
+            AND EXISTS (
+                SELECT 1 FROM client_interactions ci
+                WHERE ci.id = json_extract(e.attributes, '$.interactionId')
+                  AND ci.session_id = sub.session_id
+            )
+        )
   );
 
 UPDATE subscriptions
@@ -139,15 +177,30 @@ SET closed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
         )
     ),
     channel_results = '{}'
-WHERE closed_at IS NULL;
+WHERE closed_at IS NULL
+  AND NOT EXISTS (
+      SELECT 1
+      FROM entries e
+      JOIN client_interactions ci ON ci.id = json_extract(e.attributes, '$.interactionId')
+      WHERE e.id = subscriptions.entry_id
+        AND e.scheme = 'exec'
+        AND e.output = 1
+        AND ci.session_id = subscriptions.session_id
+  );
 
 -- {§session-wait-timing}: a persisted completion beats a future observation. Otherwise
--- only a now-empty join wakes here; observation ownership is restored below
--- through the same scheduler used after a live park.
+-- only a now-empty join wakes here (excluding loops parked on an undecided `proposed` row);
+-- observation ownership is restored below through the same scheduler used after a live park.
 UPDATE loops
 SET status = 100,
     wait_poll_at = NULL
 WHERE status = 202
+  AND NOT EXISTS (
+      SELECT 1 FROM log_entry_rows le
+      WHERE le.loop_id = loops.id
+        AND le.state = 'proposed'
+        AND NOT EXISTS (SELECT 1 FROM proposal_decisions pd WHERE pd.log_entry_id = le.id)
+  )
   AND (observed_wake_revision < (SELECT wake_revision FROM sessions WHERE id = loops.session_id)
   OR EXISTS (SELECT 1 FROM loop_obligations held WHERE held.loop_id = loops.id
       AND held.streams = 0 AND held.sessions = 0 AND held.messages = 0));

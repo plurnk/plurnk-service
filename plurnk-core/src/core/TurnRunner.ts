@@ -35,6 +35,7 @@ import { RECEIPT_RESERVE, reserved, type ContextFit } from "./ContextFit.ts";
 import Results, { type SchemeResult } from "./results.ts";
 import Turn, { type InferenceEvidence, type TurnRow } from "./Turn.ts";
 import type ClientInteractions from "./ClientInteractions.ts";
+import GracefulGateSuspendError from "./GracefulGateSuspendError.ts";
 
 // TurnRunner owns one inference cycle and any initialization turn
 // that precedes provider admission; Engine retains the surrounding loop
@@ -448,6 +449,18 @@ export default class TurnRunner {
         const createdTurnIds: number[] = [];
         const turnSignal = this.#loopSignal(loopId) ?? signal;
         try {
+            const suspendedTurn = await this.#db.turn_open_for_loop.get<{
+                id: number;
+                sequence: number;
+                packet: string;
+            }>({ loop_id: loopId });
+            if (suspendedTurn !== undefined) {
+                if (laneLease?.active) {
+                    if (onLaneHandoff !== undefined) onLaneHandoff(laneLease.handoff());
+                    else laneLease.release();
+                }
+                return await this.#resumeSuspendedTurn(args, suspendedTurn);
+            }
             const container = await this.#openTurnContainer(args, createdTurnIds);
             const gitStatus = await this.#deriveWorkspace(args, container.systemCtx);
             if (container.initializationTurn !== null) {
@@ -506,6 +519,9 @@ export default class TurnRunner {
             }
             return await this.#settleAdmittedTurn(args, request, emission);
         } catch (cause) {
+            if (cause instanceof GracefulGateSuspendError) {
+                throw cause;
+            }
             const status = TurnRunner.#failureStatus(cause, turnSignal);
             const completionFailures: unknown[] = [];
             for (const createdTurnId of createdTurnIds) {
@@ -592,9 +608,9 @@ export default class TurnRunner {
             mimetypes: this.#mimetypes,
             defaultChannelFor: (s) => this.#schemes.defaultChannelFor(s, workspaceId),
             pushNotice: (notice) => this.#notices.push(workspaceId, sessionId, loopId, notice),
-            requestInteraction: (request, signal = this.#loopSignal(loopId)) => this.#interactions.request(
+            requestInteraction: (request, signal = this.#loopSignal(loopId), entryId) => this.#interactions.request(
                 request,
-                { workspaceId, sessionId, loopId, turnId },
+                { workspaceId, sessionId, loopId, turnId, ...(entryId === undefined ? {} : { entryId }) },
                 signal,
             ),
         };
@@ -1056,5 +1072,68 @@ export default class TurnRunner {
 
     async executeAdmittedTurn(...args: Parameters<AdmittedTurnExecutor["executeAdmittedTurn"]>): ReturnType<AdmittedTurnExecutor["executeAdmittedTurn"]> {
         return this.#admitted.executeAdmittedTurn(...args);
+    }
+
+    async #resumeSuspendedTurn(
+        args: TurnArgs,
+        suspended: { readonly id: number; readonly sequence: number; readonly packet: string },
+    ): Promise<EngineTurnResult> {
+        const { childProvider, workspaceId, sessionId, loopId, onDispatch, onSettled } = args;
+        const turnId = suspended.id;
+        const turnSignal = this.#loopSignal(loopId) ?? args.signal;
+        const systemCtx = this.#schemeContext(args, turnId);
+        await this.#warmWorkspace(systemCtx, false);
+        const loopSeq = (await this.#db.engine_loop_sequence.get<{ sequence: number }>({ loop_id: loopId }))?.sequence ?? loopId;
+        const parsedPacket = StoredPacket.assert(JSON.parse(suspended.packet), "stored packet", { sections: "absent" });
+        const ops = StoredPacket.isAdmitted(parsedPacket)
+            ? parsedPacket.assistant.ops
+            : [];
+        const maxCommands = parseMaxCommands(
+            await WorkspaceConfig.readEffectiveKey(this.#db, workspaceId, "PLURNK_SERVICE_MAX_COMMANDS"),
+        );
+        const facts: PacketFacts = {
+            turnId,
+            seq: suspended.sequence,
+            gitStatus: null,
+            notices: [],
+            transientOpenLogEntryId: null,
+        };
+        const fit = this.#fitFor(args, facts);
+        const executed = await this.#admitted.resumeAdmittedTurn({
+            statements: ops,
+            workspaceId,
+            sessionId,
+            loopId,
+            turnId,
+            maxCommands,
+            completionAllowed: true,
+            bare: {
+                provider: childProvider,
+                loopSequence: loopSeq,
+                turnSequence: suspended.sequence,
+                signal: turnSignal,
+            },
+            onBeforeBare: args.onLaneYield,
+            fit,
+            signal: turnSignal,
+            onDispatch,
+            onSettled,
+        });
+        return {
+            createdTurnIds: [],
+            turnId,
+            status: executed.status,
+            outcomes: executed.outcomes,
+            progressed: executed.progressed,
+            fingerprint: executed.fingerprint,
+            capacityHardStop: false,
+            providerParked: false,
+            emptyTurn: executed.emptyTurn,
+            outputCut: null,
+            emissionAttempts: 1,
+            emissionExhausted: false,
+            producer: "model",
+            kind: "inference",
+        };
     }
 }

@@ -38,7 +38,9 @@ import LogWriter from "./LogWriter.ts";
 import { STORAGE_MAXIMUM_BYTES, sqliteCharacterCount } from "./file-materialization.ts";
 import type ClientInteractions from "./ClientInteractions.ts";
 import type EntryAddressBinding from "./EntryAddressBinding.ts";
+import GracefulGateSuspendError from "./GracefulGateSuspendError.ts";
 import type { OrchestrationProposalAttrs } from "./mutation-types.ts";
+import Turn from "./Turn.ts";
 
 // Proposal lifecycle types. A scheme returns DispatchResult{status:202,attrs}
 // to propose; dispatch writes a state='proposed' log entry, registers a waiter
@@ -55,9 +57,11 @@ export interface AppliedProposalResolution extends ProposalResolution {
 interface ProposalWaiter {
     disposition: ProposalDisposition | null;
     notifiedReview?: boolean;
+    rehydrated?: boolean;
     workspaceId?: number;
     sessionId?: number;
     loopId?: number;
+    turnId?: number;
     permissionKey?: string;
     // {§proposal} When the armed timeout cancels it; null while it waits indefinitely.
     readonly expiresAt: string | null;
@@ -442,6 +446,107 @@ export default class ProposalLifecycle {
         }
     }
 
+    // {§proposal} {§session-causal-admission}: graceful shutdown detaches undecided human `review`
+    // proposal waiters (parking their loops at `202` without recording a cancellation decision),
+    // while cancelling non-review waiters as `daemon_stopping`. Returns affected session IDs.
+    suspendForShutdown(): number[] {
+        const suspendedSessions = new Set<number>();
+        for (const [logEntryId, waiter] of [...this.#pending.entries()]) {
+            if (waiter.rehydrated === true) {
+                waiter.release();
+                this.#pending.delete(logEntryId);
+                continue;
+            }
+            if (waiter.notifiedReview === true && waiter.disposition?.decision === "review") {
+                waiter.release();
+                this.#pending.delete(logEntryId);
+                if (waiter.sessionId !== undefined) suspendedSessions.add(waiter.sessionId);
+                waiter.reject(new GracefulGateSuspendError());
+                continue;
+            }
+            void this.resolve(logEntryId, { decision: "cancel", outcome: "daemon_stopping" });
+        }
+        return [...suspendedSessions];
+    }
+
+    async rehydratePending(
+        onResolved: (info: { readonly workspaceId: number; readonly sessionId: number; readonly loopId: number }) => void | Promise<void>,
+    ): Promise<void> {
+        const rows = await this.#db.proposal_list_rehydratable.all<ProposalRow>({});
+        const timeoutMs = readProposalTimeoutMs();
+        for (const row of rows) {
+            if (this.#pending.has(row.logEntryId)) continue;
+            const cancel = (outcome: string): void => {
+                if (!this.#pending.has(row.logEntryId)) return;
+                void this.resolve(row.logEntryId, { decision: "cancel", outcome });
+            };
+            const timeoutHandle = timeoutMs === null ? null : setTimeout(() => cancel("timeout"), timeoutMs);
+            const waiter: ProposalWaiter = {
+                disposition: null,
+                notifiedReview: false,
+                rehydrated: true,
+                workspaceId: row.workspaceId,
+                sessionId: row.sessionId,
+                loopId: row.loopId,
+                turnId: row.turnId,
+                expiresAt: timeoutMs === null ? null : new Date(Date.now() + timeoutMs).toISOString(),
+                resolve: () => {
+                    void Promise.resolve(onResolved({
+                        workspaceId: row.workspaceId,
+                        sessionId: row.sessionId,
+                        loopId: row.loopId,
+                    })).catch((cause: unknown) => {
+                        console.error(`rehydrated proposal wake failed for loop ${row.loopId}:`, cause);
+                    });
+                },
+                reject: (cause: unknown) => {
+                    console.error(`rehydrated proposal ${row.logEntryId} decision failed:`, cause);
+                },
+                release: () => {
+                    if (timeoutHandle !== null) clearTimeout(timeoutHandle);
+                },
+            };
+            this.#pending.set(row.logEntryId, waiter);
+            const event = this.#project(row, waiter);
+            if (event.disposition.decision === "review") {
+                waiter.notifiedReview = true;
+            } else {
+                this.settleOwned(event);
+            }
+        }
+    }
+
+    async cancelRehydratedForLoops(loopIds: readonly number[]): Promise<void> {
+        if (loopIds.length === 0) return;
+        const loopSet = new Set(loopIds);
+        for (const [logEntryId, waiter] of [...this.#pending.entries()]) {
+            if (waiter.rehydrated !== true || waiter.loopId === undefined || !loopSet.has(waiter.loopId)) continue;
+            waiter.release();
+            this.#pending.delete(logEntryId);
+            const resolution: AppliedProposalResolution = { decision: "cancel", outcome: "loop_cancelled" };
+            await this.recordDecision(logEntryId, resolution, "_plurnk");
+            await this.applyResolution(logEntryId, { resolution });
+            if (waiter.notifiedReview === true && waiter.workspaceId !== undefined && waiter.sessionId !== undefined) {
+                const settledEvent: ProposalSettledEvent = {
+                    workspaceId: waiter.workspaceId,
+                    kind: "proposal",
+                    sessionId: waiter.sessionId,
+                    loopId: waiter.loopId,
+                    logEntryId,
+                    decision: "cancel",
+                    outcome: "loop_cancelled",
+                };
+                for (const listener of this.#settledListeners) {
+                    try { listener(settledEvent); }
+                    catch (cause) { console.error("proposal settled observer failed:", cause); }
+                }
+            }
+            if (waiter.turnId !== undefined) {
+                await Turn.failOpen(this.#db, waiter.turnId, 499);
+            }
+        }
+    }
+
     // Subscribe to proposal-pending observations. These listeners never own
     // resolution policy; client-owned proposals may resolve through the public
     // seam after observing the event.
@@ -461,6 +566,7 @@ export default class ProposalLifecycle {
                 waiter.workspaceId = event.workspaceId;
                 waiter.sessionId = event.sessionId;
                 waiter.loopId = event.loopId;
+                waiter.turnId = event.turnId;
             }
         }
         for (const listener of this.#listeners) {
@@ -837,9 +943,9 @@ export default class ProposalLifecycle {
         mimetypes: this.#mimetypes,
         ...(ids.resources === undefined ? {} : { resources: ids.resources }),
         pushNotice: (notice) => this.#notices.push(workspaceId, sessionId, loopId, notice),
-        requestInteraction: (interaction, signal = this.#loopSignal(loopId)) => this.#interactions.request(
+        requestInteraction: (interaction, signal = this.#loopSignal(loopId), entryId) => this.#interactions.request(
             interaction,
-            { workspaceId, sessionId, loopId, turnId },
+            { workspaceId, sessionId, loopId, turnId, ...(entryId === undefined ? {} : { entryId }) },
             signal,
         ),
         executors: this.#executors(),

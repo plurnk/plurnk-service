@@ -170,6 +170,14 @@ export default class DrainSupervisor {
         }
     }
 
+    async awaitSessionsDrained(sessionIds: readonly number[]): Promise<void> {
+        for (;;) {
+            const pending = sessionIds.flatMap((id) => this.#peekSession(id)?.activePromises() ?? []);
+            if (pending.length === 0) break;
+            await Promise.allSettled(pending);
+        }
+    }
+
     async inject(args: DrainInjectionArgs): Promise<DrainInjectionResult> {
         const delivery = await this.#admission.admitMessage(args);
         const started = await this.ensureDrain({
@@ -291,6 +299,7 @@ export default class DrainSupervisor {
             reason,
             includeRoot,
         );
+        await this.#engine.cancelRehydratedProposalsForLoops?.(loops.map((l) => l.loopId));
         await Promise.all([...subscriptions.values()].flat().map(({ id }) => this.#engine.cancelSubscription(id)));
 
         const subscriptionBarriers = new Map<number, ReadonlyArray<Promise<void>>>();

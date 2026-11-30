@@ -15,7 +15,9 @@ import EntryCrud from "./_entry-crud.ts";
 import EntryFind from "./_entry-find.ts";
 import type { EntryData, ReadEntryResult, WriteEntryResult, DeleteEntryResult } from "./_entry-crud.ts";
 import type { FindResult } from "./_entry-find.ts";
-import ChannelWrite, { type StreamCoordinate } from "../core/ChannelWrite.ts";
+import ChannelWrite, { type StreamCoordinate, type StreamEventNotify, type WakeSessionNotify } from "../core/ChannelWrite.ts";
+import type { RehydratableQuestionRow } from "../core/ClientInteractions.ts";
+import GracefulGateSuspendError from "../core/GracefulGateSuspendError.ts";
 import LiveSubscription from "../core/LiveSubscription.ts";
 import EnvFunctionality, { type EnvRecord } from "../server/EnvFunctionality.ts";
 import ExecAbort from "./exec-abort.ts";
@@ -157,16 +159,44 @@ export default class Exec extends CoreSchemeAdapterBase implements Pick<SchemeHa
         return this.#scratch ??= new ExecScratch(process.env, hostPaths);
     }
 
-    #activeAborts = new Map<number, { workspaceId: number; sessionId: number; turnId: number; pathname: string; runtime: string; effect: Effect; controller: AbortController; settled: boolean; backgrounded: boolean }>();
+    #activeAborts = new Map<number, { workspaceId: number; sessionId: number; turnId: number; pathname: string; runtime: string; effect: Effect; isQuestion?: boolean; controller: AbortController; settled: boolean; backgrounded: boolean }>();
     #activeSpawns = new Map<number, Promise<SchemeResult>>();
+    #questionStartups = new Set<Promise<void>>();
     #turnInlineSettled = new Map<string, number>();
     #loopWakeWaiters = new Map<number, Set<() => void>>();
+
+    async awaitQuestionStartups(): Promise<void> {
+        while (this.#questionStartups.size > 0) {
+            await Promise.allSettled([...this.#questionStartups]);
+        }
+    }
 
     wakeTurnSettlement(loopId: number): void {
         const waiters = this.#loopWakeWaiters.get(loopId);
         if (waiters === undefined) return;
         this.#loopWakeWaiters.delete(loopId);
         for (const wake of waiters) wake();
+    }
+
+    wakeAllTurnSettlements(): void {
+        for (const loopId of [...this.#loopWakeWaiters.keys()]) {
+            this.wakeTurnSettlement(loopId);
+        }
+    }
+
+    hasActiveNonQuestionSpawns(): boolean {
+        for (const active of this.#activeAborts.values()) {
+            if (!active.isQuestion) return true;
+        }
+        return false;
+    }
+
+    questionActiveSessionIds(): number[] {
+        const ids = new Set<number>();
+        for (const active of this.#activeAborts.values()) {
+            if (active.isQuestion) ids.add(active.sessionId);
+        }
+        return [...ids];
     }
 
     async idle(): Promise<void> {
@@ -754,18 +784,37 @@ export default class Exec extends CoreSchemeAdapterBase implements Pick<SchemeHa
             throw new InvalidOperationResultError("The accepted execution proposal has neither a body nor a realized target.");
         }
 
-        const stream = await Exec.#openStreamEntry(core, runtime, pathname);
+        const isQuestion = runtime === "plurnk" && target === "question";
+        const stream = await Exec.#openStreamEntry(core, runtime, pathname, isQuestion);
         if ("status" in stream) return stream;
         const { resolved, entryId } = stream;
         const { subscriptionId, controller, lifecycle } = await this.#bindSpawnLifecycle({
             core, attrs, resolved, runtime, body, target, pathname, entryId, effect,
         });
 
-        const run = async () => this.#runExecutor({
-            executor: resolved.executor,
-            runtime, body, cwd, target, statementEnv, ctx: core, pathname, coordinate: attrs.coordinate,
-            entryId, lifecycle, signal: controller.signal, tempPath,
-        });
+        const questionStartup = isQuestion ? Promise.withResolvers<void>() : null;
+        if (questionStartup !== null) {
+            this.#questionStartups.add(questionStartup.promise);
+        }
+        const releaseQuestionStartup = (): void => {
+            if (questionStartup !== null) {
+                this.#questionStartups.delete(questionStartup.promise);
+                questionStartup.resolve();
+            }
+        };
+
+        const run = async () => {
+            try {
+                return await this.#runExecutor({
+                    executor: resolved.executor,
+                    runtime, body, cwd, target, statementEnv, ctx: core, pathname, coordinate: attrs.coordinate,
+                    entryId, lifecycle, signal: controller.signal, tempPath,
+                    onInteractionEntered: releaseQuestionStartup,
+                });
+            } finally {
+                releaseQuestionStartup();
+            }
+        };
 
         // {§functionality-model-projection} Configuration is an ordered core operation,
         // not a background job competing for an external-execution slot.
@@ -858,7 +907,12 @@ export default class Exec extends CoreSchemeAdapterBase implements Pick<SchemeHa
     // Resolve the runtime's executor from the boot registry, then seed the stream entry's channels from its
     // declared topology ({§executor-contract}): each executor declares its own shape (subprocess → stdout/stderr;
     // search → results; etc.).
-    static async #openStreamEntry(core: PlurnkSchemeContext, runtime: string, pathname: string): Promise<{ resolved: RegistryEntry; entryId: number } | ApplyOutcome> {
+    static async #openStreamEntry(
+        core: PlurnkSchemeContext,
+        runtime: string,
+        pathname: string,
+        isQuestion = false,
+    ): Promise<{ resolved: RegistryEntry; entryId: number } | ApplyOutcome> {
         if (core.executors === undefined) {
             throw new InvalidOperationResultError("An accepted execution proposal has no executor registry.");
         }
@@ -876,7 +930,10 @@ export default class Exec extends CoreSchemeAdapterBase implements Pick<SchemeHa
                 state: decl.defaultState ?? "active",
             };
         }
-        const seed: EntryData = { channels: seedChannels };
+        const seed: EntryData = {
+            channels: seedChannels,
+            ...(isQuestion ? { attributes: { question: 1 } } : {}),
+        };
         // {§exec} — all execution stream entries live under `exec:///<runtime>/<id>`.
         const { entryId } = await EntryCrud.writeEntry({ authority: "", pathname }, seed, core, Exec.manifest.name, {
             defaultChannel: resolved.executor.defaultChannel, output: true,
@@ -934,7 +991,18 @@ export default class Exec extends CoreSchemeAdapterBase implements Pick<SchemeHa
             detachParent = (): void => parent.removeEventListener("abort", onParentAbort);
             if (parent.aborted) controller.abort(ExecAbort.teardownReason());
         }
-        this.#activeAborts.set(subscriptionId, { workspaceId: core.workspaceId, sessionId: core.sessionId, turnId: core.turnId, pathname, runtime, effect, controller, settled: false, backgrounded: false });
+        this.#activeAborts.set(subscriptionId, {
+            workspaceId: core.workspaceId,
+            sessionId: core.sessionId,
+            turnId: core.turnId,
+            pathname,
+            runtime,
+            effect,
+            isQuestion: runtime === "plurnk" && target === "question",
+            controller,
+            settled: false,
+            backgrounded: false,
+        });
         const lifecycle = new LiveSubscription({
             db: core.db, registry: this.liveSubscriptions(),
             identity: {
@@ -1012,8 +1080,9 @@ export default class Exec extends CoreSchemeAdapterBase implements Pick<SchemeHa
         pathname: string; entryId: number; lifecycle: LiveSubscription; signal: AbortSignal;
         coordinate?: StreamCoordinate;
         tempPath: string | null;
+        onInteractionEntered?: () => void;
     }): Promise<SchemeResult> {
-        const { runtime, body, cwd, target, statementEnv, ctx, pathname, entryId, lifecycle, signal, tempPath, coordinate } = opts;
+        const { runtime, body, cwd, target, statementEnv, ctx, pathname, entryId, lifecycle, signal, tempPath, coordinate, onInteractionEntered } = opts;
         // {§functionality-model-projection} — a module or Core-owned runtime may bind the invoking Session.
         // The framework's ExecArgs carries no Session identity, so Core binds it here, at the operation.
         const executor = opts.executor.forContext?.(ctx.workspaceId, ctx.sessionId) ?? opts.executor;
@@ -1046,6 +1115,7 @@ export default class Exec extends CoreSchemeAdapterBase implements Pick<SchemeHa
         });
         const executionFailures: unknown[] = [];
         let envSinkPath: string | null = null;
+        let suspendedForShutdown = false;
         const cancelled = (exitCode?: number): SchemeResult => Results.failure(
             "scheme:exec",
             "execution-cancelled",
@@ -1085,8 +1155,13 @@ export default class Exec extends CoreSchemeAdapterBase implements Pick<SchemeHa
                         if (ctx.requestInteraction === undefined) {
                             throw new Error("The execution's client interaction capability is unavailable.");
                         }
-                        return ctx.requestInteraction(request, interactionSignal === undefined ? signal
-                            : AbortSignal.any([signal, interactionSignal]));
+                        const promise = ctx.requestInteraction(
+                            request,
+                            interactionSignal === undefined ? signal : AbortSignal.any([signal, interactionSignal]),
+                            entryId,
+                        );
+                        onInteractionEntered?.();
+                        return promise;
                     },
                     env: spawnEnv,  // SPEC {§exec} {§execution-output-identity}
                     write: (channel, chunk, mimetype) => enqueue(() => ChannelWrite.appendToChannel(db, {
@@ -1120,8 +1195,10 @@ export default class Exec extends CoreSchemeAdapterBase implements Pick<SchemeHa
                     );
                 }
             } catch (cause) {
-                // {§executor-results} — an abort rejection is not an executor crash.
-                if (signal.aborted && (cause === signal.reason || (cause instanceof Error && cause.name === "AbortError"))) {
+                if (cause instanceof GracefulGateSuspendError) {
+                    suspendedForShutdown = true;
+                } else if (signal.aborted && (cause === signal.reason || (cause instanceof Error && cause.name === "AbortError"))) {
+                    // {§executor-results} — an abort rejection is not an executor crash.
                     result = cancelled();
                 } else {
                     console.error(`Executor '${runtime}' threw outside its operation result contract:`, cause);
@@ -1140,26 +1217,28 @@ export default class Exec extends CoreSchemeAdapterBase implements Pick<SchemeHa
                 }
             }
 
-            result = this.#settleExecutionResult({ result, signal, target, runtime, body, ctx });
-            if (!signal.aborted && envSinkPath !== null && this.#envSink !== null) {
-                const sinkText = await readFile(envSinkPath, "utf8").catch((cause: unknown) => {
-                    if (errnoCode(cause) === "ENOENT") return "";
-                    throw cause;
-                });
-                if (sinkText.length > 0) {
-                    const sinkRefusal = await this.#envSink({
-                        workspaceId: ctx.workspaceId,
-                        sessionId: ctx.sessionId,
-                        text: sinkText,
+            if (!suspendedForShutdown) {
+                result = this.#settleExecutionResult({ result, signal, target, runtime, body, ctx });
+                if (!signal.aborted && envSinkPath !== null && this.#envSink !== null) {
+                    const sinkText = await readFile(envSinkPath, "utf8").catch((cause: unknown) => {
+                        if (errnoCode(cause) === "ENOENT") return "";
+                        throw cause;
                     });
-                    if (sinkRefusal !== null) result = sinkRefusal;
+                    if (sinkText.length > 0) {
+                        const sinkRefusal = await this.#envSink({
+                            workspaceId: ctx.workspaceId,
+                            sessionId: ctx.sessionId,
+                            text: sinkText,
+                        });
+                        if (sinkRefusal !== null) result = sinkRefusal;
+                    }
                 }
+                // {§exec-stream} — the summary sizes the channels this executor declares, in its order.
+                channelSizes = await Promise.all(Object.keys(executor.channels).map(async (channel) => [
+                    channel,
+                    (await db.channel_meta.get<{ contentLength: number }>({ entry_id: entryId, channel }))?.contentLength ?? 0,
+                ] as const));
             }
-            // {§exec-stream} — the summary sizes the channels this executor declares, in its order.
-            channelSizes = await Promise.all(Object.keys(executor.channels).map(async (channel) => [
-                channel,
-                (await db.channel_meta.get<{ contentLength: number }>({ entry_id: entryId, channel }))?.contentLength ?? 0,
-            ] as const));
         } catch (cause) {
             executionFailures.push(cause);
         }
@@ -1179,6 +1258,14 @@ export default class Exec extends CoreSchemeAdapterBase implements Pick<SchemeHa
                         console.error(`Execution PLURNK_ENV scratch cleanup failed for '${envSinkPath}':`, cause);
                     }
                 });
+            }
+            if (suspendedForShutdown) {
+                lifecycle.detach();
+                if (finalizationErrors.length === 1) throw finalizationErrors[0];
+                if (finalizationErrors.length > 1) {
+                    throw new AggregateError(finalizationErrors, `Execution narration ${sink.narrationTurnId ?? "unknown"} failed to settle`);
+                }
+                return { status: 202 };
             }
             try {
                 await lifecycle.close(result, Exec.#closeSummary(`${Exec.manifest.name}://${pathname}`, result, channelSizes));
@@ -1225,6 +1312,129 @@ export default class Exec extends CoreSchemeAdapterBase implements Pick<SchemeHa
             : typeof result.exitCode === "number" ? `completed (exit ${result.exitCode})` : "completed";
         const sizes = channels.map(([channel, size]) => `${channel}=${size} bytes`).join(", ");
         return `${address} ${ended}${sizes === "" ? "" : `; ${sizes}`}`;
+    }
+
+    // {§question-tool} {§session-causal-admission} Rebind surviving `plurnk.question` stream subscriptions
+    // and client-interaction waiters on boot so human answers resume the parked (`202`) loop seamlessly.
+    rehydrateQuestionInteractions(args: {
+        readonly db: PlurnkSchemeContext["db"];
+        readonly rows: readonly RehydratableQuestionRow[];
+        readonly rehydrateInteraction: (
+            row: RehydratableQuestionRow,
+            signal: AbortSignal,
+        ) => ReturnType<NonNullable<PlurnkSchemeContext["requestInteraction"]>>;
+        readonly streamEventNotify?: StreamEventNotify;
+        readonly wakeSessionNotify?: WakeSessionNotify;
+    }): void {
+        const { db, rows, rehydrateInteraction, streamEventNotify, wakeSessionNotify } = args;
+        for (const row of rows) {
+            const coordMatch = row.source === null ? null : /^log:\/\/\/(\d+)\/(\d+)\/(\d+)\//u.exec(row.source);
+            const coordinate: StreamCoordinate | undefined = coordMatch === null
+                ? undefined
+                : {
+                    loop_seq: Number(coordMatch[1]),
+                    turn_seq: Number(coordMatch[2]),
+                    sequence: Number(coordMatch[3]),
+                };
+            const controller = new AbortController();
+            this.#activeAborts.set(row.subscriptionId, {
+                workspaceId: row.workspaceId,
+                sessionId: row.sessionId,
+                turnId: row.turnId,
+                pathname: row.pathname,
+                runtime: "plurnk",
+                effect: "read",
+                isQuestion: true,
+                controller,
+                settled: true,
+                backgrounded: true,
+            });
+            const lifecycle = new LiveSubscription({
+                db,
+                registry: this.liveSubscriptions(),
+                identity: {
+                    workspaceId: row.workspaceId,
+                    sessionId: row.sessionId,
+                    entryId: row.entryId,
+                    target: `${Exec.manifest.name}://${row.pathname}`,
+                    subscriptionId: row.subscriptionId,
+                    scheme: Exec.manifest.name,
+                    ...coordinate,
+                },
+                handle: { cancel: () => controller.abort(ExecAbort.teardownReason()) },
+                reaperLoopId: row.loopId,
+                release: () => {
+                    this.#activeAborts.delete(row.subscriptionId);
+                    this.#activeSpawns.delete(row.subscriptionId);
+                },
+                notify: streamEventNotify,
+                wake: wakeSessionNotify,
+            });
+            const waitPromise = rehydrateInteraction(row, controller.signal);
+            const tail = (async (): Promise<SchemeResult> => {
+                try {
+                    const resolution = await waitPromise;
+                    const text = `${JSON.stringify(resolution, null, 2)}\n`;
+                    await ChannelWrite.appendToChannel(db, {
+                        producerSessionId: row.sessionId,
+                        entryId: row.entryId,
+                        channel: "results",
+                        chunk: text,
+                        mimetype: "application/json",
+                        notify: streamEventNotify,
+                        coordinate,
+                    });
+                    await ChannelWrite.setChannelState(db, {
+                        producerSessionId: row.sessionId,
+                        entryId: row.entryId,
+                        channel: "results",
+                        state: "closed",
+                        notify: streamEventNotify,
+                        coordinate,
+                    });
+                    const size = (await db.channel_meta.get<{ contentLength: number }>({
+                        entry_id: row.entryId,
+                        channel: "results",
+                    }))?.contentLength ?? text.length;
+                    const result: SchemeResult = { status: 200, attrs: { action: resolution.action } };
+                    await lifecycle.close(
+                        result,
+                        Exec.#closeSummary(`${Exec.manifest.name}://${row.pathname}`, result, [["results", size]]),
+                    );
+                    return result;
+                } catch (cause) {
+                    if (cause instanceof GracefulGateSuspendError) {
+                        lifecycle.detach();
+                        return { status: 202 };
+                    }
+                    await ChannelWrite.setChannelState(db, {
+                        producerSessionId: row.sessionId,
+                        entryId: row.entryId,
+                        channel: "results",
+                        state: "errored",
+                        notify: streamEventNotify,
+                        coordinate,
+                    });
+                    const result: SchemeResult = Results.failure(
+                        "scheme:exec",
+                        "execution-cancelled",
+                        499,
+                        "Execution of 'plurnk' was cancelled by the service.",
+                        {},
+                        { runtime: "plurnk", stage: "execution", retryable: false },
+                    );
+                    await lifecycle.close(
+                        result,
+                        Exec.#closeSummary(`${Exec.manifest.name}://${row.pathname}`, result, [["results", 0]]),
+                    );
+                    return result;
+                }
+            })();
+            this.#activeSpawns.set(row.subscriptionId, tail);
+            void tail.catch((cause: unknown) => {
+                console.error("Rehydrated question execution failed to settle:", cause);
+            });
+        }
     }
 
     async find(statement: FindStatement, ctx: CoreSchemeCallContext): Promise<FindResult> {

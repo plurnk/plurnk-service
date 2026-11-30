@@ -13,6 +13,7 @@ import SessionOwners from "./SessionOwners.ts";
 import { type ChatMessage } from "./PacketBuilder.ts";
 import type TurnRunner from "./TurnRunner.ts";
 import { LOOP_TIMEOUT_REASON } from "./TurnRunner.ts";
+import GracefulGateSuspendError from "./GracefulGateSuspendError.ts";
 import { outputAllowance } from "./turn-signals.ts";
 import { unconcludedEmission } from "./unconcluded-emission.ts";
 import { observed } from "../observe/spans.ts";
@@ -429,6 +430,11 @@ export default class LoopDriver {
                 }
             }
         } catch (error) {
+            if (error instanceof GracefulGateSuspendError) {
+                await this.#lifecycle.park(loopId, { wakenBy: "proposal" });
+                cleanup("graceful", "gate_suspended");
+                return { turnIds, result: { status: 202 }, hitMaxTurns: false, reason: "external" };
+            }
             if (timedOut()) return await ruleTimeout();
             throw error;
         } finally {

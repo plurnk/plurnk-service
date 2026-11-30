@@ -8,8 +8,8 @@ import ChannelWrite from "../../src/core/ChannelWrite.ts";
 import RuntimeSession from "../../src/core/RuntimeSession.ts";
 import Engine from "../../src/core/Engine.ts";
 import PacketBuilder from "../../src/core/PacketBuilder.ts";
-import { insertLoop, insertSession, insertWorkspace, openMigrated, seedEntryWithChannel, insertTurn } from "./_db.ts";
-import { serverProposals } from "./_approval.ts";
+import { insertLoop, insertSession, insertWorkspace, openMigrated, seedEntryWithChannel, insertTurn, rootWorkspace } from "./_db.ts";
+import { ownSession, serverProposals, TEST_OWNER } from "./_approval.ts";
 import { Mock } from "@plurnk/plurnk-providers";
 import { makeMockResponse } from "./_mock.ts";
 import { waitForDb, withDaemon, rpcCall, subscribeNotifications, connect, waitFor } from "./_rpc.ts";
@@ -642,6 +642,239 @@ test("{§session-causal-admission}: Daemon.stop terminates with a pending propos
     });
     assert.ok(true, "stop returned with a pending proposal outstanding");
 });
+
+test("{§proposal} {§session-causal-admission}: pending human review proposals survive graceful restarts across multi-op turns, accept, reject, and session cancel", async () => {
+    const db = await openMigrated();
+    const { mkdtemp, rm, readFile } = await import("node:fs/promises");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const root = await mkdtemp(join(tmpdir(), "plurnk-restart-proposal-"));
+    let d1: Daemon | undefined;
+    let d2: Daemon | undefined;
+    let d3: Daemon | undefined;
+    try {
+        // Phase 1: Start d1, emit two disk file edits in one turn, pause on edit #1, graceful stop.
+        const p1 = new Mock({
+            contextWindow: 32768,
+            responses: [
+                makeMockResponse(
+                    'await plurnk.edit({"path":"a.txt","content":"alpha-after-restart"});\n\nawait plurnk.edit({"path":"b.txt","content":"beta-after-second-restart"});',
+                ),
+            ],
+        });
+        d1 = new Daemon({ db, provider: p1 });
+        await d1.start();
+        const ws = await d1.createWorkspace({ name: "graceful-proposals", projectRoot: root });
+        await rootWorkspace(db, ws.workspaceId, root);
+        const { sessionId } = await d1.createSession({ workspaceId: ws.workspaceId, name: "reviewer" });
+        await ownSession(db, ws.workspaceId, sessionId);
+        await d1.setWorkspaceProposalPolicy({ workspaceId: ws.workspaceId, policy: "review" });
+
+        const run1 = await d1.runLoop({ workspaceId: ws.workspaceId, sessionId, prompt: "Write both files." });
+        const [propA] = await waitForDb(
+            () => d1!.pendingProposals(ws.workspaceId),
+            (items) => items.length === 1,
+        );
+        assert.equal(propA.op, "edit");
+        assert.equal(propA.target.pathname, "a.txt");
+
+        await d1.stop();
+        d1 = undefined;
+
+        const parkedAfterStop1 = await db.test_get_loop_status.get<{ status: number }>({ id: run1.loopId });
+        assert.equal(parkedAfterStop1?.status, 202, "graceful stop parks the loop awaiting human review at 202");
+
+        // Phase 2: Boot d2 on the same DB — propA is rehydrated; accepting it writes a.txt and pauses on b.txt!
+        const p2 = new Mock({ contextWindow: 32768, responses: [] });
+        d2 = new Daemon({ db, provider: p2 });
+        await d2.start();
+
+        const rehydratedA = await d2.pendingProposals(ws.workspaceId);
+        assert.equal(rehydratedA.length, 1, "pending review proposal survives graceful restart");
+        assert.equal(rehydratedA[0]?.logEntryId, propA.logEntryId);
+        assert.equal(rehydratedA[0]?.target.pathname, "a.txt");
+
+        await d2.resolveProposal(propA.logEntryId, { decision: "accept" }, { workspaceId: ws.workspaceId, address: TEST_OWNER });
+        const [propB] = await waitForDb(
+            () => d2!.pendingProposals(ws.workspaceId),
+            (items) => items.length === 1 && items[0]?.logEntryId !== propA.logEntryId,
+        );
+        assert.equal(await readFile(join(root, "a.txt"), "utf8"), "alpha-after-restart");
+        assert.equal(propB.target.pathname, "b.txt");
+
+        // Second graceful restart while paused on the second proposal in the same turn!
+        await d2.stop();
+        d2 = undefined;
+
+        // Phase 3: Boot d3, accept b.txt, complete Turn 2 -> loop 200, plus test reject and cancelSession on rehydrated proposals.
+        const p3 = new Mock({
+            contextWindow: 32768,
+            responses: [
+                makeMockResponse('await plurnk.done({"text":"Both edits landed across two restarts."});'),
+                makeMockResponse('await plurnk.sh({"command":"echo should-not-run"});'),
+                makeMockResponse('await plurnk.done({"text":"Observed rejection after restart."});'),
+                makeMockResponse('await plurnk.sh({"command":"echo cancel-after-restart"});'),
+            ],
+        });
+        d3 = new Daemon({ db, provider: p3 });
+        await d3.start();
+
+        const rehydratedB = await d3.pendingProposals(ws.workspaceId);
+        assert.equal(rehydratedB.length, 1);
+        assert.equal(rehydratedB[0]?.logEntryId, propB.logEntryId);
+        await d3.resolveProposal(propB.logEntryId, { decision: "accept" }, { workspaceId: ws.workspaceId, address: TEST_OWNER });
+
+        await waitForDb(
+            () => db.test_get_loop_status.get<{ status: number }>({ id: run1.loopId }),
+            (row) => row?.status === 200,
+        );
+        assert.equal(await readFile(join(root, "b.txt"), "utf8"), "beta-after-second-restart");
+
+        // Reject after graceful restart
+        const runReject = await d3.runLoop({ workspaceId: ws.workspaceId, sessionId, prompt: "Try shell." });
+        const [propSh] = await waitForDb(() => d3!.pendingProposals(ws.workspaceId), (items) => items.length === 1);
+        await d3.stop();
+        d3 = new Daemon({ db, provider: p3 });
+        await d3.start();
+        const [rehydratedSh] = await d3.pendingProposals(ws.workspaceId);
+        assert.equal(rehydratedSh?.logEntryId, propSh.logEntryId);
+        await d3.resolveProposal(propSh.logEntryId, { decision: "reject" }, { workspaceId: ws.workspaceId, address: TEST_OWNER });
+        await waitForDb(
+            () => db.test_get_loop_status.get<{ status: number }>({ id: runReject.loopId }),
+            (row) => row?.status === 200,
+        );
+
+        // cancelSession on a rehydrated proposal
+        const runCancel = await d3.runLoop({ workspaceId: ws.workspaceId, sessionId, prompt: "Try shell then cancel." });
+        const [propCancel] = await waitForDb(() => d3!.pendingProposals(ws.workspaceId), (items) => items.length === 1);
+        await d3.stop();
+        d3 = new Daemon({ db, provider: p3 });
+        await d3.start();
+        assert.equal((await d3.pendingProposals(ws.workspaceId))[0]?.logEntryId, propCancel.logEntryId);
+        await d3.cancelSession({ workspaceId: ws.workspaceId, sessionId, reason: "user_cancelled_rehydrated" });
+        await waitForDb(
+            () => db.test_get_loop_status.get<{ status: number }>({ id: runCancel.loopId }),
+            (row) => row?.status === 499,
+        );
+        assert.deepEqual(await d3.pendingProposals(ws.workspaceId), []);
+        const cancelledRow = await db.test_get_log_entry_by_id.get<{ state: string; status_rx: number }>({ id: propCancel.logEntryId });
+        assert.equal(cancelledRow?.state, "cancelled");
+        assert.equal(cancelledRow?.status_rx, 499);
+    } finally {
+        await d1?.stop();
+        await d2?.stop();
+        await d3?.stop();
+        await db.close();
+        await rm(root, { recursive: true, force: true });
+    }
+});
+
+for (const timing of ["before park", "after park"] as const) {
+    test(`{§question-tool} {§session-causal-admission}: pending plurnk.question (${timing}) parks without poll timers and survives graceful restarts`, async () => {
+        const prevOpt = process.env.PLURNK_SERVICE_OPTIMISTIC_WAIT_MS;
+        process.env.PLURNK_SERVICE_OPTIMISTIC_WAIT_MS = timing === "before park" ? "2000" : "0";
+        const db = await openMigrated();
+        let d1: Daemon | undefined;
+        let d2: Daemon | undefined;
+        try {
+            const qBody = JSON.stringify({
+                text: "Which branch should deploy?",
+                options: ["main", "staging"],
+            });
+            const p1 = new Mock({
+                contextWindow: 32768,
+                responses: [
+                    makeMockResponse(`await plurnk.question(${qBody});\n\nawait plurnk.wait({"text":"Awaiting branch selection."});`),
+                ],
+            });
+            d1 = new Daemon({ db, provider: p1 });
+            await d1.start();
+            const ws = await d1.createWorkspace({ name: `restart-question-${timing.replace(" ", "-")}` });
+            const { sessionId } = await d1.createSession({ workspaceId: ws.workspaceId, name: "asker" });
+            await ownSession(db, ws.workspaceId, sessionId);
+
+            const run = await d1.runLoop({ workspaceId: ws.workspaceId, sessionId, prompt: "Ask which branch." });
+            const [pending1] = await waitForDb(
+                () => d1!.pendingClientInteractions(ws.workspaceId),
+                (items) => items.length === 1,
+            );
+            if (timing === "after park") {
+                await waitForDb(
+                    () => db.test_get_loop_status.get<{ status: number }>({ id: run.loopId }),
+                    (row) => row?.status === 202,
+                );
+                assert.equal(d1.drains.activeTimerCount, 0, "question-only park arms zero periodic poll timers");
+            }
+
+            await d1.stop();
+            d1 = undefined;
+
+            const loopAfterStop = await db.test_get_loop_status.get<{ status: number }>({ id: run.loopId });
+            assert.equal(loopAfterStop?.status, 202, "graceful stop parks the question loop at 202");
+
+            const p2 = new Mock({
+                contextWindow: 32768,
+                responses: [
+                    makeMockResponse('await plurnk.done({"text":"Deploying main after restart."});'),
+                    makeMockResponse(`await plurnk.question(${qBody});\n\nawait plurnk.wait({"text":"Ask again."});`),
+                ],
+            });
+            d2 = new Daemon({ db, provider: p2 });
+            await d2.start();
+            assert.equal(d2.drains.activeTimerCount, 0, "rehydrated question park arms zero periodic poll timers");
+
+            const rehydrated = await d2.pendingClientInteractions(ws.workspaceId);
+            assert.equal(rehydrated.length, 1, "pending question survives graceful restart");
+            assert.equal(rehydrated[0]?.interactionId, pending1.interactionId);
+            assert.equal(rehydrated[0]?.request.message, "Which branch should deploy?");
+
+            await d2.resolveClientInteraction(
+                pending1.interactionId,
+                { action: "accept", content: { answer: "main" } },
+                { workspaceId: ws.workspaceId, address: TEST_OWNER },
+            );
+            await waitForDb(
+                () => db.test_get_loop_status.get<{ status: number }>({ id: run.loopId }),
+                (row) => row?.status === 200,
+            );
+            assert.deepEqual(await d2.pendingClientInteractions(ws.workspaceId), []);
+            const rows = await db.test_log_entries_by_loop.all<{ op: string; rx: string }>({ loop_id: run.loopId });
+            assert.ok(
+                rows.some((row) => row.op === "read" && JSON.parse(row.rx).content?.includes('"main"')),
+                "the human answer delivered after restart materialized into the resumed loop",
+            );
+
+            // Also verify cancelSession on a rehydrated question cleanly settles 499
+            if (timing === "after park") {
+                const runCancel = await d2.runLoop({ workspaceId: ws.workspaceId, sessionId, prompt: "Ask then cancel." });
+                const [pendingCancel] = await waitForDb(
+                    () => d2!.pendingClientInteractions(ws.workspaceId),
+                    (items) => items.length === 1,
+                );
+                await waitForDb(
+                    () => db.test_get_loop_status.get<{ status: number }>({ id: runCancel.loopId }),
+                    (row) => row?.status === 202,
+                );
+                await d2.stop();
+                d2 = new Daemon({ db, provider: p2 });
+                await d2.start();
+                assert.equal((await d2.pendingClientInteractions(ws.workspaceId))[0]?.interactionId, pendingCancel.interactionId);
+                await d2.cancelSession({ workspaceId: ws.workspaceId, sessionId, reason: "cancel_rehydrated_question" });
+                await waitForDb(
+                    () => db.test_get_loop_status.get<{ status: number }>({ id: runCancel.loopId }),
+                    (row) => row?.status === 499,
+                );
+                assert.deepEqual(await d2.pendingClientInteractions(ws.workspaceId), []);
+            }
+        } finally {
+            if (prevOpt === undefined) delete process.env.PLURNK_SERVICE_OPTIMISTIC_WAIT_MS;
+            else process.env.PLURNK_SERVICE_OPTIMISTIC_WAIT_MS = prevOpt;
+            await d1?.stop();
+            await d2?.stop();
+            await db.close();
+        }
+    });
+}
 });
 
 describe("cancel-provenance", () => {
