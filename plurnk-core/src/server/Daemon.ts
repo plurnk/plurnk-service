@@ -452,6 +452,10 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
             runLoop: (args) => this.#runDrainLoop(args),
             hasActiveStreams: (sessionId) => this.#sessionHasActiveStreams(sessionId),
             readSystemPrompt: () => readInstructionsSystem(), // {§packet-inject}
+            resolvePassiveProvider: (workspaceId, sessionId, loopId) => {
+                this.#syncEnvironment();
+                return this.#sessionModels.optionalProviderForPassiveFit(workspaceId, sessionId, loopId);
+            },
             emitLogEntry: async (workspaceId, logEntryId) => {
                 await this.#emitCommittedLogEntry(workspaceId, logEntryId);
             },

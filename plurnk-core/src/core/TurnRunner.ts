@@ -758,10 +758,15 @@ export default class TurnRunner {
         return this.#publishMessageRows(args, turnId, unpublished, fit);
     }
 
-    // {§message-arrival}: publish non-waking (`wake: false`) arrivals in a `_plurnk` maintenance turn
-    // without starting or extending model inference.
+    // {§message-arrival} {§tokenomics}: publish non-waking (`wake: false`) arrivals in a `_plurnk`
+    // maintenance turn without starting or extending model inference, applying arrival context-fit
+    // whenever a model route is configured so oversized passive payloads land born-folded.
     async publishPassiveTurn(
-        args: Pick<TurnArgs, "workspaceId" | "sessionId" | "loopId"> & Partial<Pick<TurnArgs, "onDispatch" | "onSettled">>,
+        args: Pick<TurnArgs, "workspaceId" | "sessionId" | "loopId"> & Partial<Pick<TurnArgs, "onDispatch" | "onSettled">> & {
+            readonly fit?: ContextFit;
+            readonly provider?: Provider | null;
+            readonly systemPrompt?: string;
+        },
     ): Promise<{ turnSeq: number } | undefined> {
         const unpublished = await this.#db.drain_unpublished_passive_messages_for_loop.all<{
             id: number; ordinal: number; source: string | null; body: string; open_paths: string; evidence: string; path: string; durable_path: string;
@@ -777,11 +782,34 @@ export default class TurnRunner {
             kind: "maintenance",
         });
         let turnOpen = true;
-        const unboundedFit: ContextFit = { remaining: async () => null };
+        const passiveProvider = args.provider ?? null;
+        const effectiveFit: ContextFit = args.fit ?? (passiveProvider !== null
+            ? {
+                remaining: async () =>
+                    this.#packets.curationRemainingFor(
+                        await this.#packets.buildRequestPacket({
+                            initialMessages:
+                                typeof args.systemPrompt === "string" && args.systemPrompt.length > 0
+                                    ? [{ role: "system", content: args.systemPrompt }]
+                                    : [],
+                            workspaceId: args.workspaceId,
+                            sessionId: args.sessionId,
+                            loopId: args.loopId,
+                            currentTurnSeq: turn.sequence,
+                            provider: passiveProvider,
+                            gitStatus: null,
+                            notices: [],
+                            transientOpenLogEntryId: null,
+                            turnId: turn.id,
+                        }),
+                        RECEIPT_RESERVE,
+                    ),
+            }
+            : { remaining: async () => null });
         try {
-            const { nextActionIndex, openPaths } = await this.#publishMessageRows(args, turn.id, unpublished, unboundedFit);
+            const { nextActionIndex, openPaths } = await this.#publishMessageRows(args, turn.id, unpublished, effectiveFit);
             if (openPaths.length > 0) {
-                await this.#readOpenPaths(args, turn.id, openPaths, nextActionIndex, unboundedFit);
+                await this.#readOpenPaths(args, turn.id, openPaths, nextActionIndex, effectiveFit);
             }
             turnOpen = false;
             await Turn.complete(this.#db, turn.id, 200);

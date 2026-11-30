@@ -1295,6 +1295,10 @@ describe("passive-and-cast-message-delivery", () => {
                 ),
                 // Call 8: conclude sender's refusal test loop
                 mcpMockTurn('await plurnk.done({"text":"Refusal matrix verified."});'),
+                // Call 9: room wakes cleanly (no 413 window-overflow!) after oversized passive arrival landed born-folded, and reads a slice
+                mcpMockTurn('await plurnk.read({"path":"message://room/eve_00","range":"1,3"});'),
+                // Call 10: room observes the slice and concludes 200
+                mcpMockTurn('await plurnk.done({"text":"Woke cleanly after born-folded passive arrival."});'),
             ],
         });
         await withDaemon(provider, async (_db, daemon, addr) => {
@@ -1541,6 +1545,37 @@ describe("passive-and-cast-message-delivery", () => {
                     assert.match(JSON.stringify(failedSends[2]?.rx), /reply-options-unsupported/u);
                     assert.match(JSON.stringify(failedSends[3]?.rx), /reply-options-unsupported/u);
                     assert.match(JSON.stringify(failedSends[4]?.rx), /reply-options-unsupported/u);
+
+                    // 8. {§tokenomics} {§message-arrival}: oversized passive arrival lands born-folded via ContextFit
+                    const hugePassiveBody = Array.from(
+                        { length: 400 },
+                        (_, i) => `DUMP_LINE_${i}_${"x".repeat(190)}`,
+                    ).join("\n");
+                    const hugePassive = await daemon.runLoop({
+                        workspaceId,
+                        sessionId: room.sessionId,
+                        prompt: hugePassiveBody,
+                        source: "acp://eve/messages/p5",
+                        actor: { id: "tg:14", handle: "eve" },
+                        reply: false,
+                    });
+                    assert.equal(hugePassive.action, "published_passive");
+                    const postHugeWake = await runLoopToTerminal(ws, 5, {
+                        workspaceId,
+                        sessionId: room.sessionId,
+                        prompt: "Check status after Eve's huge paste.",
+                        source: "acp://owner/messages/w4",
+                    });
+                    assert.equal(
+                        postHugeWake.finalStatus,
+                        200,
+                        "oversized passive arrival landed born-folded instead of triggering 413 window-overflow",
+                    );
+                    const postHugePacket = userText(provider.received[9]);
+                    assert.doesNotMatch(postHugePacket, /DUMP_LINE_399/u, "oversized passive body is folded out of ## Log");
+                    assert.match(postHugePacket, /"lines":400/u, "born-folded passive row reports its line size");
+                    const allTurn10Text = provider.received[10].map((m) => (typeof m.content === "string" ? m.content : JSON.stringify(m.content))).join("\n");
+                    assert.match(allTurn10Text, /DUMP_LINE_0_/u, "full passive message remains readable on demand via message://room/eve_00");
                 } finally {
                     offRuntime();
                 }

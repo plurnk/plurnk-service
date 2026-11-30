@@ -72,6 +72,7 @@ export default class AdmittedTurnExecutor {
         workspaceId: number;
         sessionId: number;
         loopId: number;
+        fit?: ContextFit;
         onDispatch?: (logEntryId: number) => void;
         onSettled?: (logEntryId: number) => void | Promise<void>;
     }) => Promise<{ turnSeq: number } | undefined>) | undefined;
@@ -88,6 +89,7 @@ export default class AdmittedTurnExecutor {
             workspaceId: number;
             sessionId: number;
             loopId: number;
+            fit?: ContextFit;
             onDispatch?: (logEntryId: number) => void;
             onSettled?: (logEntryId: number) => void | Promise<void>;
         }) => Promise<{ turnSeq: number } | undefined>;
@@ -446,7 +448,7 @@ export default class AdmittedTurnExecutor {
         const flushPassive = this.#publishPassiveTurn === undefined
             ? undefined
             : async (): Promise<void> => {
-                await this.#publishPassiveTurn?.({ workspaceId, sessionId, loopId, onDispatch, onSettled });
+                await this.#publishPassiveTurn?.({ workspaceId, sessionId, loopId, fit, onDispatch, onSettled });
             };
         const turnStatus = await this.#dispatcher.settleProgram({ workspaceId, sessionId, loopId, turnId, origin }, waits, completionEligible, flushPassive);
         await Turn.complete(this.#db, turnId, turnStatus);
@@ -736,7 +738,7 @@ export default class AdmittedTurnExecutor {
         const flushPassive = this.#publishPassiveTurn === undefined
             ? undefined
             : async (): Promise<void> => {
-                await this.#publishPassiveTurn?.({ workspaceId, sessionId, loopId, onDispatch, onSettled });
+                await this.#publishPassiveTurn?.({ workspaceId, sessionId, loopId, fit, onDispatch, onSettled });
             };
         const turnStatus = await this.#dispatcher.settleProgram(
             { workspaceId, sessionId, loopId, turnId, origin: "model" },

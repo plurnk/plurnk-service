@@ -449,6 +449,33 @@ export default class SessionModels {
         return { provider, childProvider };
     }
 
+    // {§message-arrival} {§tokenomics}: read-only provider lookup for non-waking passive arrival
+    // context-fit — never mutates stored session generation policy and returns null when modelless.
+    async optionalProviderForPassiveFit(workspaceId: number, sessionId: number, loopId: number): Promise<Provider | null> {
+        try {
+            const loopRow = await this.#db.drain_loop_generation_policy.get<SessionGenerationPolicyRow>({ loop_id: loopId });
+            if (loopRow?.model_route_id != null && loopRow.effort !== null) {
+                const loopSpec = await specForRoute(this.#db, loopRow.model_route_id);
+                if (loopSpec !== null) {
+                    return await this.providerForPolicy(loopSpec, loopRow.effort);
+                }
+            }
+            const session = await this.#db.session_generation_policy_read.get<SessionGenerationPolicyRow>({ id: sessionId });
+            if (session?.model_route_id != null && session.effort !== null) {
+                const sessionSpec = await specForRoute(this.#db, session.model_route_id);
+                if (sessionSpec !== null) {
+                    return await this.providerForPolicy(sessionSpec, session.effort);
+                }
+            }
+            const env = await this.#workspaceEnv(workspaceId);
+            const activeSpec = this.#configured(() => resolveActiveRoute(env));
+            if (activeSpec === null) return null;
+            return await this.providerForPolicy(activeSpec, this.#configuredEffort(activeSpec, env));
+        } catch {
+            return null;
+        }
+    }
+
     // {§session-model-selection} — project a session's durable model and child model override
     // for a client-interface get/set surface. Ownership is checked at this boundary.
     async readSessionModel(args: { workspaceId: number; sessionId: number }): Promise<{ model: ModelRoute | null; childModel: ModelRoute | null }> {

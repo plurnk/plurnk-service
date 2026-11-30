@@ -14,7 +14,7 @@ import {
     type ProposalPolicy,
 } from "@plurnk/plurnk-contracts";
 import { Knob } from "@plurnk/plurnk-meta";
-import { aggregateProviderAccounting, type ProviderSpec } from "@plurnk/plurnk-providers";
+import { aggregateProviderAccounting, type Provider, type ProviderSpec } from "@plurnk/plurnk-providers";
 import AdministrativeLoop from "../core/AdministrativeLoop.ts";
 import type { MessageOpener, WakeSessionPayload } from "../core/ChannelWrite.ts";
 import type { Db } from "../core/Db.ts";
@@ -177,6 +177,7 @@ export default class SessionProcess {
     readonly #runLoop: RunLoop;
     readonly #hasActiveStreams: (sessionId: number) => boolean;
     readonly #readSystemPrompt: () => Promise<string>;
+    readonly #resolvePassiveProvider?: (workspaceId: number, sessionId: number, loopId: number) => Promise<Provider | null>;
     readonly #emitLogEntry: (workspaceId: number, logEntryId: number) => Promise<void>;
     readonly #readSessionSummary?: (
         workspaceId: number,
@@ -214,6 +215,7 @@ export default class SessionProcess {
         readonly runLoop: RunLoop;
         readonly hasActiveStreams: (sessionId: number) => boolean;
         readonly readSystemPrompt: () => Promise<string>;
+        readonly resolvePassiveProvider?: (workspaceId: number, sessionId: number, loopId: number) => Promise<Provider | null>;
         readonly emitLogEntry: (workspaceId: number, logEntryId: number) => Promise<void>;
         readonly readSessionSummary?: (
             workspaceId: number,
@@ -235,6 +237,7 @@ export default class SessionProcess {
         this.#runLoop = args.runLoop;
         this.#hasActiveStreams = args.hasActiveStreams;
         this.#readSystemPrompt = args.readSystemPrompt;
+        this.#resolvePassiveProvider = args.resolvePassiveProvider;
         this.#emitLogEntry = args.emitLogEntry;
         this.#readSessionSummary = args.readSessionSummary;
         this.#emit = args.emit;
@@ -426,10 +429,13 @@ export default class SessionProcess {
                     }
                     if (isPassive) {
                         if (active.status === 202) {
+                            const passiveProvider = await this.#resolvePassiveProvider?.(workspaceId, this.sessionId, result.loopId) ?? null;
                             const published = await this.#engine.publishPassiveTurn?.({
                                 workspaceId,
                                 sessionId: this.sessionId,
                                 loopId: result.loopId,
+                                provider: passiveProvider,
+                                systemPrompt: args.systemPrompt,
                                 onSettled: (id) => this.#emitLogEntry(workspaceId, id),
                             });
                             return {
@@ -483,10 +489,13 @@ export default class SessionProcess {
                     if (injected === null) {
                         throw new Error("admitDelivery: passive message enqueue returned no row");
                     }
+                    const passiveProvider = await this.#resolvePassiveProvider?.(workspaceId, this.sessionId, adminLoop.id) ?? null;
                     const published = await this.#engine.publishPassiveTurn?.({
                         workspaceId,
                         sessionId: this.sessionId,
                         loopId: adminLoop.id,
+                        provider: passiveProvider,
+                        systemPrompt: args.systemPrompt,
                         onSettled: (id) => this.#emitLogEntry(workspaceId, id),
                     });
                     await Envelope.closeClientLoop(this.#db, adminLoop.id, { status: 200 });
@@ -830,10 +839,13 @@ export default class SessionProcess {
             if (this.#isAcceptingWork()) {
                 this.#reconcileTimersFromWaits(workspaceId, systemPrompt, waits);
             }
+            const passiveProvider = await this.#resolvePassiveProvider?.(workspaceId, this.sessionId, loopId) ?? null;
             await this.#engine.publishPassiveTurn?.({
                 workspaceId,
                 sessionId: this.sessionId,
                 loopId,
+                provider: passiveProvider,
+                systemPrompt,
                 onSettled: (id) => this.#emitLogEntry(workspaceId, id),
             });
             const unpublished = await this.#db.drain_has_unpublished_waking_messages.get<{ pending: number }>({
@@ -871,10 +883,13 @@ export default class SessionProcess {
     ): Promise<DrainLoopResult> {
         this.#settlingCount++;
         try {
+            const passiveProvider = await this.#resolvePassiveProvider?.(workspaceId, this.sessionId, loopId) ?? null;
             await this.#engine.publishPassiveTurn?.({
                 workspaceId,
                 sessionId: this.sessionId,
                 loopId,
+                provider: passiveProvider,
+                systemPrompt: await this.#readSystemPrompt(),
                 onSettled: (id) => this.#emitLogEntry(workspaceId, id),
             });
             const cancelled = await this.#lifecycle.cancelled(loopId);

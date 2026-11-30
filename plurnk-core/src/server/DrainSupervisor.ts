@@ -4,6 +4,7 @@
 // and causal event routing across sessions without daemon-wide O(N) session scans.
 
 import type { ApplicationOverviewSession } from "@plurnk/plurnk-contracts";
+import type { Provider } from "@plurnk/plurnk-providers";
 import type { WakeSessionPayload } from "../core/ChannelWrite.ts";
 import type { Db } from "../core/Db.ts";
 import type LoopLifecycle from "../core/LoopLifecycle.ts";
@@ -56,6 +57,7 @@ export default class DrainSupervisor {
     readonly #runLoop: RunLoop;
     readonly #hasActiveStreams: (sessionId: number) => boolean;
     readonly #readSystemPrompt: () => Promise<string>;
+    readonly #resolvePassiveProvider?: (workspaceId: number, sessionId: number, loopId: number) => Promise<Provider | null>;
     readonly #emitLogEntry: (workspaceId: number, logEntryId: number) => Promise<void>;
     readonly #readSessionSummary?: (
         workspaceId: number,
@@ -78,6 +80,7 @@ export default class DrainSupervisor {
         runLoop,
         hasActiveStreams,
         readSystemPrompt,
+        resolvePassiveProvider,
         emitLogEntry,
         readSessionSummary,
         emit,
@@ -88,6 +91,7 @@ export default class DrainSupervisor {
         runLoop: RunLoop;
         hasActiveStreams: (sessionId: number) => boolean;
         readSystemPrompt: () => Promise<string>;
+        resolvePassiveProvider?: (workspaceId: number, sessionId: number, loopId: number) => Promise<Provider | null>;
         emitLogEntry: (workspaceId: number, logEntryId: number) => Promise<void>;
         readSessionSummary?: (
             workspaceId: number,
@@ -101,6 +105,7 @@ export default class DrainSupervisor {
         this.#runLoop = runLoop;
         this.#hasActiveStreams = hasActiveStreams;
         this.#readSystemPrompt = readSystemPrompt;
+        this.#resolvePassiveProvider = resolvePassiveProvider;
         this.#emitLogEntry = emitLogEntry;
         this.#readSessionSummary = readSessionSummary;
         this.#emit = emit;
@@ -393,6 +398,7 @@ export default class DrainSupervisor {
             runLoop: this.#runLoop,
             hasActiveStreams: this.#hasActiveStreams,
             readSystemPrompt: this.#readSystemPrompt,
+            ...(this.#resolvePassiveProvider !== undefined ? { resolvePassiveProvider: this.#resolvePassiveProvider } : {}),
             emitLogEntry: this.#emitLogEntry,
             ...(this.#readSessionSummary !== undefined ? { readSessionSummary: this.#readSessionSummary } : {}),
             emit: this.#emit,
