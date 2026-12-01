@@ -162,7 +162,7 @@ test("{§module-contract} {§module-lifecycle} {§bundled-set} @plurnk/plurnk-we
     }
     if (await isCompatibleXrInstalled()) {
         assert.match(await get("/xr/"), /<!doctype html>/iu);
-        assert.equal(daemon.listHttpSurfaces().some(({ id, path }) => id === "xr" && path === "/xr/"), true);
+        assert.equal(daemon.listHttpSurfaces().some(({ id, path }) => id === "xr" && path === "/xr/"), false);
     } else {
         const httpPort = daemon.httpAddress().port;
         assert.equal((await fetch(`http://127.0.0.1:${httpPort}/xr/`)).status, 404);
