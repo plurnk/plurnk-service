@@ -1,5 +1,6 @@
 import test, { mock } from "node:test";
 import assert from "node:assert/strict";
+import { catalogSnapshot } from "@plurnk/plurnk-models";
 import { ATTRIBUTION_HEADER_FIELDS } from "./types.ts";
 import {
     ATTRIBUTION_VALUE_MAX_LENGTH,
@@ -18,6 +19,13 @@ import { catalogProviderFromEnv } from "./catalogProvider.ts";
 import ModelProvider from "./ModelProvider.ts";
 import Pool from "./Pool.ts";
 import { requestUrl } from "../../scripts/lib/test-fetch.ts";
+
+const firstCatalogModel = (provider: string): string => {
+    const models = catalogSnapshot()[provider];
+    const id = models === undefined ? undefined : Object.keys(models)[0];
+    if (id === undefined) throw new Error(`catalog has no models for ${provider}`);
+    return id;
+};
 
 const readHeaders = (input: string | URL | Request, init?: RequestInit): Headers => {
     if (init?.headers !== undefined) return new Headers(init.headers);
@@ -339,7 +347,7 @@ test("{§provider-request-authority} catalogProviderFromEnv transports (OpenRout
             PLURNK_PROVIDERS_RETRY_ATTEMPTS: "0",
             PLURNK_PROVIDERS_PROVIDER_OPENROUTER_ATTRIBUTION_HEADERS: "workspace,session,actor,module",
         }),
-        "openai/gpt-4.1-mini",
+        firstCatalogModel("openrouter"),
         "http://magic-proxy.test/v1",
     )!;
     await openRouter.generate({
@@ -364,7 +372,7 @@ test("{§provider-request-authority} catalogProviderFromEnv transports (OpenRout
             PLURNK_PROVIDERS_RETRY_ATTEMPTS: "0",
             PLURNK_PROVIDERS_PROVIDER_ANTHROPIC_ATTRIBUTION_HEADERS: "workspace,loop,turn",
         }),
-        "claude-sonnet-4-5",
+        firstCatalogModel("anthropic"),
     )!;
     await anthropic.generate({
         sessionId: "anth-sess",
@@ -387,7 +395,7 @@ test("{§provider-request-authority} catalogProviderFromEnv transports (OpenRout
             PLURNK_PROVIDERS_RETRY_ATTEMPTS: "0",
             PLURNK_PROVIDERS_PROVIDER_GOOGLE_ATTRIBUTION_HEADERS: "workspace,actor",
         }),
-        "gemini-2.5-flash",
+        firstCatalogModel("google"),
     )!;
     await google.generate({
         sessionId: "gem-sess",
