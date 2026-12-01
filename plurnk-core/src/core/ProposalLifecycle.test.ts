@@ -11,6 +11,7 @@ import LiveSubscriptions from "./LiveSubscriptions.ts";
 import { EditCollision } from "../content/index.ts";
 import ClientInteractions from "./ClientInteractions.ts";
 import EntryAddressBinding from "./EntryAddressBinding.ts";
+import GracefulGateSuspendError from "./GracefulGateSuspendError.ts";
 
 const lifecycleWithDb = (db: Db): ProposalLifecycle => new ProposalLifecycle({
     // oxlint-disable-next-line typescript/no-misused-spread -- a test seam: the statements are own properties of the database; one is replaced
@@ -593,4 +594,69 @@ test("{§proposal-projection} tool_call subject builds context-bounded unified d
         lifecycle.resolve(c.id, { decision: "reject" });
         await waiting;
     }
+});
+
+test("{§proposal} {§session-causal-admission} list withholds mid-preparation waiters and awaitPreparations settles before graceful shutdown suspends review gates", async () => {
+    let releaseRow!: () => void;
+    const rowGate = new Promise<void>((resolve) => {
+        releaseRow = resolve;
+    });
+    const row = {
+        logEntryId: 301,
+        workspaceId: 7,
+        sessionId: 8,
+        session: "reviewer",
+        loopId: 9,
+        turnId: 10,
+        loopSeq: 1,
+        turnSeq: 1,
+        sequence: 1,
+        op: "edit",
+        signal: null,
+        scheme: "file",
+        hostname: null,
+        port: null,
+        pathname: "a.txt",
+        query: null,
+        rx: JSON.stringify({ status: 202, body: "proposed edit" }),
+        attrs: JSON.stringify({ path: "a.txt", original: "", patched: "alpha" }),
+        owner: "acp://operator",
+        owner_tools: JSON.stringify(["request_approval"]),
+        owner_interactive: 1,
+        turn_kind: "model",
+        turn_producer: "model",
+        project_root: "/work",
+        workspace_settings: "{}",
+        workspace_proposal_policy: "review",
+    };
+    const db = {
+        proposal_get_pending: {
+            get: async () => {
+                await rowGate;
+                return row;
+            },
+        },
+        proposal_list_pending: {
+            all: async () => [row],
+        },
+    } as unknown as Db;
+
+    const lifecycle = lifecycleWithDb(db);
+    const waiting = lifecycle.awaitResolution(301);
+    const preparing = lifecycle.preparePending(301);
+
+    // Before preparePending finishes reading & notifying, list() must not prematurely expose the unannounced waiter.
+    assert.deepEqual(await lifecycle.list(7), []);
+
+    releaseRow();
+    await lifecycle.awaitPreparations();
+    await preparing;
+
+    const listed = await lifecycle.list(7);
+    assert.equal(listed.length, 1);
+    assert.equal(listed[0]?.logEntryId, 301);
+
+    const suspendedSessionIds = lifecycle.suspendForShutdown();
+    assert.deepEqual(suspendedSessionIds, [8]);
+    await assert.rejects(waiting, GracefulGateSuspendError);
 });

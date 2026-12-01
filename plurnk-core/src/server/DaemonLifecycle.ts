@@ -120,6 +120,10 @@ export const stopDaemon = async (args: {
     const questionStartupResult = exec instanceof Exec
         ? await shutdown.settle("await question startups", () => exec.awaitQuestionStartups())
         : null;
+    const proposalStartupResult = await shutdown.settle(
+        "await proposal preparations",
+        () => engine.awaitProposalPreparations(),
+    );
     if (exec instanceof Exec) {
         exec.wakeAllTurnSettlements();
     }
@@ -171,6 +175,7 @@ export const stopDaemon = async (args: {
         reason instanceof AggregateError ? reason.errors.flatMap(flattenErrors) : [reason];
     const closeErrors = [
         ...(questionStartupResult === null ? [] : [questionStartupResult]),
+        proposalStartupResult,
         ...(gateSuspendResult === null ? [] : [gateSuspendResult]),
         questionSuspendResult,
         moduleStopResult,

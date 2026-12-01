@@ -936,11 +936,7 @@ export default class Dispatcher {
         let resolutionPromise: Promise<AppliedProposalResolution>;
         try {
             resolutionPromise = this.#proposals.awaitResolution(logEntryId, this.#loopSignal(loopId));
-            const event = await this.#proposals.pending(logEntryId);
-            if (event !== null) {
-                this.#proposals.settleOwned(event);
-                this.#proposals.notifyPending(event);
-            }
+            await this.#proposals.preparePending(logEntryId);
         } catch (cause) {
             await this.#proposals.failPreparation(logEntryId, cause);
             await this.#notifySettled(context, logEntryId);
