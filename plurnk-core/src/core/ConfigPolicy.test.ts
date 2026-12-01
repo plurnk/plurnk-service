@@ -179,9 +179,9 @@ test("{§operator-config-precedence} !pattern deny exclusions win regardless of 
     }
 });
 
-test("{§operator-config-precedence} scope enforcement isolates secrets to service scope and restricts workspace keys to workspace-aware knobs", () => {
+test("{§operator-config-precedence} scope enforcement isolates secrets to service scope and restricts workspace and session keys to their respective rings", () => {
     const env: NodeJS.ProcessEnv = {
-        PLURNK_SERVICE_CLIENT_CONFIG: "PLURNK_MODEL,PLURNK_SERVICE_WAIT_SEC,PLURNK_SERVICE_FILES_ITEMS,credentials",
+        PLURNK_SERVICE_CLIENT_CONFIG: "PLURNK_MODEL,PLURNK_MODEL_CHILD,PLURNK_PROVIDERS_EFFORT,PLURNK_SERVICE_PROPOSALS,PLURNK_SERVICE_WAIT_SEC,PLURNK_SERVICE_FILES_ITEMS,credentials",
     };
 
     const badName = ConfigPolicy.checkEditable("9INVALID", "service", env);
@@ -194,25 +194,41 @@ test("{§operator-config-precedence} scope enforcement isolates secrets to servi
     const svcSecret = ConfigPolicy.checkEditable("OPENAI_API_KEY", "service", env);
     assert.deepEqual(svcSecret, { ok: true, secret: true });
 
-    const wsSecret = ConfigPolicy.checkEditable("OPENAI_API_KEY", "workspace", env);
-    assert.equal(wsSecret.ok, false);
-    if (!wsSecret.ok) {
-        assert.equal(wsSecret.status, 403);
-        assert.equal(wsSecret.code, "config-secret-service-only");
+    for (const innerScope of ["workspace", "session"] as const) {
+        const innerSecret = ConfigPolicy.checkEditable("OPENAI_API_KEY", innerScope, env);
+        assert.equal(innerSecret.ok, false, `secret refused at ${innerScope}`);
+        if (!innerSecret.ok) {
+            assert.equal(innerSecret.status, 403);
+            assert.equal(innerSecret.code, "config-secret-service-only");
+        }
     }
 
     const svcDaemonOnly = ConfigPolicy.checkEditable("PLURNK_SERVICE_WAIT_SEC", "service", env);
     assert.deepEqual(svcDaemonOnly, { ok: true, secret: false });
 
-    const wsDaemonOnly = ConfigPolicy.checkEditable("PLURNK_SERVICE_WAIT_SEC", "workspace", env);
-    assert.equal(wsDaemonOnly.ok, false);
-    if (!wsDaemonOnly.ok) {
-        assert.equal(wsDaemonOnly.status, 400);
-        assert.equal(wsDaemonOnly.code, "config-scope-unsupported");
+    for (const innerScope of ["workspace", "session"] as const) {
+        const rejected = ConfigPolicy.checkEditable("PLURNK_SERVICE_WAIT_SEC", innerScope, env);
+        assert.equal(rejected.ok, false);
+        if (!rejected.ok) {
+            assert.equal(rejected.status, 400);
+            assert.equal(rejected.code, "config-scope-unsupported");
+        }
     }
 
     const wsAllowed = ConfigPolicy.checkEditable("PLURNK_SERVICE_FILES_ITEMS", "workspace", env);
     assert.deepEqual(wsAllowed, { ok: true, secret: false });
+
+    const sessWsOnly = ConfigPolicy.checkEditable("PLURNK_SERVICE_FILES_ITEMS", "session", env);
+    assert.equal(sessWsOnly.ok, false);
+    if (!sessWsOnly.ok) {
+        assert.equal(sessWsOnly.status, 400);
+        assert.equal(sessWsOnly.code, "config-scope-unsupported");
+    }
+
+    for (const sessKey of ["PLURNK_MODEL", "PLURNK_MODEL_CHILD", "PLURNK_PROVIDERS_EFFORT", "PLURNK_SERVICE_PROPOSALS"]) {
+        assert.equal(ConfigPolicy.isSessionKey(sessKey), true, sessKey);
+        assert.deepEqual(ConfigPolicy.checkEditable(sessKey, "session", env), { ok: true, secret: false });
+    }
 });
 
 test("{§operator-config-precedence} validateValue enforces typed constraints at write time", () => {

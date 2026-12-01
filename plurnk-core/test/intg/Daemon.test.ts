@@ -234,7 +234,7 @@ test("{§module-seam-slices} Daemon: module actions register once during setup a
         // {§functionality-coordinator} Core families and the discovered default modules register beside the
         // module's own action.
         const families = [
-            "service.config.", "workspace.config.",
+            "service.config.", "workspace.config.", "session.config.",
             "service.skills.", "workspace.skills.",
             "service.personas.", "workspace.personas.",
             "workspace.members.",

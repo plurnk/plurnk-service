@@ -206,6 +206,7 @@ export default class ProposalLifecycle {
     // Engine.resolveProposal feeds the resolution back in. Map is per-log-
     // entry-id; entries clear on resolution. SPEC.md {§engine-rails} + {§methods}.
     #pending = new Map<number, ProposalWaiter>();
+    readonly #preparing = new Set<Promise<void>>();
     // External observers of proposal lifecycle events. Correctness policy is
     // deliberately absent: loop-owned settlement happens in this owner before
     // observers run, so an observer cannot become a hidden policy fallback.
@@ -379,15 +380,38 @@ export default class ProposalLifecycle {
         return this.#project(row, waiter);
     }
 
+    async preparePending(logEntryId: number): Promise<void> {
+        const task = (async () => {
+            const event = await this.pending(logEntryId);
+            if (event !== null) {
+                this.settleOwned(event);
+                this.notifyPending(event);
+            }
+        })();
+        this.#preparing.add(task);
+        try {
+            await task;
+        } finally {
+            this.#preparing.delete(task);
+        }
+    }
+
+    async awaitPreparations(): Promise<void> {
+        while (this.#preparing.size > 0) {
+            await Promise.allSettled([...this.#preparing]);
+        }
+    }
+
     async list(workspaceId: number): Promise<ProposalProjection[]> {
         const rows = await this.#db.proposal_list_pending.all<ProposalRow>({ workspace_id: workspaceId });
         // {§methods} — the durable row carries review material, while
-        // #pending carries this process's callable resolution owner. Discovery
-        // exposes only their intersection; persistence alone cannot fabricate
-        // a resolvable stopped world.
+        // #pending carries this process's callable resolution owner once review
+        // preparation completes. Discovery exposes only announced human-review
+        // proposals; persistence or mid-preparation state cannot fabricate a
+        // premature or auto-settled review gate.
         const projected = rows.flatMap((row) => {
             const waiter = this.#pending.get(row.logEntryId);
-            return waiter === undefined ? [] : [this.#project(row, waiter)];
+            return waiter?.notifiedReview === true ? [this.#project(row, waiter)] : [];
         });
         return projected.map(({ workspaceId: _workspaceId, ...proposal }) => proposal);
     }
@@ -602,6 +626,9 @@ export default class ProposalLifecycle {
         const target = this.#target(row, op, attrs);
         const permissionKey = this.#permissionKeyOf(row, op, target, attrs);
         waiter.workspaceId = row.workspaceId;
+        waiter.sessionId = row.sessionId;
+        waiter.loopId = row.loopId;
+        waiter.turnId = row.turnId;
         if (permissionKey !== undefined) {
             waiter.permissionKey = permissionKey;
         }

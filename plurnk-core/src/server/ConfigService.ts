@@ -1,10 +1,11 @@
-// {§operator-config-precedence} {§operator-config-workspace-settings}
-// Dedicated client-only configuration plane (`service.config.{list,set,unset}` and
-// `workspace.config.{list,set,unset}`), separate from `env:///`. Enforces ConfigPolicy's hard floor
-// and fail-safe `PLURNK_SERVICE_CLIENT_CONFIG` allowlist, isolates secrets into ServiceSecretStore
-// (never SQLite), and synchronizes service overrides with OperatorEnvCascade and warm workspaces.
+// {§operator-config-precedence} {§operator-config-workspace-settings} {§session-model-selection}
+// Dedicated client-only configuration plane (`service.config.{list,set,unset}`,
+// `workspace.config.{list,set,unset}`, and `session.config.{list,set,unset}`), separate from `env:///`.
+// Enforces ConfigPolicy's hard floor and fail-safe `PLURNK_SERVICE_CLIENT_CONFIG` allowlist, isolates
+// secrets into ServiceSecretStore (never SQLite), and synchronizes service overrides with OperatorEnvCascade and warm workspaces.
 
 import {
+    PROPOSAL_POLICIES,
     Validator,
     isRecord,
     type ApplicationConfigPolicy,
@@ -13,6 +14,7 @@ import {
     type ConfigListResult,
     type ConfigMutationResult,
     type JsonSchema,
+    type ProposalPolicy,
 } from "@plurnk/plurnk-contracts";
 import type { ModuleActionRegistration } from "@plurnk/plurnk-modules";
 import ConfigPolicy from "../core/ConfigPolicy.ts";
@@ -75,10 +77,30 @@ export interface ConfigChangedEvent {
     readonly key: string;
 }
 
+export interface SessionConfigSnapshot {
+    readonly modelSelector: string | null;
+    readonly childSelector: string | null;
+    readonly explicitEffort: string | null;
+    readonly proposalPolicy: ProposalPolicy | null;
+}
+
+export interface SessionConfigDelegate {
+    readonly read: (workspaceId: number, sessionId: number) => Promise<SessionConfigSnapshot>;
+    readonly setModel: (workspaceId: number, sessionId: number, selector: string) => Promise<void>;
+    readonly unsetModel: (workspaceId: number, sessionId: number) => Promise<boolean>;
+    readonly setChildModel: (workspaceId: number, sessionId: number, selector: string) => Promise<void>;
+    readonly unsetChildModel: (workspaceId: number, sessionId: number) => Promise<boolean>;
+    readonly setEffort: (workspaceId: number, sessionId: number, effort: string) => Promise<void>;
+    readonly unsetEffort: (workspaceId: number, sessionId: number) => Promise<boolean>;
+    readonly setProposalPolicy: (workspaceId: number, sessionId: number, policy: ProposalPolicy) => Promise<void>;
+    readonly unsetProposalPolicy: (workspaceId: number, sessionId: number) => Promise<boolean>;
+}
+
 export default class ConfigService {
     readonly #db: Db;
     readonly #secrets: ServiceSecretStore;
     readonly #bridge: ConfigCascadeBridge | null;
+    readonly #sessionDelegate: SessionConfigDelegate | null;
     readonly #onServiceConfigChanged: () => Promise<void>;
     readonly #onConfigChanged: ((event: ConfigChangedEvent) => void) | undefined;
     // When Daemon runs standalone (without Service.main's OperatorEnvCascade, e.g. in tests),
@@ -90,18 +112,21 @@ export default class ConfigService {
         db,
         hostPaths,
         bridge = null,
+        sessionDelegate = null,
         onServiceConfigChanged,
         onConfigChanged,
     }: {
         readonly db: Db;
         readonly hostPaths: HostPaths;
         readonly bridge?: ConfigCascadeBridge | null;
+        readonly sessionDelegate?: SessionConfigDelegate | null;
         readonly onServiceConfigChanged: () => Promise<void>;
         readonly onConfigChanged?: (event: ConfigChangedEvent) => void;
     }) {
         this.#db = db;
         this.#secrets = new ServiceSecretStore(hostPaths);
         this.#bridge = bridge;
+        this.#sessionDelegate = sessionDelegate;
         this.#onServiceConfigChanged = onServiceConfigChanged;
         this.#onConfigChanged = onConfigChanged;
     }
@@ -531,6 +556,182 @@ export default class ConfigService {
         });
     }
 
+    #requireSessionDelegate(): SessionConfigDelegate {
+        if (this.#sessionDelegate === null) {
+            throw new Error("Session configuration delegate is not wired on this ConfigService instance.");
+        }
+        return this.#sessionDelegate;
+    }
+
+    #sessionOverrideValue(key: string, sessionState: SessionConfigSnapshot): string | null {
+        switch (key) {
+            case "PLURNK_MODEL":
+                return sessionState.modelSelector;
+            case "PLURNK_MODEL_CHILD":
+                return sessionState.childSelector;
+            case "PLURNK_PROVIDERS_EFFORT":
+                return sessionState.explicitEffort;
+            case "PLURNK_SERVICE_PROPOSALS":
+                return sessionState.proposalPolicy;
+            default:
+                return null;
+        }
+    }
+
+    #sessionEntryView(
+        key: string,
+        sessionState: SessionConfigSnapshot,
+        workspaceRaw: ReadonlyMap<string, string>,
+        serviceEntries: ReadonlyMap<string, ServiceConfigOverride>,
+        hostEnv: NodeJS.ProcessEnv,
+    ): ConfigEntry | null {
+        const wsBase = this.#workspaceEntryView(key, workspaceRaw, serviceEntries, hostEnv);
+        const sessionVal = this.#sessionOverrideValue(key, sessionState);
+        const editable = ConfigPolicy.checkEditable(key, "session", hostEnv).ok;
+
+        if (sessionVal === null) {
+            if (wsBase === null) return null;
+            return { ...wsBase, editable };
+        }
+
+        const shadows: ConfigEntry["shadows"] | undefined =
+            wsBase !== null && (wsBase.origin === "host" || wsBase.origin === "service" || wsBase.origin === "workspace")
+                ? { origin: wsBase.origin, source: wsBase.source, value: wsBase.value }
+                : undefined;
+
+        return {
+            key,
+            value: OperatorConfig.redactValue(key, sessionVal, hostEnv),
+            secret: false,
+            origin: "session",
+            source: "session",
+            editable,
+            ...(wsBase?.owner === undefined ? {} : { owner: wsBase.owner }),
+            ...(shadows === undefined ? {} : { shadows }),
+        };
+    }
+
+    async listSession(
+        workspaceId: number,
+        sessionId: number,
+        rawQuery: Readonly<Record<string, unknown>> = {},
+    ): Promise<ConfigListResult> {
+        const checkedWsId = ClientInput.assertId("session.config.list", "workspaceId", workspaceId);
+        const checkedSessId = ClientInput.assertId("session.config.list", "sessionId", sessionId);
+        await this.#assertWorkspaceExists(checkedWsId);
+        const query = parseQuery(rawQuery);
+        const hostEnv = this.hostEnv();
+        const allowlist = ConfigPolicy.parseAllowlist(hostEnv);
+        const delegate = this.#requireSessionDelegate();
+        const [sessionState, workspaceRaw, serviceEntries] = await Promise.all([
+            delegate.read(checkedWsId, checkedSessId),
+            WorkspaceConfig.readRaw(this.#db, checkedWsId),
+            this.loadServiceEntries(),
+        ]);
+
+        const term = query.query?.toLowerCase();
+        const entries: ConfigEntry[] = [];
+        for (const key of [...ConfigPolicy.SESSION_CONFIG_KEYS].toSorted()) {
+            const entry = this.#sessionEntryView(key, sessionState, workspaceRaw, serviceEntries, hostEnv);
+            if (entry === null) continue;
+            if (query.origin !== undefined && entry.origin !== query.origin) continue;
+            if (query.editableOnly === true && !entry.editable) continue;
+            if (term !== undefined && !entry.key.toLowerCase().includes(term) && !(entry.summary ?? "").toLowerCase().includes(term)) {
+                continue;
+            }
+            entries.push(entry);
+        }
+
+        return Validator.assertConfigListResult({
+            scope: "session",
+            entries,
+            allowlist: [...allowlist],
+        });
+    }
+
+    async setSession(workspaceId: number, sessionId: number, key: string, rawValue: unknown): Promise<ConfigMutationResult> {
+        const checkedWsId = ClientInput.assertId("session.config.set", "workspaceId", workspaceId);
+        const checkedSessId = ClientInput.assertId("session.config.set", "sessionId", sessionId);
+        await this.#assertWorkspaceExists(checkedWsId);
+        const hostEnv = this.hostEnv();
+        ConfigPolicy.assertEditable(key, "session", hostEnv);
+        const value = ConfigPolicy.validateValue(key, rawValue);
+        const delegate = this.#requireSessionDelegate();
+
+        switch (key) {
+            case "PLURNK_MODEL":
+                await delegate.setModel(checkedWsId, checkedSessId, value);
+                break;
+            case "PLURNK_MODEL_CHILD":
+                await delegate.setChildModel(checkedWsId, checkedSessId, value);
+                break;
+            case "PLURNK_PROVIDERS_EFFORT":
+                await delegate.setEffort(checkedWsId, checkedSessId, value);
+                break;
+            case "PLURNK_SERVICE_PROPOSALS": {
+                const policy = PROPOSAL_POLICIES.find((p) => p === value);
+                if (policy === undefined) throw new Error(`Invalid proposal policy: ${value}`);
+                await delegate.setProposalPolicy(checkedWsId, checkedSessId, policy);
+                break;
+            }
+            default:
+                throw new Error(`Unsupported session config key: ${key}`);
+        }
+
+        const [sessionState, workspaceRaw, serviceEntries] = await Promise.all([
+            delegate.read(checkedWsId, checkedSessId),
+            WorkspaceConfig.readRaw(this.#db, checkedWsId),
+            this.loadServiceEntries(),
+        ]);
+        const entry = this.#sessionEntryView(key, sessionState, workspaceRaw, serviceEntries, hostEnv);
+        return Validator.assertConfigMutationResult({
+            scope: "session",
+            key,
+            entry,
+            removed: false,
+        });
+    }
+
+    async unsetSession(workspaceId: number, sessionId: number, key: string): Promise<ConfigMutationResult> {
+        const checkedWsId = ClientInput.assertId("session.config.unset", "workspaceId", workspaceId);
+        const checkedSessId = ClientInput.assertId("session.config.unset", "sessionId", sessionId);
+        await this.#assertWorkspaceExists(checkedWsId);
+        const hostEnv = this.hostEnv();
+        ConfigPolicy.assertEditable(key, "session", hostEnv);
+        const delegate = this.#requireSessionDelegate();
+
+        let removed = false;
+        switch (key) {
+            case "PLURNK_MODEL":
+                removed = await delegate.unsetModel(checkedWsId, checkedSessId);
+                break;
+            case "PLURNK_MODEL_CHILD":
+                removed = await delegate.unsetChildModel(checkedWsId, checkedSessId);
+                break;
+            case "PLURNK_PROVIDERS_EFFORT":
+                removed = await delegate.unsetEffort(checkedWsId, checkedSessId);
+                break;
+            case "PLURNK_SERVICE_PROPOSALS":
+                removed = await delegate.unsetProposalPolicy(checkedWsId, checkedSessId);
+                break;
+            default:
+                throw new Error(`Unsupported session config key: ${key}`);
+        }
+
+        const [sessionState, workspaceRaw, serviceEntries] = await Promise.all([
+            delegate.read(checkedWsId, checkedSessId),
+            WorkspaceConfig.readRaw(this.#db, checkedWsId),
+            this.loadServiceEntries(),
+        ]);
+        const entry = this.#sessionEntryView(key, sessionState, workspaceRaw, serviceEntries, hostEnv);
+        return Validator.assertConfigMutationResult({
+            scope: "session",
+            key,
+            entry,
+            removed,
+        });
+    }
+
     // Validate and normalize an optional `config` map supplied to `workspace.create`.
     parseWorkspaceCreateConfig(raw: unknown): ReadonlyMap<string, string> {
         const out = new Map<string, string>();
@@ -638,6 +839,41 @@ export default class ConfigService {
                     if (context.scope !== "workspace") throw new Error("workspace.config.unset requires a workspace context.");
                     const { key } = assertConfigParams(params, false);
                     return this.unsetWorkspace(context.workspaceId, key);
+                },
+            },
+            {
+                name: "session.config.list",
+                scope: "session",
+                residency: "none",
+                inputSchema: listInput,
+                outputSchema: listOutput,
+                handler: (params, context) => {
+                    if (context.scope !== "session") throw new Error("session.config.list requires a session context.");
+                    return this.listSession(context.workspaceId, context.sessionId, params);
+                },
+            },
+            {
+                name: "session.config.set",
+                scope: "session",
+                residency: "none",
+                inputSchema: setInput,
+                outputSchema: mutationOutput,
+                handler: (params, context) => {
+                    if (context.scope !== "session") throw new Error("session.config.set requires a session context.");
+                    const { key, value } = assertConfigParams(params, true);
+                    return this.setSession(context.workspaceId, context.sessionId, key, value);
+                },
+            },
+            {
+                name: "session.config.unset",
+                scope: "session",
+                residency: "none",
+                inputSchema: unsetInput,
+                outputSchema: mutationOutput,
+                handler: (params, context) => {
+                    if (context.scope !== "session") throw new Error("session.config.unset requires a session context.");
+                    const { key } = assertConfigParams(params, false);
+                    return this.unsetSession(context.workspaceId, context.sessionId, key);
                 },
             },
         ];

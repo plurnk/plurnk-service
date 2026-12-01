@@ -2,12 +2,12 @@
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "$id": "https://schemas.plurnk.xyz/v0/ConfigMutationResult.json",
     "title": "ConfigMutationResult",
-    "description": "Outcome of setting or unsetting one configuration key at service or workspace scope.",
+    "description": "Outcome of setting or unsetting one configuration key at service, workspace, or session scope.",
     "type": "object",
     "additionalProperties": false,
     "required": ["scope", "key", "entry", "removed"],
     "properties": {
-        "scope": { "enum": ["service", "workspace"] },
+        "scope": { "enum": ["service", "workspace", "session"] },
         "key": { "type": "string", "minLength": 1 },
         "entry": {
             "oneOf": [

@@ -581,6 +581,10 @@ export default class Engine {
         this.#proposals.cancelAll(outcome);
     }
 
+    awaitProposalPreparations(): Promise<void> {
+        return this.#proposals.awaitPreparations();
+    }
+
     suspendProposalsForShutdown(): number[] {
         return this.#proposals.suspendForShutdown();
     }

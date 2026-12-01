@@ -513,6 +513,48 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
             db: this.#db,
             hostPaths: this.#hostPaths,
             bridge: configBridge ?? null,
+            sessionDelegate: {
+                read: async (workspaceId, sessionId) => {
+                    const [modelState, proposalState] = await Promise.all([
+                        this.#sessionModels.readSessionConfigOverrides({ workspaceId, sessionId }),
+                        readSessionPolicy(this.#db, this.#sessionModels, workspaceId, sessionId),
+                    ]);
+                    return {
+                        modelSelector: modelState.modelSelector,
+                        childSelector: modelState.childSelector,
+                        explicitEffort: modelState.explicitEffort,
+                        proposalPolicy: proposalState.policy,
+                    };
+                },
+                setModel: async (workspaceId, sessionId, selector) => {
+                    await this.setSessionModel({ workspaceId, sessionId, selector });
+                },
+                unsetModel: (workspaceId, sessionId) =>
+                    this.#sessionModels.unsetSessionModel({ workspaceId, sessionId }),
+                setChildModel: async (workspaceId, sessionId, selector) => {
+                    await this.setSessionChildModel({ workspaceId, sessionId, selector });
+                },
+                unsetChildModel: async (workspaceId, sessionId) => {
+                    const before = await this.#sessionModels.readSessionConfigOverrides({ workspaceId, sessionId });
+                    if (before.childSelector === null) return false;
+                    await this.setSessionChildModel({ workspaceId, sessionId, selector: null });
+                    return true;
+                },
+                setEffort: async (workspaceId, sessionId, effort) => {
+                    await this.setSessionEffort({ workspaceId, sessionId, effort });
+                },
+                unsetEffort: (workspaceId, sessionId) =>
+                    this.#sessionModels.unsetSessionEffort({ workspaceId, sessionId }),
+                setProposalPolicy: async (workspaceId, sessionId, policy) => {
+                    await this.setSessionProposalPolicy({ workspaceId, sessionId, policy });
+                },
+                unsetProposalPolicy: async (workspaceId, sessionId) => {
+                    const before = await readSessionPolicy(this.#db, this.#sessionModels, workspaceId, sessionId);
+                    if (before.policy === null) return false;
+                    await this.setSessionProposalPolicy({ workspaceId, sessionId, policy: null });
+                    return true;
+                },
+            },
             onServiceConfigChanged: () => this.reloadEnvironmentNow({ force: true, hydrateServiceConfig: false }),
             onConfigChanged: (event) => {
                 this.#notifications.broadcast(

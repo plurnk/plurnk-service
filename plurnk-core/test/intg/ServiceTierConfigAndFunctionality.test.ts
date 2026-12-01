@@ -17,15 +17,18 @@ import type {
     FunctionalityListResult,
     FunctionalityMutationResult,
 } from "@plurnk/plurnk-contracts";
+import { Mock } from "@plurnk/plurnk-providers";
 import ConfigPolicy from "../../src/core/ConfigPolicy.ts";
 import HostPaths from "../../src/core/HostPaths.ts";
 import OperatorEnvCascade from "../../src/core/OperatorEnvCascade.ts";
+import ProviderInstantiate from "../../src/core/ProviderInstantiate.ts";
 import { OperationFailureError } from "../../src/core/results.ts";
 import Launch from "../../src/launch/Launch.ts";
 import ConfigurationDiagnostics from "../../src/server/ConfigurationDiagnostics.ts";
 import Daemon from "../../src/server/Daemon.ts";
 import { insertSession, openMigrated } from "./_db.ts";
 import { stdioEntry } from "./_mcp-config.ts";
+import { namedModelSession } from "./_sessions.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const BIN_PATH = resolve(here, "../../src/service.ts");
@@ -858,6 +861,173 @@ describe("service-tier-config-and-functionality", () => {
             } finally {
                 await denyOnlyDaemon.stop();
                 await denyOnlyDb.close();
+            }
+        });
+    });
+
+    test("{§operator-config-precedence} {§session-model-selection} session.config.{list,set,unset} cascades across workspace/service/host and unsets back to inherited (#1616)", async (t) => {
+        const scratch = await mkdtemp(join(tmpdir(), "plurnk-session-config-"));
+        t.after(() => rm(scratch, { recursive: true, force: true }));
+        const hostPaths = new HostPaths({
+            home: scratch,
+            env: {
+                XDG_CONFIG_HOME: join(scratch, "config"),
+                XDG_DATA_HOME: join(scratch, "data"),
+                XDG_STATE_HOME: join(scratch, "state"),
+            },
+        });
+        const wsAlias = `ws-route-${crypto.randomUUID()}`;
+        const sessAlias = `sess-route-${crypto.randomUUID()}`;
+        const childAlias = `child-route-${crypto.randomUUID()}`;
+        const allowlistValue = "PLURNK_MODEL,PLURNK_MODEL_*,PLURNK_PROVIDERS_EFFORT,PLURNK_SERVICE_PROPOSALS,PLURNK_SERVICE_MAX_COMMANDS,credentials";
+
+        await withRestoredEnv({
+            PLURNK_SERVICE_CLIENT_CONFIG: allowlistValue,
+            [`PLURNK_MODEL_${wsAlias}`]: "openai/ws-model",
+            [`PLURNK_MODEL_${sessAlias}`]: "openai/sess-model",
+            [`PLURNK_MODEL_${childAlias}`]: "openai/child-model",
+            PLURNK_MODEL: wsAlias,
+            PLURNK_SERVICE_PROPOSALS: "review",
+            PLURNK_PROVIDERS_EFFORT: "off",
+        }, async () => {
+            const wsMock = new Mock({ contextWindow: 16_384, responses: [] });
+            const sessMock = new Mock({ contextWindow: 16_384, responses: [] });
+            const childMock = new Mock({ contextWindow: 16_384, responses: [] });
+            for (const effort of ["off", "adaptive"] as const) {
+                ProviderInstantiate.registerInstance(wsMock, { alias: wsAlias, provider: "openai", model: "ws-model" }, process.env, effort);
+                ProviderInstantiate.registerInstance(sessMock, { alias: sessAlias, provider: "openai", model: "sess-model" }, process.env, effort);
+                ProviderInstantiate.registerInstance(childMock, { alias: childAlias, provider: "openai", model: "child-model" }, process.env, effort);
+            }
+
+            const db = await openMigrated();
+            const daemon = new Daemon({ db, hostPaths, provider: null });
+            await daemon.start();
+            try {
+                const ws = await daemon.createWorkspace({
+                    name: "sess-cfg-ws",
+                    config: {
+                        PLURNK_MODEL: wsAlias,
+                        PLURNK_SERVICE_PROPOSALS: "reject",
+                    },
+                });
+                const sessionId = await namedModelSession(daemon, ws.workspaceId, "alpha");
+                const policyEvents: number[] = [];
+                const unsubscribe = daemon.subscribeToEvents((wsId, method, params) => {
+                    if (wsId === ws.workspaceId && method === "session/policy" && typeof (params as { sessionId?: unknown }).sessionId === "number") {
+                        policyEvents.push((params as { sessionId: number }).sessionId);
+                    }
+                });
+                t.after(unsubscribe);
+
+                const sessCtx = { scope: "session" as const, workspaceId: ws.workspaceId, sessionId };
+
+                // 1. Fresh session inherits workspace/host cascade entries cleanly.
+                const initial = await daemon.invokeModuleAction("session.config.list", {}, sessCtx) as ConfigListResult;
+                assert.equal(initial.scope, "session");
+                assert.deepEqual(
+                    initial.entries.map((e) => [e.key, e.origin, e.value, e.editable]),
+                    [
+                        ["PLURNK_MODEL", "workspace", wsAlias, true],
+                        ["PLURNK_MODEL_CHILD", "default", "", true],
+                        ["PLURNK_PROVIDERS_EFFORT", "host", "off", true],
+                        ["PLURNK_SERVICE_PROPOSALS", "workspace", "reject", true],
+                    ],
+                );
+
+                // 2. Non-session keys and secrets are refused at session scope.
+                assert.equal((await problemOf(() => daemon.invokeModuleAction(
+                    "session.config.set",
+                    { key: "PLURNK_SERVICE_MAX_COMMANDS", value: "3" },
+                    sessCtx,
+                ))).type, "https://problems.plurnk.xyz/daemon/config/config-scope-unsupported");
+                assert.equal((await problemOf(() => daemon.invokeModuleAction(
+                    "session.config.set",
+                    { key: "OPENAI_API_KEY", value: "sk-secret" },
+                    sessCtx,
+                ))).type, "https://problems.plurnk.xyz/daemon/config/config-secret-service-only");
+
+                // 3. Override all 4 session-ring keys and verify origin="session", shadows, and session/policy events.
+                const setProposals = await daemon.invokeModuleAction(
+                    "session.config.set",
+                    { key: "PLURNK_SERVICE_PROPOSALS", value: "accept" },
+                    sessCtx,
+                ) as ConfigMutationResult;
+                assert.equal(setProposals.entry?.origin, "session");
+                assert.equal(setProposals.entry?.value, "accept");
+                assert.equal(setProposals.entry?.shadows?.origin, "workspace");
+                assert.equal(setProposals.entry?.shadows?.value, "reject");
+
+                const setModel = await daemon.invokeModuleAction(
+                    "session.config.set",
+                    { key: "PLURNK_MODEL", value: sessAlias },
+                    sessCtx,
+                ) as ConfigMutationResult;
+                assert.equal(setModel.entry?.origin, "session");
+                assert.equal(setModel.entry?.value, sessAlias);
+                assert.equal(setModel.entry?.shadows?.origin, "workspace");
+                assert.equal(setModel.entry?.shadows?.value, wsAlias);
+
+                const setChild = await daemon.invokeModuleAction(
+                    "session.config.set",
+                    { key: "PLURNK_MODEL_CHILD", value: childAlias },
+                    sessCtx,
+                ) as ConfigMutationResult;
+                assert.equal(setChild.entry?.origin, "session");
+                assert.equal(setChild.entry?.value, childAlias);
+
+                const setEffort = await daemon.invokeModuleAction(
+                    "session.config.set",
+                    { key: "PLURNK_PROVIDERS_EFFORT", value: "adaptive" },
+                    sessCtx,
+                ) as ConfigMutationResult;
+                assert.equal(setEffort.entry?.origin, "session");
+                assert.equal(setEffort.entry?.value, "adaptive");
+                assert.equal(setEffort.entry?.shadows?.origin, "host");
+                assert.equal(setEffort.entry?.shadows?.value, "off");
+
+                assert.ok(policyEvents.length >= 4, "session.config.set announces session/policy");
+
+                const overridden = await daemon.invokeModuleAction(
+                    "session.config.list",
+                    { origin: "session" },
+                    sessCtx,
+                ) as ConfigListResult;
+                assert.deepEqual(
+                    overridden.entries.map((e) => [e.key, e.value]),
+                    [
+                        ["PLURNK_MODEL", sessAlias],
+                        ["PLURNK_MODEL_CHILD", childAlias],
+                        ["PLURNK_PROVIDERS_EFFORT", "adaptive"],
+                        ["PLURNK_SERVICE_PROPOSALS", "accept"],
+                    ],
+                );
+
+                // 4. Unset all 4 keys back to inherited and verify idempotence.
+                for (const [key, expectedOrigin, expectedValue] of [
+                    ["PLURNK_PROVIDERS_EFFORT", "host", "off"],
+                    ["PLURNK_MODEL_CHILD", "default", ""],
+                    ["PLURNK_MODEL", "workspace", wsAlias],
+                    ["PLURNK_SERVICE_PROPOSALS", "workspace", "reject"],
+                ] as const) {
+                    const firstUnset = await daemon.invokeModuleAction(
+                        "session.config.unset",
+                        { key },
+                        sessCtx,
+                    ) as ConfigMutationResult;
+                    assert.equal(firstUnset.removed, true, `${key} first unset removes override`);
+                    assert.equal(firstUnset.entry?.origin, expectedOrigin, `${key} restores ${expectedOrigin}`);
+                    assert.equal(firstUnset.entry?.value, expectedValue, `${key} restores ${expectedValue}`);
+
+                    const secondUnset = await daemon.invokeModuleAction(
+                        "session.config.unset",
+                        { key },
+                        sessCtx,
+                    ) as ConfigMutationResult;
+                    assert.equal(secondUnset.removed, false, `${key} second unset is idempotent`);
+                }
+            } finally {
+                await daemon.stop();
+                await db.close();
             }
         });
     });
