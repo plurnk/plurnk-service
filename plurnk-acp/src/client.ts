@@ -366,6 +366,9 @@ export interface PlurnkActionMap {
     readonly "workspace.config.list": { readonly params: AcpActionTargetParams & ConfigListQuery; readonly result: ConfigListResult };
     readonly "workspace.config.set": { readonly params: AcpActionTargetParams & { readonly key: string; readonly value: string }; readonly result: ConfigMutationResult };
     readonly "workspace.config.unset": { readonly params: AcpActionTargetParams & { readonly key: string }; readonly result: ConfigMutationResult };
+    readonly "session.config.list": { readonly params: AcpActionTargetParams & ConfigListQuery; readonly result: ConfigListResult };
+    readonly "session.config.set": { readonly params: AcpActionTargetParams & { readonly key: string; readonly value: string }; readonly result: ConfigMutationResult };
+    readonly "session.config.unset": { readonly params: AcpActionTargetParams & { readonly key: string }; readonly result: ConfigMutationResult };
     readonly "service.mcp.list": { readonly params: FunctionalityListQuery; readonly result: FunctionalityListResult };
     readonly "service.mcp.discover": { readonly params: FunctionalityDiscoverQuery; readonly result: FunctionalityDiscoverResult };
     readonly "service.mcp.oauth.begin": { readonly params: { readonly alias: string; readonly redirectUrl: string }; readonly result: McpOAuthBeginResult };

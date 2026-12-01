@@ -7,7 +7,7 @@
     "additionalProperties": false,
     "required": ["scope", "entries", "allowlist"],
     "properties": {
-        "scope": { "enum": ["service", "workspace"] },
+        "scope": { "enum": ["service", "workspace", "session"] },
         "entries": {
             "type": "array",
             "items": { "$ref": "https://schemas.plurnk.xyz/v0/ConfigEntry.json" }

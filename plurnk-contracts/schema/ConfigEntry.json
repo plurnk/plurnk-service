@@ -2,7 +2,7 @@
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "$id": "https://schemas.plurnk.xyz/v0/ConfigEntry.json",
     "title": "ConfigEntry",
-    "description": "One effective configuration key in the host -> service -> workspace cascade. Secret values are always redacted.",
+    "description": "One effective configuration key in the default -> host -> service -> workspace -> session cascade. Secret values are always redacted.",
     "type": "object",
     "additionalProperties": false,
     "required": ["key", "value", "secret", "origin", "source", "editable"],
@@ -11,7 +11,7 @@
         "value": { "type": "string" },
         "secret": { "type": "boolean" },
         "origin": {
-            "enum": ["default", "host", "service", "workspace"]
+            "enum": ["default", "host", "service", "workspace", "session"]
         },
         "source": { "type": "string", "minLength": 1 },
         "editable": { "type": "boolean" },
@@ -22,7 +22,7 @@
             "additionalProperties": false,
             "required": ["origin", "source", "value"],
             "properties": {
-                "origin": { "enum": ["host", "service"] },
+                "origin": { "enum": ["host", "service", "workspace"] },
                 "source": { "type": "string", "minLength": 1 },
                 "value": { "type": "string" }
             }

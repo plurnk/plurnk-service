@@ -2,7 +2,7 @@
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "$id": "https://schemas.plurnk.xyz/v0/ConfigListQuery.json",
     "title": "ConfigListQuery",
-    "description": "Filter query for listing effective service or workspace configuration keys.",
+    "description": "Filter query for listing effective service, workspace, or session configuration keys.",
     "type": "object",
     "additionalProperties": false,
     "properties": {
@@ -11,7 +11,7 @@
             "maxLength": 256
         },
         "origin": {
-            "enum": ["default", "host", "service", "workspace"]
+            "enum": ["default", "host", "service", "workspace", "session"]
         },
         "editableOnly": {
             "type": "boolean"

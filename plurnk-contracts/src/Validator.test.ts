@@ -38,24 +38,24 @@ test("{§configuration-repair-path} lifecycle and discovery share source identif
         { family: "mcp", definitions: [], offset: 5, total: 3 },
     );
 
-    const configQuery = { query: "MODEL", origin: "service" as const, editableOnly: true };
+    const configQuery = { query: "MODEL", origin: "session" as const, editableOnly: true };
     assert.deepEqual(Validator.assertConfigListQuery(configQuery), configQuery);
-    assert.throws(() => Validator.assertConfigListQuery({ origin: "session" }), TypeError);
+    assert.throws(() => Validator.assertConfigListQuery({ origin: "turn" }), TypeError);
     assert.throws(() => Validator.assertConfigListQuery({ extra: 1 }), TypeError);
     const configEntry = {
         key: "PLURNK_MODEL",
         value: "fast",
-        origin: "service" as const,
-        source: "service",
+        origin: "session" as const,
+        source: "session",
         secret: false,
         editable: true,
         owner: "@plurnk/plurnk-aliases",
-        shadows: { origin: "host" as const, source: "process environment", value: "slow" },
+        shadows: { origin: "workspace" as const, source: "workspace", value: "slow" },
     };
-    const configList = { scope: "service" as const, entries: [configEntry], allowlist: ["PLURNK_MODEL"] };
+    const configList = { scope: "session" as const, entries: [configEntry], allowlist: ["PLURNK_MODEL"] };
     assert.deepEqual(Validator.assertConfigListResult(configList), configList);
-    assert.throws(() => Validator.assertConfigListResult({ ...configList, scope: "session" }), TypeError);
-    const configMutation = { scope: "service" as const, key: "PLURNK_MODEL", entry: configEntry, removed: false };
+    assert.throws(() => Validator.assertConfigListResult({ ...configList, scope: "turn" }), TypeError);
+    const configMutation = { scope: "session" as const, key: "PLURNK_MODEL", entry: configEntry, removed: false };
     assert.deepEqual(Validator.assertConfigMutationResult(configMutation), configMutation);
     assert.throws(() => Validator.assertConfigMutationResult({ ...configMutation, removed: "no" }), TypeError);
 });

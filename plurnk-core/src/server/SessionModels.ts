@@ -612,6 +612,118 @@ export default class SessionModels {
         return projectModelRoute(spec, this.#configuredEffort(spec, env), "default");
     }
 
+    // {§operator-config-precedence} {§session-model-selection} Read persisted session-ring model overrides
+    // without seeding defaults onto an uninitialized session.
+    async readSessionConfigOverrides(args: {
+        readonly workspaceId: number;
+        readonly sessionId: number;
+    }): Promise<{
+        readonly modelSelector: string | null;
+        readonly childSelector: string | null;
+        readonly explicitEffort: Effort | null;
+    }> {
+        await this.assertModelSession(args.workspaceId, args.sessionId);
+        const row = await this.#db.session_generation_policy_read.get<SessionGenerationPolicyRow>({ id: args.sessionId });
+        if (row === undefined) throw new Error(`session ${args.sessionId}: generation policy row missing`);
+        const [modelSpec, childSpec] = await Promise.all([
+            specForRoute(this.#db, row.model_route_id),
+            specForRoute(this.#db, row.child_model_route_id),
+        ]);
+        return {
+            modelSelector: modelSpec === null ? null : (modelSpec.alias ?? `${modelSpec.provider}/${modelSpec.model}`),
+            childSelector: childSpec === null ? null : (childSpec.alias ?? `${childSpec.provider}/${childSpec.model}`),
+            explicitEffort: row.model_route_id !== null && row.effort_source === "explicit" ? row.effort : null,
+        };
+    }
+
+    // {§operator-config-precedence} {§session-model-selection} Reset an explicit session effort override
+    // back to the session model's configured outer default.
+    async unsetSessionEffort(args: { readonly workspaceId: number; readonly sessionId: number }): Promise<boolean> {
+        const workspaceId = ClientInput.assertId("session.config.unset", "workspaceId", args.workspaceId);
+        const sessionId = ClientInput.assertId("session.config.unset", "sessionId", args.sessionId);
+        await this.assertModelSession(workspaceId, sessionId);
+        return this.#withPolicyLock(sessionId, async () => {
+            const row = await this.#db.session_generation_policy_read.get<SessionGenerationPolicyRow>({ id: sessionId });
+            if (row === undefined || row.model_route_id === null || row.effort_source !== "explicit") {
+                return false;
+            }
+            const spec = await specForRoute(this.#db, row.model_route_id);
+            if (spec === null) throw new Error(`session ${sessionId}: model route is missing`);
+            const env = await this.#workspaceEnv(workspaceId);
+            const defaultEffort = this.#configuredEffort(spec, env);
+            await this.#persistPolicy(sessionId, {
+                model_route_id: row.model_route_id,
+                child_model_route_id: row.child_model_route_id,
+                effort: defaultEffort,
+                effort_source: "default",
+            });
+            return true;
+        });
+    }
+
+    // {§operator-config-precedence} {§session-model-selection} Clear a pinned session model override back to
+    // the outer cascade (enforcing curation-budget fit when an outer route is configured).
+    async unsetSessionModel(args: { readonly workspaceId: number; readonly sessionId: number }): Promise<boolean> {
+        const workspaceId = ClientInput.assertId("session.config.unset", "workspaceId", args.workspaceId);
+        const sessionId = ClientInput.assertId("session.config.unset", "sessionId", args.sessionId);
+        await this.assertModelSession(workspaceId, sessionId);
+        return this.#withPolicyLock(sessionId, async () => {
+            const row = await this.#db.session_generation_policy_read.get<SessionGenerationPolicyRow>({ id: sessionId });
+            if (row === undefined || row.model_route_id === null) return false;
+            const env = await this.#workspaceEnv(workspaceId);
+            const outerSpec = this.#configured(() => resolveActiveRoute(env));
+            const activeLoop = await this.#db.drain_passive_message_recipient.get<{ id: number }>({
+                session_id: sessionId,
+                loop_id: null,
+            });
+            if (outerSpec !== null) {
+                const outerEffort = this.#configuredEffort(outerSpec, env);
+                const outerRouteId = await routeForSpec(this.#db, outerSpec);
+                if (outerRouteId === null) throw new Error("outer model route missing");
+                await this.#assertContextFitsModel(sessionId, outerRouteId, outerEffort);
+                if (activeLoop !== undefined) {
+                    const nextEffort = row.effort_source === "explicit" && row.effort !== null ? row.effort : outerEffort;
+                    const changed = row.model_route_id !== outerRouteId || row.effort !== nextEffort;
+                    await this.#persistPolicy(sessionId, {
+                        model_route_id: outerRouteId,
+                        child_model_route_id: row.child_model_route_id,
+                        effort: nextEffort,
+                        effort_source: row.effort_source,
+                    });
+                    return changed;
+                }
+                await this.#persistPolicy(sessionId, {
+                    model_route_id: null,
+                    child_model_route_id: row.child_model_route_id,
+                    effort: null,
+                    effort_source: "default",
+                });
+                return true;
+            }
+            if (activeLoop !== undefined) {
+                throw daemonFailure(
+                    "daemon:provider",
+                    "session-loop-active",
+                    409,
+                    `Cannot unset PLURNK_MODEL on session ${sessionId} while a loop is active and no outer PLURNK_MODEL default is configured.`,
+                    {
+                        sessionId,
+                        stage: "model-selection",
+                        recovery: "Wait for or cancel the active loop, or configure an outer PLURNK_MODEL default first.",
+                        retryable: false,
+                    },
+                );
+            }
+            await this.#persistPolicy(sessionId, {
+                model_route_id: null,
+                child_model_route_id: row.child_model_route_id,
+                effort: null,
+                effort_source: "default",
+            });
+            return true;
+        });
+    }
+
     listProviders(): ReturnType<ApplicationPort["listProviders"]> {
         const active = process.env.PLURNK_MODEL?.toLowerCase();
         let aliases;

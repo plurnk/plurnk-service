@@ -10,7 +10,7 @@ import FileCreationPolicy, { FILE_CREATE_SCOPES, type FileCreateScope } from "./
 import OperatorConfig from "./OperatorConfig.ts";
 import Results, { OperationFailureError } from "./results.ts";
 
-export type ConfigScope = "service" | "workspace";
+export type ConfigScope = "service" | "workspace" | "session";
 
 export type HostOnlyReason =
     | { readonly kind: "bind-time" }
@@ -111,6 +111,14 @@ const WORKSPACE_KEYS = new Set<string>([
     "PLURNK_PROVIDERS_EFFORT",
 ]);
 
+// Knobs persisted on the session ring (`sessions` cascade columns).
+const SESSION_KEYS = new Set<string>([
+    "PLURNK_MODEL",
+    "PLURNK_MODEL_CHILD",
+    "PLURNK_PROVIDERS_EFFORT",
+    "PLURNK_SERVICE_PROPOSALS",
+]);
+
 // Monotonically narrowing ceilings: inner tiers may tighten, never widen.
 const CEILING_KEYS = new Set<string>([
     "PLURNK_SERVICE_GIT_ALLOWED",
@@ -181,6 +189,7 @@ const failConfig = (
 
 export default class ConfigPolicy {
     static readonly WORKSPACE_CONFIG_KEYS: ReadonlySet<string> = WORKSPACE_KEYS;
+    static readonly SESSION_CONFIG_KEYS: ReadonlySet<string> = SESSION_KEYS;
     static readonly CEILING_CONFIG_KEYS: ReadonlySet<string> = CEILING_KEYS;
 
     static isValidKey(key: string): boolean {
@@ -189,6 +198,10 @@ export default class ConfigPolicy {
 
     static isWorkspaceKey(key: string): boolean {
         return WORKSPACE_KEYS.has(key);
+    }
+
+    static isSessionKey(key: string): boolean {
+        return SESSION_KEYS.has(key);
     }
 
     static isCeilingKey(key: string): boolean {
@@ -341,7 +354,7 @@ export default class ConfigPolicy {
             }
         }
         const secret = OperatorConfig.isSecretKey(key, hostEnv);
-        if (scope === "workspace") {
+        if (scope === "workspace" || scope === "session") {
             if (secret) {
                 return {
                     ok: false,
@@ -352,7 +365,7 @@ export default class ConfigPolicy {
                     extensions: { key, scope },
                 };
             }
-            if (!WORKSPACE_KEYS.has(key)) {
+            if (scope === "workspace" && !WORKSPACE_KEYS.has(key)) {
                 return {
                     ok: false,
                     status: 400,
@@ -360,6 +373,18 @@ export default class ConfigPolicy {
                     detail: `${key} is a daemon-wide configuration key and has no workspace scope.`,
                     recovery: "Set this key at service scope (service.config.set).",
                     extensions: { key, scope, workspaceKeys: [...WORKSPACE_KEYS] },
+                };
+            }
+            if (scope === "session" && !SESSION_KEYS.has(key)) {
+                return {
+                    ok: false,
+                    status: 400,
+                    code: "config-scope-unsupported",
+                    detail: `${key} has no session scope.`,
+                    recovery: WORKSPACE_KEYS.has(key)
+                        ? "Set this key at workspace or service scope."
+                        : "Set this key at service scope (service.config.set).",
+                    extensions: { key, scope, sessionKeys: [...SESSION_KEYS] },
                 };
             }
         }
