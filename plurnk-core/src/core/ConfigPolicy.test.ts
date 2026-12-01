@@ -217,6 +217,8 @@ test("{§operator-config-precedence} scope enforcement isolates secrets to servi
 
     const wsAllowed = ConfigPolicy.checkEditable("PLURNK_SERVICE_FILES_ITEMS", "workspace", env);
     assert.deepEqual(wsAllowed, { ok: true, secret: false });
+    assert.equal(ConfigPolicy.isWorkspaceKey("PLURNK_SERVICE_FILES_ITEMS"), true);
+    assert.equal(ConfigPolicy.isWorkspaceKey("PLURNK_SERVICE_WAIT_SEC"), false);
 
     const sessWsOnly = ConfigPolicy.checkEditable("PLURNK_SERVICE_FILES_ITEMS", "session", env);
     assert.equal(sessWsOnly.ok, false);
@@ -313,7 +315,10 @@ test("{§operator-config-workspace-settings} composeCeiling strictly narrows cei
         assert.equal(ConfigPolicy.composeCeiling(key, "-1", "-1"), "-1");
     }
 
-    // Ordinary choice keys let inner tier override unconditionally.
+    // Ordinary choice keys and malformed ceiling inputs fall back safely without throwing.
+    assert.equal(ConfigPolicy.composeCeiling("PLURNK_SERVICE_FILE_CREATE_SCOPE", "root", "bogus"), "root");
+    assert.equal(ConfigPolicy.composeCeiling("PLURNK_SERVICE_MAX_COMMANDS", "bogus", "5"), "5");
+    assert.equal(ConfigPolicy.composeCeiling("PLURNK_SERVICE_MAX_COMMANDS", "5", "bogus"), "5");
     assert.equal(ConfigPolicy.composeCeiling("PLURNK_MODEL", "openai/gpt-4o", "anthropic/claude"), "anthropic/claude");
     assert.equal(ConfigPolicy.composeCeiling("PLURNK_SERVICE_FILES_ITEMS", "0", "25"), "25");
     assert.equal(ConfigPolicy.composeCeiling("PLURNK_SERVICE_PROPOSALS", "review", "accept"), "accept");

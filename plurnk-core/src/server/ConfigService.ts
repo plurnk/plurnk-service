@@ -5,7 +5,6 @@
 // secrets into ServiceSecretStore (never SQLite), and synchronizes service overrides with OperatorEnvCascade and warm workspaces.
 
 import {
-    PROPOSAL_POLICIES,
     Validator,
     isRecord,
     type ApplicationConfigPolicy,
@@ -17,7 +16,7 @@ import {
     type ProposalPolicy,
 } from "@plurnk/plurnk-contracts";
 import type { ModuleActionRegistration } from "@plurnk/plurnk-modules";
-import ConfigPolicy from "../core/ConfigPolicy.ts";
+import ConfigPolicy, { type SessionConfigKey } from "../core/ConfigPolicy.ts";
 import type { Db } from "../core/Db.ts";
 import type HostPaths from "../core/HostPaths.ts";
 import OperatorConfig from "../core/OperatorConfig.ts";
@@ -129,10 +128,6 @@ export default class ConfigService {
         this.#sessionDelegate = sessionDelegate;
         this.#onServiceConfigChanged = onServiceConfigChanged;
         this.#onConfigChanged = onConfigChanged;
-    }
-
-    get secretStore(): ServiceSecretStore {
-        return this.#secrets;
     }
 
     hostEnv(): NodeJS.ProcessEnv {
@@ -563,7 +558,7 @@ export default class ConfigService {
         return this.#sessionDelegate;
     }
 
-    #sessionOverrideValue(key: string, sessionState: SessionConfigSnapshot): string | null {
+    #sessionOverrideValue(key: SessionConfigKey, sessionState: SessionConfigSnapshot): string | null {
         switch (key) {
             case "PLURNK_MODEL":
                 return sessionState.modelSelector;
@@ -573,13 +568,11 @@ export default class ConfigService {
                 return sessionState.explicitEffort;
             case "PLURNK_SERVICE_PROPOSALS":
                 return sessionState.proposalPolicy;
-            default:
-                return null;
         }
     }
 
     #sessionEntryView(
-        key: string,
+        key: SessionConfigKey,
         sessionState: SessionConfigSnapshot,
         workspaceRaw: ReadonlyMap<string, string>,
         serviceEntries: ReadonlyMap<string, ServiceConfigOverride>,
@@ -654,11 +647,11 @@ export default class ConfigService {
         const checkedSessId = ClientInput.assertId("session.config.set", "sessionId", sessionId);
         await this.#assertWorkspaceExists(checkedWsId);
         const hostEnv = this.hostEnv();
-        ConfigPolicy.assertEditable(key, "session", hostEnv);
-        const value = ConfigPolicy.validateValue(key, rawValue);
+        const sessionKey = ConfigPolicy.assertSessionEditable(key, hostEnv);
+        const value = ConfigPolicy.validateValue(sessionKey, rawValue);
         const delegate = this.#requireSessionDelegate();
 
-        switch (key) {
+        switch (sessionKey) {
             case "PLURNK_MODEL":
                 await delegate.setModel(checkedWsId, checkedSessId, value);
                 break;
@@ -668,14 +661,9 @@ export default class ConfigService {
             case "PLURNK_PROVIDERS_EFFORT":
                 await delegate.setEffort(checkedWsId, checkedSessId, value);
                 break;
-            case "PLURNK_SERVICE_PROPOSALS": {
-                const policy = PROPOSAL_POLICIES.find((p) => p === value);
-                if (policy === undefined) throw new Error(`Invalid proposal policy: ${value}`);
-                await delegate.setProposalPolicy(checkedWsId, checkedSessId, policy);
+            case "PLURNK_SERVICE_PROPOSALS":
+                await delegate.setProposalPolicy(checkedWsId, checkedSessId, ConfigPolicy.validateProposalPolicy(value));
                 break;
-            }
-            default:
-                throw new Error(`Unsupported session config key: ${key}`);
         }
 
         const [sessionState, workspaceRaw, serviceEntries] = await Promise.all([
@@ -683,10 +671,10 @@ export default class ConfigService {
             WorkspaceConfig.readRaw(this.#db, checkedWsId),
             this.loadServiceEntries(),
         ]);
-        const entry = this.#sessionEntryView(key, sessionState, workspaceRaw, serviceEntries, hostEnv);
+        const entry = this.#sessionEntryView(sessionKey, sessionState, workspaceRaw, serviceEntries, hostEnv);
         return Validator.assertConfigMutationResult({
             scope: "session",
-            key,
+            key: sessionKey,
             entry,
             removed: false,
         });
@@ -697,11 +685,11 @@ export default class ConfigService {
         const checkedSessId = ClientInput.assertId("session.config.unset", "sessionId", sessionId);
         await this.#assertWorkspaceExists(checkedWsId);
         const hostEnv = this.hostEnv();
-        ConfigPolicy.assertEditable(key, "session", hostEnv);
+        const sessionKey = ConfigPolicy.assertSessionEditable(key, hostEnv);
         const delegate = this.#requireSessionDelegate();
 
         let removed = false;
-        switch (key) {
+        switch (sessionKey) {
             case "PLURNK_MODEL":
                 removed = await delegate.unsetModel(checkedWsId, checkedSessId);
                 break;
@@ -714,8 +702,6 @@ export default class ConfigService {
             case "PLURNK_SERVICE_PROPOSALS":
                 removed = await delegate.unsetProposalPolicy(checkedWsId, checkedSessId);
                 break;
-            default:
-                throw new Error(`Unsupported session config key: ${key}`);
         }
 
         const [sessionState, workspaceRaw, serviceEntries] = await Promise.all([
@@ -723,10 +709,10 @@ export default class ConfigService {
             WorkspaceConfig.readRaw(this.#db, checkedWsId),
             this.loadServiceEntries(),
         ]);
-        const entry = this.#sessionEntryView(key, sessionState, workspaceRaw, serviceEntries, hostEnv);
+        const entry = this.#sessionEntryView(sessionKey, sessionState, workspaceRaw, serviceEntries, hostEnv);
         return Validator.assertConfigMutationResult({
             scope: "session",
-            key,
+            key: sessionKey,
             entry,
             removed,
         });

@@ -660,3 +660,28 @@ test("{§proposal} {§session-causal-admission} list withholds mid-preparation w
     assert.deepEqual(suspendedSessionIds, [8]);
     await assert.rejects(waiting, GracefulGateSuspendError);
 });
+
+test("{§proposal} preparePending releases tracking on error or missing waiter so awaitPreparations never stalls", async () => {
+    const db = {
+        proposal_get_pending: {
+            get: async () => {
+                throw new Error("simulated db failure");
+            },
+        },
+    } as unknown as Db;
+    const lifecycle = lifecycleWithDb(db);
+
+    // 1. No waiter registered -> preparePending no-ops cleanly.
+    await lifecycle.preparePending(999);
+    await lifecycle.awaitPreparations();
+
+    // 2. Waiter registered, DB lookup fails -> preparePending rejects AND removes itself so awaitPreparations settles.
+    const waiting = lifecycle.awaitResolution(998);
+    const failedPrep = lifecycle.preparePending(998);
+    await lifecycle.awaitPreparations();
+    await assert.rejects(failedPrep, /simulated db failure/);
+
+    lifecycle.cancelAll("loop_cancelled");
+    const res = await waiting;
+    assert.equal(res.decision, "cancel");
+});
