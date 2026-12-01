@@ -3,7 +3,7 @@
 // how the client allowlist (`PLURNK_SERVICE_CLIENT_CONFIG`) gates writes, how values are
 // validated on write, and how ceiling keys compose monotonically (most-restrictive-wins).
 
-import { EFFORTS, PROPOSAL_POLICIES } from "@plurnk/plurnk-contracts";
+import { EFFORTS, PROPOSAL_POLICIES, type ProposalPolicy } from "@plurnk/plurnk-contracts";
 import { ConfigurationError } from "@plurnk/plurnk-meta";
 import ExecEnv from "../schemes/exec-env.ts";
 import FileCreationPolicy, { FILE_CREATE_SCOPES, type FileCreateScope } from "./file-creation-policy.ts";
@@ -11,6 +11,11 @@ import OperatorConfig from "./OperatorConfig.ts";
 import Results, { OperationFailureError } from "./results.ts";
 
 export type ConfigScope = "service" | "workspace" | "session";
+export type SessionConfigKey =
+    | "PLURNK_MODEL"
+    | "PLURNK_MODEL_CHILD"
+    | "PLURNK_PROVIDERS_EFFORT"
+    | "PLURNK_SERVICE_PROPOSALS";
 
 export type HostOnlyReason =
     | { readonly kind: "bind-time" }
@@ -112,7 +117,7 @@ const WORKSPACE_KEYS = new Set<string>([
 ]);
 
 // Knobs persisted on the session ring (`sessions` cascade columns).
-const SESSION_KEYS = new Set<string>([
+const SESSION_KEYS = new Set<SessionConfigKey>([
     "PLURNK_MODEL",
     "PLURNK_MODEL_CHILD",
     "PLURNK_PROVIDERS_EFFORT",
@@ -178,6 +183,29 @@ const parseStrictInteger = (raw: string): number | null => {
 const isFileCreateScope = (value: string): value is FileCreateScope =>
     (FILE_CREATE_SCOPES as readonly string[]).includes(value);
 
+const parseSessionKey = (key: string): SessionConfigKey | null => {
+    switch (key) {
+        case "PLURNK_MODEL":
+        case "PLURNK_MODEL_CHILD":
+        case "PLURNK_PROVIDERS_EFFORT":
+        case "PLURNK_SERVICE_PROPOSALS":
+            return key;
+        default:
+            return null;
+    }
+};
+
+const parseProposalPolicy = (value: string): ProposalPolicy | null => {
+    switch (value) {
+        case "review":
+        case "accept":
+        case "reject":
+            return value;
+        default:
+            return null;
+    }
+};
+
 const failConfig = (
     status: 400 | 403,
     code: string,
@@ -189,7 +217,7 @@ const failConfig = (
 
 export default class ConfigPolicy {
     static readonly WORKSPACE_CONFIG_KEYS: ReadonlySet<string> = WORKSPACE_KEYS;
-    static readonly SESSION_CONFIG_KEYS: ReadonlySet<string> = SESSION_KEYS;
+    static readonly SESSION_CONFIG_KEYS: ReadonlySet<SessionConfigKey> = SESSION_KEYS;
     static readonly CEILING_CONFIG_KEYS: ReadonlySet<string> = CEILING_KEYS;
 
     static isValidKey(key: string): boolean {
@@ -200,8 +228,8 @@ export default class ConfigPolicy {
         return WORKSPACE_KEYS.has(key);
     }
 
-    static isSessionKey(key: string): boolean {
-        return SESSION_KEYS.has(key);
+    static isSessionKey(key: string): key is SessionConfigKey {
+        return (SESSION_KEYS as ReadonlySet<string>).has(key);
     }
 
     static isCeilingKey(key: string): boolean {
@@ -302,11 +330,11 @@ export default class ConfigPolicy {
         return matchedPositive;
     }
 
-    static checkEditable(
+    static #checkBaseEditable(
         key: string,
         scope: ConfigScope,
-        hostEnv: NodeJS.ProcessEnv = process.env,
-        options: { readonly enforceAllowlist?: boolean } = {},
+        hostEnv: NodeJS.ProcessEnv,
+        options: { readonly enforceAllowlist?: boolean },
     ): ConfigEditDecision {
         if (!ConfigPolicy.isValidKey(key)) {
             return {
@@ -354,41 +382,54 @@ export default class ConfigPolicy {
             }
         }
         const secret = OperatorConfig.isSecretKey(key, hostEnv);
-        if (scope === "workspace" || scope === "session") {
-            if (secret) {
-                return {
-                    ok: false,
-                    status: 403,
-                    code: "config-secret-service-only",
-                    detail: `${key} is a secret key and may only be stored at service scope.`,
-                    recovery: "Store credentials at service scope (service.config.set) so they stay encrypted outside plurnk.db.",
-                    extensions: { key, scope },
-                };
-            }
-            if (scope === "workspace" && !WORKSPACE_KEYS.has(key)) {
-                return {
-                    ok: false,
-                    status: 400,
-                    code: "config-scope-unsupported",
-                    detail: `${key} is a daemon-wide configuration key and has no workspace scope.`,
-                    recovery: "Set this key at service scope (service.config.set).",
-                    extensions: { key, scope, workspaceKeys: [...WORKSPACE_KEYS] },
-                };
-            }
-            if (scope === "session" && !SESSION_KEYS.has(key)) {
-                return {
-                    ok: false,
-                    status: 400,
-                    code: "config-scope-unsupported",
-                    detail: `${key} has no session scope.`,
-                    recovery: WORKSPACE_KEYS.has(key)
-                        ? "Set this key at workspace or service scope."
-                        : "Set this key at service scope (service.config.set).",
-                    extensions: { key, scope, sessionKeys: [...SESSION_KEYS] },
-                };
-            }
+        if ((scope === "workspace" || scope === "session") && secret) {
+            return {
+                ok: false,
+                status: 403,
+                code: "config-secret-service-only",
+                detail: `${key} is a secret key and may only be stored at service scope.`,
+                recovery: "Store credentials at service scope (service.config.set) so they stay encrypted outside plurnk.db.",
+                extensions: { key, scope },
+            };
         }
         return { ok: true, secret };
+    }
+
+    static #sessionScopeUnsupported(key: string): Extract<ConfigEditDecision, { readonly ok: false }> {
+        return {
+            ok: false,
+            status: 400,
+            code: "config-scope-unsupported",
+            detail: `${key} has no session scope.`,
+            recovery: WORKSPACE_KEYS.has(key)
+                ? "Set this key at workspace or service scope."
+                : "Set this key at service scope (service.config.set).",
+            extensions: { key, scope: "session", sessionKeys: [...SESSION_KEYS] },
+        };
+    }
+
+    static checkEditable(
+        key: string,
+        scope: ConfigScope,
+        hostEnv: NodeJS.ProcessEnv = process.env,
+        options: { readonly enforceAllowlist?: boolean } = {},
+    ): ConfigEditDecision {
+        const base = ConfigPolicy.#checkBaseEditable(key, scope, hostEnv, options);
+        if (!base.ok) return base;
+        if (scope === "workspace" && !WORKSPACE_KEYS.has(key)) {
+            return {
+                ok: false,
+                status: 400,
+                code: "config-scope-unsupported",
+                detail: `${key} is a daemon-wide configuration key and has no workspace scope.`,
+                recovery: "Set this key at service scope (service.config.set).",
+                extensions: { key, scope, workspaceKeys: [...WORKSPACE_KEYS] },
+            };
+        }
+        if (scope === "session" && parseSessionKey(key) === null) {
+            return ConfigPolicy.#sessionScopeUnsupported(key);
+        }
+        return base;
     }
 
     static assertEditable(
@@ -405,6 +446,42 @@ export default class ConfigPolicy {
             });
         }
         return { secret: decision.secret };
+    }
+
+    static assertSessionEditable(
+        key: string,
+        hostEnv: NodeJS.ProcessEnv = process.env,
+        options: { readonly enforceAllowlist?: boolean } = {},
+    ): SessionConfigKey {
+        const base = ConfigPolicy.#checkBaseEditable(key, "session", hostEnv, options);
+        if (!base.ok) {
+            throw failConfig(base.status, base.code, base.detail, {
+                recovery: base.recovery,
+                ...base.extensions,
+            });
+        }
+        const sessionKey = parseSessionKey(key);
+        if (sessionKey === null) {
+            const refused = ConfigPolicy.#sessionScopeUnsupported(key);
+            throw failConfig(refused.status, refused.code, refused.detail, {
+                recovery: refused.recovery,
+                ...refused.extensions,
+            });
+        }
+        return sessionKey;
+    }
+
+    static validateProposalPolicy(value: string): ProposalPolicy {
+        const policy = parseProposalPolicy(value);
+        if (policy === null) {
+            throw failConfig(
+                400,
+                "config-value-invalid",
+                `PLURNK_SERVICE_PROPOSALS must be one of ${PROPOSAL_POLICIES.join(", ")}; got ${JSON.stringify(value)}.`,
+                { key: "PLURNK_SERVICE_PROPOSALS", allowedValues: [...PROPOSAL_POLICIES], recovery: `Use one of ${PROPOSAL_POLICIES.join(", ")}.` },
+            );
+        }
+        return policy;
     }
 
     // {§operator-config-precedence} Validate typed knob values at write time so invalid settings are
@@ -443,15 +520,7 @@ export default class ConfigPolicy {
             return value;
         }
         if (key === "PLURNK_SERVICE_PROPOSALS") {
-            if (!(PROPOSAL_POLICIES as readonly string[]).includes(value)) {
-                throw failConfig(
-                    400,
-                    "config-value-invalid",
-                    `${key} must be one of ${PROPOSAL_POLICIES.join(", ")}; got ${JSON.stringify(value)}.`,
-                    { key, allowedValues: [...PROPOSAL_POLICIES], recovery: `Use one of ${PROPOSAL_POLICIES.join(", ")}.` },
-                );
-            }
-            return value;
+            return ConfigPolicy.validateProposalPolicy(value);
         }
         if (key === "PLURNK_PROVIDERS_EFFORT") {
             if (!(EFFORTS as readonly string[]).includes(value)) {
@@ -536,26 +605,29 @@ export default class ConfigPolicy {
     // Compose outer and inner values for one key. Ceiling keys strictly narrow (most-restrictive-wins);
     // ordinary choice/definition keys let the inner tier override.
     static composeCeiling(key: string, outerValue: string | undefined, innerValue: string): string {
-        if (outerValue === undefined || !CEILING_KEYS.has(key)) return innerValue;
-        if (key === "PLURNK_SERVICE_GIT_ALLOWED" || key === "PLURNK_MEMBERS_AUTO_ADD") {
-            return outerValue === "0" || innerValue === "0" ? "0" : innerValue;
-        }
-        if (key === "PLURNK_SERVICE_FILE_CREATE_SCOPE" || key === "PLURNK_SERVICE_MEMBERS_MODEL_SCOPE") {
-            if (isFileCreateScope(outerValue) && isFileCreateScope(innerValue)) {
-                return FileCreationPolicy.effective(outerValue, innerValue);
+        if (outerValue === undefined) return innerValue;
+        switch (key) {
+            case "PLURNK_SERVICE_GIT_ALLOWED":
+            case "PLURNK_MEMBERS_AUTO_ADD":
+                return outerValue === "0" || innerValue === "0" ? "0" : innerValue;
+            case "PLURNK_SERVICE_FILE_CREATE_SCOPE":
+            case "PLURNK_SERVICE_MEMBERS_MODEL_SCOPE":
+                return isFileCreateScope(outerValue) && isFileCreateScope(innerValue)
+                    ? FileCreationPolicy.effective(outerValue, innerValue)
+                    : outerValue;
+            case "PLURNK_SERVICE_MAX_COMMANDS":
+            case "PLURNK_SERVICE_MAX_TURNS": {
+                const outer = parseStrictInteger(outerValue);
+                const inner = parseStrictInteger(innerValue);
+                if (outer === null) return innerValue;
+                if (inner === null) return outerValue;
+                const outerCap = outer < 0 ? Number.POSITIVE_INFINITY : outer;
+                const innerCap = inner < 0 ? Number.POSITIVE_INFINITY : inner;
+                const effective = Math.min(outerCap, innerCap);
+                return Number.isFinite(effective) ? String(effective) : "-1";
             }
-            return outerValue;
+            default:
+                return innerValue;
         }
-        if (key === "PLURNK_SERVICE_MAX_COMMANDS" || key === "PLURNK_SERVICE_MAX_TURNS") {
-            const outer = parseStrictInteger(outerValue);
-            const inner = parseStrictInteger(innerValue);
-            if (outer === null) return innerValue;
-            if (inner === null) return outerValue;
-            const outerCap = outer < 0 ? Number.POSITIVE_INFINITY : outer;
-            const innerCap = inner < 0 ? Number.POSITIVE_INFINITY : inner;
-            const effective = Math.min(outerCap, innerCap);
-            return Number.isFinite(effective) ? String(effective) : "-1";
-        }
-        return innerValue;
     }
 }

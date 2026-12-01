@@ -26,7 +26,7 @@ import { OperationFailureError } from "../../src/core/results.ts";
 import Launch from "../../src/launch/Launch.ts";
 import ConfigurationDiagnostics from "../../src/server/ConfigurationDiagnostics.ts";
 import Daemon from "../../src/server/Daemon.ts";
-import { insertSession, openMigrated } from "./_db.ts";
+import { insertLoop, insertSession, insertTurn, openMigrated } from "./_db.ts";
 import { stdioEntry } from "./_mcp-config.ts";
 import { namedModelSession } from "./_sessions.ts";
 
@@ -373,6 +373,50 @@ describe("service-tier-config-and-functionality", () => {
                 ) as ConfigListResult;
                 assert.equal(wsAfter.entries.find((e) => e.key === "PLURNK_SERVICE_MAX_COMMANDS")?.value, "2");
                 assert.equal(wsAfter.entries.find((e) => e.key === "PLURNK_SERVICE_MAX_COMMANDS")?.origin, "workspace");
+
+                // Query/editableOnly filtering and workspace.config.unset (restoring service tier + idempotence).
+                const wsFiltered = await daemon.invokeModuleAction(
+                    "workspace.config.list",
+                    { query: "MAX_COMMANDS", editableOnly: true },
+                    { scope: "workspace", workspaceId: ws.workspaceId },
+                ) as ConfigListResult;
+                assert.deepEqual(wsFiltered.entries.map((e) => e.key), ["PLURNK_SERVICE_MAX_COMMANDS"]);
+
+                const unsetWs = await daemon.invokeModuleAction(
+                    "workspace.config.unset",
+                    { key: "PLURNK_SERVICE_MAX_COMMANDS" },
+                    { scope: "workspace", workspaceId: ws.workspaceId },
+                ) as ConfigMutationResult;
+                assert.equal(unsetWs.removed, true);
+                assert.equal(unsetWs.entry?.origin, "service");
+                assert.equal(unsetWs.entry?.value, "3");
+                const unsetWsAgain = await daemon.invokeModuleAction(
+                    "workspace.config.unset",
+                    { key: "PLURNK_SERVICE_MAX_COMMANDS" },
+                    { scope: "workspace", workspaceId: ws.workspaceId },
+                ) as ConfigMutationResult;
+                assert.equal(unsetWsAgain.removed, false);
+
+                // Input validation & missing-workspace refusals on config endpoints and workspace.create.
+                assert.equal((await problemOf(() => daemon.invokeModuleAction(
+                    "service.config.set",
+                    { key: "", value: "x" },
+                    { scope: "daemon" },
+                ))).type, "https://problems.plurnk.xyz/daemon/config/config-key-invalid");
+                assert.equal((await problemOf(() => daemon.invokeModuleAction(
+                    "service.config.list",
+                    { origin: "bogus" },
+                    { scope: "daemon" },
+                ))).type, "https://problems.plurnk.xyz/daemon/config/config-query-invalid");
+                assert.equal((await problemOf(() => daemon.invokeModuleAction(
+                    "workspace.config.list",
+                    {},
+                    { scope: "workspace", workspaceId: 999_999 },
+                ))).type, "https://problems.plurnk.xyz/daemon/workspace-functionality/workspace-not-found");
+                assert.equal((await problemOf(() => daemon.createWorkspace({
+                    name: "bad-cfg-ws",
+                    config: "not-a-record" as unknown as Record<string, string>,
+                }))).type, "https://problems.plurnk.xyz/daemon/input/config-invalid");
 
                 // Unsetting service key restores host value and clears shadow notice.
                 const unsetModel = await daemon.invokeModuleAction(
@@ -934,10 +978,15 @@ describe("service-tier-config-and-functionality", () => {
                     ],
                 );
 
-                // 2. Non-session keys and secrets are refused at session scope.
+                // 2. Non-session keys and secrets are refused on both session.config.set and session.config.unset.
                 assert.equal((await problemOf(() => daemon.invokeModuleAction(
                     "session.config.set",
                     { key: "PLURNK_SERVICE_MAX_COMMANDS", value: "3" },
+                    sessCtx,
+                ))).type, "https://problems.plurnk.xyz/daemon/config/config-scope-unsupported");
+                assert.equal((await problemOf(() => daemon.invokeModuleAction(
+                    "session.config.unset",
+                    { key: "PLURNK_SERVICE_MAX_COMMANDS" },
                     sessCtx,
                 ))).type, "https://problems.plurnk.xyz/daemon/config/config-scope-unsupported");
                 assert.equal((await problemOf(() => daemon.invokeModuleAction(
@@ -945,6 +994,12 @@ describe("service-tier-config-and-functionality", () => {
                     { key: "OPENAI_API_KEY", value: "sk-secret" },
                     sessCtx,
                 ))).type, "https://problems.plurnk.xyz/daemon/config/config-secret-service-only");
+                const sessQueryFiltered = await daemon.invokeModuleAction(
+                    "session.config.list",
+                    { query: "PROPOSALS", editableOnly: true },
+                    sessCtx,
+                ) as ConfigListResult;
+                assert.deepEqual(sessQueryFiltered.entries.map((e) => e.key), ["PLURNK_SERVICE_PROPOSALS"]);
 
                 // 3. Override all 4 session-ring keys and verify origin="session", shadows, and session/policy events.
                 const setProposals = await daemon.invokeModuleAction(
@@ -1029,6 +1084,130 @@ describe("service-tier-config-and-functionality", () => {
                 await daemon.stop();
                 await db.close();
             }
+        });
+    });
+
+    test("{§operator-config-precedence} {§session-model-selection} standalone baseline restoration and session PLURNK_MODEL unset edge matrix (modelless, active loop, budget refusal) (#1617)", async (t) => {
+        const scratch = await mkdtemp(join(tmpdir(), "plurnk-session-unset-matrix-"));
+        t.after(() => rm(scratch, { recursive: true, force: true }));
+        const hostPaths = new HostPaths({
+            home: scratch,
+            env: {
+                XDG_CONFIG_HOME: join(scratch, "config"),
+                XDG_DATA_HOME: join(scratch, "data"),
+                XDG_STATE_HOME: join(scratch, "state"),
+            },
+        });
+        const bigAlias = `big-${crypto.randomUUID()}`;
+        const smallAlias = `small-${crypto.randomUUID()}`;
+        const allowlistValue = "PLURNK_MODEL,PLURNK_MODEL_*,PLURNK_PROVIDERS_EFFORT,PLURNK_SERVICE_PROPOSALS,PLURNK_SERVICE_WAIT_SEC";
+
+        await withRestoredEnv({
+            PLURNK_SERVICE_CLIENT_CONFIG: allowlistValue,
+            PLURNK_SERVICE_WAIT_SEC: "120",
+            PLURNK_SERVICE_PROPOSALS: "review",
+            [`PLURNK_MODEL_${bigAlias}`]: "openai/big-model",
+            [`PLURNK_MODEL_${smallAlias}`]: "openai/small-model",
+            PLURNK_MODEL: undefined,
+            PLURNK_PROVIDERS_EFFORT: "off",
+        }, async () => {
+            const bigMock = new Mock({ contextWindow: 100_000, responses: [] });
+            const smallMock = new Mock({ contextWindow: 12_000, responses: [] });
+            for (const effort of ["off", "adaptive"] as const) {
+                ProviderInstantiate.registerInstance(bigMock, { alias: bigAlias, provider: "openai", model: "big-model" }, process.env, effort);
+                ProviderInstantiate.registerInstance(smallMock, { alias: smallAlias, provider: "openai", model: "small-model" }, process.env, effort);
+            }
+
+            const db = await openMigrated();
+            const daemon = new Daemon({ db, hostPaths, provider: null });
+            await daemon.start();
+            try {
+                // 1. Standalone baseline tracking restores non-undefined host values on both service.config.unset and daemon.stop().
+                await daemon.invokeModuleAction("service.config.set", { key: "PLURNK_SERVICE_WAIT_SEC", value: "45" }, { scope: "daemon" });
+                assert.equal(process.env.PLURNK_SERVICE_WAIT_SEC, "45");
+                await daemon.invokeModuleAction("service.config.unset", { key: "PLURNK_SERVICE_WAIT_SEC" }, { scope: "daemon" });
+                assert.equal(process.env.PLURNK_SERVICE_WAIT_SEC, "120", "standalone unset restores non-undefined host baseline");
+                await daemon.invokeModuleAction("service.config.set", { key: "PLURNK_SERVICE_PROPOSALS", value: "accept" }, { scope: "daemon" });
+                assert.equal(process.env.PLURNK_SERVICE_PROPOSALS, "accept");
+
+                const ws = await daemon.createWorkspace({ name: "unset-matrix-ws" });
+                const sessionId = await namedModelSession(daemon, ws.workspaceId, "edge");
+                const sessCtx = { scope: "session" as const, workspaceId: ws.workspaceId, sessionId };
+
+                // 2. Idle session with NO outer PLURNK_MODEL configured unsets cleanly back to modelless (origin="default", value="").
+                await daemon.invokeModuleAction("session.config.set", { key: "PLURNK_MODEL", value: bigAlias }, sessCtx);
+                const unsetModelless = await daemon.invokeModuleAction("session.config.unset", { key: "PLURNK_MODEL" }, sessCtx) as ConfigMutationResult;
+                assert.equal(unsetModelless.removed, true);
+                assert.equal(unsetModelless.entry?.origin, "default");
+                assert.equal(unsetModelless.entry?.value, "");
+
+                // 3. Active loop with NO outer PLURNK_MODEL refuses unset with 409 session-loop-active.
+                await daemon.invokeModuleAction("session.config.set", { key: "PLURNK_MODEL", value: bigAlias }, sessCtx);
+                await daemon.invokeModuleAction("session.config.set", { key: "PLURNK_PROVIDERS_EFFORT", value: "adaptive" }, sessCtx);
+                const activeLoopId = await insertLoop(db, sessionId, 1, "active");
+                const activeRefused = await problemOf(() => daemon.invokeModuleAction("session.config.unset", { key: "PLURNK_MODEL" }, sessCtx));
+                assert.equal(activeRefused.status, 409);
+                assert.equal(activeRefused.type, "https://problems.plurnk.xyz/daemon/provider/session-loop-active");
+
+                // 4. Active loop WITH outer workspace PLURNK_MODEL switches active loop to outer route, preserving explicit effort.
+                await daemon.invokeModuleAction(
+                    "workspace.config.set",
+                    { key: "PLURNK_MODEL", value: smallAlias },
+                    { scope: "workspace", workspaceId: ws.workspaceId },
+                );
+                const activeSwitched = await daemon.invokeModuleAction("session.config.unset", { key: "PLURNK_MODEL" }, sessCtx) as ConfigMutationResult;
+                assert.equal(activeSwitched.removed, true);
+                assert.equal(activeSwitched.entry?.value, smallAlias);
+                const effAfterActiveSwitch = await daemon.readSessionEffort({ workspaceId: ws.workspaceId, sessionId });
+                assert.equal(effAfterActiveSwitch.effort, "adaptive", "active-loop unset preserves explicit session effort");
+                assert.equal(effAfterActiveSwitch.source, "explicit");
+
+                // 5. Budget refusal: when current session context exceeds outer smallAlias window, unset refuses with 413 context-exceeds-model-budget.
+                await db.test_set_loop_status.run({
+                    id: activeLoopId,
+                    status: 200,
+                    terminal_result: JSON.stringify({ status: 200, body: "done" }),
+                });
+                await daemon.invokeModuleAction("session.config.set", { key: "PLURNK_MODEL", value: bigAlias }, sessCtx);
+                const heavyTurnId = await insertTurn(db, activeLoopId, 1, 200);
+                await db.engine_insert_log_entry.get({
+                    session_id: sessionId,
+                    loop_id: activeLoopId,
+                    turn_id: heavyTurnId,
+                    sequence: 1,
+                    origin: "model",
+                    source: null,
+                    model_call_id: null,
+                    op: "note",
+                    signal: null,
+                    scheme: null,
+                    username: null,
+                    password: null,
+                    hostname: null,
+                    port: null,
+                    pathname: null,
+                    query: null,
+                    fragment: null,
+                    lineMarker: null,
+                    tx: JSON.stringify({ body: "context ".repeat(3_000) }),
+                    mimetype_tx: "application/json",
+                    rx: JSON.stringify({ status: 200 }),
+                    mimetype_rx: "application/json",
+                    status_rx: 200,
+                    weight: 20_000,
+                    state: "resolved",
+                    outcome: null,
+                    attrs: "{}",
+                    initial_folded: "[]",
+                });
+                const budgetRefused = await problemOf(() => daemon.invokeModuleAction("session.config.unset", { key: "PLURNK_MODEL" }, sessCtx));
+                assert.equal(budgetRefused.status, 413);
+                assert.equal(budgetRefused.type, "https://problems.plurnk.xyz/daemon/provider/context-exceeds-model-budget");
+            } finally {
+                await daemon.stop();
+                await db.close();
+            }
+            assert.equal(process.env.PLURNK_SERVICE_PROPOSALS, "review", "daemon.stop() restores standalone host baseline");
         });
     });
 });
