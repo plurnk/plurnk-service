@@ -9,6 +9,7 @@ import type {
     Notice,
     ParsedPath,
     ReadStatement,
+    ServiceStorageStatus,
 } from "@plurnk/plurnk-contracts";
 import type { PlurnkSchemeContext } from "./scheme-types.ts";
 import type { SchemeAddressCtx, SchemeCtx, SchemeResult, StoredEntryData } from "@plurnk/plurnk-schemes";
@@ -45,6 +46,8 @@ export interface CoreSchemeServices {
     ) => Promise<ClientInteractionResolution>;
     readonly liveSubscriptions: LiveSubscriptions;
     readonly hostPaths?: HostPaths;
+    readonly storageStatus?: (args?: { readonly workspaceId?: number; readonly refresh?: boolean }) => Promise<ServiceStorageStatus>;
+    readonly storageInvalidateFs?: (projectRoot?: string | null) => void;
 }
 
 export interface CoreSchemeAdapter {
@@ -155,5 +158,13 @@ export abstract class CoreSchemeAdapterBase implements CoreSchemeAdapter {
         const services = this.#services;
         if (services === undefined) throw new Error(`${this.constructor.name}: core services are not bound`);
         return services.resolveEntryAddress(target, this.coreContext(ctx));
+    }
+
+    protected storageStatusReader(): CoreSchemeServices["storageStatus"] {
+        return this.#services?.storageStatus;
+    }
+
+    protected invalidateStorageFs(projectRoot?: string | null): void {
+        this.#services?.storageInvalidateFs?.(projectRoot);
     }
 }

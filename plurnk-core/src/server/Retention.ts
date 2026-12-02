@@ -61,10 +61,27 @@ export default class Retention {
     }
 
     // Release expired compositions and response bodies before collecting unreferenced content.
-    async run(now: number = Date.now()): Promise<{ retiredPackets: number; retiredResponses: number; collectedItems: number; collectedDerivations: number; collectedContents: number; reclaimedPages: number }> {
+    async run(
+        now: number = Date.now(),
+        options: { readonly forceVacuum?: boolean } = {},
+    ): Promise<{ retiredPackets: number; retiredResponses: number; collectedItems: number; collectedDerivations: number; collectedContents: number; reclaimedPages: number }> {
         const { retainPacketTurns, retainPacketMs, retainResponseTurns, retainResponseMs } = this.#policy;
         const packets = await this.#db.retention_retire_packets.run({ keep_turns: retainPacketTurns, keep_ms: retainPacketMs, now_ms: now });
         const responses = await this.#db.retention_retire_responses.run({ keep_turns: retainResponseTurns, keep_ms: retainResponseMs, now_ms: now });
+        const collected = await this.collectAndReclaim(options);
+        return {
+            retiredPackets: packets.changes,
+            retiredResponses: responses.changes,
+            ...collected,
+        };
+    }
+
+    // {§storage-quota} {§content-store} Collect unreferenced packet items, derivations, and contents
+    // (e.g. immediately after session/workspace deletion), return freed pages via incremental_vacuum,
+    // and truncate WAL without expiring live turns' packet/response retention windows.
+    async collectAndReclaim(
+        options: { readonly forceVacuum?: boolean } = {},
+    ): Promise<{ collectedItems: number; collectedDerivations: number; collectedContents: number; reclaimedPages: number }> {
         const items = await this.#db.retention_collect_packet_items.run({});
         const collected = await ContentUse.collect(this.#db, async () => {
             const derivations = await this.#db.retention_collect_derivations.run({});
@@ -72,19 +89,24 @@ export default class Retention {
             const native = await this.#db.retention_collect_native_contents.run({});
             return { derivations: derivations.changes, contents: contents.changes + native.changes };
         });
-        const reclaimedPages = await this.#reclaim();
+        const reclaimedPages = await this.#reclaim(options.forceVacuum === true);
         // `.run`, not `.all`: `.all` is served by a read-only reader, and a checkpoint there is an I/O error.
         await this.#db.retention_wal_truncate.run({});
         await this.#db.maintenance_shrink_memory.run({});
-        return { retiredPackets: packets.changes, retiredResponses: responses.changes, collectedItems: items.changes, collectedDerivations: collected?.derivations ?? 0, collectedContents: collected?.contents ?? 0, reclaimedPages };
+        return {
+            collectedItems: items.changes,
+            collectedDerivations: collected?.derivations ?? 0,
+            collectedContents: collected?.contents ?? 0,
+            reclaimedPages,
+        };
     }
 
     // {§content-store} — free pages go back to the OS once they reach the policy's floor;
     // below it they stay for SQLite to reuse. Under auto_vacuum=none there is nothing to step.
-    async #reclaim(): Promise<number> {
+    async #reclaim(force = false): Promise<number> {
         if (this.#policy.autoVacuum === "none") return 0;
         const { free, pageSize } = await this.#pages();
-        if (free === 0 || free * pageSize < this.#policy.reclaimMinFreeBytes) return 0;
+        if (free === 0 || (!force && free * pageSize < this.#policy.reclaimMinFreeBytes)) return 0;
         // SQLite frees one page per step of this pragma; stepping it to completion frees them all.
         await this.#db.retention_incremental_vacuum.all({});
         return free - (await this.#pages()).free;

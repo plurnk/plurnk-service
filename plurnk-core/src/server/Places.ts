@@ -78,6 +78,40 @@ export default class Places {
         }
     }
 
+    // {§storage-quota} {§machine-processes} Permanently delete a quiescent workspace row and all owned DB rows.
+    static async deleteWorkspace(
+        db: Db,
+        gates: PlaceGates,
+        workspaceId: number,
+    ): Promise<{ readonly id: number; readonly projectRoot: string | null }> {
+        for (;;) {
+            const exists = await db.place_workspace_mark.get<{ archived_at: string | null }>({ workspace_id: workspaceId });
+            if (exists === undefined) {
+                throw daemonFailure(
+                    "daemon:workspace",
+                    "workspace-not-found",
+                    404,
+                    `Workspace ${workspaceId} does not exist.`,
+                    { workspaceId },
+                );
+            }
+            Places.#refuse(
+                "daemon:workspace",
+                await Places.#liveWork(db, gates, workspaceId, null),
+                `Workspace ${workspaceId} holds`,
+                "delete",
+                { workspaceId },
+            );
+            await db.place_workspace_delete_sessions.all<{ id: number }>({ workspace_id: workspaceId });
+            const deleted = await db.place_workspace_delete.get<{ id: number; project_root: string | null }>({
+                workspace_id: workspaceId,
+            });
+            if (deleted !== undefined) {
+                return { id: deleted.id, projectRoot: deleted.project_root };
+            }
+        }
+    }
+
     static async setSessionArchived(
         db: Db,
         gates: PlaceGates,

@@ -3,6 +3,7 @@ import Exec, { type WebFetch } from "../schemes/Exec.ts";
 import TurnSource from "../schemes/TurnSource.ts";
 import File from "../schemes/File.ts";
 import Session from "../schemes/Session.ts";
+import StorageScheme from "../schemes/Storage.ts";
 import Workspace from "../schemes/Workspace.ts";
 import Plurnk from "../schemes/Plurnk.ts";
 import {
@@ -97,6 +98,7 @@ export default class SchemeRegistry {
         this.#registerBuiltIn("file", new File());
         this.#registerBuiltIn("session", new Session());
         this.#registerBuiltIn("workspace", new Workspace());
+        this.#registerBuiltIn("storage", new StorageScheme());
         this.#registerClaimed("plurnk", new Plurnk("plurnk"), {
             key: "core-fallback:plurnk",
             label: "core fallback scheme 'plurnk'",

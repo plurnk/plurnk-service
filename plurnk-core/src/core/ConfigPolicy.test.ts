@@ -15,6 +15,7 @@ test("{§operator-config-precedence} hard floor refuses bind-time, host-confinem
         "PLURNK_SERVICE_AUTO_VACUUM",
         "PLURNK_SERVICE_SQLITE_TIMEOUT_MS",
         "PLURNK_SERVICE_SQLITE_READERS",
+        "PLURNK_SERVICE_SQLITE_JOURNAL_SIZE_LIMIT",
         "PLURNK_AUTH_ISSUER",
         "PLURNK_AUTH_AUDIENCE",
     ];
@@ -51,6 +52,9 @@ test("{§operator-config-precedence} hard floor refuses bind-time, host-confinem
         "PLURNK_OTEL_ENABLED",
         "OTEL_EXPORTER_OTLP_ENDPOINT",
         "PLURNK_WEB_ENABLED",
+        "PLURNK_SERVICE_STORAGE_QUOTA_BYTES",
+        "PLURNK_SERVICE_STORAGE_QUOTA_SCOPE",
+        "PLURNK_SERVICE_STORAGE_HEADROOM_BYTES",
     ];
     for (const key of confinement) {
         assert.deepEqual(ConfigPolicy.classifyHostOnly(key), { kind: "confinement" }, key);
@@ -281,6 +285,16 @@ test("{§operator-config-precedence} validateValue enforces typed constraints at
     failsInvalid("PLURNK_SERVICE_BUDGET_PRESSURE", "101%");
     failsInvalid("PLURNK_SERVICE_BUDGET_PRESSURE", "80");
 
+    assert.equal(ConfigPolicy.validateValue("PLURNK_SERVICE_STORAGE_PRESSURE", "80%"), "80%");
+    failsInvalid("PLURNK_SERVICE_STORAGE_PRESSURE", "101%");
+    assert.equal(ConfigPolicy.validateValue("PLURNK_SERVICE_STORAGE_LARGEST_ITEMS", "0"), "0");
+    assert.equal(ConfigPolicy.validateValue("PLURNK_SERVICE_STORAGE_LARGEST_ITEMS", "5"), "5");
+    failsInvalid("PLURNK_SERVICE_STORAGE_LARGEST_ITEMS", "-1");
+    assert.equal(ConfigPolicy.validateValue("PLURNK_SERVICE_WORKSPACE_QUOTA_BYTES", "-1"), "-1");
+    assert.equal(ConfigPolicy.validateValue("PLURNK_SERVICE_WORKSPACE_QUOTA_BYTES", "1048576"), "1048576");
+    failsInvalid("PLURNK_SERVICE_WORKSPACE_QUOTA_BYTES", "0");
+    failsInvalid("PLURNK_SERVICE_WORKSPACE_QUOTA_BYTES", "-2");
+
     failsInvalid("PLURNK_MODEL", 42);
     failsInvalid("PLURNK_MODEL", "bad\0value");
     failsInvalid("PLURNK_MODEL", "bad\uD800surrogate");
@@ -306,12 +320,14 @@ test("{§operator-config-workspace-settings} composeCeiling strictly narrows cei
     }
 
     // Integer caps: -1 is unlimited, finite min wins.
-    for (const key of ["PLURNK_SERVICE_MAX_COMMANDS", "PLURNK_SERVICE_MAX_TURNS"]) {
+    for (const key of ["PLURNK_SERVICE_MAX_COMMANDS", "PLURNK_SERVICE_MAX_TURNS", "PLURNK_SERVICE_WORKSPACE_QUOTA_BYTES"]) {
         assert.equal(ConfigPolicy.composeCeiling(key, "-1", "10"), "10");
         assert.equal(ConfigPolicy.composeCeiling(key, "10", "-1"), "10");
         assert.equal(ConfigPolicy.composeCeiling(key, "10", "5"), "5");
         assert.equal(ConfigPolicy.composeCeiling(key, "5", "10"), "5");
-        assert.equal(ConfigPolicy.composeCeiling(key, "5", "0"), "0");
+        if (key !== "PLURNK_SERVICE_WORKSPACE_QUOTA_BYTES") {
+            assert.equal(ConfigPolicy.composeCeiling(key, "5", "0"), "0");
+        }
         assert.equal(ConfigPolicy.composeCeiling(key, "-1", "-1"), "-1");
     }
 

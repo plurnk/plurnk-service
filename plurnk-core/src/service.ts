@@ -58,6 +58,7 @@ const RELOADABLE_DIAGNOSTIC_OWNERS = new Set([
     "notifications",
     "idle-hibernation",
     "retention",
+    "storage",
     "workspace-config",
 ]);
 

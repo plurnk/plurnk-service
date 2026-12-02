@@ -1,4 +1,4 @@
-import { TurnDisposition, isExecution, type ForkStatement, type ParsedPath, type PlurnkOp, type PlurnkStatement, type WorkStatement } from "@plurnk/plurnk-contracts";
+import { TurnDisposition, isExecution, type ForkStatement, type ParsedPath, type PlurnkOp, type PlurnkStatement, type ProblemDetails, type WorkStatement } from "@plurnk/plurnk-contracts";
 import type { Db } from "./Db.ts";
 import type ExecutorRegistry from "./ExecutorRegistry.ts";
 import type SchemeRegistry from "./SchemeRegistry.ts";
@@ -9,6 +9,20 @@ import SessionOwners from "./SessionOwners.ts";
 import { schemeNameOf } from "./plurnk-uri.ts";
 import type { PlurnkSchemeContext, WriterTier } from "./scheme-types.ts";
 import type { DispatchResult } from "./Dispatcher.ts";
+
+export type StorageAdmissionCheck = (args: {
+    readonly workspaceId: number;
+    readonly estimatedDeltaBytes?: number;
+    readonly operation: string;
+}) => Promise<ProblemDetails | null>;
+
+const hasEffectForInvocation = (
+    executor: unknown,
+): executor is { readonly effectForInvocation: (target: string | null, body?: string, workspaceId?: number) => string } =>
+    typeof executor === "object"
+    && executor !== null
+    && "effectForInvocation" in executor
+    && typeof executor.effectForInvocation === "function";
 
 // SPEC {§scheme-surface}: writer must be in target scheme's manifest.writableBy.
 // read/find are not gated — they read, never mutating an entry.
@@ -30,22 +44,26 @@ export default class DispatchAdmission {
     readonly #db: Db;
     readonly #schemes: SchemeRegistry;
     readonly #executors: () => ExecutorRegistry | undefined;
+    readonly #checkStorageAdmission: StorageAdmissionCheck | undefined;
     readonly #failure: (code: string, status: number, detail: string, fields?: Readonly<Record<string, unknown>>, extensions?: Readonly<Record<string, unknown>>) => DispatchResult;
 
     constructor({
         db,
         schemes,
         executors,
+        checkStorageAdmission,
         failure,
     }: {
         db: Db;
         schemes: SchemeRegistry;
         executors: () => ExecutorRegistry | undefined;
+        checkStorageAdmission?: StorageAdmissionCheck;
         failure: (code: string, status: number, detail: string, fields?: Readonly<Record<string, unknown>>, extensions?: Readonly<Record<string, unknown>>) => DispatchResult;
     }) {
         this.#db = db;
         this.#schemes = schemes;
         this.#executors = executors;
+        this.#checkStorageAdmission = checkStorageAdmission;
         this.#failure = failure;
     }
 
@@ -205,7 +223,73 @@ export default class DispatchAdmission {
                 }
             }
         }
-        return DispatchAdmission.unreadableMatcher(statement);
+        const matcherDenial = DispatchAdmission.unreadableMatcher(statement);
+        if (matcherDenial !== null) return matcherDenial;
+        return this.#checkStorageQuota(statement, ctx);
+    }
+
+    // {§storage-quota} Three-zone storage write admission: conversational turns, reads,
+    // log/entry/file kills, shrinking edits, same-scheme moves, `plurnk.question`, and
+    // `plurnk.storage` stay admitted inside reserved headroom; growing writes, copies,
+    // spawns, and non-exempt host executions return 507 Insufficient Storage when exceeded.
+    async #checkStorageQuota(
+        statement: PlurnkStatement,
+        ctx: PlurnkSchemeContext,
+    ): Promise<DispatchResult | null> {
+        if (this.#checkStorageAdmission === undefined || ctx.writer === "_plurnk") return null;
+        if (isExecution(statement)) {
+            const route = execRouteOf(statement);
+            if (route.runtime === "plurnk") {
+                const target = route.target?.raw ?? null;
+                if (target === "question" || target === "storage") return null;
+                const entry = this.#executors()?.entry("plurnk", ctx.workspaceId);
+                if (hasEffectForInvocation(entry?.executor)) {
+                    const effect = entry.executor.effectForInvocation(target, statement.body ?? "", ctx.workspaceId);
+                    if (effect === "read" || effect === "pure") return null;
+                }
+            }
+            const problem = await this.#checkStorageAdmission({
+                workspaceId: ctx.workspaceId,
+                operation: route.runtime,
+            });
+            return problem === null ? null : Results.assert({ status: 507, problem });
+        }
+        if (statement.op === "edit") {
+            const body = statement.body ?? "";
+            // Pure emptying/deletion edits shrink storage and remain admitted.
+            if (body.length === 0) return null;
+            const problem = await this.#checkStorageAdmission({
+                workspaceId: ctx.workspaceId,
+                estimatedDeltaBytes: Buffer.byteLength(body, "utf8"),
+                operation: "edit",
+            });
+            return problem === null ? null : Results.assert({ status: 507, problem });
+        }
+        if (statement.op === "copy") {
+            const problem = await this.#checkStorageAdmission({
+                workspaceId: ctx.workspaceId,
+                operation: "copy",
+            });
+            return problem === null ? null : Results.assert({ status: 507, problem });
+        }
+        if (statement.op === "move") {
+            const srcScheme = schemeNameOf(statement.source.target);
+            const dstScheme = schemeNameOf(statement.destination.target);
+            if (srcScheme === dstScheme) return null;
+            const problem = await this.#checkStorageAdmission({
+                workspaceId: ctx.workspaceId,
+                operation: "move",
+            });
+            return problem === null ? null : Results.assert({ status: 507, problem });
+        }
+        if (statement.op === "work" || statement.op === "fork") {
+            const problem = await this.#checkStorageAdmission({
+                workspaceId: ctx.workspaceId,
+                operation: statement.op,
+            });
+            return problem === null ? null : Results.assert({ status: 507, problem });
+        }
+        return null;
     }
 
     referenceVisibility(ctx: PlurnkSchemeContext): Promise<(pathname: string) => boolean> {

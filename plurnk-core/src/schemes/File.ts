@@ -841,6 +841,7 @@ export default class File extends CoreSchemeAdapterBase {
             }
             // {§log-wire-format} — what this write did to the text, current to proposed, kept on the
             // operation row being settled; a byte write keeps no patch.
+            this.invalidateStorageFs(root);
             if (core.logEntryId !== undefined && patchedBytes === undefined && typeof original === "string") {
                 await core.db.log_append_patch.run({ id: core.logEntryId, patch: createPatch(relPath, original, patched, "current", "proposed") });
             }
@@ -978,6 +979,7 @@ export default class File extends CoreSchemeAdapterBase {
             try {
                 await rm(requested);
                 deleted = true;
+                this.invalidateStorageFs(root);
                 await EntryCrud.deleteEntry({ authority: "", pathname }, core, "file");
                 await GitMembership.removeCreationRecord(core.db, core.workspaceId, pathname);
                 if (core.logEntryId !== undefined && bounded?.bytes != null) {

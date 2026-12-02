@@ -333,7 +333,7 @@ test("{§digest-forensic-fidelity}: a session's EDITs are counted by form, refus
 describe("SchemeRegistry", () => {
 test("{§core-extension-composition} SchemeRegistry: constructor registers the engine-owned scheme roster", () => {
     const r = new SchemeRegistry();
-    assert.deepEqual(r.list().toSorted(), ["exec", "file", "log", "mcp", "message", "note", "ops", "plurnk", "reasoning", "session", "workspace"], "the engine roster is exact; skill belongs to the daemon's skills lifecycle");
+    assert.deepEqual(r.list().toSorted(), ["exec", "file", "log", "mcp", "message", "note", "ops", "plurnk", "reasoning", "session", "storage", "workspace"], "the engine roster is exact; skill belongs to the daemon's skills lifecycle");
 });
 
 test("{§core-extension-composition} SchemeRegistry: register(name) on already-registered name fails hard", () => {

@@ -15,6 +15,7 @@ import {
     type ApplicationSessionQuery,
     type ApplicationSessionTitling,
     type ApplicationWorkspaceArchiving,
+    type ApplicationWorkspaceDeletion,
     type ClientEnvelope,
     type DaemonNotificationEvent,
     type DaemonNotificationPayloadMap,
@@ -23,6 +24,8 @@ import {
 import type { ApplicationPort } from "@plurnk/plurnk-contracts/port";
 import { Knob } from "@plurnk/plurnk-meta";
 import type { ProviderAccounting } from "@plurnk/plurnk-providers";
+import { realpath, rm } from "node:fs/promises";
+import { resolve } from "node:path";
 import type { Db } from "../core/Db.ts";
 import Engine from "../core/Engine.ts";
 import Fork, { ForkCursorInvalidError } from "../core/fork.ts";
@@ -41,12 +44,17 @@ import Places, { type PlaceGates } from "./Places.ts";
 import type SessionModels from "./SessionModels.ts";
 import SessionOverview from "./SessionOverview.ts";
 import SessionReferences from "./SessionReferences.ts";
+import type StorageAccounting from "./StorageAccounting.ts";
+import type WorkspaceStorage from "./WorkspaceStorage.ts";
 
 export default class WorkspacePlaces {
     readonly #db: Db;
     readonly #hostPaths: HostPaths;
     readonly #engine: () => Engine;
     readonly #sessionModels: () => SessionModels;
+    readonly #storageAccounting: (() => StorageAccounting | null) | undefined;
+    readonly #workspaceStorage: WorkspaceStorage | undefined;
+    readonly #evictWorkspace: ((workspaceId: number) => Promise<boolean>) | undefined;
     readonly #resolvePersona: ((workspaceId: number, personaName: string) => Promise<ApplicationPersonaProjection | null>) | undefined;
     readonly #personaPolicyChanged: ((sessionId: number, persona: string | null) => Promise<void>) | undefined;
     readonly #parseWorkspaceConfig: (raw: unknown) => ReadonlyMap<string, string>;
@@ -61,6 +69,9 @@ export default class WorkspacePlaces {
         readonly hostPaths: HostPaths;
         readonly engine: () => Engine;
         readonly sessionModels: () => SessionModels;
+        readonly storageAccounting?: () => StorageAccounting | null;
+        readonly workspaceStorage?: WorkspaceStorage;
+        readonly evictWorkspace?: (workspaceId: number) => Promise<boolean>;
         readonly parseWorkspaceConfig: (raw: unknown) => ReadonlyMap<string, string>;
         readonly resolvePersona?: (workspaceId: number, personaName: string) => Promise<ApplicationPersonaProjection | null>;
         readonly personaPolicyChanged?: (sessionId: number, persona: string | null) => Promise<void>;
@@ -74,6 +85,9 @@ export default class WorkspacePlaces {
         this.#hostPaths = args.hostPaths;
         this.#engine = args.engine;
         this.#sessionModels = args.sessionModels;
+        this.#storageAccounting = args.storageAccounting;
+        this.#workspaceStorage = args.workspaceStorage;
+        this.#evictWorkspace = args.evictWorkspace;
         this.#parseWorkspaceConfig = args.parseWorkspaceConfig;
         this.#resolvePersona = args.resolvePersona;
         this.#personaPolicyChanged = args.personaPolicyChanged;
@@ -356,6 +370,7 @@ export default class WorkspacePlaces {
                     span.setAttribute("workspace.id", already.workspaceId);
                     return already;
                 }
+                await this.#storageAccounting?.()?.assertWriteAdmitted({ operation: "workspace.create" });
                 let envelope: ClientEnvelope;
                 try {
                     envelope = this.#labelled(await Envelope.createClientEnvelope(this.#db, { name: explicit ?? derived, projectRoot, client, config }));
@@ -483,14 +498,94 @@ export default class WorkspacePlaces {
         return archiving;
     }
 
+    // {§methods-workspace-create} {§machine-processes} {§storage-quota}
+    async deleteWorkspace(args: {
+        readonly workspaceId: number;
+        readonly deleteFiles?: boolean;
+        readonly allowUnconfinedFiles?: boolean;
+    }): Promise<ApplicationWorkspaceDeletion> {
+        const workspaceId = ClientInput.assertId("workspace.delete", "workspaceId", args.workspaceId);
+        const requestedDeleteFiles = args.deleteFiles === undefined
+            ? undefined
+            : ClientInput.assertFlag("workspace.delete", "deleteFiles", args.deleteFiles);
+        const storage = this.#storageAccounting?.();
+        const bytesBefore = storage === null || storage === undefined
+            ? undefined
+            : (await storage.status({ refresh: true, autoReclaimOnPressure: false })).usedBytes;
+        const stateDir = await this.#workspaceStorage?.existingWorkspaceDirectory(workspaceId) ?? null;
+        if (this.#evictWorkspace !== undefined) {
+            const evicted = await this.#evictWorkspace(workspaceId);
+            if (!evicted) {
+                throw daemonFailure(
+                    "daemon:workspace",
+                    "live-work",
+                    409,
+                    `Workspace ${workspaceId} holds active capability leases.`,
+                    { workspaceId, recovery: "Settle active operations, then delete it.", retryable: false },
+                );
+            }
+        }
+        const deleted = await Places.deleteWorkspace(this.#db, (id) => this.#placeGates(id), workspaceId);
+        this.#engine().evictWorkspaceCaches(workspaceId);
+        await this.#workspaceStorage?.removeDirectory(stateDir);
+
+        let deletedFiles = false;
+        if (deleted.projectRoot !== null) {
+            const rootPolicy = ProjectRootPolicy.parse(process.env, this.#hostPaths.home);
+            let isConfinedSubdir = false;
+            if (rootPolicy.mode === "confined" && await ProjectRootPolicy.isWithinDirectory(rootPolicy.base, deleted.projectRoot)) {
+                const [realRoot, realBase] = await Promise.all([
+                    realpath(deleted.projectRoot).catch(() => resolve(deleted.projectRoot!)),
+                    realpath(rootPolicy.base).catch(() => resolve(rootPolicy.base)),
+                ]);
+                isConfinedSubdir = realRoot !== realBase;
+            }
+            const shouldDeleteFiles = requestedDeleteFiles ?? isConfinedSubdir;
+            if (shouldDeleteFiles) {
+                const resolvedRoot = resolve(deleted.projectRoot);
+                const resolvedHome = resolve(this.#hostPaths.home);
+                const allowed =
+                    resolvedRoot !== "/"
+                    && resolvedRoot !== resolvedHome
+                    && (isConfinedSubdir || args.allowUnconfinedFiles !== false);
+                if (allowed) {
+                    await rm(deleted.projectRoot, { recursive: true, force: true });
+                    deletedFiles = true;
+                }
+            }
+        }
+
+        const reclaimed = storage === null || storage === undefined
+            ? { reclaimedBytes: 0 }
+            : await storage.collectAfterDeletion(undefined, bytesBefore);
+        const result: ApplicationWorkspaceDeletion = {
+            id: deleted.id,
+            deletedFiles,
+            reclaimedBytes: reclaimed.reclaimedBytes,
+        };
+        // {§notifications}
+        this.#broadcast("all", "workspace/deleted", result);
+        return result;
+    }
+
     // {§methods-workspace-create} {§machine-processes}
     async deleteSession(args: { readonly workspaceId: number; readonly sessionId: number }): Promise<ApplicationSessionDeletion> {
         const workspaceId = ClientInput.assertId("session.delete", "workspaceId", args.workspaceId);
         const sessionId = ClientInput.assertId("session.delete", "sessionId", args.sessionId);
+        const storage = this.#storageAccounting?.();
+        const bytesBefore = storage === null || storage === undefined
+            ? undefined
+            : (await storage.status({ workspaceId, refresh: true, autoReclaimOnPressure: false })).usedBytes;
         const deletion = await Places.deleteSession(this.#db, (id) => this.#placeGates(id), workspaceId, sessionId);
+        const reclaimed = storage === null || storage === undefined
+            ? null
+            : await storage.collectAfterDeletion(workspaceId, bytesBefore);
+        const result: ApplicationSessionDeletion = reclaimed === null
+            ? deletion
+            : { ...deletion, reclaimedBytes: reclaimed.reclaimedBytes };
         // {§notifications}
-        if (deletion.sessionIds.length > 0) this.#broadcast({ workspaceId }, "session/deleted", deletion);
-        return deletion;
+        if (result.sessionIds.length > 0) this.#broadcast({ workspaceId }, "session/deleted", result);
+        return result;
     }
 
     // {§methods-workspace-create} {§machine-processes}
@@ -527,6 +622,7 @@ export default class WorkspacePlaces {
                 { workspaceId },
             );
         }
+        await this.#storageAccounting?.()?.assertWriteAdmitted({ workspaceId, operation: "session.create" });
         const parentSessionId = args.parentSessionId === undefined ? undefined : ClientInput.assertId("session.create", "parentSessionId", args.parentSessionId);
         if (parentSessionId !== undefined) {
             if (args.owner !== undefined) throw daemonFailure("session:owner", "child-owner-inherited", 400,
@@ -654,6 +750,7 @@ export default class WorkspacePlaces {
         if (sourceSessionId !== sessionId) {
             await this.#sessionModels().assertModelSession(workspaceId, sourceSessionId);
         }
+        await this.#storageAccounting?.()?.assertWriteAdmitted({ workspaceId, operation: "session.fork" });
         let throughLogEntryId: number | null = null;
         if (args.cursorId !== undefined && args.cursorId !== null) {
             if (typeof args.cursorId !== "string" || args.cursorId.length === 0) {
