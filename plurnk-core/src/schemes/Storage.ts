@@ -54,7 +54,7 @@ export default class StorageScheme extends CoreSchemeAdapterBase implements Core
             "# storage",
             "## Summary",
             "Read-only daemon and workspace storage accounting (`storage:///`, `storage:///workspace`, `storage:///sessions`).",
-            "`read` on `storage:///` inspects daemon physical totals, quota state, reclaimable bytes, and workspaces; `storage:///workspace` inspects the active workspace's top directories, files, and sessions; `storage:///sessions` lists the active workspace's sessions ranked by reclaimable exclusive bytes.",
+            "`read` on `storage:///` inspects storage totals, quota state, and workspaces; `storage:///workspace` inspects the active workspace's top files, directories, Extended Storage entries (`workspace:///`, `session://`), and sessions; `storage:///sessions` lists the active workspace's sessions ranked by exclusive bytes.",
         ].join("\n\n"),
     };
 

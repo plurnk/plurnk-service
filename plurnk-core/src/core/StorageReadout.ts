@@ -5,7 +5,7 @@
 import type { ServiceStorageStatus, StorageConsumerItem } from "@plurnk/plurnk-contracts";
 
 interface PacketStorageConsumer {
-    readonly kind: "dir" | "file" | "session" | "workspace";
+    readonly kind: "dir" | "file" | "entry" | "session" | "workspace";
     readonly workspace: string;
     readonly bytes: number;
     readonly path?: string;
@@ -56,16 +56,16 @@ export default class StorageReadout {
                 percent: activeWs.percent,
                 breakdown: {
                     files: activeWs.filesInScope ? activeWs.filesBytes : 0,
-                    database: activeWs.databaseBytes,
-                    state: activeWs.stateBytes,
+                    extended: activeWs.extendedBytes,
+                    sessions: activeWs.sessionsBytes,
+                    other: activeWs.otherBytes,
                 },
-                reclaimableBytes: status.reclaimableBytes,
                 ...(wsLargest.length > 0 ? { largest: wsLargest } : {}),
             });
         }
 
         // Daemon-wide quota is pressured/exceeded.
-        // Cross-workspace privacy invariant: never emit file paths or session names belonging to other workspaces.
+        // Cross-workspace privacy invariant: never emit file paths, Extended Storage paths, or session names belonging to other workspaces.
         const safeLargest = status.largest
             .filter((item) => item.workspaceId === activeWorkspaceId || item.kind === "workspace")
             .slice(0, Math.max(0, limit))
@@ -77,11 +77,10 @@ export default class StorageReadout {
             percent: status.percent,
             breakdown: {
                 files: status.breakdown.filesBytes,
-                database: status.breakdown.databaseBytes + status.breakdown.freelistBytes,
-                wal: status.breakdown.walBytes,
-                state: status.breakdown.stateBytes,
+                extended: status.breakdown.extendedBytes,
+                sessions: status.breakdown.sessionsBytes,
+                other: status.breakdown.otherBytes,
             },
-            reclaimableBytes: status.reclaimableBytes,
             ...(workspacePressured && activeWs !== undefined
                 ? {
                     workspace: {

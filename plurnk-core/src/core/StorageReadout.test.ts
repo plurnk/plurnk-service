@@ -13,11 +13,10 @@ const makeStatus = (overrides: Partial<ServiceStorageStatus> = {}): ServiceStora
     percent: 40,
     reclaimableBytes: 0,
     breakdown: {
-        databaseBytes: 10 * 1024 * 1024,
-        freelistBytes: 0,
-        walBytes: 1 * 1024 * 1024,
-        stateBytes: 4 * 1024 * 1024,
         filesBytes: 25 * 1024 * 1024,
+        extendedBytes: 6 * 1024 * 1024,
+        sessionsBytes: 5 * 1024 * 1024,
+        otherBytes: 4 * 1024 * 1024,
     },
     workspaces: [
         {
@@ -27,9 +26,10 @@ const makeStatus = (overrides: Partial<ServiceStorageStatus> = {}): ServiceStora
             projectLabel: "/srv/plurnk/alpha",
             archived: false,
             filesInScope: true,
-            databaseBytes: 6 * 1024 * 1024,
-            stateBytes: 2 * 1024 * 1024,
             filesBytes: 15 * 1024 * 1024,
+            extendedBytes: 4 * 1024 * 1024,
+            sessionsBytes: 3 * 1024 * 1024,
+            otherBytes: 1 * 1024 * 1024,
             totalBytes: 23 * 1024 * 1024,
             quotaBytes: null,
             percent: null,
@@ -43,9 +43,10 @@ const makeStatus = (overrides: Partial<ServiceStorageStatus> = {}): ServiceStora
             projectLabel: "/srv/plurnk/rockford",
             archived: true,
             filesInScope: true,
-            databaseBytes: 4 * 1024 * 1024,
-            stateBytes: 2 * 1024 * 1024,
             filesBytes: 10 * 1024 * 1024,
+            extendedBytes: 2 * 1024 * 1024,
+            sessionsBytes: 2 * 1024 * 1024,
+            otherBytes: 2 * 1024 * 1024,
             totalBytes: 16 * 1024 * 1024,
             quotaBytes: null,
             percent: null,
@@ -71,12 +72,28 @@ const makeStatus = (overrides: Partial<ServiceStorageStatus> = {}): ServiceStora
             modifiedAt: "2026-11-15T00:00:00.000Z",
         },
         {
+            kind: "entry",
+            workspaceId: 2,
+            workspace: "rockford",
+            path: "workspace:///foreign-draft.md",
+            bytes: 3 * 1024 * 1024,
+            updatedAt: "2026-11-15T00:00:00.000Z",
+        },
+        {
             kind: "file",
             workspaceId: 1,
             workspace: "alpha",
             path: "exports/archive.zip",
             bytes: 12 * 1024 * 1024,
             modifiedAt: "2026-12-01T00:00:00.000Z",
+        },
+        {
+            kind: "entry",
+            workspaceId: 1,
+            workspace: "alpha",
+            path: "workspace:///scratch-dump.md",
+            bytes: 4 * 1024 * 1024,
+            updatedAt: "2026-12-01T00:00:00.000Z",
         },
         {
             kind: "session",
@@ -95,9 +112,10 @@ const makeStatus = (overrides: Partial<ServiceStorageStatus> = {}): ServiceStora
         projectLabel: "/srv/plurnk/alpha",
         archived: false,
         filesInScope: true,
-        databaseBytes: 6 * 1024 * 1024,
-        stateBytes: 2 * 1024 * 1024,
         filesBytes: 15 * 1024 * 1024,
+        extendedBytes: 4 * 1024 * 1024,
+        sessionsBytes: 3 * 1024 * 1024,
+        otherBytes: 1 * 1024 * 1024,
         totalBytes: 23 * 1024 * 1024,
         quotaBytes: null,
         percent: null,
@@ -105,6 +123,7 @@ const makeStatus = (overrides: Partial<ServiceStorageStatus> = {}): ServiceStora
         updatedAt: "2026-12-01T00:00:00.000Z",
         sessions: [],
         topPaths: [],
+        topEntries: [],
     },
     measuredAt: "2026-12-01T00:00:00.000Z",
     ...overrides,
@@ -116,7 +135,7 @@ test("{§storage-quota} StorageReadout omits the packet section when unlimited o
     assert.equal(StorageReadout.render(makeStatus({ state: "normal", percent: 79 }), 1), "");
 });
 
-test("{§storage-quota} StorageReadout emits compact JSON on daemon pressure and exceeded without disclosing foreign internal paths", () => {
+test("{§storage-quota} StorageReadout emits compact domain-bucket JSON on daemon pressure and exceeded without leaking internals or foreign paths", () => {
     const pressureText = StorageReadout.render(
         makeStatus({
             state: "pressure",
@@ -130,22 +149,25 @@ test("{§storage-quota} StorageReadout emits compact JSON on daemon pressure and
     const pressure = JSON.parse(pressureText) as Record<string, unknown>;
     assert.equal(pressure.state, "pressure");
     assert.equal(pressure.percent, 85);
-    assert.equal(pressure.reclaimableBytes, 2 * 1024 * 1024);
+    assert.equal("reclaimableBytes" in pressure, false, "omits internal reclaimableBytes from model packet gauge");
     assert.deepEqual(pressure.breakdown, {
         files: 25 * 1024 * 1024,
-        database: 10 * 1024 * 1024,
-        wal: 1 * 1024 * 1024,
-        state: 4 * 1024 * 1024,
+        extended: 6 * 1024 * 1024,
+        sessions: 5 * 1024 * 1024,
+        other: 4 * 1024 * 1024,
     });
     const largest = pressure.largest as Array<Record<string, unknown>>;
-    assert.equal(largest.length, 3, "foreign file path is filtered out while foreign workspace summary stays");
+    assert.equal(largest.length, 4, "foreign file & Extended Storage paths are filtered out while foreign workspace summary and active entry stay");
     assert.equal(pressureText.includes("client-bylaws.pdf"), false, "never leaks another workspace's internal filename");
+    assert.equal(pressureText.includes("foreign-draft.md"), false, "never leaks another workspace's Extended Storage entry");
     assert.equal(largest[0]?.kind, "workspace");
     assert.equal(largest[0]?.workspace, "rockford");
     assert.equal(largest[1]?.kind, "file");
     assert.equal(largest[1]?.path, "exports/archive.zip");
-    assert.equal(largest[2]?.kind, "session");
-    assert.equal(largest[2]?.session, "old-audit");
+    assert.equal(largest[2]?.kind, "entry");
+    assert.equal(largest[2]?.path, "workspace:///scratch-dump.md");
+    assert.equal(largest[3]?.kind, "session");
+    assert.equal(largest[3]?.session, "old-audit");
 
     const exceededText = StorageReadout.render(
         makeStatus({
@@ -166,6 +188,7 @@ test("{§storage-quota} StorageReadout emits workspace-scoped JSON when only the
             state: "unlimited",
             quotaBytes: null,
             percent: null,
+            reclaimableBytes: 1 * 1024 * 1024,
             workspace: {
                 id: 1,
                 name: "alpha",
@@ -173,9 +196,10 @@ test("{§storage-quota} StorageReadout emits workspace-scoped JSON when only the
                 projectLabel: "/srv/plurnk/alpha",
                 archived: false,
                 filesInScope: true,
-                databaseBytes: 6 * 1024 * 1024,
-                stateBytes: 2 * 1024 * 1024,
                 filesBytes: 15 * 1024 * 1024,
+                extendedBytes: 4 * 1024 * 1024,
+                sessionsBytes: 3 * 1024 * 1024,
+                otherBytes: 1 * 1024 * 1024,
                 totalBytes: 23 * 1024 * 1024,
                 quotaBytes: 20 * 1024 * 1024,
                 percent: 115,
@@ -183,15 +207,30 @@ test("{§storage-quota} StorageReadout emits workspace-scoped JSON when only the
                 updatedAt: "2026-12-01T00:00:00.000Z",
                 sessions: [],
                 topPaths: [],
+                topEntries: [],
             },
         }),
         1,
     );
     assert.notEqual(text, "");
-    const parsed = JSON.parse(text) as { state: string; scope: string; workspace: string; percent: number; largest: Array<{ workspace: string }> };
+    const parsed = JSON.parse(text) as {
+        state: string;
+        scope: string;
+        workspace: string;
+        percent: number;
+        breakdown: Record<string, number>;
+        largest: Array<{ workspace: string }>;
+    };
     assert.equal(parsed.state, "exceeded");
     assert.equal(parsed.scope, "workspace");
     assert.equal(parsed.workspace, "alpha");
     assert.equal(parsed.percent, 115);
+    assert.equal("reclaimableBytes" in parsed, false);
+    assert.deepEqual(parsed.breakdown, {
+        files: 15 * 1024 * 1024,
+        extended: 4 * 1024 * 1024,
+        sessions: 3 * 1024 * 1024,
+        other: 1 * 1024 * 1024,
+    });
     assert.ok(parsed.largest.every((item) => item.workspace === "alpha"));
 });

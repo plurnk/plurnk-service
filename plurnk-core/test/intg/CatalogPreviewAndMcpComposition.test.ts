@@ -284,8 +284,8 @@ test("{§turn-source-resources} {§session-initialization-entry} the turn-0 init
                 );
                 assert.match(
                     program.content,
-                    /^plurnk\.find\(\{"path":"workspace:\/\/\/\*"\}\) \/\/ find shared workspace entries$/mu,
-                    "{§session-initialization-entry}: the workspace survey names shared workspace entries",
+                    /^plurnk\.find\(\{"path":"workspace:\/\/\/\*"\}\) \/\/ find workspace extended storage$/mu,
+                    "{§session-initialization-entry}: the workspace survey names workspace extended storage",
                 );
                 assert.deepEqual(
                     PlurnkParser.parseStatements(program.content, { executors: ["plurnk"] }).items.flatMap((item) =>

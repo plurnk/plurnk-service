@@ -59,7 +59,7 @@ An append-only chat transcript can only be read from start to end; an agent cann
 | Address | Resource |
 |---|---|
 | `src/server.py` | Project file on disk |
-| `workspace:///plan.md` | Shared in-database workspace entry |
+| `workspace:///plan.md` | Cross-session Extended Storage entry |
 | `log:///1/4/2/read` | Observation from loop 1, turn 4, operation 2 |
 | `exec:///sh/ab3d5678#stderr` | Error channel of a background shell stream |
 | `session://tests` | Sibling or child session in the workspace |

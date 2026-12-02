@@ -1258,12 +1258,12 @@ export const executeSlashCommand = async (
                 const breakdown = isRecord(res.breakdown) ? res.breakdown : null;
                 const parts: string[] = [`Storage: ${quotaStr} [${res.state}]`];
                 if (breakdown !== null) {
-                    const dbB = typeof breakdown.databaseBytes === "number" ? breakdown.databaseBytes : 0;
-                    const walB = typeof breakdown.walBytes === "number" ? breakdown.walBytes : 0;
-                    const stateB = typeof breakdown.stateBytes === "number" ? breakdown.stateBytes : 0;
                     const filesB = typeof breakdown.filesBytes === "number" ? breakdown.filesBytes : 0;
+                    const extendedB = typeof breakdown.extendedBytes === "number" ? breakdown.extendedBytes : 0;
+                    const sessionsB = typeof breakdown.sessionsBytes === "number" ? breakdown.sessionsBytes : 0;
+                    const otherB = typeof breakdown.otherBytes === "number" ? breakdown.otherBytes : 0;
                     parts.push(
-                        `DB ${formatBytes(dbB)} · WAL ${formatBytes(walB)} · State ${formatBytes(stateB)} · Files ${formatBytes(filesB)}`,
+                        `Files ${formatBytes(filesB)} · Extended ${formatBytes(extendedB)} · Sessions ${formatBytes(sessionsB)} · Other ${formatBytes(otherB)}`,
                     );
                 }
                 if (typeof res.reclaimableBytes === "number" && res.reclaimableBytes > 0) {

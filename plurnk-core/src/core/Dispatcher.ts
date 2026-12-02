@@ -637,7 +637,12 @@ export default class Dispatcher {
             result = this.#resourceMutations.withMergeFacts(edit, result);
             this.#resourceMutations.settleEdit(edit, result);
         }
-        if ((context.statement.op === "kill" || context.statement.op === "move") && result.status < 300) {
+        if (
+            (context.statement.op === "kill"
+                || context.statement.op === "move"
+                || (context.statement.op === "edit" && (context.statement.body ?? "").length === 0))
+            && result.status < 300
+        ) {
             await this.#noteStorageDeletion?.({ workspaceId: context.workspaceId });
         }
         return { ...execution, result };
@@ -1038,7 +1043,12 @@ export default class Dispatcher {
             result = this.#resourceMutations.withMergeFacts(edit, result);
             this.#resourceMutations.settleEdit(edit, result);
         }
-        if ((statement.op === "kill" || statement.op === "move") && result.status < 300) {
+        if (
+            (statement.op === "kill"
+                || statement.op === "move"
+                || (statement.op === "edit" && (statement.body ?? "").length === 0))
+            && result.status < 300
+        ) {
             await this.#noteStorageDeletion?.({ workspaceId: context.workspaceId });
         }
         return { ...execution, result };

@@ -125,7 +125,7 @@ test("{§storage-quota} storage:/// reads, ## Storage Quota packet gauge, 507 wr
             makeMockResponse('await plurnk.done({"text":"Normal state checked."});'),
             // Turn 2 (pressure state): done immediately so we verify ## Storage Quota is present at pressure.
             makeMockResponse('await plurnk.done({"text":"Pressure gauge observed."});'),
-            // Turn 3 (exceeded state): attempt growing edit (refused 507), inspect storage:///, call plurnk.storage status + reclaim, then propose remove_path + delete_session.
+            // Turn 3 (exceeded state): attempt growing edit (refused 507), inspect storage:///, call plurnk.storage status, and verify removed action='reclaim' is refused 400.
             makeMockResponse([
                 'await plurnk.edit({"path":"notes.txt","content":"more bytes that should be refused under 507"});',
                 'await plurnk.read({"path":"storage:///workspace"});',
@@ -202,6 +202,11 @@ test("{§storage-quota} storage:/// reads, ## Storage Quota packet gauge, 507 wr
         const packet2 = provider.received[1].map(chatMessageText).join("\n");
         assert.ok(packet2.includes("## Storage Quota"), "pressure state includes ## Storage Quota");
         assert.match(packet2, /heavy\/archive\.bin/);
+        const gaugeSection = packet2.slice(packet2.indexOf("## Storage Quota"));
+        assert.match(gaugeSection, /"breakdown":\{"files":\d+,"extended":\d+,"sessions":\d+,"other":\d+\}/u);
+        assert.equal(gaugeSection.includes("reclaimableBytes"), false, "model packet gauge omits internal reclaimableBytes");
+        assert.equal(gaugeSection.includes('"wal"'), false, "model packet gauge omits internal WAL metric");
+        assert.equal(gaugeSection.includes('"database"'), false, "model packet gauge omits internal database metric");
 
         // 3. Exceeded state: reclaim transient WAL first, then set quota slightly below non-reclaimable
         // usedBytes, but ABOVE usedBytes - 512 KiB so deleting archive.bin drops usage cleanly below quota!
@@ -271,9 +276,11 @@ test("{§storage-quota} storage:/// reads, ## Storage Quota packet gauge, 507 wr
         assert.equal(loop3Row?.status, 200, `loop3 status=${loop3Row?.status}; proposals=${resolvedProposalIds.size}; logs=${JSON.stringify(logRows.map((r) => ({ id: r.id, op: r.op, state: r.state, statusRx: r.statusRx, rx: r.rx })))}`);
         assert.ok(resolvedProposalIds.size >= 2, `expected at least 2 host proposals resolved (remove_path + delete_session), got ${resolvedProposalIds.size}`);
 
-        // Verify Turn 3 edit was refused 507 while storage:/// read, plurnk.storage status, reclaim, and Turn 5 edit succeeded!
+        // Verify Turn 3 edit was refused 507, removed action='reclaim' was refused 400, while storage:/// read, plurnk.storage status, and Turn 5 edit succeeded!
         const edit507 = logRows.find((r) => r.op === "edit" && r.statusRx === 507);
         assert.ok(edit507, "growing edit while exceeded was refused with 507");
+        const reclaimRefused = logRows.find((r) => r.statusRx === 400 && JSON.stringify(r.tx).includes("reclaim"));
+        assert.ok(reclaimRefused, "erased plurnk.storage reclaim action is refused with 400");
         const recoveredEdit = logRows.find((r) => r.op === "edit" && r.statusRx === 200);
         assert.ok(recoveredEdit, "growing edit after cleanup succeeded with 200");
 
@@ -332,7 +339,7 @@ test("{§storage-quota} workspace.delete enforces confined vs unconfined file sa
     });
 });
 
-test("{§storage-quota} plurnk.kill on a materialized file reclaims orphaned contents immediately so next-turn edit succeeds without 507, and plurnk.storage reclaim collects orphaned contents in-turn", async () => {
+test("{§storage-quota} plurnk.kill on materialized files and Extended Storage entries reclaims space immediately without 507, and operator reclaimStorage collects orphaned contents", async () => {
     const provider = new Mock({
         contextWindow: 100_000,
         responses: [
@@ -342,10 +349,12 @@ test("{§storage-quota} plurnk.kill on a materialized file reclaims orphaned con
             makeMockResponse('await plurnk.edit({"path":"summary.md","text":"QUOTA-RECOVERED-42\\n"});'),
             // Loop 1 Turn 3: finish cleanly.
             makeMockResponse('await plurnk.done({"text":"Recovered cleanly."});'),
-            // Loop 2 Turn 1: verify plurnk.storage({ action: "reclaim" }) executes outside ContentUse.read and collects orphaned contents!
-            makeMockResponse('await plurnk.storage({"action":"reclaim"});'),
-            // Loop 2 Turn 2: finish Loop 2 cleanly.
-            makeMockResponse('await plurnk.done({"text":"Reclaimed."});'),
+            // Loop 2 Turn 1: delete the heavy Extended Storage entry surfaced in ## Storage Quota.
+            makeMockResponse('await plurnk.kill({"path":"workspace:///huge-notes.md"});'),
+            // Loop 2 Turn 2: immediately create after-extended-kill.md — MUST succeed 200 without 507!
+            makeMockResponse('await plurnk.edit({"path":"after-extended-kill.md","text":"EXTENDED-RECOVERED\\n"});'),
+            // Loop 2 Turn 3: finish Loop 2 cleanly.
+            makeMockResponse('await plurnk.done({"text":"Extended storage cleared."});'),
         ],
     });
 
@@ -421,8 +430,59 @@ test("{§storage-quota} plurnk.kill on a materialized file reclaims orphaned con
         const turn2Packet = provider.received[1].map(chatMessageText).join("\n");
         assert.equal(turn2Packet.includes('"state":"exceeded"'), false, `Turn 2 packet falsely reported exceeded:\n${turn2Packet}`);
 
-        // Also seed an orphaned row directly in `contents` and verify a live model turn calling
-        // `plurnk.storage({ action: "reclaim" })` actually collects it (never skipped by ContentUse.read!).
+        // 2. Seed a large Extended Storage entry (`workspace:///huge-notes.md`), trigger exceeded state,
+        // verify it appears as kind="entry" in ## Storage Quota, and verify plurnk.kill frees space immediately.
+        const hugeNotesBody = "m".repeat(512 * 1024);
+        await db.crud_publish_entry.get({
+            workspace_id: ws.workspaceId,
+            scheme: "workspace",
+            authority: "",
+            pathname: "/huge-notes.md",
+            attributes: null,
+            default_channel: "body",
+            output: 0,
+            synced_sig: null,
+            create_only: 0,
+            channels: JSON.stringify({
+                body: {
+                    content: hugeNotesBody,
+                    mimetype: "text/markdown",
+                    weight: 100,
+                    content_hash: contentHash(hugeNotesBody),
+                    state: "static",
+                    producer_result: null,
+                },
+            }),
+        });
+        const extBaseline = await daemon.reclaimStorage();
+        const extQuota = extBaseline.bytesAfter - 128 * 1024;
+        assert.ok(extQuota > extBaseline.bytesAfter - 512 * 1024);
+        process.env.PLURNK_SERVICE_STORAGE_QUOTA_BYTES = String(extQuota);
+        const preExtStatus = await daemon.storageStatus({ workspaceId: ws.workspaceId, refresh: true });
+        assert.equal(preExtStatus.state, "exceeded");
+        assert.ok(preExtStatus.largest.some((item) => item.kind === "entry" && item.path === "workspace:///huge-notes.md"));
+
+        const extLoop = await daemon.runLoop({
+            workspaceId: ws.workspaceId,
+            sessionId: main.sessionId,
+            prompt: "Clear workspace:///huge-notes.md and create after-extended-kill.md.",
+        });
+        await waitForDb(
+            () => daemon.listSessionLoops({ workspaceId: ws.workspaceId, sessionId: main.sessionId }),
+            (rows) => rows.some((r) => r.id === extLoop.loopId && r.status === 200),
+            { timeoutMs: 10_000 },
+        );
+        const extTurn1Packet = provider.received[3].map(chatMessageText).join("\n");
+        assert.ok(extTurn1Packet.includes('"kind":"entry"'), `expected kind=entry in packet:\n${extTurn1Packet}`);
+        assert.ok(extTurn1Packet.includes("workspace:///huge-notes.md"));
+        const extLogs = await daemon.readLog({ workspaceId: ws.workspaceId, sessionId: main.sessionId, loopId: extLoop.loopId });
+        assert.equal(extLogs.some((r) => r.statusRx === 507), false, `unexpected 507 after Extended Storage kill: ${JSON.stringify(extLogs.filter((r) => r.statusRx === 507))}`);
+        assert.ok(extLogs.some((r) => r.op === "kill" && r.statusRx === 200));
+        assert.ok(extLogs.some((r) => r.op === "edit" && r.statusRx === 200));
+
+        // 3. Seed an orphaned row directly in `contents` and verify operator `daemon.reclaimStorage()`
+        // collects it and returns a validated ServiceStorageReclaimResult without WAL internals.
+        process.env.PLURNK_SERVICE_STORAGE_QUOTA_BYTES = "-1";
         const orphanBody = "z".repeat(256 * 1024);
         const orphanHash = contentHash(orphanBody);
         await db.crud_publish_entry.get({
@@ -455,26 +515,9 @@ test("{§storage-quota} plurnk.kill on a materialized file reclaims orphaned con
         assert.ok(orphanEntry !== undefined);
         await db.crud_delete_entry.run({ entry_id: orphanEntry.id });
 
-        // Disable auto-reclaim on pressure so PacketBuilder does not preemptively sweep the orphan
-        // before Turn 1 executes plurnk.storage({ action: "reclaim" }).
-        process.env.PLURNK_SERVICE_STORAGE_QUOTA_BYTES = "-1";
-        const reclaimLoop = await daemon.runLoop({
-            workspaceId: ws.workspaceId,
-            sessionId: main.sessionId,
-            prompt: "Run reclaim now.",
-        });
-        await waitForDb(
-            () => daemon.listSessionLoops({ workspaceId: ws.workspaceId, sessionId: main.sessionId }),
-            (rows) => rows.some((r) => r.id === reclaimLoop.loopId && r.status === 200),
-            { timeoutMs: 10_000 },
-        );
-        const reclaimLogs = await daemon.readLog({ workspaceId: ws.workspaceId, sessionId: main.sessionId, loopId: reclaimLoop.loopId });
-        const reclaimRead = reclaimLogs.find((r) => r.op === "read" && r.scheme === "exec" && r.statusRx === 200);
-        assert.ok(reclaimRead !== undefined, `expected exec read row: ${JSON.stringify(reclaimLogs)}`);
-        const rxRecord = reclaimRead.rx as { content?: string };
-        assert.equal(typeof rxRecord.content, "string");
-        const parsedReclaim = JSON.parse(rxRecord.content!) as { collectedContents: number; reclaimedPages: number };
-        assert.ok(parsedReclaim.collectedContents >= 1, `expected plurnk.storage reclaim to collect orphaned content, got ${JSON.stringify(parsedReclaim)}`);
-        assert.ok(parsedReclaim.reclaimedPages >= 1, `expected plurnk.storage reclaim to vacuum freed pages, got ${JSON.stringify(parsedReclaim)}`);
+        const operatorReclaim = await daemon.reclaimStorage();
+        Validator.assertServiceStorageReclaimResult(operatorReclaim);
+        assert.ok(operatorReclaim.collectedContents >= 1, `expected operator reclaimStorage to collect orphaned content, got ${JSON.stringify(operatorReclaim)}`);
+        assert.ok(operatorReclaim.reclaimedPages >= 1, `expected operator reclaimStorage to vacuum freed pages, got ${JSON.stringify(operatorReclaim)}`);
     });
 });

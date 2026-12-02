@@ -11,6 +11,7 @@ import {
     type StorageBreakdown,
     type StorageChangedNotification,
     type StorageConsumerItem,
+    type StorageExtendedEntry,
     type StoragePathEntry,
     type StorageQuotaScope,
     type StorageQuotaState,
@@ -24,6 +25,7 @@ import { lstat, readdir, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import type { Db } from "../core/Db.ts";
 import type HostPaths from "../core/HostPaths.ts";
+import { renderAddress } from "../core/plurnk-uri.ts";
 import ProjectRootPolicy from "../core/ProjectRootPolicy.ts";
 import Results, { OperationFailureError } from "../core/results.ts";
 import WorkspaceConfig from "../core/WorkspaceConfig.ts";
@@ -68,6 +70,27 @@ interface WorkspaceRow {
     readonly storage_key: string | null;
     readonly updated_at: string;
     readonly db_bytes: number;
+    readonly extended_bytes: number;
+    readonly sessions_bytes: number;
+}
+
+interface DaemonBucketsRow {
+    readonly extended_bytes: number;
+    readonly sessions_bytes: number;
+}
+
+interface ExtendedEntryRow {
+    readonly scheme: string;
+    readonly authority: string;
+    readonly pathname: string;
+    readonly updated_at: string;
+    readonly bytes: number;
+}
+
+interface MeasuredStorage {
+    readonly status: ServiceStorageStatus;
+    readonly freelistBytes: number;
+    readonly walBytes: number;
 }
 
 interface SessionRow {
@@ -340,7 +363,6 @@ export const storageQuotaExceededProblem = (args: {
     readonly usedBytes: number;
     readonly quotaBytes: number;
     readonly percent: number;
-    readonly reclaimableBytes: number;
     readonly workspaceId?: number;
     readonly workspaceName?: string;
     readonly operation?: string;
@@ -358,10 +380,9 @@ export const storageQuotaExceededProblem = (args: {
             usedBytes: args.usedBytes,
             quotaBytes: args.quotaBytes,
             percent: args.percent,
-            reclaimableBytes: args.reclaimableBytes,
             ...(args.workspaceId === undefined ? {} : { workspaceId: args.workspaceId }),
             ...(args.operation === undefined ? {} : { operation: args.operation }),
-            recovery: "Inspect `storage:///` or `storage:///workspace`, reclaim free space, remove unused workspace files, or delete idle sessions or workspaces.",
+            recovery: "Inspect `storage:///` or `storage:///workspace`, remove or trim Extended Storage entries (`workspace:///`, `session://`), remove unused project files, or delete idle sessions or workspaces.",
             retryable: false,
         },
         { title: "Storage Quota Exceeded" },
@@ -579,7 +600,7 @@ export default class StorageAccounting {
         readonly workspaceId?: number;
         readonly refresh?: boolean;
         readonly env?: NodeJS.ProcessEnv;
-    } = {}): Promise<ServiceStorageStatus> {
+    } = {}): Promise<MeasuredStorage> {
         const env = options.env ?? process.env;
         const refresh = options.refresh === true;
         const policy = storagePolicy(env);
@@ -594,7 +615,10 @@ export default class StorageAccounting {
         const seenInodes = new Set<string>(dbMetrics.dbInodes);
         const { totalStateBytes, perStorageKeyBytes } = await this.#measureStateDir(seenInodes, env);
 
-        const workspaceRows = await this.#db.storage_workspaces.all<WorkspaceRow>({});
+        const [workspaceRows, daemonBuckets] = await Promise.all([
+            this.#db.storage_workspaces.all<WorkspaceRow>({}),
+            this.#db.storage_daemon_buckets.get<DaemonBucketsRow>({}),
+        ]);
         const workspaceSummaries: WorkspaceStorageSummary[] = [];
         const fsScansByWorkspaceId = new Map<number, WorkspaceFsScan>();
         const inScopeResolvedRoots = new Set<string>();
@@ -633,7 +657,11 @@ export default class StorageAccounting {
 
             const wsStateBytes = row.storage_key !== null ? (perStorageKeyBytes.get(row.storage_key) ?? 0) : 0;
             const wsDbBytes = Math.max(0, row.db_bytes || 0);
-            const wsTotalBytes = wsDbBytes + wsStateBytes + (filesInScope ? wsFilesBytes : 0);
+            const wsNonFileBytes = wsDbBytes + wsStateBytes;
+            const wsExtendedBytes = Math.min(Math.max(0, row.extended_bytes || 0), wsNonFileBytes);
+            const wsSessionsBytes = Math.min(Math.max(0, row.sessions_bytes || 0), Math.max(0, wsNonFileBytes - wsExtendedBytes));
+            const wsOtherBytes = Math.max(0, wsNonFileBytes - wsExtendedBytes - wsSessionsBytes);
+            const wsTotalBytes = wsNonFileBytes + (filesInScope ? wsFilesBytes : 0);
             const wsQuotaBytes = await this.#effectiveWorkspaceQuota(row.id, env);
             const wsClass = classifyStorageState(wsTotalBytes, wsQuotaBytes, policy.pressureThreshold);
 
@@ -646,8 +674,9 @@ export default class StorageAccounting {
                 updatedAt: row.updated_at,
                 filesInScope,
                 filesBytes: wsFilesBytes,
-                databaseBytes: wsDbBytes,
-                stateBytes: wsStateBytes,
+                extendedBytes: wsExtendedBytes,
+                sessionsBytes: wsSessionsBytes,
+                otherBytes: wsOtherBytes,
                 totalBytes: wsTotalBytes,
                 quotaBytes: wsQuotaBytes,
                 state: wsClass.state,
@@ -665,31 +694,41 @@ export default class StorageAccounting {
             }
         }
 
-        const breakdown: StorageBreakdown = {
-            databaseBytes: dbMetrics.databaseBytes,
-            freelistBytes: dbMetrics.freelistBytes,
-            walBytes: dbMetrics.walBytes,
-            stateBytes: totalStateBytes,
-            filesBytes,
-        };
         const usedBytes =
-            breakdown.databaseBytes
-            + breakdown.freelistBytes
-            + breakdown.walBytes
-            + breakdown.stateBytes
-            + breakdown.filesBytes;
+            dbMetrics.databaseBytes
+            + dbMetrics.freelistBytes
+            + dbMetrics.walBytes
+            + totalStateBytes
+            + filesBytes;
+        const nonFileBytes = Math.max(0, usedBytes - filesBytes);
+        const extendedBytes = Math.min(Math.max(0, daemonBuckets?.extended_bytes ?? 0), nonFileBytes);
+        const sessionsBytes = Math.min(Math.max(0, daemonBuckets?.sessions_bytes ?? 0), Math.max(0, nonFileBytes - extendedBytes));
+        const otherBytes = Math.max(0, nonFileBytes - extendedBytes - sessionsBytes);
+        const breakdown: StorageBreakdown = {
+            filesBytes,
+            extendedBytes,
+            sessionsBytes,
+            otherBytes,
+        };
         const quotaBytes = policy.quotaBytes > 0 ? policy.quotaBytes : null;
         const { state, percent } = classifyStorageState(usedBytes, quotaBytes, policy.pressureThreshold);
-        const reclaimableBytes = breakdown.freelistBytes + (breakdown.walBytes > WAL_AUTO_RECLAIM_BYTES ? breakdown.walBytes : 0);
+        const reclaimableBytes = dbMetrics.freelistBytes + (dbMetrics.walBytes > WAL_AUTO_RECLAIM_BYTES ? dbMetrics.walBytes : 0);
 
         let workspaceDetail: WorkspaceStorageDetail | undefined;
         let activeSessions: SessionStorageSummary[] = [];
+        let activeTopEntries: StorageExtendedEntry[] = [];
         if (options.workspaceId !== undefined) {
             const summary = workspaceSummaries.find((w) => w.id === options.workspaceId);
             if (summary !== undefined) {
-                const sessionRows = await this.#db.storage_workspace_sessions.all<SessionRow>({
-                    workspace_id: options.workspaceId,
-                });
+                const [sessionRows, entryRows] = await Promise.all([
+                    this.#db.storage_workspace_sessions.all<SessionRow>({
+                        workspace_id: options.workspaceId,
+                    }),
+                    this.#db.storage_workspace_extended_entries.all<ExtendedEntryRow>({
+                        workspace_id: options.workspaceId,
+                        limit: TOP_PATHS_LIMIT,
+                    }),
+                ]);
                 activeSessions = sessionRows.map((s) => ({
                     id: s.id,
                     name: s.name,
@@ -700,18 +739,27 @@ export default class StorageAccounting {
                     totalBytes: Math.max(0, s.total_bytes || 0),
                     updatedAt: s.updated_at,
                 }));
+                activeTopEntries = entryRows
+                    .filter((e) => (e.bytes || 0) > 0)
+                    .map((e) => ({
+                        path: renderAddress({ scheme: e.scheme, authority: e.authority, pathname: e.pathname }),
+                        bytes: Math.max(0, e.bytes || 0),
+                        updatedAt: e.updated_at,
+                    }));
                 const fsScan = fsScansByWorkspaceId.get(options.workspaceId);
                 workspaceDetail = {
                     ...summary,
                     topPaths: [...(fsScan?.topPaths ?? [])],
+                    topEntries: activeTopEntries,
                     sessions: activeSessions,
                 };
             }
         }
 
         // Build ranked largest consumers.
-        // Cross-workspace privacy invariant: when scoped to a workspaceId, expose file paths & sessions
-        // ONLY for that active workspace, and represent other workspaces solely as workspace-level rows.
+        // Cross-workspace privacy invariant: when scoped to a workspaceId, expose file paths,
+        // Extended Storage entries, and sessions ONLY for that active workspace, and represent
+        // other workspaces solely as workspace-level rows.
         const candidates: StorageConsumerItem[] = [];
         if (workspaceDetail !== undefined) {
             if (workspaceDetail.filesInScope) {
@@ -725,6 +773,16 @@ export default class StorageAccounting {
                         modifiedAt: entry.modifiedAt,
                     });
                 }
+            }
+            for (const entry of activeTopEntries) {
+                candidates.push({
+                    kind: "entry",
+                    workspaceId: workspaceDetail.id,
+                    workspace: workspaceDetail.name,
+                    path: entry.path,
+                    bytes: entry.bytes,
+                    updatedAt: entry.updatedAt,
+                });
             }
             for (const sess of activeSessions) {
                 const sessionBytes = sess.exclusiveBytes > 0 ? sess.exclusiveBytes : sess.totalBytes;
@@ -772,7 +830,7 @@ export default class StorageAccounting {
 
         const sortedWorkspaces = workspaceSummaries.toSorted((a, b) => b.totalBytes - a.totalBytes || a.id - b.id);
 
-        return Validator.assertServiceStorageStatus({
+        const status = Validator.assertServiceStorageStatus({
             state,
             scope: policy.scope,
             quotaBytes,
@@ -787,6 +845,12 @@ export default class StorageAccounting {
             ...(workspaceDetail === undefined ? {} : { workspace: workspaceDetail }),
             measuredAt: new Date().toISOString(),
         });
+
+        return {
+            status,
+            freelistBytes: dbMetrics.freelistBytes,
+            walBytes: dbMetrics.walBytes,
+        };
     }
 
     #maybeEmitChange(status: ServiceStorageStatus, force = false): void {
@@ -866,24 +930,24 @@ export default class StorageAccounting {
         await this.#syncSqliteLimitsIfChanged(options.env ?? process.env);
         let measured = await this.#measure(options);
         const exceeded =
-            measured.state === "exceeded"
-            || measured.workspace?.state === "exceeded";
+            measured.status.state === "exceeded"
+            || measured.status.workspace?.state === "exceeded";
         const pressured =
             exceeded
-            || measured.state === "pressure"
-            || measured.workspace?.state === "pressure";
+            || measured.status.state === "pressure"
+            || measured.status.workspace?.state === "pressure";
         if (
             options.autoReclaimOnPressure !== false
             && pressured
-            && (measured.breakdown.freelistBytes > 0 || measured.breakdown.walBytes > WAL_AUTO_RECLAIM_BYTES || this.#pendingContentCollection)
+            && (measured.freelistBytes > 0 || measured.walBytes > WAL_AUTO_RECLAIM_BYTES || this.#pendingContentCollection)
         ) {
             const ran = await this.#coalescedAutoReclaim(exceeded || this.#pendingContentCollection);
             if (ran) {
                 measured = await this.#measure({ ...options, refresh: true });
             }
         }
-        this.#maybeEmitChange(measured, false);
-        return measured;
+        this.#maybeEmitChange(measured.status, false);
+        return measured.status;
     }
 
     async reclaim(): Promise<ServiceStorageReclaimResult> {
@@ -906,25 +970,23 @@ export default class StorageAccounting {
         }
         this.#fsCache.clear();
         const after = await this.#measure({ refresh: true });
-        this.#maybeEmitChange(after, true);
+        this.#maybeEmitChange(after.status, true);
         return Validator.assertServiceStorageReclaimResult({
-            bytesBefore: before.usedBytes,
-            bytesAfter: after.usedBytes,
-            reclaimedBytes: Math.max(0, before.usedBytes - after.usedBytes),
+            bytesBefore: before.status.usedBytes,
+            bytesAfter: after.status.usedBytes,
+            reclaimedBytes: Math.max(0, before.status.usedBytes - after.status.usedBytes),
             retiredPackets: report.retiredPackets,
             retiredResponses: report.retiredResponses,
             collectedItems: report.collectedItems,
             collectedDerivations: report.collectedDerivations,
             collectedContents: report.collectedContents,
             reclaimedPages: report.reclaimedPages,
-            walBytesBefore: before.breakdown.walBytes,
-            walBytesAfter: after.breakdown.walBytes,
-            status: after,
+            status: after.status,
         });
     }
 
     async collectAfterDeletion(workspaceId?: number, bytesBefore?: number): Promise<{ readonly reclaimedBytes: number; readonly status: ServiceStorageStatus }> {
-        const beforeBytes = bytesBefore ?? (await this.#measure({ refresh: true })).usedBytes;
+        const beforeBytes = bytesBefore ?? (await this.#measure({ refresh: true })).status.usedBytes;
         const retention = this.#retention();
         if (retention !== null) {
             await retention.collectAndReclaim({
@@ -935,10 +997,10 @@ export default class StorageAccounting {
         }
         this.#fsCache.clear();
         const after = await this.#measure({ workspaceId, refresh: true });
-        this.#maybeEmitChange(after, true);
+        this.#maybeEmitChange(after.status, true);
         return {
-            reclaimedBytes: Math.max(0, beforeBytes - after.usedBytes),
-            status: after,
+            reclaimedBytes: Math.max(0, beforeBytes - after.status.usedBytes),
+            status: after.status,
         };
     }
 
@@ -962,36 +1024,34 @@ export default class StorageAccounting {
             && s.workspace.quotaBytes !== null
             && (s.workspace.totalBytes >= s.workspace.quotaBytes || s.workspace.totalBytes + delta > s.workspace.quotaBytes);
 
-        if (!exceedsDaemon(measured) && !exceedsWorkspace(measured)) {
-            this.#maybeEmitChange(measured, false);
+        if (!exceedsDaemon(measured.status) && !exceedsWorkspace(measured.status)) {
+            this.#maybeEmitChange(measured.status, false);
             return null;
         }
 
         // Trigger one emergency auto-reclaim pass before refusing with 507.
-        if (measured.breakdown.freelistBytes > 0 || measured.breakdown.walBytes > WAL_AUTO_RECLAIM_BYTES || this.#retention() !== null) {
+        if (measured.freelistBytes > 0 || measured.walBytes > WAL_AUTO_RECLAIM_BYTES || this.#retention() !== null) {
             await this.#coalescedAutoReclaim(true);
             measured = await this.#measure({ workspaceId: check.workspaceId, refresh: true });
         }
-        this.#maybeEmitChange(measured, false);
+        this.#maybeEmitChange(measured.status, false);
 
-        if (exceedsDaemon(measured) && measured.quotaBytes !== null) {
+        if (exceedsDaemon(measured.status) && measured.status.quotaBytes !== null) {
             return storageQuotaExceededProblem({
-                usedBytes: measured.usedBytes,
-                quotaBytes: measured.quotaBytes,
-                percent: measured.percent ?? 100,
-                reclaimableBytes: measured.reclaimableBytes,
+                usedBytes: measured.status.usedBytes,
+                quotaBytes: measured.status.quotaBytes,
+                percent: measured.status.percent ?? 100,
                 ...(check.workspaceId === undefined ? {} : { workspaceId: check.workspaceId }),
                 operation: check.operation,
             });
         }
-        if (exceedsWorkspace(measured) && measured.workspace !== undefined && measured.workspace.quotaBytes !== null) {
+        if (exceedsWorkspace(measured.status) && measured.status.workspace !== undefined && measured.status.workspace.quotaBytes !== null) {
             return storageQuotaExceededProblem({
-                usedBytes: measured.workspace.totalBytes,
-                quotaBytes: measured.workspace.quotaBytes,
-                percent: measured.workspace.percent ?? 100,
-                reclaimableBytes: measured.reclaimableBytes,
-                workspaceId: measured.workspace.id,
-                workspaceName: measured.workspace.name,
+                usedBytes: measured.status.workspace.totalBytes,
+                quotaBytes: measured.status.workspace.quotaBytes,
+                percent: measured.status.workspace.percent ?? 100,
+                workspaceId: measured.status.workspace.id,
+                workspaceName: measured.status.workspace.name,
                 operation: check.operation,
             });
         }

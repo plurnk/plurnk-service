@@ -1561,7 +1561,6 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
             storagePort: {
                 db: this.#db,
                 storageStatus: (args) => this.storageStatus(args),
-                reclaimStorage: () => this.reclaimStorage(),
                 deleteSession: (args) => this.deleteSession(args),
                 deleteWorkspace: (args) => this.deleteWorkspace(args),
                 invalidateWorkspaceFs: (projectRoot) => this.#storageAccounting.invalidateWorkspaceFs(projectRoot),

@@ -1482,11 +1482,10 @@ describe("{§acp-action-binding} plurnk-acp actions & options", { concurrency: t
                 percent: 85,
                 reclaimableBytes: 512_000,
                 breakdown: {
-                    databaseBytes: 4_000_000,
-                    freelistBytes: 512_000,
-                    walBytes: 500_000,
-                    stateBytes: 1_000_000,
                     filesBytes: 3_000_000,
+                    extendedBytes: 1_500_000,
+                    sessionsBytes: 2_500_000,
+                    otherBytes: 1_500_000,
                 },
                 workspaces: [],
                 largest: [],
@@ -1504,8 +1503,6 @@ describe("{§acp-action-binding} plurnk-acp actions & options", { concurrency: t
                 collectedDerivations: 0,
                 collectedContents: 3,
                 reclaimedPages: 128,
-                walBytesBefore: 500_000,
-                walBytesAfter: 0,
                 status: { ...storageStatusPayload, state: "normal", usedBytes: 7_900_000, percent: 79, reclaimableBytes: 0 },
             });
             h.port.deleteWorkspace = async (args) => {
@@ -1555,6 +1552,9 @@ describe("{§acp-action-binding} plurnk-acp actions & options", { concurrency: t
                     prompt: [{ type: "text", text: "/storage" }],
                 });
                 await waitFor(() => chunks.some((t) => t.includes("Storage:") && t.includes("[pressure]")));
+                const storageText = chunks.join("");
+                assert.match(storageText, /Files .* · Extended .* · Sessions .* · Other /u);
+                assert.equal(storageText.includes("WAL"), false);
 
                 chunks.length = 0;
                 await ctx.request(methods.agent.session.prompt, {

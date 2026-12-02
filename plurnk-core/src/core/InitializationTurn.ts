@@ -218,13 +218,13 @@ export default class InitializationTurn {
                 position: UNKNOWN_POSITION,
             },
             {
-                op: "find", aside: "find shared workspace entries",
+                op: "find", aside: "find workspace extended storage",
                 target: { kind: "url", raw: "workspace:///*", scheme: "workspace", username: null, password: null, hostname: null, port: null, pathname: "/*", query: null, fragment: null },
                 headers: null,
                 matcher: null, body: null, lineMarker: null, position: UNKNOWN_POSITION,
             },
             {
-                op: "find", aside: "find session entries",
+                op: "find", aside: "find session extended storage",
                 target: { kind: "url", raw: `session://${sessionName}/*`, scheme: "session", username: null, password: null, hostname: sessionName, port: null, pathname: "/*", query: null, fragment: null },
                 headers: null,
                 matcher: null, body: null, lineMarker: null, position: UNKNOWN_POSITION,

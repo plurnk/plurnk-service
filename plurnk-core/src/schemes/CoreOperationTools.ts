@@ -67,7 +67,7 @@ const CORE_OPERATION_SPECS: readonly CoreOperationToolSpec[] = [
             additionalProperties: false,
             required: ["path"],
             properties: {
-                path: { type: "string", minLength: 1, description: "Project path, URI, or glob/extglob (e.g. \"*\" or \"src/**/*.ts\"; `workspace:///` and `session://<name>/` are in-database URIs)." },
+                path: { type: "string", minLength: 1, description: "Project path, URI, or glob/extglob (e.g. \"*\" or \"src/**/*.ts\"; `workspace:///` and `session://<name>/` are internal Extended Storage URIs)." },
                 range: { type: "string", description: "Result page range (e.g. \"1,50\" or \"1,-1\")." },
                 pattern: { type: "string", description: "Content matcher (see skill://plurnk/pattern.md)." },
                 headers: HEADERS_SCHEMA,
@@ -87,7 +87,7 @@ const CORE_OPERATION_SPECS: readonly CoreOperationToolSpec[] = [
             additionalProperties: false,
             required: ["path"],
             properties: {
-                path: { type: "string", minLength: 1, description: "Project path, URI, or glob/extglob (append `#channel` for non-default channels; `workspace:///` and `session://<name>/` are in-database URIs)." },
+                path: { type: "string", minLength: 1, description: "Project path, URI, or glob/extglob (append `#channel` for non-default channels; `workspace:///` and `session://<name>/` are internal Extended Storage URIs)." },
                 range: { type: "string", description: "Source line or character range (e.g. \"1,100\", \"-50,-1\", \"1,-1\", \"@a1b2c,@d3e4f\"); bounds the source slice before any `pattern` filter." },
                 pattern: { type: "string", description: "Select only matching lines or nodes (see skill://plurnk/pattern.md)." },
                 headers: HEADERS_SCHEMA,
@@ -108,7 +108,7 @@ const CORE_OPERATION_SPECS: readonly CoreOperationToolSpec[] = [
             additionalProperties: false,
             required: ["path"],
             properties: {
-                path: { type: "string", minLength: 1, description: "Project path, in-database URI (`workspace:///...` or `session://<name>/...`), or glob/extglob." },
+                path: { type: "string", minLength: 1, description: "Project path, internal Extended Storage URI (`workspace:///...` or `session://<name>/...`), or glob/extglob." },
                 range: {
                     type: "string",
                     description: "1-based inclusive line or Unicode code-point column scope: `@a1b2c` or `42` (replace that single line, from read's `1<@a1b2c>` prefix on editable entries or 1-based line number); `@a1b2c,@d3e4f` or `42,50` (inclusive line span — replaces both boundary lines and everything between; `1,-1` replaces the whole entry); `@a1b2c,5,@a1b2c,8` or `42,5,42,8` (column span [SC, EC), e.g. `bar` in `foo bar baz`); `@a1b2c,1,@a1b2c,1` or `42,1,42,1` (zero-width whole-line insert before that line); `0` / `-1` (insert line(s) before first / after last line; trailing newline optional).",
