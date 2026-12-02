@@ -423,6 +423,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
             storageStatus: (args) => this.#storageAccounting.status(args),
             storageInvalidateFs: (projectRoot) => this.#storageAccounting.invalidateWorkspaceFs(projectRoot),
             checkStorageAdmission: (args) => this.#storageAccounting.checkWriteAdmission(args),
+            noteStorageDeletion: (args) => this.#storageAccounting.noteContentDeletion(args),
             streamEventNotify: (workspaceId, event) => this.notifyStreamEvent(workspaceId, event),
             operationSettledNotify: (workspaceId, logEntryId) => this.#drains.operationSettled(workspaceId, logEntryId),
             reasoningEventNotify: (workspaceId, event) => this.notifyReasoningEvent(workspaceId, event),

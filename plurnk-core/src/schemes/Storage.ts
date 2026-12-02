@@ -79,7 +79,8 @@ export default class StorageScheme extends CoreSchemeAdapterBase implements Core
         const core = this.coreContext(ctx);
         const bound = this.storageStatusReader();
         if (bound !== undefined) {
-            return bound({ workspaceId: core.workspaceId, refresh: true });
+            // {§storage-quota}: storage:/// is a pure read-only zero-DB-write inspection surface.
+            return bound({ workspaceId: core.workspaceId, refresh: true, autoReclaimOnPressure: false });
         }
         const fallback = new StorageAccounting({
             db: core.db,

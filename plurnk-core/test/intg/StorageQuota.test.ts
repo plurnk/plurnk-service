@@ -1,18 +1,23 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { access, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Problems, Validator, type ProblemDetails, type ServiceStorageStatus } from "@plurnk/plurnk-contracts";
 import { PlurnkParser } from "@plurnk/plurnk-parser";
 import { Mock, chatMessageText } from "@plurnk/plurnk-providers";
 import type { Db } from "../../src/core/Db.ts";
+import { contentHash } from "../../src/core/content-hash.ts";
 import HostPaths from "../../src/core/HostPaths.ts";
 import Daemon from "../../src/server/Daemon.ts";
 import { makeMockResponse } from "./_mock.ts";
 import { openMigrated } from "./_db.ts";
 import { waitForDb } from "./_rpc.ts";
 import { DEFAULT_MIMETYPES } from "./_scheme.ts";
+
+const execFileAsync = promisify(execFile);
 
 const exists = async (path: string): Promise<boolean> => {
     try {
@@ -324,5 +329,152 @@ test("{§storage-quota} workspace.delete enforces confined vs unconfined file sa
         const missingErr = await problemOf(daemon.deleteWorkspace({ workspaceId: wsUnconfined.workspaceId }));
         assert.equal(missingErr.status, 404);
         off();
+    });
+});
+
+test("{§storage-quota} plurnk.kill on a materialized file reclaims orphaned contents immediately so next-turn edit succeeds without 507, and plurnk.storage reclaim collects orphaned contents in-turn", async () => {
+    const provider = new Mock({
+        contextWindow: 100_000,
+        responses: [
+            // Loop 1 Turn 1: delete the committed 1 MiB textual file via plurnk.kill (orphaning its DB content row).
+            makeMockResponse('await plurnk.kill({"path":"archive/rockford-2025-export.bin"});'),
+            // Loop 1 Turn 2: immediately create summary.md — MUST succeed 200 without a spurious 507 or reclaim round-trip!
+            makeMockResponse('await plurnk.edit({"path":"summary.md","text":"QUOTA-RECOVERED-42\\n"});'),
+            // Loop 1 Turn 3: finish cleanly.
+            makeMockResponse('await plurnk.done({"text":"Recovered cleanly."});'),
+            // Loop 2 Turn 1: verify plurnk.storage({ action: "reclaim" }) executes outside ContentUse.read and collects orphaned contents!
+            makeMockResponse('await plurnk.storage({"action":"reclaim"});'),
+            // Loop 2 Turn 2: finish Loop 2 cleanly.
+            makeMockResponse('await plurnk.done({"text":"Reclaimed."});'),
+        ],
+    });
+
+    await withFileDaemon({
+        provider,
+        env: {
+            PLURNK_SERVICE_PROPOSALS: "accept",
+        },
+    }, async ({ daemon, db, confinedBase }) => {
+        const wsDir = join(confinedBase, "rockford");
+        await mkdir(join(wsDir, "archive"), { recursive: true });
+        await writeFile(join(wsDir, "notes.md"), "# Notes\n");
+        // Write a 1 MiB UTF-8 file committed to git so it materializes into SQLite `contents` AND
+        // triggers a 1 MiB `#patch` on `plurnk.kill`, mirroring #1621 exactly.
+        const payload = "0123456789abcdef\n".repeat(64 * 1024);
+        await writeFile(join(wsDir, "archive", "rockford-2025-export.bin"), payload);
+        await execFileAsync("git", ["init", "-q", wsDir]);
+        await execFileAsync("git", ["-C", wsDir, "config", "user.name", "Test"]);
+        await execFileAsync("git", ["-C", wsDir, "config", "user.email", "test@example.com"]);
+        await execFileAsync("git", ["-C", wsDir, "add", "."]);
+        await execFileAsync("git", ["-C", wsDir, "commit", "-q", "-m", "init"]);
+
+        const ws = await daemon.createWorkspace({ name: "rockford", projectRoot: wsDir });
+        await daemon.registerSessionOwner(ws.workspaceId, { address: "acp://operator", interactive: true, tools: ["request_approval"] });
+        const main = await daemon.createSession({ workspaceId: ws.workspaceId, name: "main", owner: "acp://operator" });
+
+        // Warm file membership so archive/rockford-2025-export.bin is materialized in `entries` + `contents`.
+        const warmParsed = PlurnkParser.parseStatements('await plurnk.find({"path":"archive/**"});');
+        const warmStatements = warmParsed.items
+            .filter((item): item is Extract<typeof item, { kind: "statement" }> => item.kind === "statement")
+            .map((item) => item.statement);
+        const warmRes = await daemon.dispatchClientAction({
+            workspaceId: ws.workspaceId,
+            actor: "acp://operator",
+            contextSessionId: main.sessionId,
+            statements: warmStatements,
+        });
+        assert.equal(warmRes[0]?.status, 200);
+
+        // Set quota ~512 KiB below current (files + DB): deleting the 1 MiB file frees 1 MiB on disk
+        // AND orphans 1 MiB in `contents` while adding a 1 MiB delete `#patch`, so staying under quota
+        // REQUIRES collecting the orphaned 1 MiB `contents` row immediately!
+        const baseline = await daemon.reclaimStorage();
+        const tightQuota = baseline.bytesAfter - 512 * 1024;
+        assert.ok(tightQuota > baseline.bytesAfter - 1024 * 1024);
+        process.env.PLURNK_SERVICE_STORAGE_QUOTA_BYTES = String(tightQuota);
+
+        // Observe exceeded state so quota gauge is armed, then run the loop.
+        const preStatus = await daemon.storageStatus({ workspaceId: ws.workspaceId, refresh: true });
+        assert.equal(preStatus.state, "exceeded");
+
+        const loop = await daemon.runLoop({
+            workspaceId: ws.workspaceId,
+            sessionId: main.sessionId,
+            prompt: "Delete archive/rockford-2025-export.bin and create summary.md.",
+        });
+
+        const finalLoops = await waitForDb(
+            () => daemon.listSessionLoops({ workspaceId: ws.workspaceId, sessionId: main.sessionId }),
+            (rows) => rows.some((r) => r.id === loop.loopId && r.status !== 100 && r.status !== 102),
+            { timeoutMs: 10_000 },
+        );
+        const loopRow = finalLoops.find((r) => r.id === loop.loopId);
+        const logRows = await daemon.readLog({ workspaceId: ws.workspaceId, sessionId: main.sessionId, loopId: loop.loopId });
+        assert.equal(loopRow?.status, 200, `loop status=${loopRow?.status}; logs=${JSON.stringify(logRows.map((r) => ({ id: r.id, op: r.op, statusRx: r.statusRx, rx: r.rx })))}`);
+
+        // Zero 507 refusals! Both kill and immediate next-turn edit succeeded with 200.
+        assert.equal(logRows.some((r) => r.statusRx === 507), false, `unexpected 507 refusal: ${JSON.stringify(logRows.filter((r) => r.statusRx === 507))}`);
+        assert.ok(logRows.some((r) => r.op === "kill" && r.statusRx === 200), "kill succeeded");
+        assert.ok(logRows.some((r) => r.op === "edit" && r.statusRx === 200), "immediate next-turn edit succeeded 200");
+
+        // Verify Turn 2's packet footer did NOT falsely report exceeded after kill freed space.
+        const turn2Packet = provider.received[1].map(chatMessageText).join("\n");
+        assert.equal(turn2Packet.includes('"state":"exceeded"'), false, `Turn 2 packet falsely reported exceeded:\n${turn2Packet}`);
+
+        // Also seed an orphaned row directly in `contents` and verify a live model turn calling
+        // `plurnk.storage({ action: "reclaim" })` actually collects it (never skipped by ContentUse.read!).
+        const orphanBody = "z".repeat(256 * 1024);
+        const orphanHash = contentHash(orphanBody);
+        await db.crud_publish_entry.get({
+            workspace_id: ws.workspaceId,
+            scheme: "workspace",
+            authority: "",
+            pathname: "/orphan-reclaim-check.txt",
+            attributes: null,
+            default_channel: "body",
+            output: 0,
+            synced_sig: null,
+            create_only: 0,
+            channels: JSON.stringify({
+                body: {
+                    content: orphanBody,
+                    mimetype: "text/plain",
+                    weight: 100,
+                    content_hash: orphanHash,
+                    state: "static",
+                    producer_result: null,
+                },
+            }),
+        });
+        const orphanEntry = await db.crud_find_workspace_entry.get<{ id: number }>({
+            workspace_id: ws.workspaceId,
+            scheme: "workspace",
+            authority: "",
+            pathname: "/orphan-reclaim-check.txt",
+        });
+        assert.ok(orphanEntry !== undefined);
+        await db.crud_delete_entry.run({ entry_id: orphanEntry.id });
+
+        // Disable auto-reclaim on pressure so PacketBuilder does not preemptively sweep the orphan
+        // before Turn 1 executes plurnk.storage({ action: "reclaim" }).
+        process.env.PLURNK_SERVICE_STORAGE_QUOTA_BYTES = "-1";
+        const reclaimLoop = await daemon.runLoop({
+            workspaceId: ws.workspaceId,
+            sessionId: main.sessionId,
+            prompt: "Run reclaim now.",
+        });
+        await waitForDb(
+            () => daemon.listSessionLoops({ workspaceId: ws.workspaceId, sessionId: main.sessionId }),
+            (rows) => rows.some((r) => r.id === reclaimLoop.loopId && r.status === 200),
+            { timeoutMs: 10_000 },
+        );
+        const reclaimLogs = await daemon.readLog({ workspaceId: ws.workspaceId, sessionId: main.sessionId, loopId: reclaimLoop.loopId });
+        const reclaimRead = reclaimLogs.find((r) => r.op === "read" && r.scheme === "exec" && r.statusRx === 200);
+        assert.ok(reclaimRead !== undefined, `expected exec read row: ${JSON.stringify(reclaimLogs)}`);
+        const rxRecord = reclaimRead.rx as { content?: string };
+        assert.equal(typeof rxRecord.content, "string");
+        const parsedReclaim = JSON.parse(rxRecord.content!) as { collectedContents: number; reclaimedPages: number };
+        assert.ok(parsedReclaim.collectedContents >= 1, `expected plurnk.storage reclaim to collect orphaned content, got ${JSON.stringify(parsedReclaim)}`);
+        assert.ok(parsedReclaim.reclaimedPages >= 1, `expected plurnk.storage reclaim to vacuum freed pages, got ${JSON.stringify(parsedReclaim)}`);
     });
 });
