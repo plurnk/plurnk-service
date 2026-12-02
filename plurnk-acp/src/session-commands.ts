@@ -60,6 +60,12 @@ const AVAILABLE_COMMANDS: readonly AvailableCommand[] = Object.freeze([
         description: "Write a diagnostic digest of the workspace",
         input: { type: "text", hint: "<folder>" },
     },
+    {
+        type: "command",
+        name: "storage",
+        description: "Inspect storage usage or reclaim free space",
+        input: { type: "text", hint: "[status|reclaim]" },
+    },
     { type: "command", name: "update", description: "Update the model catalog" },
 ]);
 
