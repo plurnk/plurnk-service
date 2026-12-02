@@ -33,6 +33,8 @@ import {
     applyCorsHeaders,
     handleEntryRoute,
     handleMessagesRoute,
+    handleWorkspaceFileDownloadRoute,
+    handleWorkspaceFileUploadRoute,
     httpProblem,
     serviceStoppingProblem,
     writeHttpProblem,
@@ -257,7 +259,10 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
         }
         const entryMatch = /^\/acp\/([1-9]\d*)\/([1-9]\d*)\/entry$/.exec(url.pathname);
         const isEntryRead = entryMatch !== null && (req.method === "GET" || req.method === "HEAD");
-        const admission = await admitRequest(this.#seam.credentials, req, isEntryRead);
+        const filesMatch = /^\/acp\/([1-9]\d*)\/files$/.exec(url.pathname);
+        const isFileDownload = filesMatch !== null && (req.method === "GET" || req.method === "HEAD");
+        const isFileUpload = filesMatch !== null && req.method === "PUT";
+        const admission = await admitRequest(this.#seam.credentials, req, isEntryRead || isFileDownload);
         if (!admission.ok) {
             res.setHeader("www-authenticate", admission.challenge);
             writeHttpProblem(res, admission.problem);
@@ -273,6 +278,31 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                 Number(entryMatch[2]),
                 url,
                 req.method === "HEAD" ? "HEAD" : "GET",
+            );
+            return;
+        }
+
+        if (isFileDownload && filesMatch !== null) {
+            this.#trackHttpRequest(res);
+            await handleWorkspaceFileDownloadRoute(
+                this.#seam,
+                req,
+                res,
+                Number(filesMatch[1]),
+                url,
+                req.method === "HEAD" ? "HEAD" : "GET",
+            );
+            return;
+        }
+
+        if (isFileUpload && filesMatch !== null) {
+            this.#trackHttpRequest(res);
+            await handleWorkspaceFileUploadRoute(
+                this.#seam,
+                req,
+                res,
+                Number(filesMatch[1]),
+                url,
             );
             return;
         }
