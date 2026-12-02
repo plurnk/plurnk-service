@@ -2,7 +2,7 @@
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "$id": "https://schemas.plurnk.xyz/v0/DaemonNotificationEnvelope.json",
     "title": "DaemonNotificationEnvelope",
-    "description": "Canonical Watch envelope streamed over GET /notifications (notifications/snapshot, notifications/resync, and the 21 discrete DaemonNotification transitions).",
+    "description": "Canonical Watch envelope streamed over GET /notifications (notifications/snapshot, notifications/resync, and the 22 discrete DaemonNotification transitions).",
     "oneOf": [
         {
             "type": "object",
@@ -80,6 +80,19 @@
                 "workspaceId": { "type": ["integer", "null"], "minimum": 1 },
                 "sessionId": { "type": "null" },
                 "data": { "$ref": "#/$defs/WorkspaceDeleted" }
+            }
+        },
+        {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "event", "timestamp", "workspaceId", "sessionId", "data"],
+            "properties": {
+                "id": { "type": "integer", "minimum": 1 },
+                "event": { "const": "workspace/file-changed" },
+                "timestamp": { "type": "number" },
+                "workspaceId": { "type": ["integer", "null"], "minimum": 1 },
+                "sessionId": { "type": "null" },
+                "data": { "$ref": "#/$defs/WorkspaceFileChanged" }
             }
         },
         {
@@ -406,6 +419,21 @@
                 "id": { "type": "integer", "minimum": 1 },
                 "deletedFiles": { "type": "boolean" },
                 "reclaimedBytes": { "type": "integer", "minimum": 0 }
+            }
+        },
+        "WorkspaceFileChanged": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["workspaceId", "paths", "source", "event"],
+            "properties": {
+                "workspaceId": { "type": "integer", "minimum": 1 },
+                "paths": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": { "type": "string", "minLength": 1 }
+                },
+                "source": { "type": "string", "enum": ["model", "client", "external"] },
+                "event": { "type": "string", "enum": ["write", "move", "delete", "untrack"] }
             }
         },
         "StorageChanged": {

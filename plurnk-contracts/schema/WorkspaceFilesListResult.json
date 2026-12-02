@@ -1,0 +1,36 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.plurnk.xyz/v0/WorkspaceFilesListResult.json",
+    "title": "WorkspaceFilesListResult",
+    "description": "Paginated projection of workspace member project files (file:/// only).",
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["projectRootKind", "total", "offset", "items"],
+    "properties": {
+        "projectRootKind": { "type": "string", "enum": ["project", "headless"] },
+        "total": { "type": "integer", "minimum": 0 },
+        "offset": { "type": "integer", "minimum": 0 },
+        "nextOffset": { "type": "integer", "minimum": 0 },
+        "items": {
+            "type": "array",
+            "items": { "$ref": "#/$defs/WorkspaceFileSummary" }
+        }
+    },
+    "$defs": {
+        "WorkspaceFileSummary": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["path", "sizeBytes", "mimetype", "editable", "writable", "origin", "mtimeMs", "revision"],
+            "properties": {
+                "path": { "type": "string", "minLength": 1 },
+                "sizeBytes": { "type": "integer", "minimum": 0 },
+                "mimetype": { "type": "string", "minLength": 1 },
+                "editable": { "type": "boolean" },
+                "writable": { "type": "boolean" },
+                "origin": { "type": "string", "enum": ["git", "members", "create"] },
+                "mtimeMs": { "type": "number", "minimum": 0 },
+                "revision": { "$ref": "https://schemas.plurnk.xyz/v0/WorkspaceFileRevision.json" }
+            }
+        }
+    }
+}

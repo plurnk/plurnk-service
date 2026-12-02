@@ -1451,4 +1451,64 @@ test("{§application-session-observation} ServiceStorageStatus and ServiceStorag
     assert.equal(Validator.assertServiceStorageReclaimResult(reclaim), reclaim);
     assert.throws(() => Validator.assertServiceStorageReclaimResult({ ...reclaim, reclaimedBytes: -1 }), TypeError);
 });
+
+test("{§workspace-files} WorkspaceFile* and workspace/file-changed schemas validate canonical payloads and reject malformed ones", () => {
+    const rev = { hash: "a".repeat(64), fingerprint: "1:2:3:4:5:6:7:8:1" };
+    assert.equal(Validator.assertWorkspaceFileRevision(rev), rev);
+    assert.throws(() => Validator.assertWorkspaceFileRevision({ hash: "", fingerprint: "x" }), TypeError);
+
+    const list = {
+        projectRootKind: "project" as const,
+        total: 1,
+        offset: 0,
+        items: [{
+            path: "docs/bylaws.md",
+            sizeBytes: 420,
+            mimetype: "text/markdown",
+            editable: true,
+            writable: true,
+            origin: "git" as const,
+            mtimeMs: 1733000000000,
+            revision: rev,
+        }],
+    };
+    assert.equal(Validator.assertWorkspaceFilesListResult(list), list);
+    assert.throws(() => Validator.assertWorkspaceFilesListResult({ ...list, projectRootKind: "virtual" }), TypeError);
+
+    const read = { path: "docs/bylaws.md", mimetype: "text/markdown", sizeBytes: 12, writable: true, revision: rev, content: "# Bylaws\n" };
+    assert.equal(Validator.assertWorkspaceFileReadResult(read), read);
+    assert.throws(() => Validator.assertWorkspaceFileReadResult({ ...read, sizeBytes: -1 }), TypeError);
+
+    const write = { path: "docs/bylaws.md", created: false, sizeBytes: 12, mimetype: "text/markdown", revision: rev };
+    assert.equal(Validator.assertWorkspaceFileWriteResult(write), write);
+
+    const move = { from: "docs/draft.md", to: "docs/bylaws.md", sizeBytes: 12, mimetype: "text/markdown", revision: rev };
+    assert.equal(Validator.assertWorkspaceFileMoveResult(move), move);
+
+    const del = { path: "docs/bylaws.md", reclaimedBytes: 4096 };
+    assert.equal(Validator.assertWorkspaceFileDeleteResult(del), del);
+
+    const untrack = { path: "docs/bylaws.md", mode: "excluded" as const };
+    assert.equal(Validator.assertWorkspaceFileUntrackResult(untrack), untrack);
+    assert.throws(() => Validator.assertWorkspaceFileUntrackResult({ path: "docs/bylaws.md", mode: "git-rm" }), TypeError);
+
+    const fileChanged = {
+        id: 7,
+        event: "workspace/file-changed" as const,
+        timestamp: 1733000000000,
+        workspaceId: 3,
+        sessionId: null,
+        data: {
+            workspaceId: 3,
+            paths: ["docs/bylaws.md"],
+            source: "model" as const,
+            event: "write" as const,
+        },
+    };
+    assert.equal(Validator.validateDaemonNotification(fileChanged).valid, true);
+    assert.throws(
+        () => Validator.assertDaemonNotification({ ...fileChanged, data: { ...fileChanged.data, paths: [] } }),
+        TypeError,
+    );
+});
 });

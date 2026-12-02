@@ -1,0 +1,13 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.plurnk.xyz/v0/WorkspaceFileDeleteResult.json",
+    "title": "WorkspaceFileDeleteResult",
+    "description": "Result of permanently deleting a workspace member project file from disk.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["path", "reclaimedBytes"],
+    "properties": {
+        "path": { "type": "string", "minLength": 1 },
+        "reclaimedBytes": { "type": "integer", "minimum": 0 }
+    }
+}
