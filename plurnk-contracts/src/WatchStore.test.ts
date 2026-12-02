@@ -441,3 +441,56 @@ test("{§application-session-observation} {§notifications} WatchStore retains a
         true,
     );
 });
+
+test("{§application-session-observation} reduceWatchNotification handles workspace/deleted and storage/changed", () => {
+    let state = createWatchState();
+    state = reduceWatchNotification(
+        state,
+        toDaemonNotification(1, null, "workspace/created", {
+            id: 1,
+            name: "alpha",
+            projectRoot: "/tmp/alpha",
+            projectLabel: "/tmp/alpha",
+        }),
+    ).state;
+    state = reduceWatchNotification(
+        state,
+        toDaemonNotification(2, 1, "session/created", {
+            id: 10,
+            workspaceId: 1,
+            workspaceName: "alpha",
+            projectRoot: "/tmp/alpha",
+            projectLabel: "/tmp/alpha",
+            name: "session1",
+            parentSessionId: null,
+            origin: "model",
+            kind: "root",
+            lifecycle: "idle",
+        }),
+    ).state;
+    const storageUpdated = reduceWatchNotification(
+        state,
+        toDaemonNotification(3, null, "storage/changed", {
+            state: "pressure",
+            usedBytes: 900,
+            quotaBytes: 1000,
+            percent: 90,
+            reclaimableBytes: 50,
+        }),
+    );
+    assert.equal(storageUpdated.changed, true);
+    assert.equal(storageUpdated.state.storage?.state, "pressure");
+    assert.equal(storageUpdated.state.storage?.percent, 90);
+
+    const deleted = reduceWatchNotification(
+        storageUpdated.state,
+        toDaemonNotification(4, null, "workspace/deleted", {
+            id: 1,
+            deletedFiles: true,
+            reclaimedBytes: 4096,
+        }),
+    );
+    assert.equal(deleted.changed, true);
+    assert.equal(deleted.state.workspaces.has(1), false);
+    assert.equal(deleted.state.sessions.size, 0);
+});

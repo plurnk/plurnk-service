@@ -1375,4 +1375,74 @@ test("{§path-syntax}: rejects reserved-leading, oversized, and non-identifier s
         assert.equal(SESSION_NAME.test(name), false, JSON.stringify(name));
     }
 });
+
+test("{§application-session-observation} ServiceStorageStatus and ServiceStorageReclaimResult validate storage contracts", () => {
+    const status = {
+        state: "pressure" as const,
+        scope: "auto" as const,
+        quotaBytes: 536_870_912,
+        pressureThreshold: 0.8,
+        headroomBytes: 8_388_608,
+        usedBytes: 459_276_288,
+        percent: 85,
+        reclaimableBytes: 18_874_368,
+        breakdown: {
+            databaseBytes: 142_000_000,
+            freelistBytes: 18_874_368,
+            walBytes: 12_000_000,
+            stateBytes: 7_276_288,
+            filesBytes: 298_000_000,
+        },
+        workspaces: [
+            {
+                id: 1,
+                name: "default",
+                projectRoot: "/srv/workspaces/default",
+                projectLabel: "/srv/workspaces/default",
+                archived: false,
+                updatedAt: "2026-12-01T18:00:00.000Z",
+                filesInScope: true,
+                filesBytes: 298_000_000,
+                databaseBytes: 142_000_000,
+                stateBytes: 4_000_000,
+                totalBytes: 444_000_000,
+                quotaBytes: null,
+                state: "unlimited" as const,
+                percent: null,
+            },
+        ],
+        largest: [
+            {
+                kind: "dir" as const,
+                workspaceId: 1,
+                workspace: "default",
+                path: "rockford/",
+                bytes: 220_200_960,
+                modifiedAt: "2026-11-04T18:12:00.000Z",
+            },
+        ],
+        measuredAt: "2026-12-01T18:30:00.000Z",
+    };
+    assert.equal(Validator.validateServiceStorageStatus(status).valid, true);
+    assert.equal(Validator.assertServiceStorageStatus(status), status);
+    assert.throws(() => Validator.assertServiceStorageStatus({ ...status, state: "full" }), TypeError);
+
+    const reclaim = {
+        bytesBefore: 459_276_288,
+        bytesAfter: 440_401_920,
+        reclaimedBytes: 18_874_368,
+        retiredPackets: 12,
+        retiredResponses: 8,
+        collectedItems: 20,
+        collectedDerivations: 2,
+        collectedContents: 15,
+        reclaimedPages: 4608,
+        walBytesBefore: 12_000_000,
+        walBytesAfter: 0,
+        status: { ...status, usedBytes: 440_401_920, percent: 82 },
+    };
+    assert.equal(Validator.validateServiceStorageReclaimResult(reclaim).valid, true);
+    assert.equal(Validator.assertServiceStorageReclaimResult(reclaim), reclaim);
+    assert.throws(() => Validator.assertServiceStorageReclaimResult({ ...reclaim, reclaimedBytes: -1 }), TypeError);
+});
 });

@@ -112,11 +112,13 @@ export {
     type SessionPolicyNotification,
     type SessionRepliedNotification,
     type SessionTitledNotification,
+    type StorageChangedNotification,
     type StreamConcludedNotification,
     type StreamEventNotification,
     type TerminatedNotification,
     type WorkspaceArchivedNotification,
     type WorkspaceCreatedNotification,
+    type WorkspaceDeletedNotification,
     type WorkspacePreparationNotification,
     type WorkspaceRenamedNotification,
 } from "./ApplicationNotifications.ts";

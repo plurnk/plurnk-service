@@ -10,6 +10,7 @@ import type {
 import type {
     DaemonNotificationStreamEnvelope,
     NotificationsSnapshotPayload,
+    StorageChangedNotification,
 } from "./ApplicationNotifications.ts";
 import { isActiveLoopLifecycle, lifecycleOfLoopStatus } from "./LoopLifecycle.ts";
 import type { ClientInteractionProjection, ProposalProjection } from "./types.ts";
@@ -39,6 +40,7 @@ export interface WatchState {
     readonly sessions: ReadonlyMap<string, WatchSession>;
     readonly proposals: ReadonlyMap<string, WatchProposal>;
     readonly interactions: ReadonlyMap<string, WatchInteraction>;
+    readonly storage: StorageChangedNotification | null;
 }
 
 export interface WatchReduceOutcome {
@@ -83,6 +85,7 @@ export const createWatchState = (): WatchState => ({
     sessions: new Map(),
     proposals: new Map(),
     interactions: new Map(),
+    storage: null,
 });
 
 /** {§application-session-observation} Replaces WatchState from a `NotificationsSnapshotPayload` or `ApplicationSessionOverview`. */
@@ -156,6 +159,7 @@ export const hydrateWatchState = (
         sessions,
         proposals,
         interactions,
+        storage: null,
     };
 };
 
@@ -397,6 +401,58 @@ export const reduceWatchNotification = (
                 },
                 changed: Boolean(prev && !prev.archived) || sessions !== state.sessions,
                 resyncRequired: state.omitted > 0,
+            };
+        }
+        case "workspace/deleted": {
+            const { id } = envelope.data;
+            const existed = state.workspaces.has(id);
+            const workspaces = new Map(state.workspaces);
+            workspaces.delete(id);
+            let sessions = state.sessions;
+            let proposals = state.proposals;
+            let interactions = state.interactions;
+            const nextSessions = new Map(state.sessions);
+            const removedIds = new Set<number>();
+            for (const [key, sess] of state.sessions) {
+                if (sess.workspaceId === id) {
+                    nextSessions.delete(key);
+                    removedIds.add(sess.id);
+                }
+            }
+            if (removedIds.size > 0) {
+                sessions = nextSessions;
+                const cleaned = removeSessionGates(id, removedIds, proposals, interactions);
+                proposals = cleaned.nextProposals;
+                interactions = cleaned.nextInteractions;
+            }
+            return {
+                state: {
+                    ...state,
+                    lastEventId: nextLastId,
+                    workspaces,
+                    sessions,
+                    proposals,
+                    interactions,
+                },
+                changed: existed || removedIds.size > 0,
+                resyncRequired: state.omitted > 0,
+            };
+        }
+        case "storage/changed": {
+            const next = envelope.data;
+            const prev = state.storage;
+            const changed =
+                prev === null
+                || prev.state !== next.state
+                || prev.usedBytes !== next.usedBytes
+                || prev.quotaBytes !== next.quotaBytes
+                || prev.percent !== next.percent
+                || prev.reclaimableBytes !== next.reclaimableBytes
+                || prev.workspaceId !== next.workspaceId;
+            return {
+                state: { ...state, lastEventId: nextLastId, storage: next },
+                changed,
+                resyncRequired: false,
             };
         }
         case "session/created": {

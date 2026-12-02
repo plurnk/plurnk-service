@@ -1,0 +1,190 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.plurnk.xyz/v0/ServiceStorageStatus.json",
+    "title": "ServiceStorageStatus",
+    "description": "Daemon and workspace storage footprint, quota state, physical breakdown, and largest consumers.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+        "state",
+        "scope",
+        "quotaBytes",
+        "pressureThreshold",
+        "headroomBytes",
+        "usedBytes",
+        "percent",
+        "reclaimableBytes",
+        "breakdown",
+        "workspaces",
+        "largest",
+        "measuredAt"
+    ],
+    "properties": {
+        "state": { "$ref": "#/$defs/StorageQuotaState" },
+        "scope": { "$ref": "#/$defs/StorageQuotaScope" },
+        "quotaBytes": { "type": ["integer", "null"], "minimum": 1 },
+        "pressureThreshold": { "type": "number", "minimum": 0, "maximum": 1 },
+        "headroomBytes": { "type": "integer", "minimum": 0 },
+        "usedBytes": { "type": "integer", "minimum": 0 },
+        "percent": { "type": ["integer", "null"], "minimum": 0 },
+        "reclaimableBytes": { "type": "integer", "minimum": 0 },
+        "breakdown": { "$ref": "#/$defs/StorageBreakdown" },
+        "workspaces": {
+            "type": "array",
+            "items": { "$ref": "#/$defs/WorkspaceStorageSummary" }
+        },
+        "largest": {
+            "type": "array",
+            "items": { "$ref": "#/$defs/StorageConsumerItem" }
+        },
+        "workspace": { "$ref": "#/$defs/WorkspaceStorageDetail" },
+        "measuredAt": { "type": "string", "minLength": 1 }
+    },
+    "$defs": {
+        "StorageQuotaState": {
+            "type": "string",
+            "enum": ["unlimited", "normal", "pressure", "exceeded"]
+        },
+        "StorageQuotaScope": {
+            "type": "string",
+            "enum": ["auto", "state", "all"]
+        },
+        "StorageBreakdown": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["databaseBytes", "freelistBytes", "walBytes", "stateBytes", "filesBytes"],
+            "properties": {
+                "databaseBytes": { "type": "integer", "minimum": 0 },
+                "freelistBytes": { "type": "integer", "minimum": 0 },
+                "walBytes": { "type": "integer", "minimum": 0 },
+                "stateBytes": { "type": "integer", "minimum": 0 },
+                "filesBytes": { "type": "integer", "minimum": 0 }
+            }
+        },
+        "WorkspaceStorageSummary": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+                "id",
+                "name",
+                "projectRoot",
+                "projectLabel",
+                "archived",
+                "updatedAt",
+                "filesInScope",
+                "filesBytes",
+                "databaseBytes",
+                "stateBytes",
+                "totalBytes",
+                "quotaBytes",
+                "state",
+                "percent"
+            ],
+            "properties": {
+                "id": { "type": "integer", "minimum": 1 },
+                "name": { "type": "string", "minLength": 1 },
+                "projectRoot": { "type": ["string", "null"] },
+                "projectLabel": { "type": ["string", "null"] },
+                "archived": { "type": "boolean" },
+                "updatedAt": { "type": "string", "minLength": 1 },
+                "filesInScope": { "type": "boolean" },
+                "filesBytes": { "type": "integer", "minimum": 0 },
+                "databaseBytes": { "type": "integer", "minimum": 0 },
+                "stateBytes": { "type": "integer", "minimum": 0 },
+                "totalBytes": { "type": "integer", "minimum": 0 },
+                "quotaBytes": { "type": ["integer", "null"], "minimum": 1 },
+                "state": { "$ref": "#/$defs/StorageQuotaState" },
+                "percent": { "type": ["integer", "null"], "minimum": 0 }
+            }
+        },
+        "StoragePathEntry": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "path", "bytes", "modifiedAt"],
+            "properties": {
+                "kind": { "type": "string", "enum": ["dir", "file"] },
+                "path": { "type": "string", "minLength": 1 },
+                "bytes": { "type": "integer", "minimum": 0 },
+                "modifiedAt": { "type": "string", "minLength": 1 }
+            }
+        },
+        "SessionStorageSummary": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "name", "title", "archived", "active", "exclusiveBytes", "totalBytes", "updatedAt"],
+            "properties": {
+                "id": { "type": "integer", "minimum": 1 },
+                "name": { "type": "string", "minLength": 1 },
+                "title": { "type": ["string", "null"] },
+                "archived": { "type": "boolean" },
+                "active": { "type": "boolean" },
+                "exclusiveBytes": { "type": "integer", "minimum": 0 },
+                "totalBytes": { "type": "integer", "minimum": 0 },
+                "updatedAt": { "type": "string", "minLength": 1 }
+            }
+        },
+        "WorkspaceStorageDetail": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+                "id",
+                "name",
+                "projectRoot",
+                "projectLabel",
+                "archived",
+                "updatedAt",
+                "filesInScope",
+                "filesBytes",
+                "databaseBytes",
+                "stateBytes",
+                "totalBytes",
+                "quotaBytes",
+                "state",
+                "percent",
+                "topPaths",
+                "sessions"
+            ],
+            "properties": {
+                "id": { "type": "integer", "minimum": 1 },
+                "name": { "type": "string", "minLength": 1 },
+                "projectRoot": { "type": ["string", "null"] },
+                "projectLabel": { "type": ["string", "null"] },
+                "archived": { "type": "boolean" },
+                "updatedAt": { "type": "string", "minLength": 1 },
+                "filesInScope": { "type": "boolean" },
+                "filesBytes": { "type": "integer", "minimum": 0 },
+                "databaseBytes": { "type": "integer", "minimum": 0 },
+                "stateBytes": { "type": "integer", "minimum": 0 },
+                "totalBytes": { "type": "integer", "minimum": 0 },
+                "quotaBytes": { "type": ["integer", "null"], "minimum": 1 },
+                "state": { "$ref": "#/$defs/StorageQuotaState" },
+                "percent": { "type": ["integer", "null"], "minimum": 0 },
+                "topPaths": {
+                    "type": "array",
+                    "items": { "$ref": "#/$defs/StoragePathEntry" }
+                },
+                "sessions": {
+                    "type": "array",
+                    "items": { "$ref": "#/$defs/SessionStorageSummary" }
+                }
+            }
+        },
+        "StorageConsumerItem": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "workspaceId", "workspace", "bytes"],
+            "properties": {
+                "kind": { "type": "string", "enum": ["dir", "file", "session", "workspace"] },
+                "workspaceId": { "type": "integer", "minimum": 1 },
+                "workspace": { "type": "string", "minLength": 1 },
+                "bytes": { "type": "integer", "minimum": 0 },
+                "path": { "type": "string", "minLength": 1 },
+                "sessionId": { "type": "integer", "minimum": 1 },
+                "session": { "type": "string", "minLength": 1 },
+                "archived": { "type": "boolean" },
+                "modifiedAt": { "type": "string", "minLength": 1 },
+                "updatedAt": { "type": "string", "minLength": 1 }
+            }
+        }
+    }
+}

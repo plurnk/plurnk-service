@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
-import type { FunctionalityPreparationActivity, HttpModuleSurface, ProviderAccounting, RollbackReport, ServiceQuiescence } from "./types.generated.ts";
+import type { FunctionalityPreparationActivity, HttpModuleSurface, ProviderAccounting, RollbackReport, ServiceQuiescence, ServiceStorageReclaimResult, ServiceStorageStatus } from "./types.generated.ts";
 import type { ExteriorActorProfile } from "./ActorIdentity.ts";
 import type { ApplicationInboxMessage, ApplicationMessage, MessageResource } from "./MessageResource.ts";
 import type { ApplicationStream } from "./ApplicationStream.ts";
@@ -35,6 +35,7 @@ import type {
     ApplicationSessionDeletion,
     ApplicationSessionTitling,
     ApplicationWorkspaceArchiving,
+    ApplicationWorkspaceDeletion,
     ApplicationSessionIdentity,
     ApplicationSessionCreation,
     ApplicationLoopAdmission,
@@ -91,6 +92,10 @@ export interface ApplicationPort extends HttpHost {
     listHttpSurfaces?(): readonly HttpModuleSurface[];
     /** {§application-session-observation} Read-only daemon quiescence and next-wake projection across all activity planes. */
     quiescence?(): Promise<ServiceQuiescence>;
+    /** {§storage-quota} Physical and logical daemon storage footprint, quota state, and largest consumers. */
+    storageStatus?(args?: { readonly workspaceId?: number; readonly refresh?: boolean }): Promise<ServiceStorageStatus>;
+    /** {§storage-quota} Run retention retirement, unreferenced content GC, incremental vacuum, and WAL truncation. */
+    reclaimStorage?(): Promise<ServiceStorageReclaimResult>;
     registerSessionOwner(workspaceId: number, owner: SessionOwner): Promise<void>;
     claimSessionOwner(args: { readonly workspaceId: number; readonly sessionId: number; readonly owner: string }): Promise<SessionOwner>;
     configurationNotices(workspaceId?: number): readonly Notice[];
@@ -254,6 +259,8 @@ export interface ApplicationPort extends HttpHost {
     renameWorkspace(workspaceId: number, name: string): Promise<{ readonly id: number; readonly name: string }>;
     /** {§methods-workspace-create} Archive or unarchive a workspace; an archive is refused while it holds live work. */
     setWorkspaceArchived(args: { readonly workspaceId: number; readonly archived: boolean }): Promise<ApplicationWorkspaceArchiving>;
+    /** {§methods-workspace-create} {§storage-quota} Permanently delete a quiescent workspace, its database rows, its module state, and (when permitted) its managed files. */
+    deleteWorkspace?(args: { readonly workspaceId: number; readonly deleteFiles?: boolean }): Promise<ApplicationWorkspaceDeletion>;
     /** {§methods-workspace-create} Archive or unarchive a session with every session beneath it; an archive is refused while they hold live work. */
     setSessionArchived(args: { readonly workspaceId: number; readonly sessionId: number; readonly archived: boolean }): Promise<ApplicationSessionArchiving>;
     /** {§methods-workspace-create} Permanently delete a session and its descendant subtree; refused while they hold live work. */
