@@ -59,8 +59,15 @@ import {
     type ServiceStorageReclaimResult,
     type ServiceStorageStatus,
     type SessionOwner,
+    type WorkspaceFileDeleteResult,
+    type WorkspaceFileMoveResult,
+    type WorkspaceFileReadResult,
+    type WorkspaceFileRevision,
+    type WorkspaceFilesListResult,
+    type WorkspaceFileUntrackResult,
+    type WorkspaceFileWriteResult,
 } from "@plurnk/plurnk-contracts";
-import type { ApplicationPort, HttpRouteHandler, HttpUpgradeHandler } from "@plurnk/plurnk-contracts/port";
+import type { ApplicationPort, HttpRouteHandler, HttpUpgradeHandler, WorkspaceFileDownload } from "@plurnk/plurnk-contracts/port";
 import { RuntimeDeclaration, type RuntimeRegistration } from "@plurnk/plurnk-execs";
 import { ConfigurationError, Knob } from "@plurnk/plurnk-meta";
 import { Mimetypes } from "@plurnk/plurnk-mimetypes/runtime";
@@ -158,6 +165,7 @@ import SessionModels, { type EffortSource } from "./SessionModels.ts";
 import StorageAccounting from "./StorageAccounting.ts";
 import WorkspacePlaces from "./WorkspacePlaces.ts";
 import WorkspaceResidency from "./WorkspaceResidency.ts";
+import WorkspaceFiles from "./WorkspaceFiles.ts";
 import WorkspaceStorage from "./WorkspaceStorage.ts";
 
 export type { NotifyTarget };
@@ -194,6 +202,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         TurnDispositionHandler.configuredWaitSeconds();
         retentionPolicy();
         StorageAccounting.validateConfiguration();
+        WorkspaceFiles.validateConfiguration();
         Exec.validateConfiguration();
         ExecutorRegistry.validateConfiguration();
         ServiceUpdater.validateConfiguration();
@@ -218,6 +227,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         configuration.captureSync("wait", () => TurnDispositionHandler.configuredWaitSeconds());
         configuration.captureSync("retention", () => retentionPolicy());
         configuration.captureSync("storage", () => StorageAccounting.validateConfiguration());
+        configuration.captureSync("workspace-files", () => WorkspaceFiles.validateConfiguration());
         configuration.captureSync("execution", () => Exec.validateConfiguration(hostPaths));
         configuration.captureSync("updater", () => ServiceUpdater.validateConfiguration());
         configuration.captureSync("notifications", () => {
@@ -270,6 +280,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
     readonly #reads: ClientReads;
     readonly #storage: WorkspaceStorage;
     readonly #storageAccounting: StorageAccounting;
+    readonly #workspaceFiles: WorkspaceFiles;
     readonly #configuration: ConfigurationDiagnostics;
     readonly #configService: ConfigService;
     readonly #places: WorkspacePlaces;
@@ -461,6 +472,20 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
             noticeNotify: (workspaceId, payload) => this.notifyNotice(workspaceId, payload),
             loopPacketNotify: (workspaceId, payload) => {
                 this.#notifications.emitRuntimeStream(workspaceId, "loop/packet", payload);
+            },
+            fileChangedNotify: (payload) => {
+                this.#notifications.broadcast({ workspaceId: payload.workspaceId }, "workspace/file-changed", payload);
+            },
+        });
+        this.#workspaceFiles = new WorkspaceFiles({
+            db,
+            mimetypes: this.#mimetypes,
+            hostPaths: this.#hostPaths,
+            storageAccounting: this.#storageAccounting,
+            functionality: this.#functionality,
+            warmWorkspaceDerivations: (workspaceId, signal) => this.#engine.warmWorkspaceDerivations(workspaceId, signal),
+            notifyFileChanged: (payload) => {
+                this.#notifications.broadcast({ workspaceId: payload.workspaceId }, "workspace/file-changed", payload);
             },
         });
         this.#drains = new DrainSupervisor({
@@ -1139,6 +1164,92 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         return this.#storageAccounting.reclaim();
     }
 
+    listWorkspaceFiles(args: {
+        readonly workspaceId: number;
+        readonly prefix?: string;
+        readonly query?: string;
+        readonly offset?: number;
+        readonly limit?: number;
+    }): Promise<WorkspaceFilesListResult> {
+        this.#syncEnvironment();
+        const workspaceId = ClientInput.assertId("workspace.files.list", "workspaceId", args.workspaceId);
+        return this.#workspaceFiles.list({ ...args, workspaceId });
+    }
+
+    readWorkspaceFile(args: {
+        readonly workspaceId: number;
+        readonly path: string;
+    }): Promise<WorkspaceFileReadResult> {
+        this.#syncEnvironment();
+        const workspaceId = ClientInput.assertId("workspace.files.read", "workspaceId", args.workspaceId);
+        return this.#workspaceFiles.read({ workspaceId, path: args.path });
+    }
+
+    writeWorkspaceFile(args: {
+        readonly workspaceId: number;
+        readonly path: string;
+        readonly content: string;
+        readonly expectedRevision?: WorkspaceFileRevision;
+        readonly createOnly?: boolean;
+    }): Promise<WorkspaceFileWriteResult> {
+        this.#syncEnvironment();
+        const workspaceId = ClientInput.assertId("workspace.files.write", "workspaceId", args.workspaceId);
+        return this.#workspaceFiles.write({ ...args, workspaceId });
+    }
+
+    moveWorkspaceFile(args: {
+        readonly workspaceId: number;
+        readonly from: string;
+        readonly to: string;
+        readonly expectedRevision?: WorkspaceFileRevision;
+    }): Promise<WorkspaceFileMoveResult> {
+        this.#syncEnvironment();
+        const workspaceId = ClientInput.assertId("workspace.files.move", "workspaceId", args.workspaceId);
+        return this.#workspaceFiles.move({ ...args, workspaceId });
+    }
+
+    deleteWorkspaceFile(args: {
+        readonly workspaceId: number;
+        readonly path: string;
+        readonly expectedRevision?: WorkspaceFileRevision;
+    }): Promise<WorkspaceFileDeleteResult> {
+        this.#syncEnvironment();
+        const workspaceId = ClientInput.assertId("workspace.files.delete", "workspaceId", args.workspaceId);
+        return this.#workspaceFiles.delete({ ...args, workspaceId });
+    }
+
+    untrackWorkspaceFile(args: {
+        readonly workspaceId: number;
+        readonly path: string;
+    }): Promise<WorkspaceFileUntrackResult> {
+        this.#syncEnvironment();
+        const workspaceId = ClientInput.assertId("workspace.files.untrack", "workspaceId", args.workspaceId);
+        return this.#workspaceFiles.untrack({ workspaceId, path: args.path });
+    }
+
+    openWorkspaceFileDownload(args: {
+        readonly workspaceId: number;
+        readonly path: string;
+    }): Promise<WorkspaceFileDownload> {
+        this.#syncEnvironment();
+        const workspaceId = ClientInput.assertId("workspace.files.download", "workspaceId", args.workspaceId);
+        return this.#workspaceFiles.openDownload({ workspaceId, path: args.path });
+    }
+
+    uploadWorkspaceFile(args: {
+        readonly workspaceId: number;
+        readonly path: string;
+        readonly stream: AsyncIterable<Uint8Array>;
+        readonly contentType?: string;
+        readonly expectedHash?: string;
+        readonly createOnly?: boolean;
+        readonly signal?: AbortSignal;
+    }): Promise<WorkspaceFileWriteResult> {
+        this.#syncEnvironment();
+        const workspaceId = ClientInput.assertId("workspace.files.upload", "workspaceId", args.workspaceId);
+        return this.#workspaceFiles.upload({ ...args, workspaceId });
+    }
+
     setSessionArchived(args: { readonly workspaceId: number; readonly sessionId: number; readonly archived: boolean }): Promise<ApplicationSessionArchiving> {
         return this.#places.setSessionArchived(args);
     }
@@ -1531,6 +1642,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         await this.#configuration.capture("idle-hibernation", () => Daemon.validateIdleConfiguration());
         await this.#configuration.capture("provider-attribution", () => validateAttributionHeadersFromEnv(process.env));
         await this.#configuration.capture("storage", () => StorageAccounting.validateConfiguration());
+        await this.#configuration.capture("workspace-files", () => WorkspaceFiles.validateConfiguration());
         this.#retention = await this.#configuration.capture("retention", () => new Retention(this.#db, retentionPolicy()));
         this.#clientOperations.start();
         this.#started = true;
@@ -1565,6 +1677,9 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
                 deleteWorkspace: (args) => this.deleteWorkspace(args),
                 invalidateWorkspaceFs: (projectRoot) => this.#storageAccounting.invalidateWorkspaceFs(projectRoot),
                 collectAfterDeletion: (workspaceId) => this.#storageAccounting.collectAfterDeletion(workspaceId),
+                notifyFileChanged: (payload) => {
+                    this.#notifications.broadcast({ workspaceId: payload.workspaceId }, "workspace/file-changed", payload);
+                },
             },
         }));
         await this.#configuration.capture("schemes", () => this.#schemes.ready());

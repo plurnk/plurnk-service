@@ -1009,11 +1009,33 @@ export default class GitMembership {
         if (root === null) return [];
         const resolution = await GitMembership.#reconcileGitMembership(ctx.db, ctx.workspaceId, ctx.signal);
         GitMembership.#announceRefusal(ctx, resolution.refusedFilter);
+        const deletedPaths = [...new Set(resolution.removed.map((d) => d.pathname))];
+        const writtenPaths: string[] = [];
         const divergences: FsDivergence[] = [...resolution.removed];
         const identities = new Map<string, Promise<string>>();
         for (const pathname of resolution.members) {
             const divergence = await MembershipMaterialization.materializeMember(pathname, root, ctx, identities);
-            if (divergence !== null) divergences.push(divergence);
+            if (divergence !== null) {
+                divergences.push(divergence);
+                if (divergence.after === "") deletedPaths.push(divergence.pathname);
+                else writtenPaths.push(divergence.pathname);
+            }
+        }
+        if (writtenPaths.length > 0) {
+            ctx.fileChangedNotify?.({
+                workspaceId: ctx.workspaceId,
+                paths: [...new Set(writtenPaths)],
+                source: "external",
+                event: "write",
+            });
+        }
+        if (deletedPaths.length > 0) {
+            ctx.fileChangedNotify?.({
+                workspaceId: ctx.workspaceId,
+                paths: [...new Set(deletedPaths)],
+                source: "external",
+                event: "delete",
+            });
         }
         return divergences;
     }

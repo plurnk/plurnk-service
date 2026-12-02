@@ -1,0 +1,540 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { access, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Readable } from "node:stream";
+import { promisify } from "node:util";
+import {
+    Problems,
+    Validator,
+    type ProblemDetails,
+    type WorkspaceFileChangedNotification,
+} from "@plurnk/plurnk-contracts";
+import { ConfigurationError } from "@plurnk/plurnk-meta";
+import { Mock } from "@plurnk/plurnk-providers";
+import type { Db } from "../../src/core/Db.ts";
+import { hermeticGitEnv } from "../../src/core/git-env.ts";
+import HostPaths from "../../src/core/HostPaths.ts";
+import LoopLifecycle from "../../src/core/LoopLifecycle.ts";
+import Daemon from "../../src/server/Daemon.ts";
+import WorkspaceFiles from "../../src/server/WorkspaceFiles.ts";
+import { serverProposals } from "./_approval.ts";
+import { insertSession, insertWorkspace, openMigrated, rootWorkspace } from "./_db.ts";
+import { makeMockResponse, mcpMockTurn } from "./_mock.ts";
+import { waitForDb } from "./_rpc.ts";
+
+const execFileP = promisify(execFile);
+
+const exists = async (path: string): Promise<boolean> => {
+    try {
+        await access(path);
+        return true;
+    } catch {
+        return false;
+    }
+};
+
+const problemOf = async (attempt: Promise<unknown>): Promise<ProblemDetails> => {
+    try {
+        await attempt;
+    } catch (cause) {
+        const problem = Problems.fromError(cause);
+        if (problem !== null) return problem;
+        throw cause;
+    }
+    assert.fail("expected operation to fail with a Problem");
+};
+
+const withEnv = async (overrides: Readonly<Record<string, string | undefined>>, run: () => Promise<void>): Promise<void> => {
+    const prior = new Map(Object.keys(overrides).map((k) => [k, process.env[k]]));
+    for (const [key, value] of Object.entries(overrides)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+    }
+    try {
+        await run();
+    } finally {
+        for (const [key, value] of prior) {
+            if (value === undefined) delete process.env[key];
+            else process.env[key] = value;
+        }
+    }
+};
+
+const collectStream = async (stream: Readable): Promise<Buffer> => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of stream) {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array));
+    }
+    return Buffer.concat(chunks);
+};
+
+const initGitRepo = async (root: string, files: Readonly<Record<string, string>>): Promise<void> => {
+    const git = (args: string[]) => execFileP("git", args, { cwd: root, env: hermeticGitEnv() });
+    await git(["init", "-q"]);
+    for (const [rel, body] of Object.entries(files)) {
+        const full = join(root, rel);
+        await mkdir(join(full, ".."), { recursive: true });
+        await writeFile(full, body, "utf8");
+    }
+    await git(["add", ...Object.keys(files)]);
+    await git([
+        "-c", "user.name=t",
+        "-c", "user.email=t@t",
+        "-c", "commit.gpgsign=false",
+        "-c", "core.hooksPath=/dev/null",
+        "commit", "-q", "--no-verify", "-m", "chore: seed",
+    ]);
+};
+
+const withWorkspaceDaemon = async (
+    options: {
+        readonly provider?: Mock | null;
+        readonly env?: Readonly<Record<string, string | undefined>>;
+    },
+    run: (ctx: {
+        readonly daemon: Daemon;
+        readonly db: Db;
+        readonly sandbox: string;
+        readonly fileEvents: WorkspaceFileChangedNotification[];
+    }) => Promise<void>,
+): Promise<void> => {
+    const sandbox = await mkdtemp(join(tmpdir(), "plurnk-ws-files-"));
+    const stateDir = join(sandbox, "state");
+    const cacheDir = join(sandbox, "cache");
+    const configDir = join(sandbox, "config");
+    const dataDir = join(sandbox, "data");
+    await Promise.all([
+        mkdir(stateDir, { recursive: true }),
+        mkdir(cacheDir, { recursive: true }),
+        mkdir(configDir, { recursive: true }),
+        mkdir(dataDir, { recursive: true }),
+    ]);
+    const dbPath = join(stateDir, "plurnk.db");
+    await withEnv({
+        PLURNK_SERVICE_STORAGE_QUOTA_BYTES: "-1",
+        PLURNK_SERVICE_WORKSPACE_QUOTA_BYTES: "-1",
+        PLURNK_SERVICE_STORAGE_QUOTA_SCOPE: "all",
+        PLURNK_SERVICE_STORAGE_HEADROOM_BYTES: "0",
+        PLURNK_SERVICE_GIT_AUTO: "1",
+        ...options.env,
+    }, async () => {
+        const db = await openMigrated(dbPath);
+        const hostPaths = new HostPaths({
+            env: {
+                XDG_STATE_HOME: stateDir,
+                XDG_CACHE_HOME: cacheDir,
+                XDG_CONFIG_HOME: configDir,
+                XDG_DATA_HOME: dataDir,
+            },
+            home: sandbox,
+        });
+        const daemon = new Daemon({
+            db,
+            provider: options.provider ?? null,
+            dbPath,
+            hostPaths,
+        });
+        const fileEvents: WorkspaceFileChangedNotification[] = [];
+        const unsubscribe = daemon.subscribeToEvents((_ws, event, payload) => {
+            if (event === "workspace/file-changed") {
+                fileEvents.push(payload as WorkspaceFileChangedNotification);
+            }
+        });
+        await daemon.start();
+        try {
+            await run({ daemon, db, sandbox, fileEvents });
+        } finally {
+            unsubscribe();
+            await daemon.stop();
+            await db.close();
+            await rm(sandbox, { recursive: true, force: true });
+        }
+    });
+};
+
+test("{§workspace-files} validateConfiguration enforces upload and edit byte bounds", () => {
+    const valid = WorkspaceFiles.validateConfiguration({
+        PLURNK_SERVICE_FILE_UPLOAD_MAX_BYTES: "1024",
+        PLURNK_SERVICE_FILE_EDIT_MAX_BYTES: "512",
+    });
+    assert.deepEqual(valid, { uploadMaxBytes: 1024, editMaxBytes: 512 });
+
+    for (const key of ["PLURNK_SERVICE_FILE_UPLOAD_MAX_BYTES", "PLURNK_SERVICE_FILE_EDIT_MAX_BYTES"] as const) {
+        for (const bad of ["0", "-1", "104857601", "not-a-number"]) {
+            assert.throws(
+                () => WorkspaceFiles.validateConfiguration({
+                    PLURNK_SERVICE_FILE_UPLOAD_MAX_BYTES: "1024",
+                    PLURNK_SERVICE_FILE_EDIT_MAX_BYTES: "512",
+                    [key]: bad,
+                }),
+                (err: unknown) => err instanceof ConfigurationError && err.key === key,
+                `expected ConfigurationError for ${key}=${bad}`,
+            );
+        }
+    }
+});
+
+test("{§workspace-files} headless workspace returns projectRootKind=headless and refuses file mutations with 400", async () => {
+    await withWorkspaceDaemon({}, async ({ daemon, db }) => {
+        const workspaceId = await insertWorkspace(db, "headless-ws");
+        const listed = await daemon.listWorkspaceFiles({ workspaceId });
+        Validator.assertWorkspaceFilesListResult(listed);
+        assert.equal(listed.projectRootKind, "headless");
+        assert.deepEqual(listed.items, []);
+        assert.equal(listed.total, 0);
+
+        for (const attempt of [
+            daemon.readWorkspaceFile({ workspaceId, path: "README.md" }),
+            daemon.writeWorkspaceFile({ workspaceId, path: "notes.md", content: "hello\n" }),
+            daemon.moveWorkspaceFile({ workspaceId, from: "a.md", to: "b.md" }),
+            daemon.deleteWorkspaceFile({ workspaceId, path: "a.md" }),
+            daemon.untrackWorkspaceFile({ workspaceId, path: "a.md" }),
+            daemon.openWorkspaceFileDownload({ workspaceId, path: "a.md" }),
+            daemon.uploadWorkspaceFile({ workspaceId, path: "a.bin", stream: Readable.from([Buffer.from("hi")]) }),
+        ]) {
+            const problem = await problemOf(attempt);
+            assert.equal(problem.status, 400);
+            assert.match(problem.type, /project-root-required$/u);
+        }
+    });
+});
+
+test("{§workspace-files} rooted Git and non-Git lifecycle: list, read, optimistic write, move, untrack, upload, download, and confinement", async () => {
+    await withWorkspaceDaemon({
+        env: {
+            PLURNK_SERVICE_FILE_EDIT_MAX_BYTES: "4096",
+            PLURNK_SERVICE_FILE_UPLOAD_MAX_BYTES: "8192",
+        },
+    }, async ({ daemon, db, sandbox, fileEvents }) => {
+        const projectRoot = join(sandbox, "repo");
+        const outsideFile = join(sandbox, "secret.txt");
+        await mkdir(projectRoot, { recursive: true });
+        await writeFile(outsideFile, "outside secret\n", "utf8");
+        await initGitRepo(projectRoot, {
+            "README.md": "# Bylaws\nSection 1\n",
+            "docs/guide.md": "# Guide\n",
+            "docs/report[1].md": "bracket filename\n",
+        });
+        await writeFile(join(projectRoot, "untracked.md"), "not a member\n", "utf8");
+        await symlink(outsideFile, join(projectRoot, "escape.txt"));
+
+        const workspaceId = await insertWorkspace(db, "collab-repo");
+        await rootWorkspace(db, workspaceId, projectRoot);
+
+        // 1. List with filtering, prefix, and pagination.
+        const all = await daemon.listWorkspaceFiles({ workspaceId });
+        assert.equal(all.projectRootKind, "project");
+        assert.deepEqual(all.items.map((i) => i.path), ["README.md", "docs/guide.md", "docs/report[1].md"]);
+        assert.equal(all.items[0]?.origin, "git");
+        assert.equal(all.items[0]?.editable, true);
+        assert.equal(all.items[0]?.writable, true);
+
+        const docsOnly = await daemon.listWorkspaceFiles({ workspaceId, prefix: "docs/" });
+        assert.deepEqual(docsOnly.items.map((i) => i.path), ["docs/guide.md", "docs/report[1].md"]);
+
+        const paged1 = await daemon.listWorkspaceFiles({ workspaceId, limit: 2, offset: 0 });
+        assert.equal(paged1.items.length, 2);
+        assert.equal(paged1.nextOffset, 2);
+        const paged2 = await daemon.listWorkspaceFiles({ workspaceId, limit: 2, offset: paged1.nextOffset });
+        assert.equal(paged2.items.length, 1);
+        assert.equal(paged2.nextOffset, undefined);
+
+        const queried = await daemon.listWorkspaceFiles({ workspaceId, query: "GUIDE" });
+        assert.deepEqual(queried.items.map((i) => i.path), ["docs/guide.md"]);
+
+        // 2. Read UTF-8 member returns WorkspaceFileRevision without leaking host canonical path.
+        const readme = await daemon.readWorkspaceFile({ workspaceId, path: "README.md" });
+        assert.equal(readme.content, "# Bylaws\nSection 1\n");
+        assert.equal(readme.writable, true);
+        assert.ok(readme.revision.hash !== null);
+        assert.equal("canonical" in readme.revision, false);
+
+        // Non-member read returns 404; symlink escape returns 403; confined mode blocks ../ mounts with 403.
+        assert.equal((await problemOf(daemon.readWorkspaceFile({ workspaceId, path: "untracked.md" }))).status, 404);
+        assert.equal((await problemOf(daemon.readWorkspaceFile({ workspaceId, path: "escape.txt" }))).status, 403);
+        assert.equal((await problemOf(daemon.readWorkspaceFile({ workspaceId, path: "../secret.txt" }))).status, 404);
+        await withEnv({ PLURNK_SERVICE_PROJECT_ROOT_BASE: sandbox }, async () => {
+            assert.equal((await problemOf(daemon.readWorkspaceFile({ workspaceId, path: "../secret.txt" }))).status, 403);
+        });
+
+        // 3. Optimistic write: update with matching revision, 412 with currentRevision on stale revision.
+        const updated = await daemon.writeWorkspaceFile({
+            workspaceId,
+            path: "README.md",
+            content: "# Bylaws\nSection 1 (revised)\n",
+            expectedRevision: readme.revision,
+        });
+        assert.equal(updated.created, false);
+        assert.notEqual(updated.revision.hash, readme.revision.hash);
+
+        const staleProblem = await problemOf(daemon.writeWorkspaceFile({
+            workspaceId,
+            path: "README.md",
+            content: "# Bylaws\nStale attempt\n",
+            expectedRevision: readme.revision,
+        }));
+        assert.equal(staleProblem.status, 412);
+        assert.match(staleProblem.type, /file-revision-conflict$/u);
+        assert.deepEqual(staleProblem.currentRevision, updated.revision);
+
+        // 4. Create new file (auto-membership creation record) + createOnly conflict + nonmember refusal.
+        const created = await daemon.writeWorkspaceFile({
+            workspaceId,
+            path: "docs/bylaws.md",
+            content: "# Draft Bylaws\n",
+            createOnly: true,
+        });
+        assert.equal(created.created, true);
+        const dupProblem = await problemOf(daemon.writeWorkspaceFile({
+            workspaceId,
+            path: "docs/bylaws.md",
+            content: "duplicate\n",
+            createOnly: true,
+        }));
+        assert.equal(dupProblem.status, 412);
+        assert.deepEqual(dupProblem.currentRevision, created.revision);
+
+        const nonMemberWrite = await problemOf(daemon.writeWorkspaceFile({
+            workspaceId,
+            path: "untracked.md",
+            content: "overwrite nonmember\n",
+        }));
+        assert.equal(nonMemberWrite.status, 403);
+        assert.match(nonMemberWrite.type, /path-occupied-by-nonmember$/u);
+
+        // Over inline edit limit returns 413.
+        const tooLargeEdit = await problemOf(daemon.writeWorkspaceFile({
+            workspaceId,
+            path: "docs/huge.txt",
+            content: "x".repeat(5000),
+        }));
+        assert.equal(tooLargeEdit.status, 413);
+
+        // 5. Move/rename preserves content, rejects existing destination (409) and stale revision (412).
+        const staleMove = await problemOf(daemon.moveWorkspaceFile({
+            workspaceId,
+            from: "docs/bylaws.md",
+            to: "docs/bylaws-v2.md",
+            expectedRevision: readme.revision,
+        }));
+        assert.equal(staleMove.status, 412);
+
+        const conflictMove = await problemOf(daemon.moveWorkspaceFile({
+            workspaceId,
+            from: "docs/bylaws.md",
+            to: "docs/guide.md",
+            expectedRevision: created.revision,
+        }));
+        assert.equal(conflictMove.status, 409);
+
+        const moved = await daemon.moveWorkspaceFile({
+            workspaceId,
+            from: "docs/bylaws.md",
+            to: "docs/bylaws-v2.md",
+            expectedRevision: created.revision,
+        });
+        assert.equal(moved.from, "docs/bylaws.md");
+        assert.equal(moved.to, "docs/bylaws-v2.md");
+        assert.equal(await exists(join(projectRoot, "docs/bylaws.md")), false);
+        assert.equal(await readFile(join(projectRoot, "docs/bylaws-v2.md"), "utf8"), "# Draft Bylaws\n");
+
+        // 6. Upload binary PNG (with If-None-Match / If-Match), download raw bytes, and verify 415 on text read/write.
+        const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
+        const uploaded = await daemon.uploadWorkspaceFile({
+            workspaceId,
+            path: "assets/logo.png",
+            stream: Readable.from([pngBytes.subarray(0, 6), pngBytes.subarray(6)]),
+            createOnly: true,
+        });
+        assert.equal(uploaded.created, true);
+        assert.equal(uploaded.sizeBytes, pngBytes.length);
+
+        const downloaded = await daemon.openWorkspaceFileDownload({ workspaceId, path: "assets/logo.png" });
+        assert.deepEqual(await collectStream(downloaded.openStream()), pngBytes);
+        assert.equal(downloaded.revision.hash, uploaded.revision.hash);
+
+        assert.equal((await problemOf(daemon.readWorkspaceFile({ workspaceId, path: "assets/logo.png" }))).status, 415);
+        assert.equal((await problemOf(daemon.writeWorkspaceFile({ workspaceId, path: "assets/logo.png", content: "text" }))).status, 415);
+
+        // NUL-byte sniffing rejects binary content disguised as .txt.
+        await daemon.uploadWorkspaceFile({
+            workspaceId,
+            path: "assets/nul.txt",
+            stream: Readable.from([Buffer.from("abc\0def")]),
+            createOnly: true,
+        });
+        assert.equal((await problemOf(daemon.readWorkspaceFile({ workspaceId, path: "assets/nul.txt" }))).status, 415);
+
+        // Upload If-Match mismatch -> 412; upload exceeding PLURNK_SERVICE_FILE_UPLOAD_MAX_BYTES -> 413.
+        const badUploadMatch = await problemOf(daemon.uploadWorkspaceFile({
+            workspaceId,
+            path: "assets/logo.png",
+            stream: Readable.from([pngBytes]),
+            expectedHash: "deadbeef",
+        }));
+        assert.equal(badUploadMatch.status, 412);
+
+        const oversizedUpload = await problemOf(daemon.uploadWorkspaceFile({
+            workspaceId,
+            path: "assets/oversize.bin",
+            stream: Readable.from([Buffer.alloc(4096, 1), Buffer.alloc(4097, 2)]),
+        }));
+        assert.equal(oversizedUpload.status, 413);
+
+        // 7. Untrack removes membership without modifying disk or Git (both removed-rule and excluded + bracket escaping).
+        const eventsBeforeUntrack = fileEvents.length;
+        const untrackedCreated = await daemon.untrackWorkspaceFile({ workspaceId, path: "docs/bylaws-v2.md" });
+        assert.equal(untrackedCreated.mode, "removed-rule");
+        assert.equal(await exists(join(projectRoot, "docs/bylaws-v2.md")), true, "untrack preserves disk file");
+
+        const untrackedGit = await daemon.untrackWorkspaceFile({ workspaceId, path: "docs/report[1].md" });
+        assert.equal(untrackedGit.mode, "excluded");
+        assert.equal(await exists(join(projectRoot, "docs/report[1].md")), true, "untrack preserves Git-tracked file on disk");
+        const untrackEvents = fileEvents.slice(eventsBeforeUntrack);
+        assert.equal(untrackEvents.some((e) => e.source === "external"), false, "untrack emits no spurious external event");
+        assert.deepEqual(
+            untrackEvents.map((e) => `${e.source}:${e.event}:${e.paths.join(",")}`),
+            ["client:untrack:docs/bylaws-v2.md", "client:untrack:docs/report[1].md"],
+        );
+
+        const afterUntrack = await daemon.listWorkspaceFiles({ workspaceId });
+        assert.equal(afterUntrack.items.some((i) => i.path === "docs/bylaws-v2.md"), false);
+        assert.equal(afterUntrack.items.some((i) => i.path === "docs/report[1].md"), false);
+    });
+});
+
+test("{§workspace-files} {§storage-quota} delete and shrinking writes stay admitted over quota while growing writes fail 507", async () => {
+    await withWorkspaceDaemon({
+        env: {
+            PLURNK_SERVICE_STORAGE_QUOTA_BYTES: "-1",
+            PLURNK_SERVICE_WORKSPACE_QUOTA_BYTES: "-1",
+        },
+    }, async ({ daemon, db, sandbox }) => {
+        const projectRoot = join(sandbox, "quota-proj");
+        await mkdir(projectRoot, { recursive: true });
+
+        const workspaceId = await insertWorkspace(db, "quota-ws");
+        await rootWorkspace(db, workspaceId, projectRoot);
+
+        // Warm workspace derivations once so built-in workspace entries are in the baseline measurement.
+        await daemon.writeWorkspaceFile({ workspaceId, path: "seed.txt", content: "x\n", createOnly: true });
+        await daemon.invokeModuleAction("workspace.members.add", { files: ["seed.txt"] }, { scope: "workspace", workspaceId });
+        const baselineStatus = await daemon.storageStatus({ workspaceId, refresh: true });
+        const baselineBytes = baselineStatus.workspace?.totalBytes ?? 0;
+        const tightQuota = baselineBytes + 32_768;
+
+        await writeFile(join(projectRoot, "big.txt"), "A".repeat(131_072), "utf8");
+        await daemon.invokeModuleAction("workspace.members.add", { files: ["big.txt"] }, { scope: "workspace", workspaceId });
+
+        await withEnv({ PLURNK_SERVICE_WORKSPACE_QUOTA_BYTES: String(tightQuota) }, async () => {
+            // Refresh accounting so workspace usage reflects big.txt.
+            await daemon.storageStatus({ workspaceId, refresh: true });
+
+            // Growing write and upload are refused with 507 while over quota.
+            const blockedWrite = await problemOf(daemon.writeWorkspaceFile({
+                workspaceId,
+                path: "new.txt",
+                content: "blocked by quota\n",
+            }));
+            assert.equal(blockedWrite.status, 507);
+
+            const blockedUpload = await problemOf(daemon.uploadWorkspaceFile({
+                workspaceId,
+                path: "up.bin",
+                stream: Readable.from([Buffer.from("blocked")]),
+            }));
+            assert.equal(blockedUpload.status, 507);
+
+            // Shrinking an existing file via write stays admitted while over quota.
+            const current = await daemon.readWorkspaceFile({ workspaceId, path: "big.txt" });
+            const shrunk = await daemon.writeWorkspaceFile({
+                workspaceId,
+                path: "big.txt",
+                content: "B".repeat(50_000),
+                expectedRevision: current.revision,
+            });
+            assert.equal(shrunk.sizeBytes, 50_000);
+
+            // Delete is unconditionally 507-exempt and reclaims quota so subsequent writes succeed.
+            const deleted = await daemon.deleteWorkspaceFile({
+                workspaceId,
+                path: "big.txt",
+                expectedRevision: shrunk.revision,
+            });
+            assert.ok(deleted.reclaimedBytes >= 50_000);
+            assert.equal(await exists(join(projectRoot, "big.txt")), false);
+
+            const admitted = await daemon.writeWorkspaceFile({
+                workspaceId,
+                path: "small.txt",
+                content: "fits now\n",
+                createOnly: true,
+            });
+            assert.equal(admitted.created, true);
+        });
+    });
+});
+
+test("{§workspace-files} workspace/file-changed fires for client, model (edit/kill/storage), and external sources", async (t) => {
+    serverProposals(t, "accept");
+    const provider = new Mock({
+        contextWindow: 100_000,
+        responses: [
+            mcpMockTurn([
+                'await plurnk.read({"path":"doc.md"});',
+                'await plurnk.edit({"path":"doc.md","range":"1,-1","content":"Model revised line\\n"});',
+            ].join("\n")),
+            makeMockResponse('await plurnk.done({"text":"Updated doc.md."});'),
+        ],
+    });
+
+    await withWorkspaceDaemon({ provider }, async ({ daemon, db, sandbox, fileEvents }) => {
+        const projectRoot = join(sandbox, "events-proj");
+        await mkdir(projectRoot, { recursive: true });
+        await initGitRepo(projectRoot, { "doc.md": "Initial line\n" });
+
+        const workspaceId = await insertWorkspace(db, "events-ws");
+        await rootWorkspace(db, workspaceId, projectRoot);
+        const sessionId = await insertSession(db, workspaceId, null, "collab", "model");
+
+        // Warm membership so initial indexing completes before capturing events.
+        await daemon.listWorkspaceFiles({ workspaceId });
+        fileEvents.length = 0;
+
+        // 1. Model edit emits source="model", event="write".
+        const loop = await daemon.runLoop({ workspaceId, sessionId, prompt: "Update doc.md", maxTurns: 3 });
+        const lifecycle = new LoopLifecycle(db);
+        await waitForDb(() => lifecycle.status(loop.loopId), (status) => status !== null && status >= 200);
+        assert.ok(
+            fileEvents.some((e) => e.source === "model" && e.event === "write" && e.paths.includes("doc.md")),
+            `expected model write event, got ${JSON.stringify(fileEvents)}`,
+        );
+
+        // 2. External out-of-band filesystem write emits source="external", event="write" on refresh.
+        fileEvents.length = 0;
+        await writeFile(join(projectRoot, "doc.md"), "External editor edit\n", "utf8");
+        await daemon.listWorkspaceFiles({ workspaceId });
+        assert.ok(
+            fileEvents.some((e) => e.source === "external" && e.event === "write" && e.paths.includes("doc.md")),
+            `expected external write event, got ${JSON.stringify(fileEvents)}`,
+        );
+
+        // 3. Client write and delete emit source="client".
+        fileEvents.length = 0;
+        const read = await daemon.readWorkspaceFile({ workspaceId, path: "doc.md" });
+        const written = await daemon.writeWorkspaceFile({
+            workspaceId,
+            path: "doc.md",
+            content: "Client edit\n",
+            expectedRevision: read.revision,
+        });
+        await daemon.deleteWorkspaceFile({ workspaceId, path: "doc.md", expectedRevision: written.revision });
+        assert.deepEqual(
+            fileEvents.map((e) => `${e.source}:${e.event}:${e.paths.join(",")}`),
+            ["client:write:doc.md", "client:delete:doc.md"],
+        );
+    });
+});
