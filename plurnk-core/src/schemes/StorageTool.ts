@@ -1,5 +1,5 @@
-// {§storage-quota} Native `plurnk.storage` runtime tool for quota inspection, non-destructive
-// reclamation, and proposal-gated cleanup (`delete_session`, `delete_workspace`, `remove_path`)
+// {§storage-quota} Native `plurnk.storage` runtime tool for quota inspection and
+// proposal-gated cleanup (`delete_session`, `delete_workspace`, `remove_path`)
 // admitted even when quota is exceeded.
 
 import {
@@ -8,7 +8,6 @@ import {
     type ApplicationSessionDeletion,
     type ApplicationWorkspaceDeletion,
     type JsonSchema,
-    type ServiceStorageReclaimResult,
     type ServiceStorageStatus,
 } from "@plurnk/plurnk-contracts";
 import {
@@ -31,7 +30,6 @@ import { OperationFailureError } from "../core/results.ts";
 export interface StorageToolPort {
     readonly db: Db;
     readonly storageStatus: (args?: { readonly workspaceId?: number; readonly refresh?: boolean }) => Promise<ServiceStorageStatus>;
-    readonly reclaimStorage: () => Promise<ServiceStorageReclaimResult>;
     readonly deleteSession: (args: { readonly workspaceId: number; readonly sessionId: number }) => Promise<ApplicationSessionDeletion>;
     readonly deleteWorkspace: (args: { readonly workspaceId: number; readonly deleteFiles?: boolean; readonly allowUnconfinedFiles?: boolean }) => Promise<ApplicationWorkspaceDeletion>;
     readonly invalidateWorkspaceFs: (projectRoot?: string | null) => void;
@@ -45,8 +43,8 @@ const STORAGE_TOOL_SCHEMA = {
     properties: {
         action: {
             type: "string",
-            enum: ["status", "reclaim", "delete_session", "delete_workspace", "remove_path"],
-            description: "Storage action: 'status' inspects usage, 'reclaim' frees SQLite/WAL space non-destructively, 'delete_session' permanently deletes a quiescent session, 'delete_workspace' permanently deletes a quiescent workspace, 'remove_path' removes a file or folder inside the workspace project root.",
+            enum: ["status", "delete_session", "delete_workspace", "remove_path"],
+            description: "Storage action: 'status' inspects usage, 'remove_path' removes a file or folder inside the workspace project root, 'delete_session' permanently deletes a quiescent session, 'delete_workspace' permanently deletes a quiescent workspace.",
         },
         session: {
             type: "string",
@@ -70,14 +68,13 @@ const STORAGE_TOOL_SCHEMA = {
     },
     examples: [
         { action: "status" },
-        { action: "reclaim" },
         { action: "remove_path", path: "exports/old-archive/" },
         { action: "delete_session", session: "old-audit" },
     ],
 } as const satisfies JsonSchema;
 
-const STORAGE_SUMMARY = "Inspect storage usage, reclaim free SQLite/WAL space, or permanently remove unused paths, sessions, or workspaces.";
-const STORAGE_DETAILS = "Admitted even when storage quota is exceeded. `status` (`read`) and `reclaim` (`pure`) run without review; destructive actions (`remove_path`, `delete_session`, `delete_workspace`) are `host` effects and propose for user confirmation.";
+const STORAGE_SUMMARY = "Inspect storage usage or permanently remove unused project paths, sessions, or workspaces.";
+const STORAGE_DETAILS = "Admitted even when storage quota is exceeded. `status` (`read`) runs without review; destructive actions (`remove_path`, `delete_session`, `delete_workspace`) are `host` effects and propose for user confirmation. Use `kill` or `edit` to remove or trim Extended Storage entries (`workspace:///`, `session://`).";
 
 export const storageRegisteredTool: RuntimeRegisteredTool = {
     target: "storage",
@@ -127,9 +124,10 @@ export const storageActionEffect = (body: string): Effect => {
     try {
         const parsed: unknown = JSON.parse(body);
         if (!isRecord(parsed) || typeof parsed.action !== "string") return "read";
-        if (parsed.action === "status") return "read";
-        if (parsed.action === "reclaim") return "pure";
-        return "host";
+        if (parsed.action === "remove_path" || parsed.action === "delete_session" || parsed.action === "delete_workspace") {
+            return "host";
+        }
+        return "read";
     } catch {
         return "read";
     }
@@ -183,7 +181,7 @@ export default class StorageTool extends BaseExecutor {
                 "invalid-body",
                 400,
                 "The storage tool arguments must be valid JSON.",
-                { recovery: 'Pass `{"action":"status"}`, `{"action":"reclaim"}`, `{"action":"remove_path","path":"..."}`, `{"action":"delete_session","session":"..."}`, or `{"action":"delete_workspace","workspace":"..."}`.' },
+                { recovery: 'Pass `{"action":"status"}`, `{"action":"remove_path","path":"..."}`, `{"action":"delete_session","session":"..."}`, or `{"action":"delete_workspace","workspace":"..."}`.' },
             );
         }
         if (!isRecord(parsed) || typeof parsed.action !== "string") {
@@ -191,7 +189,7 @@ export default class StorageTool extends BaseExecutor {
                 setState,
                 "action-required",
                 400,
-                "storage requires an `action` field ('status', 'reclaim', 'delete_session', 'delete_workspace', or 'remove_path').",
+                "storage requires an `action` field ('status', 'delete_session', 'delete_workspace', or 'remove_path').",
             );
         }
 
@@ -210,10 +208,6 @@ export default class StorageTool extends BaseExecutor {
                         ...status,
                         largest: status.largest.filter((item) => item.workspaceId === this.#workspaceId || item.kind === "workspace"),
                     });
-                }
-                case "reclaim": {
-                    const report = await this.#port.reclaimStorage();
-                    return emit(report);
                 }
                 case "delete_session": {
                     if (typeof parsed.session !== "string" || parsed.session.trim().length === 0) {
@@ -343,7 +337,7 @@ export default class StorageTool extends BaseExecutor {
                         action: "remove_path",
                         path: normalizedRel,
                         removedBytes: estimatedBytes,
-                        reclaimedDbBytes: collected.reclaimedBytes,
+                        reclaimedBytes: collected.reclaimedBytes,
                         usedBytes: collected.status.usedBytes,
                         quotaBytes: collected.status.quotaBytes,
                         state: collected.status.state,
@@ -354,7 +348,7 @@ export default class StorageTool extends BaseExecutor {
                         setState,
                         "action-invalid",
                         400,
-                        `Unknown storage action ${JSON.stringify(parsed.action)}; expected 'status', 'reclaim', 'delete_session', 'delete_workspace', or 'remove_path'.`,
+                        `Unknown storage action ${JSON.stringify(parsed.action)}; expected 'status', 'delete_session', 'delete_workspace', or 'remove_path'.`,
                     );
             }
         } catch (cause) {

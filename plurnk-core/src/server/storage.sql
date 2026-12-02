@@ -12,7 +12,7 @@ SELECT (SELECT journal_size_limit FROM pragma_journal_size_limit()) AS journalSi
        (SELECT max_page_count FROM pragma_max_page_count()) AS maxPageCount;
 
 -- PREP: storage_workspaces
--- Logical database footprint and metadata per workspace, deduplicated per content hash.
+-- Logical database footprint, domain buckets, and metadata per workspace, deduplicated per content hash.
 SELECT
     w.id,
     w.name,
@@ -106,11 +106,220 @@ SELECT
             JOIN sessions s ON s.id = l.session_id
             WHERE s.workspace_id = w.id
         ), 0)
-    ) AS db_bytes
+    ) AS db_bytes,
+    (
+        COALESCE((
+            SELECT SUM(length(CAST(ec.buffer AS BLOB)))
+            FROM entries e
+            JOIN entry_channel_rows ec ON ec.entry_id = e.id
+            WHERE e.workspace_id = w.id
+              AND e.scheme IN ('workspace', 'session')
+              AND e.pathname <> ''
+              AND ec.buffer IS NOT NULL
+        ), 0)
+        + COALESCE((
+            SELECT SUM(length(CAST(c.content AS BLOB)))
+            FROM contents c
+            WHERE c.id IN (
+                SELECT DISTINCT ec.content_id
+                FROM entries e
+                JOIN entry_channel_rows ec ON ec.entry_id = e.id
+                WHERE e.workspace_id = w.id
+                  AND e.scheme IN ('workspace', 'session')
+                  AND e.pathname <> ''
+                  AND ec.content_id IS NOT NULL
+            )
+        ), 0)
+    ) AS extended_bytes,
+    (
+        COALESCE((
+            SELECT SUM(length(CAST(r.response AS BLOB)))
+            FROM model_call_responses r
+            JOIN inference_calls ic ON ic.id = r.id
+            WHERE ic.workspace_id = w.id
+        ), 0)
+        + COALESCE((
+            SELECT SUM(length(CAST(pr.evidence AS BLOB)))
+            FROM provider_requests pr
+            JOIN inference_calls ic ON ic.id = pr.inference_call_id
+            WHERE ic.workspace_id = w.id AND pr.evidence IS NOT NULL
+        ), 0)
+        + COALESCE((
+            SELECT SUM(length(CAST(m.body AS BLOB)) + length(CAST(m.evidence AS BLOB)))
+            FROM loop_messages m
+            JOIN loops l ON l.id = m.loop_id
+            JOIN sessions s ON s.id = l.session_id
+            WHERE s.workspace_id = w.id
+        ), 0)
+        + COALESCE((
+            SELECT SUM(length(CAST(pi.text AS BLOB)))
+            FROM packet_items pi
+            WHERE pi.hash IN (
+                SELECT DISTINCT tsi.item_hash
+                FROM turn_section_items tsi
+                JOIN turns t ON t.id = tsi.turn_id
+                JOIN loops l ON l.id = t.loop_id
+                JOIN sessions s ON s.id = l.session_id
+                WHERE s.workspace_id = w.id
+            )
+        ), 0)
+        + COALESCE((
+            SELECT SUM(length(nc.content))
+            FROM native_contents nc
+            WHERE nc.hash IN (
+                SELECT DISTINCT le.native_content_hash
+                FROM log_entry_rows le
+                JOIN sessions s ON s.id = le.session_id
+                WHERE s.workspace_id = w.id AND le.native_content_hash IS NOT NULL
+            )
+        ), 0)
+        + COALESCE((
+            SELECT SUM(length(CAST(c.content AS BLOB)))
+            FROM contents c
+            WHERE c.id IN (
+                SELECT DISTINCT le.tx_content_id
+                FROM log_entry_rows le
+                JOIN sessions s ON s.id = le.session_id
+                WHERE s.workspace_id = w.id
+                UNION
+                SELECT DISTINCT le.rx_content_id
+                FROM log_entry_rows le
+                JOIN sessions s ON s.id = le.session_id
+                WHERE s.workspace_id = w.id
+                UNION
+                SELECT DISTINCT le.patch_content_id
+                FROM log_entry_rows le
+                JOIN sessions s ON s.id = le.session_id
+                WHERE s.workspace_id = w.id AND le.patch_content_id IS NOT NULL
+                UNION
+                SELECT DISTINCT ts.content_id
+                FROM turn_source_rows ts
+                JOIN turns t ON t.id = ts.turn_id
+                JOIN loops l ON l.id = t.loop_id
+                JOIN sessions s ON s.id = l.session_id
+                WHERE s.workspace_id = w.id
+            )
+            AND c.id NOT IN (
+                SELECT DISTINCT ec.content_id
+                FROM entries e
+                JOIN entry_channel_rows ec ON ec.entry_id = e.id
+                WHERE e.workspace_id = w.id
+                  AND e.scheme IN ('workspace', 'session')
+                  AND e.pathname <> ''
+                  AND ec.content_id IS NOT NULL
+            )
+        ), 0)
+    ) AS sessions_bytes
 FROM workspaces w
 LEFT JOIN workspace_module_state wms
   ON wms.workspace_id = w.id AND wms.namespace_owner = '@plurnk/plurnk-service/storage'
 ORDER BY w.id ASC;
+
+-- PREP: storage_daemon_buckets
+-- Daemon-wide deduplicated Extended Storage and session history byte counts.
+SELECT
+    (
+        COALESCE((
+            SELECT SUM(length(CAST(ec.buffer AS BLOB)))
+            FROM entries e
+            JOIN entry_channel_rows ec ON ec.entry_id = e.id
+            WHERE e.scheme IN ('workspace', 'session')
+              AND e.pathname <> ''
+              AND ec.buffer IS NOT NULL
+        ), 0)
+        + COALESCE((
+            SELECT SUM(length(CAST(c.content AS BLOB)))
+            FROM contents c
+            WHERE c.id IN (
+                SELECT DISTINCT ec.content_id
+                FROM entries e
+                JOIN entry_channel_rows ec ON ec.entry_id = e.id
+                WHERE e.scheme IN ('workspace', 'session')
+                  AND e.pathname <> ''
+                  AND ec.content_id IS NOT NULL
+            )
+        ), 0)
+    ) AS extended_bytes,
+    (
+        COALESCE((
+            SELECT SUM(length(CAST(r.response AS BLOB)))
+            FROM model_call_responses r
+        ), 0)
+        + COALESCE((
+            SELECT SUM(length(CAST(pr.evidence AS BLOB)))
+            FROM provider_requests pr
+            WHERE pr.evidence IS NOT NULL
+        ), 0)
+        + COALESCE((
+            SELECT SUM(length(CAST(m.body AS BLOB)) + length(CAST(m.evidence AS BLOB)))
+            FROM loop_messages m
+        ), 0)
+        + COALESCE((
+            SELECT SUM(length(CAST(pi.text AS BLOB)))
+            FROM packet_items pi
+            WHERE pi.hash IN (SELECT DISTINCT item_hash FROM turn_section_items)
+        ), 0)
+        + COALESCE((
+            SELECT SUM(length(nc.content))
+            FROM native_contents nc
+            WHERE nc.hash IN (
+                SELECT DISTINCT native_content_hash
+                FROM log_entry_rows
+                WHERE native_content_hash IS NOT NULL
+            )
+        ), 0)
+        + COALESCE((
+            SELECT SUM(length(CAST(c.content AS BLOB)))
+            FROM contents c
+            WHERE c.id IN (
+                SELECT DISTINCT tx_content_id FROM log_entry_rows
+                UNION
+                SELECT DISTINCT rx_content_id FROM log_entry_rows
+                UNION
+                SELECT DISTINCT patch_content_id FROM log_entry_rows WHERE patch_content_id IS NOT NULL
+                UNION
+                SELECT DISTINCT content_id FROM turn_source_rows
+            )
+            AND c.id NOT IN (
+                SELECT DISTINCT ec.content_id
+                FROM entries e
+                JOIN entry_channel_rows ec ON ec.entry_id = e.id
+                WHERE e.scheme IN ('workspace', 'session')
+                  AND e.pathname <> ''
+                  AND ec.content_id IS NOT NULL
+            )
+        ), 0)
+    ) AS sessions_bytes;
+
+-- PREP: storage_workspace_extended_entries
+-- Top Extended Storage entries (`workspace:///` and `session://<name>/*`) for one workspace.
+SELECT
+    e.scheme,
+    e.authority,
+    e.pathname,
+    e.updated_at,
+    (
+        COALESCE((
+            SELECT SUM(length(CAST(ec.buffer AS BLOB)))
+            FROM entry_channel_rows ec
+            WHERE ec.entry_id = e.id AND ec.buffer IS NOT NULL
+        ), 0)
+        + COALESCE((
+            SELECT SUM(length(CAST(c.content AS BLOB)))
+            FROM contents c
+            WHERE c.id IN (
+                SELECT DISTINCT ec.content_id
+                FROM entry_channel_rows ec
+                WHERE ec.entry_id = e.id AND ec.content_id IS NOT NULL
+            )
+        ), 0)
+    ) AS bytes
+FROM entries e
+WHERE e.workspace_id = $workspace_id
+  AND e.scheme IN ('workspace', 'session')
+  AND e.pathname <> ''
+ORDER BY bytes DESC, e.scheme ASC, e.authority ASC, e.pathname ASC
+LIMIT $limit;
 
 -- PREP: storage_workspace_sessions
 -- Model-origin sessions of one workspace with total subtree bytes and exclusive bytes that

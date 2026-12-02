@@ -48,7 +48,7 @@ export default class Workspace extends CoreSchemeAdapterBase {
         if (authority !== "") return Results.failure(
             "scheme:workspace", "workspace-authority-unsupported", 400,
             "A workspace:/// address takes no authority.", {},
-            { recovery: "Use workspace:///path for shared in-database entries, session://<name>/path for session scratch, or a relative path for project files on disk.", retryable: false },
+            { recovery: "Use workspace:///path for internal cross-session Extended Storage, session://<name>/path for session Extended Storage, or a relative path for project files.", retryable: false },
         );
         if (access === "write" && pathname === "") return Results.failure(
             "scheme:workspace", "workspace-entity-not-editable", 400,
@@ -173,7 +173,7 @@ export default class Workspace extends CoreSchemeAdapterBase {
                 content: null, mimetype: null, results: [], itemsWeightTotal: 0, returnedItemsWeightTotal: 0,
                 matchingPathCount: 0, matchLocationCount: 0,
             }, {
-                recovery: "Use workspace:///path for shared in-database entries, session://<name>/path for session scratch, or a relative path for project files on disk.",
+                recovery: "Use workspace:///path for internal cross-session Extended Storage, session://<name>/path for session Extended Storage, or a relative path for project files.",
                 retryable: false,
             });
         }
@@ -232,7 +232,7 @@ export default class Workspace extends CoreSchemeAdapterBase {
                 "A workspace:/// address takes no authority.",
                 {},
                 {
-                    recovery: "Use workspace:///path for shared in-database entries, session://<name>/path for session scratch, or a relative path for project files on disk.",
+                    recovery: "Use workspace:///path for internal cross-session Extended Storage, session://<name>/path for session Extended Storage, or a relative path for project files.",
                     retryable: false,
                 },
             );

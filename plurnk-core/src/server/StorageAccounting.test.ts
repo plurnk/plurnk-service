@@ -6,6 +6,7 @@ import { join, resolve } from "node:path";
 import SqlRite from "@possumtech/sqlrite";
 import { ConfigurationError } from "@plurnk/plurnk-meta";
 import { Validator } from "@plurnk/plurnk-contracts";
+import { contentHash } from "../core/content-hash.ts";
 import HostPaths from "../core/HostPaths.ts";
 import { sqlFunctionPaths } from "../core/sql-functions.ts";
 import Paths from "../Paths.ts";
@@ -123,9 +124,56 @@ test("{§storage-quota} StorageAccounting measures physical DB/WAL/state/files a
     const retention = new Retention(db, retentionPolicy());
     await retention.prepareStorage();
 
-    // Seed confined workspace, stray file under confinedBase, hardlink, symlink loop, and outside workspace.
-    await db.envelope_insert_workspace.get({ name: "confined", project_root: confinedWs, settings: "{}" });
-    await db.envelope_insert_workspace.get({ name: "outside", project_root: outsideWs, settings: "{}" });
+    // Seed confined workspace, stray file under confinedBase, hardlink, symlink loop, outside workspace,
+    // and Extended Storage entries in both workspaces.
+    const confinedRowInserted = await db.envelope_insert_workspace.get<{ id: number }>({ name: "confined", project_root: confinedWs, settings: "{}" });
+    const outsideRowInserted = await db.envelope_insert_workspace.get<{ id: number }>({ name: "outside", project_root: outsideWs, settings: "{}" });
+    assert.ok(confinedRowInserted !== undefined && outsideRowInserted !== undefined);
+
+    const confinedExtendedBody = "e".repeat(32 * 1024);
+    await db.crud_publish_entry.get({
+        workspace_id: confinedRowInserted.id,
+        scheme: "workspace",
+        authority: "",
+        pathname: "/big-notes.md",
+        attributes: null,
+        default_channel: "body",
+        output: 0,
+        synced_sig: null,
+        create_only: 0,
+        channels: JSON.stringify({
+            body: {
+                content: confinedExtendedBody,
+                mimetype: "text/markdown",
+                weight: 100,
+                content_hash: contentHash(confinedExtendedBody),
+                state: "static",
+                producer_result: null,
+            },
+        }),
+    });
+    const outsideExtendedBody = "f".repeat(32 * 1024);
+    await db.crud_publish_entry.get({
+        workspace_id: outsideRowInserted.id,
+        scheme: "workspace",
+        authority: "",
+        pathname: "/foreign-secret.md",
+        attributes: null,
+        default_channel: "body",
+        output: 0,
+        synced_sig: null,
+        create_only: 0,
+        channels: JSON.stringify({
+            body: {
+                content: outsideExtendedBody,
+                mimetype: "text/markdown",
+                weight: 100,
+                content_hash: contentHash(outsideExtendedBody),
+                state: "static",
+                producer_result: null,
+            },
+        }),
+    });
 
     const mainPayload = Buffer.alloc(64 * 1024, 0x61);
     await writeFile(join(confinedWs, "big.bin"), mainPayload);
@@ -170,17 +218,39 @@ test("{§storage-quota} StorageAccounting measures physical DB/WAL/state/files a
         assert.equal(pragmas?.maxPageCount, limits.maxPageCount);
 
         // 2. Scope = auto under confined base: counts confined workspace (hardlink counted once!) + stray file, ignores outside workspace.
-        const autoStatus = await accounting.status({ refresh: true, env: quotaEnv });
+        const autoStatus = await accounting.status({ workspaceId: confinedRowInserted.id, refresh: true, env: quotaEnv });
         Validator.assertServiceStorageStatus(autoStatus);
         assert.equal(autoStatus.breakdown.filesBytes, 64 * 1024 + 16 * 1024);
-        assert.ok(autoStatus.breakdown.databaseBytes > 0);
-        assert.ok(autoStatus.breakdown.stateBytes >= 8 * 1024);
+        assert.equal(autoStatus.breakdown.extendedBytes, 64 * 1024);
+        assert.ok(autoStatus.breakdown.otherBytes >= 8 * 1024);
+        assert.equal(
+            autoStatus.breakdown.filesBytes
+            + autoStatus.breakdown.extendedBytes
+            + autoStatus.breakdown.sessionsBytes
+            + autoStatus.breakdown.otherBytes,
+            autoStatus.usedBytes,
+            "daemon domain breakdown sums exactly to usedBytes",
+        );
         const confinedRow = autoStatus.workspaces.find((w) => w.name === "confined");
         const outsideRow = autoStatus.workspaces.find((w) => w.name === "outside");
-        assert.equal(confinedRow?.filesInScope, true);
-        assert.equal(confinedRow?.filesBytes, 64 * 1024);
+        assert.ok(confinedRow !== undefined);
+        assert.equal(confinedRow.filesInScope, true);
+        assert.equal(confinedRow.filesBytes, 64 * 1024);
+        assert.equal(confinedRow.extendedBytes, 32 * 1024);
+        assert.equal(
+            (confinedRow.filesInScope ? confinedRow.filesBytes : 0)
+            + confinedRow.extendedBytes
+            + confinedRow.sessionsBytes
+            + confinedRow.otherBytes,
+            confinedRow.totalBytes,
+            "workspace domain breakdown sums exactly to totalBytes",
+        );
         assert.equal(outsideRow?.filesInScope, false);
         assert.equal(outsideRow?.filesBytes, 0);
+        assert.equal(outsideRow?.extendedBytes, 32 * 1024);
+        assert.ok(autoStatus.workspace?.topEntries.some((e) => e.path === "workspace:///big-notes.md" && e.bytes === 32 * 1024));
+        assert.ok(autoStatus.largest.some((item) => item.kind === "entry" && item.path === "workspace:///big-notes.md"));
+        assert.equal(autoStatus.largest.some((item) => item.path?.includes("foreign-secret.md")), false, "never leaks foreign workspace Extended Storage entry");
 
         // 3. Scope = state: excludes all workspace files.
         const stateStatus = await accounting.status({

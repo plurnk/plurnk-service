@@ -1494,7 +1494,7 @@ test("{§mcp-http-server} workspace ProposalPolicy gates host-effecting tools/ca
     }
     assert.equal(dispatched.length, 0, "rejected host-effecting calls never reach dispatchClientAction");
 
-    // Read-only, pure, and in-database `workspace:///` operations remain permitted under `reject`
+    // Read-only, pure, and Extended Storage `workspace:///` operations remain permitted under `reject`
     const readRes = await client.callTool({ name: "read", arguments: { path: "src/index.ts" } });
     assert.equal(readRes.isError, undefined);
     const noteRes = await client.callTool({ name: "note", arguments: { text: "safe note" } });

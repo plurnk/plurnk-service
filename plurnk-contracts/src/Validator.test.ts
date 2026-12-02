@@ -1387,11 +1387,10 @@ test("{§application-session-observation} ServiceStorageStatus and ServiceStorag
         percent: 85,
         reclaimableBytes: 18_874_368,
         breakdown: {
-            databaseBytes: 142_000_000,
-            freelistBytes: 18_874_368,
-            walBytes: 12_000_000,
-            stateBytes: 7_276_288,
             filesBytes: 298_000_000,
+            extendedBytes: 64_000_000,
+            sessionsBytes: 58_000_000,
+            otherBytes: 39_276_288,
         },
         workspaces: [
             {
@@ -1403,8 +1402,9 @@ test("{§application-session-observation} ServiceStorageStatus and ServiceStorag
                 updatedAt: "2026-12-01T18:00:00.000Z",
                 filesInScope: true,
                 filesBytes: 298_000_000,
-                databaseBytes: 142_000_000,
-                stateBytes: 4_000_000,
+                extendedBytes: 64_000_000,
+                sessionsBytes: 58_000_000,
+                otherBytes: 24_000_000,
                 totalBytes: 444_000_000,
                 quotaBytes: null,
                 state: "unlimited" as const,
@@ -1419,6 +1419,14 @@ test("{§application-session-observation} ServiceStorageStatus and ServiceStorag
                 path: "rockford/",
                 bytes: 220_200_960,
                 modifiedAt: "2026-11-04T18:12:00.000Z",
+            },
+            {
+                kind: "entry" as const,
+                workspaceId: 1,
+                workspace: "default",
+                path: "workspace:///notes.md",
+                bytes: 1_048_576,
+                updatedAt: "2026-12-01T18:00:00.000Z",
             },
         ],
         measuredAt: "2026-12-01T18:30:00.000Z",
@@ -1437,8 +1445,6 @@ test("{§application-session-observation} ServiceStorageStatus and ServiceStorag
         collectedDerivations: 2,
         collectedContents: 15,
         reclaimedPages: 4608,
-        walBytesBefore: 12_000_000,
-        walBytesAfter: 0,
         status: { ...status, usedBytes: 440_401_920, percent: 82 },
     };
     assert.equal(Validator.validateServiceStorageReclaimResult(reclaim).valid, true);

@@ -2,7 +2,7 @@
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "$id": "https://schemas.plurnk.xyz/v0/ServiceStorageStatus.json",
     "title": "ServiceStorageStatus",
-    "description": "Daemon and workspace storage footprint, quota state, physical breakdown, and largest consumers.",
+    "description": "Daemon and workspace storage footprint, quota state, domain breakdown, and largest consumers.",
     "type": "object",
     "additionalProperties": false,
     "required": [
@@ -52,13 +52,12 @@
         "StorageBreakdown": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["databaseBytes", "freelistBytes", "walBytes", "stateBytes", "filesBytes"],
+            "required": ["filesBytes", "extendedBytes", "sessionsBytes", "otherBytes"],
             "properties": {
-                "databaseBytes": { "type": "integer", "minimum": 0 },
-                "freelistBytes": { "type": "integer", "minimum": 0 },
-                "walBytes": { "type": "integer", "minimum": 0 },
-                "stateBytes": { "type": "integer", "minimum": 0 },
-                "filesBytes": { "type": "integer", "minimum": 0 }
+                "filesBytes": { "type": "integer", "minimum": 0 },
+                "extendedBytes": { "type": "integer", "minimum": 0 },
+                "sessionsBytes": { "type": "integer", "minimum": 0 },
+                "otherBytes": { "type": "integer", "minimum": 0 }
             }
         },
         "WorkspaceStorageSummary": {
@@ -73,8 +72,9 @@
                 "updatedAt",
                 "filesInScope",
                 "filesBytes",
-                "databaseBytes",
-                "stateBytes",
+                "extendedBytes",
+                "sessionsBytes",
+                "otherBytes",
                 "totalBytes",
                 "quotaBytes",
                 "state",
@@ -89,8 +89,9 @@
                 "updatedAt": { "type": "string", "minLength": 1 },
                 "filesInScope": { "type": "boolean" },
                 "filesBytes": { "type": "integer", "minimum": 0 },
-                "databaseBytes": { "type": "integer", "minimum": 0 },
-                "stateBytes": { "type": "integer", "minimum": 0 },
+                "extendedBytes": { "type": "integer", "minimum": 0 },
+                "sessionsBytes": { "type": "integer", "minimum": 0 },
+                "otherBytes": { "type": "integer", "minimum": 0 },
                 "totalBytes": { "type": "integer", "minimum": 0 },
                 "quotaBytes": { "type": ["integer", "null"], "minimum": 1 },
                 "state": { "$ref": "#/$defs/StorageQuotaState" },
@@ -106,6 +107,16 @@
                 "path": { "type": "string", "minLength": 1 },
                 "bytes": { "type": "integer", "minimum": 0 },
                 "modifiedAt": { "type": "string", "minLength": 1 }
+            }
+        },
+        "StorageExtendedEntry": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["path", "bytes", "updatedAt"],
+            "properties": {
+                "path": { "type": "string", "minLength": 1 },
+                "bytes": { "type": "integer", "minimum": 0 },
+                "updatedAt": { "type": "string", "minLength": 1 }
             }
         },
         "SessionStorageSummary": {
@@ -135,13 +146,15 @@
                 "updatedAt",
                 "filesInScope",
                 "filesBytes",
-                "databaseBytes",
-                "stateBytes",
+                "extendedBytes",
+                "sessionsBytes",
+                "otherBytes",
                 "totalBytes",
                 "quotaBytes",
                 "state",
                 "percent",
                 "topPaths",
+                "topEntries",
                 "sessions"
             ],
             "properties": {
@@ -153,8 +166,9 @@
                 "updatedAt": { "type": "string", "minLength": 1 },
                 "filesInScope": { "type": "boolean" },
                 "filesBytes": { "type": "integer", "minimum": 0 },
-                "databaseBytes": { "type": "integer", "minimum": 0 },
-                "stateBytes": { "type": "integer", "minimum": 0 },
+                "extendedBytes": { "type": "integer", "minimum": 0 },
+                "sessionsBytes": { "type": "integer", "minimum": 0 },
+                "otherBytes": { "type": "integer", "minimum": 0 },
                 "totalBytes": { "type": "integer", "minimum": 0 },
                 "quotaBytes": { "type": ["integer", "null"], "minimum": 1 },
                 "state": { "$ref": "#/$defs/StorageQuotaState" },
@@ -162,6 +176,10 @@
                 "topPaths": {
                     "type": "array",
                     "items": { "$ref": "#/$defs/StoragePathEntry" }
+                },
+                "topEntries": {
+                    "type": "array",
+                    "items": { "$ref": "#/$defs/StorageExtendedEntry" }
                 },
                 "sessions": {
                     "type": "array",
@@ -174,7 +192,7 @@
             "additionalProperties": false,
             "required": ["kind", "workspaceId", "workspace", "bytes"],
             "properties": {
-                "kind": { "type": "string", "enum": ["dir", "file", "session", "workspace"] },
+                "kind": { "type": "string", "enum": ["dir", "file", "entry", "session", "workspace"] },
                 "workspaceId": { "type": "integer", "minimum": 1 },
                 "workspace": { "type": "string", "minLength": 1 },
                 "bytes": { "type": "integer", "minimum": 0 },

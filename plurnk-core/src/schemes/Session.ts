@@ -66,7 +66,7 @@ export default class Session extends CoreSchemeAdapterBase {
         if (authority === "" && pathname !== "") return Results.failure(
             "scheme:session", "named-session-required", 400,
             "A session entry address requires a named session.", {},
-            { recovery: "Address the session by name, or use workspace:/// for shared workspace entries.", retryable: false },
+            { recovery: "Address the session by name, or use workspace:/// for cross-session Extended Storage.", retryable: false },
         );
         return { authority, pathname };
     }
@@ -246,7 +246,7 @@ export default class Session extends CoreSchemeAdapterBase {
                 content: null, mimetype: null, results: [], itemsWeightTotal: 0, returnedItemsWeightTotal: 0,
                 matchingPathCount: 0, matchLocationCount: 0,
             }, {
-                recovery: "Address the session by name, or use workspace:/// for shared workspace entries.",
+                recovery: "Address the session by name, or use workspace:/// for cross-session Extended Storage.",
                 retryable: false,
             });
         }
