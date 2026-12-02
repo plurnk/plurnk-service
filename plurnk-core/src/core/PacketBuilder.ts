@@ -1,5 +1,5 @@
 import SessionOwners from "./SessionOwners.ts";
-import { Validator, isRecord, isSafeInteger, type ApplicationPersonaProjection, type ExteriorActorProfile, type Notice } from "@plurnk/plurnk-contracts";
+import { Validator, isRecord, isSafeInteger, type ApplicationPersonaProjection, type ExteriorActorProfile, type Notice, type ServiceStorageStatus } from "@plurnk/plurnk-contracts";
 import { Knob } from "@plurnk/plurnk-meta";
 import type { Db } from "./Db.ts";
 import type HostPaths from "./HostPaths.ts";
@@ -26,6 +26,7 @@ import type { PacketAttachment, RequestPacket, StoredPacketSection } from "./Sto
 // Provider contract owned by @plurnk/plurnk-providers; engine is the consumer.
 import { chatMessageText, type ChatMessage, type Provider, type ProviderRequestCapacity } from "@plurnk/plurnk-providers";
 import BudgetReadout from "./BudgetReadout.ts";
+import StorageReadout from "./StorageReadout.ts";
 import TokenCalibration from "./TokenCalibration.ts";
 import ToolResources from "./ToolResources.ts";
 import OperationHistory, { type EmissionProgram } from "./OperationHistory.ts";
@@ -70,19 +71,22 @@ export default class PacketBuilder {
     // published Functionality, reconciled with its other reference entries.
     #functionalityDocuments: (workspaceId: number) => Array<{ family: string; pathname: string; content: string }> = () => [];
     readonly #resolvePersona: ((workspaceId: number, personaName: string) => Promise<ApplicationPersonaProjection | null>) | undefined;
+    readonly #storageStatus: ((workspaceId: number) => Promise<ServiceStorageStatus | null>) | undefined;
 
-    constructor({ db, schemes, executors, hostPaths, resolvePersona }: {
+    constructor({ db, schemes, executors, hostPaths, resolvePersona, storageStatus }: {
         db: Db;
         schemes: SchemeRegistry;
         executors: () => ExecutorRegistry | undefined;
         hostPaths?: HostPaths;
         resolvePersona?: (workspaceId: number, personaName: string) => Promise<ApplicationPersonaProjection | null>;
+        storageStatus?: (workspaceId: number) => Promise<ServiceStorageStatus | null>;
     }) {
         this.#db = db;
         this.#schemes = schemes;
         this.#executors = executors;
         this.#hostPaths = hostPaths;
         this.#resolvePersona = resolvePersona;
+        this.#storageStatus = storageStatus;
     }
 
     setFunctionalityDocuments(documents: (workspaceId: number) => Array<{ family: string; pathname: string; content: string }>): void {
@@ -336,6 +340,12 @@ export default class PacketBuilder {
             }
         }
         flush();
+        // {§storage-quota} Render `## Storage Quota` only when daemon or active workspace storage
+        // is in `pressure` or `exceeded` state; empty content is omitted completely on the wire.
+        const currentStorage = this.#storageStatus === undefined
+            ? null
+            : await this.#storageStatus(workspaceId);
+        const storageGauge = StorageReadout.render(currentStorage, workspaceId);
         const defaults: PacketSectionDraft[] = [
             { name: "definition", slot: "system", header: null, content: system_definition },
             // {§packet-assembly} — global AGENTS(.local).md (or PLURNK_SERVICE_POLICY), project-root
@@ -350,6 +360,8 @@ export default class PacketBuilder {
             { name: "git", slot: "user", header: "Git", content: PacketWire.renderGit(gitStatus) },
             // {§tokenomics} — the model's word for curation weight is tokens; this is never provider admission.
             { name: "budget", slot: "user", header: "Log Curation", content: initialBudgetDraft },
+            // {§storage-quota} — joins only at pressure or exceeded; empty renders nothing.
+            ...(storageGauge.length > 0 ? [{ name: "storage", slot: "user" as const, header: "Storage Quota", content: storageGauge }] : []),
             // {§child-orientation} — the Session block names who the actor is, whose child it is, and the
             // coordinate this packet's response becomes — the one fact the sources cannot state about
             // themselves (which `reasoning://<session>/L/T` is the model's own). It changes every turn, so it

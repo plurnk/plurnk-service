@@ -2,7 +2,7 @@
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "$id": "https://schemas.plurnk.xyz/v0/DaemonNotificationEnvelope.json",
     "title": "DaemonNotificationEnvelope",
-    "description": "Canonical Watch envelope streamed over GET /notifications (notifications/snapshot, notifications/resync, and the 19 discrete DaemonNotification transitions).",
+    "description": "Canonical Watch envelope streamed over GET /notifications (notifications/snapshot, notifications/resync, and the 21 discrete DaemonNotification transitions).",
     "oneOf": [
         {
             "type": "object",
@@ -67,6 +67,32 @@
                 "workspaceId": { "type": ["integer", "null"], "minimum": 1 },
                 "sessionId": { "type": "null" },
                 "data": { "$ref": "#/$defs/WorkspaceArchived" }
+            }
+        },
+        {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "event", "timestamp", "workspaceId", "sessionId", "data"],
+            "properties": {
+                "id": { "type": "integer", "minimum": 1 },
+                "event": { "const": "workspace/deleted" },
+                "timestamp": { "type": "number" },
+                "workspaceId": { "type": ["integer", "null"], "minimum": 1 },
+                "sessionId": { "type": "null" },
+                "data": { "$ref": "#/$defs/WorkspaceDeleted" }
+            }
+        },
+        {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "event", "timestamp", "workspaceId", "sessionId", "data"],
+            "properties": {
+                "id": { "type": "integer", "minimum": 1 },
+                "event": { "const": "storage/changed" },
+                "timestamp": { "type": "number" },
+                "workspaceId": { "type": ["integer", "null"], "minimum": 1 },
+                "sessionId": { "type": "null" },
+                "data": { "$ref": "#/$defs/StorageChanged" }
             }
         },
         {
@@ -372,6 +398,29 @@
                 "archivedAt": { "type": ["string", "null"] }
             }
         },
+        "WorkspaceDeleted": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "deletedFiles", "reclaimedBytes"],
+            "properties": {
+                "id": { "type": "integer", "minimum": 1 },
+                "deletedFiles": { "type": "boolean" },
+                "reclaimedBytes": { "type": "integer", "minimum": 0 }
+            }
+        },
+        "StorageChanged": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["state", "usedBytes", "quotaBytes", "percent", "reclaimableBytes"],
+            "properties": {
+                "state": { "type": "string", "enum": ["unlimited", "normal", "pressure", "exceeded"] },
+                "usedBytes": { "type": "integer", "minimum": 0 },
+                "quotaBytes": { "type": ["integer", "null"], "minimum": 1 },
+                "percent": { "type": ["integer", "null"], "minimum": 0 },
+                "reclaimableBytes": { "type": "integer", "minimum": 0 },
+                "workspaceId": { "type": ["integer", "null"], "minimum": 1 }
+            }
+        },
         "ConfigChanged": {
             "type": "object",
             "additionalProperties": false,
@@ -443,7 +492,8 @@
                 "sessionIds": {
                     "type": "array",
                     "items": { "type": "integer", "minimum": 1 }
-                }
+                },
+                "reclaimedBytes": { "type": "integer", "minimum": 0 }
             }
         },
         "SessionTitled": {

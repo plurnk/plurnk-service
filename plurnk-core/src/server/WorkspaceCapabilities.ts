@@ -124,6 +124,25 @@ export default class WorkspaceCapabilities {
         return false;
     }
 
+    // {§storage-quota} Immediately cool an unleased resident workspace prior to permanent deletion.
+    async evict(workspaceId: number): Promise<boolean> {
+        WorkspaceCapabilities.#assertWorkspaceId(workspaceId);
+        const state = this.#states.get(workspaceId);
+        if (state === undefined) return true;
+        if (state.phase === "cooling") {
+            await state.transition;
+            return !this.#states.has(workspaceId);
+        }
+        if (state.phase === "activating") {
+            await state.transition;
+        }
+        const current = this.#states.get(workspaceId);
+        if (current === undefined) return true;
+        if (current.leases > 0) return false;
+        await this.#cool(current);
+        return !this.#states.has(workspaceId);
+    }
+
     beginStop(): void {
         if (this.signal.aborted) return;
         this.#lifetime.abort(new DOMException("Workspace Functionality is stopping.", "AbortError"));

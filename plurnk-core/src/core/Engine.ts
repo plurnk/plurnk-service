@@ -1,5 +1,5 @@
 import { RuntimeInvocation, RuntimeTag } from "@plurnk/plurnk-execs";
-import type { ClientInteractionProjection, ClientInteractionResolution, PlurnkStatement, ParsedPath, MessageEvidence, ProposalResolution, Notice, ProposalProjection, ApplicationOwnerIdentity, ApplicationGauge, LoopGateSettledNotification } from "@plurnk/plurnk-contracts";
+import type { ClientInteractionProjection, ClientInteractionResolution, PlurnkStatement, ParsedPath, MessageEvidence, ProposalResolution, Notice, ProposalProjection, ApplicationOwnerIdentity, ApplicationGauge, LoopGateSettledNotification, ServiceStorageStatus } from "@plurnk/plurnk-contracts";
 import type SchemeRegistry from "./SchemeRegistry.ts";
 import { Mimetypes, emptyRegistry } from "@plurnk/plurnk-mimetypes/runtime";
 import Meta from "@plurnk/plurnk-meta";
@@ -25,6 +25,7 @@ import type { ProposalPendingEvent } from "./ProposalLifecycle.ts";
 import ClientInteractions, { type ClientInteractionPendingEvent, type RehydratableQuestionRow } from "./ClientInteractions.ts";
 import Exec from "../schemes/Exec.ts";
 import Dispatcher from "./Dispatcher.ts";
+import type { StorageAdmissionCheck } from "./DispatchAdmission.ts";
 import EntryAddressBinding from "./EntryAddressBinding.ts";
 import type { ClientEntryAcquisition, DispatchContext, DispatchResult } from "./Dispatcher.ts";
 import TurnRunner from "./TurnRunner.ts";
@@ -150,7 +151,7 @@ export default class Engine {
     readonly #loopDriver: LoopDriver;
 
     // The daemon's callbacks arrive flat and travel as one bundle ({§session-loop-lifecycle}).
-    constructor({ db, lifecycle, schemes, mimetypes, withWorkspaceTurn, workspaceTurnStarting, weigh, hostPaths, ...notify }: {
+    constructor({ db, lifecycle, schemes, mimetypes, withWorkspaceTurn, workspaceTurnStarting, weigh, hostPaths, storageStatus, storageInvalidateFs, checkStorageAdmission, ...notify }: {
         db: Db;
         lifecycle?: LoopLifecycle;
         schemes: SchemeRegistry;
@@ -159,6 +160,9 @@ export default class Engine {
         workspaceTurnStarting?: WorkspaceTurnStarting;
         weigh?: (text: string) => number;
         hostPaths?: HostPaths;
+        storageStatus?: (args?: { readonly workspaceId?: number; readonly refresh?: boolean }) => Promise<ServiceStorageStatus>;
+        storageInvalidateFs?: (projectRoot?: string | null) => void;
+        checkStorageAdmission?: StorageAdmissionCheck;
     } & EngineNotifications) {
         this.#db = db;
         this.#lifecycle = lifecycle ?? new LoopLifecycle(db);
@@ -187,7 +191,8 @@ export default class Engine {
             schemes,
             executors,
             ...(hostPaths === undefined ? {} : { hostPaths }),
-            ...(notify.resolvePersona === undefined ? {} : { resolvePersona: notify.resolvePersona }) });
+            ...(notify.resolvePersona === undefined ? {} : { resolvePersona: notify.resolvePersona }),
+            ...(storageStatus === undefined ? {} : { storageStatus: (workspaceId) => storageStatus({ workspaceId }) }) });
         this.#interactions = new ClientInteractions(db);
         const entryAddresses = new EntryAddressBinding();
         this.#proposals = new ProposalLifecycle({
@@ -205,7 +210,8 @@ export default class Engine {
             settleDerivations: (context) => this.#queueWorkspaceWarm(context, true, false),
             notify,
             liveSubscriptions: this.#liveSubscriptions,
-            entryAddresses });
+            entryAddresses,
+            ...(checkStorageAdmission === undefined ? {} : { checkStorageAdmission }) });
         this.#turnRunner = new TurnRunner({
             db,
             schemes,
@@ -241,7 +247,9 @@ export default class Engine {
             referenceVisibility: (ctx) => this.#dispatcher.referenceVisibility(ctx),
             requestInteraction: (request, ids, signal) => this.#interactions.request(request, ids, signal),
             liveSubscriptions: this.#liveSubscriptions,
-            ...(hostPaths === undefined ? {} : { hostPaths }) });
+            ...(hostPaths === undefined ? {} : { hostPaths }),
+            ...(storageStatus === undefined ? {} : { storageStatus }),
+            ...(storageInvalidateFs === undefined ? {} : { storageInvalidateFs }) });
         this.#loopDriver = new LoopDriver({
             loopSignals: this.#loopSignals,
             db: this.#db,

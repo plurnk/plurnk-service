@@ -31,6 +31,7 @@ import {
     type ApplicationSessionQuery,
     type ApplicationSessionTitling,
     type ApplicationWorkspaceArchiving,
+    type ApplicationWorkspaceDeletion,
     type ClientDisplayCapabilities,
     type ClientEntryChannel,
     type ClientEnvelope,
@@ -55,6 +56,8 @@ import {
     type ProposalResolution,
     type RollbackReport,
     type ServiceQuiescence,
+    type ServiceStorageReclaimResult,
+    type ServiceStorageStatus,
     type SessionOwner,
 } from "@plurnk/plurnk-contracts";
 import type { ApplicationPort, HttpRouteHandler, HttpUpgradeHandler } from "@plurnk/plurnk-contracts/port";
@@ -152,6 +155,7 @@ import PlurnkSkill from "./PlurnkSkill.ts";
 import QuiescenceEndpoint from "./QuiescenceEndpoint.ts";
 import Retention, { retentionPolicy } from "./Retention.ts";
 import SessionModels, { type EffortSource } from "./SessionModels.ts";
+import StorageAccounting from "./StorageAccounting.ts";
 import WorkspacePlaces from "./WorkspacePlaces.ts";
 import WorkspaceResidency from "./WorkspaceResidency.ts";
 import WorkspaceStorage from "./WorkspaceStorage.ts";
@@ -189,6 +193,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         ProposalPolicies.read();
         TurnDispositionHandler.configuredWaitSeconds();
         retentionPolicy();
+        StorageAccounting.validateConfiguration();
         Exec.validateConfiguration();
         ExecutorRegistry.validateConfiguration();
         ServiceUpdater.validateConfiguration();
@@ -212,6 +217,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         configuration.captureSync("proposal-policy", () => ProposalPolicies.read());
         configuration.captureSync("wait", () => TurnDispositionHandler.configuredWaitSeconds());
         configuration.captureSync("retention", () => retentionPolicy());
+        configuration.captureSync("storage", () => StorageAccounting.validateConfiguration());
         configuration.captureSync("execution", () => Exec.validateConfiguration(hostPaths));
         configuration.captureSync("updater", () => ServiceUpdater.validateConfiguration());
         configuration.captureSync("notifications", () => {
@@ -263,6 +269,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
     readonly #sessionModels: SessionModels;
     readonly #reads: ClientReads;
     readonly #storage: WorkspaceStorage;
+    readonly #storageAccounting: StorageAccounting;
     readonly #configuration: ConfigurationDiagnostics;
     readonly #configService: ConfigService;
     readonly #places: WorkspacePlaces;
@@ -309,6 +316,13 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         this.#reloadEnvironment = reloadEnvironment;
         this.credentials = new Credentials();
         this.#storage = new WorkspaceStorage(db, hostPaths);
+        this.#storageAccounting = new StorageAccounting({
+            db,
+            hostPaths,
+            ...(dbPath === undefined ? {} : { dbPath }),
+            retention: () => this.#retention,
+            notifyChanged: (payload) => this.#notifications.broadcast("all", "storage/changed", payload),
+        });
         this.#lifecycle = new LoopLifecycle(db);
         this.#schemes = schemes ?? new SchemeRegistry();
         this.#provider = provider ?? null;
@@ -406,6 +420,9 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
             mimetypes: this.#mimetypes,
             hostPaths: this.#hostPaths,
             weigh: contentWeight, // {§tokenomics}
+            storageStatus: (args) => this.#storageAccounting.status(args),
+            storageInvalidateFs: (projectRoot) => this.#storageAccounting.invalidateWorkspaceFs(projectRoot),
+            checkStorageAdmission: (args) => this.#storageAccounting.checkWriteAdmission(args),
             streamEventNotify: (workspaceId, event) => this.notifyStreamEvent(workspaceId, event),
             operationSettledNotify: (workspaceId, logEntryId) => this.#drains.operationSettled(workspaceId, logEntryId),
             reasoningEventNotify: (workspaceId, event) => this.notifyReasoningEvent(workspaceId, event),
@@ -502,6 +519,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
             mimetypes: this.#mimetypes,
             inject: (args) => this.inject(args),
             sessionCreated: (workspaceId, sessionId) => this.#places.announceSessionCreated(workspaceId, sessionId),
+            assertStorageWrite: (args) => this.#storageAccounting.assertWriteAdmitted(args),
         });
         this.#reads = new ClientReads({
             db: this.#db,
@@ -572,6 +590,9 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
             hostPaths: this.#hostPaths,
             engine: () => this.#engine,
             sessionModels: () => this.#sessionModels,
+            storageAccounting: () => this.#storageAccounting,
+            workspaceStorage: this.#storage,
+            evictWorkspace: (workspaceId) => this.#residency.evict(workspaceId),
             parseWorkspaceConfig: (raw) => this.#configService.parseWorkspaceCreateConfig(raw),
             resolvePersona: async (workspaceId, personaName) => {
                 const personas = await (this.#personaReader?.(workspaceId) ?? Promise.resolve([]));
@@ -645,6 +666,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         }
         const { generation } = this.#syncEnvironment(options);
         if (!this.#started) return;
+        await this.#storageAccounting.applySqliteLimits();
         for (const workspaceId of this.#residency.activeWorkspaceIds()) {
             if (this.#workspaceEnvGenerations.get(workspaceId) === generation) continue;
             try {
@@ -1095,6 +1117,27 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         return this.#places.setWorkspaceArchived(args);
     }
 
+    deleteWorkspace(args: { readonly workspaceId: number; readonly deleteFiles?: boolean; readonly allowUnconfinedFiles?: boolean }): Promise<ApplicationWorkspaceDeletion> {
+        this.#syncEnvironment();
+        return this.#places.deleteWorkspace(args);
+    }
+
+    storageStatus(args?: { readonly workspaceId?: number; readonly refresh?: boolean }): Promise<ServiceStorageStatus> {
+        this.#syncEnvironment();
+        const workspaceId = args?.workspaceId === undefined
+            ? undefined
+            : ClientInput.assertId("service.storage.status", "workspaceId", args.workspaceId);
+        return this.#storageAccounting.status({
+            ...(workspaceId === undefined ? {} : { workspaceId }),
+            ...(args?.refresh === undefined ? {} : { refresh: args.refresh }),
+        });
+    }
+
+    reclaimStorage(): Promise<ServiceStorageReclaimResult> {
+        this.#syncEnvironment();
+        return this.#storageAccounting.reclaim();
+    }
+
     setSessionArchived(args: { readonly workspaceId: number; readonly sessionId: number; readonly archived: boolean }): Promise<ApplicationSessionArchiving> {
         return this.#places.setSessionArchived(args);
     }
@@ -1486,6 +1529,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         });
         await this.#configuration.capture("idle-hibernation", () => Daemon.validateIdleConfiguration());
         await this.#configuration.capture("provider-attribution", () => validateAttributionHeadersFromEnv(process.env));
+        await this.#configuration.capture("storage", () => StorageAccounting.validateConfiguration());
         this.#retention = await this.#configuration.capture("retention", () => new Retention(this.#db, retentionPolicy()));
         this.#clientOperations.start();
         this.#started = true;
@@ -1495,6 +1539,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
                 console.error(`database: converted to auto_vacuum=${this.#retention.policy.autoVacuum} (${storage.pagesBefore} → ${storage.pagesAfter} pages)`);
             }
         }
+        await this.#storageAccounting.applySqliteLimits();
         this.#drains.start();
         this.#retention?.start((cause) => {
             console.error("retention pass failed:", cause instanceof Error ? cause.message : String(cause));
@@ -1509,9 +1554,19 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         this.#schemes.registerRuntimeSchemes(executors); // {§exec}
         await this.#configuration.capture("schemes", () => this.#schemes.discoverExternal(this.#discoveryCwd)); // {§extension-discovery}
         await this.#modules.setup(this);
-        // {§functionality-model-projection} {§question-tool}
+        // {§functionality-model-projection} {§question-tool} {§storage-quota}
         await this.#functionality.ready();
-        this.#engine.registerRuntimes(FunctionalityManager.runtimeRegistrations(this.#functionality));
+        this.#engine.registerRuntimes(FunctionalityManager.runtimeRegistrations(this.#functionality, {
+            storagePort: {
+                db: this.#db,
+                storageStatus: (args) => this.storageStatus(args),
+                reclaimStorage: () => this.reclaimStorage(),
+                deleteSession: (args) => this.deleteSession(args),
+                deleteWorkspace: (args) => this.deleteWorkspace(args),
+                invalidateWorkspaceFs: (projectRoot) => this.#storageAccounting.invalidateWorkspaceFs(projectRoot),
+                collectAfterDeletion: (workspaceId) => this.#storageAccounting.collectAfterDeletion(workspaceId),
+            },
+        }));
         await this.#configuration.capture("schemes", () => this.#schemes.ready());
         this.#residency.publish();
         await recoverDaemonLifecycle({

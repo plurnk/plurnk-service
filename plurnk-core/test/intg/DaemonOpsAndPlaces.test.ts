@@ -996,14 +996,17 @@ test("{§machine-processes} {§methods-workspace-create} {§notifications} setSe
 
         await daemon.setSessionArchived({ workspaceId: ws.workspaceId, sessionId: root.sessionId, archived: true });
         const deleted = await daemon.deleteSession({ workspaceId: ws.workspaceId, sessionId: root.sessionId });
-        assert.deepEqual(deleted, { id: root.sessionId, sessionIds: sorted([root.sessionId, child.sessionId]) });
+        assert.equal(deleted.id, root.sessionId);
+        assert.deepEqual(deleted.sessionIds, sorted([root.sessionId, child.sessionId]));
+        assert.equal(typeof deleted.reclaimedBytes, "number");
+        assert.ok((deleted.reclaimedBytes ?? -1) >= 0);
         assert.equal(await daemon.readSession({ workspaceId: ws.workspaceId, identity: { id: root.sessionId } }), null);
         assert.equal(await daemon.readSession({ workspaceId: ws.workspaceId, identity: { id: child.sessionId } }), null);
         assert.equal((await refusal(daemon.deleteSession({ workspaceId: ws.workspaceId, sessionId: root.sessionId }))).status, 404);
         unsubscribe();
         assert.deepEqual(events, [
             [ws.workspaceId, "session/titled", { id: root.sessionId, title: "Investigation #1" }],
-            [ws.workspaceId, "session/deleted", { id: root.sessionId, sessionIds: sorted([root.sessionId, child.sessionId]) }],
+            [ws.workspaceId, "session/deleted", deleted],
         ]);
     });
 });

@@ -18,10 +18,12 @@ import rangeExtentSchema from "../schema/RangeExtent.json" with { type: "json" }
 import proposalProjectionSchema from "../schema/ProposalProjection.json" with { type: "json" };
 import proposalDispositionSchema from "../schema/ProposalDisposition.json" with { type: "json" };
 import sessionOwnerSchema from "../schema/SessionOwner.json" with { type: "json" };
-import type { SessionOwner, RollbackReport, AcpDiscovery, ClientDisplayCapabilities, ClientInteractionProjection, ClientInteractionRequest, ClientInteractionResolution, ConfigListQuery, ConfigListResult, ConfigMutationResult, DaemonNotificationEnvelope, EntryReadResult, FunctionalityDiscoverResult, FunctionalityListQuery, FunctionalityListResult, FunctionalityMutationResult, HttpModuleSurface, McpOAuth, McpServerDefinition, ModelCatalogPage, ModelCatalogQuery, ModelProvidersResult, ModelReadiness, ModelRoute, Notice, OperationResult, ProblemDetails, ProblemProjection, ProposalProjection, RangeExtent, Effort, ServiceQuiescence, SkillDefinition, TextRegion, JsonSchema, ParsedPath, PlurnkStatement } from "./types.generated.ts";
+import type { SessionOwner, RollbackReport, AcpDiscovery, ClientDisplayCapabilities, ClientInteractionProjection, ClientInteractionRequest, ClientInteractionResolution, ConfigListQuery, ConfigListResult, ConfigMutationResult, DaemonNotificationEnvelope, EntryReadResult, FunctionalityDiscoverResult, FunctionalityListQuery, FunctionalityListResult, FunctionalityMutationResult, HttpModuleSurface, McpOAuth, McpServerDefinition, ModelCatalogPage, ModelCatalogQuery, ModelProvidersResult, ModelReadiness, ModelRoute, Notice, OperationResult, ProblemDetails, ProblemProjection, ProposalProjection, RangeExtent, Effort, ServiceQuiescence, ServiceStorageReclaimResult, ServiceStorageStatus, SkillDefinition, TextRegion, JsonSchema, ParsedPath, PlurnkStatement } from "./types.generated.ts";
 import clientDisplayCapabilitiesSchema from "../schema/ClientDisplayCapabilities.json" with { type: "json" };
 import httpModuleSurfaceSchema from "../schema/HttpModuleSurface.json" with { type: "json" };
 import serviceQuiescenceSchema from "../schema/ServiceQuiescence.json" with { type: "json" };
+import serviceStorageStatusSchema from "../schema/ServiceStorageStatus.json" with { type: "json" };
+import serviceStorageReclaimResultSchema from "../schema/ServiceStorageReclaimResult.json" with { type: "json" };
 import mcpServerDefinitionSchema from "../schema/McpServerDefinition.json" with { type: "json" };
 import skillDefinitionSchema from "../schema/SkillDefinition.json" with { type: "json" };
 import mcpOAuthSchema from "../schema/McpOAuth.json" with { type: "json" };
@@ -77,6 +79,8 @@ export default class Validator {
         clientDisplayCapabilitiesSchema,
         httpModuleSurfaceSchema,
         serviceQuiescenceSchema,
+        serviceStorageStatusSchema,
+        serviceStorageReclaimResultSchema,
         clientInteractionProjectionSchema,
         clientInteractionRequestSchema,
         clientInteractionResolutionSchema,
@@ -478,6 +482,26 @@ export default class Validator {
             throw new TypeError("ServiceQuiescence nextWakeAt must be a valid RFC 3339 timestamp");
         }
         return result;
+    }
+
+    static validateServiceStorageStatus(value: unknown): ValidationResult {
+        return Validator.validateJsonSchemaInstance(serviceStorageStatusSchema, value);
+    }
+
+    static assertServiceStorageStatus(value: unknown): ServiceStorageStatus {
+        return Validator.#assert<ServiceStorageStatus>(serviceStorageStatusSchema, "ServiceStorageStatus", value);
+    }
+
+    static validateServiceStorageReclaimResult(value: unknown): ValidationResult {
+        return Validator.validateJsonSchemaInstance(serviceStorageReclaimResultSchema, value);
+    }
+
+    static assertServiceStorageReclaimResult(value: unknown): ServiceStorageReclaimResult {
+        return Validator.#assert<ServiceStorageReclaimResult>(
+            serviceStorageReclaimResultSchema,
+            "ServiceStorageReclaimResult",
+            value,
+        );
     }
 
     static validateDaemonNotification(value: unknown): ValidationResult {

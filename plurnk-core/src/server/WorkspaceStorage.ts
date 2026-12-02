@@ -1,4 +1,4 @@
-import { mkdir } from "node:fs/promises";
+import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { Db } from "../core/Db.ts";
 import type HostPaths from "../core/HostPaths.ts";
@@ -27,6 +27,19 @@ export default class WorkspaceStorage {
         const directory = join(this.#workspaceRoot(workspaceId, row.state), encodeURIComponent(namespaceOwner));
         await mkdir(directory, { recursive: true, mode: 0o700 });
         return directory;
+    }
+
+    // {§storage-quota} Read a workspace's existing state directory without allocating a new storage key.
+    async existingWorkspaceDirectory(workspaceId: number): Promise<string | null> {
+        const row = await this.#db.workspace_storage_key_read.get<{ state: string }>({ workspace_id: workspaceId });
+        if (row === undefined) return null;
+        return this.#workspaceRoot(workspaceId, row.state);
+    }
+
+    // {§storage-quota} Remove a previously resolved workspace state directory after workspace deletion.
+    async removeDirectory(directory: string | null): Promise<void> {
+        if (directory === null) return;
+        await rm(directory, { recursive: true, force: true });
     }
 
     #workspaceRoot(workspaceId: number, encoded: string): string {

@@ -137,6 +137,28 @@ const BUILTIN_ACTIONS: Readonly<
             $ref: "https://schemas.plurnk.xyz/v0/ServiceQuiescence.json",
         },
     },
+    "service.storage.status": {
+        scope: "daemon",
+        inputSchema: {
+            type: "object",
+            additionalProperties: false,
+            properties: {
+                workspaceId: { type: "integer", minimum: 1 },
+                workspace: { type: "string" },
+                refresh: { type: "boolean" },
+            },
+        },
+        outputSchema: {
+            $ref: "https://schemas.plurnk.xyz/v0/ServiceStorageStatus.json",
+        },
+    },
+    "service.storage.reclaim": {
+        scope: "daemon",
+        inputSchema: EMPTY_OBJECT_SCHEMA,
+        outputSchema: {
+            $ref: "https://schemas.plurnk.xyz/v0/ServiceStorageReclaimResult.json",
+        },
+    },
     "workspace.create": {
         scope: "daemon",
         inputSchema: {
@@ -266,6 +288,27 @@ const BUILTIN_ACTIONS: Readonly<
             properties: {
                 id: { type: "integer" },
                 archivedAt: { type: ["string", "null"] },
+            },
+        },
+    },
+    "workspace.delete": {
+        scope: "workspace",
+        inputSchema: {
+            type: "object",
+            additionalProperties: false,
+            properties: {
+                ...TARGET_PROPS,
+                deleteFiles: { type: "boolean" },
+            },
+        },
+        outputSchema: {
+            type: "object",
+            required: ["id", "deletedFiles", "reclaimedBytes"],
+            additionalProperties: false,
+            properties: {
+                id: { type: "integer" },
+                deletedFiles: { type: "boolean" },
+                reclaimedBytes: { type: "integer", minimum: 0 },
             },
         },
     },
@@ -658,6 +701,30 @@ export const handlePlurnkAction = async (
             : await invoke();
     }
 
+    if (kind === "service.storage.status") {
+        if (typeof seam.storageStatus !== "function") {
+            throw RequestError.internalError({ detail: "service.storage.status is not supported by this daemon." });
+        }
+        let workspaceId: number | undefined;
+        if (typeof params.workspaceId === "number") {
+            workspaceId = params.workspaceId;
+        } else if (typeof params.workspace === "string" && params.workspace.trim().length > 0) {
+            const resolved = await resolveWorkspace(seam, undefined, undefined, params.workspace, false);
+            workspaceId = resolved.workspaceId;
+        }
+        return await seam.storageStatus({
+            ...(workspaceId === undefined ? {} : { workspaceId }),
+            ...(typeof params.refresh === "boolean" ? { refresh: params.refresh } : {}),
+        });
+    }
+
+    if (kind === "service.storage.reclaim") {
+        if (typeof seam.reclaimStorage !== "function") {
+            throw RequestError.internalError({ detail: "service.storage.reclaim is not supported by this daemon." });
+        }
+        return await seam.reclaimStorage();
+    }
+
     if (kind === "service.update") {
         if (typeof seam.updateService !== "function") {
             throw RequestError.internalError({ detail: "service.update is not supported by this daemon." });
@@ -719,6 +786,17 @@ export const handlePlurnkAction = async (
             archived,
         });
         return result;
+    }
+
+    if (kind === "workspace.delete") {
+        if (typeof seam.deleteWorkspace !== "function") {
+            throw RequestError.internalError({ detail: "workspace.delete is not supported by this daemon." });
+        }
+        const target = await resolveActionTarget(seam, rawParams, params, false);
+        return await seam.deleteWorkspace({
+            workspaceId: target.workspaceId,
+            ...(typeof params.deleteFiles === "boolean" ? { deleteFiles: params.deleteFiles } : {}),
+        });
     }
 
     if (kind === "workspace.share") {
@@ -1149,6 +1227,53 @@ export const executeSlashCommand = async (
             return formatServiceUpdateReport(res);
         }
         return typeof res === "string" ? res : JSON.stringify(res);
+    }
+    if (cmd === "storage") {
+        const formatBytes = (bytes: number): string => {
+            if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GiB`;
+            if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
+            if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
+            return `${bytes} B`;
+        };
+        const sub = rest.trim().toLowerCase();
+        if (sub === "reclaim") {
+            const res = await invoke({ ...envelope, kind: "service.storage.reclaim", params: {} });
+            if (isRecord(res) && typeof res.reclaimedBytes === "number" && typeof res.bytesAfter === "number") {
+                const statusObj = isRecord(res.status) ? res.status : null;
+                const state = typeof statusObj?.state === "string" ? statusObj.state : "unknown";
+                return `Reclaimed ${formatBytes(res.reclaimedBytes)} (${formatBytes(res.bytesAfter)} used, state: ${state}).`;
+            }
+            return JSON.stringify(res);
+        }
+        if (sub === "" || sub === "status") {
+            const res = await invoke({
+                ...envelope,
+                kind: "service.storage.status",
+                params: { workspaceId: bound.workspaceId, refresh: true },
+            });
+            if (isRecord(res) && typeof res.usedBytes === "number" && typeof res.state === "string") {
+                const quotaStr = typeof res.quotaBytes === "number"
+                    ? `${formatBytes(res.usedBytes)} / ${formatBytes(res.quotaBytes)}${typeof res.percent === "number" ? ` (${res.percent}%)` : ""}`
+                    : `${formatBytes(res.usedBytes)} (unlimited)`;
+                const breakdown = isRecord(res.breakdown) ? res.breakdown : null;
+                const parts: string[] = [`Storage: ${quotaStr} [${res.state}]`];
+                if (breakdown !== null) {
+                    const dbB = typeof breakdown.databaseBytes === "number" ? breakdown.databaseBytes : 0;
+                    const walB = typeof breakdown.walBytes === "number" ? breakdown.walBytes : 0;
+                    const stateB = typeof breakdown.stateBytes === "number" ? breakdown.stateBytes : 0;
+                    const filesB = typeof breakdown.filesBytes === "number" ? breakdown.filesBytes : 0;
+                    parts.push(
+                        `DB ${formatBytes(dbB)} · WAL ${formatBytes(walB)} · State ${formatBytes(stateB)} · Files ${formatBytes(filesB)}`,
+                    );
+                }
+                if (typeof res.reclaimableBytes === "number" && res.reclaimableBytes > 0) {
+                    parts.push(`Reclaimable: ${formatBytes(res.reclaimableBytes)} (run /storage reclaim)`);
+                }
+                return parts.join("\n");
+            }
+            return JSON.stringify(res);
+        }
+        throw RequestError.invalidParams({ detail: "Usage: /storage [status|reclaim]" });
     }
     let tokens: string[];
     try {

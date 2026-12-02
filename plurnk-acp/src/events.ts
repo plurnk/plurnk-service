@@ -1018,6 +1018,19 @@ export const dispatchGlobalDaemonEvent = (
     method: DaemonNotificationEvent,
     params: unknown,
 ): void => {
+    if (method === "workspace/deleted") {
+        if (isRecord(params) && typeof params.id === "number") {
+            const deletedWorkspaceId = params.id;
+            for (const peer of ctx.peers) {
+                for (const [key, session] of peer.sessions) {
+                    if (session.workspaceId === deletedWorkspaceId) {
+                        peer.sessions.delete(key);
+                    }
+                }
+            }
+        }
+        return;
+    }
     if (method !== "config/changed" && method !== "functionality/changed") return;
     const { seam, peers, optionSync, notifyPeerSession } = ctx;
     const workspaceIds = new Set<number>();

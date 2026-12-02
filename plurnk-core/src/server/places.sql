@@ -83,6 +83,24 @@ UPDATE workspaces SET archived_at = NULL
 WHERE id = $workspace_id AND archived_at IS NOT NULL
 RETURNING id;
 
+-- PREP: place_workspace_delete_sessions
+-- {§storage-quota} Remove all sessions (cascading loops, turns, turn_source_rows, log_entry_rows,
+-- and inference_calls) before deleting the workspace row, only while zero live loops or open streams exist.
+DELETE FROM sessions
+WHERE workspace_id = $workspace_id
+  AND NOT EXISTS (SELECT 1 FROM loops l JOIN sessions w ON w.id = l.session_id
+                  WHERE w.workspace_id = $workspace_id AND l.status IN (100, 102, 202))
+  AND NOT EXISTS (SELECT 1 FROM subscriptions s JOIN sessions w ON w.id = s.session_id
+                  WHERE w.workspace_id = $workspace_id AND s.closed_at IS NULL)
+RETURNING id;
+
+-- PREP: place_workspace_delete
+-- {§storage-quota} Delete the workspace row only once all its sessions have been cleared.
+DELETE FROM workspaces
+WHERE id = $workspace_id
+  AND NOT EXISTS (SELECT 1 FROM sessions WHERE workspace_id = $workspace_id)
+RETURNING id, project_root;
+
 -- PREP: place_session_mark
 SELECT archived_at, origin, title FROM sessions WHERE id = $session_id AND workspace_id = $workspace_id;
 

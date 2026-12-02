@@ -77,6 +77,9 @@ const matchesSelectorPattern = (
 const HOST_CONFINEMENT_EXACT = new Set<string>([
     "PLURNK_SERVICE_CLIENT_CONFIG",
     "PLURNK_SERVICE_PROJECT_ROOT_BASE",
+    "PLURNK_SERVICE_STORAGE_QUOTA_BYTES",
+    "PLURNK_SERVICE_STORAGE_QUOTA_SCOPE",
+    "PLURNK_SERVICE_STORAGE_HEADROOM_BYTES",
     "PLURNK_SERVICE_EXEC_ENV_INHERIT",
     "PLURNK_SERVICE_EXEC_ENV_EXCLUDE",
     "PLURNK_SERVICE_EXEC_SCRATCH",
@@ -106,6 +109,7 @@ const WORKSPACE_KEYS = new Set<string>([
     "PLURNK_SERVICE_FILES_ITEMS",
     "PLURNK_SERVICE_MAX_COMMANDS",
     "PLURNK_SERVICE_MAX_TURNS",
+    "PLURNK_SERVICE_WORKSPACE_QUOTA_BYTES",
     "PLURNK_SERVICE_GIT_ALLOWED",
     "PLURNK_SERVICE_GIT_AUTO",
     "PLURNK_SERVICE_FILE_CREATE_SCOPE",
@@ -132,6 +136,7 @@ const CEILING_KEYS = new Set<string>([
     "PLURNK_SERVICE_MEMBERS_MODEL_SCOPE",
     "PLURNK_SERVICE_MAX_COMMANDS",
     "PLURNK_SERVICE_MAX_TURNS",
+    "PLURNK_SERVICE_WORKSPACE_QUOTA_BYTES",
 ]);
 
 const BOOLEAN_FLAG_KEYS = new Set<string>([
@@ -155,6 +160,7 @@ const INTEGER_MIN_ZERO_KEYS = new Set<string>([
     "PLURNK_SERVICE_OPTIMISTIC_WAIT_MS",
     "PLURNK_SERVICE_BUDGET_LARGEST_ITEMS",
     "PLURNK_SERVICE_BUDGET_OUTLIER_TOKENS",
+    "PLURNK_SERVICE_STORAGE_LARGEST_ITEMS",
     "PLURNK_SERVICE_LINE_ANCHOR_CONTEXT_LINES",
     "PLURNK_SERVICE_EDIT_RECEIPT_CONTEXT_LINES",
     "PLURNK_SERVICE_EDIT_RECEIPT_REMOVED_LINES",
@@ -587,7 +593,17 @@ export default class ConfigPolicy {
             }
             return value;
         }
-        if (key === "PLURNK_SERVICE_BUDGET_PRESSURE") {
+        if (key === "PLURNK_SERVICE_WORKSPACE_QUOTA_BYTES") {
+            const parsed = parseStrictInteger(value);
+            if (parsed === null || (parsed !== -1 && parsed < 1)) {
+                throw failConfig(400, "config-value-invalid", `${key} must be -1 or a positive integer byte count; got ${JSON.stringify(value)}.`, {
+                    key,
+                    recovery: "Use -1 for unlimited or a positive byte ceiling.",
+                });
+            }
+            return String(parsed);
+        }
+        if (key === "PLURNK_SERVICE_BUDGET_PRESSURE" || key === "PLURNK_SERVICE_STORAGE_PRESSURE") {
             if (!/^(?:100|[1-9]?\d)%$/u.test(value)) {
                 throw failConfig(
                     400,
@@ -616,7 +632,8 @@ export default class ConfigPolicy {
                     ? FileCreationPolicy.effective(outerValue, innerValue)
                     : outerValue;
             case "PLURNK_SERVICE_MAX_COMMANDS":
-            case "PLURNK_SERVICE_MAX_TURNS": {
+            case "PLURNK_SERVICE_MAX_TURNS":
+            case "PLURNK_SERVICE_WORKSPACE_QUOTA_BYTES": {
                 const outer = parseStrictInteger(outerValue);
                 const inner = parseStrictInteger(innerValue);
                 if (outer === null) return innerValue;

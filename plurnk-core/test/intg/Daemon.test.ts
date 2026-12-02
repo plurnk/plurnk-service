@@ -153,6 +153,7 @@ test("{§manifest} {§mimetype-discovery} Daemon composes deterministic scheme a
                 { kind: "scheme", scheme: "reasoning", display: {} },
                 { kind: "scheme", scheme: "session", display: { glyph: "💬" } },
                 { kind: "scheme", scheme: "skill", display: { glyph: "📚" } },
+                { kind: "scheme", scheme: "storage", display: { glyph: "💾" } },
                 { kind: "scheme", scheme: "workspace", display: { glyph: "🗂️" } },
             ],
         );

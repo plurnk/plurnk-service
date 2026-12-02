@@ -24,6 +24,7 @@ import Results, { OperationFailureError } from "../core/results.ts";
 import ToolResources, { type ToolResource } from "../core/ToolResources.ts";
 import { coreOperationTools } from "../schemes/CoreOperationTools.ts";
 import QuestionTool, { questionRegisteredTool } from "../schemes/QuestionTool.ts";
+import StorageTool, { storageActionEffect, storageRegisteredTool, type StorageToolPort } from "../schemes/StorageTool.ts";
 import type Functionality from "./Functionality.ts";
 import type { FunctionalityConfigurationFailure } from "./Functionality.ts";
 
@@ -54,6 +55,7 @@ export type FunctionalityManagerOptions =
         readonly workspaceId?: number;
         readonly sessionId?: number;
         readonly includeQuestion?: boolean | ((workspaceId?: number) => boolean);
+        readonly storagePort?: StorageToolPort;
         readonly entries: readonly FunctionalityFamilyEntry[] | ((workspaceId?: number) => readonly FunctionalityFamilyEntry[]);
     }
     | {
@@ -61,6 +63,7 @@ export type FunctionalityManagerOptions =
         readonly workspaceId?: number;
         readonly sessionId?: number;
         readonly includeQuestion?: boolean | ((workspaceId?: number) => boolean);
+        readonly storagePort?: StorageToolPort;
         readonly entry: FunctionalityFamilyEntry | ((workspaceId?: number) => FunctionalityFamilyEntry);
     }
     | ({
@@ -68,6 +71,7 @@ export type FunctionalityManagerOptions =
         readonly workspaceId?: number;
         readonly sessionId?: number;
         readonly includeQuestion?: boolean | ((workspaceId?: number) => boolean);
+        readonly storagePort?: StorageToolPort;
     } & FunctionalityFamilyEntry);
 
 const stripLeadingHeading = (markdown: string): string =>
@@ -103,6 +107,7 @@ export default class FunctionalityManager extends BaseExecutor {
     readonly #entriesSource: readonly FunctionalityFamilyEntry[] | ((workspaceId?: number) => readonly FunctionalityFamilyEntry[]);
     readonly #includeQuestionSource: boolean | ((workspaceId?: number) => boolean);
     readonly #question: QuestionTool;
+    readonly #storagePort: StorageToolPort | undefined;
 
     constructor(args: FunctionalityManagerOptions) {
         super({ runtime: plurnkRuntimeDecl.name, glyph: plurnkRuntimeDecl.glyph });
@@ -110,6 +115,7 @@ export default class FunctionalityManager extends BaseExecutor {
         this.#workspaceId = args.workspaceId ?? 1;
         this.#sessionId = args.sessionId;
         this.#question = new QuestionTool({ runtime: plurnkRuntimeDecl.name, glyph: plurnkRuntimeDecl.glyph });
+        this.#storagePort = args.storagePort;
         if ("entries" in args) {
             this.#entriesSource = args.entries;
             this.#includeQuestionSource = args.includeQuestion ?? true;
@@ -127,7 +133,7 @@ export default class FunctionalityManager extends BaseExecutor {
 
     static runtimeRegistrations(
         coordinator: Functionality,
-        options: { readonly includeQuestion?: boolean } = {},
+        options: { readonly includeQuestion?: boolean; readonly storagePort?: StorageToolPort } = {},
     ): RuntimeRegistryRegistration[] {
         return [{
             tag: plurnkRuntimeDecl.name,
@@ -136,6 +142,7 @@ export default class FunctionalityManager extends BaseExecutor {
                     coordinator,
                     entries: (workspaceId) => coordinator.familyEntries(workspaceId),
                     includeQuestion: options.includeQuestion ?? true,
+                    ...(options.storagePort === undefined ? {} : { storagePort: options.storagePort }),
                 }),
                 namespaceOwner: { kind: "module", name: "core" },
                 glyph: plurnkRuntimeDecl.glyph,
@@ -209,6 +216,7 @@ export default class FunctionalityManager extends BaseExecutor {
             sessionId,
             entries: this.#entriesSource,
             includeQuestion: this.#includeQuestionSource,
+            ...(this.#storagePort === undefined ? {} : { storagePort: this.#storagePort }),
         });
     }
 
@@ -252,6 +260,9 @@ export default class FunctionalityManager extends BaseExecutor {
         if (target === "question" && this.#includeQuestion(workspaceId)) {
             return "read";
         }
+        if (target === "storage" && this.#storagePort !== undefined) {
+            return storageActionEffect(body);
+        }
         const entry = this.#resolveEntry(target, workspaceId);
         if (entry === undefined) return "host";
         const verbs = FunctionalityManager.#verbsFor(entry);
@@ -293,7 +304,7 @@ export default class FunctionalityManager extends BaseExecutor {
     #resolveEntry(target: string | null, workspaceId?: number): FunctionalityFamilyEntry | undefined {
         const entries = this.#entries(workspaceId);
         if (target === null || target.length === 0) {
-            return entries.length === 1 && !this.#includeQuestion(workspaceId) ? entries[0] : undefined;
+            return entries.length === 1 && !this.#includeQuestion(workspaceId) && this.#storagePort === undefined ? entries[0] : undefined;
         }
         return entries.find((candidate) => candidate.family === target);
     }
@@ -513,10 +524,10 @@ export default class FunctionalityManager extends BaseExecutor {
         const familyTools = this.#entries(workspaceId)
             .filter((entry) => FunctionalityManager.#verbsFor(entry).length > 0)
             .map((entry) => FunctionalityManager.#familyTool(entry));
-        const tools = this.#includeQuestion(workspaceId)
-            ? [...familyTools, questionRegisteredTool]
-            : familyTools;
-        return { tools };
+        const extras: RuntimeRegisteredTool[] = [];
+        if (this.#includeQuestion(workspaceId)) extras.push(questionRegisteredTool);
+        if (this.#storagePort !== undefined) extras.push(storageRegisteredTool);
+        return { tools: extras.length === 0 ? familyTools : [...familyTools, ...extras] };
     }
 
     static #hasScope(entry: FunctionalityFamilyEntry): boolean {
@@ -730,6 +741,13 @@ export default class FunctionalityManager extends BaseExecutor {
         const target = args.target;
         if (target === "question" && this.#includeQuestion(this.#workspaceId)) {
             return this.#question.run(args);
+        }
+        if (target === "storage" && this.#storagePort !== undefined) {
+            return new StorageTool(this.#storagePort, {
+                workspaceId: this.#workspaceId,
+                ...(this.#sessionId === undefined ? {} : { sessionId: this.#sessionId }),
+                metadata: { runtime: plurnkRuntimeDecl.name, glyph: plurnkRuntimeDecl.glyph },
+            }).run(args);
         }
         const entry = this.#resolveEntry(target, this.#workspaceId);
         if (entry === undefined) {

@@ -8,6 +8,7 @@ import type {
     ApplicationSessionProjection,
     ApplicationSessionReply,
     ApplicationWorkspaceArchiving,
+    ApplicationWorkspaceDeletion,
     ClientEnvelope,
     ClientInteractionProjection,
     ConfigListQuery,
@@ -35,6 +36,8 @@ import type {
     ProviderAccounting,
     RollbackReport,
     ServiceQuiescence,
+    ServiceStorageReclaimResult,
+    ServiceStorageStatus,
 } from "@plurnk/plurnk-contracts";
 
 export interface AcpInitializeMetadata {
@@ -257,6 +260,18 @@ export interface PlurnkActionMap {
         readonly params: Readonly<Record<string, never>>;
         readonly result: ServiceQuiescence;
     };
+    readonly "service.storage.status": {
+        readonly params: {
+            readonly workspaceId?: number;
+            readonly workspace?: string;
+            readonly refresh?: boolean;
+        };
+        readonly result: ServiceStorageStatus;
+    };
+    readonly "service.storage.reclaim": {
+        readonly params: Readonly<Record<string, never>>;
+        readonly result: ServiceStorageReclaimResult;
+    };
     readonly "workspace.create": {
         readonly params: {
             readonly name?: string;
@@ -302,6 +317,12 @@ export interface PlurnkActionMap {
             readonly archived?: boolean;
         };
         readonly result: ApplicationWorkspaceArchiving;
+    };
+    readonly "workspace.delete": {
+        readonly params: AcpActionTargetParams & {
+            readonly deleteFiles?: boolean;
+        };
+        readonly result: ApplicationWorkspaceDeletion;
     };
     readonly "workspace.share": {
         readonly params: AcpActionTargetParams & {

@@ -44,6 +44,7 @@ export const PLURNK_RUNTIME_TOOLS: ReadonlySet<string> = new Set([
     "schedule",
     "skills",
     "question",
+    "storage",
 ]);
 
 const JS_ALIAS_SPELLINGS: ReadonlySet<string> = new Set([

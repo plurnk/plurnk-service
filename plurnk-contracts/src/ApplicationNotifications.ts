@@ -10,6 +10,7 @@ import type {
     ApplicationSessionReply,
     ApplicationSessionTitling,
     ApplicationWorkspaceArchiving,
+    ApplicationWorkspaceDeletion,
     LogEntryWire,
     ProposalDecision,
 } from "./Application.ts";
@@ -27,13 +28,15 @@ import type {
 import type { DaemonNotificationEnvelope, ProviderAccounting } from "./types.generated.ts";
 
 /**
- * {§application-session-observation} {§notifications} The closed alphabet of 19 discrete Watch transition events
+ * {§application-session-observation} {§notifications} The closed alphabet of 21 discrete Watch transition events
  * emitted across `ApplicationPort.subscribeToEvents`, retained in the Watch replay buffer, and streamed over `GET /notifications`.
  */
 export const DAEMON_NOTIFICATION_EVENTS = Object.freeze([
     "workspace/created",
     "workspace/renamed",
     "workspace/archived",
+    "workspace/deleted",
+    "storage/changed",
     "config/changed",
     "functionality/changed",
     "session/created",
@@ -145,6 +148,17 @@ export interface WorkspaceRenamedNotification {
 }
 
 export type WorkspaceArchivedNotification = ApplicationWorkspaceArchiving;
+
+export type WorkspaceDeletedNotification = ApplicationWorkspaceDeletion;
+
+export interface StorageChangedNotification {
+    readonly state: "unlimited" | "normal" | "pressure" | "exceeded";
+    readonly usedBytes: number;
+    readonly quotaBytes: number | null;
+    readonly percent: number | null;
+    readonly reclaimableBytes: number;
+    readonly workspaceId?: number | null;
+}
 
 export interface WorkspacePreparationNotification {
     readonly workspaceId: number;
@@ -341,6 +355,8 @@ export interface DaemonNotificationPayloadMap {
     readonly "workspace/created": WorkspaceCreatedNotification;
     readonly "workspace/renamed": WorkspaceRenamedNotification;
     readonly "workspace/archived": WorkspaceArchivedNotification;
+    readonly "workspace/deleted": WorkspaceDeletedNotification;
+    readonly "storage/changed": StorageChangedNotification;
     readonly "config/changed": ConfigChangedNotification;
     readonly "functionality/changed": FunctionalityChangedNotification;
     readonly "session/created": SessionCreatedNotification;
@@ -444,7 +460,7 @@ const extractWorkspaceId = (
     data: unknown,
 ): number | null => {
     if (workspaceId !== null) return workspaceId;
-    if (event === "workspace/created" && isRecord(data) && isSafeInteger(data.id)) {
+    if ((event === "workspace/created" || event === "workspace/deleted") && isRecord(data) && isSafeInteger(data.id)) {
         return data.id;
     }
     return null;

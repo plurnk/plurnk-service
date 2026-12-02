@@ -1020,6 +1020,7 @@ export default class Exec extends CoreSchemeAdapterBase implements Pick<SchemeHa
                 }
                 this.#activeAborts.delete(subscriptionId);
                 this.#activeSpawns.delete(subscriptionId);
+                this.invalidateStorageFs();
             },
             notify: core.streamEventNotify, wake: core.wakeSessionNotify,
         });

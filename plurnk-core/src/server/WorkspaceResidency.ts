@@ -73,6 +73,7 @@ export default class WorkspaceResidency {
     isActive(workspaceId: number): boolean { return this.#capabilities.isActive(workspaceId); }
     hasActiveTransitions(): boolean { return this.#capabilities.hasActiveTransitions(); }
     retain(workspaceId: number): WorkspaceCapabilityRelease { return this.#capabilities.retain(workspaceId); }
+    evict(workspaceId: number): Promise<boolean> { return this.#capabilities.evict(workspaceId); }
 
     registerProvider(namespaceOwner: string, provider: WorkspaceCapabilityProvider): void {
         if (namespaceOwner.trim().length === 0) throw new Error("workspace Functionality provider requires a non-empty namespace owner");

@@ -98,7 +98,7 @@
         "@types/node": "^26.6.11",
         "dependency-cruiser": "18.9.0",
         "jscpd": "5.4.3",
-        "knip": "6.49.0",
+        "knip": "6.50.0",
         "markdownlint-cli2": "^0.24.2",
         "oxlint": "^1.96.0",
         "oxlint-tsgolint": "^7.0.2009",

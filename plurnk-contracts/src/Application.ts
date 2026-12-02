@@ -188,6 +188,15 @@ export interface ApplicationWorkspaceArchiving {
     readonly archivedAt: string | null;
 }
 
+/** {§machine-processes} {§storage-quota} A workspace permanently removed by `deleteWorkspace`. */
+export interface ApplicationWorkspaceDeletion {
+    readonly id: number;
+    /** Whether the workspace's managed filesystem directory was removed along with database and module state. */
+    readonly deletedFiles: boolean;
+    /** Physical bytes reclaimed during deletion cleanup. */
+    readonly reclaimedBytes: number;
+}
+
 /** {§machine-processes} A session's mark after an archive or unarchive. */
 export interface ApplicationSessionArchiving {
     readonly id: number;
@@ -202,6 +211,8 @@ export interface ApplicationSessionDeletion {
     readonly id: number;
     /** Every session id deleted in the subtree, in id order. */
     readonly sessionIds: readonly number[];
+    /** Physical bytes reclaimed after session deletion, when measured. */
+    readonly reclaimedBytes?: number;
 }
 
 /** {§machine-processes} A session's normalized title stored by `setSessionTitle`. */

@@ -46,7 +46,7 @@ import DataStatementRunner from "./DataStatementRunner.ts";
 import ResourceBindings from "./ResourceBindings.ts";
 import type EditSequence from "./EditSequence.ts";
 import EntryRepresentation from "./EntryRepresentation.ts";
-import DispatchAdmission from "./DispatchAdmission.ts";
+import DispatchAdmission, { type StorageAdmissionCheck } from "./DispatchAdmission.ts";
 import TurnSourceWriter from "./TurnSourceWriter.ts";
 import { LineAnchors } from "../content/index.ts";
 
@@ -180,7 +180,7 @@ export default class Dispatcher {
     readonly #admission: DispatchAdmission;
     readonly #turnSources: TurnSourceWriter;
 
-    constructor({ db, lifecycle, schemes, mimetypes, weigh, notices, proposals, interactions, executors, loopSignal, settleDerivations, notify, liveSubscriptions, entryAddresses }: {
+    constructor({ db, lifecycle, schemes, mimetypes, weigh, notices, proposals, interactions, executors, loopSignal, settleDerivations, notify, liveSubscriptions, entryAddresses, checkStorageAdmission }: {
         db: Db;
         lifecycle: LoopLifecycle;
         schemes: SchemeRegistry;
@@ -195,6 +195,7 @@ export default class Dispatcher {
         notify: EngineNotifications;
         liveSubscriptions: LiveSubscriptions;
         entryAddresses: EntryAddressBinding;
+        checkStorageAdmission?: StorageAdmissionCheck;
     }) {
         this.#db = db;
         this.#schemes = schemes;
@@ -214,6 +215,7 @@ export default class Dispatcher {
             db,
             schemes,
             executors,
+            ...(checkStorageAdmission === undefined ? {} : { checkStorageAdmission }),
             failure: Dispatcher.#failure,
         });
         this.#dataRun = new DataStatementRunner({

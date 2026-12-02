@@ -14,7 +14,7 @@ export const TEST_EXECUTORS: readonly string[] = ["sh", "bash", "js", "python3",
 
 const CORE_AND_PLURNK_TOOLS = new Set([
     "read", "edit", "copy", "move", "kill", "find", "bare", "work", "fork", "send", "done", "fail", "wait", "note", "text",
-    "environment", "env", "mcp", "members", "personas", "schedule", "skills", "question", "fx", "destroy",
+    "environment", "env", "mcp", "members", "personas", "schedule", "skills", "question", "storage", "fx", "destroy",
     "ts", "javascript", "typescript", "node",
 ]);
 

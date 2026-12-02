@@ -1468,4 +1468,113 @@ describe("{§acp-action-binding} plurnk-acp actions & options", { concurrency: t
             await h.close();
         }
     });
+
+    test("{§storage-quota} {§acp-action-binding}: service.storage.{status,reclaim}, workspace.delete, /storage slash command, and workspace/deleted session pruning", async () => {
+        const h = await createHarness();
+        try {
+            const storageStatusPayload = {
+                state: "pressure" as const,
+                scope: "auto" as const,
+                quotaBytes: 10 * 1024 * 1024,
+                pressureThreshold: 0.8,
+                headroomBytes: 1024 * 1024,
+                usedBytes: 8_500_000,
+                percent: 85,
+                reclaimableBytes: 512_000,
+                breakdown: {
+                    databaseBytes: 4_000_000,
+                    freelistBytes: 512_000,
+                    walBytes: 500_000,
+                    stateBytes: 1_000_000,
+                    filesBytes: 3_000_000,
+                },
+                workspaces: [],
+                largest: [],
+                measuredAt: "2026-12-01T00:00:00.000Z",
+            };
+            const deletedWorkspaces: Array<{ workspaceId: number; deleteFiles?: boolean }> = [];
+            h.port.storageStatus = async () => storageStatusPayload;
+            h.port.reclaimStorage = async () => ({
+                bytesBefore: 8_500_000,
+                bytesAfter: 7_900_000,
+                reclaimedBytes: 600_000,
+                retiredPackets: 2,
+                retiredResponses: 1,
+                collectedItems: 0,
+                collectedDerivations: 0,
+                collectedContents: 3,
+                reclaimedPages: 128,
+                walBytesBefore: 500_000,
+                walBytesAfter: 0,
+                status: { ...storageStatusPayload, state: "normal", usedBytes: 7_900_000, percent: 79, reclaimableBytes: 0 },
+            });
+            h.port.deleteWorkspace = async (args) => {
+                deletedWorkspaces.push(args);
+                h.port.emitEvent(null, "workspace/deleted", { id: args.workspaceId, deletedFiles: args.deleteFiles ?? false, reclaimedBytes: 4096 });
+                return { id: args.workspaceId, deletedFiles: args.deleteFiles ?? false, reclaimedBytes: 4096 };
+            };
+
+            const chunks: string[] = [];
+            const stream = createWebSocketStream(h.wsUrl, { WebSocket: WsConstructor });
+            const app = createAcpClient().onNotification(methods.client.session.update, ({ params }) => {
+                if (
+                    SessionUpdate.isAgentMessageChunk(params.update) &&
+                    params.update.content.type === "text" &&
+                    typeof params.update.content.text === "string"
+                ) {
+                    chunks.push(params.update.content.text);
+                }
+            });
+            await app.connectWith(stream, async (ctx) => {
+                const discovery = await ctx.request<{ actions: Record<string, unknown> }>("_plurnk/action", {
+                    kind: "discover",
+                    params: {},
+                });
+                assert.ok("service.storage.status" in discovery.actions);
+                assert.ok("service.storage.reclaim" in discovery.actions);
+                assert.ok("workspace.delete" in discovery.actions);
+
+                const statusRes = await ctx.request("_plurnk/action", {
+                    kind: "service.storage.status",
+                    params: { workspaceId: 1, refresh: true },
+                });
+                assert.deepEqual(statusRes, storageStatusPayload);
+
+                const reclaimRes = await ctx.request<{ reclaimedBytes: number }>("_plurnk/action", {
+                    kind: "service.storage.reclaim",
+                    params: {},
+                });
+                assert.equal(reclaimRes.reclaimedBytes, 600_000);
+
+                const session = await ctx.request(methods.agent.session.new, { cwd: "/workspace/alpha" });
+                assert.ok(session.availableCommands?.some((c) => c.name === "storage"));
+
+                chunks.length = 0;
+                await ctx.request(methods.agent.session.prompt, {
+                    sessionId: session.sessionId,
+                    prompt: [{ type: "text", text: "/storage" }],
+                });
+                await waitFor(() => chunks.some((t) => t.includes("Storage:") && t.includes("[pressure]")));
+
+                chunks.length = 0;
+                await ctx.request(methods.agent.session.prompt, {
+                    sessionId: session.sessionId,
+                    prompt: [{ type: "text", text: "/storage reclaim" }],
+                });
+                await waitFor(() => chunks.some((t) => t.includes("Reclaimed") && t.includes("normal")));
+
+                const delRes = await ctx.request<{ id: number; deletedFiles: boolean; reclaimedBytes: number }>(
+                    "_plurnk/action",
+                    {
+                        kind: "workspace.delete",
+                        params: { workspaceId: 1, deleteFiles: false },
+                    },
+                );
+                assert.deepEqual(delRes, { id: 1, deletedFiles: false, reclaimedBytes: 4096 });
+                assert.deepEqual(deletedWorkspaces, [{ workspaceId: 1, deleteFiles: false }]);
+            });
+        } finally {
+            await h.close();
+        }
+    });
 });

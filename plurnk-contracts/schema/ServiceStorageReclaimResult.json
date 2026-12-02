@@ -1,0 +1,36 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.plurnk.xyz/v0/ServiceStorageReclaimResult.json",
+    "title": "ServiceStorageReclaimResult",
+    "description": "Physical storage reclamation pass report and updated storage status.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+        "bytesBefore",
+        "bytesAfter",
+        "reclaimedBytes",
+        "retiredPackets",
+        "retiredResponses",
+        "collectedItems",
+        "collectedDerivations",
+        "collectedContents",
+        "reclaimedPages",
+        "walBytesBefore",
+        "walBytesAfter",
+        "status"
+    ],
+    "properties": {
+        "bytesBefore": { "type": "integer", "minimum": 0 },
+        "bytesAfter": { "type": "integer", "minimum": 0 },
+        "reclaimedBytes": { "type": "integer", "minimum": 0 },
+        "retiredPackets": { "type": "integer", "minimum": 0 },
+        "retiredResponses": { "type": "integer", "minimum": 0 },
+        "collectedItems": { "type": "integer", "minimum": 0 },
+        "collectedDerivations": { "type": "integer", "minimum": 0 },
+        "collectedContents": { "type": "integer", "minimum": 0 },
+        "reclaimedPages": { "type": "integer", "minimum": 0 },
+        "walBytesBefore": { "type": "integer", "minimum": 0 },
+        "walBytesAfter": { "type": "integer", "minimum": 0 },
+        "status": { "$ref": "https://schemas.plurnk.xyz/v0/ServiceStorageStatus.json" }
+    }
+}

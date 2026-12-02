@@ -42,19 +42,22 @@ export default class MessageDelivery {
     // The drain's unified inject: active sister → fold; idle → enqueue + drain ({§machine-processes}).
     readonly #inject: (args: DrainInjectionArgs) => Promise<DrainInjectionResult>;
     readonly #sessionCreated: ((workspaceId: number, sessionId: number) => Promise<void>) | undefined;
+    readonly #assertStorageWrite: ((args: { readonly workspaceId: number; readonly operation: string }) => Promise<void>) | undefined;
 
-    constructor({ db, sessionModels, mimetypes, inject, sessionCreated }: {
+    constructor({ db, sessionModels, mimetypes, inject, sessionCreated, assertStorageWrite }: {
         db: Db;
         sessionModels: SessionModels;
         mimetypes: Mimetypes;
         inject: (args: DrainInjectionArgs) => Promise<DrainInjectionResult>;
         sessionCreated?: (workspaceId: number, sessionId: number) => Promise<void>;
+        assertStorageWrite?: (args: { readonly workspaceId: number; readonly operation: string }) => Promise<void>;
     }) {
         this.#db = db;
         this.#sessionModels = sessionModels;
         this.#mimetypes = mimetypes;
         this.#inject = inject;
         this.#sessionCreated = sessionCreated;
+        this.#assertStorageWrite = assertStorageWrite;
     }
 
     // {§methods} — drive/steer a loop. The module supplies only workspace/session/prompt;
@@ -67,6 +70,9 @@ export default class MessageDelivery {
         const recipientLoopId = args.loopId === undefined ? undefined : ClientInput.assertId("runLoop", "loopId", args.loopId);
         await this.#sessionModels.assertModelSession(workspaceId, sessionId);
         const attachments = ClientInput.assertMessageResources("runLoop", args.attachments);
+        if (attachments.length > 0 && this.#assertStorageWrite !== undefined) {
+            await this.#assertStorageWrite({ workspaceId, operation: "message.attachments" });
+        }
         const body = ClientInput.assertPrompt("runLoop", args.prompt, attachments.length > 0);
         const source = ClientInput.assertOptionalSource("runLoop", args.source);
         const messageAddress = ClientInput.assertOptionalSource("runLoop", args.messageAddress);
@@ -150,6 +156,9 @@ export default class MessageDelivery {
     // {§machine-processes}
     async injectSession({ workspaceId, sessionId, sourceLoopId, prompt, spawn, created, spawnOverride, attachments, opener, actor, reply, wake }: InjectSessionArgs): Promise<InjectSessionResult> {
         await this.#sessionModels.assertModelSession(workspaceId, sessionId);
+        if (attachments !== undefined && attachments.length > 0 && this.#assertStorageWrite !== undefined) {
+            await this.#assertStorageWrite({ workspaceId, operation: "message.attachments" });
+        }
         const deliveryFlags = ClientInput.assertDeliveryFlags("injectSession", reply, wake);
         const sender = await this.#db.drain_message_source.get<{ session_id: number; workspace_id: number }>({ loop_id: sourceLoopId });
         if (sender === undefined || sender.workspace_id !== workspaceId) {
