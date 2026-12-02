@@ -377,6 +377,7 @@ export default class StorageAccounting {
     readonly #fsCache = new Map<string, WorkspaceFsScan>();
     #inFlightReclaim: Promise<void> | null = null;
     #lastAutoReclaimMs = 0;
+    #pendingContentCollection = false;
     #appliedQuotaBytes: number | undefined;
     #appliedJournalLimit: number | undefined;
     #lastObservedState: { state: StorageQuotaState; usedBytes: number; quotaBytes: number | null; reclaimableBytes: number } | null = null;
@@ -824,7 +825,11 @@ export default class StorageAccounting {
         }
         this.#lastAutoReclaimMs = now;
         const run = (async () => {
-            await retention.run(Date.now(), { forceVacuum: true });
+            await retention.run(Date.now(), {
+                forceVacuum: true,
+                waitForIdle: true,
+                onCollected: () => { this.#pendingContentCollection = false; },
+            });
             this.#fsCache.clear();
         })();
         this.#inFlightReclaim = run;
@@ -833,6 +838,22 @@ export default class StorageAccounting {
             return true;
         } finally {
             if (this.#inFlightReclaim === run) this.#inFlightReclaim = null;
+        }
+    }
+
+    // {§storage-quota} Note that a file or entry deletion may have orphaned content rows;
+    // when a quota is active and usage is already pressured or exceeded, immediately collect
+    // and broadcast the updated gauge so subsequent same-turn reads and writes see freed bytes.
+    async noteContentDeletion(options: { readonly workspaceId?: number } = {}): Promise<void> {
+        this.#pendingContentCollection = true;
+        const policy = storagePolicy();
+        const hasDaemonQuota = policy.quotaBytes > 0;
+        const hasWorkspaceQuota = options.workspaceId !== undefined
+            && (await this.#effectiveWorkspaceQuota(options.workspaceId, process.env)) !== null;
+        if (!hasDaemonQuota && !hasWorkspaceQuota) return;
+        const state = this.#lastObservedState?.state;
+        if (state === "pressure" || state === "exceeded") {
+            await this.collectAfterDeletion(options.workspaceId);
         }
     }
 
@@ -854,9 +875,9 @@ export default class StorageAccounting {
         if (
             options.autoReclaimOnPressure !== false
             && pressured
-            && (measured.breakdown.freelistBytes > 0 || measured.breakdown.walBytes > WAL_AUTO_RECLAIM_BYTES)
+            && (measured.breakdown.freelistBytes > 0 || measured.breakdown.walBytes > WAL_AUTO_RECLAIM_BYTES || this.#pendingContentCollection)
         ) {
-            const ran = await this.#coalescedAutoReclaim(exceeded);
+            const ran = await this.#coalescedAutoReclaim(exceeded || this.#pendingContentCollection);
             if (ran) {
                 measured = await this.#measure({ ...options, refresh: true });
             }
@@ -877,7 +898,11 @@ export default class StorageAccounting {
             reclaimedPages: 0,
         };
         if (retention !== null) {
-            report = await retention.run(Date.now(), { forceVacuum: true });
+            report = await retention.run(Date.now(), {
+                forceVacuum: true,
+                waitForIdle: true,
+                onCollected: () => { this.#pendingContentCollection = false; },
+            });
         }
         this.#fsCache.clear();
         const after = await this.#measure({ refresh: true });
@@ -902,7 +927,11 @@ export default class StorageAccounting {
         const beforeBytes = bytesBefore ?? (await this.#measure({ refresh: true })).usedBytes;
         const retention = this.#retention();
         if (retention !== null) {
-            await retention.collectAndReclaim({ forceVacuum: true });
+            await retention.collectAndReclaim({
+                forceVacuum: true,
+                waitForIdle: true,
+                onCollected: () => { this.#pendingContentCollection = false; },
+            });
         }
         this.#fsCache.clear();
         const after = await this.#measure({ workspaceId, refresh: true });

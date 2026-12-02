@@ -63,7 +63,7 @@ export default class Retention {
     // Release expired compositions and response bodies before collecting unreferenced content.
     async run(
         now: number = Date.now(),
-        options: { readonly forceVacuum?: boolean } = {},
+        options: { readonly forceVacuum?: boolean; readonly waitForIdle?: boolean; readonly onCollected?: () => void } = {},
     ): Promise<{ retiredPackets: number; retiredResponses: number; collectedItems: number; collectedDerivations: number; collectedContents: number; reclaimedPages: number }> {
         const { retainPacketTurns, retainPacketMs, retainResponseTurns, retainResponseMs } = this.#policy;
         const packets = await this.#db.retention_retire_packets.run({ keep_turns: retainPacketTurns, keep_ms: retainPacketMs, now_ms: now });
@@ -80,15 +80,17 @@ export default class Retention {
     // (e.g. immediately after session/workspace deletion), return freed pages via incremental_vacuum,
     // and truncate WAL without expiring live turns' packet/response retention windows.
     async collectAndReclaim(
-        options: { readonly forceVacuum?: boolean } = {},
+        options: { readonly forceVacuum?: boolean; readonly waitForIdle?: boolean; readonly onCollected?: () => void } = {},
     ): Promise<{ collectedItems: number; collectedDerivations: number; collectedContents: number; reclaimedPages: number }> {
         const items = await this.#db.retention_collect_packet_items.run({});
-        const collected = await ContentUse.collect(this.#db, async () => {
+        const collectFn = options.waitForIdle === true ? ContentUse.collectWhenIdle : ContentUse.collect;
+        const collected = await collectFn(this.#db, async () => {
             const derivations = await this.#db.retention_collect_derivations.run({});
             const contents = await this.#db.retention_collect_contents.run({});
             const native = await this.#db.retention_collect_native_contents.run({});
             return { derivations: derivations.changes, contents: contents.changes + native.changes };
         });
+        if (collected !== null) options.onCollected?.();
         const reclaimedPages = await this.#reclaim(options.forceVacuum === true);
         // `.run`, not `.all`: `.all` is served by a read-only reader, and a checkpoint there is an I/O error.
         await this.#db.retention_wal_truncate.run({});

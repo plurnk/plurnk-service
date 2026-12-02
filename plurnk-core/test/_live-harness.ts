@@ -158,7 +158,7 @@ export const liveWorkspace = async (opts: { name: string; projectRoot?: string |
     const run = await liveRun(opts.name);
     const { runDir } = run;
     const db = await openMigrated(run.dbPath);
-    const daemon = new Daemon({ db, provider, mimetypes, hostPaths: run.hostPaths });
+    const daemon = new Daemon({ db, dbPath: run.dbPath, provider, mimetypes, hostPaths: run.hostPaths });
     let ws: SeamSocket | undefined;
     let projectRoot = opts.projectRoot;
     const ownsSandbox = projectRoot === undefined;

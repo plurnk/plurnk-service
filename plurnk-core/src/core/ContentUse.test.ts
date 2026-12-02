@@ -42,6 +42,44 @@ test("{§matcher-dispatch}: new consumers wait for collection, including failed 
     await assert.rejects(ContentUse.read(db, async () => { throw failure; }), (error) => error === failure);
     assert.equal(await ContentUse.collect(db, async () => "released"), "released");
 });
+
+test("{§storage-quota}: collectWhenIdle drains active readers, allows nested reads without deadlock, queues new readers, and refuses re-entrant deadlock", async () => {
+    const db = {} as Db;
+    const events: string[] = [];
+    const outerHold = Promise.withResolvers<void>();
+    const collectorStarted = Promise.withResolvers<void>();
+
+    const outerRead = ContentUse.read(db, async () => {
+        events.push("outer-enter");
+        // Re-entrant collectWhenIdle inside an active read lease returns null instead of deadlocking.
+        assert.equal(await ContentUse.collectWhenIdle(db, async () => "reentrant"), null);
+        await collectorStarted.promise;
+        // Nested read inside an active outer read lease bypasses the draining collector barrier.
+        await ContentUse.read(db, async () => {
+            events.push("nested-read");
+        });
+        await outerHold.promise;
+        events.push("outer-exit");
+    });
+
+    const collecting = ContentUse.collectWhenIdle(db, async () => {
+        events.push("collect");
+        return "drained";
+    });
+    collectorStarted.resolve();
+    // A brand-new external read queues behind the draining collector barrier.
+    const queuedRead = ContentUse.read(db, async () => {
+        events.push("queued-read");
+    });
+
+    // Yield microtasks so nested-read runs before outer-exit.
+    await new Promise((resolve) => setImmediate(resolve));
+    outerHold.resolve();
+
+    const [collected] = await Promise.all([collecting, outerRead, queuedRead]);
+    assert.equal(collected, "drained");
+    assert.deepEqual(events, ["outer-enter", "nested-read", "outer-exit", "collect", "queued-read"]);
+});
 });
 
 describe("PatternSelection", () => {

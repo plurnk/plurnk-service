@@ -151,7 +151,7 @@ export default class Engine {
     readonly #loopDriver: LoopDriver;
 
     // The daemon's callbacks arrive flat and travel as one bundle ({§session-loop-lifecycle}).
-    constructor({ db, lifecycle, schemes, mimetypes, withWorkspaceTurn, workspaceTurnStarting, weigh, hostPaths, storageStatus, storageInvalidateFs, checkStorageAdmission, ...notify }: {
+    constructor({ db, lifecycle, schemes, mimetypes, withWorkspaceTurn, workspaceTurnStarting, weigh, hostPaths, storageStatus, storageInvalidateFs, checkStorageAdmission, noteStorageDeletion, ...notify }: {
         db: Db;
         lifecycle?: LoopLifecycle;
         schemes: SchemeRegistry;
@@ -160,9 +160,10 @@ export default class Engine {
         workspaceTurnStarting?: WorkspaceTurnStarting;
         weigh?: (text: string) => number;
         hostPaths?: HostPaths;
-        storageStatus?: (args?: { readonly workspaceId?: number; readonly refresh?: boolean }) => Promise<ServiceStorageStatus>;
+        storageStatus?: (args?: { readonly workspaceId?: number; readonly refresh?: boolean; readonly autoReclaimOnPressure?: boolean }) => Promise<ServiceStorageStatus>;
         storageInvalidateFs?: (projectRoot?: string | null) => void;
         checkStorageAdmission?: StorageAdmissionCheck;
+        noteStorageDeletion?: (args: { readonly workspaceId: number }) => Promise<void>;
     } & EngineNotifications) {
         this.#db = db;
         this.#lifecycle = lifecycle ?? new LoopLifecycle(db);
@@ -211,7 +212,8 @@ export default class Engine {
             notify,
             liveSubscriptions: this.#liveSubscriptions,
             entryAddresses,
-            ...(checkStorageAdmission === undefined ? {} : { checkStorageAdmission }) });
+            ...(checkStorageAdmission === undefined ? {} : { checkStorageAdmission }),
+            ...(noteStorageDeletion === undefined ? {} : { noteStorageDeletion }) });
         this.#turnRunner = new TurnRunner({
             db,
             schemes,

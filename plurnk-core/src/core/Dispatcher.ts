@@ -179,8 +179,9 @@ export default class Dispatcher {
     readonly #entries: EntryRepresentation;
     readonly #admission: DispatchAdmission;
     readonly #turnSources: TurnSourceWriter;
+    readonly #noteStorageDeletion: ((args: { readonly workspaceId: number }) => Promise<void>) | undefined;
 
-    constructor({ db, lifecycle, schemes, mimetypes, weigh, notices, proposals, interactions, executors, loopSignal, settleDerivations, notify, liveSubscriptions, entryAddresses, checkStorageAdmission }: {
+    constructor({ db, lifecycle, schemes, mimetypes, weigh, notices, proposals, interactions, executors, loopSignal, settleDerivations, notify, liveSubscriptions, entryAddresses, checkStorageAdmission, noteStorageDeletion }: {
         db: Db;
         lifecycle: LoopLifecycle;
         schemes: SchemeRegistry;
@@ -196,6 +197,7 @@ export default class Dispatcher {
         liveSubscriptions: LiveSubscriptions;
         entryAddresses: EntryAddressBinding;
         checkStorageAdmission?: StorageAdmissionCheck;
+        noteStorageDeletion?: (args: { readonly workspaceId: number }) => Promise<void>;
     }) {
         this.#db = db;
         this.#schemes = schemes;
@@ -211,6 +213,7 @@ export default class Dispatcher {
         this.#liveSubscriptions = liveSubscriptions;
         this.#entryAddresses = entryAddresses;
         this.#lifecycle = lifecycle;
+        this.#noteStorageDeletion = noteStorageDeletion;
         this.#admission = new DispatchAdmission({
             db,
             schemes,
@@ -594,8 +597,36 @@ export default class Dispatcher {
     async #dispatch(context: DispatchContext, targetsResolved = false): Promise<DispatchExecution> {
         // {§op-methods-op-dispatch}: resolved glob targets cross the same cancellation boundary.
         this.#loopSignal(context.loopId)?.throwIfAborted();
-        const execution = await ResourceBindings.using(this.#schemes, this.#buildSchemeCtx(context),
-            (ctx) => this.#dispatchOne(context, ctx, targetsResolved));
+        const rawCtx = this.#buildSchemeCtx(context);
+        // {§storage-quota}: run admission (including emergency reclamation) before entering
+        // ResourceBindings.using / ContentUse.read so orphaned content can be collected before 507.
+        const denial = await this.#admission.admit(context.statement, rawCtx);
+        let execution: DispatchExecution;
+        if (denial !== null) {
+            execution = await this.#recordDenied(context, denial);
+        } else {
+            const dispatched = await ResourceBindings.using(this.#schemes, rawCtx,
+                (ctx) => this.#dispatchAdmitted(context, ctx, targetsResolved));
+            if (dispatched.kind === "selection") {
+                execution = await this.#dispatchSelection(context, dispatched.selection);
+            } else {
+                context.onDispatch?.(dispatched.logEntryId);
+                // {§proposal} A 202 that proposes (a WAIT parks instead — #isProposal) settles outside
+                // ResourceBindings.using so parked proposals and storage tools never hold ContentUse.read.
+                if (Dispatcher.#isProposal(context.statement, dispatched.result)) {
+                    execution = await this.#settleProposedRow(
+                        context,
+                        rawCtx,
+                        dispatched.result,
+                        dispatched.logEntryId,
+                        dispatched.settlement,
+                    );
+                } else {
+                    await this.#notifySettled(context, dispatched.logEntryId);
+                    execution = Dispatcher.#singleExecution(dispatched.result);
+                }
+            }
+        }
         let { result } = execution;
         const edit = context.statement.op === "edit"
             ? context.statement
@@ -605,6 +636,9 @@ export default class Dispatcher {
             // statement's merge facts ride every edit result, whichever route produced it.
             result = this.#resourceMutations.withMergeFacts(edit, result);
             this.#resourceMutations.settleEdit(edit, result);
+        }
+        if ((context.statement.op === "kill" || context.statement.op === "move") && result.status < 300) {
+            await this.#noteStorageDeletion?.({ workspaceId: context.workspaceId });
         }
         return { ...execution, result };
     }
@@ -710,7 +744,35 @@ export default class Dispatcher {
         return { result, commandsExecuted: 1, commandsOmitted: 0 };
     }
 
-    async #dispatchOne(context: DispatchContext, schemeCtx: PlurnkSchemeContext, targetsResolved = false): Promise<DispatchExecution> {
+    async #recordDenied(context: DispatchContext, denial: DispatchResult): Promise<DispatchExecution> {
+        const { statement, workspaceId, sessionId, loopId, turnId, sequence, origin, onDispatch } = context;
+        let result = denial;
+        if (context.fanout !== undefined) {
+            const attrs = isRecord(result.attrs) ? result.attrs : {};
+            result = { ...result, attrs: { ...attrs, fanout: context.fanout } };
+        }
+        const logged = await this.#logWriter.writeDispatchedLog({
+            statement,
+            emissionIndex: context.emissionIndex,
+            result,
+            workspaceId,
+            sessionId,
+            loopId,
+            turnId,
+            sequence,
+            origin,
+            curationPlan: null,
+            modelCallId: null,
+        });
+        onDispatch?.(logged.id);
+        await this.#notifySettled(context, logged.id);
+        return Dispatcher.#singleExecution(logged.result);
+    }
+
+    async #dispatchAdmitted(context: DispatchContext, schemeCtx: PlurnkSchemeContext, targetsResolved = false): Promise<
+        | { readonly kind: "selection"; readonly selection: Exclude<TargetSelection, { result: DispatchResult }> }
+        | { readonly kind: "logged"; readonly result: DispatchResult; readonly logEntryId: number; readonly settlement: AppliedProposalResolution | null }
+    > {
         const {
             statement,
             workspaceId,
@@ -719,14 +781,12 @@ export default class Dispatcher {
             turnId,
             sequence,
             origin,
-            onDispatch,
         } = context;
-        const routed = await this.#route(context, schemeCtx, targetsResolved);
+        const routed = await this.#routeAdmitted(context, schemeCtx, targetsResolved);
         let { result } = routed;
         const { resolved, curationPlan } = routed;
-        // Child dispatch includes persistence and proposal settlement; their failures are
-        // internal, not exceptions from a scheme handler.
-        if (resolved !== null) return this.#dispatchSelection(context, resolved);
+        // Child dispatch runs outside this ResourceBindings.using scope so each target owns its own admission & binding.
+        if (resolved !== null) return { kind: "selection", selection: resolved };
         if (result === undefined) throw new Error("Operation dispatch produced neither targets nor a result.");
         result = await this.#fitResult(context, statement, result);
         // {§configuration-repair-path}: decide admission before persisting a proposed row.
@@ -755,19 +815,12 @@ export default class Dispatcher {
             curationPlan,
             modelCallId: null,
         });
-        const logEntryId = logged.id;
-        result = logged.result;
-        onDispatch?.(logEntryId);
-        // {§proposal} A 202 that proposes (a WAIT parks instead — #isProposal) settles in its own step.
-        if (Dispatcher.#isProposal(statement, result)) return this.#settleProposedRow(context, schemeCtx, result, logEntryId, settlement);
-        await this.#notifySettled(context, logEntryId);
-        return Dispatcher.#singleExecution(result);
+        return { kind: "logged", result: logged.result, logEntryId: logged.id, settlement };
     }
 
-    // {§op-methods-op-dispatch} The operation's owner, by statement: a refusal first — an unwritable target, an
-    // unattended interaction, an unreadable matcher — then the one handler whose result is the row's, or the target
-    // selection a glob resolves to. A scheme handler's exception is the row's 500 ({§scheme-surface}), never a throw.
-    async #route(context: DispatchContext, schemeCtx: PlurnkSchemeContext, targetsResolved: boolean): Promise<{
+    // {§op-methods-op-dispatch} The operation's owner, by statement: the one handler whose result is the row's,
+    // or the target selection a glob resolves to. A scheme handler's exception is the row's 500 ({§scheme-surface}), never a throw.
+    async #routeAdmitted(context: DispatchContext, schemeCtx: PlurnkSchemeContext, targetsResolved: boolean): Promise<{
         result: DispatchResult | undefined;
         resolved: Exclude<TargetSelection, { result: DispatchResult }> | null;
         curationPlan: LogCurationPlan | null;
@@ -776,16 +829,12 @@ export default class Dispatcher {
         let result: DispatchResult | undefined;
         let resolved: Exclude<TargetSelection, { result: DispatchResult }> | null = null;
         let curationPlan: LogCurationPlan | null = null;
-        const denial = await this.#admission.admit(statement, schemeCtx);
-        if (denial !== null) {
-            result = denial;
-        } else {
-            // {§scheme-surface} Scheme-handler
-            // exceptions become the action-entry's outcome (status 500), not a
-            // thrown bubble. The log_entry is the durable record; engine never
-            // skips it. Logging failures (#writeLog throws) are NOT caught —
-            // those are system failures.
-            try {
+        // {§scheme-surface} Scheme-handler
+        // exceptions become the action-entry's outcome (status 500), not a
+        // thrown bubble. The log_entry is the durable record; engine never
+        // skips it. Logging failures (#writeLog throws) are NOT caught —
+        // those are system failures.
+        try {
                 const killScheme = statement.op === "kill" ? schemeNameOf(statement.target) : null;
                 const killRecovery = statement.op === "kill" && statement.target !== null
                     ? `mcp({ server: "plurnk", tool: "kill", arguments: { path: ${JSON.stringify(statement.target.raw)} } })`
@@ -871,7 +920,6 @@ export default class Dispatcher {
                     );
                 }
             }
-        }
         return { result, resolved, curationPlan };
     }
 
@@ -905,26 +953,40 @@ export default class Dispatcher {
         return { settlement, result };
     }
 
+    async #settleAppliedProposal(
+        context: DispatchContext,
+        schemeCtx: PlurnkSchemeContext,
+        result: DispatchResult,
+        resolution: AppliedProposalResolution,
+        logEntryId: number,
+    ): Promise<DispatchExecution> {
+        const { statement, workspaceId, sessionId, loopId, turnId } = context;
+        const initialSettlement = await this.#applyProposal(context, schemeCtx, result, resolution, logEntryId);
+        const runSettle = (ctx: PlurnkSchemeContext) => this.#resourceMutations.settleProposal({
+            statement,
+            result,
+            settlement: initialSettlement,
+            ctx,
+            ids: { workspaceId, sessionId, loopId, turnId, logEntryId },
+        });
+        const effective = statement.op === "move"
+            ? await ResourceBindings.using(this.#schemes, schemeCtx, runSettle)
+            : await runSettle(schemeCtx);
+        const post = await this.#proposals.applyResolution(logEntryId, effective);
+        await this.#notifySettled(context, logEntryId);
+        return Dispatcher.#singleExecution(post);
+    }
+
     // Proposal lifecycle (SPEC.md {§engine-rails} + {§methods}; {§proposal}). A
     // side-effecting op that returned 202 was written state='proposed'; an effect-policy settlement applies at once,
     // otherwise dispatch PAUSES on a per-entry waiter until resolution arrives via Engine.resolveProposal (a client
     // resume, core-owned disposition, or timeout). The post-resolution status replaces 202 in the result the caller
     // sees, so runTurn never branches on a pending state.
     async #settleProposedRow(context: DispatchContext, schemeCtx: PlurnkSchemeContext, result: DispatchResult, logEntryId: number, settlement: AppliedProposalResolution | null): Promise<DispatchExecution> {
-        const { statement, workspaceId, sessionId, loopId, turnId } = context;
+        const { loopId } = context;
         if (settlement !== null) {
             await this.#proposals.recordDecision(logEntryId, settlement);
-            const initialSettlement = await this.#applyProposal(context, schemeCtx, result, settlement, logEntryId);
-            const effective = await this.#resourceMutations.settleProposal({
-                statement,
-                result,
-                settlement: initialSettlement,
-                ctx: schemeCtx,
-                ids: { workspaceId, sessionId, loopId, turnId, logEntryId },
-            });
-            const post = await this.#proposals.applyResolution(logEntryId, effective);
-            await this.#notifySettled(context, logEntryId);
-            return Dispatcher.#singleExecution(post);
+            return this.#settleAppliedProposal(context, schemeCtx, result, settlement, logEntryId);
         }
         // Register the resolution waiter SYNCHRONOUSLY before any await
         // yields. A same-tick resolveProposal() (e.g. from a test that
@@ -949,17 +1011,7 @@ export default class Dispatcher {
         // file, spawns the process, etc.). Its operation result is
         // preserved: an apply failure keeps its original status and
         // Problem Details instead of masquerading as a client rejection.
-        const initialSettlement = await this.#applyProposal(context, schemeCtx, result, resolution, logEntryId);
-        const effective = await this.#resourceMutations.settleProposal({
-            statement,
-            result,
-            settlement: initialSettlement,
-            ctx: schemeCtx,
-            ids: { workspaceId, sessionId, loopId, turnId, logEntryId },
-        });
-        const post = await this.#proposals.applyResolution(logEntryId, effective);
-        await this.#notifySettled(context, logEntryId);
-        return Dispatcher.#singleExecution(post);
+        return this.#settleAppliedProposal(context, schemeCtx, result, resolution, logEntryId);
     }
 
     // {§proposal} {§session-causal-admission} Resume a proposed row whose decision arrived after a
@@ -970,23 +1022,13 @@ export default class Dispatcher {
         logEntryId: number,
         resolution: AppliedProposalResolution,
     ): Promise<DispatchExecution> {
-        const { statement, workspaceId, sessionId, loopId, turnId } = context;
-        const execution = await ResourceBindings.using(
-            this.#schemes,
+        const { statement } = context;
+        const execution = await this.#settleAppliedProposal(
+            context,
             this.#buildSchemeCtx(context),
-            async (schemeCtx) => {
-                const initialSettlement = await this.#applyProposal(context, schemeCtx, originalResult, resolution, logEntryId);
-                const effective = await this.#resourceMutations.settleProposal({
-                    statement,
-                    result: originalResult,
-                    settlement: initialSettlement,
-                    ctx: schemeCtx,
-                    ids: { workspaceId, sessionId, loopId, turnId, logEntryId },
-                });
-                const post = await this.#proposals.applyResolution(logEntryId, effective);
-                await this.#notifySettled(context, logEntryId);
-                return Dispatcher.#singleExecution(post);
-            },
+            originalResult,
+            resolution,
+            logEntryId,
         );
         let { result } = execution;
         const edit = statement.op === "edit"
@@ -995,6 +1037,9 @@ export default class Dispatcher {
         if (edit !== undefined) {
             result = this.#resourceMutations.withMergeFacts(edit, result);
             this.#resourceMutations.settleEdit(edit, result);
+        }
+        if ((statement.op === "kill" || statement.op === "move") && result.status < 300) {
+            await this.#noteStorageDeletion?.({ workspaceId: context.workspaceId });
         }
         return { ...execution, result };
     }
@@ -1423,13 +1468,15 @@ export default class Dispatcher {
             return this.#proposals.sessionApply(statement, result, resolution, { workspaceId, sessionId, loopId, turnId, logEntryId, resources: schemeCtx.resources });
         }
         if (resolution.decision !== "accept") return { resolution };
-        // What the members scope refuses stays unadmitted, and the operation run again misses it as a non-member.
-        if (schemeCtx.ambientMembers !== undefined) await schemeCtx.ambientMembers.admit(admission);
-        const rerun = await this.#fitResult(context, statement, await this.#dataRun.run(schemeNameOf(statement.target), statement, schemeCtx));
-        // {§proposal-projection} — the accepted row is composed from `resolution.result`: the operation's own
-        // payload rides there, and a failed run again is the applied result as it stands.
-        const { status: _status, problem: _problem, error: _error, ...payload } = rerun as Record<string, unknown>;
-        return { resolution: { ...resolution, result: payload }, applied: rerun };
+        return ResourceBindings.using(this.#schemes, schemeCtx, async (boundCtx) => {
+            // What the members scope refuses stays unadmitted, and the operation run again misses it as a non-member.
+            if (boundCtx.ambientMembers !== undefined) await boundCtx.ambientMembers.admit(admission);
+            const rerun = await this.#fitResult(context, statement, await this.#dataRun.run(schemeNameOf(statement.target), statement, boundCtx));
+            // {§proposal-projection} — the accepted row is composed from `resolution.result`: the operation's own
+            // payload rides there, and a failed run again is the applied result as it stands.
+            const { status: _status, problem: _problem, error: _error, ...payload } = rerun as Record<string, unknown>;
+            return { resolution: { ...resolution, result: payload }, applied: rerun };
+        });
     }
 
     static #isProposal(statement: PlurnkStatement, result: DispatchResult): boolean {

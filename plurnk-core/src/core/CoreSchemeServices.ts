@@ -46,7 +46,7 @@ export interface CoreSchemeServices {
     ) => Promise<ClientInteractionResolution>;
     readonly liveSubscriptions: LiveSubscriptions;
     readonly hostPaths?: HostPaths;
-    readonly storageStatus?: (args?: { readonly workspaceId?: number; readonly refresh?: boolean }) => Promise<ServiceStorageStatus>;
+    readonly storageStatus?: (args?: { readonly workspaceId?: number; readonly refresh?: boolean; readonly autoReclaimOnPressure?: boolean }) => Promise<ServiceStorageStatus>;
     readonly storageInvalidateFs?: (projectRoot?: string | null) => void;
 }
 
