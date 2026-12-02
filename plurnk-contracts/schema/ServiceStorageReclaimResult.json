@@ -2,7 +2,7 @@
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "$id": "https://schemas.plurnk.xyz/v0/ServiceStorageReclaimResult.json",
     "title": "ServiceStorageReclaimResult",
-    "description": "Physical storage reclamation pass report and updated storage status.",
+    "description": "Storage reclamation pass report and updated storage status.",
     "type": "object",
     "additionalProperties": false,
     "required": [
@@ -15,8 +15,6 @@
         "collectedDerivations",
         "collectedContents",
         "reclaimedPages",
-        "walBytesBefore",
-        "walBytesAfter",
         "status"
     ],
     "properties": {
@@ -29,8 +27,6 @@
         "collectedDerivations": { "type": "integer", "minimum": 0 },
         "collectedContents": { "type": "integer", "minimum": 0 },
         "reclaimedPages": { "type": "integer", "minimum": 0 },
-        "walBytesBefore": { "type": "integer", "minimum": 0 },
-        "walBytesAfter": { "type": "integer", "minimum": 0 },
         "status": { "$ref": "https://schemas.plurnk.xyz/v0/ServiceStorageStatus.json" }
     }
 }
