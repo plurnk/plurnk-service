@@ -45,6 +45,16 @@ const TARGET_PROPS = {
     projectRoot: { type: ["string", "null"] },
 } as const;
 
+const FILE_REVISION_INPUT_SCHEMA = {
+    type: "object",
+    additionalProperties: false,
+    required: ["hash", "fingerprint"],
+    properties: {
+        hash: { type: ["string", "null"], minLength: 1 },
+        fingerprint: { type: "string", minLength: 1 },
+    },
+} as const;
+
 const EMPTY_OBJECT_SCHEMA = {
     type: "object",
     additionalProperties: false,
@@ -330,6 +340,104 @@ const BUILTIN_ACTIONS: Readonly<
             properties: {
                 folder: { type: "string" },
             },
+        },
+    },
+    "workspace.files.list": {
+        scope: "workspace",
+        inputSchema: {
+            type: "object",
+            additionalProperties: false,
+            properties: {
+                ...TARGET_PROPS,
+                prefix: { type: "string" },
+                query: { type: "string" },
+                offset: { type: "integer", minimum: 0 },
+                limit: { type: "integer", minimum: 1, maximum: 1000 },
+            },
+        },
+        outputSchema: {
+            $ref: "https://schemas.plurnk.xyz/v0/WorkspaceFilesListResult.json",
+        },
+    },
+    "workspace.files.read": {
+        scope: "workspace",
+        inputSchema: {
+            type: "object",
+            required: ["path"],
+            additionalProperties: false,
+            properties: {
+                ...TARGET_PROPS,
+                path: { type: "string", minLength: 1 },
+            },
+        },
+        outputSchema: {
+            $ref: "https://schemas.plurnk.xyz/v0/WorkspaceFileReadResult.json",
+        },
+    },
+    "workspace.files.write": {
+        scope: "workspace",
+        inputSchema: {
+            type: "object",
+            required: ["path", "content"],
+            additionalProperties: false,
+            properties: {
+                ...TARGET_PROPS,
+                path: { type: "string", minLength: 1 },
+                content: { type: "string" },
+                expectedRevision: FILE_REVISION_INPUT_SCHEMA,
+                createOnly: { type: "boolean" },
+            },
+        },
+        outputSchema: {
+            $ref: "https://schemas.plurnk.xyz/v0/WorkspaceFileWriteResult.json",
+        },
+    },
+    "workspace.files.move": {
+        scope: "workspace",
+        inputSchema: {
+            type: "object",
+            required: ["from", "to"],
+            additionalProperties: false,
+            properties: {
+                ...TARGET_PROPS,
+                from: { type: "string", minLength: 1 },
+                to: { type: "string", minLength: 1 },
+                expectedRevision: FILE_REVISION_INPUT_SCHEMA,
+            },
+        },
+        outputSchema: {
+            $ref: "https://schemas.plurnk.xyz/v0/WorkspaceFileMoveResult.json",
+        },
+    },
+    "workspace.files.delete": {
+        scope: "workspace",
+        inputSchema: {
+            type: "object",
+            required: ["path"],
+            additionalProperties: false,
+            properties: {
+                ...TARGET_PROPS,
+                path: { type: "string", minLength: 1 },
+                expectedRevision: FILE_REVISION_INPUT_SCHEMA,
+            },
+        },
+        outputSchema: {
+            $ref: "https://schemas.plurnk.xyz/v0/WorkspaceFileDeleteResult.json",
+        },
+    },
+    "workspace.files.untrack": {
+        scope: "workspace",
+        inputSchema: {
+            type: "object",
+            required: ["path"],
+            additionalProperties: false,
+            properties: {
+                ...TARGET_PROPS,
+                path: { type: "string", minLength: 1 },
+            },
+        },
+        outputSchema: {
+            $ref: "https://schemas.plurnk.xyz/v0/WorkspaceFileUntrackResult.json",
         },
     },
     "session.rollback": {
@@ -804,6 +912,90 @@ export const handlePlurnkAction = async (
         return await seam.shareWorkspace({
             workspaceId: target.workspaceId,
             folder: typeof params.folder === "string" ? params.folder : "",
+        });
+    }
+
+    if (kind === "workspace.files.list") {
+        if (typeof seam.listWorkspaceFiles !== "function") {
+            throw RequestError.internalError({ detail: "workspace.files.list is not supported by this daemon." });
+        }
+        const target = await resolveActionTarget(seam, rawParams, params, false);
+        return await seam.listWorkspaceFiles({
+            workspaceId: target.workspaceId,
+            ...(typeof params.prefix === "string" ? { prefix: params.prefix } : {}),
+            ...(typeof params.query === "string" ? { query: params.query } : {}),
+            ...(typeof params.offset === "number" ? { offset: params.offset } : {}),
+            ...(typeof params.limit === "number" ? { limit: params.limit } : {}),
+        });
+    }
+
+    if (kind === "workspace.files.read") {
+        if (typeof seam.readWorkspaceFile !== "function") {
+            throw RequestError.internalError({ detail: "workspace.files.read is not supported by this daemon." });
+        }
+        const target = await resolveActionTarget(seam, rawParams, params, false);
+        return await seam.readWorkspaceFile({
+            workspaceId: target.workspaceId,
+            path: typeof params.path === "string" ? params.path : "",
+        });
+    }
+
+    if (kind === "workspace.files.write") {
+        if (typeof seam.writeWorkspaceFile !== "function") {
+            throw RequestError.internalError({ detail: "workspace.files.write is not supported by this daemon." });
+        }
+        const target = await resolveActionTarget(seam, rawParams, params, false);
+        const expectedRevision = isRecord(params.expectedRevision)
+            ? Validator.assertWorkspaceFileRevision(params.expectedRevision)
+            : undefined;
+        return await seam.writeWorkspaceFile({
+            workspaceId: target.workspaceId,
+            path: typeof params.path === "string" ? params.path : "",
+            content: typeof params.content === "string" ? params.content : "",
+            ...(expectedRevision === undefined ? {} : { expectedRevision }),
+            ...(typeof params.createOnly === "boolean" ? { createOnly: params.createOnly } : {}),
+        });
+    }
+
+    if (kind === "workspace.files.move") {
+        if (typeof seam.moveWorkspaceFile !== "function") {
+            throw RequestError.internalError({ detail: "workspace.files.move is not supported by this daemon." });
+        }
+        const target = await resolveActionTarget(seam, rawParams, params, false);
+        const expectedRevision = isRecord(params.expectedRevision)
+            ? Validator.assertWorkspaceFileRevision(params.expectedRevision)
+            : undefined;
+        return await seam.moveWorkspaceFile({
+            workspaceId: target.workspaceId,
+            from: typeof params.from === "string" ? params.from : "",
+            to: typeof params.to === "string" ? params.to : "",
+            ...(expectedRevision === undefined ? {} : { expectedRevision }),
+        });
+    }
+
+    if (kind === "workspace.files.delete") {
+        if (typeof seam.deleteWorkspaceFile !== "function") {
+            throw RequestError.internalError({ detail: "workspace.files.delete is not supported by this daemon." });
+        }
+        const target = await resolveActionTarget(seam, rawParams, params, false);
+        const expectedRevision = isRecord(params.expectedRevision)
+            ? Validator.assertWorkspaceFileRevision(params.expectedRevision)
+            : undefined;
+        return await seam.deleteWorkspaceFile({
+            workspaceId: target.workspaceId,
+            path: typeof params.path === "string" ? params.path : "",
+            ...(expectedRevision === undefined ? {} : { expectedRevision }),
+        });
+    }
+
+    if (kind === "workspace.files.untrack") {
+        if (typeof seam.untrackWorkspaceFile !== "function") {
+            throw RequestError.internalError({ detail: "workspace.files.untrack is not supported by this daemon." });
+        }
+        const target = await resolveActionTarget(seam, rawParams, params, false);
+        return await seam.untrackWorkspaceFile({
+            workspaceId: target.workspaceId,
+            path: typeof params.path === "string" ? params.path : "",
         });
     }
 

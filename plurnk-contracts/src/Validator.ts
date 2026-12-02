@@ -18,7 +18,14 @@ import rangeExtentSchema from "../schema/RangeExtent.json" with { type: "json" }
 import proposalProjectionSchema from "../schema/ProposalProjection.json" with { type: "json" };
 import proposalDispositionSchema from "../schema/ProposalDisposition.json" with { type: "json" };
 import sessionOwnerSchema from "../schema/SessionOwner.json" with { type: "json" };
-import type { SessionOwner, RollbackReport, AcpDiscovery, ClientDisplayCapabilities, ClientInteractionProjection, ClientInteractionRequest, ClientInteractionResolution, ConfigListQuery, ConfigListResult, ConfigMutationResult, DaemonNotificationEnvelope, EntryReadResult, FunctionalityDiscoverResult, FunctionalityListQuery, FunctionalityListResult, FunctionalityMutationResult, HttpModuleSurface, McpOAuth, McpServerDefinition, ModelCatalogPage, ModelCatalogQuery, ModelProvidersResult, ModelReadiness, ModelRoute, Notice, OperationResult, ProblemDetails, ProblemProjection, ProposalProjection, RangeExtent, Effort, ServiceQuiescence, ServiceStorageReclaimResult, ServiceStorageStatus, SkillDefinition, TextRegion, JsonSchema, ParsedPath, PlurnkStatement } from "./types.generated.ts";
+import type { SessionOwner, RollbackReport, AcpDiscovery, ClientDisplayCapabilities, ClientInteractionProjection, ClientInteractionRequest, ClientInteractionResolution, ConfigListQuery, ConfigListResult, ConfigMutationResult, DaemonNotificationEnvelope, EntryReadResult, FunctionalityDiscoverResult, FunctionalityListQuery, FunctionalityListResult, FunctionalityMutationResult, HttpModuleSurface, McpOAuth, McpServerDefinition, ModelCatalogPage, ModelCatalogQuery, ModelProvidersResult, ModelReadiness, ModelRoute, Notice, OperationResult, ProblemDetails, ProblemProjection, ProposalProjection, RangeExtent, Effort, ServiceQuiescence, ServiceStorageReclaimResult, ServiceStorageStatus, SkillDefinition, TextRegion, JsonSchema, ParsedPath, PlurnkStatement, WorkspaceFileDeleteResult, WorkspaceFileMoveResult, WorkspaceFileReadResult, WorkspaceFileRevision, WorkspaceFilesListResult, WorkspaceFileUntrackResult, WorkspaceFileWriteResult } from "./types.generated.ts";
+import workspaceFileRevisionSchema from "../schema/WorkspaceFileRevision.json" with { type: "json" };
+import workspaceFilesListResultSchema from "../schema/WorkspaceFilesListResult.json" with { type: "json" };
+import workspaceFileReadResultSchema from "../schema/WorkspaceFileReadResult.json" with { type: "json" };
+import workspaceFileWriteResultSchema from "../schema/WorkspaceFileWriteResult.json" with { type: "json" };
+import workspaceFileMoveResultSchema from "../schema/WorkspaceFileMoveResult.json" with { type: "json" };
+import workspaceFileDeleteResultSchema from "../schema/WorkspaceFileDeleteResult.json" with { type: "json" };
+import workspaceFileUntrackResultSchema from "../schema/WorkspaceFileUntrackResult.json" with { type: "json" };
 import clientDisplayCapabilitiesSchema from "../schema/ClientDisplayCapabilities.json" with { type: "json" };
 import httpModuleSurfaceSchema from "../schema/HttpModuleSurface.json" with { type: "json" };
 import serviceQuiescenceSchema from "../schema/ServiceQuiescence.json" with { type: "json" };
@@ -123,6 +130,13 @@ export default class Validator {
         configListQuerySchema,
         configListResultSchema,
         configMutationResultSchema,
+        workspaceFileRevisionSchema,
+        workspaceFilesListResultSchema,
+        workspaceFileReadResultSchema,
+        workspaceFileWriteResultSchema,
+        workspaceFileMoveResultSchema,
+        workspaceFileDeleteResultSchema,
+        workspaceFileUntrackResultSchema,
     ];
 
     // The exact schema behind a `$ref` a Functionality family declares as its definition
@@ -512,6 +526,58 @@ export default class Validator {
         return Validator.#assert<DaemonNotificationEnvelope>(
             daemonNotificationEnvelopeSchema,
             "DaemonNotificationEnvelope",
+            value,
+        );
+    }
+
+    static assertWorkspaceFileRevision(value: unknown): WorkspaceFileRevision {
+        return Validator.#assert<WorkspaceFileRevision>(workspaceFileRevisionSchema, "WorkspaceFileRevision", value);
+    }
+
+    static assertWorkspaceFilesListResult(value: unknown): WorkspaceFilesListResult {
+        return Validator.#assert<WorkspaceFilesListResult>(
+            workspaceFilesListResultSchema,
+            "WorkspaceFilesListResult",
+            value,
+        );
+    }
+
+    static assertWorkspaceFileReadResult(value: unknown): WorkspaceFileReadResult {
+        return Validator.#assert<WorkspaceFileReadResult>(
+            workspaceFileReadResultSchema,
+            "WorkspaceFileReadResult",
+            value,
+        );
+    }
+
+    static assertWorkspaceFileWriteResult(value: unknown): WorkspaceFileWriteResult {
+        return Validator.#assert<WorkspaceFileWriteResult>(
+            workspaceFileWriteResultSchema,
+            "WorkspaceFileWriteResult",
+            value,
+        );
+    }
+
+    static assertWorkspaceFileMoveResult(value: unknown): WorkspaceFileMoveResult {
+        return Validator.#assert<WorkspaceFileMoveResult>(
+            workspaceFileMoveResultSchema,
+            "WorkspaceFileMoveResult",
+            value,
+        );
+    }
+
+    static assertWorkspaceFileDeleteResult(value: unknown): WorkspaceFileDeleteResult {
+        return Validator.#assert<WorkspaceFileDeleteResult>(
+            workspaceFileDeleteResultSchema,
+            "WorkspaceFileDeleteResult",
+            value,
+        );
+    }
+
+    static assertWorkspaceFileUntrackResult(value: unknown): WorkspaceFileUntrackResult {
+        return Validator.#assert<WorkspaceFileUntrackResult>(
+            workspaceFileUntrackResultSchema,
+            "WorkspaceFileUntrackResult",
             value,
         );
     }

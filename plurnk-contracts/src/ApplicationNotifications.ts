@@ -28,7 +28,7 @@ import type {
 import type { DaemonNotificationEnvelope, ProviderAccounting } from "./types.generated.ts";
 
 /**
- * {§application-session-observation} {§notifications} The closed alphabet of 21 discrete Watch transition events
+ * {§application-session-observation} {§notifications} The closed alphabet of 22 discrete Watch transition events
  * emitted across `ApplicationPort.subscribeToEvents`, retained in the Watch replay buffer, and streamed over `GET /notifications`.
  */
 export const DAEMON_NOTIFICATION_EVENTS = Object.freeze([
@@ -36,6 +36,7 @@ export const DAEMON_NOTIFICATION_EVENTS = Object.freeze([
     "workspace/renamed",
     "workspace/archived",
     "workspace/deleted",
+    "workspace/file-changed",
     "storage/changed",
     "config/changed",
     "functionality/changed",
@@ -150,6 +151,16 @@ export interface WorkspaceRenamedNotification {
 export type WorkspaceArchivedNotification = ApplicationWorkspaceArchiving;
 
 export type WorkspaceDeletedNotification = ApplicationWorkspaceDeletion;
+
+export type WorkspaceFileChangeSource = "model" | "client" | "external";
+export type WorkspaceFileChangeEvent = "write" | "move" | "delete" | "untrack";
+
+export interface WorkspaceFileChangedNotification {
+    readonly workspaceId: number;
+    readonly paths: readonly string[];
+    readonly source: WorkspaceFileChangeSource;
+    readonly event: WorkspaceFileChangeEvent;
+}
 
 export interface StorageChangedNotification {
     readonly state: "unlimited" | "normal" | "pressure" | "exceeded";
@@ -356,6 +367,7 @@ export interface DaemonNotificationPayloadMap {
     readonly "workspace/renamed": WorkspaceRenamedNotification;
     readonly "workspace/archived": WorkspaceArchivedNotification;
     readonly "workspace/deleted": WorkspaceDeletedNotification;
+    readonly "workspace/file-changed": WorkspaceFileChangedNotification;
     readonly "storage/changed": StorageChangedNotification;
     readonly "config/changed": ConfigChangedNotification;
     readonly "functionality/changed": FunctionalityChangedNotification;
@@ -460,8 +472,15 @@ const extractWorkspaceId = (
     data: unknown,
 ): number | null => {
     if (workspaceId !== null) return workspaceId;
-    if ((event === "workspace/created" || event === "workspace/deleted") && isRecord(data) && isSafeInteger(data.id)) {
+    if (
+        (event === "workspace/created" || event === "workspace/deleted")
+        && isRecord(data)
+        && isSafeInteger(data.id)
+    ) {
         return data.id;
+    }
+    if (event === "workspace/file-changed" && isRecord(data) && isSafeInteger(data.workspaceId)) {
+        return data.workspaceId;
     }
     return null;
 };

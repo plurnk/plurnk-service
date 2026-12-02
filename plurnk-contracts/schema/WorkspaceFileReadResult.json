@@ -1,0 +1,17 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.plurnk.xyz/v0/WorkspaceFileReadResult.json",
+    "title": "WorkspaceFileReadResult",
+    "description": "UTF-8 collaborative text read result for one workspace member file.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["path", "mimetype", "sizeBytes", "writable", "revision", "content"],
+    "properties": {
+        "path": { "type": "string", "minLength": 1 },
+        "mimetype": { "type": "string", "minLength": 1 },
+        "sizeBytes": { "type": "integer", "minimum": 0 },
+        "writable": { "type": "boolean" },
+        "revision": { "$ref": "https://schemas.plurnk.xyz/v0/WorkspaceFileRevision.json" },
+        "content": { "type": "string" }
+    }
+}

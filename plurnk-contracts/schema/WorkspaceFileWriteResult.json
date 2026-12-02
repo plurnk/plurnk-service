@@ -1,0 +1,16 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.plurnk.xyz/v0/WorkspaceFileWriteResult.json",
+    "title": "WorkspaceFileWriteResult",
+    "description": "Atomic publication result for workspace.files.write and HTTP PUT /acp/:workspaceId/files.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["path", "created", "sizeBytes", "mimetype", "revision"],
+    "properties": {
+        "path": { "type": "string", "minLength": 1 },
+        "created": { "type": "boolean" },
+        "sizeBytes": { "type": "integer", "minimum": 0 },
+        "mimetype": { "type": "string", "minLength": 1 },
+        "revision": { "$ref": "https://schemas.plurnk.xyz/v0/WorkspaceFileRevision.json" }
+    }
+}

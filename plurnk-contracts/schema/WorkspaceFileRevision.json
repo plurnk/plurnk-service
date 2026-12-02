@@ -1,0 +1,13 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.plurnk.xyz/v0/WorkspaceFileRevision.json",
+    "title": "WorkspaceFileRevision",
+    "description": "Public optimistic-concurrency revision for one workspace project file.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["hash", "fingerprint"],
+    "properties": {
+        "hash": { "type": ["string", "null"], "minLength": 1 },
+        "fingerprint": { "type": "string", "minLength": 1 }
+    }
+}

@@ -1,6 +1,21 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import type { Duplex } from "node:stream";
-import type { FunctionalityPreparationActivity, HttpModuleSurface, ProviderAccounting, RollbackReport, ServiceQuiescence, ServiceStorageReclaimResult, ServiceStorageStatus } from "./types.generated.ts";
+import type { Duplex, Readable } from "node:stream";
+import type {
+    FunctionalityPreparationActivity,
+    HttpModuleSurface,
+    ProviderAccounting,
+    RollbackReport,
+    ServiceQuiescence,
+    ServiceStorageReclaimResult,
+    ServiceStorageStatus,
+    WorkspaceFileDeleteResult,
+    WorkspaceFileMoveResult,
+    WorkspaceFileReadResult,
+    WorkspaceFileRevision,
+    WorkspaceFilesListResult,
+    WorkspaceFileUntrackResult,
+    WorkspaceFileWriteResult,
+} from "./types.generated.ts";
 import type { ExteriorActorProfile } from "./ActorIdentity.ts";
 import type { ApplicationInboxMessage, ApplicationMessage, MessageResource } from "./MessageResource.ts";
 import type { ApplicationStream } from "./ApplicationStream.ts";
@@ -80,6 +95,15 @@ export interface HttpHost {
     registerHttpRoute(prefix: string, handler: HttpRouteHandler): void;
     registerHttpUpgrade(prefix: string, handler: HttpUpgradeHandler): void;
     httpAddress(): { readonly host: string; readonly port: number };
+}
+
+/** {§workspace-files} Streamed download descriptor returned by `ApplicationPort.openWorkspaceFileDownload`. */
+export interface WorkspaceFileDownload {
+    readonly path: string;
+    readonly sizeBytes: number;
+    readonly mimetype: string;
+    readonly revision: WorkspaceFileRevision;
+    readonly openStream: () => Readable;
 }
 
 /** {§application-session-observation} The transport-neutral application contract consumed by exterior adapters. */
@@ -390,4 +414,58 @@ export interface ApplicationPort extends HttpHost {
         readonly sessionId: number;
         readonly persona: string | null;
     }): Promise<{ readonly persona: string | null }>;
+    /** {§workspace-files} Paginated projection of workspace member project files (file:/// only). */
+    listWorkspaceFiles?(args: {
+        readonly workspaceId: number;
+        readonly prefix?: string;
+        readonly query?: string;
+        readonly offset?: number;
+        readonly limit?: number;
+    }): Promise<WorkspaceFilesListResult>;
+    /** {§workspace-files} UTF-8 collaborative read of one workspace member file. */
+    readWorkspaceFile?(args: {
+        readonly workspaceId: number;
+        readonly path: string;
+    }): Promise<WorkspaceFileReadResult>;
+    /** {§workspace-files} Atomic optimistic-concurrency text write or create of one workspace project file. */
+    writeWorkspaceFile?(args: {
+        readonly workspaceId: number;
+        readonly path: string;
+        readonly content: string;
+        readonly expectedRevision?: WorkspaceFileRevision;
+        readonly createOnly?: boolean;
+    }): Promise<WorkspaceFileWriteResult>;
+    /** {§workspace-files} Move or rename a writable workspace member project file. */
+    moveWorkspaceFile?(args: {
+        readonly workspaceId: number;
+        readonly from: string;
+        readonly to: string;
+        readonly expectedRevision?: WorkspaceFileRevision;
+    }): Promise<WorkspaceFileMoveResult>;
+    /** {§workspace-files} Permanently delete a writable workspace member project file (exempt from 507 write gate). */
+    deleteWorkspaceFile?(args: {
+        readonly workspaceId: number;
+        readonly path: string;
+        readonly expectedRevision?: WorkspaceFileRevision;
+    }): Promise<WorkspaceFileDeleteResult>;
+    /** {§workspace-files} Remove a file from workspace membership without modifying disk or Git. */
+    untrackWorkspaceFile?(args: {
+        readonly workspaceId: number;
+        readonly path: string;
+    }): Promise<WorkspaceFileUntrackResult>;
+    /** {§workspace-files} Open a streaming binary download of one workspace member file without session binding. */
+    openWorkspaceFileDownload?(args: {
+        readonly workspaceId: number;
+        readonly path: string;
+    }): Promise<WorkspaceFileDownload>;
+    /** {§workspace-files} Stream a binary or text upload directly to a workspace project file with quota and revision checks. */
+    uploadWorkspaceFile?(args: {
+        readonly workspaceId: number;
+        readonly path: string;
+        readonly stream: AsyncIterable<Uint8Array>;
+        readonly contentType?: string;
+        readonly expectedHash?: string;
+        readonly createOnly?: boolean;
+        readonly signal?: AbortSignal;
+    }): Promise<WorkspaceFileWriteResult>;
 }

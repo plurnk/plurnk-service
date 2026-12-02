@@ -118,7 +118,7 @@ const openSse = async (
 
 describe("Notifications matrix, Watch homomorphism, and replay", () => {
     test(
-        "{§notifications} {§http-host} {§application-session-observation} {§storage-quota} all 21 discrete notification events and notifications/snapshot validate against DaemonNotificationEnvelope, maintain Watch homomorphism with SQLite overview, respect scoping, and keep log/entry on runtime stream",
+        "{§notifications} {§http-host} {§application-session-observation} {§storage-quota} {§workspace-files} all 22 discrete notification events and notifications/snapshot validate against DaemonNotificationEnvelope, maintain Watch homomorphism with SQLite overview, respect scoping, and keep log/entry on runtime stream",
         { timeout: 30_000 },
         async (t) => {
             const previousPersona = process.env.PLURNK_PERSONAS_reviewer;
@@ -471,6 +471,14 @@ describe("Notifications matrix, Watch homomorphism, and replay", () => {
             await daemon.setSessionArchived({ workspaceId, sessionId: mainSessionId, archived: true });
             await daemon.setSessionArchived({ workspaceId, sessionId: mainSessionId, archived: false });
 
+            // 18. workspace/file-changed (client write in rooted workspace)
+            await daemon.writeWorkspaceFile({
+                workspaceId,
+                path: "matrix-note.md",
+                content: "matrix file\n",
+                createOnly: true,
+            });
+
             // Re-hydrate after unarchive, delete ephemeralSessionId, archive workspaceId, and delete a disposable workspace
             await daemon.deleteSession({ workspaceId, sessionId: ephemeralSessionId });
             await daemon.setWorkspaceArchived({ workspaceId, archived: true });
@@ -508,12 +516,12 @@ describe("Notifications matrix, Watch homomorphism, and replay", () => {
                 );
             }
 
-            // Every single one of the 21 discrete events was emitted and validated on SSE.
+            // Every single one of the 22 discrete events was emitted and validated on SSE.
             const observedSet = new Set(allStream.notifications.map((n) => n.event));
             assert.deepEqual(
                 [...observedSet].toSorted(),
                 [...DAEMON_NOTIFICATION_EVENTS].toSorted(),
-                "all 21 discrete notification events are witnessed on GET /notifications",
+                "all 22 discrete notification events are witnessed on GET /notifications",
             );
 
             // Every SSE frame carries `<epoch>:<id>` matching daemon.notificationEpoch.

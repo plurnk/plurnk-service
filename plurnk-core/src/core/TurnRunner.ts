@@ -605,6 +605,7 @@ export default class TurnRunner {
             signal: this.#loopSignal(loopId),
             streamEventNotify: this.#notify.streamEventNotify,
             wakeSessionNotify: this.#notify.wakeSessionNotify,
+            fileChangedNotify: this.#notify.fileChangedNotify,
             weigh: this.#weighContent,
             mimetypes: this.#mimetypes,
             defaultChannelFor: (s) => this.#schemes.defaultChannelFor(s, workspaceId),

@@ -10,6 +10,7 @@ import type {
     ParsedPath,
     ReadStatement,
     ServiceStorageStatus,
+    WorkspaceFileChangedNotification,
 } from "@plurnk/plurnk-contracts";
 import type { PlurnkSchemeContext } from "./scheme-types.ts";
 import type { SchemeAddressCtx, SchemeCtx, SchemeResult, StoredEntryData } from "@plurnk/plurnk-schemes";
@@ -48,6 +49,7 @@ export interface CoreSchemeServices {
     readonly hostPaths?: HostPaths;
     readonly storageStatus?: (args?: { readonly workspaceId?: number; readonly refresh?: boolean; readonly autoReclaimOnPressure?: boolean }) => Promise<ServiceStorageStatus>;
     readonly storageInvalidateFs?: (projectRoot?: string | null) => void;
+    readonly fileChangedNotify?: (payload: WorkspaceFileChangedNotification) => void;
 }
 
 export interface CoreSchemeAdapter {
@@ -166,5 +168,9 @@ export abstract class CoreSchemeAdapterBase implements CoreSchemeAdapter {
 
     protected invalidateStorageFs(projectRoot?: string | null): void {
         this.#services?.storageInvalidateFs?.(projectRoot);
+    }
+
+    protected notifyFileChanged(payload: WorkspaceFileChangedNotification): void {
+        this.#services?.fileChangedNotify?.(payload);
     }
 }

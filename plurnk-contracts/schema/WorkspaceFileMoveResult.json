@@ -1,0 +1,16 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.plurnk.xyz/v0/WorkspaceFileMoveResult.json",
+    "title": "WorkspaceFileMoveResult",
+    "description": "Result of moving or renaming a workspace member project file.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["from", "to", "sizeBytes", "mimetype", "revision"],
+    "properties": {
+        "from": { "type": "string", "minLength": 1 },
+        "to": { "type": "string", "minLength": 1 },
+        "sizeBytes": { "type": "integer", "minimum": 0 },
+        "mimetype": { "type": "string", "minLength": 1 },
+        "revision": { "$ref": "https://schemas.plurnk.xyz/v0/WorkspaceFileRevision.json" }
+    }
+}

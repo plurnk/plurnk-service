@@ -14,6 +14,7 @@ import type {
     ClientInteractionRequest,
     ClientInteractionResolution,
     Notice,
+    WorkspaceFileChangedNotification,
 } from "@plurnk/plurnk-contracts";
 
 // Re-export framework types so existing imports of `scheme-types.ts`
@@ -73,6 +74,7 @@ export interface PlurnkSchemeContext {
     readonly fileRevision?: string;
     readonly streamEventNotify?: StreamEventNotify;
     readonly wakeSessionNotify?: WakeSessionNotify;
+    readonly fileChangedNotify?: (payload: WorkspaceFileChangedNotification) => void;
     // Start/deliver-to a sister session — the session:// op family's loop-start primitive
     // (spawn/fork/irc). Engine-populated (daemon-wired to Daemon.inject); absent
     // in bare test fixtures. The session scheme handler fail-hards if absent rather

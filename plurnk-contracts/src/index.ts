@@ -119,6 +119,9 @@ export {
     type WorkspaceArchivedNotification,
     type WorkspaceCreatedNotification,
     type WorkspaceDeletedNotification,
+    type WorkspaceFileChangeEvent,
+    type WorkspaceFileChangeSource,
+    type WorkspaceFileChangedNotification,
     type WorkspacePreparationNotification,
     type WorkspaceRenamedNotification,
 } from "./ApplicationNotifications.ts";

@@ -251,7 +251,8 @@ export default class Engine {
             liveSubscriptions: this.#liveSubscriptions,
             ...(hostPaths === undefined ? {} : { hostPaths }),
             ...(storageStatus === undefined ? {} : { storageStatus }),
-            ...(storageInvalidateFs === undefined ? {} : { storageInvalidateFs }) });
+            ...(storageInvalidateFs === undefined ? {} : { storageInvalidateFs }),
+            ...(notify.fileChangedNotify === undefined ? {} : { fileChangedNotify: notify.fileChangedNotify }) });
         this.#loopDriver = new LoopDriver({
             loopSignals: this.#loopSignals,
             db: this.#db,
@@ -699,6 +700,7 @@ export default class Engine {
             signal,
             streamEventNotify: this.#notify.streamEventNotify,
             wakeSessionNotify: this.#notify.wakeSessionNotify,
+            fileChangedNotify: this.#notify.fileChangedNotify,
             weigh: this.#weighContent,
             mimetypes: this.#mimetypes,
             defaultChannelFor: (s) => this.#schemes.defaultChannelFor(s),

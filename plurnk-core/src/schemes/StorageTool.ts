@@ -9,6 +9,7 @@ import {
     type ApplicationWorkspaceDeletion,
     type JsonSchema,
     type ServiceStorageStatus,
+    type WorkspaceFileChangedNotification,
 } from "@plurnk/plurnk-contracts";
 import {
     BaseExecutor,
@@ -34,6 +35,7 @@ export interface StorageToolPort {
     readonly deleteWorkspace: (args: { readonly workspaceId: number; readonly deleteFiles?: boolean; readonly allowUnconfinedFiles?: boolean }) => Promise<ApplicationWorkspaceDeletion>;
     readonly invalidateWorkspaceFs: (projectRoot?: string | null) => void;
     readonly collectAfterDeletion: (workspaceId?: number) => Promise<{ readonly reclaimedBytes: number; readonly status: ServiceStorageStatus }>;
+    readonly notifyFileChanged?: (payload: WorkspaceFileChangedNotification) => void;
 }
 
 const STORAGE_TOOL_SCHEMA = {
@@ -333,6 +335,12 @@ export default class StorageTool extends BaseExecutor {
 
                     this.#port.invalidateWorkspaceFs(projectRoot);
                     const collected = await this.#port.collectAfterDeletion(this.#workspaceId);
+                    this.#port.notifyFileChanged?.({
+                        workspaceId: this.#workspaceId,
+                        paths: [normalizedRel],
+                        source: "model",
+                        event: "delete",
+                    });
                     return emit({
                         action: "remove_path",
                         path: normalizedRel,

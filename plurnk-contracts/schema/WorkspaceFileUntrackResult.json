@@ -1,0 +1,13 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.plurnk.xyz/v0/WorkspaceFileUntrackResult.json",
+    "title": "WorkspaceFileUntrackResult",
+    "description": "Result of removing a project file from workspace membership without touching disk.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["path", "mode"],
+    "properties": {
+        "path": { "type": "string", "minLength": 1 },
+        "mode": { "type": "string", "enum": ["removed-rule", "excluded"] }
+    }
+}

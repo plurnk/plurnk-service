@@ -879,6 +879,7 @@ export const reduceWatchNotification = (
                 resyncRequired: !cur && state.omitted > 0,
             };
         }
+        case "workspace/file-changed":
         case "config/changed":
         case "functionality/changed":
         case "stream/concluded":

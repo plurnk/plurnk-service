@@ -1,6 +1,8 @@
 // {§acp-http-authorization} {§acp-body-reference} {§acp-history-window} HTTP/WebSocket transport admission, CORS, and resource routes.
 
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { basename } from "node:path";
+import { pipeline } from "node:stream/promises";
 import {
     Problems,
     admitBearerRequest,
@@ -40,9 +42,9 @@ export { writeHttpProblem, writeSocketProblem };
 
 export const applyCorsHeaders = (res: ServerResponse, allowOrigin: string): void => {
     const headers = buildCorsHeaders(allowOrigin, {
-        methods: "GET, HEAD, POST, DELETE, OPTIONS",
-        allowHeaders: "authorization, content-type, acp-connection-id, acp-session-id, accept",
-        exposeHeaders: "acp-connection-id, acp-session-id",
+        methods: "GET, HEAD, POST, PUT, DELETE, OPTIONS",
+        allowHeaders: "authorization, content-type, acp-connection-id, acp-session-id, accept, if-match, if-none-match",
+        exposeHeaders: "acp-connection-id, acp-session-id, etag, x-plurnk-revision, content-disposition",
     });
     for (const [key, value] of Object.entries(headers)) {
         res.setHeader(key, value);
@@ -175,6 +177,229 @@ export const handleEntryRoute = async (
         return;
     }
     res.end(bodyBytes);
+};
+
+// {§workspace-files} Active-content MIME types forced to download + sandbox CSP so uploaded files never execute on the Plurnk origin.
+const ACTIVE_CONTENT_MIMES = new Set([
+    "text/html",
+    "application/xhtml+xml",
+    "image/svg+xml",
+    "text/xml",
+    "application/xml",
+    "text/javascript",
+    "application/javascript",
+    "application/ecmascript",
+    "application/x-javascript",
+]);
+
+const isActiveContentMime = (essence: string): boolean =>
+    ACTIVE_CONTENT_MIMES.has(essence) || essence.endsWith("+xml");
+
+const attachmentDisposition = (filePath: string): string => {
+    const name = basename(filePath) || "download";
+    const ascii = name.replace(/["\\\r\n]/gu, "_").replace(/[^\x20-\x7e]/gu, "_");
+    const encoded = encodeURIComponent(name).replace(/[!'()*]/gu, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+    return `attachment; filename="${ascii}"; filename*=UTF-8''${encoded}`;
+};
+
+const parseIfMatchHash = (raw: string): string | null => {
+    const trimmed = raw.trim();
+    if (trimmed.length === 0 || trimmed === "*") return null;
+    const stripped = trimmed.startsWith("W/") ? trimmed.slice(2).trim() : trimmed;
+    const match = /^"([^"]+)"$/u.exec(stripped);
+    return match !== null && match[1].length > 0 ? match[1] : null;
+};
+
+export const handleWorkspaceFileDownloadRoute = async (
+    seam: ApplicationPort,
+    req: IncomingMessage,
+    res: ServerResponse,
+    workspaceId: number,
+    url: URL,
+    method: "GET" | "HEAD" = "GET",
+): Promise<void> => {
+    if (typeof seam.openWorkspaceFileDownload !== "function") {
+        writeHttpProblem(res, httpProblem("route-not-found", 404, "Workspace file download is not supported by this daemon."));
+        return;
+    }
+    for (const key of url.searchParams.keys()) {
+        if (key !== "path" && key !== "download" && key !== "access_token") {
+            writeHttpProblem(
+                res,
+                httpProblem("files-query-invalid", 400, `Unsupported query parameter '${key}'.`, {
+                    stage: "validation",
+                    retryable: false,
+                }),
+            );
+            return;
+        }
+    }
+    const filePath = url.searchParams.get("path");
+    if (!filePath || filePath.trim().length === 0) {
+        writeHttpProblem(
+            res,
+            httpProblem("files-path-required", 400, "Query parameter 'path' is required.", {
+                stage: "validation",
+                retryable: false,
+            }),
+        );
+        return;
+    }
+    const forceDownload = url.searchParams.get("download") === "1";
+
+    let download;
+    try {
+        download = await seam.openWorkspaceFileDownload({ workspaceId, path: filePath });
+    } catch (cause) {
+        const problem = Problems.fromError(cause)
+            ?? httpProblem("request-failed", 500, cause instanceof Error ? cause.message : String(cause));
+        writeHttpProblem(res, problem);
+        return;
+    }
+
+    const essence = (download.mimetype.split(";", 1)[0] ?? "").trim().toLowerCase() || "application/octet-stream";
+    const binary = MimetypeClassifier.isBinary(essence);
+    const contentType = binary
+        ? essence
+        : download.mimetype.toLowerCase().includes("charset=")
+            ? download.mimetype
+            : `${download.mimetype}; charset=utf-8`;
+    const sandboxed = forceDownload || isActiveContentMime(essence);
+
+    const headers: Record<string, string> = {
+        "content-type": contentType,
+        "content-length": String(download.sizeBytes),
+        "cache-control": "no-store",
+        "x-content-type-options": "nosniff",
+        "x-plurnk-revision": download.revision.fingerprint,
+        ...(download.revision.hash !== null ? { etag: `"${download.revision.hash}"` } : {}),
+        ...(sandboxed
+            ? {
+                "content-disposition": attachmentDisposition(download.path),
+                "content-security-policy": "sandbox",
+            }
+            : {}),
+    };
+
+    res.writeHead(200, headers);
+    if (method === "HEAD") {
+        res.end();
+        return;
+    }
+
+    const stream = download.openStream();
+    const onClose = (): void => {
+        if (!stream.destroyed) stream.destroy();
+    };
+    req.once("close", onClose);
+    try {
+        await pipeline(stream, res);
+    } catch {
+        if (!res.writableEnded && !res.destroyed) res.destroy();
+    } finally {
+        req.off("close", onClose);
+    }
+};
+
+export const handleWorkspaceFileUploadRoute = async (
+    seam: ApplicationPort,
+    req: IncomingMessage,
+    res: ServerResponse,
+    workspaceId: number,
+    url: URL,
+): Promise<void> => {
+    if (typeof seam.uploadWorkspaceFile !== "function") {
+        writeHttpProblem(res, httpProblem("route-not-found", 404, "Workspace file upload is not supported by this daemon."));
+        return;
+    }
+    for (const key of url.searchParams.keys()) {
+        if (key !== "path") {
+            writeHttpProblem(
+                res,
+                httpProblem("files-query-invalid", 400, `Unsupported query parameter '${key}'.`, {
+                    stage: "validation",
+                    retryable: false,
+                }),
+            );
+            return;
+        }
+    }
+    const filePath = url.searchParams.get("path");
+    if (!filePath || filePath.trim().length === 0) {
+        writeHttpProblem(
+            res,
+            httpProblem("files-path-required", 400, "Query parameter 'path' is required.", {
+                stage: "validation",
+                retryable: false,
+            }),
+        );
+        return;
+    }
+
+    const ifNoneMatch = typeof req.headers["if-none-match"] === "string" ? req.headers["if-none-match"].trim() : "";
+    const createOnly = ifNoneMatch === "*";
+    if (ifNoneMatch.length > 0 && !createOnly) {
+        writeHttpProblem(
+            res,
+            httpProblem("files-header-invalid", 400, "If-None-Match only supports '*'.", {
+                stage: "validation",
+                retryable: false,
+            }),
+        );
+        return;
+    }
+
+    const rawIfMatch = typeof req.headers["if-match"] === "string" ? req.headers["if-match"].trim() : "";
+    let expectedHash: string | undefined;
+    if (rawIfMatch.length > 0) {
+        const parsed = parseIfMatchHash(rawIfMatch);
+        if (parsed === null) {
+            writeHttpProblem(
+                res,
+                httpProblem("files-header-invalid", 400, "If-Match must carry a quoted entity tag.", {
+                    stage: "validation",
+                    retryable: false,
+                }),
+            );
+            return;
+        }
+        expectedHash = parsed;
+    }
+
+    const contentType = typeof req.headers["content-type"] === "string" ? req.headers["content-type"] : undefined;
+    const ac = new AbortController();
+    const onAborted = (): void => {
+        ac.abort();
+    };
+    req.once("aborted", onAborted);
+    try {
+        const result = await seam.uploadWorkspaceFile({
+            workspaceId,
+            path: filePath,
+            stream: req,
+            ...(contentType === undefined ? {} : { contentType }),
+            ...(expectedHash === undefined ? {} : { expectedHash }),
+            ...(createOnly ? { createOnly: true } : {}),
+            signal: ac.signal,
+        });
+        const body = Buffer.from(JSON.stringify(result), "utf8");
+        res.writeHead(result.created ? 201 : 200, {
+            "content-type": "application/json",
+            "content-length": String(body.byteLength),
+            "cache-control": "no-store",
+            "x-content-type-options": "nosniff",
+            "x-plurnk-revision": result.revision.fingerprint,
+            ...(result.revision.hash !== null ? { etag: `"${result.revision.hash}"` } : {}),
+        });
+        res.end(body);
+    } catch (cause) {
+        if (res.writableEnded || res.destroyed) return;
+        const problem = Problems.fromError(cause)
+            ?? httpProblem("request-failed", 500, cause instanceof Error ? cause.message : String(cause));
+        writeHttpProblem(res, problem);
+    } finally {
+        req.off("aborted", onAborted);
+    }
 };
 
 export const handleMessagesRoute = async (
