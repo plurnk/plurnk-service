@@ -12,11 +12,11 @@ export interface ContextFit {
 
 // {§tokenomics} — the room a turn still owes for the current result's own Log receipt row and the
 // head of the emission that answers the packet (160), and for each remaining sibling in the batch
-// that will surface as a single-line bodiless 413 callout in Notices (80). Neither sizes a result;
+// that will surface as a single-line bodiless 413 JSON object in Notices (104). Neither sizes a result;
 // together they decide where in a batch the room runs out so both a prefix-bearing Log receipt and
 // the Notices of the remaining siblings always fit.
 export const RECEIPT_RESERVE = 160;
-export const NOTICE_RESERVE = 80;
+export const NOTICE_RESERVE = 104;
 
 export const reserved = (fit: ContextFit, pending: number): ContextFit => pending <= 0 ? fit : {
     remaining: async () => {

@@ -816,7 +816,7 @@ test("{§tokenomics}: calibrated on prose, unmeasured dense code is budgeted 1:1
         const full = await probe(roomy);
         const estimate = TokenCalibration.estimatedTokens(full.weight, offset);
         const exactTokens = await exact(roomy, PacketWire.packetToWireMessages(full));
-        const wall = exactTokens + 200;
+        const wall = exactTokens + 350;
 
         const tight = providerAt({ capacity: Math.floor(estimate / 2), wall }, [note("Continuing the review.")]);
         const result = await engine.runTurn({ workspaceId, sessionId, loopId, messages, provider: tight });
@@ -832,9 +832,15 @@ test("{§tokenomics}: calibrated on prose, unmeasured dense code is budgeted 1:1
         assert.equal(notes.length, 4, "all four NOTE receipts remain in the log");
         assert.ok(notes.every(({ size }) => size === undefined), "no row is reduced to a size receipt by the daemon");
         assert.equal(rows.filter(({ logPath }) => logPath.endsWith("/error")).length, 0, "{§tokenomics}: soft budget overflow never writes a synthetic log row");
-        assert.match(
-            packetSection(packet, "notices"),
-            /Context exceeds budget; new `read` and `find` bodies fail `413` until `log:\/\/\/` items are retired with `mcp\(\{ server: "plurnk", tool: "kill", aside: "\.\.\.", arguments: \{ path: "log:\/\/\/\.\.\." \} \}\)` or moved\. \[budget_exceeded\]/u,
+        const overBudgetNotices = JSON.parse(packetSection(packet, "notices")) as Array<Record<string, unknown>>;
+        assert.deepEqual(
+            overBudgetNotices.find((n) => n.kind === "budget_exceeded"),
+            {
+                level: "warn",
+                kind: "budget_exceeded",
+                source: "engine:capacity",
+                message: 'Context exceeds budget; new `read` and `find` bodies fail `413` until `log:///` items are retired with `mcp({ server: "plurnk", tool: "kill", aside: "...", arguments: { path: "log:///..." } })` or moved.',
+            },
             "{§tokenomics}: the over-budget notice rides ## Notices on the request that fits",
         );
         const calls = await db.test_model_calls.all<{ capacity: string | null }>({ turn_id: result.turnId });
@@ -1347,7 +1353,8 @@ test("{§log-wire-format} scoped and whole KILL reclaim stable costs without alt
     assert.equal((await f.engine.dispatch({ ...args, sequence: 6, statement: killStmt(urlPath("log", "/1/1/2/read")) })).status, 200);
     const killed = await f.build();
     assert.equal(logEntries(killed).some(({ logPath: path }) => path === read.logPath), false);
-    assert.match(packetSection(killed, "notices"), /200 kill \(log:\/\/\/1\/1\/2\/read\): Retired 1 log entry \([^)]+\)\. \[log_curated\]/u);
+    const killedNotices = JSON.parse(packetSection(killed, "notices")) as Array<{ kind: string; message?: string }>;
+    assert.ok(killedNotices.some((n) => n.kind === "log_curated" && /^200 kill \(log:\/\/\/1\/1\/2\/read\): Retired 1 log entry \([^)]+\)\.$/u.test(n.message ?? "")));
     await f.packets.acknowledgeNotices(killed);
     const settled = await f.build();
     assert.equal(packetSection(settled, "notices"), "");
@@ -1539,7 +1546,7 @@ test("{§tokenomics} sub-floor inputCapacity under inputWall clamps curationBudg
         const gauge = JSON.parse(packetSection(stored, "budget")) as { tokens: number; budget: number; percent?: number };
         assert.equal(gauge.budget, 0);
         assert.equal(gauge.percent, undefined, "zero curation budget omits percent");
-        assert.match(packetSection(stored, "notices"), /\[budget_exceeded\]/u, "sub-floor packet emits transient budget_exceeded notice");
+        assert.match(packetSection(stored, "notices"), /"budget_exceeded"/u, "sub-floor packet emits transient budget_exceeded notice");
 
         const usage = await engine.loopUsage(loopId);
         assert.equal(usage.curationBudget, 0, "turns.usage_curation_budget persists 0 cleanly");
@@ -1613,7 +1620,8 @@ test("{§tokenomics} ContextFit remaining room matches floor-subtracted gauge he
         const readRows = logEntries(nextPacket).filter((r) => r.logPath.endsWith("/read"));
         assert.equal(readRows.length, 1, "partial-prefix multi-line 413 stays active while zero-line 413 stays stateless");
         assert.equal(readRows[0]?.status, 413, "oversized multi-line READ keeps fitting prefix with 413 result-exceeds-budget");
-        assert.match(packetSection(nextPacket, "notices"), /413 read \(workspace:\/\/\/oneline\.txt\).*\[result-exceeds-budget\]/u);
+        const nextNotices = JSON.parse(packetSection(nextPacket, "notices")) as Array<{ kind: string; message?: string }>;
+        assert.ok(nextNotices.some((n) => n.kind === "result-exceeds-budget" && /413 read \(workspace:\/\/\/oneline\.txt\)/u.test(n.message ?? "")));
     } finally {
         await db.close();
     }
@@ -1705,12 +1713,17 @@ test("{§tokenomics} {§log-history-projection} {§operation-results}: unanswere
         const afterKill = await packets.buildRequestPacket({
             workspaceId, sessionId, loopId, provider: mockWithCapacity(100_000), currentTurnSeq: 5, initialMessages: messages, gitStatus: null,
         });
-        assert.match(
-            packetSection(afterKill, "notices"),
-            /^> \[!NOTE\]\n> 200 kill \(log:\/\/\/1\/\*\/1\/send\): Retired 1 log entry \(message:\/\/alice\/00\)\. \[log_curated\]/mu,
+        assert.deepEqual(
+            JSON.parse(packetSection(afterKill, "notices")),
+            [{
+                level: "info",
+                kind: "log_curated",
+                source: "engine:log",
+                message: "200 kill (log:///1/*/1/send): Retired 1 log entry (message://alice/00).",
+            }],
         );
 
-        // Also verify explicit kill succeeds with 200 while the message is still unanswered and emits a one-turn [!WARNING] recovery notice without follow-up nagging.
+        // Also verify explicit kill succeeds with 200 while the message is still unanswered and emits a one-turn warn recovery notice without follow-up nagging.
         const loop2 = await insertLoop(db, sessionId, 2, "Unanswered prompt to curate explicitly.");
         const loop2Provider = mockWithCapacity(100_000, [
             { assistant: { content: "", reasoning: null, ops: [killStmt(urlPath("log", "/2/*/1/send")), noteStmt("curated while open")] } },
@@ -1721,9 +1734,14 @@ test("{§tokenomics} {§log-history-projection} {§operation-results}: unanswere
         const l2t2 = await engine.runTurn({ provider: loop2Provider, workspaceId, sessionId, loopId: loop2, messages });
         assert.equal(l2t2.status, 102);
         const l2PacketWarn = JSON.parse((await db.test_get_packet.get<{ packet: string }>({ id: l2t2.turnId }))!.packet) as RequestPacket;
-        assert.match(
-            packetSection(l2PacketWarn, "notices"),
-            /^> \[!WARNING\]\n> 200 kill \(log:\/\/\/2\/\*\/1\/send\): Retired 1 log entry, including open message message:\/\/alice\/01\. Re-read any still needed \(e\.g\. `mcp\(\{ server: "plurnk", tool: "read", aside: "\.\.\.", arguments: \{ path: "message:\/\/alice\/01", range: "1,-1" \} \}\)`\)\. \[log_curated\]/mu,
+        assert.deepEqual(
+            JSON.parse(packetSection(l2PacketWarn, "notices")),
+            [{
+                level: "warn",
+                kind: "log_curated",
+                source: "engine:log",
+                message: '200 kill (log:///2/*/1/send): Retired 1 log entry, including open message message://alice/01. Re-read any still needed (e.g. `mcp({ server: "plurnk", tool: "read", aside: "...", arguments: { path: "message://alice/01", range: "1,-1" } })`).',
+            }],
             "explicit kill on an unanswered arrival row warns once with exact recovery call",
         );
         const l2PacketAfter = await packets.buildRequestPacket({
@@ -1813,7 +1831,7 @@ test("{§tokenomics}: _plurnk-origin mcp:// and skill:// reference seeds are exc
             "model mcp:// read and _plurnk workspace:// read appear in largest while _plurnk mcp:///skill:// seeds do not",
         );
 
-        // Explicit kill on a Turn-1 initialization _plurnk mcp:// reference seed succeeds 200 and emits a one-turn [!WARNING] recovery notice.
+        // Explicit kill on a Turn-1 initialization _plurnk mcp:// reference seed succeeds 200 and emits a one-turn warn recovery notice.
         const initLoop = await insertLoop(db, sessionId, 2, "init-warn");
         const initTurn = await Turn.open(db, {
             loopId: initLoop,
@@ -1846,10 +1864,15 @@ test("{§tokenomics}: _plurnk-origin mcp:// and skill:// reference seeds are exc
         const initWarnPacket = await packets.buildRequestPacket({
             workspaceId, sessionId, loopId: initLoop, provider: mockWithCapacity(100_000), currentTurnSeq: 3, initialMessages: messages, gitStatus: null,
         });
-        assert.match(
-            packetSection(initWarnPacket, "notices"),
-            /^> \[!WARNING\]\n> 200 kill \(log:\/\/\/2\/1\/\*\): Retired 2 log entries, including Turn-1 orientation \(mcp:\/\/\/plurnk\.md, workspace:\/\/\/\*\)\. Re-read or re-find any still needed \(e\.g\. `mcp\(\{ server: "plurnk", tool: "read", aside: "\.\.\.", arguments: \{ path: "mcp:\/\/\/plurnk\.md", range: "1,-1" \} \}\)`\)\. \[log_curated\]$/mu,
-            "killing Turn-1 initialization entries emits a one-turn [!WARNING] naming retired orientation targets and recovery",
+        assert.deepEqual(
+            JSON.parse(packetSection(initWarnPacket, "notices")),
+            [{
+                level: "warn",
+                kind: "log_curated",
+                source: "engine:log",
+                message: '200 kill (log:///2/1/*): Retired 2 log entries, including Turn-1 orientation (mcp:///plurnk.md, workspace:///*). Re-read or re-find any still needed (e.g. `mcp({ server: "plurnk", tool: "read", aside: "...", arguments: { path: "mcp:///plurnk.md", range: "1,-1" } })`).',
+            }],
+            "killing Turn-1 initialization entries emits a one-turn warn notice naming retired orientation targets and recovery",
         );
         await packets.acknowledgeNotices(initWarnPacket);
         const initAfterAck = await packets.buildRequestPacket({

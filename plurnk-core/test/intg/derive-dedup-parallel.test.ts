@@ -1139,9 +1139,11 @@ test("{§derivation-dedup-parallel} the model's turn proceeds past a member whos
         const disposition = await db.test_derivation_disposition.get<{ disposition: string; reason: string }>({ entry_id: entry?.id ?? -1 });
         assert.equal(disposition?.disposition, "failed");
         assert.match(disposition?.reason ?? "", /RangeError: function signature mismatch$/u, "the exact cause is the member's reason");
+        const derivNotices = JSON.parse(packetSection(await getPacket(db, turn.turnId), "notices")) as Array<{ kind: string; message?: string }>;
+        assert.equal(derivNotices[0]?.kind, "search_progress");
         assert.match(
-            packetSection(await getPacket(db, turn.turnId), "notices"),
-            /^> Repository search index is ready; 1 of \d+ derivations failed: "\/interrupted\.md" — Mimetype derivation failed for "\/interrupted\.md" \("text\/markdown"\)\. RangeError: function signature mismatch \[search_progress\]$/mu,
+            derivNotices[0]?.message ?? "",
+            /^Repository search index is ready; 1 of \d+ derivations failed: "\/interrupted\.md" — Mimetype derivation failed for "\/interrupted\.md" \("text\/markdown"\)\. RangeError: function signature mismatch$/u,
             "the packet's notice names the failed member",
         );
     } finally { await mimetypes.dispose(); await db.close(); }

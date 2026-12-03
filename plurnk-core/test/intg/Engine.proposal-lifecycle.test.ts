@@ -1308,7 +1308,7 @@ await plurnk.wait({"text":"Waiting for your answer."});`),
                     const modelTurns = turns.filter(({ producer }) => producer === "model");
                     assert.equal(modelTurns.length, 2,
                         "both model turns belong to the original loop, independently of harness observation turns");
-                    assert.doesNotMatch(packetSection(JSON.parse(modelTurns[1].packet!), "notices"), /\[continued_without_note\]/u,
+                    assert.doesNotMatch(packetSection(JSON.parse(modelTurns[1].packet!), "notices"), /"continued_without_note"/u,
                         "plurnk.question skips continued_without_note on the resumed turn");
                     assert.deepEqual(await daemon.pendingClientInteractions(workspace.workspaceId), []);
                     const rows = await db.test_log_entries_by_loop.all<{ op: string; rx: string }>({ loop_id: run.loopId });

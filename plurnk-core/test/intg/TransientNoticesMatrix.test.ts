@@ -64,9 +64,14 @@ test("{§log-history-projection} {§tokenomics}: 100 missed log:/// kill 404s ad
         const t3 = await engine.runTurn({ provider, workspaceId, sessionId, loopId, messages: [] });
         assert.equal(t3.status, 200);
         const p3 = await getPacket(db, t3.turnId);
-        assert.equal(
-            packetSection(p3, "notices"),
-            "> [!NOTE]\n> Only `note` performed; Open Messages remain unresolved (`mcp({ server: \"plurnk\", tool: \"done\", aside: \"...\", arguments: { text: \"...\" } })` resolves an Open Message). [open_messages_unresolved]",
+        assert.deepEqual(
+            JSON.parse(packetSection(p3, "notices")),
+            [{
+                level: "info",
+                kind: "open_messages_unresolved",
+                source: "engine:turn",
+                message: 'Only `note` performed; Open Messages remain unresolved (`mcp({ server: "plurnk", tool: "done", aside: "...", arguments: { text: "..." } })` resolves an Open Message).',
+            }],
             "all 100 miss notices vanish on T+2 after T+1 emission completes",
         );
     } finally {
@@ -109,8 +114,12 @@ test("{§log-history-projection} {§emission-history} {§tokenomics}: 100 succes
         assert.equal(t3.status, 102);
         const p3 = await getPacket(db, t3.turnId);
         assert.doesNotMatch(packetSection(p3, "emission-history"), /temp-fact-|call_1_3_/u, "all 100 notes were retired and none of the 100 200 log:/// kills replay");
-        const notices3 = packetSection(p3, "notices");
-        assert.equal([...notices3.matchAll(/200 kill \(log:\/\/\/1\/2\/\d+\/note\): Retired 1 log entry\. \[log_curated\]/gu)].length, 100, "all 100 curations surface once in T+1 Notices");
+        const notices3 = JSON.parse(packetSection(p3, "notices")) as Array<{ kind: string; message?: string }>;
+        assert.equal(
+            notices3.filter((n) => n.kind === "log_curated" && /^200 kill \(log:\/\/\/1\/2\/\d+\/note\): Retired 1 log entry\.$/u.test(n.message ?? "")).length,
+            100,
+            "all 100 curations surface once in T+1 Notices",
+        );
 
         const t4 = await engine.runTurn({ provider, workspaceId, sessionId, loopId, messages: [] });
         assert.equal(t4.status, 200);
@@ -120,10 +129,14 @@ test("{§log-history-projection} {§emission-history} {§tokenomics}: 100 succes
         const gauge4 = JSON.parse(packetSection(p4, "budget")) as { tokens: number; percent?: number; largest?: Array<{ path: string }> };
         assert.equal(gauge4.tokens, 0, "curatable log weight returns strictly to 0 after 101 sequential kills");
         assert.equal(gauge4.largest, undefined, "omitted emission stubs never appear in largest");
+        const notices4 = JSON.parse(packetSection(p4, "notices")) as Array<{ level: string; kind: string; message?: string }>;
+        assert.equal(notices4.length, 1);
+        assert.equal(notices4[0]?.level, "warn");
+        assert.equal(notices4[0]?.kind, "log_curated");
         assert.match(
-            packetSection(p4, "notices"),
-            /^> \[!WARNING\]\n> 200 kill \(log:\/\/\/1\/\[1-2\]\/\*\): Retired \d+ log entries, including open message message:\/\/alice\/00(?: and Turn-1 orientation \([^)]+\))?\. Re-read(?: or re-find)? any still needed \(e\.g\. `mcp\(\{ server: "plurnk", tool: "read", aside: "\.\.\.", arguments: \{ path: "[^"]+", range: "1,-1" \} \}\)`\)\. \[log_curated\]$/u,
-            "prior 100 log_curated notices vanished on T+2 and retired unanswered message://alice/00 surfaces a one-turn [!WARNING]",
+            notices4[0]?.message ?? "",
+            /^200 kill \(log:\/\/\/1\/\[1-2\]\/\*\): Retired \d+ log entries, including open message message:\/\/alice\/00(?: and Turn-1 orientation \([^)]+\))?\. Re-read(?: or re-find)? any still needed \(e\.g\. `mcp\(\{ server: "plurnk", tool: "read", aside: "\.\.\.", arguments: \{ path: "[^"]+", range: "1,-1" \} \}\)`\)\.$/u,
+            "prior 100 log_curated notices vanished on T+2 and retired unanswered message://alice/00 surfaces a one-turn warn notice",
         );
     } finally {
         await db.close();
@@ -190,19 +203,24 @@ test("{§log-history-projection} {§operation-results}: 204 and 304 matrix separ
             "zero mutation 204/304 no-ops enter ## Log or tool-result replay",
         );
 
-        const notices2 = packetSection(p2, "notices");
-        assert.match(notices2, /204 kill \(log:\/\/\/9\/9\/\*\): .*\[no_match\]/u);
-        assert.match(notices2, /204 kill \(workspace:\/\/\/nonexistent-\*\.txt\): .*\[no_match\]/u);
-        assert.match(notices2, /204 edit \(workspace:\/\/\/doc\.txt\) \/nomatch\/: .*\[no_match\]/u);
-        assert.match(notices2, /204 copy \(workspace:\/\/\/doc\.txt\) \/nomatch\/ \(workspace:\/\/\/out\.txt\): .*\[no_match\]/u);
-        assert.match(notices2, /304 edit \(workspace:\/\/\/doc\.txt\): .*\[not_modified\]/u);
-        assert.match(notices2, /304 copy \(workspace:\/\/\/doc\.txt\) \(workspace:\/\/\/doc-copy\.txt\): .*\[not_modified\]/u);
+        const notices2 = JSON.parse(packetSection(p2, "notices")) as Array<{ kind: string; message?: string }>;
+        assert.ok(notices2.some((n) => n.kind === "no_match" && /204 kill \(log:\/\/\/9\/9\/\*\):/u.test(n.message ?? "")));
+        assert.ok(notices2.some((n) => n.kind === "no_match" && /204 kill \(workspace:\/\/\/nonexistent-\*\.txt\):/u.test(n.message ?? "")));
+        assert.ok(notices2.some((n) => n.kind === "no_match" && /204 edit \(workspace:\/\/\/doc\.txt\) \/nomatch\/:/u.test(n.message ?? "")));
+        assert.ok(notices2.some((n) => n.kind === "no_match" && /204 copy \(workspace:\/\/\/doc\.txt\) \/nomatch\/ \(workspace:\/\/\/out\.txt\):/u.test(n.message ?? "")));
+        assert.ok(notices2.some((n) => n.kind === "not_modified" && /304 edit \(workspace:\/\/\/doc\.txt\):/u.test(n.message ?? "")));
+        assert.ok(notices2.some((n) => n.kind === "not_modified" && /304 copy \(workspace:\/\/\/doc\.txt\) \(workspace:\/\/\/doc-copy\.txt\):/u.test(n.message ?? "")));
 
         const t3 = await engine.runTurn({ provider, workspaceId, sessionId, loopId, messages: [] });
         const p3 = await getPacket(db, t3.turnId);
-        assert.equal(
-            packetSection(p3, "notices"),
-            "> [!NOTE]\n> Only `note` performed; Open Messages remain unresolved (`mcp({ server: \"plurnk\", tool: \"done\", aside: \"...\", arguments: { text: \"...\" } })` resolves an Open Message). [open_messages_unresolved]",
+        assert.deepEqual(
+            JSON.parse(packetSection(p3, "notices")),
+            [{
+                level: "info",
+                kind: "open_messages_unresolved",
+                source: "engine:turn",
+                message: 'Only `note` performed; Open Messages remain unresolved (`mcp({ server: "plurnk", tool: "done", aside: "...", arguments: { text: "..." } })` resolves an Open Message).',
+            }],
             "204/304 notices clear after one consumed packet while note-only turn reminds of Open Message",
         );
         assert.ok(logEntries(p3).some((e) => e.logPath.endsWith("/find") && e.status === 204), "find 204 remains active until curated");
@@ -221,7 +239,7 @@ test("{§log-history-projection} {§operation-results}: >=400 matrix separates s
         const seededTurn = await insertTurn(db, loopId, 1);
 
         // Seed representative stateful >=400 rows vs stateless >=400 rows on Turn 1.
-        // 1) Stateful 413 read with problem.delivered > 0 -> active=1 + @ log:///1/1/1/read pointer
+        // 1) Stateful 413 read with problem.delivered > 0 -> active=1 + LogCoordinate pointer
         await db.engine_insert_log_entry.get({
             signal: null, initial_folded: null,
             session_id: sessionId, loop_id: loopId, turn_id: seededTurn, sequence: 1,
@@ -262,7 +280,7 @@ test("{§log-history-projection} {§operation-results}: >=400 matrix separates s
             }),
             mimetype_rx: "application/json", status_rx: 413, weight: 0, state: "resolved", outcome: null, attrs: "{}",
         });
-        // 3) Stateful 409 multi-span edit with effects.length > 0 -> active=1 + @ log:///1/1/3/edit pointer
+        // 3) Stateful 409 multi-span edit with effects.length > 0 -> active=1 + LogCoordinate pointer
         await db.engine_insert_log_entry.get({
             signal: null, initial_folded: null,
             session_id: sessionId, loop_id: loopId, turn_id: seededTurn, sequence: 3,
@@ -302,7 +320,7 @@ test("{§log-history-projection} {§operation-results}: >=400 matrix separates s
             }),
             mimetype_rx: "application/json", status_rx: 409, weight: 0, state: "resolved", outcome: null, attrs: "{}",
         });
-        // 5) Stateful 500 child loop_termination via real LoopLifecycle.finish -> active=1 + @ log:///... pointer
+        // 5) Stateful 500 child loop_termination via real LoopLifecycle.finish -> active=1 + LogCoordinate pointer
         const worker = await insertSession(db, workspaceId, sessionId, "worker");
         const workerLoop = await insertLoop(db, worker, 1, "Child task.");
         await new LoopLifecycle(db).finish(
@@ -329,18 +347,27 @@ test("{§log-history-projection} {§operation-results}: >=400 matrix separates s
         const termEntry = logEntries(p2).find((e) => e.status === 500 && e.source === "session://worker");
         assert.ok(termEntry, "500 loop_termination stays in ## Log");
 
-        const notices2 = packetSection(p2, "notices");
-        assert.match(notices2, /413 Delivered prefix of 2 lines\. @ log:\/\/\/1\/1\/1\/read \[result-exceeds-budget\]/u);
-        assert.match(notices2, /413 read \(workspace:\/\/\/unfit\.bin\): Zero items fit\. \[result-exceeds-budget\]/u);
-        assert.match(notices2, /409 Second span conflicted after first span landed\. @ log:\/\/\/1\/1\/3\/edit \[edit-conflict\]/u);
-        assert.match(notices2, /409 edit \(workspace:\/\/\/conflict\.txt\): Anchor mismatch; nothing written\. \[edit-conflict\]/u);
-        assert.match(notices2, new RegExp(`500 Worker struck out\\. @ ${termEntry.logPath} \\[strike-limit-exceeded\\]`, "u"));
+        const notices2 = JSON.parse(packetSection(p2, "notices")) as Array<{
+            kind: string;
+            message?: string;
+            position?: { type: string; coordinate?: string };
+        }>;
+        assert.ok(notices2.some((n) => n.kind === "result-exceeds-budget" && n.message === "413 Delivered prefix of 2 lines." && n.position?.coordinate === "log:///1/1/1/read"));
+        assert.ok(notices2.some((n) => n.kind === "result-exceeds-budget" && n.message === "413 read (workspace:///unfit.bin): Zero items fit." && n.position === undefined));
+        assert.ok(notices2.some((n) => n.kind === "edit-conflict" && n.message === "409 Second span conflicted after first span landed." && n.position?.coordinate === "log:///1/1/3/edit"));
+        assert.ok(notices2.some((n) => n.kind === "edit-conflict" && n.message === "409 edit (workspace:///conflict.txt): Anchor mismatch; nothing written." && n.position === undefined));
+        assert.ok(notices2.some((n) => n.kind === "strike-limit-exceeded" && n.message === "500 Worker struck out." && n.position?.coordinate === termEntry.logPath));
 
         const t3 = await engine.runTurn({ provider, workspaceId, sessionId, loopId, messages: [], turnNumber: 3 });
         const p3 = await getPacket(db, t3.turnId);
-        assert.equal(
-            packetSection(p3, "notices"),
-            "> [!NOTE]\n> Only `note` performed; Open Messages remain unresolved (`mcp({ server: \"plurnk\", tool: \"done\", aside: \"...\", arguments: { text: \"...\" } })` resolves an Open Message). [open_messages_unresolved]",
+        assert.deepEqual(
+            JSON.parse(packetSection(p3, "notices")),
+            [{
+                level: "info",
+                kind: "open_messages_unresolved",
+                source: "engine:turn",
+                message: 'Only `note` performed; Open Messages remain unresolved (`mcp({ server: "plurnk", tool: "done", aside: "...", arguments: { text: "..." } })` resolves an Open Message).',
+            }],
             "all pointers and inline notices expire after one turn",
         );
     } finally {
@@ -455,10 +482,10 @@ test("{§operation-results} {§log-history-projection}: loop_notices and notice_
         });
         assert.equal(resumed.status, 102);
         const pResumed = await getPacket(db2, resumed.turnId);
-        const noticesResumed = packetSection(pResumed, "notices");
-        assert.match(noticesResumed, /404 read \(workspace:\/\/\/missing-before-park\.txt\): Missing before park\./u, "pre-park log notice survives restart");
-        assert.match(noticesResumed, /400 edit \(workspace:\/\/\/gated\.txt\): The proposal was rejected\./u, "rejected 202 proposal notice surfaces after settlement");
-        assert.match(noticesResumed, /Buffered across daemon restart\. \[restart_survived\]/u, "durable loop_notices item survives restart and failed provider call");
+        const noticesResumed = JSON.parse(packetSection(pResumed, "notices")) as Array<{ kind: string; message?: string }>;
+        assert.ok(noticesResumed.some((n) => /404 read \(workspace:\/\/\/missing-before-park\.txt\): Missing before park\./u.test(n.message ?? "")), "pre-park log notice survives restart");
+        assert.ok(noticesResumed.some((n) => /400 edit \(workspace:\/\/\/gated\.txt\): The proposal was rejected\./u.test(n.message ?? "")), "rejected 202 proposal notice surfaces after settlement");
+        assert.ok(noticesResumed.some((n) => n.kind === "restart_survived" && n.message === "Buffered across daemon restart."), "durable loop_notices item survives restart and failed provider call");
         assert.equal(logEntries(pResumed).some((e) => e.logPath.endsWith("/gated.txt") || e.status === 400), false, "settled 400 proposal has active=0");
 
         const final = await engine2.runTurn({
@@ -471,9 +498,14 @@ test("{§operation-results} {§log-history-projection}: loop_notices and notice_
         });
         assert.equal(final.status, 200);
         const pFinal = await getPacket(db2, final.turnId);
-        assert.equal(
-            packetSection(pFinal, "notices"),
-            "> [!NOTE]\n> Only `note` performed; Open Messages remain unresolved (`mcp({ server: \"plurnk\", tool: \"done\", aside: \"...\", arguments: { text: \"...\" } })` resolves an Open Message). [open_messages_unresolved]",
+        assert.deepEqual(
+            JSON.parse(packetSection(pFinal, "notices")),
+            [{
+                level: "info",
+                kind: "open_messages_unresolved",
+                source: "engine:turn",
+                message: 'Only `note` performed; Open Messages remain unresolved (`mcp({ server: "plurnk", tool: "done", aside: "...", arguments: { text: "..." } })` resolves an Open Message).',
+            }],
             "both loop_notices and notice_log_cursor clear after resumed turn completes",
         );
     } finally {
@@ -589,13 +621,14 @@ test("{§operation-results}: an empty length-truncated turn emits a single outpu
         const t2 = await engine.runTurn({ provider, workspaceId, sessionId, loopId, messages: [] });
         assert.equal(t2.status, 200);
         const p2 = await getPacket(db, t2.turnId);
-        const notices = packetSection(p2, "notices");
+        const notices = JSON.parse(packetSection(p2, "notices")) as Array<{ kind: string; message?: string }>;
+        const truncated = notices.filter((n) => n.kind === "output_truncated");
         assert.equal(
-            [...notices.matchAll(/\[output_truncated\]/gu)].length,
+            truncated.length,
             1,
-            `expected exactly one [output_truncated] notice, got:\n${notices}`,
+            `expected exactly one output_truncated notice, got:\n${JSON.stringify(notices)}`,
         );
-        assert.match(notices, /no authored operations were performed/u);
+        assert.match(truncated[0]?.message ?? "", /no authored operations were performed/u);
     } finally {
         await db.close();
     }
@@ -629,11 +662,13 @@ test("{§log-history-projection} {§exec-stream} {§operation-results}: stateles
                 0,
                 "plurnk:/// 400 arguments-invalid refusal never enters ## Log or tool-error replay",
             );
-            const notices2 = packetSection(p2, "notices");
-            assert.doesNotMatch(notices2, /400 plurnk \(env\):/u, "stream-linked invocation row does not duplicate the stream refusal notice");
-            assert.match(notices2, /400 read \(exec:\/\/\/plurnk\/[0-9a-f]{8}\): env add arguments do not match their schema\./u);
-            assert.match(notices2, /Instance does not have required property "value"\./u);
-            assert.match(notices2, /mcp\(\{ server: "plurnk", tool: "env", arguments: \{"alias":"CARGO_TARGET_DIR","value":"\/tmp\/shared"\} \}\) \[arguments-invalid\]/u);
+            const notices2 = JSON.parse(packetSection(p2, "notices")) as Array<{ kind: string; message?: string }>;
+            assert.equal(notices2.some((n) => /400 plurnk \(env\):/u.test(n.message ?? "")), false, "stream-linked invocation row does not duplicate the stream refusal notice");
+            const refusal = notices2.find((n) => n.kind === "arguments-invalid");
+            assert.ok(refusal, `expected arguments-invalid notice in ${JSON.stringify(notices2)}`);
+            assert.match(refusal.message ?? "", /400 read \(exec:\/\/\/plurnk\/[0-9a-f]{8}\): env add arguments do not match their schema\./u);
+            assert.match(refusal.message ?? "", /Instance does not have required property "value"\./u);
+            assert.match(refusal.message ?? "", /mcp\(\{ server: "plurnk", tool: "env", arguments: \{"alias":"CARGO_TARGET_DIR","value":"\/tmp\/shared"\} \}\)/u);
 
             const p3 = await getPacket(db, turnIds[3]);
             assert.equal(packetSection(p3, "notices"), "");
@@ -695,9 +730,9 @@ test("{§stream-control} {§log-history-projection} {§operation-results}: plurn
         const p2 = await getPacket(db, t2.turnId);
         assert.equal(logEntries(p2).filter((e) => e.logPath.endsWith("/kill")).length, 0, "204 exec:/// kill initializes active=0 and stays out of ## Log");
         assert.doesNotMatch(packetSection(p2, "emission-history"), /exec:\/\/\/sh\/31111111/u, "204 exec:/// kill stays out of emission-history");
-        assert.match(
-            packetSection(p2, "notices"),
-            /204 kill \(exec:\/\/\/sh\/31111111\): Stream exec:\/\/\/sh\/31111111 already terminated \(status 200\); nothing changed\. \[no_match\]/u,
+        const execKillNotices = JSON.parse(packetSection(p2, "notices")) as Array<{ kind: string; message?: string }>;
+        assert.ok(
+            execKillNotices.some((n) => n.kind === "no_match" && n.message === "204 kill (exec:///sh/31111111): Stream exec:///sh/31111111 already terminated (status 200); nothing changed."),
             "204 exec:/// kill surfaces once on T+1 ## Notices",
         );
 

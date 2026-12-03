@@ -124,7 +124,7 @@ export default class TurnDispositionHandler {
             const count = Math.max(1, unreadReceipts);
             return {
                 status: 102,
-                detail: `All Open Work resolved; ${count} ${count === 1 ? "operation" : "operations"} delivered unread log receipts (\`mcp({ server: "plurnk", tool: "done", aside: "...", arguments: { text: "" } })\` concludes the loop).`,
+                detail: `All Open Work resolved; ${count} unread log ${count === 1 ? "receipt" : "receipts"} delivered above. Respond with no tool calls (or only a note) to conclude.`,
             };
         }
         if (live) return { status: 202 };

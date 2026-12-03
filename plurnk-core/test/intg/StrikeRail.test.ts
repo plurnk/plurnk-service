@@ -1439,7 +1439,7 @@ for (const cancel of [false, true]) {
                 assert.match(problem.type, /entry-not-found$/);
                 const observed = JSON.stringify(mock.received[1]);
                 assert.ok(
-                    observed.includes("404 kill (workspace:///no-such-entry)") && observed.includes("[entry-not-found]"),
+                    observed.includes("404 kill (workspace:///no-such-entry)") && observed.includes("entry-not-found"),
                     "the actual failure reaches the observation packet via ## Notices",
                 );
         });

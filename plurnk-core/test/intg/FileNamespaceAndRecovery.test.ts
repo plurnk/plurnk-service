@@ -274,7 +274,7 @@ for (const form of ["absolute", "home", "literal"] as const) test(`{§fs-namespa
                 } else {
                     assert.ok(normalized.some(({ message }) => message === "Path resolved to 'source.txt'."));
                     assert.ok(normalized.some(({ message }) => message === "Path resolved to 'copied.txt'."));
-                    assert.match(userText(provider.received[2]), /Address the resolved path directly\. Path resolved to 'source\.txt'\. \[path_normalized\]/u, "the normalization reaches the next model packet");
+                    assert.match(userText(provider.received[2]), /"kind":"path_normalized","source":"scheme:file","directive":"Address the resolved path directly\.","message":"Path resolved to 'source\.txt'\."/u, "the normalization reaches the next model packet");
                 }
 
                 for (const target of [relativeSource, spelling("source.txt"), source, pathToFileURL(source).href]) {

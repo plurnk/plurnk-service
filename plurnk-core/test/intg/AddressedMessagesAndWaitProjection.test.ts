@@ -527,14 +527,14 @@ for (const [header, args] of [
         assert.equal(resumed.result.status, 202);
         const resumedPacket = await packet(resumed.turnIds.at(-1)!);
         const notices = packetSection(resumedPacket, "notices");
-        assert.doesNotMatch(notices, /\[continued_without_note\]/u, "parked wait turns do not emit continued_without_note");
-        assert.equal(notices.match(/\[output_truncated\]/gu)?.length, 1);
+        assert.doesNotMatch(notices, /"continued_without_note"/u, "parked wait turns do not emit continued_without_note");
+        assert.equal((JSON.parse(notices) as Array<{ kind: string }>).filter((n) => n.kind === "output_truncated").length, 1);
         const wait = logEntries(resumedPacket).find(({ logPath }) => logPath.endsWith("/wait"));
         assert.equal(wait?.waitSeconds, 300, "a duration was not supplied; the configured bound applies");
 
         const next = await resume();
         assert.equal(next.result.status, 202);
-        assert.doesNotMatch(packetSection(await packet(next.turnIds.at(-1)!), "notices"), /\[output_truncated\]/u,
+        assert.doesNotMatch(packetSection(await packet(next.turnIds.at(-1)!), "notices"), /"output_truncated"/u,
             "the warning drains on the first resumed packet only");
         await lifecycle.finish(childLoopId, { status: 200 });
         assert.equal((await resume()).result.status, 200);

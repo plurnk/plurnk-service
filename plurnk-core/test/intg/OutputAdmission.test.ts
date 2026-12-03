@@ -462,10 +462,10 @@ test("{§tokenomics} {§operation-results}: over budget but under the wall, the 
         const gauge = JSON.parse(packetSection(packet, "budget")) as { tokens: number; budget: number };
         assert.ok(gauge.tokens > gauge.budget, `the gauge shows the packet over: ${gauge.tokens} of ${gauge.budget}`);
         assert.equal(logEntries(packet).filter((row) => row.logPath.endsWith("/error")).length, 0, "no fake error row is minted");
-        const notices = packetSection(packet, "notices");
-        assert.match(
-            notices,
-            /Context exceeds budget; new `read` and `find` bodies fail `413` until `log:\/\/\/` items are retired with `mcp\(\{ server: "plurnk", tool: "kill", aside: "\.\.\.", arguments: \{ path: "log:\/\/\/\.\.\." \} \}\)` or moved\. \[budget_exceeded\]/u,
+        const notices = JSON.parse(packetSection(packet, "notices")) as Array<{ kind: string; message?: string }>;
+        assert.ok(
+            notices.some((n) => n.kind === "budget_exceeded"
+                && n.message === 'Context exceeds budget; new `read` and `find` bodies fail `413` until `log:///` items are retired with `mcp({ server: "plurnk", tool: "kill", aside: "...", arguments: { path: "log:///..." } })` or moved.'),
         );
         assert.ok(
             liveNotices.some((n) => n.source === "engine:capacity" && n.kind === "budget_exceeded"),

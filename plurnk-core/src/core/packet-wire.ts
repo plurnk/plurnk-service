@@ -163,25 +163,37 @@ export default class PacketWire {
         return (header ? `## ${header}${separator}${s.content}` : s.content).replace(/\n+$/, "");
     }
 
-    // {§operation-results} — one-turn observations and log-derived notices in the card's callout form:
-    // the level picks the callout, the directive leads, the fact and optional coordinate follow, the kind closes.
+    // {§operation-results} — one-turn observations and log-derived notices rendered as a canonical
+    // `Notice[]` JSON array (one schema-projected object per line, omitted completely when empty).
     static renderNotices(notices: readonly Notice[]): string {
-        return notices.map((notice) => {
-            const kind = typeof notice.kind === "string" ? notice.kind : "notice";
-            const callout = notice.level === "error" ? "CAUTION" : notice.level === "warn" ? "WARNING" : "NOTE";
-            const text = [notice.directive, notice.message]
-                .filter((part): part is string => typeof part === "string")
-                .map((part) => part.replace(/\s+/g, " ").trim())
-                .filter((part) => part.length > 0)
-                .join(" ");
+        if (notices.length === 0) return "";
+        const normalize = (value: unknown): string | undefined => {
+            if (typeof value !== "string") return undefined;
+            const trimmed = value.replace(/\s+/g, " ").trim();
+            return trimmed.length > 0 ? trimmed : undefined;
+        };
+        const items = notices.map((notice) => {
+            const directive = normalize(notice.directive);
+            const message = normalize(notice.message);
             const position = notice.position?.type === "content-offset"
-                ? ` @ ${String(notice.position.line)}:${String(notice.position.column)}`
+                ? { type: "content-offset" as const, line: notice.position.line, column: notice.position.column }
                 : notice.position?.type === "log-coordinate"
-                    ? ` @ ${notice.position.coordinate}`
-                    : "";
-            const body = `${text}${position}`.trim();
-            return `> [!${callout}]\n> ${body.length > 0 ? `${body} ` : ""}[${kind}]`;
-        }).join("\n\n");
+                    ? {
+                        type: "log-coordinate" as const,
+                        coordinate: notice.position.coordinate,
+                        ...(typeof notice.position.op === "string" && notice.position.op.length > 0 ? { op: notice.position.op } : {}),
+                    }
+                    : undefined;
+            return JSON.stringify({
+                level: notice.level,
+                kind: typeof notice.kind === "string" && notice.kind.length > 0 ? notice.kind : "notice",
+                source: notice.source,
+                ...(directive === undefined ? {} : { directive }),
+                ...(message === undefined ? {} : { message }),
+                ...(position === undefined ? {} : { position }),
+            });
+        });
+        return `[${items.join(",\n")}]`;
     }
 
     // The Open Work section ({§child-orientation}) — the OPPOSITE of advice: terse `{status, path}`

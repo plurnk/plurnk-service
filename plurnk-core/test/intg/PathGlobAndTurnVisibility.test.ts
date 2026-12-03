@@ -635,10 +635,10 @@ test("{§emission-history}: curation removes memory receipts; source READ still 
     assert.doesNotMatch(userText(provider.received[1]), /REASONING-MEMORY/u);
     assert.doesNotMatch(userText(provider.received[1]), /CURATABLE-MEMORY/u, "the paired NOTE receipt does not duplicate its body");
     assert.equal(previous(provider.received[2]), editReplay, "the curated NOTE leaves the replay and the 200 log:/// KILL adds zero replay calls");
-    assert.match(userText(provider.received[2]), /200 kill \(log:\/\/\/1\/2\/\*\/note\): Retired 1 log entry\. \[log_curated\]/u);
+    assert.match(userText(provider.received[2]), /"kind":"log_curated","source":"engine:log","message":"200 kill \(log:\/\/\/1\/2\/\*\/note\): Retired 1 log entry\."/u);
     assert.doesNotMatch(userText(provider.received[2]), /CURATABLE-MEMORY/u, "the curated NOTE has no historical replay duplicate");
     assert.equal(previous(provider.received[3]), `${editReplay}\n\n${readReplay}`, "the explicit source READ joins the surviving history while the T+1 curation notice clears");
-    assert.doesNotMatch(userText(provider.received[3]), /\[log_curated\]/u);
+    assert.doesNotMatch(userText(provider.received[3]), /"log_curated"/u);
     assert.match(userText(provider.received[3]), /CURATABLE-MEMORY/u, "an explicit READ retrieves the complete program");
     assert.match(userText(provider.received[3]), /FULL-BODY line 120/u);
     const reads = await db.test_log_entries_by_session_op_full.all<{ pathname: string; rx: string }>({ session_id: sessionId, op: "read" });
@@ -709,9 +709,11 @@ test("{§turn-source-resources}: a scoped KILL cannot partially curate a program
     ], 6);
     t.after(() => db.close());
     assert.equal(result.result.status, 200);
-    assert.match(userText(provider.received[2]), /422 kill \(log:\/\/\/1\/2\/2\/emission\):/u);
-    assert.match(userText(provider.received[2]), /is an emission; curate it without a line scope/u);
-    assert.match(userText(provider.received[2]), /mcp\(\{ server: "plurnk", tool: "kill", arguments: \{ path: "log:\/\/\/1\/2\/2\/emission" \} \}\) retires it\./u, "the recovery names the one form that retires it");
+    const p2Text = userText(provider.received[2]);
+    const p2Notices = JSON.parse(p2Text.split("## Notices\n")[1] ?? "[]") as Array<{ message?: string }>;
+    assert.match(p2Notices[0]?.message ?? "", /422 kill \(log:\/\/\/1\/2\/2\/emission\):/u);
+    assert.match(p2Notices[0]?.message ?? "", /is an emission; curate it without a line scope/u);
+    assert.match(p2Notices[0]?.message ?? "", /mcp\(\{ server: "plurnk", tool: "kill", arguments: \{ path: "log:\/\/\/1\/2\/2\/emission" \} \}\) retires it\./u, "the recovery names the one form that retires it");
     assert.match(previous(provider.received[2]), /workspace:\/\/\/scope\.md/u);
     assert.match(previous(provider.received[3]), /workspace:\/\/\/scope\.md/u, "a partial sweep leaves the turn replay intact");
     assert.doesNotMatch(previous(provider.received[4]), /call_1_2_0/u, "the unscoped KILL retires the turn's replay");
