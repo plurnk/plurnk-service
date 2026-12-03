@@ -519,16 +519,22 @@ WHERE s.workspace_id = $workspace_id AND s.origin = 'model'
 ORDER BY exclusive_bytes DESC, total_bytes DESC, s.id ASC;
 
 -- PREP: storage_delete_workspace_file_entries
--- {§storage-quota} Remove file entries for a path or folder subtree deleted via plurnk.storage remove_path.
+-- {§storage-quota} Remove file entries for an exact path or literal folder subtree deleted via plurnk.storage remove_path.
 DELETE FROM entries
 WHERE workspace_id = $workspace_id
   AND scheme = 'file'
   AND authority = ''
-  AND (pathname = $exact_path OR pathname GLOB $prefix_glob);
+  AND (
+    pathname = $exact_path
+    OR (pathname >= ($exact_path || '/') AND pathname < ($exact_path || '0'))
+  );
 
 -- PREP: storage_delete_workspace_creation_constraints
--- {§storage-quota} Remove exact creation records beneath a path deleted via plurnk.storage remove_path.
+-- {§storage-quota} Remove exact creation records beneath a literal path deleted via plurnk.storage remove_path.
 DELETE FROM workspace_constraints
 WHERE workspace_id = $workspace_id
   AND source = 'create'
-  AND (glob = $exact_path OR glob GLOB $prefix_glob);
+  AND (
+    glob = $exact_path
+    OR (glob >= ($exact_path || '/') AND glob < ($exact_path || '0'))
+  );

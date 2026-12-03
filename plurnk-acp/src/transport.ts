@@ -366,7 +366,6 @@ export const handleWorkspaceFileUploadRoute = async (
         expectedHash = parsed;
     }
 
-    const contentType = typeof req.headers["content-type"] === "string" ? req.headers["content-type"] : undefined;
     const ac = new AbortController();
     const onAborted = (): void => {
         ac.abort();
@@ -377,7 +376,6 @@ export const handleWorkspaceFileUploadRoute = async (
             workspaceId,
             path: filePath,
             stream: req,
-            ...(contentType === undefined ? {} : { contentType }),
             ...(expectedHash === undefined ? {} : { expectedHash }),
             ...(createOnly ? { createOnly: true } : {}),
             signal: ac.signal,

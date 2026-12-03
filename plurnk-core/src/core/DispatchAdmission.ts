@@ -236,7 +236,17 @@ export default class DispatchAdmission {
         statement: PlurnkStatement,
         ctx: PlurnkSchemeContext,
     ): Promise<DispatchResult | null> {
-        if (this.#checkStorageAdmission === undefined || ctx.writer === "_plurnk") return null;
+        if (this.#checkStorageAdmission === undefined) return null;
+        // Internal LoopDocs reference materialization (`plurnk:///`, `mcp:///`) runs inside reserved headroom
+        // so models and clients can still read tool/storage documentation while exceeded.
+        if (
+            ctx.writer === "_plurnk"
+            && statement.op === "edit"
+            && statement.target?.kind === "url"
+            && (statement.target.scheme === "plurnk" || statement.target.scheme === "mcp")
+        ) {
+            return null;
+        }
         if (isExecution(statement)) {
             const route = execRouteOf(statement);
             if (route.runtime === "plurnk") {

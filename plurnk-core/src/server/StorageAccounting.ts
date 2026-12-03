@@ -58,6 +58,7 @@ const TOP_PATHS_LIMIT = 12;
 interface WorkspaceFsScan {
     readonly totalBytes: number;
     readonly topPaths: readonly StoragePathEntry[];
+    readonly inodeSizes: ReadonlyMap<string, number>;
     readonly measuredAtMs: number;
 }
 
@@ -184,12 +185,12 @@ const walkDirectoryBytes = async (
 
 const scanWorkspaceFilesystem = async (
     projectRoot: string,
-    seenInodes: Set<string>,
 ): Promise<WorkspaceFsScan> => {
     const measuredAtMs = Date.now();
+    const inodeSizes = new Map<string, number>();
     const rootStat = await safeLstat(projectRoot);
     if (rootStat === null || !rootStat.isDirectory()) {
-        return { totalBytes: 0, topPaths: [], measuredAtMs };
+        return { totalBytes: 0, topPaths: [], inodeSizes, measuredAtMs };
     }
     let entries;
     try {
@@ -197,7 +198,7 @@ const scanWorkspaceFilesystem = async (
     } catch (cause) {
         const code = errnoCode(cause);
         if (code === "ENOENT" || code === "ENOTDIR" || code === "EACCES") {
-            return { totalBytes: 0, topPaths: [], measuredAtMs };
+            return { totalBytes: 0, topPaths: [], inodeSizes, measuredAtMs };
         }
         throw cause;
     }
@@ -213,8 +214,8 @@ const scanWorkspaceFilesystem = async (
             const st = await safeLstat(fullPath);
             if (st === null || st.isSymbolicLink() || !st.isFile()) continue;
             const key = inodeKey(st);
-            if (seenInodes.has(key)) continue;
-            seenInodes.add(key);
+            if (inodeSizes.has(key)) continue;
+            inodeSizes.set(key, st.size);
             totalBytes += st.size;
             if (st.size > 0) {
                 topItems.push({
@@ -255,8 +256,8 @@ const scanWorkspaceFilesystem = async (
                 const st = await safeLstat(childAbs);
                 if (st === null || st.isSymbolicLink() || !st.isFile()) continue;
                 const key = inodeKey(st);
-                if (seenInodes.has(key)) continue;
-                seenInodes.add(key);
+                if (inodeSizes.has(key)) continue;
+                inodeSizes.set(key, st.size);
                 dirBytes += st.size;
                 if (st.mtimeMs > dirMtimeMs) dirMtimeMs = st.mtimeMs;
                 if (st.size > 0) {
@@ -299,7 +300,7 @@ const scanWorkspaceFilesystem = async (
         .toSorted((a, b) => b.bytes - a.bytes || a.path.localeCompare(b.path))
         .slice(0, TOP_PATHS_LIMIT);
 
-    return { totalBytes, topPaths, measuredAtMs };
+    return { totalBytes, topPaths, inodeSizes, measuredAtMs };
 };
 
 export const classifyStorageState = (
@@ -382,7 +383,7 @@ export const storageQuotaExceededProblem = (args: {
             percent: args.percent,
             ...(args.workspaceId === undefined ? {} : { workspaceId: args.workspaceId }),
             ...(args.operation === undefined ? {} : { operation: args.operation }),
-            recovery: "Inspect `storage:///` or `storage:///workspace`, remove or trim Extended Storage entries (`workspace:///`, `session://`), remove unused project files, or delete idle sessions or workspaces.",
+            recovery: "Inspect `storage:///` or `storage:///workspace`, remove or trim Extended Storage entries (`workspace:///`, `session://`), remove unused project files, or delete idle sessions.",
             retryable: false,
         },
         { title: "Storage Quota Exceeded" },
@@ -401,7 +402,13 @@ export default class StorageAccounting {
     #pendingContentCollection = false;
     #appliedQuotaBytes: number | undefined;
     #appliedJournalLimit: number | undefined;
-    #lastObservedState: { state: StorageQuotaState; usedBytes: number; quotaBytes: number | null; reclaimableBytes: number } | null = null;
+    #lastObservedState: {
+        state: StorageQuotaState;
+        usedBytes: number;
+        quotaBytes: number | null;
+        reclaimableBytes: number;
+        workspaceStates: ReadonlyMap<number, { readonly state: StorageQuotaState; readonly quotaBytes: number | null }>;
+    } | null = null;
 
     constructor(args: {
         readonly db: Db;
@@ -570,16 +577,13 @@ export default class StorageAccounting {
 
     async #scanWorkspaceFs(
         projectRoot: string,
-        seenInodes: Set<string>,
         refresh: boolean,
     ): Promise<WorkspaceFsScan> {
         const cached = this.#fsCache.get(projectRoot);
         if (!refresh && cached !== undefined && Date.now() - cached.measuredAtMs < FS_CACHE_TTL_MS) {
-            // Re-walk only when inode deduplication across multiple overlapping roots is not cached;
-            // if cached and fresh, return cached summary for fast per-turn packet reads.
             return cached;
         }
-        const scan = await scanWorkspaceFilesystem(projectRoot, seenInodes);
+        const scan = await scanWorkspaceFilesystem(projectRoot);
         this.#fsCache.set(projectRoot, scan);
         return scan;
     }
@@ -624,8 +628,6 @@ export default class StorageAccounting {
         const inScopeResolvedRoots = new Set<string>();
         let filesBytes = 0;
 
-        // Detect overlapping/nested in-scope workspace roots so we force inode deduplication when they overlap.
-        const resolvedRootsById = new Map<number, string>();
         const inScopeFlags = new Map<number, boolean>();
         for (const row of workspaceRows) {
             const inScope = await this.#workspaceFilesInScope(row.project_root, policy, rootPolicy);
@@ -633,26 +635,25 @@ export default class StorageAccounting {
             if (inScope && row.project_root !== null) {
                 const resolved = await safeRealpath(row.project_root);
                 if (resolved !== null) {
-                    resolvedRootsById.set(row.id, resolved);
                     inScopeResolvedRoots.add(resolved);
                 }
             }
         }
-        const resolvedRootList = [...resolvedRootsById.values()];
-        const hasOverlappingRoots = resolvedRootList.some((a, i) =>
-            resolvedRootList.some((b, j) => i !== j && (a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`))),
-        );
 
         for (const row of workspaceRows) {
             const filesInScope = inScopeFlags.get(row.id) === true;
             let wsFilesBytes = 0;
             if (row.project_root !== null && (filesInScope || row.id === options.workspaceId)) {
-                const inodeSet = filesInScope ? seenInodes : new Set<string>();
-                const forceWalk = refresh || (filesInScope && hasOverlappingRoots);
-                const scan = await this.#scanWorkspaceFs(row.project_root, inodeSet, forceWalk);
+                const scan = await this.#scanWorkspaceFs(row.project_root, refresh);
                 fsScansByWorkspaceId.set(row.id, scan);
                 wsFilesBytes = scan.totalBytes;
-                if (filesInScope) filesBytes += scan.totalBytes;
+                if (filesInScope) {
+                    for (const [inode, size] of scan.inodeSizes) {
+                        if (seenInodes.has(inode)) continue;
+                        seenInodes.add(inode);
+                        filesBytes += size;
+                    }
+                }
             }
 
             const wsStateBytes = row.storage_key !== null ? (perStorageKeyBytes.get(row.storage_key) ?? 0) : 0;
@@ -855,25 +856,58 @@ export default class StorageAccounting {
 
     #maybeEmitChange(status: ServiceStorageStatus, force = false): void {
         const prev = this.#lastObservedState;
+        const nextWorkspaceStates = new Map<number, { readonly state: StorageQuotaState; readonly quotaBytes: number | null }>();
+        let workspaceTransitioned = false;
+        let anyWorkspacePressured = false;
+        let changedWorkspaceId: number | undefined = status.workspace?.id;
+
+        for (const ws of status.workspaces) {
+            nextWorkspaceStates.set(ws.id, { state: ws.state, quotaBytes: ws.quotaBytes });
+            if (ws.state === "pressure" || ws.state === "exceeded") {
+                anyWorkspacePressured = true;
+            }
+            const prevWs = prev?.workspaceStates.get(ws.id);
+            if (prevWs === undefined) {
+                if (prev !== null && (ws.state === "pressure" || ws.state === "exceeded")) {
+                    workspaceTransitioned = true;
+                    changedWorkspaceId ??= ws.id;
+                }
+            } else if (prevWs.state !== ws.state || prevWs.quotaBytes !== ws.quotaBytes) {
+                workspaceTransitioned = true;
+                changedWorkspaceId ??= ws.id;
+            }
+        }
+        if (prev !== null && !workspaceTransitioned) {
+            for (const [wsId, prevWs] of prev.workspaceStates) {
+                if (!nextWorkspaceStates.has(wsId) && (prevWs.state === "pressure" || prevWs.state === "exceeded")) {
+                    workspaceTransitioned = true;
+                    changedWorkspaceId ??= wsId;
+                    break;
+                }
+            }
+        }
+
         const transitioned =
             force
             || prev === null
             || prev.state !== status.state
-            || prev.quotaBytes !== status.quotaBytes;
+            || prev.quotaBytes !== status.quotaBytes
+            || workspaceTransitioned;
         this.#lastObservedState = {
             state: status.state,
             usedBytes: status.usedBytes,
             quotaBytes: status.quotaBytes,
             reclaimableBytes: status.reclaimableBytes,
+            workspaceStates: nextWorkspaceStates,
         };
-        if (transitioned && (force || prev !== null || status.state === "pressure" || status.state === "exceeded")) {
+        if (transitioned && (force || prev !== null || status.state === "pressure" || status.state === "exceeded" || anyWorkspacePressured)) {
             this.#notifyChanged({
                 state: status.state,
                 usedBytes: status.usedBytes,
                 quotaBytes: status.quotaBytes,
                 percent: status.percent,
                 reclaimableBytes: status.reclaimableBytes,
-                ...(status.workspace === undefined ? {} : { workspaceId: status.workspace.id }),
+                ...(changedWorkspaceId === undefined ? {} : { workspaceId: changedWorkspaceId }),
             });
         }
     }
@@ -915,8 +949,20 @@ export default class StorageAccounting {
         const hasWorkspaceQuota = options.workspaceId !== undefined
             && (await this.#effectiveWorkspaceQuota(options.workspaceId, process.env)) !== null;
         if (!hasDaemonQuota && !hasWorkspaceQuota) return;
-        const state = this.#lastObservedState?.state;
-        if (state === "pressure" || state === "exceeded") {
+        if (this.#lastObservedState === null) {
+            const measured = await this.#measure({ workspaceId: options.workspaceId, refresh: false });
+            this.#maybeEmitChange(measured.status, false);
+        }
+        const daemonState = this.#lastObservedState?.state;
+        const wsState = options.workspaceId === undefined
+            ? undefined
+            : this.#lastObservedState?.workspaceStates.get(options.workspaceId)?.state;
+        if (
+            daemonState === "pressure"
+            || daemonState === "exceeded"
+            || wsState === "pressure"
+            || wsState === "exceeded"
+        ) {
             await this.collectAfterDeletion(options.workspaceId);
         }
     }

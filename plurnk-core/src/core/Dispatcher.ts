@@ -972,7 +972,7 @@ export default class Dispatcher {
             result,
             settlement: initialSettlement,
             ctx,
-            ids: { workspaceId, sessionId, loopId, turnId, logEntryId },
+            ids: { workspaceId, sessionId, loopId, turnId, logEntryId, writer: schemeCtx.writer },
         });
         const effective = statement.op === "move"
             ? await ResourceBindings.using(this.#schemes, schemeCtx, runSettle)
@@ -1475,7 +1475,7 @@ export default class Dispatcher {
         const { statement, workspaceId, sessionId, loopId, turnId } = context;
         const admission = AmbientMembers.admissionOf(result);
         if (admission === null || (statement.op !== "read" && statement.op !== "find")) {
-            return this.#proposals.sessionApply(statement, result, resolution, { workspaceId, sessionId, loopId, turnId, logEntryId, resources: schemeCtx.resources });
+            return this.#proposals.sessionApply(statement, result, resolution, { workspaceId, sessionId, loopId, turnId, logEntryId, writer: schemeCtx.writer, resources: schemeCtx.resources });
         }
         if (resolution.decision !== "accept") return { resolution };
         return ResourceBindings.using(this.#schemes, schemeCtx, async (boundCtx) => {

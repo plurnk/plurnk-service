@@ -35,9 +35,19 @@ import type {
     ProposalProjection,
     ProviderAccounting,
     RollbackReport,
+    ScheduleRunResult,
+    ScheduleStatus,
+    ScheduledToolCall,
     ServiceQuiescence,
     ServiceStorageReclaimResult,
     ServiceStorageStatus,
+    WorkspaceFileDeleteResult,
+    WorkspaceFileMoveResult,
+    WorkspaceFileReadResult,
+    WorkspaceFileRevision,
+    WorkspaceFileUntrackResult,
+    WorkspaceFileWriteResult,
+    WorkspaceFilesListResult,
 } from "@plurnk/plurnk-contracts";
 
 export interface AcpInitializeMetadata {
@@ -232,8 +242,57 @@ export interface AcpSessionLoopItem {
     readonly terminatedAt: string | null;
 }
 
+export type ScheduleActionInput =
+    | {
+          readonly alias: string;
+          readonly rule?: string;
+          readonly target: string;
+          readonly prompt: string;
+          readonly persona?: string;
+          readonly catchup?: boolean;
+      }
+    | {
+          readonly alias: string;
+          readonly rule?: string;
+          readonly run: readonly ScheduledToolCall[];
+          readonly target?: string;
+          readonly catchup?: boolean;
+      };
+
+export type McpServerActionInput =
+    | {
+          readonly alias: string;
+          readonly type: "streamable-http";
+          readonly url: string;
+          readonly headers?: Readonly<Record<string, string>>;
+          readonly authorization?: Readonly<Record<string, unknown>>;
+      }
+    | {
+          readonly alias: string;
+          readonly type: "stdio";
+          readonly command: string;
+          readonly args?: readonly string[];
+          readonly cwd?: string;
+          readonly env?: Readonly<Record<string, string>>;
+      };
+
+export interface PersonaActionInput {
+    readonly alias: string;
+    readonly source?: string;
+    readonly description?: string;
+    readonly body?: string;
+    readonly model?: string;
+    readonly effort?: Effort;
+}
+
+export interface SkillActionInput {
+    readonly alias: string;
+    readonly source?: string;
+    readonly ref?: string;
+}
+
 /**
- * {§acp-daemon-client} {§acp-action-binding} Typed parameter and result map for built-in `_plurnk/action` verbs.
+ * {§acp-daemon-client} {§acp-action-binding} Typed parameter and result map for `_plurnk/action` verbs.
  */
 export interface PlurnkActionMap {
     readonly ping: {
@@ -330,6 +389,51 @@ export interface PlurnkActionMap {
         };
         readonly result: { readonly folder: string };
     };
+    readonly "workspace.files.list": {
+        readonly params: AcpActionTargetParams & {
+            readonly prefix?: string;
+            readonly query?: string;
+            readonly offset?: number;
+            readonly limit?: number;
+        };
+        readonly result: WorkspaceFilesListResult;
+    };
+    readonly "workspace.files.read": {
+        readonly params: AcpActionTargetParams & {
+            readonly path: string;
+        };
+        readonly result: WorkspaceFileReadResult;
+    };
+    readonly "workspace.files.write": {
+        readonly params: AcpActionTargetParams & {
+            readonly path: string;
+            readonly content: string;
+            readonly expectedRevision?: WorkspaceFileRevision;
+            readonly createOnly?: boolean;
+        };
+        readonly result: WorkspaceFileWriteResult;
+    };
+    readonly "workspace.files.move": {
+        readonly params: AcpActionTargetParams & {
+            readonly from: string;
+            readonly to: string;
+            readonly expectedRevision?: WorkspaceFileRevision;
+        };
+        readonly result: WorkspaceFileMoveResult;
+    };
+    readonly "workspace.files.delete": {
+        readonly params: AcpActionTargetParams & {
+            readonly path: string;
+            readonly expectedRevision?: WorkspaceFileRevision;
+        };
+        readonly result: WorkspaceFileDeleteResult;
+    };
+    readonly "workspace.files.untrack": {
+        readonly params: AcpActionTargetParams & {
+            readonly path: string;
+        };
+        readonly result: WorkspaceFileUntrackResult;
+    };
     readonly "workspace.prompts": {
         readonly params: AcpActionTargetParams & {
             readonly limit?: number;
@@ -392,7 +496,12 @@ export interface PlurnkActionMap {
     readonly "session.config.unset": { readonly params: AcpActionTargetParams & { readonly key: string }; readonly result: ConfigMutationResult };
     readonly "service.mcp.list": { readonly params: FunctionalityListQuery; readonly result: FunctionalityListResult };
     readonly "service.mcp.discover": { readonly params: FunctionalityDiscoverQuery; readonly result: FunctionalityDiscoverResult };
-    readonly "service.mcp.oauth.begin": { readonly params: { readonly alias: string; readonly redirectUrl: string }; readonly result: McpOAuthBeginResult };
+    readonly "service.mcp.add": { readonly params: McpServerActionInput; readonly result: Readonly<Record<string, unknown>> };
+    readonly "service.mcp.replace": { readonly params: McpServerActionInput; readonly result: Readonly<Record<string, unknown>> };
+    readonly "service.mcp.enable": { readonly params: { readonly alias: string }; readonly result: Readonly<Record<string, unknown>> };
+    readonly "service.mcp.disable": { readonly params: { readonly alias: string }; readonly result: Readonly<Record<string, unknown>> };
+    readonly "service.mcp.remove": { readonly params: { readonly alias: string }; readonly result: Readonly<Record<string, unknown>> };
+    readonly "service.mcp.oauth.begin": { readonly params: { readonly alias: string; readonly redirectUrl?: string }; readonly result: McpOAuthBeginResult };
     readonly "service.mcp.oauth.complete": { readonly params: { readonly alias: string; readonly callbackUrl: string }; readonly result: McpOAuthCompletionResult };
     readonly "service.mcp.secrets.list": {
         readonly params: { readonly alias?: string };
@@ -408,13 +517,35 @@ export interface PlurnkActionMap {
     };
     readonly "service.skills.list": { readonly params: FunctionalityListQuery; readonly result: FunctionalityListResult };
     readonly "service.skills.discover": { readonly params: FunctionalityDiscoverQuery; readonly result: FunctionalityDiscoverResult };
+    readonly "service.skills.add": { readonly params: SkillActionInput; readonly result: Readonly<Record<string, unknown>> };
+    readonly "service.skills.replace": { readonly params: SkillActionInput; readonly result: Readonly<Record<string, unknown>> };
+    readonly "service.skills.enable": { readonly params: { readonly alias: string }; readonly result: Readonly<Record<string, unknown>> };
+    readonly "service.skills.disable": { readonly params: { readonly alias: string }; readonly result: Readonly<Record<string, unknown>> };
+    readonly "service.skills.remove": { readonly params: { readonly alias: string }; readonly result: Readonly<Record<string, unknown>> };
     readonly "service.personas.list": { readonly params: FunctionalityListQuery; readonly result: FunctionalityListResult };
     readonly "service.personas.discover": { readonly params: FunctionalityDiscoverQuery; readonly result: FunctionalityDiscoverResult };
+    readonly "service.personas.add": { readonly params: PersonaActionInput; readonly result: Readonly<Record<string, unknown>> };
+    readonly "service.personas.replace": { readonly params: PersonaActionInput; readonly result: Readonly<Record<string, unknown>> };
+    readonly "service.personas.enable": { readonly params: { readonly alias: string }; readonly result: Readonly<Record<string, unknown>> };
+    readonly "service.personas.disable": { readonly params: { readonly alias: string }; readonly result: Readonly<Record<string, unknown>> };
+    readonly "service.personas.remove": { readonly params: { readonly alias: string }; readonly result: Readonly<Record<string, unknown>> };
     readonly "service.env.list": { readonly params: FunctionalityListQuery; readonly result: FunctionalityListResult };
     readonly "service.env.discover": { readonly params: FunctionalityDiscoverQuery; readonly result: FunctionalityDiscoverResult };
+    readonly "service.env.add": { readonly params: { readonly alias: string; readonly value: string }; readonly result: Readonly<Record<string, unknown>> };
+    readonly "service.env.replace": { readonly params: { readonly alias: string; readonly value: string }; readonly result: Readonly<Record<string, unknown>> };
+    readonly "service.env.enable": { readonly params: { readonly alias: string }; readonly result: Readonly<Record<string, unknown>> };
+    readonly "service.env.disable": { readonly params: { readonly alias: string }; readonly result: Readonly<Record<string, unknown>> };
+    readonly "service.env.remove": { readonly params: { readonly alias: string }; readonly result: Readonly<Record<string, unknown>> };
     readonly "workspace.mcp.list": { readonly params: AcpActionTargetParams & FunctionalityListQuery; readonly result: FunctionalityListResult };
     readonly "workspace.mcp.discover": { readonly params: AcpActionTargetParams & FunctionalityDiscoverQuery; readonly result: FunctionalityDiscoverResult };
-    readonly "workspace.mcp.oauth.begin": { readonly params: AcpActionTargetParams & { readonly alias: string; readonly redirectUrl: string }; readonly result: McpOAuthBeginResult };
+    readonly "workspace.mcp.add": { readonly params: AcpActionTargetParams & McpServerActionInput; readonly result: Readonly<Record<string, unknown>> };
+    readonly "workspace.mcp.replace": { readonly params: AcpActionTargetParams & McpServerActionInput; readonly result: Readonly<Record<string, unknown>> };
+    readonly "workspace.mcp.enable": { readonly params: AcpActionTargetParams & { readonly alias: string }; readonly result: Readonly<Record<string, unknown>> };
+    readonly "workspace.mcp.disable": { readonly params: AcpActionTargetParams & { readonly alias: string }; readonly result: Readonly<Record<string, unknown>> };
+    readonly "workspace.mcp.remove": { readonly params: AcpActionTargetParams & { readonly alias: string }; readonly result: Readonly<Record<string, unknown>> };
+    readonly "workspace.mcp.complete": { readonly params: AcpActionTargetParams & Readonly<Record<string, unknown>>; readonly result: Readonly<Record<string, unknown>> };
+    readonly "workspace.mcp.skills": { readonly params: AcpActionTargetParams & Readonly<Record<string, unknown>>; readonly result: Readonly<Record<string, unknown>> };
+    readonly "workspace.mcp.oauth.begin": { readonly params: AcpActionTargetParams & { readonly alias: string; readonly redirectUrl?: string }; readonly result: McpOAuthBeginResult };
     readonly "workspace.mcp.oauth.complete": { readonly params: AcpActionTargetParams & { readonly alias: string; readonly callbackUrl: string }; readonly result: McpOAuthCompletionResult };
     readonly "workspace.mcp.secrets.list": {
         readonly params: AcpActionTargetParams & { readonly alias?: string };
@@ -435,16 +566,47 @@ export interface PlurnkActionMap {
     };
     readonly "workspace.skills.list": { readonly params: AcpActionTargetParams & FunctionalityListQuery; readonly result: FunctionalityListResult };
     readonly "workspace.skills.discover": { readonly params: AcpActionTargetParams & FunctionalityDiscoverQuery; readonly result: FunctionalityDiscoverResult };
+    readonly "workspace.skills.add": { readonly params: AcpActionTargetParams & SkillActionInput; readonly result: Readonly<Record<string, unknown>> };
+    readonly "workspace.skills.replace": { readonly params: AcpActionTargetParams & SkillActionInput; readonly result: Readonly<Record<string, unknown>> };
+    readonly "workspace.skills.enable": { readonly params: AcpActionTargetParams & { readonly alias: string }; readonly result: Readonly<Record<string, unknown>> };
+    readonly "workspace.skills.disable": { readonly params: AcpActionTargetParams & { readonly alias: string }; readonly result: Readonly<Record<string, unknown>> };
+    readonly "workspace.skills.remove": { readonly params: AcpActionTargetParams & { readonly alias: string }; readonly result: Readonly<Record<string, unknown>> };
     readonly "workspace.personas.list": { readonly params: AcpActionTargetParams & FunctionalityListQuery; readonly result: FunctionalityListResult };
     readonly "workspace.personas.discover": { readonly params: AcpActionTargetParams & FunctionalityDiscoverQuery; readonly result: FunctionalityDiscoverResult };
+    readonly "workspace.personas.add": { readonly params: AcpActionTargetParams & PersonaActionInput; readonly result: Readonly<Record<string, unknown>> };
+    readonly "workspace.personas.replace": { readonly params: AcpActionTargetParams & PersonaActionInput; readonly result: Readonly<Record<string, unknown>> };
+    readonly "workspace.personas.enable": { readonly params: AcpActionTargetParams & { readonly alias: string }; readonly result: Readonly<Record<string, unknown>> };
+    readonly "workspace.personas.disable": { readonly params: AcpActionTargetParams & { readonly alias: string }; readonly result: Readonly<Record<string, unknown>> };
+    readonly "workspace.personas.remove": { readonly params: AcpActionTargetParams & { readonly alias: string }; readonly result: Readonly<Record<string, unknown>> };
     readonly "workspace.members.list": { readonly params: AcpActionTargetParams & FunctionalityListQuery; readonly result: FunctionalityListResult };
     readonly "workspace.members.discover": { readonly params: AcpActionTargetParams & FunctionalityDiscoverQuery; readonly result: FunctionalityDiscoverResult };
+    readonly "workspace.members.add": { readonly params: AcpActionTargetParams & { readonly files: readonly string[] }; readonly result: Readonly<Record<string, unknown>> };
+    readonly "workspace.members.enable": { readonly params: AcpActionTargetParams & { readonly file: string }; readonly result: Readonly<Record<string, unknown>> };
+    readonly "workspace.members.disable": { readonly params: AcpActionTargetParams & { readonly file: string }; readonly result: Readonly<Record<string, unknown>> };
+    readonly "workspace.members.remove": { readonly params: AcpActionTargetParams & { readonly file: string }; readonly result: Readonly<Record<string, unknown>> };
     readonly "workspace.schedule.list": { readonly params: AcpActionTargetParams & FunctionalityListQuery; readonly result: FunctionalityListResult };
     readonly "workspace.schedule.discover": { readonly params: AcpActionTargetParams & FunctionalityDiscoverQuery; readonly result: FunctionalityDiscoverResult };
+    readonly "workspace.schedule.add": { readonly params: AcpActionTargetParams & ScheduleActionInput; readonly result: Readonly<Record<string, unknown>> };
+    readonly "workspace.schedule.replace": { readonly params: AcpActionTargetParams & ScheduleActionInput; readonly result: Readonly<Record<string, unknown>> };
+    readonly "workspace.schedule.enable": { readonly params: AcpActionTargetParams & { readonly alias: string }; readonly result: Readonly<Record<string, unknown>> };
+    readonly "workspace.schedule.disable": { readonly params: AcpActionTargetParams & { readonly alias: string }; readonly result: Readonly<Record<string, unknown>> };
+    readonly "workspace.schedule.remove": { readonly params: AcpActionTargetParams & { readonly alias: string }; readonly result: Readonly<Record<string, unknown>> };
+    readonly "workspace.schedule.run": { readonly params: AcpActionTargetParams & { readonly alias: string }; readonly result: ScheduleRunResult };
+    readonly "workspace.schedule.status": { readonly params: AcpActionTargetParams & { readonly alias: string; readonly status: ScheduleStatus }; readonly result: ScheduleRunResult };
     readonly "workspace.env.list": { readonly params: AcpActionTargetParams & FunctionalityListQuery; readonly result: FunctionalityListResult };
     readonly "workspace.env.discover": { readonly params: AcpActionTargetParams & FunctionalityDiscoverQuery; readonly result: FunctionalityDiscoverResult };
+    readonly "workspace.env.add": { readonly params: AcpActionTargetParams & { readonly alias: string; readonly value: string }; readonly result: Readonly<Record<string, unknown>> };
+    readonly "workspace.env.replace": { readonly params: AcpActionTargetParams & { readonly alias: string; readonly value: string }; readonly result: Readonly<Record<string, unknown>> };
+    readonly "workspace.env.enable": { readonly params: AcpActionTargetParams & { readonly alias: string }; readonly result: Readonly<Record<string, unknown>> };
+    readonly "workspace.env.disable": { readonly params: AcpActionTargetParams & { readonly alias: string }; readonly result: Readonly<Record<string, unknown>> };
+    readonly "workspace.env.remove": { readonly params: AcpActionTargetParams & { readonly alias: string }; readonly result: Readonly<Record<string, unknown>> };
     readonly "session.env.list": { readonly params: AcpActionTargetParams & FunctionalityListQuery; readonly result: FunctionalityListResult };
     readonly "session.env.discover": { readonly params: AcpActionTargetParams & FunctionalityDiscoverQuery; readonly result: FunctionalityDiscoverResult };
+    readonly "session.env.add": { readonly params: AcpActionTargetParams & { readonly alias: string; readonly value: string }; readonly result: Readonly<Record<string, unknown>> };
+    readonly "session.env.replace": { readonly params: AcpActionTargetParams & { readonly alias: string; readonly value: string }; readonly result: Readonly<Record<string, unknown>> };
+    readonly "session.env.enable": { readonly params: AcpActionTargetParams & { readonly alias: string }; readonly result: Readonly<Record<string, unknown>> };
+    readonly "session.env.disable": { readonly params: AcpActionTargetParams & { readonly alias: string }; readonly result: Readonly<Record<string, unknown>> };
+    readonly "session.env.remove": { readonly params: AcpActionTargetParams & { readonly alias: string }; readonly result: Readonly<Record<string, unknown>> };
 }
 
 export type PlurnkActionName = keyof PlurnkActionMap;

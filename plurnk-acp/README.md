@@ -8,8 +8,8 @@ connections alongside HTTP entry and history resources under one OAuth 2.1 perim
 ## Interface
 
 `/acp` serves ACP v2 JSON-RPC 2.0 over WebSocket (`Upgrade: websocket`) and Streamable HTTP
-(`POST /acp`, `GET /acp`, `DELETE /acp`), plus HTTP entry and history resources
-(`GET /acp/<workspaceId>/<sessionId>/entry`, `GET /acp/<workspaceId>/<sessionId>/messages`) under
+(`POST /acp`, `GET /acp`, `DELETE /acp`), plus HTTP entry, history, and collaborative workspace file resources
+(`GET /acp/<workspaceId>/<sessionId>/entry`, `GET /acp/<workspaceId>/<sessionId>/messages`, `GET/HEAD/PUT /acp/<workspaceId>/files`) under
 {§acp-http-authorization}.
 
 A stock `@agentclientprotocol/sdk` v2 client needs only the endpoint and, when enabled, a bearer
@@ -17,9 +17,9 @@ token:
 
 - `session/new` creates or attaches a workspace (`cwd`) and session, returning
   `configOptions` (`model`, `thought_level`, `child`, `persona`, `mode`, plus any `<family>:<alias>` Functionality selectors), `availableCommands` (`/mcp`,
-  `/skills`, `/personas`, `/members`, `/env`, `/schedule`, `/rollback`, `/share`, `/update`, plus enabled Agent Skills and MCP server prompts), and
+  `/skills`, `/personas`, `/members`, `/env`, `/schedule`, `/learn`, `/rollback`, `/share`, `/storage`, `/update`, plus enabled Agent Skills and MCP server prompts), and
   `_meta.plurnk`.
-- `session/resume` reopens an existing conversation, replays its recent loop window as standard
+- `session/resume` reopens an existing conversation, replays retained conversation history (or its recent loop window when `_meta.plurnk.window` is enabled) as standard
   `session/update` notifications ({§acp-history-window}), emits the current-state
   `state_update` snapshot and `usage_update`, and re-emits any pending `session/request_permission`
   or `elicitation/create` requests ({§acp-proposal-resolve}).

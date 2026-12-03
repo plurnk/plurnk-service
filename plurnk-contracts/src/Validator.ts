@@ -503,7 +503,14 @@ export default class Validator {
     }
 
     static assertServiceStorageStatus(value: unknown): ServiceStorageStatus {
-        return Validator.#assert<ServiceStorageStatus>(serviceStorageStatusSchema, "ServiceStorageStatus", value);
+        const status = Validator.#assert<ServiceStorageStatus>(serviceStorageStatusSchema, "ServiceStorageStatus", value);
+        if ((status.state === "unlimited") !== (status.quotaBytes === null)) {
+            throw new TypeError("ServiceStorageStatus state 'unlimited' must match quotaBytes === null");
+        }
+        if ((status.percent === null) !== (status.quotaBytes === null)) {
+            throw new TypeError("ServiceStorageStatus percent === null must match quotaBytes === null");
+        }
+        return status;
     }
 
     static validateServiceStorageReclaimResult(value: unknown): ValidationResult {
@@ -535,11 +542,23 @@ export default class Validator {
     }
 
     static assertWorkspaceFilesListResult(value: unknown): WorkspaceFilesListResult {
-        return Validator.#assert<WorkspaceFilesListResult>(
+        const result = Validator.#assert<WorkspaceFilesListResult>(
             workspaceFilesListResultSchema,
             "WorkspaceFilesListResult",
             value,
         );
+        const pageEnd = result.offset + result.items.length;
+        if (result.items.length > 0 && pageEnd > result.total) {
+            throw new TypeError("WorkspaceFilesListResult items extend beyond total");
+        }
+        if (result.nextOffset !== undefined) {
+            if (result.nextOffset !== pageEnd || result.nextOffset >= result.total) {
+                throw new TypeError("WorkspaceFilesListResult nextOffset must equal the page end and leave remaining items");
+            }
+        } else if (result.offset < result.total && pageEnd < result.total) {
+            throw new TypeError("WorkspaceFilesListResult omits nextOffset before total");
+        }
+        return result;
     }
 
     static assertWorkspaceFileReadResult(value: unknown): WorkspaceFileReadResult {

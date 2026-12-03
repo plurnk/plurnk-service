@@ -251,7 +251,7 @@ describe("{§workspace-files} plurnk-acp workspace.files actions and HTTP file r
                 };
             };
 
-            h.port.uploadWorkspaceFile = async ({ path, stream, contentType, expectedHash, createOnly }) => {
+            h.port.uploadWorkspaceFile = async ({ path, stream, expectedHash, createOnly }) => {
                 const chunks: Buffer[] = [];
                 for await (const chunk of stream) {
                     chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
@@ -268,9 +268,10 @@ describe("{§workspace-files} plurnk-acp workspace.files actions and HTTP file r
                     throw problemError(412, "file-revision-conflict", "ETag mismatch.", { currentRevision: existing?.revision ?? null });
                 }
                 const revision = { hash: `up-${bytes.length}`, fingerprint: `9:${bytes.length}:1` };
+                const mimetype = path.endsWith(".png") ? "image/png" : "application/octet-stream";
                 files.set(path, {
                     bytes,
-                    mimetype: contentType ?? "application/octet-stream",
+                    mimetype,
                     revision,
                     origin: existing?.origin ?? "create",
                     writable: true,
@@ -279,7 +280,7 @@ describe("{§workspace-files} plurnk-acp workspace.files actions and HTTP file r
                     path,
                     created: !existing,
                     sizeBytes: bytes.length,
-                    mimetype: contentType ?? "application/octet-stream",
+                    mimetype,
                     revision,
                 };
             };

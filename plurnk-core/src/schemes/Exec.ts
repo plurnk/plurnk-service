@@ -1086,7 +1086,7 @@ export default class Exec extends CoreSchemeAdapterBase implements Pick<SchemeHa
         const { runtime, body, cwd, target, statementEnv, ctx, pathname, entryId, lifecycle, signal, tempPath, coordinate, onInteractionEntered } = opts;
         // {§functionality-model-projection} — a module or Core-owned runtime may bind the invoking Session.
         // The framework's ExecArgs carries no Session identity, so Core binds it here, at the operation.
-        const executor = opts.executor.forContext?.(ctx.workspaceId, ctx.sessionId) ?? opts.executor;
+        const executor = opts.executor.forContext?.(ctx.workspaceId, ctx.sessionId, ctx.writer) ?? opts.executor;
         const db = ctx.db;
         let queue: Promise<void> = Promise.resolve();
         const enqueue = (op: () => Promise<void>): void => {

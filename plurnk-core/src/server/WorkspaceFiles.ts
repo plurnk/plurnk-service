@@ -22,6 +22,7 @@ import type { Mimetypes } from "@plurnk/plurnk-mimetypes/runtime";
 import { createReadStream } from "node:fs";
 import type { Stats } from "node:fs";
 import { lstat, mkdir, realpath, rename, rm } from "node:fs/promises";
+import { availableParallelism } from "node:os";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import type { ByteSource } from "../content/byte-view.ts";
 import { MimetypeBinary } from "../content/index.ts";
@@ -93,6 +94,23 @@ const bytesSourceOf = (bytes: Buffer): ByteSource => ({
     size: async () => bytes.length,
     read: async (start, end) => bytes.subarray(start - 1, end),
 });
+
+const mapParallel = async <T, R>(
+    items: readonly T[],
+    fn: (item: T) => Promise<R>,
+): Promise<R[]> => {
+    if (items.length === 0) return [];
+    const results: R[] = [];
+    let nextIndex = 0;
+    const workers = Array.from({ length: Math.min(availableParallelism(), items.length) }, async () => {
+        while (nextIndex < items.length) {
+            const i = nextIndex++;
+            results[i] = await fn(items[i]);
+        }
+    });
+    await Promise.all(workers);
+    return results;
+};
 
 export default class WorkspaceFiles {
     readonly #db: Db;
@@ -406,28 +424,36 @@ export default class WorkspaceFiles {
             return true;
         });
 
-        const total = filtered.length;
         const offset = Math.max(0, Math.floor(args.offset ?? 0));
         const limit = args.limit === undefined ? 200 : Math.min(1000, Math.max(1, Math.floor(args.limit)));
-        const pagePaths = filtered.slice(offset, offset + limit);
         const editMax = this.#effectiveEditMaxBytes();
 
-        const items: WorkspaceFileSummary[] = [];
+        const [observedCandidates, knownRows] = await Promise.all([
+            mapParallel(filtered, async (rel) => {
+                const requested = join(root, rel);
+                const observed = await FileSnapshot.observe(requested);
+                if (observed === null || !observed.stats.isFile()) return null;
+                if (!rel.startsWith("../")) {
+                    const relBare = relative(realRoot, observed.canonical);
+                    if (relBare.startsWith("..") || isAbsolute(relBare)) return null;
+                }
+                return { rel, observed };
+            }),
+            this.#db.crud_list_workspace_file_sigs.all<{
+                pathname: string;
+                synced_sig: string | null;
+                mimetype: string | null;
+            }>({ workspace_id: args.workspaceId }),
+        ]);
+
+        const validObserved = observedCandidates.filter((entry): entry is NonNullable<typeof entry> => entry !== null);
+        const total = validObserved.length;
+        const pageObserved = validObserved.slice(offset, offset + limit);
+        const knownByPath = new Map(knownRows.map((row) => [row.pathname, row]));
+
         let sawExternalDivergence = false;
-        for (const rel of pagePaths) {
-            const requested = join(root, rel);
-            const observed = await FileSnapshot.observe(requested);
-            if (observed === null || !observed.stats.isFile()) continue;
-            if (!rel.startsWith("../")) {
-                const relBare = relative(realRoot, observed.canonical);
-                if (relBare.startsWith("..") || isAbsolute(relBare)) continue;
-            }
-            const known = await this.#db.crud_get_member_sig.get<{ synced_sig: string | null; mimetype: string | null }>({
-                workspace_id: args.workspaceId,
-                scheme: "file",
-                authority: "",
-                pathname: rel,
-            });
+        const items = await mapParallel(pageObserved, async ({ rel, observed }) => {
+            const known = knownByPath.get(rel);
             const decoded = FileSnapshot.decode(known?.synced_sig ?? null);
             const sameSnapshot = decoded !== null
                 && decoded.canonical === observed.canonical
@@ -442,7 +468,7 @@ export default class WorkspaceFiles {
             const binary = await MimetypeBinary.isBinaryMimetype(mimetype, this.#mimetypes);
             const origin = this.#originOf(rel, overlay, creationKeys, definitionMatched);
             const writable = this.#isWritable(rel, origin, policy, realRoot, observed.canonical);
-            items.push({
+            return {
                 path: rel,
                 sizeBytes,
                 mimetype,
@@ -454,14 +480,14 @@ export default class WorkspaceFiles {
                     hash: sameSnapshot ? decoded.hash : null,
                     fingerprint: observed.fingerprint,
                 },
-            });
-        }
+            } satisfies WorkspaceFileSummary;
+        });
 
         if (sawExternalDivergence) {
             await this.#warmWorkspaceDerivations(args.workspaceId, args.signal);
         }
 
-        const nextOffset = offset + pagePaths.length < total ? offset + pagePaths.length : undefined;
+        const nextOffset = offset + items.length < total ? offset + items.length : undefined;
         return Validator.assertWorkspaceFilesListResult({
             projectRootKind: "project",
             total,
@@ -666,7 +692,7 @@ export default class WorkspaceFiles {
             }
             MembershipMaterialization.invalidate(this.#db, args.workspaceId, resolved.rel);
             this.#storageAccounting.invalidateWorkspaceFs(root);
-            if (existed && bytes.length === 0) {
+            if (existed && deltaBytes < 0) {
                 await this.#storageAccounting.noteContentDeletion({ workspaceId: args.workspaceId });
             }
             this.#notifyFileChanged({
@@ -966,7 +992,6 @@ export default class WorkspaceFiles {
         readonly workspaceId: number;
         readonly path: string;
         readonly stream: AsyncIterable<Uint8Array>;
-        readonly contentType?: string;
         readonly expectedHash?: string;
         readonly createOnly?: boolean;
         readonly signal?: AbortSignal;
@@ -975,12 +1000,16 @@ export default class WorkspaceFiles {
         const resolved = await this.#resolvePath(root, realRoot, policy, args.path);
         const uploadMax = WorkspaceFiles.uploadMaxBytes();
 
-        // Pre-write admission check before buffering stream bytes if already over quota.
-        await this.#storageAccounting.assertWriteAdmitted({
-            workspaceId: args.workspaceId,
-            estimatedDeltaBytes: 1,
-            operation: "workspace.files.upload",
-        });
+        // Fast-fail new file creation before buffering stream bytes if already over quota,
+        // while allowing replacements of existing files to buffer so shrinking uploads recover quota ({§storage-quota}).
+        const preObserved = await FileSnapshot.observe(resolved.requested);
+        if (preObserved === null || !preObserved.stats.isFile() || args.createOnly === true) {
+            await this.#storageAccounting.assertWriteAdmitted({
+                workspaceId: args.workspaceId,
+                estimatedDeltaBytes: 1,
+                operation: "workspace.files.upload",
+            });
+        }
 
         const chunks: Buffer[] = [];
         let totalBytes = 0;
@@ -1061,11 +1090,12 @@ export default class WorkspaceFiles {
                 creationAdmission = admission;
             }
 
+            // Strictly shrinking an existing file reclaims space and remains admitted under quota pressure.
             const deltaBytes = buffer.length - existingBytes;
-            if (deltaBytes > 0) {
+            if (!(existed && deltaBytes < 0)) {
                 await this.#storageAccounting.assertWriteAdmitted({
                     workspaceId: args.workspaceId,
-                    estimatedDeltaBytes: deltaBytes,
+                    estimatedDeltaBytes: Math.max(0, deltaBytes),
                     operation: "workspace.files.upload",
                 });
             }
@@ -1103,6 +1133,9 @@ export default class WorkspaceFiles {
             }
             MembershipMaterialization.invalidate(this.#db, args.workspaceId, resolved.rel);
             this.#storageAccounting.invalidateWorkspaceFs(root);
+            if (existed && deltaBytes < 0) {
+                await this.#storageAccounting.noteContentDeletion({ workspaceId: args.workspaceId });
+            }
             this.#notifyFileChanged({
                 workspaceId: args.workspaceId,
                 paths: [resolved.rel],

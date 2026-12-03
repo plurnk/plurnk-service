@@ -11,7 +11,9 @@ import { Mock, chatMessageText } from "@plurnk/plurnk-providers";
 import type { Db } from "../../src/core/Db.ts";
 import { contentHash } from "../../src/core/content-hash.ts";
 import HostPaths from "../../src/core/HostPaths.ts";
+import RuntimeSession from "../../src/core/RuntimeSession.ts";
 import Daemon from "../../src/server/Daemon.ts";
+import DispatchAsPlurnk from "../../src/server/dispatch-as-plurnk.ts";
 import { makeMockResponse } from "./_mock.ts";
 import { openMigrated } from "./_db.ts";
 import { waitForDb } from "./_rpc.ts";
@@ -327,10 +329,27 @@ test("{§storage-quota} workspace.delete enforces confined vs unconfined file sa
         await writeFile(join(unconfinedDir, "keep-me.txt"), "precious host file\n");
 
         const wsUnconfined = await daemon.createWorkspace({ name: "external-repo", projectRoot: unconfinedDir });
+
+        // Under confined policy, explicit deleteFiles=true on an unconfined workspace is rejected 403 upfront without mutating DB or files!
+        process.env.PLURNK_SERVICE_PROJECT_ROOT_BASE = confinedBase;
+        const confinedDeleteErr = await problemOf(daemon.deleteWorkspace({ workspaceId: wsUnconfined.workspaceId, deleteFiles: true }));
+        assert.equal(confinedDeleteErr.status, 403);
+        assert.match(confinedDeleteErr.type, /delete-files-confined$/u);
+        assert.equal(await exists(join(unconfinedDir, "keep-me.txt")), true);
+        assert.equal((await daemon.listWorkspaces({ archived: undefined })).some((w) => w.id === wsUnconfined.workspaceId), true);
+
+        process.env.PLURNK_SERVICE_PROJECT_ROOT_BASE = "";
         const deletedUnconfined = await daemon.deleteWorkspace({ workspaceId: wsUnconfined.workspaceId });
         assert.equal(deletedUnconfined.id, wsUnconfined.workspaceId);
         assert.equal(deletedUnconfined.deletedFiles, false);
         assert.equal(await exists(join(unconfinedDir, "keep-me.txt")), true, "unconfined folder preserved by default");
+
+        // Explicit deleteFiles=true on $HOME is rejected 403 upfront!
+        const wsHome = await daemon.createWorkspace({ name: "home-ws", projectRoot: sandbox });
+        const homeDeleteErr = await problemOf(daemon.deleteWorkspace({ workspaceId: wsHome.workspaceId, deleteFiles: true }));
+        assert.equal(homeDeleteErr.status, 403);
+        assert.match(homeDeleteErr.type, /delete-files-forbidden$/u);
+        await daemon.deleteWorkspace({ workspaceId: wsHome.workspaceId, deleteFiles: false });
 
         // 3. Deleting an already-deleted workspace fails 404.
         const missingErr = await problemOf(daemon.deleteWorkspace({ workspaceId: wsUnconfined.workspaceId }));
@@ -519,5 +538,142 @@ test("{§storage-quota} plurnk.kill on materialized files and Extended Storage e
         Validator.assertServiceStorageReclaimResult(operatorReclaim);
         assert.ok(operatorReclaim.collectedContents >= 1, `expected operator reclaimStorage to collect orphaned content, got ${JSON.stringify(operatorReclaim)}`);
         assert.ok(operatorReclaim.reclaimedPages >= 1, `expected operator reclaimStorage to vacuum freed pages, got ${JSON.stringify(operatorReclaim)}`);
+    });
+});
+
+test("{§workspace-horizon} {§storage-quota} storage:/// and plurnk.storage confine workspaces and largest to active workspace, erase delete_workspace, guard .git/!glob/symlinks/metacharacters on remove_path, and support session-less readEntry", async () => {
+    await withFileDaemon({
+        provider: null,
+        env: {
+            PLURNK_SERVICE_PROPOSALS: "accept",
+            PLURNK_SERVICE_PROJECT_ROOT_BASE: "",
+        },
+    }, async ({ daemon, db, sandbox }) => {
+        const realAlphaDir = join(sandbox, "real-alpha");
+        const symlinkAlphaDir = join(sandbox, "link-alpha");
+        const bravoDir = join(sandbox, "bravo");
+        await mkdir(join(realAlphaDir, "exports", "v1[draft]*"), { recursive: true });
+        await mkdir(join(realAlphaDir, "exports", "v1a"), { recursive: true });
+        await mkdir(join(realAlphaDir, "subrepo", ".git"), { recursive: true });
+        await mkdir(bravoDir, { recursive: true });
+        await symlink(realAlphaDir, symlinkAlphaDir);
+
+        await writeFile(join(realAlphaDir, "keep.txt"), "keep\n");
+        await writeFile(join(realAlphaDir, "secret-excluded.txt"), "protected by !glob\n");
+        await writeFile(join(realAlphaDir, "exports", "v1[draft]*", "dump.bin"), Buffer.alloc(32 * 1024, 0x51));
+        await writeFile(join(realAlphaDir, "exports", "v1a", "sibling.bin"), Buffer.alloc(16 * 1024, 0x52));
+        await writeFile(join(realAlphaDir, "subrepo", ".git", "HEAD"), "ref: refs/heads/main\n");
+        await writeFile(join(bravoDir, "foreign-heavy.bin"), Buffer.alloc(128 * 1024, 0x53));
+
+        await execFileAsync("git", ["init", "-q", realAlphaDir]);
+
+        const alpha = await daemon.createWorkspace({ name: "alpha", projectRoot: symlinkAlphaDir });
+        const bravo = await daemon.createWorkspace({ name: "bravo", projectRoot: bravoDir });
+
+        // Session-less readEntry works on a 0-session workspace (resolving _plurnk runtime session) and serves mcp:///plurnk.json.
+        const plurnkToolsRead = await daemon.readEntry({ workspaceId: alpha.workspaceId, target: "mcp:///plurnk.json" });
+        assert.equal(plurnkToolsRead.status, 200);
+        const toolsJson = JSON.parse(plurnkToolsRead.entry?.channels.body?.content ?? "{}") as { tools?: Array<{ name: string; inputSchema?: Record<string, unknown> }> };
+        const storageDef = toolsJson.tools?.find((t) => t.name === "storage");
+        assert.ok(storageDef !== undefined);
+        assert.equal(JSON.stringify(storageDef.inputSchema).includes("delete_workspace"), false, "delete_workspace erased from plurnk.storage schema");
+
+        // Exclude secret-excluded.txt via !glob.
+        await daemon.invokeModuleAction(
+            "workspace.members.add",
+            { files: ["exports/**", "!secret-excluded.txt"] },
+            { scope: "workspace", workspaceId: alpha.workspaceId },
+        );
+
+        // 1. Operator service.storage.status sees both workspaces, while storage:/// and plurnk.storage(status) see ONLY alpha + host aggregates!
+        process.env.PLURNK_SERVICE_STORAGE_QUOTA_SCOPE = "all";
+        const serviceStatus = await daemon.storageStatus({ workspaceId: alpha.workspaceId, refresh: true });
+        assert.equal(serviceStatus.workspaces.length, 2);
+
+        const schemeStatusRes = await daemon.readEntry({ workspaceId: alpha.workspaceId, target: "storage:///" });
+        assert.equal(schemeStatusRes.status, 200);
+        const schemeStatus = JSON.parse(schemeStatusRes.entry?.channels.body?.content ?? "{}") as ServiceStorageStatus;
+        assert.equal(schemeStatus.usedBytes, serviceStatus.usedBytes, "retains daemon aggregate usedBytes");
+        assert.deepEqual(schemeStatus.workspaces.map((w) => w.name), ["alpha"], "confines workspaces to active workspace");
+        assert.equal(schemeStatus.largest.some((i) => i.workspace === "bravo"), false, "omits foreign workspaces from largest");
+
+        const runClientStorage = async (body: Record<string, unknown>) => {
+            const parsed = PlurnkParser.parseStatements(`await plurnk.storage(${JSON.stringify(body)});`);
+            const statements = parsed.items
+                .filter((item): item is Extract<typeof item, { kind: "statement" }> => item.kind === "statement")
+                .map((item) => item.statement);
+            const [res] = await daemon.dispatchClientAction({
+                workspaceId: alpha.workspaceId,
+                actor: "acp://operator",
+                statements,
+            });
+            return res;
+        };
+
+        const toolStatusExec = await runClientStorage({ action: "status" });
+        assert.equal(toolStatusExec?.status, 200);
+        const runtimeSessionId = await RuntimeSession.ensure(db, alpha.workspaceId);
+        const toolLogs = await daemon.readLog({ workspaceId: alpha.workspaceId, sessionId: runtimeSessionId, limit: 1 });
+        const execTarget = (toolLogs[0]?.attrs as { stream?: string } | undefined)?.stream;
+        assert.ok(typeof execTarget === "string", `expected exec:///plurnk/ stream in ${JSON.stringify(toolLogs)}`);
+        const toolEntry = await daemon.readEntry({ workspaceId: alpha.workspaceId, target: execTarget });
+        const toolStatus = JSON.parse(toolEntry.entry?.channels.results?.content ?? "{}") as ServiceStorageStatus;
+        assert.deepEqual(toolStatus.workspaces.map((w) => w.name), ["alpha"]);
+        assert.equal(toolStatus.largest.some((i) => i.workspace === "bravo"), false);
+
+        // 2. Erased delete_workspace is refused with 400 action-invalid; bravo remains untouched.
+        const deletedWsAttempt = await runClientStorage({ action: "delete_workspace", workspace: "bravo" });
+        assert.equal(deletedWsAttempt?.status, 400);
+        assert.equal((await daemon.listWorkspaces({ archived: undefined })).some((w) => w.id === bravo.workspaceId), true);
+
+        // 3. remove_path blocks .git, nested .git directories, and !glob-excluded files with 403.
+        assert.equal((await runClientStorage({ action: "remove_path", path: ".git" }))?.status, 403);
+        assert.equal((await runClientStorage({ action: "remove_path", path: ".git/HEAD" }))?.status, 403);
+        assert.equal((await runClientStorage({ action: "remove_path", path: "subrepo" }))?.status, 403);
+        assert.equal((await runClientStorage({ action: "remove_path", path: "secret-excluded.txt" }))?.status, 403);
+        assert.equal(await exists(join(realAlphaDir, ".git")), true);
+        assert.equal(await exists(join(realAlphaDir, "secret-excluded.txt")), true);
+
+        // 4. remove_path through symlinked projectRoot removes literal metacharacter folder without clobbering exports/v1a, and emits source="client"!
+        const fileEvents: Array<{ source: string; paths: readonly string[] }> = [];
+        const off = daemon.subscribeToEvents((_ws, event, payload) => {
+            if (event === "workspace/file-changed") {
+                fileEvents.push(payload as { source: string; paths: readonly string[] });
+            }
+        });
+        await daemon.writeWorkspaceFile({
+            workspaceId: alpha.workspaceId,
+            path: "exports/v1[draft]*/created.txt",
+            content: "created\n",
+            createOnly: true,
+        });
+        await daemon.writeWorkspaceFile({
+            workspaceId: alpha.workspaceId,
+            path: "exports/v1a/keep-created.txt",
+            content: "keep\n",
+            createOnly: true,
+        });
+        fileEvents.length = 0;
+
+        const removeRes = await runClientStorage({ action: "remove_path", path: "exports/v1[draft]*" });
+        off();
+        assert.equal(removeRes?.status, 200);
+        assert.equal(await exists(join(realAlphaDir, "exports", "v1[draft]*")), false);
+        assert.equal(await exists(join(realAlphaDir, "exports", "v1a", "sibling.bin")), true, "glob metacharacters did not match sibling folder");
+        assert.equal(await exists(join(realAlphaDir, "exports", "v1a", "keep-created.txt")), true);
+        const remainingListed = await daemon.listWorkspaceFiles({ workspaceId: alpha.workspaceId });
+        assert.equal(remainingListed.items.some((i) => i.path === "exports/v1a/keep-created.txt"), true, "sibling creation record preserved");
+        assert.ok(fileEvents.some((e) => e.source === "client" && e.paths.includes("exports/v1[draft]*")));
+
+        // 5. Non-LoopDocs _plurnk mutations obey 507 write admission when quota is exceeded!
+        process.env.PLURNK_SERVICE_STORAGE_QUOTA_BYTES = "1024";
+        const plurnkWriteStatements = PlurnkParser.parseStatements('await plurnk.edit({"path":"workspace:///over-quota.md","text":"blocked"});').items
+            .filter((item): item is Extract<typeof item, { kind: "statement" }> => item.kind === "statement")
+            .map((item) => item.statement);
+        const plurnkErr = await problemOf(
+            DispatchAsPlurnk.dispatch(daemon.engine, db, alpha.workspaceId, runtimeSessionId, plurnkWriteStatements),
+        );
+        assert.equal(plurnkErr.status, 507, "mutating _plurnk write onto workspace:/// is refused with 507");
+        assert.equal(plurnkErr.type, "https://problems.plurnk.xyz/storage/quota-exceeded");
     });
 });

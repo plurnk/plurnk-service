@@ -993,6 +993,26 @@ export const dispatchDaemonEvent = (
             applyWorkspaceRenamed(peers, notifyPeerSession, workspaceId, params.name);
             break;
         }
+        case "storage/changed": {
+            if (!isRecord(params)) break;
+            for (const peer of peers) {
+                const visited = new Set<BoundSession>();
+                for (const session of peer.sessions.values()) {
+                    if (visited.has(session) || session.workspaceId !== workspaceId) continue;
+                    visited.add(session);
+                    notifyPeerSession(peer, session.acpSessionId, {
+                        sessionUpdate: "_plurnk_telemetry",
+                        _meta: {
+                            plurnk: {
+                                workspaceId,
+                                storage: params,
+                            },
+                        },
+                    });
+                }
+            }
+            break;
+        }
         case "session/titled": {
             if (isRecord(params) && typeof params.id === "number" && typeof params.title === "string") {
                 const nextTitle = params.title;
@@ -1021,12 +1041,37 @@ export const dispatchGlobalDaemonEvent = (
     if (method === "workspace/deleted") {
         if (isRecord(params) && typeof params.id === "number") {
             const deletedWorkspaceId = params.id;
+            const cancelledSessions = new Set<number>();
             for (const peer of ctx.peers) {
                 for (const [key, session] of peer.sessions) {
                     if (session.workspaceId === deletedWorkspaceId) {
+                        session.translator.clear();
+                        if (!cancelledSessions.has(session.sessionId)) {
+                            cancelledSessions.add(session.sessionId);
+                            ctx.gates.cancelSessionGates(deletedWorkspaceId, session.sessionId);
+                        }
                         peer.sessions.delete(key);
                     }
                 }
+            }
+        }
+        return;
+    }
+    if (method === "storage/changed") {
+        if (!isRecord(params)) return;
+        for (const peer of ctx.peers) {
+            const visited = new Set<BoundSession>();
+            for (const session of peer.sessions.values()) {
+                if (visited.has(session)) continue;
+                visited.add(session);
+                ctx.notifyPeerSession(peer, session.acpSessionId, {
+                    sessionUpdate: "_plurnk_telemetry",
+                    _meta: {
+                        plurnk: {
+                            storage: params,
+                        },
+                    },
+                });
             }
         }
         return;

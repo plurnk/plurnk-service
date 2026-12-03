@@ -28,6 +28,7 @@ export interface FamilySubcommandSpec {
 export const INTERACTIVE_COMMANDS: readonly InteractiveCommandSpec[] = Object.freeze([
     { name: "help", usage: "/help [verb]", summary: "Show the command index or one command's usage.", settingsSection: "help" },
     { name: "update", usage: "/update", summary: "Update the model catalog and show how to update Plurnk packages." },
+    { name: "storage", usage: "/storage [status|reclaim]", summary: "Inspect storage usage or reclaim unused space.", settingsSection: "service" },
     { name: "models", usage: "/models [search] [--provider <id>] [--all] [--offset <n>] [--limit <n>]", summary: "Search the bounded model catalog.", settingsSection: "models" },
     { name: "workspaces", usage: "/workspaces", summary: "List daemon workspaces." },
     { name: "sessions", usage: "/sessions", summary: "List this workspace's sessions as a tree, each with its state." },
@@ -470,6 +471,15 @@ export const completeInteractiveCommand = (
     const modeMatch = /^\/mode\s+(\S*)$/u.exec(line);
     if (modeMatch !== null) {
         return filterPrefix(PROPOSAL_POLICIES, modeMatch[1], () => "proposal review mode");
+    }
+
+    const storageMatch = /^\/storage\s+(\S*)$/u.exec(line);
+    if (storageMatch !== null) {
+        return filterPrefix(
+            ["status", "reclaim"],
+            storageMatch[1],
+            (v) => (v === "reclaim" ? "reclaim disposable caches and vacuum space" : "inspect storage footprint and quota"),
+        );
     }
 
     const dslMatch = /^((?:await\s+)?plurnk\.)([A-Za-z]*)$/u.exec(line);

@@ -135,7 +135,7 @@ test("{§storage-quota} StorageReadout omits the packet section when unlimited o
     assert.equal(StorageReadout.render(makeStatus({ state: "normal", percent: 79 }), 1), "");
 });
 
-test("{§storage-quota} StorageReadout emits compact domain-bucket JSON on daemon pressure and exceeded without leaking internals or foreign paths", () => {
+test("{§storage-quota} {§workspace-horizon} StorageReadout emits compact domain-bucket JSON on daemon pressure and exceeded without leaking foreign workspaces or paths", () => {
     const pressureText = StorageReadout.render(
         makeStatus({
             state: "pressure",
@@ -157,17 +157,16 @@ test("{§storage-quota} StorageReadout emits compact domain-bucket JSON on daemo
         other: 4 * 1024 * 1024,
     });
     const largest = pressure.largest as Array<Record<string, unknown>>;
-    assert.equal(largest.length, 4, "foreign file & Extended Storage paths are filtered out while foreign workspace summary and active entry stay");
+    assert.equal(largest.length, 3, "confines largest strictly to active workspace file/entry/session consumers");
+    assert.equal(pressureText.includes("rockford"), false, "never leaks another workspace's name or summary");
     assert.equal(pressureText.includes("client-bylaws.pdf"), false, "never leaks another workspace's internal filename");
     assert.equal(pressureText.includes("foreign-draft.md"), false, "never leaks another workspace's Extended Storage entry");
-    assert.equal(largest[0]?.kind, "workspace");
-    assert.equal(largest[0]?.workspace, "rockford");
-    assert.equal(largest[1]?.kind, "file");
-    assert.equal(largest[1]?.path, "exports/archive.zip");
-    assert.equal(largest[2]?.kind, "entry");
-    assert.equal(largest[2]?.path, "workspace:///scratch-dump.md");
-    assert.equal(largest[3]?.kind, "session");
-    assert.equal(largest[3]?.session, "old-audit");
+    assert.equal(largest[0]?.kind, "file");
+    assert.equal(largest[0]?.path, "exports/archive.zip");
+    assert.equal(largest[1]?.kind, "entry");
+    assert.equal(largest[1]?.path, "workspace:///scratch-dump.md");
+    assert.equal(largest[2]?.kind, "session");
+    assert.equal(largest[2]?.session, "old-audit");
 
     const exceededText = StorageReadout.render(
         makeStatus({

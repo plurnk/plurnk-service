@@ -1,5 +1,5 @@
-// {§storage-quota} Read-only in-memory storage inspection scheme (`storage:///`,
-// `storage:///workspace`, `storage:///sessions`) serving all three principals without DB writes.
+// {§storage-quota} {§workspace-horizon} Read-only in-memory storage inspection scheme (`storage:///`,
+// `storage:///workspace`, `storage:///sessions`) serving workspace-scoped principals without DB writes.
 
 import {
     type FindStatement,
@@ -54,7 +54,7 @@ export default class StorageScheme extends CoreSchemeAdapterBase implements Core
             "# storage",
             "## Summary",
             "Read-only daemon and workspace storage accounting (`storage:///`, `storage:///workspace`, `storage:///sessions`).",
-            "`read` on `storage:///` inspects storage totals, quota state, and workspaces; `storage:///workspace` inspects the active workspace's top files, directories, Extended Storage entries (`workspace:///`, `session://`), and sessions; `storage:///sessions` lists the active workspace's sessions ranked by exclusive bytes.",
+            "`read` on `storage:///` inspects daemon storage posture and the active workspace's quota state; `storage:///workspace` inspects the active workspace's top files, directories, Extended Storage entries (`workspace:///`, `session://`), and sessions; `storage:///sessions` lists the active workspace's sessions ranked by exclusive bytes.",
         ].join("\n\n"),
     };
 
@@ -93,8 +93,9 @@ export default class StorageScheme extends CoreSchemeAdapterBase implements Core
     static #sanitizeForWorkspace(status: ServiceStorageStatus, workspaceId: number): ServiceStorageStatus {
         return {
             ...status,
-            // Cross-workspace privacy: retain other workspaces as summaries only; never leak foreign paths/sessions.
-            largest: status.largest.filter((item) => item.workspaceId === workspaceId || item.kind === "workspace"),
+            // {§workspace-horizon}: retain aggregate daemon posture while confining workspaces and largest to the active workspace.
+            workspaces: status.workspaces.filter((w) => w.id === workspaceId),
+            largest: status.largest.filter((item) => item.workspaceId === workspaceId && item.kind !== "workspace"),
         };
     }
 

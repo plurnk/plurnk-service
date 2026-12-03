@@ -54,6 +54,7 @@ export type FunctionalityManagerOptions =
         readonly coordinator: Functionality;
         readonly workspaceId?: number;
         readonly sessionId?: number;
+        readonly writer?: "model" | "client" | "_plurnk";
         readonly includeQuestion?: boolean | ((workspaceId?: number) => boolean);
         readonly storagePort?: StorageToolPort;
         readonly entries: readonly FunctionalityFamilyEntry[] | ((workspaceId?: number) => readonly FunctionalityFamilyEntry[]);
@@ -62,6 +63,7 @@ export type FunctionalityManagerOptions =
         readonly coordinator: Functionality;
         readonly workspaceId?: number;
         readonly sessionId?: number;
+        readonly writer?: "model" | "client" | "_plurnk";
         readonly includeQuestion?: boolean | ((workspaceId?: number) => boolean);
         readonly storagePort?: StorageToolPort;
         readonly entry: FunctionalityFamilyEntry | ((workspaceId?: number) => FunctionalityFamilyEntry);
@@ -70,6 +72,7 @@ export type FunctionalityManagerOptions =
         readonly coordinator: Functionality;
         readonly workspaceId?: number;
         readonly sessionId?: number;
+        readonly writer?: "model" | "client" | "_plurnk";
         readonly includeQuestion?: boolean | ((workspaceId?: number) => boolean);
         readonly storagePort?: StorageToolPort;
     } & FunctionalityFamilyEntry);
@@ -104,6 +107,7 @@ export default class FunctionalityManager extends BaseExecutor {
     readonly #coordinator: Functionality;
     readonly #workspaceId: number;
     readonly #sessionId: number | undefined;
+    readonly #writer: "model" | "client" | "_plurnk" | undefined;
     readonly #entriesSource: readonly FunctionalityFamilyEntry[] | ((workspaceId?: number) => readonly FunctionalityFamilyEntry[]);
     readonly #includeQuestionSource: boolean | ((workspaceId?: number) => boolean);
     readonly #question: QuestionTool;
@@ -114,6 +118,7 @@ export default class FunctionalityManager extends BaseExecutor {
         this.#coordinator = args.coordinator;
         this.#workspaceId = args.workspaceId ?? 1;
         this.#sessionId = args.sessionId;
+        this.#writer = args.writer;
         this.#question = new QuestionTool({ runtime: plurnkRuntimeDecl.name, glyph: plurnkRuntimeDecl.glyph });
         this.#storagePort = args.storagePort;
         if ("entries" in args) {
@@ -209,11 +214,12 @@ export default class FunctionalityManager extends BaseExecutor {
         return this.forContext(this.#workspaceId, sessionId);
     }
 
-    forContext(workspaceId: number, sessionId: number): FunctionalityManager {
+    forContext(workspaceId: number, sessionId: number, writer?: "model" | "client" | "_plurnk"): FunctionalityManager {
         return new FunctionalityManager({
             coordinator: this.#coordinator,
             workspaceId,
             sessionId,
+            ...(writer === undefined ? {} : { writer }),
             entries: this.#entriesSource,
             includeQuestion: this.#includeQuestionSource,
             ...(this.#storagePort === undefined ? {} : { storagePort: this.#storagePort }),
@@ -746,6 +752,7 @@ export default class FunctionalityManager extends BaseExecutor {
             return new StorageTool(this.#storagePort, {
                 workspaceId: this.#workspaceId,
                 ...(this.#sessionId === undefined ? {} : { sessionId: this.#sessionId }),
+                ...(this.#writer === undefined ? {} : { writer: this.#writer }),
                 metadata: { runtime: plurnkRuntimeDecl.name, glyph: plurnkRuntimeDecl.glyph },
             }).run(args);
         }

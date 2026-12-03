@@ -1,12 +1,10 @@
-// {§storage-quota} Native `plurnk.storage` runtime tool for quota inspection and
-// proposal-gated cleanup (`delete_session`, `delete_workspace`, `remove_path`)
-// admitted even when quota is exceeded.
+// {§storage-quota} {§workspace-horizon} Native `plurnk.storage` runtime tool for workspace-confined
+// quota inspection and proposal-gated cleanup (`delete_session`, `remove_path`), admitted even when quota is exceeded.
 
 import {
     errnoCode,
     isRecord,
     type ApplicationSessionDeletion,
-    type ApplicationWorkspaceDeletion,
     type JsonSchema,
     type ServiceStorageStatus,
     type WorkspaceFileChangedNotification,
@@ -25,14 +23,18 @@ import {
 import { lstat, readdir, realpath, rm } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import type { Db } from "../core/Db.ts";
+import FileSnapshot from "../core/FileSnapshot.ts";
+import type HostPaths from "../core/HostPaths.ts";
+import MembershipMaterialization from "../core/MembershipMaterialization.ts";
+import PathGlob from "../core/PathGlob.ts";
 import ProjectRootPolicy from "../core/ProjectRootPolicy.ts";
 import { OperationFailureError } from "../core/results.ts";
 
 export interface StorageToolPort {
     readonly db: Db;
+    readonly hostPaths?: HostPaths;
     readonly storageStatus: (args?: { readonly workspaceId?: number; readonly refresh?: boolean }) => Promise<ServiceStorageStatus>;
     readonly deleteSession: (args: { readonly workspaceId: number; readonly sessionId: number }) => Promise<ApplicationSessionDeletion>;
-    readonly deleteWorkspace: (args: { readonly workspaceId: number; readonly deleteFiles?: boolean; readonly allowUnconfinedFiles?: boolean }) => Promise<ApplicationWorkspaceDeletion>;
     readonly invalidateWorkspaceFs: (projectRoot?: string | null) => void;
     readonly collectAfterDeletion: (workspaceId?: number) => Promise<{ readonly reclaimedBytes: number; readonly status: ServiceStorageStatus }>;
     readonly notifyFileChanged?: (payload: WorkspaceFileChangedNotification) => void;
@@ -45,27 +47,18 @@ const STORAGE_TOOL_SCHEMA = {
     properties: {
         action: {
             type: "string",
-            enum: ["status", "delete_session", "delete_workspace", "remove_path"],
-            description: "Storage action: 'status' inspects usage, 'remove_path' removes a file or folder inside the workspace project root, 'delete_session' permanently deletes a quiescent session, 'delete_workspace' permanently deletes a quiescent workspace.",
+            enum: ["status", "delete_session", "remove_path"],
+            description: "Storage action: 'status' inspects usage, 'remove_path' permanently removes a file or folder inside this workspace's project root, 'delete_session' permanently deletes a quiescent session in this workspace.",
         },
         session: {
             type: "string",
             minLength: 1,
             description: "Quiescent model session name in this workspace to delete (for action='delete_session').",
         },
-        workspace: {
-            type: "string",
-            minLength: 1,
-            description: "Quiescent workspace name (other than the active workspace) to delete (for action='delete_workspace').",
-        },
         path: {
             type: "string",
             minLength: 1,
             description: "Project-root-relative file or folder path to permanently remove (for action='remove_path').",
-        },
-        deleteFiles: {
-            type: "boolean",
-            description: "Optional flag for action='delete_workspace' (confined workspace files only for model callers).",
         },
     },
     examples: [
@@ -75,8 +68,8 @@ const STORAGE_TOOL_SCHEMA = {
     ],
 } as const satisfies JsonSchema;
 
-const STORAGE_SUMMARY = "Inspect storage usage or permanently remove unused project paths, sessions, or workspaces.";
-const STORAGE_DETAILS = "Admitted even when storage quota is exceeded. `status` (`read`) runs without review; destructive actions (`remove_path`, `delete_session`, `delete_workspace`) are `host` effects and propose for user confirmation. Use `kill` or `edit` to remove or trim Extended Storage entries (`workspace:///`, `session://`).";
+const STORAGE_SUMMARY = "Inspect storage usage or permanently remove unused project paths or sessions in this workspace.";
+const STORAGE_DETAILS = "Admitted even when storage quota is exceeded. `status` (`read`) runs without review; destructive actions (`remove_path`, `delete_session`) are `host` effects and propose for user confirmation. Use `kill` or `edit` to remove or trim Extended Storage entries (`workspace:///`, `session://`).";
 
 export const storageRegisteredTool: RuntimeRegisteredTool = {
     target: "storage",
@@ -94,19 +87,61 @@ export const storageRegisteredTool: RuntimeRegisteredTool = {
     },
 };
 
-const measureSubtreeBytes = async (targetPath: string): Promise<number> => {
+type SubtreeInspection =
+    | { readonly ok: true; readonly bytes: number; readonly isDirectory: boolean }
+    | { readonly ok: false; readonly code: string; readonly detail: string };
+
+const inspectRemovalSubtree = async (
+    canonical: string,
+    realRoot: string,
+    normalizedRel: string,
+    excludeGlobs: readonly string[],
+): Promise<SubtreeInspection> => {
+    const isExcluded = (relPath: string): boolean =>
+        excludeGlobs.some((glob) => PathGlob.matches(relPath, glob));
+
+    if (isExcluded(normalizedRel)) {
+        return {
+            ok: false,
+            code: "path-excluded",
+            detail: `'${normalizedRel}' is excluded from workspace membership and cannot be removed via storage tool.`,
+        };
+    }
+
+    const st = await lstat(canonical);
+    if (st.isSymbolicLink()) {
+        return { ok: false, code: "symlink-unsupported", detail: `Refusing to remove symlink '${normalizedRel}' via storage tool.` };
+    }
+    if (st.isFile()) {
+        return { ok: true, bytes: st.size, isDirectory: false };
+    }
+    if (!st.isDirectory()) {
+        return { ok: true, bytes: 0, isDirectory: false };
+    }
+
     let total = 0;
-    const st = await lstat(targetPath);
-    if (st.isSymbolicLink()) return 0;
-    if (st.isFile()) return st.size;
-    if (!st.isDirectory()) return 0;
-    const stack: string[] = [targetPath];
+    const stack: string[] = [canonical];
     while (stack.length > 0) {
         const dir = stack.pop()!;
         const entries = await readdir(dir, { withFileTypes: true });
         for (const entry of entries) {
-            if (entry.isSymbolicLink()) continue;
+            if (entry.name === ".git") {
+                return {
+                    ok: false,
+                    code: "path-protected",
+                    detail: `Refusing to remove '${normalizedRel}' because it contains '.git' repository metadata.`,
+                };
+            }
             const full = join(dir, entry.name);
+            const childRel = relative(realRoot, full).replaceAll("\\", "/");
+            if (isExcluded(childRel)) {
+                return {
+                    ok: false,
+                    code: "path-excluded",
+                    detail: `Refusing to remove '${normalizedRel}' because '${childRel}' is excluded from workspace membership.`,
+                };
+            }
+            if (entry.isSymbolicLink()) continue;
             if (entry.isDirectory()) {
                 stack.push(full);
             } else if (entry.isFile()) {
@@ -119,14 +154,14 @@ const measureSubtreeBytes = async (targetPath: string): Promise<number> => {
             }
         }
     }
-    return total;
+    return { ok: true, bytes: total, isDirectory: true };
 };
 
 export const storageActionEffect = (body: string): Effect => {
     try {
         const parsed: unknown = JSON.parse(body);
         if (!isRecord(parsed) || typeof parsed.action !== "string") return "read";
-        if (parsed.action === "remove_path" || parsed.action === "delete_session" || parsed.action === "delete_workspace") {
+        if (parsed.action === "remove_path" || parsed.action === "delete_session") {
             return "host";
         }
         return "read";
@@ -139,15 +174,22 @@ export default class StorageTool extends BaseExecutor {
     readonly #port: StorageToolPort;
     readonly #workspaceId: number;
     readonly #sessionId: number | undefined;
+    readonly #writer: "model" | "client" | "_plurnk";
 
     constructor(
         port: StorageToolPort,
-        options: { readonly workspaceId: number; readonly sessionId?: number; readonly metadata?: ExecutorMetadata },
+        options: {
+            readonly workspaceId: number;
+            readonly sessionId?: number;
+            readonly writer?: "model" | "client" | "_plurnk";
+            readonly metadata?: ExecutorMetadata;
+        },
     ) {
         super(options.metadata ?? { runtime: "plurnk", glyph: "💾" });
         this.#port = port;
         this.#workspaceId = options.workspaceId;
         this.#sessionId = options.sessionId;
+        this.#writer = options.writer ?? "model";
     }
 
     get channels(): Readonly<Record<string, ChannelDecl>> {
@@ -183,7 +225,7 @@ export default class StorageTool extends BaseExecutor {
                 "invalid-body",
                 400,
                 "The storage tool arguments must be valid JSON.",
-                { recovery: 'Pass `{"action":"status"}`, `{"action":"remove_path","path":"..."}`, `{"action":"delete_session","session":"..."}`, or `{"action":"delete_workspace","workspace":"..."}`.' },
+                { recovery: 'Pass `{"action":"status"}`, `{"action":"remove_path","path":"..."}`, or `{"action":"delete_session","session":"..."}`.' },
             );
         }
         if (!isRecord(parsed) || typeof parsed.action !== "string") {
@@ -191,7 +233,7 @@ export default class StorageTool extends BaseExecutor {
                 setState,
                 "action-required",
                 400,
-                "storage requires an `action` field ('status', 'delete_session', 'delete_workspace', or 'remove_path').",
+                "storage requires an `action` field ('status', 'delete_session', or 'remove_path').",
             );
         }
 
@@ -206,9 +248,11 @@ export default class StorageTool extends BaseExecutor {
             switch (parsed.action) {
                 case "status": {
                     const status = await this.#port.storageStatus({ workspaceId: this.#workspaceId, refresh: true });
+                    // {§workspace-horizon}: preserve host/service posture while confining workspaces and largest to this workspace.
                     return emit({
                         ...status,
-                        largest: status.largest.filter((item) => item.workspaceId === this.#workspaceId || item.kind === "workspace"),
+                        workspaces: status.workspaces.filter((w) => w.id === this.#workspaceId),
+                        largest: status.largest.filter((item) => item.workspaceId === this.#workspaceId && item.kind !== "workspace"),
                     });
                 }
                 case "delete_session": {
@@ -241,36 +285,6 @@ export default class StorageTool extends BaseExecutor {
                         state: status.state,
                     });
                 }
-                case "delete_workspace": {
-                    if (typeof parsed.workspace !== "string" || parsed.workspace.trim().length === 0) {
-                        return this.#fail(setState, "workspace-required", 400, "delete_workspace requires a non-empty `workspace` name.");
-                    }
-                    const workspaceName = parsed.workspace.trim();
-                    const wsRow = await this.#port.db.envelope_get_workspace_by_name.get<{ id: number }>({ name: workspaceName });
-                    if (wsRow === undefined) {
-                        return this.#fail(setState, "workspace-not-found", 404, `Workspace '${workspaceName}' does not exist.`);
-                    }
-                    if (wsRow.id === this.#workspaceId) {
-                        return this.#fail(setState, "cannot-delete-active-workspace", 409, "Cannot delete the currently active workspace from within itself.");
-                    }
-                    const deletion = await this.#port.deleteWorkspace({
-                        workspaceId: wsRow.id,
-                        ...(typeof parsed.deleteFiles === "boolean" ? { deleteFiles: parsed.deleteFiles } : {}),
-                        // Never allow model-driven workspace deletion to delete an unrestricted host directory on disk.
-                        allowUnconfinedFiles: false,
-                    });
-                    const status = await this.#port.storageStatus({ workspaceId: this.#workspaceId, refresh: true });
-                    return emit({
-                        action: "delete_workspace",
-                        workspace: workspaceName,
-                        deletedWorkspaceId: deletion.id,
-                        deletedFiles: deletion.deletedFiles,
-                        reclaimedBytes: deletion.reclaimedBytes,
-                        usedBytes: status.usedBytes,
-                        quotaBytes: status.quotaBytes,
-                        state: status.state,
-                    });
-                }
                 case "remove_path": {
                     if (typeof parsed.path !== "string" || parsed.path.trim().length === 0) {
                         return this.#fail(setState, "path-required", 400, "remove_path requires a non-empty project-relative `path`.");
@@ -280,30 +294,41 @@ export default class StorageTool extends BaseExecutor {
                     if (projectRoot === null) {
                         return this.#fail(setState, "project-root-required", 400, "This workspace is headless and has no project directory.");
                     }
+                    const rootPolicy = ProjectRootPolicy.parse(process.env, this.#port.hostPaths?.home);
+                    if (rootPolicy.mode === "none") {
+                        return this.#fail(setState, "project-root-forbidden", 403, "Project roots are disabled by operator policy.");
+                    }
+                    if (rootPolicy.mode === "confined" && !(await ProjectRootPolicy.isWithinDirectory(rootPolicy.base, projectRoot))) {
+                        return this.#fail(setState, "project-root-confined", 403, "The workspace project root is outside the operator-permitted directory.");
+                    }
+
                     const rawRel = parsed.path.trim().replace(/^\/+/u, "").replace(/\/+$/u, "");
+                    const segments = rawRel.split("/");
                     if (
                         rawRel.length === 0
                         || rawRel === "."
                         || rawRel === ".."
                         || isAbsolute(parsed.path.trim())
-                        || rawRel.split("/").some((segment) => segment === "" || segment === "." || segment === "..")
+                        || segments.some((segment) => segment === "" || segment === "." || segment === "..")
                     ) {
                         return this.#fail(setState, "path-invalid", 403, `'${parsed.path}' must be a relative path strictly inside the workspace project root.`);
                     }
-                    const candidate = resolve(projectRoot, rawRel);
+                    if (segments.includes(".git")) {
+                        return this.#fail(setState, "path-protected", 403, "Refusing to remove '.git' repository metadata via storage tool.");
+                    }
+
                     const realRoot = await realpath(projectRoot);
-                    if (!(await ProjectRootPolicy.isWithinDirectory(realRoot, candidate))) {
+                    const candidate = resolve(realRoot, rawRel);
+                    const relToRoot = relative(realRoot, candidate);
+                    if (relToRoot === "" || relToRoot === ".." || relToRoot.startsWith("../") || isAbsolute(relToRoot)) {
                         return this.#fail(setState, "path-outside-workspace", 403, `'${rawRel}' resolves outside the workspace project root.`);
                     }
-                    const relToRoot = relative(realRoot, candidate);
-                    if (relToRoot === "" || relToRoot.startsWith("..") || isAbsolute(relToRoot)) {
-                        return this.#fail(setState, "path-outside-workspace", 403, `'${rawRel}' cannot target the workspace root itself.`);
-                    }
+
                     let targetStat;
                     try {
                         targetStat = await lstat(candidate);
                     } catch (cause) {
-                        if (errnoCode(cause) === "ENOENT") {
+                        if (errnoCode(cause) === "ENOENT" || errnoCode(cause) === "ENOTDIR") {
                             return this.#fail(setState, "path-not-found", 404, `'${rawRel}' does not exist in this workspace.`);
                         }
                         throw cause;
@@ -313,42 +338,78 @@ export default class StorageTool extends BaseExecutor {
                     }
                     const canonical = await realpath(candidate);
                     const relCanonical = relative(realRoot, canonical);
-                    if (relCanonical === "" || relCanonical.startsWith("..") || isAbsolute(relCanonical)) {
+                    if (relCanonical === "" || relCanonical === ".." || relCanonical.startsWith("../") || isAbsolute(relCanonical)) {
                         return this.#fail(setState, "path-outside-workspace", 403, `'${rawRel}' resolves outside the workspace project root.`);
                     }
-
-                    const estimatedBytes = await measureSubtreeBytes(canonical);
-                    await rm(canonical, { recursive: true, force: false });
-
-                    // Clean up matching file entries and creation constraints beneath this path.
                     const normalizedRel = relCanonical.replaceAll("\\", "/");
-                    await this.#port.db.storage_delete_workspace_file_entries.run({
-                        workspace_id: this.#workspaceId,
-                        exact_path: normalizedRel,
-                        prefix_glob: `${normalizedRel}/*`,
-                    });
-                    await this.#port.db.storage_delete_workspace_creation_constraints.run({
-                        workspace_id: this.#workspaceId,
-                        exact_path: normalizedRel,
-                        prefix_glob: `${normalizedRel}/*`,
-                    });
+                    if (normalizedRel.split("/").includes(".git")) {
+                        return this.#fail(setState, "path-protected", 403, "Refusing to remove '.git' repository metadata via storage tool.");
+                    }
 
-                    this.#port.invalidateWorkspaceFs(projectRoot);
-                    const collected = await this.#port.collectAfterDeletion(this.#workspaceId);
-                    this.#port.notifyFileChanged?.({
-                        workspaceId: this.#workspaceId,
-                        paths: [normalizedRel],
-                        source: "model",
-                        event: "delete",
-                    });
-                    return emit({
-                        action: "remove_path",
-                        path: normalizedRel,
-                        removedBytes: estimatedBytes,
-                        reclaimedBytes: collected.reclaimedBytes,
-                        usedBytes: collected.status.usedBytes,
-                        quotaBytes: collected.status.quotaBytes,
-                        state: collected.status.state,
+                    return await FileSnapshot.serialize(canonical, async () => {
+                        let lockedStat;
+                        try {
+                            lockedStat = await lstat(candidate);
+                        } catch (cause) {
+                            if (errnoCode(cause) === "ENOENT" || errnoCode(cause) === "ENOTDIR") {
+                                return this.#fail(setState, "path-not-found", 404, `'${rawRel}' does not exist in this workspace.`);
+                            }
+                            throw cause;
+                        }
+                        if (lockedStat.isSymbolicLink()) {
+                            return this.#fail(setState, "symlink-unsupported", 403, `Refusing to remove symlink '${rawRel}' via storage tool.`);
+                        }
+                        const lockedCanonical = await realpath(candidate);
+                        if (lockedCanonical !== canonical) {
+                            return this.#fail(setState, "path-changed", 409, `'${rawRel}' changed concurrently before removal.`);
+                        }
+
+                        const constraints = await this.#port.db.crud_list_workspace_constraints.all<{
+                            effect: "include" | "exclude";
+                            glob: string;
+                        }>({ workspace_id: this.#workspaceId });
+                        const excludeGlobs = constraints
+                            .filter((c) => c.effect === "exclude")
+                            .map((c) => c.glob);
+
+                        const inspection = await inspectRemovalSubtree(canonical, realRoot, normalizedRel, excludeGlobs);
+                        if (!inspection.ok) {
+                            return this.#fail(setState, inspection.code, 403, inspection.detail);
+                        }
+
+                        await rm(canonical, { recursive: true, force: false });
+
+                        await this.#port.db.storage_delete_workspace_file_entries.run({
+                            workspace_id: this.#workspaceId,
+                            exact_path: normalizedRel,
+                        });
+                        await this.#port.db.storage_delete_workspace_creation_constraints.run({
+                            workspace_id: this.#workspaceId,
+                            exact_path: normalizedRel,
+                        });
+                        MembershipMaterialization.invalidate(
+                            this.#port.db,
+                            this.#workspaceId,
+                            inspection.isDirectory ? undefined : normalizedRel,
+                        );
+
+                        this.#port.invalidateWorkspaceFs(projectRoot);
+                        const collected = await this.#port.collectAfterDeletion(this.#workspaceId);
+                        this.#port.notifyFileChanged?.({
+                            workspaceId: this.#workspaceId,
+                            paths: [normalizedRel],
+                            source: this.#writer === "client" ? "client" : "model",
+                            event: "delete",
+                        });
+                        return emit({
+                            action: "remove_path",
+                            path: normalizedRel,
+                            removedBytes: inspection.bytes,
+                            reclaimedBytes: collected.reclaimedBytes,
+                            usedBytes: collected.status.usedBytes,
+                            quotaBytes: collected.status.quotaBytes,
+                            state: collected.status.state,
+                        });
                     });
                 }
                 default:
@@ -356,7 +417,7 @@ export default class StorageTool extends BaseExecutor {
                         setState,
                         "action-invalid",
                         400,
-                        `Unknown storage action ${JSON.stringify(parsed.action)}; expected 'status', 'delete_session', 'delete_workspace', or 'remove_path'.`,
+                        `Unknown storage action ${JSON.stringify(parsed.action)}; expected 'status', 'delete_session', or 'remove_path'.`,
                     );
             }
         } catch (cause) {
