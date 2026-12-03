@@ -360,7 +360,7 @@ export const effectiveJournalSizeLimit = (policy: StoragePolicy): number => {
     return -1;
 };
 
-export const storageQuotaExceededProblem = (args: {
+const storageQuotaExceededProblem = (args: {
     readonly usedBytes: number;
     readonly quotaBytes: number;
     readonly percent: number;

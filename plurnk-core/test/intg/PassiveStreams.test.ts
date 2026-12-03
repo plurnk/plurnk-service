@@ -192,6 +192,8 @@ describe("{§stream} Passive streams & segmented forever streams", () => {
                         `await plurnk.read(${JSON.stringify({ path: target })});`,
                         `await plurnk.read(${JSON.stringify({ path: target, range: "-3,-1" })});`,
                         `await plurnk.read(${JSON.stringify({ path: target, range: "1,2" })});`,
+                        `await plurnk.read(${JSON.stringify({ path: target, range: "19,1,20,12" })});`,
+                        `await plurnk.read(${JSON.stringify({ path: target, range: "1,1,2,5" })});`,
                         `await plurnk.read(${JSON.stringify({ path: target, pattern: "/needle_19/" })});`,
                         `await plurnk.find(${JSON.stringify({ path: "telegram:///**", pattern: "/needle_18/" })});`,
                         `await plurnk.find(${JSON.stringify({ path: "telegram:///**", pattern: "~needle_20" })});`,
@@ -268,12 +270,22 @@ describe("{§stream} Passive streams & segmented forever streams", () => {
         });
         assert.ok(tailRead, "expected negative tail READ (-3,-1) to return lines 18..20");
 
-        // 3. Evicted head READ (`1,2`) fails 416 range-not-satisfiable naming firstLine
-        const evictedRead = modelOps.find((r) => r.op === "read" && r.statusRx === 416);
-        assert.ok(evictedRead, `expected 416 on evicted head lines in ${JSON.stringify(modelOps)}`);
-        const evictedParsed = evictedRead.rx as OperationResult;
-        assert.equal(evictedParsed.problem?.type, "https://problems.plurnk.xyz/schemes/slicer/range-not-satisfiable");
-        assert.match(evictedParsed.problem?.detail ?? "", new RegExp(`\\(${latest.firstLine}\\.\\.`, "u"));
+        // 3. Evicted head READ (`1,2` and 4-mark `1,1,2,5`) fails 416 range-not-satisfiable naming firstLine
+        const evictedReads = modelOps.filter((r) => r.op === "read" && r.statusRx === 416);
+        assert.equal(evictedReads.length, 2, `expected 2 416s on evicted head lines in ${JSON.stringify(modelOps)}`);
+        for (const evictedRead of evictedReads) {
+            const evictedParsed = evictedRead.rx as OperationResult;
+            assert.equal(evictedParsed.problem?.type, "https://problems.plurnk.xyz/schemes/slicer/range-not-satisfiable");
+            assert.match(evictedParsed.problem?.detail ?? "", new RegExp(`\\(${latest.firstLine}\\.\\.`, "u"));
+        }
+
+        // 3b. 4-mark column-bounded READ (`19,1,20,12`) shifts region coordinates to 19..20
+        const regionRead = modelOps.find((r) => {
+            if (r.op !== "read" || r.statusRx !== 200 || typeof r.rx !== "object" || r.rx === null) return false;
+            const parsed = r.rx as { startLine?: number; region?: { startLine?: number; endLine?: number }; content?: string };
+            return parsed.region?.startLine === 19 && parsed.region?.endLine === 20 && Boolean(parsed.content?.includes(`{"line":20`));
+        });
+        assert.ok(regionRead, "expected 4-mark column-bounded READ (19,1,20,12) to shift region to 19..20");
 
         // 4. Pattern READ (`/needle_19/`) shifts line coordinate to 19
         const patternRead = modelOps.find((r) => {
