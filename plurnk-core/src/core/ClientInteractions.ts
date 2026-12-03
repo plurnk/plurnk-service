@@ -1,5 +1,6 @@
 import {
     Validator,
+    extractMessageId,
     type ClientInteractionProjection,
     type ClientInteractionRequest,
     type ClientInteractionResolution,
@@ -15,8 +16,10 @@ export interface RehydratableQuestionRow {
     readonly interactionId: number;
     readonly workspaceId: number;
     readonly sessionId: number;
+    readonly sessionName?: string;
     readonly loopId: number;
     readonly turnId: number;
+    readonly promptSource?: string | null;
     readonly recipient: string;
     readonly request: string;
     readonly entryId: number;
@@ -37,8 +40,10 @@ interface InteractionRow {
     readonly interactionId: number;
     readonly workspaceId: number;
     readonly sessionId: number;
+    readonly sessionName?: string;
     readonly loopId: number;
     readonly turnId: number;
+    readonly promptSource?: string | null;
     readonly recipient: string;
     readonly request: string;
 }
@@ -124,7 +129,11 @@ export default class ClientInteractions {
         try {
             const recipient = await this.recipient(ids.sessionId, exact.toolName);
             if (recipient === null) throw unsupportedInteraction(ids.loopId, exact.toolName);
-            const inserted = await this.#db.client_interaction_insert.get<{ id: number }>({
+            const inserted = await this.#db.client_interaction_insert.get<{
+                id: number;
+                promptSource?: string | null;
+                sessionName?: string;
+            }>({
                 workspace_id: ids.workspaceId,
                 session_id: ids.sessionId,
                 loop_id: ids.loopId,
@@ -144,7 +153,8 @@ export default class ClientInteractions {
                     interaction_id: interactionId,
                 });
             }
-            waiterPromise = this.#bindWaiter(interactionId, exact, recipient, ids, signal, true);
+            const originMessageId = extractMessageId(inserted.promptSource, inserted.sessionName);
+            waiterPromise = this.#bindWaiter(interactionId, exact, recipient, ids, signal, true, originMessageId);
         } finally {
             this.#registering.delete(registration.promise);
             registration.resolve();
@@ -195,6 +205,7 @@ export default class ClientInteractions {
         ids: { workspaceId: number; sessionId: number; loopId: number; turnId: number },
         signal: AbortSignal | undefined,
         emitPendingNow: boolean,
+        originMessageId: string | null = null,
     ): Promise<ClientInteractionResolution> {
         const deferred = Promise.withResolvers<ClientInteractionResolution>();
         let settled = false;
@@ -272,6 +283,7 @@ export default class ClientInteractions {
                     turnId: ids.turnId,
                     recipient,
                     request: exact,
+                    ...(originMessageId === null ? {} : { originMessageId }),
                 }),
                 workspaceId: ids.workspaceId,
             };
@@ -335,6 +347,7 @@ export default class ClientInteractions {
         } catch (cause) {
             throw new Error(`Pending client interaction ${row.interactionId} has invalid request JSON.`, { cause });
         }
+        const originMessageId = extractMessageId(row.promptSource, row.sessionName);
         return Validator.assertClientInteractionProjection({
             interactionId: row.interactionId,
             sessionId: row.sessionId,
@@ -342,6 +355,7 @@ export default class ClientInteractions {
             turnId: row.turnId,
             recipient: row.recipient,
             request: Validator.assertClientInteractionRequest(request),
+            ...(originMessageId === null ? {} : { originMessageId }),
         });
     }
 }

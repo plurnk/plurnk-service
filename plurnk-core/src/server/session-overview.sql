@@ -85,6 +85,7 @@ WHERE l.session_id IN (SELECT value FROM json_each($ids))
 -- {§application-session-observation} {§notifications}: projects a committed log row as a finished reply when it completed a message (200 or 499).
 SELECT le.id, le.at AS replyAt,
        ws.name AS workspaceName, s.name AS sessionName,
+       reply_loop.prompt_source AS promptSource,
        COALESCE(
            CASE WHEN le.mimetype_rx = 'application/json' AND json_valid(le.rx)
                 THEN json_extract(le.rx, '$.completion') END,

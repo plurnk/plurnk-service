@@ -7,6 +7,7 @@ import {
     isExecution,
     isExecutionOp,
     isRecord,
+    extractMessageId,
     type OperationResult,
     type PlurnkStatement,
     type ProposalDisposition,
@@ -150,6 +151,7 @@ interface ProposalRow {
     workspace_proposal_policy?: ProposalPolicy | null;
     session_proposal_policy?: ProposalPolicy | null;
     loop_proposal_policy?: ProposalPolicy | null;
+    prompt_source?: string | null;
 }
 
 
@@ -652,6 +654,7 @@ export default class ProposalLifecycle {
         });
         const body = typeof result.body === "string" ? result.body : "";
         const subject = ProposalLifecycle.#subject(row, op, target, attrs, body);
+        const originMessageId = extractMessageId(row.prompt_source, row.session);
         const proposal = Validator.assertProposalProjection({
             logEntryId: row.logEntryId,
             sessionId: row.sessionId,
@@ -667,6 +670,7 @@ export default class ProposalLifecycle {
             disposition: waiter.disposition,
             subject,
             ...(waiter.expiresAt === null ? {} : { expiresAt: waiter.expiresAt }),
+            ...(originMessageId === null ? {} : { originMessageId }),
         });
         return { ...proposal, workspaceId: row.workspaceId };
     }

@@ -14,18 +14,23 @@ WHERE EXISTS (
       AND l.session_id = $session_id
       AND w.workspace_id = $workspace_id
 )
-RETURNING id;
+RETURNING id,
+    (SELECT prompt_source FROM loops WHERE id = $loop_id) AS promptSource,
+    (SELECT name FROM sessions WHERE id = $session_id) AS sessionName;
 
 -- PREP: client_interaction_list
 SELECT i.id AS interactionId,
        w.workspace_id AS workspaceId,
        i.session_id AS sessionId,
+       w.name AS sessionName,
        i.loop_id AS loopId,
        i.turn_id AS turnId,
+       l.prompt_source AS promptSource,
        i.recipient,
        i.request
 FROM client_interactions i
 JOIN sessions w ON w.id = i.session_id
+JOIN loops l ON l.id = i.loop_id
 WHERE w.workspace_id = $workspace_id
 ORDER BY i.id;
 
@@ -45,8 +50,10 @@ RETURNING id;
 SELECT i.id AS interactionId,
        w.workspace_id AS workspaceId,
        i.session_id AS sessionId,
+       w.name AS sessionName,
        i.loop_id AS loopId,
        i.turn_id AS turnId,
+       l.prompt_source AS promptSource,
        i.recipient,
        i.request,
        e.id AS entryId,

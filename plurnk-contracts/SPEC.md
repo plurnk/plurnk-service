@@ -57,7 +57,7 @@ flowchart LR
 | --- | --- | --- |
 | `ProposalPolicy` | `review`, `accept`, or `reject` (`PROPOSAL_POLICIES`) | Read the server or workspace approval disposition at the proposal boundary |
 | `ProposalDisposition` | Review, or automatic accept/reject with optional outcome | Select once for the pending gate |
-| `ProposalProjection` | Identity, review target, body/attrs, owner, ACP v2 subject, stale signal, disposition | One validated projection for live delivery and reconnect |
+| `ProposalProjection` | Identity, review target, body/attrs, owner, ACP v2 subject, stale signal, disposition, optional causal `originMessageId` | One validated projection for live delivery and reconnect |
 
 - **Proposals and session ownership**: `ProposalPolicy` (`review | accept | reject`) and `SessionOwner` (`address`, `tools`, `interactive`) govern stopped-world approval and standing `allow_always` / `reject_always` permission decisions.
 - **Effort and model catalog wire**: `Effort` is `off | adaptive | low | medium | high | xhigh | max`. `ModelRoute`, `ModelCatalogQuery`, `ModelCatalogPage`, `ModelProvidersResult`, and `ModelReadiness` expose provider/model identity, capabilities (including supported `efforts`), physical limits, optional USD-per-1M-token `cost` (`inputPer1M`, `outputPer1M`, optional `reasoningPer1M`, `cacheReadPer1M`, `cacheWritePer1M`), optional input-price bounds (`minInputPer1M`, `maxInputPer1M`) and deterministic ordering (`sort`: `selector | cost-asc | cost-desc | context-desc`), and alternative required environment-variable name sets and key editability metadata (names only, never secret values).
@@ -67,7 +67,7 @@ flowchart LR
 | Contract | Shape invariant |
 | --- | --- |
 | `ClientInteractionRequest` | Non-empty `toolName`, `mode: "form"` with non-empty `message` and object `requestedSchema`, or `mode: "url"` with non-empty `message`, non-empty `elicitationId`, and URI `url` |
-| `ClientInteractionProjection` | Positive interaction, session, loop, and turn identities plus the exact request; workspace scope remains the containing transport envelope |
+| `ClientInteractionProjection` | Positive interaction, session, loop, and turn identities, optional causal `originMessageId`, plus the exact request; workspace scope remains the containing transport envelope |
 | `ClientInteractionResolution` | Exactly `{ action: "accept", content? }`, `{ action: "decline" }`, or `{ action: "cancel" }` |
 
 | Projection | Complete total | Known subtotal |

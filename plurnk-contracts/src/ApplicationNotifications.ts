@@ -213,6 +213,7 @@ export interface SessionRepliedNotification {
     readonly reply: ApplicationSessionReply;
     readonly repliedToActors?: readonly ExteriorActorProfile[];
     readonly repliedToMessageIds?: readonly string[];
+    readonly originMessageId?: string;
 }
 
 export type LoopPacketNotification = ApplicationLoopPacket;
