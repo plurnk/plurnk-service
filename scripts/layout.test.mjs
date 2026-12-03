@@ -102,7 +102,7 @@ test("{§scripts-layout} every repository path AGENTS.md names exists", async ()
 test("{§native-source-toolchain} the root pins the ordinary Node and npm toolchain", async () => {
     const manifest = JSON.parse(await readFile(new URL("package.json", rootUrl), "utf8"));
     assert.equal(manifest.engines.node, ">=26");
-    assert.equal(manifest.packageManager, "npm@12.2.0");
+    assert.equal(manifest.packageManager, "npm@12.2.3");
     assert.equal(manifest.scripts.prepare, "git config core.hooksPath .githooks && npm run build");
     assert.equal(manifest.scripts["config:defaults"], "node --conditions=plurnk-dev plurnk-core/src/service.ts config defaults");
     assert.equal(await readFile(new URL(".node-version", rootUrl), "utf8"), "26\n");
