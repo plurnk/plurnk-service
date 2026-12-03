@@ -14,6 +14,7 @@ import {
     installScriptViolations,
     moduleContractViolations,
     packageGraphViolations,
+    undeclaredWorkspaceImportViolations,
     workspaceNpmConfigViolations,
 } from "./dependency-policy.mjs";
 import { envSurfaceViolations, readPanels, stripComments } from "./env-surface-policy.mjs";
@@ -392,4 +393,42 @@ test("{§lint-gate} conventional branch and commit-message rules enforce bounded
     assert.match(validateCommitMessage("fix: lifecycle\n\nExplanation.\n")[0], /one-liner doctrine/);
     assert.match(validateCommitMessage("fix: lifecycle\n\nCo-Authored-By: someone\n")[0], /one-liner doctrine/);
     assert.deepEqual(validateCommitMessage("fix: lifecycle\n\n# template guidance\n"), []);
+});
+
+test("{§lint-gate} undeclaredWorkspaceImportViolations catches erased type-only imports from undeclared @plurnk workspaces (#1632)", () => {
+    const manifest = {
+        name: "@plurnk/plurnk-acp",
+        dependencies: { "@plurnk/plurnk-contracts": "^11.0.0" },
+        peerDependencies: { "@plurnk/plurnk-modules": "^5.0.0" },
+    };
+    assert.deepEqual(
+        undeclaredWorkspaceImportViolations([
+            {
+                file: "plurnk-acp/package.json",
+                manifest,
+                sources: [
+                    {
+                        name: "plurnk-acp/src/sessions.ts",
+                        content: 'import type { ApplicationPort } from "@plurnk/plurnk-contracts/port";\n// import type { X } from "@plurnk/plurnk-providers";\n',
+                    },
+                ],
+            },
+        ]),
+        [],
+    );
+    assert.deepEqual(
+        undeclaredWorkspaceImportViolations([
+            {
+                file: "plurnk-acp/package.json",
+                manifest,
+                sources: [
+                    {
+                        name: "plurnk-acp/src/sessions.ts",
+                        content: 'import type { ProviderAccounting } from "@plurnk/plurnk-providers";\n',
+                    },
+                ],
+            },
+        ]),
+        ["plurnk-acp/src/sessions.ts: imports @plurnk/plurnk-providers, which is not declared in plurnk-acp/package.json"],
+    );
 });
