@@ -557,6 +557,58 @@ const BUILTIN_ACTIONS: Readonly<
             },
         },
     },
+    "entry.write": {
+        scope: "workspace",
+        inputSchema: {
+            type: "object",
+            required: ["target", "content"],
+            additionalProperties: false,
+            properties: {
+                ...TARGET_PROPS,
+                target: { type: "string", minLength: 1 },
+                content: { type: "string" },
+                mode: { type: "string", enum: ["replace", "append"] },
+            },
+        },
+        outputSchema: {
+            type: "object",
+            required: ["entryId", "target", "channel", "mimetype", "created", "changed", "bytes"],
+            additionalProperties: false,
+            properties: {
+                entryId: { type: ["integer", "null"], minimum: 1 },
+                target: { type: "string", minLength: 1 },
+                channel: { type: "string", minLength: 1 },
+                mimetype: { type: "string", minLength: 1 },
+                created: { type: "boolean" },
+                changed: { type: "boolean" },
+                bytes: { type: "integer", minimum: 0 },
+            },
+        },
+    },
+    "entry.find": {
+        scope: "workspace",
+        inputSchema: {
+            type: "object",
+            required: ["path"],
+            additionalProperties: false,
+            properties: {
+                ...TARGET_PROPS,
+                path: { type: "string", minLength: 1 },
+                pattern: { type: "string" },
+                limit: { type: "integer", minimum: 1, maximum: 1000 },
+            },
+        },
+        outputSchema: {
+            type: "object",
+            required: ["total", "truncated", "items"],
+            additionalProperties: false,
+            properties: {
+                total: { type: "integer", minimum: 0 },
+                truncated: { type: "boolean" },
+                items: { type: "array", items: { type: "object" } },
+            },
+        },
+    },
     "op.exec": {
         scope: "workspace",
         inputSchema: {
@@ -1106,6 +1158,37 @@ export const handlePlurnkAction = async (
             target: typeof params.target === "string" ? params.target : "",
             ...(typeof params.channel === "string" ? { channel: params.channel } : {}),
             ...(typeof params.offset === "number" ? { offset: params.offset } : {}),
+        });
+    }
+
+    if (kind === "entry.write") {
+        if (typeof seam.writeEntry !== "function") {
+            throw RequestError.internalError({ detail: "entry.write is not supported by this daemon." });
+        }
+        const target = await resolveActionTarget(seam, rawParams, params, false);
+        await seam.activateWorkspace?.({ workspaceId: target.workspaceId });
+        return await seam.writeEntry({
+            workspaceId: target.workspaceId,
+            ...(target.hasSession ? { sessionId: target.sessionId } : {}),
+            actor: callerActor,
+            target: typeof params.target === "string" ? params.target : "",
+            content: typeof params.content === "string" ? params.content : "",
+            ...(params.mode === "replace" || params.mode === "append" ? { mode: params.mode } : {}),
+        });
+    }
+
+    if (kind === "entry.find") {
+        if (typeof seam.findEntries !== "function") {
+            throw RequestError.internalError({ detail: "entry.find is not supported by this daemon." });
+        }
+        const target = await resolveActionTarget(seam, rawParams, params, false);
+        await seam.activateWorkspace?.({ workspaceId: target.workspaceId });
+        return await seam.findEntries({
+            workspaceId: target.workspaceId,
+            ...(target.hasSession ? { sessionId: target.sessionId } : {}),
+            path: typeof params.path === "string" ? params.path : "",
+            ...(typeof params.pattern === "string" ? { pattern: params.pattern } : {}),
+            ...(typeof params.limit === "number" ? { limit: params.limit } : {}),
         });
     }
 

@@ -1,6 +1,8 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Duplex, Readable } from "node:stream";
 import type {
+    ClientEntryFindResult,
+    ClientEntryWriteResult,
     FunctionalityPreparationActivity,
     HttpModuleSurface,
     ProviderAccounting,
@@ -335,6 +337,23 @@ export interface ApplicationPort extends HttpHost {
         readonly sessionId: number;
         readonly target: string;
     }): Promise<EntryReadResult>;
+    /** {§methods} Write or append a client-writable virtual Extended Storage entry (`session://` or `workspace:///`). */
+    writeEntry?(args: {
+        readonly workspaceId: number;
+        readonly sessionId?: number;
+        readonly actor?: string;
+        readonly target: string;
+        readonly content: string;
+        readonly mode?: "replace" | "append";
+    }): Promise<ClientEntryWriteResult>;
+    /** {§methods} Discover virtual entries across non-file URI schemes (`session://`, `workspace:///`, `plurnk:///`, `skill://`, `mcp:///`, `log:///`, `exec:///`, `ops://`). */
+    findEntries?(args: {
+        readonly workspaceId: number;
+        readonly sessionId?: number;
+        readonly path: string;
+        readonly pattern?: string;
+        readonly limit?: number;
+    }): Promise<ClientEntryFindResult>;
     forkSession(args: {
         readonly workspaceId: number;
         readonly sessionId: number;

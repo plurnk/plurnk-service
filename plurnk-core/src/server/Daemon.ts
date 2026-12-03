@@ -1780,6 +1780,14 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         return this.#reads.readEntryChannel(...args);
     }
 
+    async writeEntry(...args: Parameters<ClientOperations["writeEntry"]>): ReturnType<ClientOperations["writeEntry"]> {
+        return this.#clientOperations.writeEntry(...args);
+    }
+
+    async findEntries(...args: Parameters<ClientReads["findEntries"]>): ReturnType<ClientReads["findEntries"]> {
+        return this.#reads.findEntries(...args);
+    }
+
     async readStreams(...args: Parameters<ClientReads["readStreams"]>): ReturnType<ClientReads["readStreams"]> {
         return this.#reads.readStreams(...args);
     }

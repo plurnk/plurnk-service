@@ -2,11 +2,11 @@
 import type { Db } from "../core/Db.ts";
 import { Knob } from "@plurnk/plurnk-meta";
 import type Engine from "../core/Engine.ts";
-import { parsePath } from "@plurnk/plurnk-parser";
-import { Validator, type ApplicationStream, type ApplicationStreamChannel, type ClientEntryChannel, type EntryReadResult, type LogEntryWire } from "@plurnk/plurnk-contracts";
+import { PlurnkParser, parsePath } from "@plurnk/plurnk-parser";
+import { isRecord, Validator, type ApplicationStream, type ApplicationStreamChannel, type ClientEntryChannel, type ClientEntryFindItem, type ClientEntryFindResult, type EntryReadResult, type FindStatement, type LogEntryWire } from "@plurnk/plurnk-contracts";
 import LogEntry, { type LogEntryRow } from "./logEntry.ts";
 import ClientInput from "./client-input.ts";
-import Results from "../core/results.ts";
+import Results, { OperationFailureError } from "../core/results.ts";
 import RuntimeSession from "../core/RuntimeSession.ts";
 import type WorkspaceGate from "../core/WorkspaceGate.ts";
 import type WorkspaceResidency from "./WorkspaceResidency.ts";
@@ -285,6 +285,251 @@ export default class ClientReads {
             ? parsed.fragment ?? this.#engine.defaultChannelAt(parsed, args.workspaceId)
             : undefined;
         return this.readEntry({ ...args, ...(channel === undefined ? {} : { channel }) });
+    }
+
+    // {§methods} Virtual scheme discovery (`session://`, `workspace:///`, `plurnk:///`, `skill://`, `mcp:///`, `log:///`, `exec:///`, `ops://`).
+    async findEntries(args: {
+        workspaceId: number;
+        sessionId?: number;
+        path: string;
+        pattern?: string;
+        limit?: number;
+    }): Promise<ClientEntryFindResult> {
+        const workspaceId = ClientInput.assertId("entry.find", "workspaceId", args.workspaceId);
+        let sessionId: number;
+        if (args.sessionId === undefined) {
+            if (await this.#db.envelope_get_workspace.get({ id: workspaceId }) === undefined) {
+                throw daemonFailure(
+                    "daemon:workspace",
+                    "workspace-not-found",
+                    404,
+                    `Workspace ${workspaceId} does not exist.`,
+                    { workspaceId },
+                );
+            }
+            sessionId = await RuntimeSession.ensure(this.#db, workspaceId);
+        } else {
+            sessionId = ClientInput.assertId("entry.find", "sessionId", args.sessionId);
+            const session = await this.#db.envelope_get_session_by_id.get<{ workspace_id: number }>({ id: sessionId });
+            if (session === undefined) {
+                throw daemonFailure(
+                    "daemon:session",
+                    "session-not-found",
+                    404,
+                    `Session ${sessionId} does not exist.`,
+                    { sessionId },
+                );
+            }
+            if (session.workspace_id !== workspaceId) {
+                throw daemonFailure(
+                    "daemon:session",
+                    "workspace-mismatch",
+                    409,
+                    `Session ${sessionId} does not belong to workspace ${workspaceId}.`,
+                    {
+                        sessionId,
+                        workspaceId,
+                        actualWorkspaceId: session.workspace_id,
+                        retryable: false,
+                    },
+                );
+            }
+        }
+        if (typeof args.path !== "string" || args.path.trim().length === 0) {
+            throw daemonFailure(
+                "daemon:input",
+                "path-invalid",
+                400,
+                "path must be a non-empty virtual entry URI or glob.",
+                {
+                    context: "entry.find",
+                    field: "path",
+                    stage: "input-validation",
+                    recovery: "Provide a virtual entry URI or glob such as session://<name>/** or workspace:///**.",
+                    retryable: false,
+                },
+            );
+        }
+        if (args.pattern !== undefined && typeof args.pattern !== "string") {
+            throw daemonFailure(
+                "daemon:input",
+                "pattern-invalid",
+                400,
+                "pattern must be a string.",
+                { context: "entry.find", field: "pattern", stage: "input-validation", retryable: false },
+            );
+        }
+        let effectiveLimit = 200;
+        if (args.limit !== undefined) {
+            if (!Number.isSafeInteger(args.limit) || args.limit < 1 || args.limit > 1000) {
+                throw daemonFailure(
+                    "daemon:input",
+                    "limit-invalid",
+                    400,
+                    "limit must be an integer between 1 and 1000.",
+                    { context: "entry.find", field: "limit", stage: "input-validation", retryable: false },
+                );
+            }
+            effectiveLimit = args.limit;
+        }
+        let parsed;
+        try {
+            parsed = parsePath(args.path);
+        } catch {
+            parsed = null;
+        }
+        if (parsed === null || parsed.kind !== "url" || parsed.scheme === "file") {
+            throw daemonFailure(
+                "daemon:entry",
+                "scheme-not-supported",
+                400,
+                `Target '${args.path}' is not a virtual entry URI.`,
+                {
+                    path: args.path,
+                    stage: "entry-find",
+                    recovery: "Use workspace.files.list for project files, or a virtual scheme URI such as session://<name>/** or workspace:///**.",
+                    retryable: false,
+                },
+            );
+        }
+        if (parsed.username !== null || parsed.password !== null) {
+            throw daemonFailure(
+                "daemon:entry",
+                "userinfo-not-allowed",
+                400,
+                "Entry target URL userinfo is not allowed.",
+                { stage: "entry-find", recovery: "Remove credentials from the entry URL.", retryable: false },
+            );
+        }
+        const requiresResidency = parsed.scheme !== "session";
+        const releaseCapabilities = requiresResidency
+            ? await this.#residency.acquire(workspaceId)
+            : () => {};
+        let releaseWorkspace: (() => void) | undefined;
+        try {
+            releaseWorkspace = await this.#workspaceGate.acquireTurn(workspaceId, sessionId);
+            if (requiresResidency) {
+                await this.#residency.reconcile(workspaceId);
+            }
+            const lowered = PlurnkParser.lowerToolCall("plurnk", "find", {
+                path: args.path,
+                range: `1,${effectiveLimit}`,
+                ...(args.pattern !== undefined && args.pattern.length > 0 ? { pattern: args.pattern } : {}),
+            });
+            const loweredError = lowered.items.find(
+                (i): i is Extract<typeof i, { kind: "error" }> => i.kind === "error" && i.error.severity === "error",
+            );
+            const loweredStmt = lowered.items.find(
+                (i): i is Extract<typeof i, { kind: "statement" }> =>
+                    i.kind === "statement" && i.statement.op === "find",
+            );
+            if (loweredError !== undefined || loweredStmt === undefined || loweredStmt.statement.op !== "find") {
+                throw daemonFailure(
+                    "daemon:input",
+                    "pattern-invalid",
+                    400,
+                    loweredError?.error.message ?? "Invalid entry.find query.",
+                    { context: "entry.find", stage: "input-validation", retryable: false },
+                );
+            }
+            const statement: FindStatement = loweredStmt.statement;
+            const found = await this.#engine.findClientEntries({ statement, workspaceId, sessionId });
+            if (found.status >= 400) {
+                throw new OperationFailureError(Results.assert(found));
+            }
+            if (found.status === 204) {
+                return Validator.assertClientEntryFindResult({ total: 0, truncated: false, items: [] });
+            }
+            const rawResults: unknown[] = Array.isArray(found.results) ? found.results : [];
+            const items: ClientEntryFindItem[] = [];
+            let locationMode = false;
+            for (const rawItem of rawResults) {
+                if (Array.isArray(rawItem)) {
+                    const head: unknown = rawItem[0];
+                    if (!isRecord(head) || typeof head.path !== "string") continue;
+                    const headPath = head.path;
+                    if ("items" in head) {
+                        items.push({
+                            uri: headPath,
+                            mimetype: null,
+                            weight: typeof head.weight === "number" ? head.weight : 0,
+                            channels: [],
+                        });
+                        continue;
+                    }
+                    const rest = rawItem.slice(1).filter(isRecord);
+                    const channels = rest
+                        .map((ch) => (typeof ch.path === "string" ? ch.path : ""))
+                        .filter((p) => p.length > 0)
+                        .map((p) => {
+                            const idx = p.indexOf("#");
+                            return idx >= 0 ? p.slice(idx + 1) : p;
+                        });
+                    const weight = [head, ...rest].reduce(
+                        (sum, ch) => sum + (typeof ch.weight === "number" ? ch.weight : 0),
+                        0,
+                    );
+                    items.push({
+                        uri: headPath,
+                        mimetype: typeof head.mimetype === "string" ? head.mimetype : null,
+                        weight,
+                        ...(typeof head.lines === "number" ? { lines: head.lines } : {}),
+                        ...(typeof head.aside === "string" ? { aside: head.aside } : {}),
+                        ...(typeof head.matchLocationCount === "number" ? { matchCount: head.matchLocationCount } : {}),
+                        channels,
+                    });
+                } else if (isRecord(rawItem)) {
+                    locationMode = true;
+                }
+            }
+            if (locationMode && items.length === 0) {
+                const authority = parsed.hostname ?? "";
+                const pathname = parsed.pathname === "/" ? "" : (parsed.pathname ?? "");
+                const canonicalUri = renderAddress({ scheme: parsed.scheme, authority, pathname });
+                const entryRow = await this.#db.entry_read_lookup.get<{ id: number }>({
+                    workspace_id: workspaceId,
+                    scheme: parsed.scheme,
+                    authority,
+                    pathname,
+                });
+                const channelRows = entryRow === undefined
+                    ? []
+                    : await this.#db.entry_read_channels.all<ChannelRow>({ entry_id: entryRow.id });
+                const defaultCh = this.#engine.defaultChannelAt(parsed, workspaceId) ?? "body";
+                const primary = channelRows.find((r) => r.name === defaultCh) ?? channelRows[0];
+                const siblingNames = channelRows
+                    .map((r) => r.name)
+                    .filter((name) => name.length > 0 && name !== (primary?.name ?? defaultCh));
+                const weight = channelRows.reduce((sum, r) => sum + r.weight, 0);
+                const matchCount = typeof found.matchLocationCount === "number"
+                    ? found.matchLocationCount
+                    : rawResults.length;
+                items.push({
+                    uri: canonicalUri,
+                    mimetype: primary?.mimetype ?? null,
+                    weight,
+                    ...(primary !== undefined
+                        ? { lines: primary.content.length === 0 ? 0 : primary.content.split(/\r\n|\r|\n/u).length }
+                        : {}),
+                    matchCount,
+                    channels: siblingNames,
+                });
+            }
+            const range = isRecord(found.range) ? found.range : null;
+            const total = locationMode
+                ? items.length
+                : typeof range?.total === "number"
+                    ? range.total
+                    : items.length;
+            const returnedEnd = Array.isArray(range?.returned) && typeof range.returned[1] === "number"
+                ? range.returned[1]
+                : items.length;
+            const truncated = !locationMode && returnedEnd < total;
+            return Validator.assertClientEntryFindResult({ total, truncated, items });
+        } finally {
+            releaseWorkspace?.();
+            releaseCapabilities();
+        }
     }
 
     // {§scheme-address} {§text-region} A representation core computes, read as a stored entry is: every

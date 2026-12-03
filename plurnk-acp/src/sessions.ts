@@ -365,6 +365,17 @@ export const applySystemPrompt = async (
     if (existing.status === 200 && existing.entry?.channels.body?.content === body) {
         return;
     }
+    if (typeof seam.writeEntry === "function") {
+        await seam.writeEntry({
+            workspaceId,
+            sessionId,
+            actor: OWNER_ADDRESS,
+            target: targetUri,
+            content: body,
+            mode: "replace",
+        });
+        return;
+    }
     await seam.ensureRuntimeSession(workspaceId);
     await seam.dispatchClientAction({
         workspaceId,
