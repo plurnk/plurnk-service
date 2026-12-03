@@ -46,6 +46,7 @@ export default class HostPaths {
     readonly globalSkillsDir: string;
     readonly userSystemdUnitFile: string;
     readonly systemSystemdUnitFile: string;
+    readonly userLaunchdAgentFile: string;
 
     readonly #explicitHome: boolean;
 
@@ -132,6 +133,7 @@ export default class HostPaths {
         ]);
         this.userSystemdUnitFile = join(this.configHome, "systemd", "user", "plurnk.service");
         this.systemSystemdUnitFile = "/etc/systemd/system/plurnk.service";
+        this.userLaunchdAgentFile = join(this.home, "Library", "LaunchAgents", "plurnk.plist");
     }
 
     // {§share}: command defaults use the same host path authority as the daemon.

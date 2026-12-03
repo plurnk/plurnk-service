@@ -2,7 +2,7 @@
 
 ## Summary
 
-Environment cascade (`.env`), XDG discovery paths, workspace Functionality families, proposal policy, `plurnk-service` CLI, `systemd`/`nginx` templates, and database durability.
+Environment cascade (`.env`), XDG discovery paths, workspace Functionality families, proposal policy, `plurnk-service` CLI, `systemd`/`launchd`/`nginx` templates, and database durability.
 
 ## Precedence and reload
 
@@ -46,10 +46,10 @@ Only `AGENTS.md` and `AGENTS.local.md` at the paths above load into `system-poli
 
 | Surface | Behavior |
 | --- | --- |
-| `plurnk-service config` | Daemon status from the database lock (PID, ACP/`/health` URLs, auth posture, live model route, overrides, and `restartRequired` notices), systemd unit scope, and template paths. |
+| `plurnk-service config` | Daemon status from the database lock (PID, ACP/`/health` URLs, auth posture, live model route, overrides, and `restartRequired` notices), `systemd`/`launchd` supervision state, and template paths. |
 | `plurnk-service config show [--json]` | Every resolved key, redacted effective value, and winning source layer. |
 | `plurnk-service config defaults` | Commented `.env.defaults` catalog across all installed `@plurnk/*` packages. |
 | `plurnk-service config check` | Offline validation of settings, configured route credentials, env/dotenv credential drift, and undeclared `PLURNK_*` keys. |
 | `plurnk-service migrate` / `start` / `reload` / `stop` | Schema migration, foreground daemon start, hot-reload of `.env` layers, and graceful shutdown. |
-| Templates | `skill://plurnk/configuration/plurnk.service` (`~/.config/systemd/user/plurnk.service`, reading `0600` `~/.config/environment.d/*.conf`), `skill://plurnk/configuration/plurnk.socket` (systemd socket activation for scale-to-zero idle hibernation via `PLURNK_SERVICE_IDLE_EXIT_SEC` and `GET /quiescence`), and `skill://plurnk/configuration/plurnk.nginx.conf` (TLS reverse proxy forwarding to `127.0.0.1:1066`, composable with edge proxy auth or `PLURNK_AUTH_ISSUER`; `/health` and `/healthz` return `200` `{"status":"pass"}` when ready, `503` while starting). |
+| Templates | `skill://plurnk/configuration/plurnk.service` (`~/.config/systemd/user/plurnk.service`, reading `0600` `~/.config/environment.d/*.conf`), `skill://plurnk/configuration/plurnk.socket` (systemd socket activation for scale-to-zero idle hibernation via `PLURNK_SERVICE_IDLE_EXIT_SEC` and `GET /quiescence`), `skill://plurnk/configuration/plurnk.plist` (`~/Library/LaunchAgents/plurnk.plist` macOS `launchd` user agent), and `skill://plurnk/configuration/plurnk.nginx.conf` (TLS reverse proxy forwarding to `127.0.0.1:1066`, composable with edge proxy auth or `PLURNK_AUTH_ISSUER`; `/health` and `/healthz` return `200` `{"status":"pass"}` when ready, `503` while starting). |
 | Backup & retention | SQLite `VACUUM INTO '<backup.db>'` writes a consistent snapshot while running or stopped. `PLURNK_SERVICE_SQLITE_SYNCHRONOUS` sets WAL sync mode; `PLURNK_SERVICE_RETAIN_*` bounds historical packet/response payload retention while keeping messages, receipts, and referenced attachments; `plurnk-service share` exports read-only forensic digests while `plurnk.db` holds durable state. |

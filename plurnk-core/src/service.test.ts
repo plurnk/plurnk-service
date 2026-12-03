@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import HostPaths from "./core/HostPaths.ts";
 import OperatorConfig from "./core/OperatorConfig.ts";
+import Paths from "./Paths.ts";
 import Service from "./service.ts";
 
 describe("Service config and credential diagnostics", () => {
@@ -69,6 +70,50 @@ describe("Service config and credential diagnostics", () => {
             probe: () => null,
         });
         assert.deepEqual(Service.formatSystemdLines(neither, null), ["systemd: no unit installed"]);
+    });
+
+    test("{§installation} {§operator-config-precedence} macOS launchd user agent inspection and packaged plurnk.plist template", async () => {
+        const agentPath = "/Users/tay/Library/LaunchAgents/plurnk.plist";
+
+        const runningOwner = Service.inspectLaunchdAgent({
+            agentPath,
+            daemonPid: 9120,
+            exists: (path) => path === agentPath,
+            probe: () => ({ state: "running", pid: 9120 }),
+        });
+        assert.equal(
+            Service.formatLaunchdLine(runningOwner, 9120),
+            `launchd user agent: ${agentPath} (running, pid 9120, owns daemon)`,
+        );
+
+        const nonOwner = Service.inspectLaunchdAgent({
+            agentPath,
+            daemonPid: 9120,
+            exists: (path) => path === agentPath,
+            probe: () => ({ state: "not running" }),
+        });
+        assert.equal(
+            Service.formatLaunchdLine(nonOwner, 9120),
+            `launchd user agent: ${agentPath} (not running, does not own daemon)`,
+        );
+
+        const absent = Service.inspectLaunchdAgent({
+            agentPath,
+            daemonPid: null,
+            exists: () => false,
+            probe: () => null,
+        });
+        assert.equal(Service.formatLaunchdLine(absent, null), "launchd: no user agent installed");
+
+        const hostPaths = new HostPaths({ home: "/Users/tay" });
+        assert.equal(hostPaths.userLaunchdAgentFile, agentPath);
+
+        const plist = await readFile(Paths.launchdAgent, "utf8");
+        assert.match(plist, /^<\?xml version="1\.0" encoding="UTF-8"\?>/u);
+        assert.match(plist, /<!DOCTYPE plist PUBLIC "-\/\/Apple\/\/DTD PLIST 1\.0\/\/EN"/u);
+        assert.match(plist, /<key>Label<\/key>\s*<string>plurnk<\/string>/u);
+        assert.match(plist, /<string>plurnk-service<\/string>\s*<string>start<\/string>/u);
+        assert.match(plist, /<key>SuccessfulExit<\/key>\s*<false\/>/u);
     });
 
     test("{§installation} {§operator-config-precedence} assertRouteReady names missing provider credentials and passes when present", () => {

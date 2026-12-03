@@ -222,7 +222,7 @@ const signInAtIssuer = async (h: ReturnType<typeof harness>, alias: string): Pro
 // {§oauth-continuation} A pre-registered client signing in to a server that never challenges its
 // catalog and publishes no OAuth metadata, at the issuer its definition names.
 const issuerSignIn = async (t: TestContext, authorizationParams?: Readonly<Record<string, string>>) => {
-    const client = { id: "plurnk-desktop", secret: "fixture-secret" };
+    const client = { id: "plurnk-client", secret: "fixture-secret" };
     const servers = await serveIssuerOAuth(t, httpHandler(), client);
     const definition: McpServerDefinition = {
         ...httpServer("calendar", servers.resource),
@@ -249,7 +249,7 @@ test("{§oauth-continuation} a sign-in starts at the configured issuer and carri
         assert.equal(url.origin, issuer, "discovery started at the issuer, not the resource");
         assert.equal(url.searchParams.get("access_type"), "offline");
         assert.equal(url.searchParams.get("prompt"), "consent");
-        assert.equal(url.searchParams.get("client_id"), "plurnk-desktop");
+        assert.equal(url.searchParams.get("client_id"), "plurnk-client");
         assert.equal(url.searchParams.get("scope"), "calendar.readonly");
         assert.equal(authorizations.length, 1);
         expire();
@@ -272,7 +272,7 @@ test("{§oauth-continuation} without offline access the lapsed grant awaits a fr
 });
 
 test("{§oauth-continuation} a server that publishes no OAuth metadata, with no issuer named, cannot begin a sign-in", async (t) => {
-    const client = { id: "plurnk-desktop", secret: "fixture-secret" };
+    const client = { id: "plurnk-client", secret: "fixture-secret" };
     const servers = await serveIssuerOAuth(t, httpHandler(), client);
     const definition = httpServer("calendar", servers.resource);
     const h = harness();
@@ -926,7 +926,7 @@ for (const authorize of [false, true]) test(`{§oauth-continuation} a fresh modu
 });
 
 test("{§oauth-continuation} refresh token rotation persists across module restarts and forget refuses active requests", async (t) => {
-    const client = { id: "plurnk-desktop", secret: "fixture-secret" };
+    const client = { id: "plurnk-client", secret: "fixture-secret" };
     let gateTool: PromiseWithResolvers<void> | null = null;
     let toolStarted: PromiseWithResolvers<void> | null = null;
     const handler = createMcpHandler(() => {
