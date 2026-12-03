@@ -225,18 +225,39 @@ describe("{§acp-daemon-client} plurnk-acp Module", { concurrency: true }, () =>
                                     mimeType: "audio/wav",
                                     data: Buffer.from("wav-bytes").toString("base64"),
                                 },
+                                {
+                                    type: "audio",
+                                    mimeType: "audio/ogg; codecs=opus",
+                                    data: Buffer.from("ogg-bytes").toString("base64"),
+                                    _meta: {
+                                        plurnk: {
+                                            name: "voice-note",
+                                            uri: "telegram:///media/99/voice",
+                                        },
+                                    },
+                                },
+                                {
+                                    type: "image",
+                                    mimeType: "image/jpeg",
+                                    data: Buffer.from("jpeg-bytes").toString("base64"),
+                                },
                             ],
                         });
                         await session.readTextUntilIdle();
                         assert.deepEqual(capturedRunLoop?.openPaths, ["/workspace/alpha/README.md"]);
-                        assert.equal(capturedRunLoop?.attachments?.length, 3);
+                        assert.equal(capturedRunLoop?.attachments?.length, 5);
                         assert.equal(capturedRunLoop?.attachments?.[0]?.name, "note.txt");
                         assert.equal(capturedRunLoop?.attachments?.[0]?.target, "mem:///note.txt");
                         assert.equal(capturedRunLoop?.attachments?.[1]?.name, "diagram.png");
                         assert.equal(capturedRunLoop?.attachments?.[1]?.target, "file:///workspace/alpha/diagram.png");
                         assert.equal(capturedRunLoop?.attachments?.[1]?.mediaType, "image/png");
-                        assert.equal(capturedRunLoop?.attachments?.[2]?.name, "audio");
+                        assert.equal(capturedRunLoop?.attachments?.[2]?.name, "audio.wav");
                         assert.equal(capturedRunLoop?.attachments?.[2]?.mediaType, "audio/wav");
+                        assert.equal(capturedRunLoop?.attachments?.[3]?.name, "voice-note.ogg");
+                        assert.equal(capturedRunLoop?.attachments?.[3]?.target, "telegram:///media/99/voice");
+                        assert.equal(capturedRunLoop?.attachments?.[3]?.mediaType, "audio/ogg; codecs=opus");
+                        assert.equal(capturedRunLoop?.attachments?.[4]?.name, "image.jpg");
+                        assert.equal(capturedRunLoop?.attachments?.[4]?.mediaType, "image/jpeg");
 
                         const origListActions = h.port.listModuleActions.bind(h.port);
                         const origInvokeAction = h.port.invokeModuleAction.bind(h.port);
