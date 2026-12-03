@@ -86,7 +86,7 @@
                     "maximum": 9007199254740991
                 },
                 "state": {
-                    "enum": ["static", "active", "closed", "errored"]
+                    "enum": ["static", "active", "passive", "closed", "errored"]
                 }
             }
         }
