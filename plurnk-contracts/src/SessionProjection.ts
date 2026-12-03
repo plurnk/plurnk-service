@@ -80,14 +80,21 @@ export const parseSessionConfigOptions = (rawConfigOptions: unknown): ParsedSess
 
     if (Array.isArray(rawConfigOptions)) {
         for (const item of rawConfigOptions) {
-            if (!isRecord(item) || typeof item.id !== "string") continue;
+            if (!isRecord(item)) continue;
+            const rawId =
+                typeof item.configId === "string"
+                    ? item.configId
+                    : typeof item.id === "string"
+                      ? item.id
+                      : null;
+            if (rawId === null || rawId.length === 0) continue;
             const currentValue =
                 typeof item.currentValue === "string" || typeof item.currentValue === "boolean"
                     ? item.currentValue
                     : "";
             const parsed: ParsedConfigOption = {
-                id: item.id,
-                name: typeof item.name === "string" ? item.name : item.id,
+                id: rawId,
+                name: typeof item.name === "string" ? item.name : rawId,
                 ...(typeof item.category === "string" ? { category: item.category } : {}),
                 currentValue,
                 options: flattenConfigSelectOptions(item.options),

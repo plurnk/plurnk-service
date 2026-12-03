@@ -323,8 +323,8 @@ Executors remain session-agnostic (`ExecArgs` carries no session identity).
 
 | Concern | Authority |
 | --- | --- |
-| Workspaces, sessions, loops, turns, logs | SQLite via core's lifecycle and persistence contracts. |
-| Project bytes and Git membership | Project filesystem and Git repository; database entries hold the agent-visible projection. |
+| Workspaces, sessions, loops, turns, logs | SQLite via core's lifecycle, workspace-horizon ({§workspace-horizon}), and persistence contracts. |
+| Project bytes and Git membership | Project filesystem, Git repository, and collaborative `WorkspaceFiles` ({§workspace-files}); database entries hold the agent-visible projection and `StorageAccounting` tracks physical quota occupancy ({§storage-quota}). |
 | Active session drains, wakes, cancellation | Process-local `DrainSupervisor`, per-workspace `WorkspaceAdmission`, and on-demand `SessionProcess` actors reconciled against SQLite ({§session-loop-lifecycle}, {§session-causal-admission}). |
 | Session model, effort, and spawn model | `SessionModels` ({§session-model-selection}). |
 | Composed modules and HTTP mounts | `DaemonModules` ({§module-lifecycle}, {§module-contract}). |

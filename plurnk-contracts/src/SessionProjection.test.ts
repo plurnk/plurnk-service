@@ -70,6 +70,16 @@ test("{§client-config-options} flattens grouped ACPv2 SessionConfigSelectGroup 
     assert.equal(parsed.mode?.currentValue, "review");
     assert.equal(parsed.persona?.currentValue, "reviewer");
     assert.equal(parsed.familyToggles.length, 1);
+    const wireShaped = parseSessionConfigOptions([
+        { configId: "thought_level", currentValue: "medium", options: [{ value: "low" }, { value: "medium" }] },
+        { configId: "mcp:gitea", currentValue: false, options: [] },
+    ]);
+    assert.equal(wireShaped.thoughtLevel?.currentValue, "medium");
+    assert.deepEqual(wireShaped.thoughtLevel?.options, [
+        { value: "low", name: "low" },
+        { value: "medium", name: "medium" },
+    ]);
+    assert.equal(wireShaped.familyToggles[0]?.id, "mcp:gitea");
     assert.deepEqual(flattenConfigSelectOptions(null), []);
 
     const candidates = [

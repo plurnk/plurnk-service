@@ -4,7 +4,7 @@ Plurnk separates homomorphic Watch state replication (`GET /notifications`) from
 
 ```mermaid
 flowchart LR
-    Core["Core Engine & SessionOverview"] -->|"snapshot + subscribeToEvents<br/>19 compact Watch events"| SSE["GET /notifications[/&lt;workspace&gt;[/&lt;session&gt;]]"]
+    Core["Core Engine & SessionOverview"] -->|"snapshot + subscribeToEvents<br/>22 compact Watch events"| SSE["GET /notifications[/&lt;workspace&gt;[/&lt;session&gt;]]"]
     Core -->|"subscribeToEvents"| ACP["/acp (ACP v2)"]
     Core -->|"subscribeToEvents"| MCP["/mcp (MCP 2026-07-28 subscriptions/listen & 2025-06-18 resources/subscribe)"]
     Core -->|"subscribeToRuntimeStream<br/>log/entry, sub-turn chunks & telemetry"| ACP
@@ -40,7 +40,10 @@ Every `data:` payload conforms to `@plurnk/plurnk-contracts/schema/DaemonNotific
 | Workspace | `workspace/created` | `<id>` | `null` | `{ id, name, projectRoot, projectLabel }` |
 | Workspace | `workspace/renamed` | `<id>` | `null` | `{ id, name }` |
 | Workspace | `workspace/archived` | `<id>` | `null` | `{ id, archivedAt }` |
-| Config | `config/changed` | `<id> \| null` | `null` | `{ workspaceId, scope: "service" \| "workspace", key }` |
+| Workspace | `workspace/deleted` | `<id>` | `null` | `{ id }` |
+| Workspace | `workspace/file-changed` | `<id>` | `null` | `{ workspaceId, paths, source: "client" \| "model" \| "external", event: "create" \| "write" \| "move" \| "delete" \| "untrack" }` |
+| Storage | `storage/changed` | `null` | `null` | `{ state, scope, quotaBytes, pressureThreshold, headroomBytes, usedBytes, percent, reclaimableBytes, breakdown, measuredAt }` |
+| Config | `config/changed` | `<id> \| null` | `<id> \| null` | `{ workspaceId, sessionId?, scope: "service" \| "workspace" \| "session", key }` |
 | Functionality | `functionality/changed` | `<id> \| null` | `<id> \| null` | `{ workspaceId, sessionId, family }` (`personas`, `members`, `env`, `skills`, `schedule`, `mcp`) |
 | Session | `session/created` | `<id>` | `<id>` | `{ id, workspaceId, workspaceName, projectRoot, projectLabel, name, parentSessionId, origin, kind, lifecycle, persona? }` |
 | Session | `session/archived` | `<id>` | `<id>` | `{ id, sessionIds, archivedAt }` |
