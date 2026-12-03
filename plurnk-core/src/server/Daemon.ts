@@ -181,6 +181,10 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         return Knob.integer("PLURNK_SERVICE_IDLE_EXIT_SEC", 0);
     }
 
+    static passiveIdleExitSeconds(): number {
+        return Knob.integer("PLURNK_SERVICE_PASSIVE_IDLE_EXIT_SEC", 0);
+    }
+
     static idleScheduleMode(): "hold" | "delegate" {
         return Knob.choice("PLURNK_SERVICE_IDLE_SCHEDULE_MODE", ["hold", "delegate"] as const);
     }
@@ -191,6 +195,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
 
     static validateIdleConfiguration(): void {
         Daemon.idleExitSeconds();
+        Daemon.passiveIdleExitSeconds();
         Daemon.idleScheduleMode();
         Daemon.idleScheduleHorizonSeconds();
     }

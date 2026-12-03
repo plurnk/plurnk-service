@@ -35,6 +35,7 @@ describe("Daemon.service-quiescence", () => {
     test("{§operator-config-precedence} {§service-quiescence}: idle hibernation knobs are host-only confinement keys", () => {
         for (const key of [
             "PLURNK_SERVICE_IDLE_EXIT_SEC",
+            "PLURNK_SERVICE_PASSIVE_IDLE_EXIT_SEC",
             "PLURNK_SERVICE_IDLE_SCHEDULE_MODE",
             "PLURNK_SERVICE_IDLE_SCHEDULE_HORIZON_SEC",
         ]) {
@@ -402,7 +403,8 @@ def spawn_daemon():
     env["PLURNK_PORT"] = str(port)
     env["PLURNK_AUTH_ISSUER"] = ""
     env["PLURNK_MODEL"] = ""
-    env["PLURNK_SERVICE_IDLE_EXIT_SEC"] = "1"
+    env["PLURNK_SERVICE_IDLE_EXIT_SEC"] = "30"
+    env["PLURNK_SERVICE_PASSIVE_IDLE_EXIT_SEC"] = "1"
     env["PLURNK_SERVICE_SQLITE_WORKER"] = "0"
     env["PLURNK_SERVICE_SQLITE_READERS"] = "0"
     env["LISTEN_FDS"] = "1"
@@ -447,11 +449,11 @@ with urllib.request.urlopen(f"http://127.0.0.1:{port}/quiescence", timeout=10) a
     q1 = json.loads(r.read().decode("utf-8"))
 assert q1["idle"] is True, q1
 
-rc1 = d1.wait(timeout=15)
+rc1 = d1.wait(timeout=10)
 sse_thread.join(timeout=5)
 err1 = d1.stderr.read()
-assert rc1 == 0, f"expected exit 0, got {rc1}: {err1}"
-assert "hibernating" in err1, err1
+assert rc1 == 0, f"expected exit 0 under passive cold-wake linger, got {rc1}: {err1}"
+assert "idle for 1s" in err1 and "hibernating" in err1, err1
 joined_sse = "".join(sse_frames)
 assert "event: service/hibernating\\n" in joined_sse, f"missing service/hibernating in SSE: {joined_sse!r}"
 
@@ -482,6 +484,15 @@ assert f"acp=http://127.0.0.1:{port}/acp" in ready2, ready2
 t.join(timeout=15)
 assert len(wake_box) == 1 and wake_box[0]["idle"] is True, wake_box
 
+# Send one non-passive ACP RPC to upgrade incarnation 2 from PASSIVE_IDLE_EXIT_SEC=1s to IDLE_EXIT_SEC=30s!
+acp_body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 2, "clientCapabilities": {}}}).encode("utf-8")
+acp_req = urllib.request.Request(f"http://127.0.0.1:{port}/acp", data=acp_body, headers={"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}, method="POST")
+with urllib.request.urlopen(acp_req, timeout=10) as r_acp:
+    assert r_acp.status == 200
+
+time.sleep(1.8)
+assert d2.poll() is None, "active traffic must upgrade incarnation 2 from 1s passive linger to 30s active idle timer"
+d2.terminate()
 rc2 = d2.wait(timeout=15)
 assert rc2 == 0
 sock.close()
