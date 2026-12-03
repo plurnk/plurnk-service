@@ -322,7 +322,7 @@ export interface ApplicationPort extends HttpHost {
     } | null;
     readEntry(args: {
         readonly workspaceId: number;
-        readonly sessionId: number;
+        readonly sessionId?: number;
         readonly target: string;
         readonly channel?: string;
         readonly offset?: number;
@@ -463,7 +463,6 @@ export interface ApplicationPort extends HttpHost {
         readonly workspaceId: number;
         readonly path: string;
         readonly stream: AsyncIterable<Uint8Array>;
-        readonly contentType?: string;
         readonly expectedHash?: string;
         readonly createOnly?: boolean;
         readonly signal?: AbortSignal;

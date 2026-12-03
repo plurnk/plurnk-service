@@ -152,24 +152,11 @@ export type WorkspaceArchivedNotification = ApplicationWorkspaceArchiving;
 
 export type WorkspaceDeletedNotification = ApplicationWorkspaceDeletion;
 
-export type WorkspaceFileChangeSource = "model" | "client" | "external";
-export type WorkspaceFileChangeEvent = "write" | "move" | "delete" | "untrack";
+export type WorkspaceFileChangedNotification = Extract<DaemonNotificationEnvelope, { readonly event: "workspace/file-changed" }>["data"];
+export type WorkspaceFileChangeSource = WorkspaceFileChangedNotification["source"];
+export type WorkspaceFileChangeEvent = WorkspaceFileChangedNotification["event"];
 
-export interface WorkspaceFileChangedNotification {
-    readonly workspaceId: number;
-    readonly paths: readonly string[];
-    readonly source: WorkspaceFileChangeSource;
-    readonly event: WorkspaceFileChangeEvent;
-}
-
-export interface StorageChangedNotification {
-    readonly state: "unlimited" | "normal" | "pressure" | "exceeded";
-    readonly usedBytes: number;
-    readonly quotaBytes: number | null;
-    readonly percent: number | null;
-    readonly reclaimableBytes: number;
-    readonly workspaceId?: number | null;
-}
+export type StorageChangedNotification = Extract<DaemonNotificationEnvelope, { readonly event: "storage/changed" }>["data"];
 
 export interface WorkspacePreparationNotification {
     readonly workspaceId: number;

@@ -1474,6 +1474,9 @@ test("{§workspace-files} WorkspaceFile* and workspace/file-changed schemas vali
     };
     assert.equal(Validator.assertWorkspaceFilesListResult(list), list);
     assert.throws(() => Validator.assertWorkspaceFilesListResult({ ...list, projectRootKind: "virtual" }), TypeError);
+    assert.throws(() => Validator.assertWorkspaceFilesListResult({ ...list, total: 2 }), TypeError, "omitting nextOffset before total fails");
+    assert.throws(() => Validator.assertWorkspaceFilesListResult({ ...list, nextOffset: 1 }), TypeError, "nextOffset at total fails");
+    assert.equal(Validator.assertWorkspaceFilesListResult({ ...list, total: 2, nextOffset: 1 }).nextOffset, 1);
 
     const read = { path: "docs/bylaws.md", mimetype: "text/markdown", sizeBytes: 12, writable: true, revision: rev, content: "# Bylaws\n" };
     assert.equal(Validator.assertWorkspaceFileReadResult(read), read);

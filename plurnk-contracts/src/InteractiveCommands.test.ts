@@ -192,6 +192,10 @@ test("{§contract-representations} {§client-interactive-commands} completeInter
         ["none", "reviewer"],
     );
     assert.deepEqual(
+        completeInteractiveCommand("/storage ", snapshot).suggestions.map((s) => s.value),
+        ["status", "reclaim"],
+    );
+    assert.deepEqual(
         completeInteractiveCommand("Check $tr", snapshot).suggestions.map((s) => s.value),
         ["$triage"],
     );
