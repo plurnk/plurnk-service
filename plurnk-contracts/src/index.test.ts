@@ -63,6 +63,7 @@ test("{§whitespace-contract} the package root exposes exactly the supported run
         "expandLearnCommand",
         "extractActor",
         "extractExteriorActorId",
+        "extractMessageId",
         "extractScheduleProblem",
         "flattenConfigSelectOptions",
         "formatExteriorActorInput",
