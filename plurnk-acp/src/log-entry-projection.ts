@@ -85,7 +85,7 @@ export const normalizeActorTarget = (raw: string): string => {
     return parsed?.id ?? trimmed;
 };
 
-export const rowMatchesActor = (row: LogEntryWire, targetActor: string): boolean => {
+const rowMatchesActor = (row: LogEntryWire, targetActor: string): boolean => {
     if ("inherited_history" in row && row.inherited_history === 1) return false;
     const attrs = attrRecord(row.attrs);
     if (isRecord(attrs.actor) && (attrs.actor.id === targetActor || attrs.actor.handle === targetActor)) {
