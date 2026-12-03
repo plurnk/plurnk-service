@@ -99,7 +99,7 @@ RETURNING id;
 DELETE FROM workspaces
 WHERE id = $workspace_id
   AND NOT EXISTS (SELECT 1 FROM sessions WHERE workspace_id = $workspace_id)
-RETURNING id, project_root;
+RETURNING id, name, project_root;
 
 -- PREP: place_session_mark
 SELECT archived_at, origin, title FROM sessions WHERE id = $session_id AND workspace_id = $workspace_id;

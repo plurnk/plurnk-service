@@ -414,9 +414,10 @@
         "WorkspaceDeleted": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["id", "deletedFiles", "reclaimedBytes"],
+            "required": ["id", "name", "deletedFiles", "reclaimedBytes"],
             "properties": {
                 "id": { "type": "integer", "minimum": 1 },
+                "name": { "type": "string", "minLength": 1 },
                 "deletedFiles": { "type": "boolean" },
                 "reclaimedBytes": { "type": "integer", "minimum": 0 }
             }

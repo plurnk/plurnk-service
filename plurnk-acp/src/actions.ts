@@ -323,10 +323,11 @@ const BUILTIN_ACTIONS: Readonly<
         },
         outputSchema: {
             type: "object",
-            required: ["id", "deletedFiles", "reclaimedBytes"],
+            required: ["id", "name", "deletedFiles", "reclaimedBytes"],
             additionalProperties: false,
             properties: {
                 id: { type: "integer" },
+                name: { type: "string" },
                 deletedFiles: { type: "boolean" },
                 reclaimedBytes: { type: "integer", minimum: 0 },
             },

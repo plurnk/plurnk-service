@@ -1530,8 +1530,9 @@ describe("{§acp-action-binding} plurnk-acp actions & options", { concurrency: t
             });
             h.port.deleteWorkspace = async (args) => {
                 deletedWorkspaces.push(args);
-                h.port.emitEvent(null, "workspace/deleted", { id: args.workspaceId, deletedFiles: args.deleteFiles ?? false, reclaimedBytes: 4096 });
-                return { id: args.workspaceId, deletedFiles: args.deleteFiles ?? false, reclaimedBytes: 4096 };
+                const payload = { id: args.workspaceId, name: "alpha", deletedFiles: args.deleteFiles ?? false, reclaimedBytes: 4096 };
+                h.port.emitEvent(null, "workspace/deleted", payload);
+                return payload;
             };
 
             const chunks: string[] = [];
@@ -1586,14 +1587,14 @@ describe("{§acp-action-binding} plurnk-acp actions & options", { concurrency: t
                 });
                 await waitFor(() => chunks.some((t) => t.includes("Reclaimed") && t.includes("normal")));
 
-                const delRes = await ctx.request<{ id: number; deletedFiles: boolean; reclaimedBytes: number }>(
+                const delRes = await ctx.request<{ id: number; name: string; deletedFiles: boolean; reclaimedBytes: number }>(
                     "_plurnk/action",
                     {
                         kind: "workspace.delete",
                         params: { workspaceId: 1, deleteFiles: false },
                     },
                 );
-                assert.deepEqual(delRes, { id: 1, deletedFiles: false, reclaimedBytes: 4096 });
+                assert.deepEqual(delRes, { id: 1, name: "alpha", deletedFiles: false, reclaimedBytes: 4096 });
                 assert.deepEqual(deletedWorkspaces, [{ workspaceId: 1, deleteFiles: false }]);
             });
         } finally {

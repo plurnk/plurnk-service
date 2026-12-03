@@ -486,6 +486,7 @@ test("{§application-session-observation} reduceWatchNotification handles worksp
         storageUpdated.state,
         toDaemonNotification(4, null, "workspace/deleted", {
             id: 1,
+            name: "alpha",
             deletedFiles: true,
             reclaimedBytes: 4096,
         }),

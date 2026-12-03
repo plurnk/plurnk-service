@@ -191,6 +191,8 @@ export interface ApplicationWorkspaceArchiving {
 /** {§machine-processes} {§storage-quota} A workspace permanently removed by `deleteWorkspace`. */
 export interface ApplicationWorkspaceDeletion {
     readonly id: number;
+    /** Canonical workspace name prior to removal. */
+    readonly name: string;
     /** Whether the workspace's managed filesystem directory was removed along with database and module state. */
     readonly deletedFiles: boolean;
     /** Physical bytes reclaimed during deletion cleanup. */
