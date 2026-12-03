@@ -561,12 +561,13 @@ test("{§op-shapes} {§acp-plurnk-metadata} toolKindOf and TurnDisposition class
 });
 
 test("{§application-session-observation} toDaemonNotification and matchesNotificationFilter project and filter the closed notification union", () => {
-    assert.equal(Contracts.DAEMON_NOTIFICATION_EVENTS.length, 22);
-    assert.equal(Contracts.DAEMON_NOTIFICATION_STREAM_EVENTS.length, 24);
+    assert.equal(Contracts.DAEMON_NOTIFICATION_EVENTS.length, 23);
+    assert.equal(Contracts.DAEMON_NOTIFICATION_STREAM_EVENTS.length, 25);
     assert.equal(Contracts.APPLICATION_RUNTIME_STREAM_EVENTS.length, 6);
     assert.equal(Contracts.isDaemonNotificationEvent("workspace/deleted"), true);
     assert.equal(Contracts.isDaemonNotificationEvent("workspace/file-changed"), true);
     assert.equal(Contracts.isDaemonNotificationEvent("storage/changed"), true);
+    assert.equal(Contracts.isDaemonNotificationEvent("service/hibernating"), true);
     assert.equal(Contracts.isDaemonNotificationEvent("session/created"), true);
     assert.equal(Contracts.isDaemonNotificationEvent("session/replied"), true);
     assert.equal(Contracts.isDaemonNotificationEvent("log/entry"), false);

@@ -880,6 +880,7 @@ export const reduceWatchNotification = (
             };
         }
         case "workspace/file-changed":
+        case "service/hibernating":
         case "config/changed":
         case "functionality/changed":
         case "stream/concluded":

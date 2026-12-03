@@ -378,7 +378,8 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
             this.#modules.register(new QuiescenceEndpoint(), "@plurnk/plurnk-service");
             this.#modules.register(new StorageEndpoint(), "@plurnk/plurnk-service");
         }
-        this.#notifications.subscribeToEvents(() => {
+        this.#notifications.subscribeToEvents((_workspaceId, event) => {
+            if (event === "service/hibernating") return;
             this.noteActivity();
         });
         this.#notifications.subscribeToRuntimeStream(() => {
@@ -1569,6 +1570,10 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         this.#activityGeneration++;
         this.#lastActivityMs = Math.max(this.#lastActivityMs, Date.now());
         this.#idleSinceMs = null;
+    }
+
+    announceHibernating(payload: { readonly idleSince: string; readonly nextWakeAt: string | null }): void {
+        this.#notifications.broadcast("all", "service/hibernating", payload);
     }
 
     // {§service-quiescence} — daemon-wide idle readiness snapshot across loops, spawns,

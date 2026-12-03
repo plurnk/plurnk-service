@@ -28,7 +28,7 @@ import type {
 import type { DaemonNotificationEnvelope, ProviderAccounting } from "./types.generated.ts";
 
 /**
- * {§application-session-observation} {§notifications} The closed alphabet of 22 discrete Watch transition events
+ * {§application-session-observation} {§notifications} The closed alphabet of 23 discrete Watch transition events
  * emitted across `ApplicationPort.subscribeToEvents`, retained in the Watch replay buffer, and streamed over `GET /notifications`.
  */
 export const DAEMON_NOTIFICATION_EVENTS = Object.freeze([
@@ -38,6 +38,7 @@ export const DAEMON_NOTIFICATION_EVENTS = Object.freeze([
     "workspace/deleted",
     "workspace/file-changed",
     "storage/changed",
+    "service/hibernating",
     "config/changed",
     "functionality/changed",
     "session/created",
@@ -157,6 +158,8 @@ export type WorkspaceFileChangeSource = WorkspaceFileChangedNotification["source
 export type WorkspaceFileChangeEvent = WorkspaceFileChangedNotification["event"];
 
 export type StorageChangedNotification = Extract<DaemonNotificationEnvelope, { readonly event: "storage/changed" }>["data"];
+
+export type ServiceHibernatingNotification = Extract<DaemonNotificationEnvelope, { readonly event: "service/hibernating" }>["data"];
 
 export interface WorkspacePreparationNotification {
     readonly workspaceId: number;
@@ -363,6 +366,7 @@ export interface DaemonNotificationPayloadMap {
     readonly "workspace/deleted": WorkspaceDeletedNotification;
     readonly "workspace/file-changed": WorkspaceFileChangedNotification;
     readonly "storage/changed": StorageChangedNotification;
+    readonly "service/hibernating": ServiceHibernatingNotification;
     readonly "config/changed": ConfigChangedNotification;
     readonly "functionality/changed": FunctionalityChangedNotification;
     readonly "session/created": SessionCreatedNotification;

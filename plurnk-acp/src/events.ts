@@ -1076,6 +1076,25 @@ export const dispatchGlobalDaemonEvent = (
         }
         return;
     }
+    if (method === "service/hibernating") {
+        if (!isRecord(params)) return;
+        for (const peer of ctx.peers) {
+            const visited = new Set<BoundSession>();
+            for (const session of peer.sessions.values()) {
+                if (visited.has(session)) continue;
+                visited.add(session);
+                ctx.notifyPeerSession(peer, session.acpSessionId, {
+                    sessionUpdate: "_plurnk_telemetry",
+                    _meta: {
+                        plurnk: {
+                            hibernating: params,
+                        },
+                    },
+                });
+            }
+        }
+        return;
+    }
     if (method !== "config/changed" && method !== "functionality/changed") return;
     const { seam, peers, optionSync, notifyPeerSession } = ctx;
     const workspaceIds = new Set<number>();

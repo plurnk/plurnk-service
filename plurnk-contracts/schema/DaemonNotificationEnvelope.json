@@ -114,6 +114,19 @@
             "required": ["id", "event", "timestamp", "workspaceId", "sessionId", "data"],
             "properties": {
                 "id": { "type": "integer", "minimum": 1 },
+                "event": { "const": "service/hibernating" },
+                "timestamp": { "type": "number" },
+                "workspaceId": { "type": "null" },
+                "sessionId": { "type": "null" },
+                "data": { "$ref": "#/$defs/ServiceHibernating" }
+            }
+        },
+        {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "event", "timestamp", "workspaceId", "sessionId", "data"],
+            "properties": {
+                "id": { "type": "integer", "minimum": 1 },
                 "event": { "const": "config/changed" },
                 "timestamp": { "type": "number" },
                 "workspaceId": { "type": ["integer", "null"], "minimum": 1 },
@@ -448,6 +461,15 @@
                 "percent": { "type": ["integer", "null"], "minimum": 0 },
                 "reclaimableBytes": { "type": "integer", "minimum": 0 },
                 "workspaceId": { "type": ["integer", "null"], "minimum": 1 }
+            }
+        },
+        "ServiceHibernating": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["idleSince", "nextWakeAt"],
+            "properties": {
+                "idleSince": { "type": "string", "minLength": 1 },
+                "nextWakeAt": { "type": ["string", "null"], "minLength": 1 }
             }
         },
         "ConfigChanged": {

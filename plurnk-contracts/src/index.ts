@@ -119,6 +119,7 @@ export {
     type SessionPolicyNotification,
     type SessionRepliedNotification,
     type SessionTitledNotification,
+    type ServiceHibernatingNotification,
     type StorageChangedNotification,
     type StreamConcludedNotification,
     type StreamEventNotification,
