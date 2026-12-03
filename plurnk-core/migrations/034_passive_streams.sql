@@ -15,6 +15,10 @@ DROP TABLE _support_floor_probe;
 -- Drop process triggers and views referencing `contents` or `entry_channel_rows` before altering `contents` and rebuilding `entry_channel_rows`.
 DROP TRIGGER IF EXISTS derivations_delete_fts;
 DROP TRIGGER IF EXISTS derivations_fts_follow;
+DROP TRIGGER IF EXISTS log_entries_initialize_projection;
+DROP TRIGGER IF EXISTS log_entries_settle_projection;
+DROP TRIGGER IF EXISTS log_entries_apply_curation;
+DROP TRIGGER IF EXISTS message_complete_on_reply;
 DROP TRIGGER IF EXISTS log_entries_deliver_replies;
 DROP TRIGGER IF EXISTS log_entries_append_ambient_event_insert;
 DROP TRIGGER IF EXISTS log_entries_append_ambient_event_resolve;
