@@ -543,6 +543,8 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
             policyChanged: (sessionId) => this.#announceSessionPolicy(sessionId),
             sessionCurationOverflow: (sessionId, selectedProvider) =>
                 this.#engine.sessionCurationOverflow(sessionId, selectedProvider),
+            serviceOwnedKeys: () => this.#configService.serviceOwnedKeys(),
+            hostEnv: () => this.#configService.hostEnv(),
         });
         this.#delivery = new MessageDelivery({
             db,

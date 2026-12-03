@@ -106,6 +106,7 @@ export default class ConfigService {
     // track host baseline values for keys touched at service scope so unset and stop restore them cleanly.
     readonly #standaloneHostBaseline = new Map<string, string | undefined>();
     readonly #standaloneServiceEntries = new Map<string, ServiceConfigOverride>();
+    readonly #activeServiceKeys = new Set<string>();
 
     constructor({
         db,
@@ -167,9 +168,15 @@ export default class ConfigService {
         return merged;
     }
 
+    serviceOwnedKeys(): ReadonlySet<string> {
+        return this.#activeServiceKeys;
+    }
+
     // Apply persisted service entries during Daemon.start().
     async hydrate(): Promise<void> {
         const entries = await this.loadServiceEntries();
+        this.#activeServiceKeys.clear();
+        for (const key of entries.keys()) this.#activeServiceKeys.add(key);
         if (this.#bridge !== null) {
             this.#bridge.setServiceEntries(entries);
             await this.#onServiceConfigChanged();
@@ -180,6 +187,7 @@ export default class ConfigService {
 
     // Restore process.env baseline when a standalone daemon (without an external cascade) stops.
     restoreStandalone(): void {
+        this.#activeServiceKeys.clear();
         if (this.#bridge !== null || this.#standaloneHostBaseline.size === 0) return;
         for (const [key, baseline] of this.#standaloneHostBaseline) {
             if (baseline === undefined) delete process.env[key];
@@ -216,6 +224,8 @@ export default class ConfigService {
     }
 
     async #syncServiceEntries(entries: ReadonlyMap<string, ServiceConfigOverride>): Promise<void> {
+        this.#activeServiceKeys.clear();
+        for (const key of entries.keys()) this.#activeServiceKeys.add(key);
         if (this.#bridge !== null) {
             this.#bridge.setServiceEntries(entries);
             await this.#onServiceConfigChanged();

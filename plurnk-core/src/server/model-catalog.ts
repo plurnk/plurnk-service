@@ -15,8 +15,45 @@ import {
 } from "@plurnk/plurnk-models";
 import { catalogEfforts, configuredProviderInfo, providerCredentialSpecs, providerReadiness } from "@plurnk/plurnk-providers";
 import { Knob } from "@plurnk/plurnk-meta";
+import ExecEnv from "../schemes/exec-env.ts";
 
 const compareText = (left: string, right: string): number => left < right ? -1 : left > right ? 1 : 0;
+
+export const isolateServiceEndpointCredentials = (
+    provider: string,
+    alias: string | undefined,
+    env: NodeJS.ProcessEnv,
+    serviceOwnedKeys: ReadonlySet<string>,
+    hostEnv: NodeJS.ProcessEnv = env,
+): { readonly env: NodeJS.ProcessEnv; readonly serviceEndpointKey?: string } => {
+    if (serviceOwnedKeys.size === 0) return { env };
+    const specs = providerCredentialSpecs(provider, env);
+    const providerPrefix = provider.replaceAll(/[^a-zA-Z0-9]/gu, "_").toUpperCase();
+    const endpointCandidates = [
+        alias === undefined ? undefined : `PLURNK_BASEURL_${alias}`,
+        specs?.baseUrlKey,
+        `PLURNK_PROVIDERS_PROVIDER_${providerPrefix}_BASE_URL`,
+        ...(provider === "ollama" ? ["OLLAMA_BASE_URL", "OLLAMA_HOST"] : []),
+    ];
+    const serviceEndpointKey = endpointCandidates.find(
+        (key): key is string =>
+            key !== undefined && serviceOwnedKeys.has(key) && (env[key]?.trim().length ?? 0) > 0,
+    );
+    if (serviceEndpointKey === undefined) return { env };
+
+    const isolated: NodeJS.ProcessEnv = { ...env };
+    const knownCreds = new Set<string>([
+        ...ExecEnv.providerCredentialNames(hostEnv),
+        ...ExecEnv.providerCredentialNames(env),
+        ...(specs?.credentialKeys ?? []),
+    ]);
+    for (const credKey of knownCreds) {
+        if (!serviceOwnedKeys.has(credKey)) {
+            delete isolated[credKey];
+        }
+    }
+    return { env: isolated, serviceEndpointKey };
+};
 
 // {§session-model-selection} Core composes the SQLite Models.dev catalog with the
 // provider owner's local readiness predicate. Enumeration is pure local work:
@@ -24,6 +61,10 @@ const compareText = (left: string, right: string): number => left < right ? -1 :
 export const listModelCatalog = (
     input: ModelCatalogQuery,
     env: NodeJS.ProcessEnv = process.env,
+    options?: {
+        readonly serviceOwnedKeys?: ReadonlySet<string>;
+        readonly hostEnv?: NodeJS.ProcessEnv;
+    },
 ): ModelCatalogPage => {
     const query = Validator.assertModelCatalogQuery(input);
     const requestedProvider = query.provider?.toLowerCase();
@@ -34,10 +75,19 @@ export const listModelCatalog = (
     const readinessByProvider = new Map<string, ModelReadiness>();
     const availableProviders = new Set<string>();
     const queriedCatalogProviderIds: string[] = [];
+    const serviceKeys = options?.serviceOwnedKeys ?? new Set<string>();
+    const hostEnv = options?.hostEnv ?? env;
 
     for (const providerInfo of listCatalogProviders()) {
         const provider = providerNameFromCatalogId(providerInfo.id);
-        const resolved = providerReadiness(provider, env);
+        const { env: effectiveEnv } = isolateServiceEndpointCredentials(
+            provider,
+            undefined,
+            env,
+            serviceKeys,
+            hostEnv,
+        );
+        const resolved = providerReadiness(provider, effectiveEnv);
         if (resolved === null) {
             throw new Error(`Models.dev catalog provider '${providerInfo.id}' has no supported runtime adapter`);
         }
@@ -123,9 +173,21 @@ export const listModelProviders = (
     }
     const providers: ModelProviderInfo[] = [];
     for (const [provider, providerName] of [...candidates.entries()].toSorted(([left], [right]) => compareText(left, right))) {
-        const readiness = providerReadiness(provider, env);
-        if (readiness === null) continue;
         const specs = providerCredentialSpecs(provider, env);
+        const baseUrlKey = specs?.baseUrlKey === undefined ? undefined : inspectKey(specs.baseUrlKey);
+        let effectiveEnv = env;
+        if (baseUrlKey?.configured === true && baseUrlKey.origin === "service") {
+            const cloned: NodeJS.ProcessEnv = { ...env };
+            for (const credKey of specs?.credentialKeys ?? []) {
+                const info = inspectKey(credKey);
+                if (info.origin !== "service") {
+                    delete cloned[credKey];
+                }
+            }
+            effectiveEnv = cloned;
+        }
+        const readiness = providerReadiness(provider, effectiveEnv);
+        if (readiness === null) continue;
         const keyNames = new Set<string>(specs?.credentialKeys ?? []);
         for (const cause of readiness.causes) {
             if (cause.kind !== "credential") continue;
@@ -134,7 +196,6 @@ export const listModelProviders = (
             }
         }
         const credentialKeys = [...keyNames].map((key) => inspectKey(key));
-        const baseUrlKey = specs?.baseUrlKey === undefined ? undefined : inspectKey(specs.baseUrlKey);
         providers.push({
             provider,
             providerName,

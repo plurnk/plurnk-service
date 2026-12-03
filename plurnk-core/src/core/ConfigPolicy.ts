@@ -3,7 +3,15 @@
 // how the client allowlist (`PLURNK_SERVICE_CLIENT_CONFIG`) gates writes, how values are
 // validated on write, and how ceiling keys compose monotonically (most-restrictive-wins).
 
-import { EFFORTS, PROPOSAL_POLICIES, type ProposalPolicy } from "@plurnk/plurnk-contracts";
+import {
+    EFFORTS,
+    PROPOSAL_POLICIES,
+    isClientConfigAllowlistWritable,
+    isValidClientConfigSelector,
+    matchesClientConfigAllowlist,
+    parseClientConfigAllowlist,
+    type ProposalPolicy,
+} from "@plurnk/plurnk-contracts";
 import { ConfigurationError } from "@plurnk/plurnk-meta";
 import ExecEnv from "../schemes/exec-env.ts";
 import FileCreationPolicy, { FILE_CREATE_SCOPES, type FileCreateScope } from "./file-creation-policy.ts";
@@ -40,37 +48,6 @@ export type ConfigEditDecision =
     };
 
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/u;
-const ALLOWLIST_PREFIX_PATTERN = /^(?:[A-Za-z_][A-Za-z0-9_]*)?\*$/u;
-
-const isValidSelectorPattern = (pattern: string): boolean => {
-    if (pattern.length === 0) return false;
-    if (pattern.toLowerCase() === "credentials") return true;
-    if (ALLOWLIST_PREFIX_PATTERN.test(pattern)) return true;
-    return ENV_NAME.test(pattern) && pattern.toLowerCase() !== "none";
-};
-
-const matchesSelectorPattern = (
-    key: string,
-    pattern: string,
-    getCredentials: () => ReadonlySet<string>,
-    caseInsensitive = false,
-): boolean => {
-    if (!isValidSelectorPattern(pattern)) return false;
-    if (pattern.toLowerCase() === "credentials") {
-        if (!caseInsensitive) return getCredentials().has(key);
-        const upperKey = key.toUpperCase();
-        for (const cred of getCredentials()) {
-            if (cred.toUpperCase() === upperKey) return true;
-        }
-        return false;
-    }
-    const lhs = caseInsensitive ? key.toUpperCase() : key;
-    const rhs = caseInsensitive ? pattern.toUpperCase() : pattern;
-    if (rhs.endsWith("*")) {
-        return lhs.startsWith(rhs.slice(0, -1));
-    }
-    return lhs === rhs;
-};
 
 // Host confinement and infrastructure knobs that never move beneath the host tier,
 // regardless of PLURNK_SERVICE_CLIENT_CONFIG.
@@ -275,22 +252,11 @@ export default class ConfigPolicy {
     // PLURNK_SERVICE_CLIENT_CONFIG. Empty or `none` disables all client config mutations;
     // `!`-prefixed selectors (`!KEY`, `!PREFIX_*`, `!credentials`) deny matching keys regardless of order.
     static isValidAllowlistToken(token: string): boolean {
-        const trimmed = token.trim();
-        if (trimmed.length === 0) return false;
-        const pattern = trimmed.startsWith("!") ? trimmed.slice(1) : trimmed;
-        return isValidSelectorPattern(pattern);
+        return isValidClientConfigSelector(token);
     }
 
     static parseAllowlist(hostEnv: NodeJS.ProcessEnv = process.env): readonly string[] {
-        const raw = hostEnv.PLURNK_SERVICE_CLIENT_CONFIG;
-        if (raw === undefined) return [];
-        const tokens = raw
-            .split(",")
-            .map((part) => part.trim())
-            .filter((part) => part.length > 0);
-        if (tokens.length === 0) return [];
-        if (tokens.length === 1 && tokens[0].toLowerCase() === "none") return [];
-        return tokens;
+        return parseClientConfigAllowlist(hostEnv.PLURNK_SERVICE_CLIENT_CONFIG);
     }
 
     static validateAllowlist(hostEnv: NodeJS.ProcessEnv = process.env): void {
@@ -306,10 +272,7 @@ export default class ConfigPolicy {
     }
 
     static isAllowlistWritable(allowlist: readonly string[]): boolean {
-        if (allowlist.length === 0) return false;
-        if (allowlist.some((token) => !ConfigPolicy.isValidAllowlistToken(token))) return false;
-        if (allowlist.some((token) => token.trim() === "!*")) return false;
-        return allowlist.some((token) => !token.trim().startsWith("!"));
+        return isClientConfigAllowlistWritable(allowlist);
     }
 
     static matchesAllowlist(
@@ -317,27 +280,11 @@ export default class ConfigPolicy {
         allowlist: readonly string[],
         hostEnv: NodeJS.ProcessEnv = process.env,
     ): boolean {
-        if (allowlist.length === 0) return false;
-        if (allowlist.some((token) => !ConfigPolicy.isValidAllowlistToken(token))) return false;
         let credentials: ReadonlySet<string> | null = null;
-        const getCredentials = (): ReadonlySet<string> => {
+        return matchesClientConfigAllowlist(key, allowlist, () => {
             credentials ??= ExecEnv.providerCredentialNames(hostEnv);
             return credentials;
-        };
-        let matchedPositive = false;
-        for (const rawSelector of allowlist) {
-            const selector = rawSelector.trim();
-            if (selector.startsWith("!")) {
-                if (matchesSelectorPattern(key, selector.slice(1), getCredentials, true)) {
-                    return false;
-                }
-                continue;
-            }
-            if (!matchedPositive && matchesSelectorPattern(key, selector, getCredentials)) {
-                matchedPositive = true;
-            }
-        }
-        return matchedPositive;
+        });
     }
 
     static #checkBaseEditable(

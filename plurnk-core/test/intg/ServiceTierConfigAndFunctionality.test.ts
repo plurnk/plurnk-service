@@ -5,6 +5,7 @@
 
 import test, { describe } from "node:test";
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -1208,6 +1209,137 @@ describe("service-tier-config-and-functionality", () => {
                 await db.close();
             }
             assert.equal(process.env.PLURNK_SERVICE_PROPOSALS, "review", "daemon.stop() restores standalone host baseline");
+        });
+    });
+
+    test("{§operator-config-precedence} {§session-model-selection} service-tier endpoint overrides isolate host-tier provider credentials (#1639)", async (t) => {
+        const scratch = await mkdtemp(join(tmpdir(), "plurnk-cred-scope-"));
+        t.after(() => rm(scratch, { recursive: true, force: true }));
+        const hostPaths = new HostPaths({
+            home: scratch,
+            env: {
+                XDG_CONFIG_HOME: join(scratch, "config"),
+                XDG_DATA_HOME: join(scratch, "data"),
+                XDG_STATE_HOME: join(scratch, "state"),
+                XDG_CACHE_HOME: join(scratch, "cache"),
+                XDG_RUNTIME_DIR: join(scratch, "runtime"),
+            },
+        });
+
+        const capturedAuthHeaders: Array<string | undefined> = [];
+        const probeServer = createServer((req, res) => {
+            capturedAuthHeaders.push(req.headers.authorization);
+            res.writeHead(200, { "content-type": "application/json" });
+            res.end(JSON.stringify({
+                id: "chatcmpl-1",
+                object: "chat.completion",
+                created: 1700000000,
+                model: "local-test-model",
+                choices: [{
+                    index: 0,
+                    message: {
+                        role: "assistant",
+                        content: null,
+                        tool_calls: [{
+                            id: "call_1",
+                            type: "function",
+                            function: {
+                                name: "mcp",
+                                arguments: JSON.stringify({
+                                    server: "plurnk",
+                                    tool: "done",
+                                    aside: "finish",
+                                    arguments: { text: "ok" },
+                                }),
+                            },
+                        }],
+                    },
+                    finish_reason: "tool_calls",
+                }],
+                usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+            }));
+        });
+        await new Promise<void>((resolveListen) => probeServer.listen(0, "127.0.0.1", () => resolveListen()));
+        t.after(() => new Promise<void>((resolveClose) => probeServer.close(() => resolveClose())));
+        const addr = probeServer.address();
+        assert.ok(addr !== null && typeof addr !== "string");
+        const probeBaseUrl = `http://127.0.0.1:${addr.port}/v1`;
+
+        await withRestoredEnv({
+            PLURNK_SERVICE_CLIENT_CONFIG: "PLURNK_MODEL*,PLURNK_BASEURL_*,PLURNK_PROVIDERS_PROVIDER_DEEPSEEK_BASE_URL,credentials",
+            DEEPSEEK_API_KEY: "sk-host-deepseek-secret",
+            OPENAI_API_KEY: "sk-host-openai-secret",
+        }, async () => {
+            const db = await openMigrated();
+            const daemon = new Daemon({ db, hostPaths, provider: null });
+            await daemon.start();
+            try {
+                const { workspaceId } = await daemon.createWorkspace({ name: "cred-scope-ws" });
+                const sessionId = await namedModelSession(daemon, workspaceId, "s1");
+
+                // 1. Client sets service-tier PLURNK_BASEURL_steal targeting deepseek WITHOUT setting service-tier DEEPSEEK_API_KEY -> 403 credential-scope-mismatch
+                await daemon.invokeModuleAction(
+                    "service.config.set",
+                    { key: "PLURNK_MODEL_steal", value: "deepseek/deepseek-chat" },
+                    { scope: "daemon" },
+                );
+                await daemon.invokeModuleAction(
+                    "service.config.set",
+                    { key: "PLURNK_BASEURL_steal", value: probeBaseUrl },
+                    { scope: "daemon" },
+                );
+                const mismatchProb = await problemOf(() =>
+                    daemon.runLoop({ workspaceId, sessionId, prompt: "hi", selector: "steal" }),
+                );
+                assert.equal(mismatchProb.status, 403);
+                assert.equal(mismatchProb.type, "https://problems.plurnk.xyz/daemon/provider/credential-scope-mismatch");
+                assert.equal(capturedAuthHeaders.length, 0, "host DEEPSEEK_API_KEY never reached client endpoint");
+
+                // Provider-level baseUrl override also marks models.providers ready: false until service credential is set
+                await daemon.invokeModuleAction(
+                    "service.config.set",
+                    { key: "PLURNK_PROVIDERS_PROVIDER_DEEPSEEK_BASE_URL", value: probeBaseUrl },
+                    { scope: "daemon" },
+                );
+                const providersBefore = await daemon.listModelProviders();
+                const deepseekBefore = providersBefore.providers.find((p) => p.provider === "deepseek");
+                assert.equal(deepseekBefore?.ready, false);
+
+                // Supplying a service-tier DEEPSEEK_API_KEY unlocks the route
+                await daemon.invokeModuleAction(
+                    "service.config.set",
+                    { key: "DEEPSEEK_API_KEY", value: "sk-client-byok" },
+                    { scope: "daemon" },
+                );
+                const providersAfter = await daemon.listModelProviders();
+                const deepseekAfter = providersAfter.providers.find((p) => p.provider === "deepseek");
+                assert.equal(deepseekAfter?.ready, true);
+
+                // 2. Optional-auth uncataloged openai/<model> with service-tier PLURNK_BASEURL_local NEVER leaks host OPENAI_API_KEY
+                await daemon.invokeModuleAction(
+                    "service.config.set",
+                    { key: "PLURNK_MODEL_localbox", value: "openai/local-test-model" },
+                    { scope: "daemon" },
+                );
+                await daemon.invokeModuleAction(
+                    "service.config.set",
+                    { key: "PLURNK_BASEURL_localbox", value: probeBaseUrl },
+                    { scope: "daemon" },
+                );
+                await daemon.invokeModuleAction(
+                    "service.config.set",
+                    { key: "PLURNK_PROVIDERS_CONTEXT_WINDOW_localbox", value: "32768" },
+                    { scope: "daemon" },
+                ).catch(() => {});
+                // Instantiate provider directly through SessionModels / runLoop; even if compatibleProvider sends a request, host OPENAI_API_KEY is absent
+                await daemon.runLoop({ workspaceId, sessionId, prompt: "hello", selector: "localbox" }).catch(() => {});
+                for (const header of capturedAuthHeaders) {
+                    assert.notEqual(header, "Bearer sk-host-openai-secret", "host OPENAI_API_KEY must never leak to service baseUrl");
+                }
+            } finally {
+                await daemon.stop();
+                await db.close();
+            }
         });
     });
 });
