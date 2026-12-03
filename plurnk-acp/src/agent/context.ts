@@ -3,6 +3,7 @@
 
 import type { McpOverAcpHttpBridge } from "@agentclientprotocol/sdk/experimental/mcp-http";
 import type { McpOverAcpCaller, SessionUpdate } from "@agentclientprotocol/sdk/experimental/v2/unstable";
+import { isRecord } from "@plurnk/plurnk-contracts";
 import type { ApplicationPort } from "@plurnk/plurnk-contracts/port";
 import type { PlurnkActionCallbacks } from "../actions.ts";
 import type { ResolvedModuleOptions } from "../config.ts";
@@ -106,13 +107,9 @@ export const resolveMediaAttachmentIdentity = (
     blockType: "image" | "audio",
     mimeType: string,
 ): { readonly name: string; readonly target?: string } => {
-    const record = typeof rawBlock === "object" && rawBlock !== null ? (rawBlock as Record<string, unknown>) : null;
-    const meta = record !== null && typeof record._meta === "object" && record._meta !== null
-        ? (record._meta as Record<string, unknown>)
-        : null;
-    const plurnk = meta !== null && typeof meta.plurnk === "object" && meta.plurnk !== null
-        ? (meta.plurnk as Record<string, unknown>)
-        : null;
+    const record = isRecord(rawBlock) ? rawBlock : null;
+    const meta = record !== null && isRecord(record._meta) ? record._meta : null;
+    const plurnk = meta !== null && isRecord(meta.plurnk) ? meta.plurnk : null;
     const rawUri =
         typeof record?.uri === "string" && record.uri.length > 0
             ? record.uri
