@@ -113,22 +113,24 @@ export const createConnectionAgent = (
 
     const app = agent({ name: "@plurnk/plurnk-service" });
     if (connInfo.onRpcRequest !== undefined) {
-        const origOnRequest = app.onRequest.bind(app);
+        const origOnRequest: (...a: unknown[]) => unknown = app.onRequest.bind(app);
         const wrapRpc = connInfo.onRpcRequest;
-        app.onRequest = ((...args: unknown[]) => {
+        const wrappedOnRequest = (...args: unknown[]): AgentApp => {
             const method = String(args[0]);
-            const rawHandler = args[args.length - 1] as (ctx: unknown) => Promise<unknown>;
-            const wrappedHandler = (ctx: unknown) =>
+            const rawHandler = args[args.length - 1];
+            if (typeof rawHandler !== "function") {
+                throw new TypeError(`Invalid ACP request handler for '${method}'.`);
+            }
+            const wrappedHandler = (ctx: unknown): Promise<unknown> =>
                 wrapRpc(
                     method,
                     isRecord(ctx) ? ctx.params : undefined,
-                    () => rawHandler(ctx),
+                    () => Promise.resolve(Reflect.apply(rawHandler, undefined, [ctx])),
                 );
-            return (origOnRequest as (...a: unknown[]) => AgentApp)(
-                ...args.slice(0, -1),
-                wrappedHandler,
-            );
-        }) as typeof app.onRequest;
+            origOnRequest(...args.slice(0, -1), wrappedHandler);
+            return app;
+        };
+        Reflect.set(app, "onRequest", wrappedOnRequest);
     }
 
     app.onNotification(methods.agent.mcp.message, mcpCaller.handleNotification);

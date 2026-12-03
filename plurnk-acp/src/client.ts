@@ -53,6 +53,12 @@ import type {
     WorkspaceFilesListResult,
 } from "@plurnk/plurnk-contracts";
 
+export type {
+    ClientEntryFindItem,
+    ClientEntryFindResult,
+    ClientEntryWriteResult,
+};
+
 export interface AcpInitializeMetadata {
     readonly policy?: ApplicationDaemonPolicy;
     readonly surfaces?: readonly HttpModuleSurface[];
