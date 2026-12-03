@@ -2,10 +2,13 @@
 
 import type { ToolCallContent } from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import {
+    addressOf,
     extractActor,
+    extractExteriorActorId,
     extractMessageId,
     isRecord,
     isSafeInteger,
+    parseExteriorActor,
     type ApplicationInboxMessage,
     type LogEntryWire,
 } from "@plurnk/plurnk-contracts";
@@ -74,6 +77,119 @@ export const readAllLogEntries = async (
         beforeId = minId;
     }
     return all;
+};
+
+export const normalizeActorTarget = (raw: string): string => {
+    const trimmed = raw.trim();
+    const parsed = parseExteriorActor(trimmed);
+    return parsed?.id ?? trimmed;
+};
+
+export const rowMatchesActor = (row: LogEntryWire, targetActor: string): boolean => {
+    if ("inherited_history" in row && row.inherited_history === 1) return false;
+    const attrs = attrRecord(row.attrs);
+    if (isRecord(attrs.actor) && (attrs.actor.id === targetActor || attrs.actor.handle === targetActor)) {
+        return true;
+    }
+    if (
+        typeof row.source === "string" &&
+        (extractExteriorActorId(row.source) === targetActor || extractActor(row.source) === targetActor)
+    ) {
+        return true;
+    }
+    if (
+        Array.isArray(row.repliedToActors) &&
+        row.repliedToActors.some((p) => p.id === targetActor || p.handle === targetActor)
+    ) {
+        return true;
+    }
+    if (
+        Array.isArray(row.repliedToSources) &&
+        row.repliedToSources.some(
+            (src) => extractExteriorActorId(src) === targetActor || extractActor(src) === targetActor,
+        )
+    ) {
+        return true;
+    }
+    const addr = addressOf(row);
+    if (
+        typeof addr === "string" &&
+        (extractExteriorActorId(addr) === targetActor || extractActor(addr) === targetActor)
+    ) {
+        return true;
+    }
+    return false;
+};
+
+export const readActorLogEntries = async (
+    seam: Parameters<typeof readAllLogEntries>[0],
+    args: {
+        readonly workspaceId: number;
+        readonly sessionId: number;
+        readonly actor: string;
+        readonly beforeLoopSeq?: number;
+        readonly afterLoopSeq?: number;
+        readonly targetLoops: number;
+    },
+): Promise<LogEntryWire[]> => {
+    const targetActor = normalizeActorTarget(args.actor);
+    if (args.afterLoopSeq !== undefined) {
+        const all = await readAllLogEntries(seam, {
+            workspaceId: args.workspaceId,
+            sessionId: args.sessionId,
+            afterLoopSeq: args.afterLoopSeq,
+            ...(args.beforeLoopSeq !== undefined ? { beforeLoopSeq: args.beforeLoopSeq } : {}),
+        });
+        const matchingLoopSeqs = new Set<number>();
+        for (const row of all) {
+            if (isSafeInteger(row.loopSeq) && rowMatchesActor(row, targetActor)) {
+                matchingLoopSeqs.add(row.loopSeq);
+            }
+        }
+        return all.filter((row) => matchingLoopSeqs.has(row.loopSeq));
+    }
+
+    const all: LogEntryWire[] = [];
+    const seenIds = new Set<number>();
+    const matchedLoopSeqs = new Set<number>();
+    let cutoffLoopSeq: number | undefined;
+    let beforeId: number | undefined;
+
+    for (;;) {
+        const page = await seam.readLog({
+            workspaceId: args.workspaceId,
+            sessionId: args.sessionId,
+            ...(args.beforeLoopSeq !== undefined ? { beforeLoopSeq: args.beforeLoopSeq } : {}),
+            ...(beforeId !== undefined ? { beforeId } : {}),
+        });
+        if (page.length === 0) break;
+        let added = 0;
+        let minId = Infinity;
+        let reachedBelowCutoff = false;
+        for (const row of page) {
+            if (row.id < minId) minId = row.id;
+            if (cutoffLoopSeq !== undefined && isSafeInteger(row.loopSeq) && row.loopSeq < cutoffLoopSeq) {
+                reachedBelowCutoff = true;
+                break;
+            }
+            if (!seenIds.has(row.id)) {
+                seenIds.add(row.id);
+                all.push(row);
+                added += 1;
+                if (isSafeInteger(row.loopSeq) && rowMatchesActor(row, targetActor)) {
+                    matchedLoopSeqs.add(row.loopSeq);
+                    if (cutoffLoopSeq === undefined && matchedLoopSeqs.size >= args.targetLoops) {
+                        cutoffLoopSeq = Math.min(...matchedLoopSeqs);
+                    }
+                }
+            }
+        }
+        if (reachedBelowCutoff || added === 0 || !Number.isFinite(minId) || minId <= 1) break;
+        if (beforeId !== undefined && minId >= beforeId) break;
+        beforeId = minId;
+    }
+
+    return all.filter((row) => matchedLoopSeqs.has(row.loopSeq));
 };
 
 export const projectInboxItems = (

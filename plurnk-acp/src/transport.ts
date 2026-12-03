@@ -20,7 +20,8 @@ import {
 } from "@plurnk/plurnk-contracts/port";
 import { MimetypeClassifier } from "@plurnk/plurnk-schemes";
 import type { ResolvedModuleOptions } from "./config.ts";
-import { readAllLogEntries } from "./log-entry-projection.ts";
+import { readActorLogEntries, readAllLogEntries } from "./log-entry-projection.ts";
+import { parseReplayCursorId, type ReplayProjectionMode } from "./replay.ts";
 import SessionTranslator from "./SessionTranslator.ts";
 
 export const HEADER_CONNECTION_ID = "Acp-Connection-Id";
@@ -413,34 +414,115 @@ export const handleMessagesRoute = async (
     const beforeParam = url.searchParams.get("before");
     const afterParam = url.searchParams.get("after");
     const loopParam = url.searchParams.get("loop");
+    const projectionParam = url.searchParams.get("projection");
+    if (projectionParam !== null && projectionParam !== "all" && projectionParam !== "messages") {
+        writeHttpProblem(
+            res,
+            httpProblem(
+                "messages-query-invalid",
+                400,
+                "Query parameter 'projection' must be 'all' or 'messages'.",
+                { parameter: "projection", stage: "validation", retryable: false },
+            ),
+        );
+        return;
+    }
+    const projection: ReplayProjectionMode | undefined =
+        projectionParam === "messages" ? "messages" : projectionParam === "all" ? "all" : undefined;
+
+    const afterCursorParam = url.searchParams.get("afterCursor");
+    const parsedCursor = afterCursorParam !== null ? parseReplayCursorId(afterCursorParam) : null;
+    if (afterCursorParam !== null && parsedCursor === null) {
+        writeHttpProblem(
+            res,
+            httpProblem(
+                "messages-query-invalid",
+                400,
+                "Query parameter 'afterCursor' must be '<before|after>:<L>/<T>/<S>'.",
+                { parameter: "afterCursor", stage: "validation", retryable: false },
+            ),
+        );
+        return;
+    }
+
+    const actorParam = url.searchParams.get("actor");
+    if (actorParam !== null && actorParam.trim().length === 0) {
+        writeHttpProblem(
+            res,
+            httpProblem("messages-query-invalid", 400, "Query parameter 'actor' must not be empty.", {
+                parameter: "actor",
+                stage: "validation",
+                retryable: false,
+            }),
+        );
+        return;
+    }
+    const actorFilter = actorParam !== null ? actorParam.trim() : undefined;
+
+    const limitRaw = url.searchParams.get("limit");
+    let explicitLimit: number | undefined;
+    if (limitRaw !== null) {
+        if (!/^[1-9]\d*$/u.test(limitRaw) || Number(limitRaw) > 1000) {
+            writeHttpProblem(
+                res,
+                httpProblem(
+                    "messages-query-invalid",
+                    400,
+                    "Query parameter 'limit' must be an integer between 1 and 1000.",
+                    { parameter: "limit", stage: "validation", retryable: false },
+                ),
+            );
+            return;
+        }
+        explicitLimit = Number(limitRaw);
+    }
+    const effectiveLoops = explicitLimit ?? opts.historyLoops;
+
     const reasoningMode = url.searchParams.get("reasoning") === "link" ? "link" : undefined;
     const bodiesMode = url.searchParams.get("bodies") === "link" ? "link" : undefined;
     const targetLoop = loopParam !== null && /^\d+$/.test(loopParam) ? Number(loopParam) : undefined;
     const beforeLoop = beforeParam !== null && /^\d+$/.test(beforeParam) ? Number(beforeParam) : undefined;
     const afterLoop = afterParam !== null && /^\d+$/.test(afterParam) ? Number(afterParam) : undefined;
+
     const [allEntries, olderProbe, newerProbe, inbox, streams] = await Promise.all([
         targetLoop !== undefined
             ? readAllLogEntries(seam, { workspaceId, sessionId, loopSeq: targetLoop })
-            : beforeLoop !== undefined
+            : parsedCursor !== null
               ? readAllLogEntries(seam, {
                     workspaceId,
                     sessionId,
-                    beforeLoopSeq: beforeLoop,
-                    lastLoops: opts.historyLoops + 1,
+                    afterLoopSeq: parsedCursor.loopSeq - 1,
+                    ...(beforeLoop !== undefined ? { beforeLoopSeq: beforeLoop } : {}),
                 })
-              : afterLoop !== undefined
-                ? readAllLogEntries(seam, {
+              : actorFilter !== undefined
+                ? readActorLogEntries(seam, {
                       workspaceId,
                       sessionId,
-                      afterLoopSeq: afterLoop,
-                      lastLoops: opts.historyLoops + 1,
+                      actor: actorFilter,
+                      ...(beforeLoop !== undefined ? { beforeLoopSeq: beforeLoop } : {}),
+                      ...(afterLoop !== undefined ? { afterLoopSeq: afterLoop } : {}),
+                      targetLoops: effectiveLoops + 1,
                   })
-                : readAllLogEntries(seam, {
-                      workspaceId,
-                      sessionId,
-                      lastLoops: opts.historyLoops + 1,
-                  }),
-        targetLoop !== undefined || afterLoop !== undefined
+                : beforeLoop !== undefined
+                  ? readAllLogEntries(seam, {
+                        workspaceId,
+                        sessionId,
+                        beforeLoopSeq: beforeLoop,
+                        lastLoops: effectiveLoops + 1,
+                    })
+                  : afterLoop !== undefined
+                    ? readAllLogEntries(seam, {
+                          workspaceId,
+                          sessionId,
+                          afterLoopSeq: afterLoop,
+                          lastLoops: effectiveLoops + 1,
+                      })
+                    : readAllLogEntries(seam, {
+                          workspaceId,
+                          sessionId,
+                          lastLoops: effectiveLoops + 1,
+                      }),
+        actorFilter === undefined && (targetLoop !== undefined || afterLoop !== undefined)
             ? seam.readLog({
                   workspaceId,
                   sessionId,
@@ -448,8 +530,16 @@ export const handleMessagesRoute = async (
                   lastLoops: 1,
                   limit: 1,
               })
-            : Promise.resolve([]),
-        targetLoop !== undefined || beforeLoop !== undefined
+            : actorFilter !== undefined && afterLoop !== undefined
+              ? readActorLogEntries(seam, {
+                    workspaceId,
+                    sessionId,
+                    actor: actorFilter,
+                    beforeLoopSeq: afterLoop + 1,
+                    targetLoops: 1,
+                })
+              : Promise.resolve([]),
+        actorFilter === undefined && (targetLoop !== undefined || beforeLoop !== undefined)
             ? seam.readLog({
                   workspaceId,
                   sessionId,
@@ -457,10 +547,19 @@ export const handleMessagesRoute = async (
                   lastLoops: 1,
                   limit: 1,
               })
-            : Promise.resolve([]),
+            : actorFilter !== undefined && beforeLoop !== undefined
+              ? readActorLogEntries(seam, {
+                    workspaceId,
+                    sessionId,
+                    actor: actorFilter,
+                    afterLoopSeq: Math.max(0, beforeLoop - 1),
+                    targetLoops: 1,
+                })
+              : Promise.resolve([]),
         seam.readInbox({ workspaceId, sessionId }),
         seam.readStreams({ workspaceId, sessionId }),
     ]);
+
     const translator = new SessionTranslator({
         acpSessionId,
         workspaceId,
@@ -468,17 +567,21 @@ export const handleMessagesRoute = async (
         origin,
         ...(reasoningMode !== undefined ? { reasoningMode } : {}),
         ...(bodiesMode !== undefined ? { bodiesMode } : {}),
-        ...(targetLoop === undefined ? { historyPageChars: opts.historyPageChars } : {}),
+        ...(targetLoop === undefined && parsedCursor === null ? { historyPageChars: opts.historyPageChars } : {}),
     });
     const replayed = SessionTranslator.replay(translator, allEntries, inbox, {
-        historyLoops: opts.historyLoops,
-        historyPageChars: opts.historyPageChars,
+        ...(parsedCursor === null || explicitLimit !== undefined ? { historyLoops: effectiveLoops } : {}),
+        ...(targetLoop === undefined && parsedCursor === null ? { historyPageChars: opts.historyPageChars } : {}),
         openStreamTargets: new Set(streams.map((s) => s.target)),
         ...(olderProbe.length > 0 ? { hasOlderHint: true } : {}),
         ...(newerProbe.length > 0 ? { hasNewerHint: true } : {}),
         ...(targetLoop !== undefined ? { exactLoopSeq: targetLoop } : {}),
         ...(beforeLoop !== undefined ? { beforeLoopSeq: beforeLoop } : {}),
         ...(afterLoop !== undefined ? { afterLoopSeq: afterLoop } : {}),
+        ...(parsedCursor !== null ? { fromCursor: parsedCursor } : {}),
+        ...(projection !== undefined ? { projection } : {}),
+        ...(actorFilter !== undefined ? { actor: actorFilter } : {}),
+        ...(explicitLimit !== undefined ? { limitParam: explicitLimit } : {}),
     });
     res.writeHead(200, {
         "content-type": "application/json",

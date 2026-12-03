@@ -869,16 +869,7 @@ export default class SessionTranslator {
         translator: SessionTranslator,
         rows: readonly LogEntryWire[],
         inbox: readonly ApplicationInboxMessage[] = [],
-        options: {
-            readonly historyLoops?: number;
-            readonly historyPageChars?: number;
-            readonly beforeLoopSeq?: number;
-            readonly afterLoopSeq?: number;
-            readonly exactLoopSeq?: number;
-            readonly hasOlderHint?: boolean;
-            readonly hasNewerHint?: boolean;
-            readonly openStreamTargets?: ReadonlySet<string>;
-        } = {},
+        options: Parameters<typeof replaySessionHistory>[3] = {},
     ): ReplayResult {
         translator.#streams.resetForReplay();
         translator.#plan.clear();
