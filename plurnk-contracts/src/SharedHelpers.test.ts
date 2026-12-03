@@ -7,7 +7,11 @@ import {
     extractPrimaryType,
     extractSingleChoices,
     extractTitledConstChoices,
+    isClientConfigAllowlistWritable,
+    isValidClientConfigSelector,
     isValidWorkspaceName,
+    matchesClientConfigAllowlist,
+    parseClientConfigAllowlist,
     parseElicitationSchema,
     resolveLocalSchemaRef,
     validateWorkspaceName,
@@ -162,4 +166,20 @@ test("{§provider-request-accounting} {§contract-representations} parseElicitat
     assert.equal(extractMultiChoices({ type: "string" }), null);
     assert.equal(extractPrimaryType({ anyOf: [{ type: "null" }, { type: "boolean" }] }), "boolean");
     assert.deepEqual(resolveLocalSchemaRef({ type: "string" }, null), { type: "string" });
+});
+
+test("{§contract-representations} {§operator-config-precedence} client config allowlist helpers enforce negation precedence and fail-closed defaults", () => {
+    assert.deepEqual(parseClientConfigAllowlist(undefined), []);
+    assert.deepEqual(parseClientConfigAllowlist("none"), []);
+    const list = parseClientConfigAllowlist("credentials, !INTERNAL_API_KEY, PLURNK_BASEURL_*, !PLURNK_BASEURL_default");
+    assert.equal(isClientConfigAllowlistWritable(list), true);
+    assert.equal(isClientConfigAllowlistWritable(["!OPENAI_API_KEY"]), false);
+    assert.equal(isValidClientConfigSelector("!PLURNK_BASEURL_*"), true);
+    assert.equal(isValidClientConfigSelector("bad token"), false);
+
+    const creds = new Set(["OPENAI_API_KEY", "INTERNAL_API_KEY"]);
+    assert.equal(matchesClientConfigAllowlist("OPENAI_API_KEY", list, creds), true);
+    assert.equal(matchesClientConfigAllowlist("INTERNAL_API_KEY", list, creds), false);
+    assert.equal(matchesClientConfigAllowlist("PLURNK_BASEURL_byok", list, creds), true);
+    assert.equal(matchesClientConfigAllowlist("PLURNK_BASEURL_DEFAULT", list, creds), false);
 });

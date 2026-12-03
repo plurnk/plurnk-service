@@ -246,6 +246,12 @@ export {
     type ParsedElicitationSchema,
     type SchemaChoiceOption,
 } from "./ElicitationSchema.ts";
+export {
+    isClientConfigAllowlistWritable,
+    isValidClientConfigSelector,
+    matchesClientConfigAllowlist,
+    parseClientConfigAllowlist,
+} from "./ClientConfigAllowlist.ts";
 export { MCP_WIRE_TOOL, type McpWireToolDefinition } from "./McpWireTool.ts";
 export type * from "./types.ts";
 export type { ErrorSource, Severity } from "./PlurnkParseError.ts";

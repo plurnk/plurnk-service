@@ -8,7 +8,14 @@ import type { Provider, ProviderSpec } from "@plurnk/plurnk-providers";
 import { projectModelRoute, routeForSpec, specForRoute } from "./model-route.ts";
 import { EFFORTS, Validator, type Effort, type ModelCatalogPage, type ModelCatalogQuery, type ModelRoute } from "@plurnk/plurnk-contracts";
 import type { ApplicationPort } from "@plurnk/plurnk-contracts/port";
-import { parseAliasesFromEnv, resolveActiveRoute, resolveChildRoute, UnsupportedEffortError } from "@plurnk/plurnk-providers";
+import {
+    formatModelReadinessCauses,
+    parseAliasesFromEnv,
+    resolveActiveRoute,
+    resolveChildRoute,
+    routeReadiness,
+    UnsupportedEffortError,
+} from "@plurnk/plurnk-providers";
 import ConfigurationError from "@plurnk/plurnk-meta/configuration-error";
 import ProviderInstantiate from "../core/ProviderInstantiate.ts";
 import WorkspaceConfig from "../core/WorkspaceConfig.ts";
@@ -16,7 +23,7 @@ import { resolveLoopRoute } from "./loop-model.ts";
 import Results, { OperationFailureError } from "../core/results.ts";
 import { daemonFailure, modelRouteLabel } from "./daemon-results.ts";
 import ClientInput from "./client-input.ts";
-import { listModelCatalog } from "./model-catalog.ts";
+import { isolateServiceEndpointCredentials, listModelCatalog } from "./model-catalog.ts";
 
 export type EffortSource = "default" | "explicit";
 export type SessionGenerationPolicyRow = {
@@ -54,19 +61,32 @@ export default class SessionModels {
     readonly #policyChanged: (sessionId: number) => Promise<void>;
     // {§session-model-selection} Measures whether the session's current curated context fits a target model's budget.
     readonly #sessionCurationOverflow: (sessionId: number, provider: Provider) => Promise<CurationOverflow | null>;
+    readonly #serviceOwnedKeys: (() => ReadonlySet<string>) | undefined;
+    readonly #hostEnv: (() => NodeJS.ProcessEnv) | undefined;
     // Serialize policy read-validate-write operations per session so concurrent updates commit and announce in order.
     readonly #policyLocks = new Map<number, Promise<unknown>>();
 
-    constructor({ db, provider, policyChanged = async () => {}, sessionCurationOverflow = async () => null }: {
+    constructor({
+        db,
+        provider,
+        policyChanged = async () => {},
+        sessionCurationOverflow = async () => null,
+        serviceOwnedKeys,
+        hostEnv,
+    }: {
         db: Db;
         provider: Provider | null;
         policyChanged?: (sessionId: number) => Promise<void>;
         sessionCurationOverflow?: (sessionId: number, provider: Provider) => Promise<CurationOverflow | null>;
+        serviceOwnedKeys?: () => ReadonlySet<string>;
+        hostEnv?: () => NodeJS.ProcessEnv;
     }) {
         this.#db = db;
         this.#provider = provider;
         this.#policyChanged = policyChanged;
         this.#sessionCurationOverflow = sessionCurationOverflow;
+        this.#serviceOwnedKeys = serviceOwnedKeys;
+        this.#hostEnv = hostEnv;
     }
 
     #withPolicyLock<T>(sessionId: number, write: () => Promise<T>): Promise<T> {
@@ -306,9 +326,39 @@ export default class SessionModels {
         effort?: Effort,
     ): Promise<Provider> {
         try {
+            const serviceKeys = this.#serviceOwnedKeys?.() ?? new Set<string>();
+            const hostEnv = this.#hostEnv?.() ?? process.env;
+            const { env: effectiveEnv, serviceEndpointKey } = isolateServiceEndpointCredentials(
+                spec.provider,
+                spec.alias,
+                process.env,
+                serviceKeys,
+                hostEnv,
+            );
+            if (serviceEndpointKey !== undefined) {
+                const readiness = routeReadiness(spec, effectiveEnv);
+                if (readiness !== null && !readiness.ready) {
+                    const required = formatModelReadinessCauses(readiness);
+                    throw daemonFailure(
+                        "daemon:provider",
+                        "credential-scope-mismatch",
+                        403,
+                        `Endpoint override '${serviceEndpointKey}' is configured at service scope, so ${required} must also be configured at service scope; host credentials are never sent to client-configured endpoints.`,
+                        {
+                            ...(spec.alias === undefined ? {} : { alias: spec.alias }),
+                            provider: spec.provider,
+                            model: spec.model,
+                            endpointKey: serviceEndpointKey,
+                            stage: "provider-selection",
+                            recovery: `Configure the required credential at service scope via service.config.set, or unset '${serviceEndpointKey}'.`,
+                            retryable: false,
+                        },
+                    );
+                }
+            }
             return await ProviderInstantiate.instantiateProvider(
                 spec,
-                process.env,
+                effectiveEnv,
                 effort,
             );
         } catch (cause) {
@@ -746,7 +796,12 @@ export default class SessionModels {
     // {§session-model-selection} The catalog is a bounded, daemon-local projection.
     // It performs no provider I/O and never changes the session's selection.
     listModels(query: ModelCatalogQuery): ModelCatalogPage {
-        return listModelCatalog(query);
+        const serviceOwnedKeys = this.#serviceOwnedKeys?.();
+        const hostEnv = this.#hostEnv?.();
+        return listModelCatalog(query, process.env, {
+            ...(serviceOwnedKeys === undefined ? {} : { serviceOwnedKeys }),
+            ...(hostEnv === undefined ? {} : { hostEnv }),
+        });
     }
 
     // {§persona-discovery} {§session-model-selection} Apply a bound persona's optional default model and effort
