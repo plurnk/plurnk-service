@@ -98,7 +98,55 @@ describe("Daemon.service-quiescence", () => {
             const q0AfterProbe = (await getQuiescence(baseUrl)).body;
             assert.equal(q0AfterProbe.idleSince, q0.idleSince, "/health and /quiescence never reset idleSince");
 
-            // 2. Open GET /notifications SSE stream -> "http:watch"
+            // 2. Open GET /notifications SSE stream -> "http:watch", whereas ?passive=1 stays idle & preserves idleSince
+            const badPassiveRes = await fetch(`${baseUrl}/notifications?passive=bogus`, {
+                headers: { accept: "text/event-stream" },
+            });
+            assert.equal(badPassiveRes.status, 400);
+
+            const qBeforePassive = (await getQuiescence(baseUrl)).body;
+            assert.equal(qBeforePassive.idle, true);
+            assert.notEqual(qBeforePassive.idleSince, null);
+
+            const passiveSseAbort = new AbortController();
+            const passiveSseRes = await fetch(`${baseUrl}/notifications?since=now&passive=1`, {
+                headers: { accept: "text/event-stream" },
+                signal: passiveSseAbort.signal,
+            });
+            assert.equal(passiveSseRes.status, 200);
+            const qPassiveWatch = (await getQuiescence(baseUrl)).body;
+            assert.equal(qPassiveWatch.idle, true);
+            assert.deepEqual(qPassiveWatch.blockers, []);
+            assert.equal(
+                qPassiveWatch.idleSince,
+                qBeforePassive.idleSince,
+                "passive /notifications stream never holds http:watch or resets idleSince",
+            );
+
+            // Passive ACP WebSocket observer (?passive=1) also preserves idle & idleSince across connect + initialize + service.quiescence
+            const passiveWsStream = createWebSocketStream(`ws://${addr.host}:${addr.port}/acp?passive=1`);
+            const passiveWsApp = createAcpClient().onConnect((conn) => {
+                void conn.agent.request(acpMethods.agent.initialize, {
+                    protocolVersion: PROTOCOL_VERSION,
+                    info: { name: "passive-quiescence-test", version: "1.0.0" },
+                    capabilities: {},
+                });
+            });
+            await passiveWsApp.connectWith(passiveWsStream, async (conn) => {
+                await conn.initialized;
+                const qPassiveWs = Validator.assertServiceQuiescence(
+                    await conn.request("_plurnk/action", { kind: "service.quiescence", params: {} }),
+                );
+                assert.equal(qPassiveWs.idle, true);
+                assert.deepEqual(qPassiveWs.blockers, []);
+                assert.equal(
+                    qPassiveWs.idleSince,
+                    qBeforePassive.idleSince,
+                    "passive /acp WebSocket connect + initialize + service.quiescence preserves idleSince",
+                );
+            });
+            passiveSseAbort.abort();
+
             const sseAbort = new AbortController();
             const sseRes = await fetch(`${baseUrl}/notifications?since=now`, {
                 headers: { accept: "text/event-stream" },

@@ -428,6 +428,7 @@ test("{§http-host} {§service-quiescence} onActivity fires for non-probe routes
         const { port } = listener.httpAddress();
         listener.registerHttpRoute("/quiescence", reply("quiescence"));
         listener.registerHttpRoute("/storage", reply("storage"));
+        listener.registerHttpRoute("/notifications", reply("notifications"));
         listener.registerHttpRoute("/acp", reply("acp"));
         listener.admit();
 
@@ -435,10 +436,18 @@ test("{§http-host} {§service-quiescence} onActivity fires for non-probe routes
         await get(port, "/healthz");
         await get(port, "/quiescence");
         await get(port, "/storage");
-        assert.deepEqual(seen, [], "readiness, quiescence, and storage probes never trigger onActivity");
+        await get(port, "/notifications?passive=1");
+        await get(port, "/notifications/ws1?passive=true");
+        await get(port, "/acp?passive=1");
+        assert.deepEqual(
+            seen,
+            [],
+            "readiness, quiescence, storage probes, and passive observer streams never trigger onActivity",
+        );
 
         await get(port, "/acp");
-        assert.deepEqual(seen, ["/acp"]);
+        await get(port, "/notifications");
+        assert.deepEqual(seen, ["/acp", "/notifications"]);
     } finally {
         await listener.close();
     }

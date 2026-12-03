@@ -116,6 +116,8 @@ export interface ApplicationPort extends HttpHost {
     listHttpSurfaces?(): readonly HttpModuleSurface[];
     /** {§application-session-observation} Read-only daemon quiescence and next-wake projection across all activity planes. */
     quiescence?(): Promise<ServiceQuiescence>;
+    /** {§service-quiescence} Record non-probe client activity so `idleSince` resets and concurrent idle hibernation aborts. */
+    noteActivity?(): void;
     /** {§storage-quota} Physical and logical daemon storage footprint, quota state, and largest consumers. */
     storageStatus?(args?: { readonly workspaceId?: number; readonly refresh?: boolean; readonly readOnly?: boolean }): Promise<ServiceStorageStatus>;
     /** {§storage-quota} Run retention retirement, unreferenced content GC, incremental vacuum, and WAL truncation. */
