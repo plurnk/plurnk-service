@@ -711,6 +711,7 @@ export {
     toAcpWebSocketUrl,
     type AcpTransportPreference,
     type EnsureSessionOptions,
+    type EnsureSessionResponse,
     type PlurnkAcpClientOptions,
     type ReconnectReplayMode,
 } from "./PlurnkAcpClient.ts";
