@@ -29,6 +29,7 @@ import { OperationFailureError } from "../core/results.ts";
 
 interface ActiveConnection {
     readonly res: ServerResponse;
+    readonly passive: boolean;
     readonly close: () => void;
 }
 
@@ -109,8 +110,15 @@ export default class NotificationsEndpoint implements DaemonModule {
     }
 
     quiescence(): ModuleQuiescence {
+        let hasActiveWatch = false;
+        for (const conn of this.#connections) {
+            if (!conn.passive) {
+                hasActiveWatch = true;
+                break;
+            }
+        }
         return {
-            blockers: this.#connections.size > 0 ? ["http:watch"] : [],
+            blockers: hasActiveWatch ? ["http:watch"] : [],
         };
     }
 
@@ -265,6 +273,7 @@ export default class NotificationsEndpoint implements DaemonModule {
         let stopKeepAlive = (): void => {};
         const conn: ActiveConnection = {
             res,
+            passive: parsedFilter.passive,
             close: () => {
                 if (closed) return;
                 closed = true;
@@ -413,11 +422,12 @@ export default class NotificationsEndpoint implements DaemonModule {
               readonly workspaceId: number | undefined;
               readonly sessionId: number | undefined;
               readonly sinceNow: boolean;
+              readonly passive: boolean;
           }
         | { readonly ok: false; readonly problem: ProblemDetails }
     > {
         for (const key of params.keys()) {
-            if (key !== "event" && key !== "since" && key !== "access_token") {
+            if (key !== "event" && key !== "since" && key !== "access_token" && key !== "passive") {
                 return {
                     ok: false,
                     problem: notificationsProblem(
@@ -428,13 +438,35 @@ export default class NotificationsEndpoint implements DaemonModule {
                             parameter: key,
                             stage: "validation",
                             recovery:
-                                "Scope streams via `/notifications`, `/notifications/<workspace>`, or `/notifications/<workspace>/<session>`, filter events with `?event=<event>`, or pass `?since=now` for tail-only streaming.",
+                                "Scope streams via `/notifications`, `/notifications/<workspace>`, or `/notifications/<workspace>/<session>`, filter events with `?event=<event>`, pass `?since=now` for tail-only streaming, or pass `?passive=1` for supervisor observation.",
                             retryable: false,
                         },
                     ),
                 };
             }
         }
+
+        const rawPassive = params.getAll("passive");
+        if (
+            rawPassive.length > 1
+            || (rawPassive.length === 1 && !["0", "1", "true", "false"].includes(rawPassive[0]?.trim() ?? ""))
+        ) {
+            return {
+                ok: false,
+                problem: notificationsProblem(
+                    "invalid-filter",
+                    400,
+                    `Notification query parameter 'passive' must be '0', '1', 'true', or 'false'.`,
+                    {
+                        parameter: "passive",
+                        value: rawPassive.join(","),
+                        stage: "validation",
+                        retryable: false,
+                    },
+                ),
+            };
+        }
+        const passive = rawPassive.length === 1 && (rawPassive[0]?.trim() === "1" || rawPassive[0]?.trim() === "true");
 
         const rawSince = params.getAll("since");
         if (rawSince.length > 1 || (rawSince.length === 1 && rawSince[0]?.trim() !== "now")) {
@@ -545,6 +577,7 @@ export default class NotificationsEndpoint implements DaemonModule {
             workspaceId,
             sessionId,
             sinceNow,
+            passive,
         };
     }
 }

@@ -27,6 +27,7 @@ export const createConnectionAgent = (
         readonly name?: string;
         readonly canDelegateActor?: boolean;
         readonly closeTransport?: () => void;
+        readonly onRpcRequest?: <T>(method: string, params: unknown, run: () => Promise<T>) => Promise<T>;
     },
 ): AgentApp => {
     const { seam, opts, peers, gates, optionSync, notifyPeerSession } = host;
@@ -111,6 +112,24 @@ export const createConnectionAgent = (
     const mcpBridge = new McpOverAcpHttpBridge(mcpCaller);
 
     const app = agent({ name: "@plurnk/plurnk-service" });
+    if (connInfo.onRpcRequest !== undefined) {
+        const origOnRequest = app.onRequest.bind(app);
+        const wrapRpc = connInfo.onRpcRequest;
+        app.onRequest = ((...args: unknown[]) => {
+            const method = String(args[0]);
+            const rawHandler = args[args.length - 1] as (ctx: unknown) => Promise<unknown>;
+            const wrappedHandler = (ctx: unknown) =>
+                wrapRpc(
+                    method,
+                    isRecord(ctx) ? ctx.params : undefined,
+                    () => rawHandler(ctx),
+                );
+            return (origOnRequest as (...a: unknown[]) => AgentApp)(
+                ...args.slice(0, -1),
+                wrappedHandler,
+            );
+        }) as typeof app.onRequest;
+    }
 
     app.onNotification(methods.agent.mcp.message, mcpCaller.handleNotification);
 

@@ -8,11 +8,11 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
-import { WebSocketServer } from "ws";
+import { WebSocketServer, type WebSocket } from "ws";
 import { AcpServer } from "@agentclientprotocol/sdk/experimental/server";
 import { createNodeHttpHandler } from "@agentclientprotocol/sdk/experimental/node";
 import { methods, type SessionUpdate } from "@agentclientprotocol/sdk/experimental/v2/unstable";
-import { resolvePublicOrigin } from "@plurnk/plurnk-contracts";
+import { isRecord, resolvePublicOrigin, type ProblemDetails } from "@plurnk/plurnk-contracts";
 import { InFlightTracker, attachSseKeepAlive, type ApplicationPort } from "@plurnk/plurnk-contracts/port";
 import { MessageScheme, type SchemeRegistrationSeam } from "@plurnk/plurnk-schemes";
 import type { DaemonModule, ModuleQuiescence, ModuleSetupSeam } from "@plurnk/plurnk-modules";
@@ -52,7 +52,34 @@ interface RequestConnectionContext {
     readonly canDelegateActor: boolean;
     readonly origin: string;
     readonly trackHttpRequest?: boolean;
+    readonly trackPassiveRpc?: boolean;
 }
+
+const parsePassiveQuery = (
+    url: URL,
+): { readonly ok: true; readonly passive: boolean } | { readonly ok: false; readonly problem: ProblemDetails } => {
+    const raw = url.searchParams.getAll("passive");
+    if (raw.length === 0) return { ok: true, passive: false };
+    if (raw.length === 1) {
+        const val = raw[0]?.trim() ?? "";
+        if (val === "1" || val === "true") return { ok: true, passive: true };
+        if (val === "0" || val === "false") return { ok: true, passive: false };
+    }
+    return {
+        ok: false,
+        problem: httpProblem(
+            "query-invalid",
+            400,
+            "ACP query parameter 'passive' must be '0', '1', 'true', or 'false'.",
+            {
+                parameter: "passive",
+                value: raw.join(","),
+                stage: "validation",
+                retryable: false,
+            },
+        ),
+    };
+};
 
 export default class Module implements DaemonModule<AcpSetupSeam> {
     readonly mounts: readonly string[] = Object.freeze(["/acp"]);
@@ -66,12 +93,16 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
     #offRuntimeStream: (() => void) | null = null;
     readonly #peers = new Set<AcpPeer>();
     readonly #sseResponses = new Set<ServerResponse>();
+    readonly #passiveSseResponses = new WeakSet<ServerResponse>();
+    readonly #passiveSockets = new WeakSet<WebSocket>();
     readonly #gates = new GateTracker();
     readonly #streamOffsets = new Map<string, number>();
     readonly #optionSync = new OptionSyncTracker();
     readonly #inFlight = new InFlightTracker();
     #activeHttpRequests = 0;
     #quiescenceProbeHttpRequests = 0;
+    #activePassiveRpcRequests = 0;
+    #passiveQuiescenceProbeRequests = 0;
     #activated = false;
     #stopped = false;
 
@@ -134,13 +165,17 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
         this.#activated = true;
     }
 
-    // {§acp-daemon-client} — active WebSockets, open GET SSE streams, and non-probe HTTP requests.
+    // {§acp-daemon-client} — non-passive WebSockets/SSE streams, in-flight passive RPCs, and non-probe HTTP requests.
     quiescence(): ModuleQuiescence {
+        const hasActiveWs = [...(this.#wss?.clients ?? [])].some((ws) => !this.#passiveSockets.has(ws));
+        const hasActiveSse = [...this.#sseResponses].some((res) => !this.#passiveSseResponses.has(res));
         const activeHttp = Math.max(0, this.#activeHttpRequests - this.#quiescenceProbeHttpRequests);
+        const activePassiveRpc = Math.max(0, this.#activePassiveRpcRequests - this.#passiveQuiescenceProbeRequests);
         const connected =
-            (this.#wss?.clients.size ?? 0) > 0
-            || this.#sseResponses.size > 0
+            hasActiveWs
+            || hasActiveSse
             || activeHttp > 0
+            || activePassiveRpc > 0
             || this.#inFlight.size > 0;
         return { blockers: connected ? ["acp:connected"] : [] };
     }
@@ -195,13 +230,17 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
             requestName: () => this.#requestContext.getStore()?.name,
             requestCanDelegateActor: () => this.#requestContext.getStore()?.canDelegateActor,
             withQuiescenceProbe: async <T>(run: () => Promise<T>): Promise<T> => {
-                const tracked = this.#requestContext.getStore()?.trackHttpRequest === true;
-                if (!tracked) return run();
-                this.#quiescenceProbeHttpRequests += 1;
+                const store = this.#requestContext.getStore();
+                const trackedHttp = store?.trackHttpRequest === true;
+                const trackedPassiveRpc = store?.trackPassiveRpc === true;
+                if (!trackedHttp && !trackedPassiveRpc) return run();
+                if (trackedHttp) this.#quiescenceProbeHttpRequests += 1;
+                if (trackedPassiveRpc) this.#passiveQuiescenceProbeRequests += 1;
                 try {
                     return await run();
                 } finally {
-                    this.#quiescenceProbeHttpRequests -= 1;
+                    if (trackedHttp) this.#quiescenceProbeHttpRequests -= 1;
+                    if (trackedPassiveRpc) this.#passiveQuiescenceProbeRequests -= 1;
                 }
             },
             notifyPeerSession: this.#notifyPeerSession,
@@ -330,6 +369,11 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                     (req.headers["acp-connection-id"] !== undefined ||
                         req.headers.accept?.toLowerCase().includes("text/event-stream") === true)))
         ) {
+            const parsedPassive = parsePassiveQuery(url);
+            if (!parsedPassive.ok) {
+                writeHttpProblem(res, parsedPassive.problem);
+                return;
+            }
             const origFlushHeaders = res.flushHeaders.bind(res);
             let initialCommentSent = false;
             res.flushHeaders = (): void => {
@@ -359,6 +403,9 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
             const isGetStream = req.method === "GET";
             if (isGetStream) {
                 this.#sseResponses.add(res);
+                if (parsedPassive.passive) {
+                    this.#passiveSseResponses.add(res);
+                }
                 attachSseKeepAlive(req, res, {
                     heartbeatMs: this.#opts.heartbeatMs,
                     requireEventStreamHeader: true,
@@ -422,13 +469,50 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
             writeSocketProblem(socket, admission.problem, { "WWW-Authenticate": admission.challenge });
             return;
         }
+        const parsedPassive = parsePassiveQuery(url);
+        if (!parsedPassive.ok) {
+            writeSocketProblem(socket, parsedPassive.problem);
+            return;
+        }
         let closeWs: (() => void) | undefined;
-        const app = createConnectionAgent(this.#agentContext(this.#httpOrigin(req)), {
+        const wsOrigin = this.#httpOrigin(req);
+        const app = createConnectionAgent(this.#agentContext(wsOrigin), {
             subject: admission.subject,
             ...(admission.handle !== undefined ? { handle: admission.handle } : {}),
             ...(admission.name !== undefined ? { name: admission.name } : {}),
             canDelegateActor: admission.canDelegateActor === true,
             closeTransport: () => closeWs?.(),
+            ...(parsedPassive.passive
+                ? {
+                      onRpcRequest: async <T>(method: string, params: unknown, run: () => Promise<T>): Promise<T> => {
+                          const isPassiveHandshakeOrProbe =
+                              method === methods.agent.initialize
+                              || method === methods.agent.auth.status
+                              || (method === "_plurnk/action"
+                                  && isRecord(params)
+                                  && params.kind === "service.quiescence");
+                          if (!isPassiveHandshakeOrProbe) {
+                              this.#seam.noteActivity?.();
+                          }
+                          this.#activePassiveRpcRequests += 1;
+                          try {
+                              return await this.#requestContext.run(
+                                  {
+                                      subject: admission.subject,
+                                      ...(admission.handle !== undefined ? { handle: admission.handle } : {}),
+                                      ...(admission.name !== undefined ? { name: admission.name } : {}),
+                                      canDelegateActor: admission.canDelegateActor === true,
+                                      origin: wsOrigin,
+                                      trackPassiveRpc: true,
+                                  },
+                                  run,
+                              );
+                          } finally {
+                              this.#activePassiveRpcRequests -= 1;
+                          }
+                      },
+                  }
+                : {}),
         });
         const upgrade = this.#acpServer.prepareWebSocketUpgrade({ agent: app });
         let hasAccepted = false;
@@ -453,6 +537,9 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
             this.#wss.handleUpgrade(req, socket, head, (ws) => {
                 hasAccepted = true;
                 cleanup();
+                if (parsedPassive.passive) {
+                    this.#passiveSockets.add(ws);
+                }
                 closeWs = () => {
                     try {
                         ws.close(1008, "Connection closed");

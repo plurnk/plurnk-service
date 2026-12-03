@@ -24,6 +24,20 @@ interface Mount {
 export default class HttpListener implements HttpHost {
     static readonly #HEALTH_PATHS = new Set(["/health", "/healthz"]);
     static readonly #PROBE_PATHS = new Set(["/health", "/healthz", "/quiescence", "/storage"]);
+
+    static #isPassiveObserver(method: string, url: URL): boolean {
+        if (method !== "GET" && method !== "HEAD") return false;
+        const { pathname } = url;
+        if (
+            pathname !== "/acp"
+            && pathname !== "/notifications"
+            && !pathname.startsWith("/notifications/")
+        ) {
+            return false;
+        }
+        const values = url.searchParams.getAll("passive");
+        return values.length === 1 && (values[0] === "1" || values[0] === "true");
+    }
     static readonly #HEALTH_BODY = JSON.stringify({ status: "pass" });
     readonly #server: Server;
     readonly #host: string;
@@ -170,9 +184,9 @@ export default class HttpListener implements HttpHost {
     }
 
     async #dispatch(req: IncomingMessage, res: ServerResponse): Promise<void> {
-        let pathname: string;
+        let parsedUrl: URL;
         try {
-            pathname = new URL(req.url ?? "/", "http://listener").pathname;
+            parsedUrl = new URL(req.url ?? "/", "http://listener");
         } catch {
             HttpListener.#answer(res, Problems.create(
                 "http", "request-target-invalid", 400, "The request target is not a URL the listener can route.",
@@ -180,6 +194,7 @@ export default class HttpListener implements HttpHost {
             ));
             return;
         }
+        const { pathname } = parsedUrl;
         if (!this.#admitted) {
             // The daemon has not admitted its client interface. A request that arrives in that
             // window is told to come back, not that the address is wrong.
@@ -233,6 +248,7 @@ export default class HttpListener implements HttpHost {
             !HttpListener.#PROBE_PATHS.has(pathname)
             && !pathname.startsWith("/quiescence/")
             && !pathname.startsWith("/storage/")
+            && !HttpListener.#isPassiveObserver(req.method ?? "GET", parsedUrl)
         ) {
             this.#onActivity?.(pathname);
         }
@@ -254,9 +270,9 @@ export default class HttpListener implements HttpHost {
     }
 
     async #upgrade(req: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
-        let pathname: string;
+        let parsedUrl: URL;
         try {
-            pathname = new URL(req.url ?? "/", "http://listener").pathname;
+            parsedUrl = new URL(req.url ?? "/", "http://listener");
         } catch {
             HttpListener.#answerUpgrade(socket, Problems.create(
                 "http", "request-target-invalid", 400, "The request target is not a URL the listener can route.",
@@ -264,6 +280,7 @@ export default class HttpListener implements HttpHost {
             ));
             return;
         }
+        const { pathname } = parsedUrl;
         if (!this.#admitted) {
             HttpListener.#answerUpgrade(socket, Problems.create(
                 "http",
@@ -286,6 +303,7 @@ export default class HttpListener implements HttpHost {
             !HttpListener.#PROBE_PATHS.has(pathname)
             && !pathname.startsWith("/quiescence/")
             && !pathname.startsWith("/storage/")
+            && !HttpListener.#isPassiveObserver(req.method ?? "GET", parsedUrl)
         ) {
             this.#onActivity?.(pathname);
         }

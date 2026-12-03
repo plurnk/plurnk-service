@@ -1804,6 +1804,83 @@ describe("{§acp-daemon-client} plurnk-acp Module", { concurrency: true }, () =>
                 assert.deepEqual(wsQuiescence.blockers, ["acp:connected"]);
             });
             await waitFor(() => (h.acpModule.quiescence().blockers?.length ?? 0) === 0);
+
+            // 5. Passive GET /acp?passive=1 SSE and ws://.../acp?passive=1 WebSocket stay idle when quiescent,
+            //    validate query values, and still hold acp:connected + bump noteActivity during non-probe RPCs
+            const badPassiveRes = await fetch(`${h.baseUrl}?passive=maybe`, {
+                method: "GET",
+                headers: {
+                    accept: "text/event-stream",
+                    "acp-connection-id": connId,
+                },
+            });
+            assert.equal(badPassiveRes.status, 400);
+
+            const passiveSseAbort = new AbortController();
+            const passiveSseRes = await fetch(`${h.baseUrl}?passive=1`, {
+                method: "GET",
+                headers: {
+                    accept: "text/event-stream",
+                    "acp-connection-id": connId,
+                },
+                signal: passiveSseAbort.signal,
+            });
+            assert.equal(passiveSseRes.status, 200);
+            assert.deepEqual(h.acpModule.quiescence(), { blockers: [] }, "passive GET /acp SSE stream stays idle");
+            passiveSseAbort.abort();
+            await passiveSseRes.body?.cancel().catch(() => undefined);
+
+            let activityBumps = 0;
+            h.port.noteActivity = () => {
+                activityBumps += 1;
+            };
+            const origListWorkspaces = h.port.listWorkspaces.bind(h.port);
+            let releaseRpc: (() => void) | undefined;
+            let inFlightEntered = false;
+            h.port.listWorkspaces = async (query) => {
+                inFlightEntered = true;
+                await new Promise<void>((resolve) => {
+                    releaseRpc = resolve;
+                });
+                return origListWorkspaces(query);
+            };
+
+            const passiveStream = createWebSocketStream(`${h.wsUrl}?passive=1`, { WebSocket: WsConstructor });
+            const passiveApp = createAcpClient();
+            await passiveApp.connectWith(passiveStream, async (conn) => {
+                await conn.initialized;
+                assert.equal(activityBumps, 0, "passive WS initialize does not bump noteActivity");
+                assert.deepEqual(h.acpModule.quiescence(), { blockers: [] }, "idle passive WS does not hold acp:connected");
+
+                const probeSnap = Validator.assertServiceQuiescence(
+                    await conn.request("_plurnk/action", { kind: "service.quiescence", params: {} }),
+                );
+                assert.equal(probeSnap.idle, true);
+                assert.deepEqual(probeSnap.blockers, []);
+                assert.equal(activityBumps, 0, "service.quiescence over passive WS does not bump noteActivity");
+
+                const slowRpc = conn.request("_plurnk/action", { kind: "workspace.list", params: {} });
+                await waitFor(() => inFlightEntered);
+                assert.equal(activityBumps, 1, "non-probe RPC over passive WS bumps noteActivity");
+                assert.deepEqual(
+                    h.acpModule.quiescence(),
+                    { blockers: ["acp:connected"] },
+                    "in-flight RPC on passive WS holds acp:connected",
+                );
+                releaseRpc?.();
+                await slowRpc;
+                await waitFor(() => (h.acpModule.quiescence().blockers?.length ?? 0) === 0);
+
+                // A second non-passive WS connecting alongside the passive WS holds acp:connected
+                const activeStream = createWebSocketStream(h.wsUrl, { WebSocket: WsConstructor });
+                const activeApp = createAcpClient();
+                await activeApp.connectWith(activeStream, async (activeConn) => {
+                    await activeConn.initialized;
+                    assert.deepEqual(h.acpModule.quiescence(), { blockers: ["acp:connected"] });
+                });
+                await waitFor(() => (h.acpModule.quiescence().blockers?.length ?? 0) === 0);
+            });
+            h.port.listWorkspaces = origListWorkspaces;
         } finally {
             await h.close();
         }
