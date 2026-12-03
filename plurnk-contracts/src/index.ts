@@ -253,6 +253,15 @@ export {
     matchesClientConfigAllowlist,
     parseClientConfigAllowlist,
 } from "./ClientConfigAllowlist.ts";
+export {
+    NotificationsClient,
+    buildNotificationsUrl,
+    parseSseByteStream,
+    type NotificationsClientOptions,
+    type NotificationsConnectionState,
+    type NotificationsUrlOptions,
+    type SseFrame,
+} from "./NotificationsClient.ts";
 export { MCP_WIRE_TOOL, type McpWireToolDefinition } from "./McpWireTool.ts";
 export type * from "./types.ts";
 export type { ErrorSource, Severity } from "./PlurnkParseError.ts";
