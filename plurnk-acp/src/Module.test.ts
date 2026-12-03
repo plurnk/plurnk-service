@@ -1987,13 +1987,15 @@ describe("{§acp-daemon-client} plurnk-acp Module", { concurrency: true }, () =>
                 // 1. Reject unprefixed custom type, malformed cursorId, unknown coordinate, and invalid projection with -32602
                 await assert.rejects(
                     () =>
-                        (conn.request as (m: string, p: unknown) => Promise<unknown>)(
-                            methods.agent.session.resume,
-                            {
-                                sessionId: "1#session1",
-                                cwd: "/workspace/alpha",
-                                replayFrom: { type: "cursor", cursorId: "after:5/1/3" },
-                            },
+                        Promise.resolve(
+                            Reflect.apply(conn.request, conn, [
+                                methods.agent.session.resume,
+                                {
+                                    sessionId: "1#session1",
+                                    cwd: "/workspace/alpha",
+                                    replayFrom: { type: "cursor", cursorId: "after:5/1/3" },
+                                },
+                            ]),
                         ),
                     (err: { code?: number }) => err.code === -32602,
                 );
@@ -2092,11 +2094,12 @@ describe("{§acp-daemon-client} plurnk-acp Module", { concurrency: true }, () =>
                 bobPage1.updates.map((u) => (u as { content?: { text?: string } }).content?.text),
                 ["Bob question 2", "Bob answer 2"],
             );
-            assert.ok(typeof bobPage1.history.older === "string" && bobPage1.history.older.includes("actor=tg%3A201"));
-            assert.ok(bobPage1.history.older!.includes("projection=messages"));
-            assert.ok(bobPage1.history.older!.includes("limit=1"));
+            const olderUrl = bobPage1.history.older ?? "";
+            assert.ok(olderUrl.includes("actor=tg%3A201"));
+            assert.ok(olderUrl.includes("projection=messages"));
+            assert.ok(olderUrl.includes("limit=1"));
 
-            const bobPage2Res = await fetch(bobPage1.history.older!);
+            const bobPage2Res = await fetch(olderUrl);
             assert.equal(bobPage2Res.status, 200);
             const bobPage2 = (await bobPage2Res.json()) as {
                 updates: SessionUpdate[];
