@@ -23,12 +23,11 @@ import { waitForDb, waitFor } from "./_rpc.ts";
 import { clientRead } from "./_client-read.ts";
 import { makeMockResponse, mcpMockTurn, fixtureExecutors } from "./_mock.ts";
 import { modelOperation } from "./_sessions.ts";
-import { Module as McpModule } from "@plurnk/plurnk-mcp";
+import { Module as McpModule, resourcePath } from "@plurnk/plurnk-mcp";
 import { MCP_CONTROLS, mcpFixture, httpEntry, mcpEnvironment } from "./_mcp-config.ts";
 import { fileURLToPath } from "node:url";
 import { McpServer, createMcpHandler, fromJsonSchema, inputRequired, inputResponse } from "@modelcontextprotocol/server";
 import { serveMcpHttp } from "../../../plurnk-mcp/test/http-fixture.ts";
-import { resourcePath } from "../../../plurnk-mcp/src/McpResources.ts";
 import { Share } from "@plurnk/plurnk-digest";
 import EvidenceReader from "../../src/evidence/EvidenceReader.ts";
 
