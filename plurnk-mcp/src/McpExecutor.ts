@@ -21,7 +21,7 @@ import type {
 import type ServerConnection from "./client.ts";
 import { AuthorizationRequiredError, awaitsSignIn, type ServerCatalog } from "./client.ts";
 import type { ContentBlock, Progress, Tool } from "@modelcontextprotocol/client";
-import { buildMcpResourceUri } from "./McpResources.ts";
+import { buildMcpResourceUri } from "./resource-uri.ts";
 import { HeaderDeclarationError } from "./protocolHeaders.ts";
 import ContentProjection from "./ContentProjection.ts";
 import type { ToolPolicy } from "./config.ts";

@@ -8,4 +8,4 @@ export {
 export {
     buildMcpResourceUri,
     resourcePath,
-} from "./McpResources.ts";
+} from "./resource-uri.ts";
