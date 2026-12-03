@@ -1764,4 +1764,120 @@ describe("{§acp-action-binding} plurnk-acp actions & options", { concurrency: t
             await h.close();
         }
     });
+
+    test("{§acp-daemon-client} {§acp-action-binding} {§session-external-reference}: _meta.plurnk.reference on session/new and session.reference.{bind,read,ensure,unbind} survive workspace.rename and reject conflicts", async () => {
+        const h = await createHarness();
+        try {
+            const stream = createWebSocketStream(h.wsUrl, { WebSocket: WsConstructor });
+            const app = createAcpClient();
+            await app.connectWith(stream, async (ctx) => {
+                const discovery = await ctx.request<AcpDiscovery>("_plurnk/action", {
+                    kind: "discover",
+                    params: {},
+                });
+                assert.ok("session.reference.bind" in discovery.actions);
+                assert.ok("session.reference.read" in discovery.actions);
+                assert.ok("session.reference.ensure" in discovery.actions);
+                assert.ok("session.reference.unbind" in discovery.actions);
+
+                // 1. Create workspace + session with _meta.plurnk.reference
+                const created = await ctx.request<{ sessionId: string }>(methods.agent.session.new, {
+                    cwd: "/workspace/tg-bot",
+                    _meta: {
+                        plurnk: {
+                            workspaceName: "tg-chat-42",
+                            projectRoot: null,
+                            reference: { namespace: "telegram", reference: "chat:42" },
+                        },
+                    },
+                });
+                const initialWorkspaceCount = h.port.workspaces.length;
+
+                // 2. Rename workspace via workspace.rename
+                const readBefore = await ctx.request<{
+                    workspaceId: number;
+                    workspaceName: string;
+                    sessionId: number;
+                    sessionName: string;
+                    canonicalSessionId: string;
+                }>("_plurnk/action", {
+                    kind: "session.reference.read",
+                    params: { namespace: "telegram", reference: "chat:42" },
+                });
+                assert.ok(readBefore !== null);
+                assert.equal(readBefore.canonicalSessionId, created.sessionId);
+
+                await ctx.request("_plurnk/action", {
+                    kind: "workspace.rename",
+                    params: { workspaceId: readBefore.workspaceId, to: "alice-renamed" },
+                });
+
+                // 3. Repeating session/new with old workspaceName + same reference re-attaches renamed workspace without duplicating!
+                const reattached = await ctx.request<{ sessionId: string; _meta?: { plurnk?: { workspace?: { name?: string } } } }>(
+                    methods.agent.session.new,
+                    {
+                        cwd: "/workspace/tg-bot",
+                        _meta: {
+                            plurnk: {
+                                workspaceName: "tg-chat-42",
+                                projectRoot: null,
+                                reference: { namespace: "telegram", reference: "chat:42" },
+                            },
+                        },
+                    },
+                );
+                assert.equal(reattached.sessionId, created.sessionId);
+                assert.equal(h.port.workspaces.length, initialWorkspaceCount, "must not allocate duplicate workspace after rename");
+                assert.equal(reattached._meta?.plurnk?.workspace?.name, "alice-renamed");
+
+                // 4. Explicit session.reference.bind conflict fails 409, unbind releases, ensure allocates
+                const otherSession = await ctx.request<{ sessionId: string }>(methods.agent.session.new, {
+                    cwd: "/workspace/alpha",
+                    _meta: { plurnk: { sessionName: "second" } },
+                });
+                await assert.rejects(
+                    () =>
+                        ctx.request("_plurnk/action", {
+                            kind: "session.reference.bind",
+                            params: {
+                                sessionId: otherSession.sessionId,
+                                namespace: "telegram",
+                                reference: "chat:42",
+                            },
+                        }),
+                    /reference-conflict/u,
+                );
+
+                const unbound = await ctx.request<{ unbound: boolean }>("_plurnk/action", {
+                    kind: "session.reference.unbind",
+                    params: { namespace: "telegram", reference: "chat:42" },
+                });
+                assert.equal(unbound.unbound, true);
+
+                const readAfterUnbind = await ctx.request("_plurnk/action", {
+                    kind: "session.reference.read",
+                    params: { namespace: "telegram", reference: "chat:42" },
+                });
+                assert.equal(readAfterUnbind, null);
+
+                const rebound = await ctx.request<{ canonicalSessionId: string }>("_plurnk/action", {
+                    kind: "session.reference.bind",
+                    params: {
+                        sessionId: otherSession.sessionId,
+                        namespace: "telegram",
+                        reference: "chat:42",
+                    },
+                });
+                assert.equal(rebound.canonicalSessionId, otherSession.sessionId);
+
+                const ensured = await ctx.request<{ canonicalSessionId: string; workspaceName: string }>("_plurnk/action", {
+                    kind: "session.reference.ensure",
+                    params: { namespace: "telegram", reference: "chat:99" },
+                });
+                assert.ok(ensured.canonicalSessionId.length > 0);
+            });
+        } finally {
+            await h.close();
+        }
+    });
 });

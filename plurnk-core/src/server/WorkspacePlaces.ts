@@ -439,6 +439,43 @@ export default class WorkspacePlaces {
         return binding;
     }
 
+    async bindSessionReference(args: {
+        readonly workspaceId: number;
+        readonly sessionId: number;
+        readonly namespace: string;
+        readonly reference: string;
+    }): Promise<{ readonly workspaceId: number; readonly sessionId: number }> {
+        const workspaceId = ClientInput.assertId("session.reference.bind", "workspaceId", args.workspaceId);
+        const sessionId = ClientInput.assertId("session.reference.bind", "sessionId", args.sessionId);
+        const namespace = ClientInput.assertName("session.reference.bind", "namespace", args.namespace);
+        const reference = ClientInput.assertReferenceKey("session.reference.bind", "reference", args.reference);
+        await this.#sessionModels().assertModelSession(workspaceId, sessionId);
+        const outcome = await SessionReferences.bind(this.#db, { workspaceId, sessionId, namespace, reference });
+        if (outcome.status === "conflict") {
+            throw daemonFailure(
+                "daemon:session",
+                "reference-conflict",
+                409,
+                `Session reference '${namespace}:${reference}' is already bound to session ${outcome.binding.sessionId} in workspace ${outcome.binding.workspaceId}.`,
+                {
+                    namespace,
+                    reference,
+                    workspaceId: outcome.binding.workspaceId,
+                    sessionId: outcome.binding.sessionId,
+                    recovery: "Unbind the existing reference first or choose a distinct reference.",
+                    retryable: false,
+                },
+            );
+        }
+        return outcome.binding;
+    }
+
+    async unbindSessionReference(args: { readonly namespace: string; readonly reference: string }): Promise<boolean> {
+        const namespace = ClientInput.assertName("session.reference.unbind", "namespace", args.namespace);
+        const reference = ClientInput.assertReferenceKey("session.reference.unbind", "reference", args.reference);
+        return SessionReferences.unbind(this.#db, { namespace, reference });
+    }
+
     async announceSessionCreated(workspaceId: number, sessionId: number): Promise<void> {
         const [envelope, session] = await Promise.all([
             Envelope.attachToWorkspace(this.#db, workspaceId),

@@ -560,6 +560,7 @@
             "additionalProperties": false,
             "required": ["sessionId", "workspaceName", "sessionName", "loopId", "loopSeq", "op", "uri", "reply"],
             "properties": {
+                "workspaceId": { "type": "integer", "minimum": 1 },
                 "sessionId": { "type": "integer", "minimum": 1 },
                 "workspaceName": { "type": "string", "minLength": 1 },
                 "sessionName": { "type": "string", "minLength": 1 },

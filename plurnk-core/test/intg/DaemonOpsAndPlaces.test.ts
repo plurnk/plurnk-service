@@ -1114,6 +1114,66 @@ test("{§session-external-reference} allocation rolls back on failure and leaves
         assert.equal(await daemon.readSessionReference(input), null, "deletion cascades through the association");
     } finally { await daemon.stop(); await db.close(); }
 });
+
+test("{§session-external-reference} bindSessionReference binds idempotently, rejects conflicts with 409, and unbindSessionReference releases without deleting the session", async () => {
+    const db = await openMigrated();
+    const daemon = new Daemon({ db, provider: null });
+    try {
+        const wsA = await daemon.createWorkspace({ name: "ws-a" });
+        const sessA1 = await namedModelSession(daemon, wsA.workspaceId, "main");
+        const sessA2 = await namedModelSession(daemon, wsA.workspaceId, "other");
+        const wsB = await daemon.createWorkspace({ name: "ws-b" });
+        const sessB1 = await namedModelSession(daemon, wsB.workspaceId, "main");
+
+        const ref = { namespace: "telegram", reference: "chat:-100123456:topic:42" };
+        assert.equal(await daemon.unbindSessionReference(ref), false, "unbinding absent reference returns false");
+
+        const bound1 = await daemon.bindSessionReference({
+            workspaceId: wsA.workspaceId,
+            sessionId: sessA1,
+            ...ref,
+        });
+        assert.deepEqual(bound1, { workspaceId: wsA.workspaceId, sessionId: sessA1 });
+        assert.deepEqual(await daemon.readSessionReference(ref), bound1);
+
+        // Idempotent re-bind to the same session succeeds even after workspace rename
+        await daemon.renameWorkspace(wsA.workspaceId, "ws-a-renamed");
+        const bound2 = await daemon.bindSessionReference({
+            workspaceId: wsA.workspaceId,
+            sessionId: sessA1,
+            ...ref,
+        });
+        assert.deepEqual(bound2, bound1);
+
+        // Binding to another session in the same or another workspace fails 409 reference-conflict
+        await assert.rejects(
+            () => daemon.bindSessionReference({ workspaceId: wsA.workspaceId, sessionId: sessA2, ...ref }),
+            (error: unknown) =>
+                error instanceof OperationFailureError
+                && error.result.status === 409
+                && error.result.problem.type.endsWith("/reference-conflict"),
+        );
+        await assert.rejects(
+            () => daemon.bindSessionReference({ workspaceId: wsB.workspaceId, sessionId: sessB1, ...ref }),
+            (error: unknown) =>
+                error instanceof OperationFailureError
+                && error.result.status === 409
+                && error.result.problem.type.endsWith("/reference-conflict"),
+        );
+
+        // Unbind removes the reference while preserving the target session, allowing subsequent re-bind
+        assert.equal(await daemon.unbindSessionReference(ref), true);
+        assert.equal(await daemon.readSessionReference(ref), null);
+        assert.notEqual(await daemon.readSession({ workspaceId: wsA.workspaceId, identity: { id: sessA1 } }), null);
+
+        const rebound = await daemon.bindSessionReference({
+            workspaceId: wsB.workspaceId,
+            sessionId: sessB1,
+            ...ref,
+        });
+        assert.deepEqual(rebound, { workspaceId: wsB.workspaceId, sessionId: sessB1 });
+    } finally { await daemon.stop(); await db.close(); }
+});
 });
 
 describe("session-streams", () => {

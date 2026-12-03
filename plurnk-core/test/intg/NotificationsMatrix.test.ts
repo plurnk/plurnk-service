@@ -369,6 +369,7 @@ describe("Notifications matrix, Watch homomorphism, and replay", () => {
                     n.event === "session/replied" && n.sessionId === mainSessionId,
             );
             assert.ok(repliedEvent !== undefined, "done() reply emits compact session/replied on Watch bus");
+            assert.equal(repliedEvent.data.workspaceId, workspaceId);
             assert.equal(repliedEvent.data.workspaceName, "matrix-ws-renamed");
             assert.equal(repliedEvent.data.sessionName, "main");
             assert.equal(repliedEvent.data.originMessageId, "msg-matrix-1");

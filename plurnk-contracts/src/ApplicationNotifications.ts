@@ -203,6 +203,7 @@ export interface SessionPolicyNotification {
 }
 
 export interface SessionRepliedNotification {
+    readonly workspaceId?: number;
     readonly sessionId: number;
     readonly workspaceName: string;
     readonly sessionName: string;
