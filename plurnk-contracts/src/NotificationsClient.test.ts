@@ -1,0 +1,209 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import {
+    NotificationsClient,
+    buildNotificationsUrl,
+    parseSseByteStream,
+    toDaemonControlEnvelope,
+    toDaemonNotification,
+    type NotificationsConnectionState,
+    type SseFrame,
+} from "./index.ts";
+
+const makeStream = (chunks: readonly string[]): ReadableStream<Uint8Array> => {
+    const encoder = new TextEncoder();
+    let index = 0;
+    return new ReadableStream<Uint8Array>({
+        pull(controller) {
+            if (index >= chunks.length) {
+                controller.close();
+                return;
+            }
+            controller.enqueue(encoder.encode(chunks[index]));
+            index += 1;
+        },
+    });
+};
+
+test("{§notifications} buildNotificationsUrl normalizes origins, /acp URLs, ws:// schemes, scopes, and query parameters", () => {
+    assert.equal(buildNotificationsUrl("http://127.0.0.1:1066"), "http://127.0.0.1:1066/notifications");
+    assert.equal(buildNotificationsUrl("http://127.0.0.1:1066/acp"), "http://127.0.0.1:1066/notifications");
+    assert.equal(
+        buildNotificationsUrl("wss://portal.example.com/tenant/acp/", {
+            workspace: "my/ws",
+            session: "main",
+            events: ["session/replied", "service/hibernating"],
+            sinceNow: true,
+            passive: true,
+            accessToken: "tok-1",
+        }),
+        "https://portal.example.com/tenant/notifications/my%2Fws/main?event=session%2Freplied%2Cservice%2Fhibernating&since=now&passive=1&access_token=tok-1",
+    );
+});
+
+test("{§notifications} parseSseByteStream handles BOM, comments, multi-line data, retry, and split CRLF/CR/LF chunk boundaries", async () => {
+    const stream = makeStream([
+        "\uFEFF: heartbeat\r",
+        "\nid: boot:1\r\nevent: workspace/created\rdata: {\"a\":1}\r",
+        "data: {\"b\":2}\nretry: 250\n\n: keepalive\n\n",
+        "event: tail\ndata: single\r",
+        "\n\n",
+    ]);
+    const frames: SseFrame[] = [];
+    for await (const frame of parseSseByteStream(stream)) {
+        frames.push(frame);
+    }
+    assert.deepEqual(frames, [
+        {
+            id: "boot:1",
+            event: "workspace/created",
+            data: "{\"a\":1}\n{\"b\":2}",
+            retry: 250,
+        },
+        {
+            id: "boot:1",
+            event: "tail",
+            data: "single",
+        },
+    ]);
+});
+
+test("{§application-session-observation} {§notifications} {§service-quiescence} NotificationsClient hydrates WatchState, refreshes on 401, replays Last-Event-ID, and pauses on ?passive=1 service/hibernating until wake()", async () => {
+    const requests: Array<{ url: string; headers: Record<string, string> }> = [];
+    const states: NotificationsConnectionState[] = [];
+    let currentToken = "expired-token";
+    let callCount = 0;
+
+    const snapshotEnv = toDaemonControlEnvelope(1, null, null, "notifications/snapshot", {
+        reason: "initial",
+        epoch: "ep1",
+        latestId: 1,
+        workspaces: [{ id: 1, name: "alpha", projectRoot: null, projectLabel: "alpha" }],
+        sessions: [],
+        proposals: [],
+        interactions: [],
+        omitted: 0,
+    });
+    const createdSessionEnv = toDaemonNotification(
+        2,
+        1,
+        "session/created",
+        {
+            id: 10,
+            workspaceId: 1,
+            workspaceName: "alpha",
+            projectRoot: null,
+            projectLabel: "alpha",
+            name: "main",
+            parentSessionId: null,
+            origin: "model",
+            kind: "root",
+            lifecycle: "idle",
+        },
+        1_700_000_000_000,
+    );
+    const hibernatingEnv = toDaemonNotification(
+        3,
+        null,
+        "service/hibernating",
+        {
+            idleSince: "2026-12-03T20:00:00.000Z",
+            nextWakeAt: "2026-12-03T21:00:00.000Z",
+        },
+        1_700_000_001_000,
+    );
+
+    const mockFetch: typeof globalThis.fetch = async (input, init) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        const headers = Object.fromEntries(new Headers(init?.headers).entries());
+        requests.push({ url, headers });
+        callCount += 1;
+
+        if (callCount === 1) {
+            return new Response(JSON.stringify({ status: 401, code: "bearer-token-invalid" }), {
+                status: 401,
+                headers: { "content-type": "application/problem+json" },
+            });
+        }
+        if (callCount === 2) {
+            return new Response(
+                makeStream([
+                    ": heartbeat\n\n",
+                    `id: ep1:1\nevent: notifications/snapshot\ndata: ${JSON.stringify(snapshotEnv)}\n\n`,
+                    `id: ep1:2\nevent: session/created\ndata: ${JSON.stringify(createdSessionEnv)}\n\n`,
+                ]),
+                { status: 200, headers: { "content-type": "text/event-stream" } },
+            );
+        }
+        if (callCount === 3) {
+            return new Response(
+                makeStream([
+                    `id: ep1:3\nevent: service/hibernating\ndata: ${JSON.stringify(hibernatingEnv)}\n\n`,
+                ]),
+                { status: 200, headers: { "content-type": "text/event-stream" } },
+            );
+        }
+        return new Response(
+            makeStream([": heartbeat\n\n"]),
+            { status: 200, headers: { "content-type": "text/event-stream" } },
+        );
+    };
+
+    let hibernatedPayload: unknown = null;
+    const client = new NotificationsClient({
+        url: "http://127.0.0.1:1066/acp",
+        passive: true,
+        reconnectBaseMs: 10,
+        reconnectMaxMs: 20,
+        getToken: () => currentToken,
+        fetch: mockFetch,
+        onUnauthorized: () => {
+            currentToken = "fresh-token";
+            return true;
+        },
+        onHibernating: (payload) => {
+            hibernatedPayload = payload;
+        },
+        onStateChange: (s) => {
+            states.push(s);
+        },
+    });
+
+    try {
+        client.start();
+        for (let i = 0; i < 100 && client.state !== "hibernated"; i += 1) {
+            await delay(10);
+        }
+        assert.equal(client.state, "hibernated");
+        assert.deepEqual(hibernatedPayload, {
+            idleSince: "2026-12-03T20:00:00.000Z",
+            nextWakeAt: "2026-12-03T21:00:00.000Z",
+        });
+        assert.equal(client.lastEventId, "ep1:3");
+        assert.equal(client.overview().sessions.length, 1);
+        assert.equal(client.overview().sessions[0]?.name, "main");
+
+        // Request 1 used expired-token, Request 2 used fresh-token, Request 3 sent Last-Event-ID: ep1:2!
+        assert.equal(requests.length, 3);
+        assert.equal(requests[0]?.headers.authorization, "Bearer expired-token");
+        assert.equal(requests[1]?.headers.authorization, "Bearer fresh-token");
+        assert.equal(requests[2]?.headers["last-event-id"], "ep1:2");
+
+        // While hibernated on ?passive=1, NO automatic reconnect requests are made!
+        await delay(60);
+        assert.equal(requests.length, 3, "passive client must stay hibernated without auto-reconnecting");
+
+        // Calling wake() resumes cleanly with Last-Event-ID: ep1:3
+        client.wake();
+        for (let i = 0; i < 50 && requests.length < 4; i += 1) {
+            await delay(10);
+        }
+        assert.equal(requests.length, 4);
+        assert.equal(requests[3]?.headers["last-event-id"], "ep1:3");
+        assert.ok(states.includes("hibernated"));
+    } finally {
+        client.close();
+        assert.equal(client.state, "closed");
+    }
+});

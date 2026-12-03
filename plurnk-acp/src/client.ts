@@ -695,3 +695,22 @@ export interface PlurnkActionMap {
 export type PlurnkActionName = keyof PlurnkActionMap;
 export type PlurnkActionParams<K extends PlurnkActionName> = PlurnkActionMap[K]["params"];
 export type PlurnkActionResult<K extends PlurnkActionName> = PlurnkActionMap[K]["result"];
+
+export {
+    ElicitationGateController,
+    PermissionGateController,
+    type ElicitationAcceptContent,
+    type ElicitationGateSettledReason,
+    type PermissionGateSettledReason,
+    type PlurnkGateController,
+} from "./client-gates.ts";
+export {
+    PlurnkAcpClient,
+    classifyPreFlightDisconnect,
+    normalizeAcpUrl,
+    toAcpWebSocketUrl,
+    type AcpTransportPreference,
+    type EnsureSessionOptions,
+    type PlurnkAcpClientOptions,
+    type ReconnectReplayMode,
+} from "./PlurnkAcpClient.ts";
