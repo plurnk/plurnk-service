@@ -182,7 +182,10 @@ describe("Daemon.service-quiescence", () => {
                 () => db.test_get_loop_status.get<{ status: number }>({ id: qRun.loopId }),
                 (row) => row?.status === 202,
             );
-            const qDuringQuestion = (await getQuiescence(baseUrl)).body;
+            const qDuringQuestion = await waitForDb(
+                async () => (await getQuiescence(baseUrl)).body,
+                (snap) => snap.idle,
+            );
             assert.equal(qDuringQuestion.idle, true, "durable parked plurnk.question does not block quiescence");
             assert.deepEqual(qDuringQuestion.blockers, []);
             await daemon.resolveClientInteraction(
@@ -194,6 +197,7 @@ describe("Daemon.service-quiescence", () => {
                 () => db.test_get_loop_status.get<{ status: number }>({ id: qRun.loopId }),
                 (row) => row?.status === 200,
             );
+            await waitForDb(async () => (await getQuiescence(baseUrl)).body, (snap) => snap.idle);
 
             // 6. Schedule horizon & mode matrix (imminent vs hold vs delegate)
             process.env.PLURNK_SERVICE_IDLE_SCHEDULE_HORIZON_SEC = "60";
