@@ -23,6 +23,7 @@ import type ServerConnection from "./client.ts";
 import { AuthorizationRequiredError, awaitsSignIn, type ServerCatalog } from "./client.ts";
 import ResourceContent from "./ResourceContent.ts";
 import ContentProjection from "./ContentProjection.ts";
+import { resourcePath } from "./resource-uri.ts";
 
 const ROOT = "/";
 const RESOURCES = "/resources";
@@ -59,17 +60,6 @@ const requireEntrySuccess = <T extends EntryStorageReadResult | EntryStorageWrit
     const exact = Results.assert(result);
     if (Results.isErrorStatus(exact.status)) throw new EntryOperationFailure(exact);
     return exact;
-};
-
-export const resourcePath = (uri: string): string =>
-    `${RESOURCE_PREFIX}${encodeURIComponent(uri)}`;
-
-export const buildMcpResourceUri = (alias: string, uri: string): string => {
-    const trimmed = alias.trim();
-    if (!/^[a-z][a-z0-9_-]*$/u.test(trimmed)) {
-        throw new RangeError(`Invalid MCP server alias '${alias}'.`);
-    }
-    return `${trimmed}://${resourcePath(uri)}`;
 };
 
 const promptPath = (name: string): string =>
