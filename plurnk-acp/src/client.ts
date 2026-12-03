@@ -304,6 +304,16 @@ export interface SkillActionInput {
 /**
  * {§acp-daemon-client} {§acp-action-binding} Typed parameter and result map for `_plurnk/action` verbs.
  */
+export interface AcpSessionReferenceBinding {
+    readonly namespace: string;
+    readonly reference: string;
+    readonly workspaceId: number;
+    readonly workspaceName: string;
+    readonly sessionId: number;
+    readonly sessionName: string;
+    readonly canonicalSessionId: string;
+}
+
 export interface PlurnkActionMap {
     readonly ping: {
         readonly params: Readonly<Record<string, never>>;
@@ -641,6 +651,38 @@ export interface PlurnkActionMap {
     readonly "workspace.env.enable": { readonly params: AcpActionTargetParams & { readonly alias: string }; readonly result: Readonly<Record<string, unknown>> };
     readonly "workspace.env.disable": { readonly params: AcpActionTargetParams & { readonly alias: string }; readonly result: Readonly<Record<string, unknown>> };
     readonly "workspace.env.remove": { readonly params: AcpActionTargetParams & { readonly alias: string }; readonly result: Readonly<Record<string, unknown>> };
+    readonly "session.reference.bind": {
+        readonly params: AcpActionTargetParams & {
+            readonly namespace?: string;
+            readonly reference: string;
+        };
+        readonly result: AcpSessionReferenceBinding;
+    };
+    readonly "session.reference.read": {
+        readonly params: {
+            readonly namespace?: string;
+            readonly reference: string;
+        };
+        readonly result: AcpSessionReferenceBinding | null;
+    };
+    readonly "session.reference.ensure": {
+        readonly params: {
+            readonly namespace?: string;
+            readonly reference: string;
+        };
+        readonly result: AcpSessionReferenceBinding;
+    };
+    readonly "session.reference.unbind": {
+        readonly params: {
+            readonly namespace?: string;
+            readonly reference: string;
+        };
+        readonly result: {
+            readonly namespace: string;
+            readonly reference: string;
+            readonly unbound: boolean;
+        };
+    };
     readonly "session.env.list": { readonly params: AcpActionTargetParams & FunctionalityListQuery; readonly result: FunctionalityListResult };
     readonly "session.env.discover": { readonly params: AcpActionTargetParams & FunctionalityDiscoverQuery; readonly result: FunctionalityDiscoverResult };
     readonly "session.env.add": { readonly params: AcpActionTargetParams & { readonly alias: string; readonly value: string }; readonly result: Readonly<Record<string, unknown>> };

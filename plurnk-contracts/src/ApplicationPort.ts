@@ -239,6 +239,10 @@ export interface ApplicationPort extends HttpHost {
     readSessionReference(args: { readonly namespace: string; readonly reference: string }): Promise<{ readonly workspaceId: number; readonly sessionId: number } | null>;
     /** {§session-external-reference} Atomically allocate a folderless workspace and model session when absent. */
     ensureSessionReference(args: { readonly namespace: string; readonly reference: string }): Promise<{ readonly workspaceId: number; readonly sessionId: number }>;
+    /** {§session-external-reference} Bind `(namespace, reference)` to an existing model session idempotently (`409` if already bound elsewhere). */
+    bindSessionReference?(args: { readonly workspaceId: number; readonly sessionId: number; readonly namespace: string; readonly reference: string }): Promise<{ readonly workspaceId: number; readonly sessionId: number }>;
+    /** {§session-external-reference} Remove an explicit `(namespace, reference)` binding without deleting the session. */
+    unbindSessionReference?(args: { readonly namespace: string; readonly reference: string }): Promise<boolean>;
     /** {§session-external-reference} Inspect the adapter's retained references to this session. */
     listSessionReferences(args: { readonly workspaceId: number; readonly sessionId: number; readonly namespace: string }): Promise<string[]>;
     /** {§machine-processes} Omitted `archived` lists every workspace; true only archived ones, false only unarchived ones. */

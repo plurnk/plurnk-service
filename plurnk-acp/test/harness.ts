@@ -321,6 +321,9 @@ export const createHarness = async (options?: {
         face: () => (authMode === "oauth" ? oauthFace : null),
     };
 
+    const sessionRefs = new Map<string, { workspaceId: number; sessionId: number }>();
+    const unboundRefs = new Set<string>();
+
     const port: Harness["port"] = {
         workspaces,
         sessions,
@@ -801,17 +804,41 @@ export const createHarness = async (options?: {
                 projectLabel: found.projectLabel,
             };
         },
-        readSessionReference: async ({ reference }) => {
-            const found = sessions.find((w) => w.name === reference);
-            return found ? { workspaceId: found.workspaceId, sessionId: found.id } : null;
+        readSessionReference: async ({ namespace, reference }) => {
+            const key = `${namespace}\0${reference}`;
+            const bound = sessionRefs.get(key);
+            if (bound !== undefined) return bound;
+            if (namespace === "acp" && !unboundRefs.has(key)) {
+                const found = sessions.find((w) => w.name === reference);
+                if (found) return { workspaceId: found.workspaceId, sessionId: found.id };
+            }
+            return null;
         },
-        ensureSessionReference: async ({ reference }) => {
-            const found = sessions.find((w) => w.name === reference);
-            if (found) return { workspaceId: found.workspaceId, sessionId: found.id };
+        ensureSessionReference: async ({ namespace, reference }) => {
+            const key = `${namespace}\0${reference}`;
+            const bound = sessionRefs.get(key);
+            if (bound !== undefined) return bound;
+            if (namespace === "acp" && !unboundRefs.has(key)) {
+                const found = sessions.find((w) => w.name === reference);
+                if (found) {
+                    const target = { workspaceId: found.workspaceId, sessionId: found.id };
+                    sessionRefs.set(key, target);
+                    return target;
+                }
+            }
+            const createdWs = {
+                id: workspaces.length + 1,
+                name: `ws-ref-${workspaces.length + 1}`,
+                projectRoot: null,
+                projectLabel: `ws-ref-${workspaces.length + 1}`,
+                createdAt: "2026-10-25T00:00:00.000Z",
+                archivedAt: null,
+            };
+            workspaces.push(createdWs);
             const created: ApplicationSessionProjection & { workspaceId: number } = {
                 id: sessions.length + 1,
-                workspaceId: 1,
-                name: reference,
+                workspaceId: createdWs.id,
+                name: "main",
                 createdAt: "2026-10-25T00:00:00.000Z",
                 origin: "model",
                 owner: "acp://operator",
@@ -821,9 +848,49 @@ export const createHarness = async (options?: {
                 archivedAt: null,
             };
             sessions.push(created);
-            return { workspaceId: 1, sessionId: created.id };
+            const target = { workspaceId: createdWs.id, sessionId: created.id };
+            unboundRefs.delete(key);
+            sessionRefs.set(key, target);
+            return target;
         },
-        listSessionReferences: async () => [],
+        bindSessionReference: async ({ workspaceId, sessionId, namespace, reference }) => {
+            const key = `${namespace}\0${reference}`;
+            const existing = sessionRefs.get(key);
+            if (existing !== undefined) {
+                if (existing.workspaceId === workspaceId && existing.sessionId === sessionId) {
+                    return existing;
+                }
+                const err: ProblemError = new Error(
+                    `Session reference '${namespace}:${reference}' is already bound to session ${existing.sessionId} in workspace ${existing.workspaceId}.`,
+                );
+                err.problem = {
+                    type: "https://plurnk.xyz/problems/daemon:session/reference-conflict",
+                    title: "Conflict",
+                    status: 409,
+                    code: "reference-conflict",
+                    detail: err.message,
+                };
+                throw err;
+            }
+            const target = { workspaceId, sessionId };
+            unboundRefs.delete(key);
+            sessionRefs.set(key, target);
+            return target;
+        },
+        unbindSessionReference: async ({ namespace, reference }) => {
+            const key = `${namespace}\0${reference}`;
+            unboundRefs.add(key);
+            return sessionRefs.delete(key);
+        },
+        listSessionReferences: async ({ workspaceId, sessionId, namespace }) => {
+            const out: string[] = [];
+            for (const [key, val] of sessionRefs.entries()) {
+                if (val.workspaceId === workspaceId && val.sessionId === sessionId && key.startsWith(`${namespace}\0`)) {
+                    out.push(key.slice(namespace.length + 1));
+                }
+            }
+            return out.toSorted();
+        },
         listWorkspaces: async (query) =>
             workspaces.filter((w) =>
                 query?.archived === undefined ? true : query.archived ? w.archivedAt !== null : w.archivedAt === null,

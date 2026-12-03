@@ -553,6 +553,7 @@ export const extractPlurnkMeta = (meta: unknown): {
     readonly envelope?: Readonly<Record<string, unknown>>;
     readonly reply?: boolean;
     readonly wake?: boolean;
+    readonly reference?: { readonly namespace: string; readonly reference: string };
 } => {
     if (!isRecord(meta) || !isRecord(meta.plurnk)) return {};
     const p = meta.plurnk;
@@ -667,6 +668,24 @@ export const extractPlurnkMeta = (meta: unknown): {
         );
         throw new RequestError(-32602, `${problem.detail} (wake-required-for-reply)`, { ...problem, problem });
     }
+    let reference: { readonly namespace: string; readonly reference: string } | undefined;
+    if (p.reference !== undefined && p.reference !== null) {
+        if (typeof p.reference === "string") {
+            const trimmed = p.reference.trim();
+            if (trimmed.length === 0) {
+                throw RequestError.invalidParams({ detail: "_meta.plurnk.reference must be a non-empty string or { namespace?, reference }." });
+            }
+            reference = { namespace: "acp", reference: trimmed };
+        } else if (isRecord(p.reference) && typeof p.reference.reference === "string" && p.reference.reference.trim().length > 0) {
+            const ns = p.reference.namespace === undefined ? "acp" : typeof p.reference.namespace === "string" ? p.reference.namespace.trim() : "";
+            if (ns.length === 0) {
+                throw RequestError.invalidParams({ detail: "_meta.plurnk.reference.namespace must be a non-empty string." });
+            }
+            reference = { namespace: ns, reference: p.reference.reference.trim() };
+        } else {
+            throw RequestError.invalidParams({ detail: "_meta.plurnk.reference must be a non-empty string or { namespace?, reference }." });
+        }
+    }
     return {
         ...(workspaceId !== undefined ? { workspaceId } : {}),
         ...(workspaceName !== undefined ? { workspaceName } : {}),
@@ -695,6 +714,7 @@ export const extractPlurnkMeta = (meta: unknown): {
         ...(envelope !== undefined ? { envelope } : {}),
         ...(reply !== undefined ? { reply } : {}),
         ...(wake !== undefined ? { wake } : {}),
+        ...(reference !== undefined ? { reference } : {}),
     };
 };
 
@@ -996,7 +1016,8 @@ export const resolveSessionBinding = async (
         }
         requestedSessionName = parsed.sessionName;
     } else if (rawSessionId !== undefined && rawSessionId.length > 0) {
-        const ref = await seam.readSessionReference({ namespace: "acp", reference: rawSessionId });
+        const lookupNamespace = plurnkMeta.reference?.namespace ?? "acp";
+        const ref = await seam.readSessionReference({ namespace: lookupNamespace, reference: rawSessionId });
         if (ref !== null) {
             const attached = await seam.attachWorkspace({ workspaceId: ref.workspaceId });
             const session = await seam.readSession({
@@ -1034,6 +1055,50 @@ export const resolveSessionBinding = async (
                 throw err;
             }
             requestedSessionName = rawSessionId;
+        }
+    } else if (plurnkMeta.reference !== undefined) {
+        const existingRef = await seam.readSessionReference(plurnkMeta.reference);
+        const hasExplicitWorkspaceConflict =
+            existingRef !== null &&
+            plurnkMeta.workspaceId !== undefined &&
+            plurnkMeta.workspaceId !== existingRef.workspaceId;
+        if (existingRef !== null && !hasExplicitWorkspaceConflict) {
+            const attached = await seam.attachWorkspace({ workspaceId: existingRef.workspaceId });
+            const existingSession = await seam.readSession({
+                workspaceId: existingRef.workspaceId,
+                identity: { id: existingRef.sessionId },
+            });
+            if (existingSession === null) {
+                return throwSessionNotFound(plurnkMeta.reference.reference);
+            }
+            if (plurnkMeta.sessionName !== undefined && plurnkMeta.sessionName !== existingSession.name) {
+                workspaceId = attached.workspaceId;
+                workspaceName = attached.workspaceName;
+                projectRoot = attached.projectRoot ?? null;
+                projectLabel = attached.projectLabel ?? null;
+                requestedSessionName = plurnkMeta.sessionName;
+            } else {
+                workspaceId = attached.workspaceId;
+                workspaceName = attached.workspaceName;
+                projectRoot = attached.projectRoot ?? null;
+                projectLabel = attached.projectLabel ?? null;
+                requestedSessionName = existingSession.name;
+            }
+        } else {
+            const resolved = await resolveWorkspace(
+                seam,
+                cwd,
+                plurnkMeta.workspaceId,
+                plurnkMeta.workspaceName,
+                allowCreate,
+                plurnkMeta.projectRoot,
+                plurnkMeta.config,
+            );
+            workspaceId = resolved.workspaceId;
+            workspaceName = resolved.workspaceName;
+            projectRoot = resolved.projectRoot;
+            projectLabel = resolved.projectLabel;
+            requestedSessionName = plurnkMeta.sessionName;
         }
     } else {
         const resolved = await resolveWorkspace(
@@ -1091,6 +1156,15 @@ export const resolveSessionBinding = async (
             workspaceId,
             sessionId: session.id,
             owner: OWNER_ADDRESS,
+        });
+    }
+
+    if (plurnkMeta.reference !== undefined && typeof seam.bindSessionReference === "function") {
+        await seam.bindSessionReference({
+            workspaceId,
+            sessionId: session.id,
+            namespace: plurnkMeta.reference.namespace,
+            reference: plurnkMeta.reference.reference,
         });
     }
 

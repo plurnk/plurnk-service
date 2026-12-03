@@ -104,6 +104,31 @@ export default class ClientInput {
         return value;
     }
 
+    static assertName(context: string, field: string, value: unknown): string {
+        const checked = ClientInput.assertOptionalName(context, field, value);
+        if (checked === undefined) {
+            ClientInput.#invalid(
+                context,
+                "name-invalid",
+                `${field} is required.`,
+                { field, recovery: `Provide a non-empty ${field}.` },
+            );
+        }
+        return checked;
+    }
+
+    static assertReferenceKey(context: string, field: string, value: unknown): string {
+        if (typeof value !== "string") {
+            ClientInput.#invalid(
+                context,
+                "reference-invalid",
+                `${field} is not a string.`,
+                { field, recovery: `Provide a string ${field}.` },
+            );
+        }
+        return value;
+    }
+
     // {§execution-output-identity} — new names are checked at creation and rename; existing names are not rewritten.
     static assertOptionalWorkspaceName(context: string, field: string, value: unknown): string | undefined {
         const name = ClientInput.assertOptionalName(context, field, value);

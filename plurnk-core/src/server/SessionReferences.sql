@@ -29,3 +29,14 @@ WHERE r.namespace = $namespace AND r.reference = $reference;
 SELECT reference FROM session_references
 WHERE namespace = $namespace AND session_id = $session_id
 ORDER BY reference;
+
+-- PREP: session_reference_bind
+INSERT INTO session_references (namespace, reference, session_id)
+VALUES ($namespace, $reference, $session_id)
+ON CONFLICT (namespace, reference) DO NOTHING
+RETURNING session_id;
+
+-- PREP: session_reference_unbind
+DELETE FROM session_references
+WHERE namespace = $namespace AND reference = $reference
+RETURNING reference;

@@ -684,6 +684,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
                 : [];
         const originMessageId = extractMessageId(row.promptSource, row.sessionName);
         this.#notifications.broadcast({ workspaceId }, "session/replied", {
+            workspaceId,
             sessionId: entry.sessionId,
             workspaceName: row.workspaceName,
             sessionName: row.sessionName,
@@ -1152,6 +1153,14 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
 
     ensureSessionReference(args: Parameters<ApplicationPort["ensureSessionReference"]>[0]): Promise<Awaited<ReturnType<ApplicationPort["ensureSessionReference"]>>> {
         return this.#places.ensureSessionReference(args);
+    }
+
+    bindSessionReference(args: Parameters<NonNullable<ApplicationPort["bindSessionReference"]>>[0]): Promise<Awaited<ReturnType<NonNullable<ApplicationPort["bindSessionReference"]>>>> {
+        return this.#places.bindSessionReference(args);
+    }
+
+    unbindSessionReference(args: Parameters<NonNullable<ApplicationPort["unbindSessionReference"]>>[0]): Promise<boolean> {
+        return this.#places.unbindSessionReference(args);
     }
 
     listSessionReferences(args: Parameters<ApplicationPort["listSessionReferences"]>[0]): Promise<string[]> {

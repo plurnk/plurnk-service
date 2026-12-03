@@ -669,6 +669,112 @@ const BUILTIN_ACTIONS: Readonly<
             },
         },
     },
+    "session.reference.bind": {
+        scope: "session",
+        inputSchema: {
+            type: "object",
+            required: ["reference"],
+            additionalProperties: false,
+            properties: {
+                ...TARGET_PROPS,
+                namespace: { type: "string", minLength: 1 },
+                reference: { type: "string", minLength: 1 },
+            },
+        },
+        outputSchema: {
+            type: "object",
+            required: [
+                "namespace",
+                "reference",
+                "workspaceId",
+                "workspaceName",
+                "sessionId",
+                "sessionName",
+                "canonicalSessionId",
+            ],
+            additionalProperties: false,
+            properties: {
+                namespace: { type: "string", minLength: 1 },
+                reference: { type: "string", minLength: 1 },
+                workspaceId: { type: "integer", minimum: 1 },
+                workspaceName: { type: "string", minLength: 1 },
+                sessionId: { type: "integer", minimum: 1 },
+                sessionName: { type: "string", minLength: 1 },
+                canonicalSessionId: { type: "string", minLength: 1 },
+            },
+        },
+    },
+    "session.reference.read": {
+        scope: "daemon",
+        inputSchema: {
+            type: "object",
+            required: ["reference"],
+            additionalProperties: false,
+            properties: {
+                namespace: { type: "string", minLength: 1 },
+                reference: { type: "string", minLength: 1 },
+            },
+        },
+        outputSchema: {
+            type: ["object", "null"],
+        },
+    },
+    "session.reference.ensure": {
+        scope: "daemon",
+        inputSchema: {
+            type: "object",
+            required: ["reference"],
+            additionalProperties: false,
+            properties: {
+                namespace: { type: "string", minLength: 1 },
+                reference: { type: "string", minLength: 1 },
+            },
+        },
+        outputSchema: {
+            type: "object",
+            required: [
+                "namespace",
+                "reference",
+                "workspaceId",
+                "workspaceName",
+                "sessionId",
+                "sessionName",
+                "canonicalSessionId",
+            ],
+            additionalProperties: false,
+            properties: {
+                namespace: { type: "string", minLength: 1 },
+                reference: { type: "string", minLength: 1 },
+                workspaceId: { type: "integer", minimum: 1 },
+                workspaceName: { type: "string", minLength: 1 },
+                sessionId: { type: "integer", minimum: 1 },
+                sessionName: { type: "string", minLength: 1 },
+                canonicalSessionId: { type: "string", minLength: 1 },
+            },
+        },
+    },
+    "session.reference.unbind": {
+        scope: "daemon",
+        inputSchema: {
+            type: "object",
+            required: ["reference"],
+            additionalProperties: false,
+            properties: {
+                namespace: { type: "string", minLength: 1 },
+                reference: { type: "string", minLength: 1 },
+            },
+        },
+        outputSchema: {
+            type: "object",
+            required: ["namespace", "reference", "unbound"],
+            additionalProperties: false,
+            properties: {
+                namespace: { type: "string", minLength: 1 },
+                reference: { type: "string", minLength: 1 },
+                unbound: { type: "boolean" },
+            },
+        },
+    },
     "op.exec": {
         scope: "workspace",
         inputSchema: {
@@ -1284,6 +1390,68 @@ export const handlePlurnkAction = async (
             workspaceId: target.workspaceId,
             target: typeof params.target === "string" ? params.target : "",
         });
+    }
+
+    if (
+        kind === "session.reference.bind"
+        || kind === "session.reference.read"
+        || kind === "session.reference.ensure"
+        || kind === "session.reference.unbind"
+    ) {
+        const namespace = typeof params.namespace === "string" ? params.namespace.trim() : "acp";
+        const reference = typeof params.reference === "string" ? params.reference.trim() : "";
+        if (namespace.length === 0 || reference.length === 0) {
+            throw RequestError.invalidParams({ detail: "namespace and reference must be non-empty strings." });
+        }
+        const projectRefBinding = async (binding: { readonly workspaceId: number; readonly sessionId: number }) => {
+            const attached = await seam.attachWorkspace({ workspaceId: binding.workspaceId });
+            const session = await seam.readSession({
+                workspaceId: binding.workspaceId,
+                identity: { id: binding.sessionId },
+            });
+            if (session === null) {
+                return throwSessionNotFound(`${binding.workspaceId}#${binding.sessionId}`);
+            }
+            return {
+                namespace,
+                reference,
+                workspaceId: attached.workspaceId,
+                workspaceName: attached.workspaceName,
+                sessionId: session.id,
+                sessionName: session.name,
+                canonicalSessionId: formatSessionId(attached.workspaceId, session.name),
+            };
+        };
+
+        if (kind === "session.reference.read") {
+            const found = await seam.readSessionReference({ namespace, reference });
+            return found === null ? null : await projectRefBinding(found);
+        }
+        if (kind === "session.reference.ensure") {
+            const allocated = await seam.ensureSessionReference({ namespace, reference });
+            return await projectRefBinding(allocated);
+        }
+        if (kind === "session.reference.unbind") {
+            if (typeof seam.unbindSessionReference !== "function") {
+                throw RequestError.internalError({ detail: "session.reference.unbind is not supported by this daemon." });
+            }
+            const unbound = await seam.unbindSessionReference({ namespace, reference });
+            return { namespace, reference, unbound };
+        }
+        if (typeof seam.bindSessionReference !== "function") {
+            throw RequestError.internalError({ detail: "session.reference.bind is not supported by this daemon." });
+        }
+        const target = await resolveActionTarget(seam, rawParams, params, false);
+        if (!target.hasSession) {
+            return throwSessionNotFound(target.sessionName);
+        }
+        const bound = await seam.bindSessionReference({
+            workspaceId: target.workspaceId,
+            sessionId: target.sessionId,
+            namespace,
+            reference,
+        });
+        return await projectRefBinding(bound);
     }
 
     if (kind === "op.exec") {
