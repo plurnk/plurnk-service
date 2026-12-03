@@ -5,3 +5,7 @@ export {
     configuredDefinitions,
     validateConfiguration,
 } from "./config.ts";
+export {
+    buildMcpResourceUri,
+    resourcePath,
+} from "./McpResources.ts";

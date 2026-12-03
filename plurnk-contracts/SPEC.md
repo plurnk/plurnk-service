@@ -9,7 +9,8 @@
 | AST, validators, Problems, results, Notices, text regions and extents | `@plurnk/plurnk-contracts` |
 | Approval ownership and proposal policies | `SessionOwner`, `ProposalPolicy`, `PROPOSAL_POLICIES` |
 | Durable effort and model catalog discovery | `Effort`, `EFFORTS`, `ModelRoute`, `ModelCatalogQuery`, `ModelCatalogPage`, `ModelProvidersResult`, `ModelReadiness` |
-| Stopped-world proposals and client interactions | `ProposalDisposition`, `ProposalProjection`, `ClientInteractionRequest`, `ClientInteractionProjection`, `ClientInteractionResolution` |
+| Stopped-world proposals and client interactions | `ProposalDisposition`, `ProposalProjection`, `ClientInteractionRequest`, `ClientInteractionProjection`, `ClientInteractionResolution`, `parseElicitationSchema`, `extractSingleChoices`, `extractMultiChoices`, `extractTitledConstChoices`, `extractPrimaryType`, `resolveLocalSchemaRef` |
+| Workspace and session naming | `SESSION_NAME`, `SKILL_NAME`, `validateWorkspaceName`, `isValidWorkspaceName`, `assertWorkspaceName`, `WorkspaceNameError` |
 | Client capability presentation & HTTP module surfaces | `ClientDisplayCapabilities`, `HttpModuleSurface` |
 | Exterior actor parsing and attribution | `parseExteriorActor`, `extractActor`, `extractExteriorActorId`, `normalizeExteriorActorProfiles`, `actorsMatch`, `isDefaultExteriorActor`, `sanitizeActorHandle`, `sanitizeActorDisplayName`, `formatExteriorActorInput`, `ExteriorActor`, `ExteriorActorProfile`, `ExteriorActorInput` |
 | Daemon module application port (package dependency-direction seam) | `ApplicationPort` (`listHttpSurfaces`, `quiescence`), `ServiceQuiescence`, from `@plurnk/plurnk-contracts/port` and `@plurnk/plurnk-contracts` |

@@ -226,6 +226,26 @@ export type * from "./Application.ts";
 export type * from "./Functionality.ts";
 
 export { PLURNK_OPS, PROPOSAL_POLICIES, RUNTIME_TAG, INTERNAL_ROW_OPS, isExecution, isExecutionOp, isPlurnkOp, writtenOp, EFFORTS, SESSION_NAME, SKILL_NAME, UNKNOWN_POSITION, MAX_TIMER_MS } from "./types.ts";
+export {
+    WorkspaceNameError,
+    assertWorkspaceName,
+    isValidWorkspaceName,
+    validateWorkspaceName,
+    type WorkspaceNameFailureReason,
+    type WorkspaceNameValidation,
+} from "./WorkspaceName.ts";
+export {
+    extractMultiChoices,
+    extractPrimaryType,
+    extractSingleChoices,
+    extractTitledConstChoices,
+    parseElicitationSchema,
+    resolveLocalSchemaRef,
+    type ElicitationFieldKind,
+    type ParsedElicitationField,
+    type ParsedElicitationSchema,
+    type SchemaChoiceOption,
+} from "./ElicitationSchema.ts";
 export { MCP_WIRE_TOOL, type McpWireToolDefinition } from "./McpWireTool.ts";
 export type * from "./types.ts";
 export type { ErrorSource, Severity } from "./PlurnkParseError.ts";

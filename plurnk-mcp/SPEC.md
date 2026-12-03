@@ -1,6 +1,6 @@
 # Plurnk MCP host specification
 
-`@plurnk/plurnk-mcp` is an MCP **host/client** that projects trusted remote servers into Plurnk and exposes the daemon's own `/mcp[/<workspace>[/<session>]]` Streamable HTTP MCP server surface ({§mcp-http-server}).
+`@plurnk/plurnk-mcp` is an MCP **host/client** that projects trusted remote servers into Plurnk (exporting `buildMcpResourceUri` and `resourcePath` for canonical `<alias>:///resources/<encoded-uri>` addressing) and exposes the daemon's own `/mcp[/<workspace>[/<session>]]` Streamable HTTP MCP server surface ({§mcp-http-server}).
 
 ## §mcp-authority Protocol authority, core matrix, capabilities, and exclusions
 
