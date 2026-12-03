@@ -51,9 +51,19 @@ interface RequestConnectionContext {
     readonly name?: string;
     readonly canDelegateActor: boolean;
     readonly origin: string;
+    readonly passive?: boolean;
     readonly trackHttpRequest?: boolean;
     readonly trackPassiveRpc?: boolean;
 }
+
+const isPassiveQuiescentRpc = (method: string, params: unknown): boolean =>
+    method === methods.agent.initialize
+    || method === methods.agent.auth.status
+    || (method === "_plurnk/action"
+        && isRecord(params)
+        && (params.kind === "service.quiescence"
+            || params.kind === "stream.append"
+            || params.kind === "stream.close"));
 
 const parsePassiveQuery = (
     url: URL,
@@ -138,6 +148,27 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                     ...(ctx?.handle !== undefined ? { handle: ctx.handle } : {}),
                     ...(ctx?.name !== undefined ? { name: ctx.name } : {}),
                     canDelegateActor: ctx?.canDelegateActor === true,
+                    ...(ctx?.passive === true
+                        ? {
+                              onRpcRequest: async <T>(
+                                  method: string,
+                                  params: unknown,
+                                  run: () => Promise<T>,
+                              ): Promise<T> => {
+                                  const quiescent = isPassiveQuiescentRpc(method, params);
+                                  if (!quiescent) {
+                                      this.#seam.noteActivity?.();
+                                  }
+                                  try {
+                                      return await run();
+                                  } finally {
+                                      if (!quiescent) {
+                                          this.#seam.noteActivity?.();
+                                      }
+                                  }
+                              },
+                          }
+                        : {}),
                 });
             },
         });
@@ -423,6 +454,7 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                     ...(admission.name !== undefined ? { name: admission.name } : {}),
                     canDelegateActor: admission.canDelegateActor === true,
                     origin: this.#httpOrigin(req),
+                    passive: parsedPassive.passive,
                     trackHttpRequest: !isGetStream,
                 },
                 () => {
@@ -485,13 +517,8 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
             ...(parsedPassive.passive
                 ? {
                       onRpcRequest: async <T>(method: string, params: unknown, run: () => Promise<T>): Promise<T> => {
-                          const isPassiveHandshakeOrProbe =
-                              method === methods.agent.initialize
-                              || method === methods.agent.auth.status
-                              || (method === "_plurnk/action"
-                                  && isRecord(params)
-                                  && params.kind === "service.quiescence");
-                          if (!isPassiveHandshakeOrProbe) {
+                          const quiescent = isPassiveQuiescentRpc(method, params);
+                          if (!quiescent) {
                               this.#seam.noteActivity?.();
                           }
                           this.#activePassiveRpcRequests += 1;
@@ -509,7 +536,7 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                               );
                           } finally {
                               this.#activePassiveRpcRequests -= 1;
-                              if (!isPassiveHandshakeOrProbe) {
+                              if (!quiescent) {
                                   this.#seam.noteActivity?.();
                               }
                           }

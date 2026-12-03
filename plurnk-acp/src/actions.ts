@@ -33,6 +33,7 @@ import {
     formatSessionId,
     parseSessionId,
     resolveWorkspace,
+    throwSessionNotFound,
     type AcpPeer,
     type BoundSession,
 } from "./sessions.ts";
@@ -606,6 +607,65 @@ const BUILTIN_ACTIONS: Readonly<
                 total: { type: "integer", minimum: 0 },
                 truncated: { type: "boolean" },
                 items: { type: "array", items: { type: "object" } },
+            },
+        },
+    },
+    "stream.append": {
+        scope: "workspace",
+        inputSchema: {
+            type: "object",
+            required: ["target", "content"],
+            additionalProperties: false,
+            properties: {
+                ...TARGET_PROPS,
+                target: { type: "string", minLength: 1 },
+                content: { type: "string" },
+                mimetype: { type: "string", minLength: 1 },
+                mode: { type: "string", enum: ["append", "replace"] },
+            },
+        },
+        outputSchema: {
+            type: "object",
+            required: ["entryId", "target", "channel", "mimetype", "state", "firstLine", "lines", "retainedBytes", "created"],
+            additionalProperties: false,
+            properties: {
+                entryId: { type: "integer", minimum: 1 },
+                target: { type: "string", minLength: 1 },
+                channel: { type: "string", minLength: 1 },
+                mimetype: { type: "string", minLength: 1 },
+                state: { type: "string", enum: ["passive", "closed"] },
+                firstLine: { type: "integer", minimum: 1 },
+                lines: { type: "integer", minimum: 0 },
+                retainedBytes: { type: "integer", minimum: 0 },
+                created: { type: "boolean" },
+            },
+        },
+    },
+    "stream.close": {
+        scope: "workspace",
+        inputSchema: {
+            type: "object",
+            required: ["target"],
+            additionalProperties: false,
+            properties: {
+                ...TARGET_PROPS,
+                target: { type: "string", minLength: 1 },
+            },
+        },
+        outputSchema: {
+            type: "object",
+            required: ["entryId", "target", "channel", "mimetype", "state", "firstLine", "lines", "retainedBytes", "created"],
+            additionalProperties: false,
+            properties: {
+                entryId: { type: "integer", minimum: 1 },
+                target: { type: "string", minLength: 1 },
+                channel: { type: "string", minLength: 1 },
+                mimetype: { type: "string", minLength: 1 },
+                state: { type: "string", enum: ["passive", "closed"] },
+                firstLine: { type: "integer", minimum: 1 },
+                lines: { type: "integer", minimum: 0 },
+                retainedBytes: { type: "integer", minimum: 0 },
+                created: { type: "boolean" },
             },
         },
     },
@@ -1189,6 +1249,40 @@ export const handlePlurnkAction = async (
             path: typeof params.path === "string" ? params.path : "",
             ...(typeof params.pattern === "string" ? { pattern: params.pattern } : {}),
             ...(typeof params.limit === "number" ? { limit: params.limit } : {}),
+        });
+    }
+
+    if (kind === "stream.append") {
+        if (typeof seam.appendPassiveStream !== "function") {
+            throw RequestError.internalError({ detail: "stream.append is not supported by this daemon." });
+        }
+        const explicitSession =
+            (typeof rawParams.sessionId === "string" && rawParams.sessionId.trim().length > 0)
+            || (typeof params.sessionId === "string" && params.sessionId.trim().length > 0)
+            || (typeof rawParams.session === "string" && rawParams.session.trim().length > 0)
+            || (typeof params.session === "string" && params.session.trim().length > 0);
+        const target = await resolveActionTarget(seam, rawParams, params, false);
+        if (explicitSession && !target.hasSession) {
+            throwSessionNotFound(target.sessionName);
+        }
+        return await seam.appendPassiveStream({
+            workspaceId: target.workspaceId,
+            ...(explicitSession ? { sessionId: target.sessionId } : {}),
+            target: typeof params.target === "string" ? params.target : "",
+            content: typeof params.content === "string" ? params.content : "",
+            ...(typeof params.mimetype === "string" ? { mimetype: params.mimetype } : {}),
+            ...(params.mode === "append" || params.mode === "replace" ? { mode: params.mode } : {}),
+        });
+    }
+
+    if (kind === "stream.close") {
+        if (typeof seam.closePassiveStream !== "function") {
+            throw RequestError.internalError({ detail: "stream.close is not supported by this daemon." });
+        }
+        const target = await resolveActionTarget(seam, rawParams, params, false);
+        return await seam.closePassiveStream({
+            workspaceId: target.workspaceId,
+            target: typeof params.target === "string" ? params.target : "",
         });
     }
 

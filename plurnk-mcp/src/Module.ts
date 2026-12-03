@@ -149,6 +149,7 @@ export default class Module implements DaemonModule<SetupSeam> {
     readonly #residentLeases = new Map<number, () => void>();
     readonly #operatorDefinitions = new Map<number, ReadonlyMap<string, McpServerDefinition>>();
     readonly #openWork = new OpenWorkCoordinator();
+    #startSeam: StartSeam | undefined;
     #clientRuntimePromise: Promise<typeof ClientRuntimeModule> | null = null;
     #handle: FunctionalityFamilyHandle | undefined;
     #closed = false;
@@ -383,6 +384,7 @@ export default class Module implements DaemonModule<SetupSeam> {
     }
 
     async start(seam: StartSeam): Promise<void> {
+        this.#startSeam = seam;
         this.#openWork.attachSeam(seam);
         await this.#startResidentWorkspaces(seam);
     }
@@ -919,6 +921,9 @@ export default class Module implements DaemonModule<SetupSeam> {
 
     async #closeOwned(connections: readonly ServerConnection[]): Promise<void> {
         const owned = [...new Set(connections)];
+        await Promise.allSettled(
+            owned.map((connection) => this.#resourceSchemes.get(connection)?.closePassiveStreams() ?? Promise.resolve()),
+        );
         const results = await Promise.allSettled(
             owned.map((connection) => connection.close()),
         );
@@ -1082,6 +1087,16 @@ export default class Module implements DaemonModule<SetupSeam> {
             );
             const availability = await executor.requireAvailable(signal);
             signal?.throwIfAborted();
+            const passiveStreams =
+                typeof this.#startSeam?.appendPassiveStream === "function"
+                && typeof this.#startSeam?.closePassiveStream === "function"
+                    ? {
+                        append: (a: Parameters<NonNullable<StartSeam["appendPassiveStream"]>>[0]) =>
+                            this.#startSeam!.appendPassiveStream!(a),
+                        close: (a: Parameters<NonNullable<StartSeam["closePassiveStream"]>>[0]) =>
+                            this.#startSeam!.closePassiveStream!(a),
+                    }
+                    : undefined;
             const scheme = new rt.McpResources(
                 alias,
                 candidate,
@@ -1089,6 +1104,7 @@ export default class Module implements DaemonModule<SetupSeam> {
                 callerMeta,
                 serverBinding.resident,
                 this.#resourceSchemes.get(candidate),
+                passiveStreams,
             );
             this.#resourceSchemes.set(candidate, scheme);
             return {

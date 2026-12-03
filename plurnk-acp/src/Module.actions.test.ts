@@ -1603,4 +1603,146 @@ describe("{§acp-action-binding} plurnk-acp actions & options", { concurrency: t
             await h.close();
         }
     });
+
+    test("{§acp-action-binding} {§acp-daemon-client}: stream.append and stream.close advertise in discover, distinguish workspace broadcast vs explicit session scope, fan out passive stream/event telemetry, and preserve ?passive=1 quiescence", async () => {
+        const h = await createHarness();
+        try {
+            const appends: Array<Record<string, unknown>> = [];
+            const closes: Array<Record<string, unknown>> = [];
+            let noteActivityCalls = 0;
+            let activateWorkspaceCalls = 0;
+            h.port.noteActivity = () => {
+                noteActivityCalls += 1;
+            };
+            h.port.activateWorkspace = async () => {
+                activateWorkspaceCalls += 1;
+            };
+            h.port.appendPassiveStream = async (args) => {
+                appends.push({ ...args });
+                return Validator.assertPassiveStreamResult({
+                    entryId: 42,
+                    target: args.target,
+                    channel: "body",
+                    mimetype: args.mimetype ?? "application/jsonl",
+                    state: "passive",
+                    firstLine: 1,
+                    lines: 1,
+                    retainedBytes: Buffer.byteLength(args.content, "utf8"),
+                    created: appends.length === 1,
+                });
+            };
+            h.port.closePassiveStream = async (args) => {
+                closes.push({ ...args });
+                return Validator.assertPassiveStreamResult({
+                    entryId: 42,
+                    target: args.target,
+                    channel: "body",
+                    mimetype: "application/jsonl",
+                    state: "closed",
+                    firstLine: 1,
+                    lines: 1,
+                    retainedBytes: 12,
+                    created: false,
+                });
+            };
+
+            const telemetryUpdates: SessionUpdate[] = [];
+            const observerStream = createWebSocketStream(h.wsUrl, { WebSocket: WsConstructor });
+            const observerApp = createAcpClient().onNotification(methods.client.session.update, ({ params }) => {
+                telemetryUpdates.push(params.update);
+            });
+
+            await observerApp.connectWith(observerStream, async (observerCtx) => {
+                const discovery = await observerCtx.request<AcpDiscovery>("_plurnk/action", {
+                    kind: "discover",
+                    params: {},
+                });
+                assert.ok("stream.append" in discovery.actions);
+                assert.ok("stream.close" in discovery.actions);
+
+                await observerCtx.request(methods.agent.session.new, { cwd: "/workspace/alpha" });
+                activateWorkspaceCalls = 0;
+                noteActivityCalls = 0;
+
+                const passiveStream = createWebSocketStream(`${h.wsUrl}?passive=1`, { WebSocket: WsConstructor });
+                const passiveApp = createAcpClient();
+                await passiveApp.connectWith(passiveStream, async (passiveCtx) => {
+                    // 1. Omitted session broadcasts workspace-wide (`sessionId` omitted even when `session1` exists!)
+                    const r1 = await passiveCtx.request("_plurnk/action", {
+                        kind: "stream.append",
+                        params: {
+                            workspaceId: 1,
+                            target: "telegram:///chats/99/messages.jsonl",
+                            content: "{\"m\":1}\n",
+                        },
+                    });
+                    Validator.assertPassiveStreamResult(r1);
+                    assert.equal(appends.length, 1);
+                    assert.equal(appends[0]?.sessionId, undefined, "omitted session broadcasts workspace-wide");
+
+                    // 2. Explicit session resolves sessionId; missing explicit session fails 404
+                    await passiveCtx.request("_plurnk/action", {
+                        kind: "stream.append",
+                        params: {
+                            workspaceId: 1,
+                            session: "session1",
+                            target: "telegram:///dms/op/messages.jsonl",
+                            content: "{\"dm\":1}\n",
+                            mimetype: "application/jsonl",
+                            mode: "replace",
+                        },
+                    });
+                    assert.equal(appends[1]?.sessionId, 1);
+                    assert.equal(appends[1]?.mode, "replace");
+
+                    await assert.rejects(
+                        () =>
+                            passiveCtx.request("_plurnk/action", {
+                                kind: "stream.append",
+                                params: {
+                                    workspaceId: 1,
+                                    session: "does-not-exist",
+                                    target: "telegram:///dms/missing/messages.jsonl",
+                                    content: "{\"dm\":2}\n",
+                                },
+                            }),
+                        /session-not-found/u,
+                    );
+
+                    const closedRes = await passiveCtx.request("_plurnk/action", {
+                        kind: "stream.close",
+                        params: {
+                            workspaceId: 1,
+                            target: "telegram:///chats/99/messages.jsonl",
+                        },
+                    });
+                    Validator.assertPassiveStreamResult(closedRes);
+                    assert.equal(closes.length, 1);
+                    assert.equal(activateWorkspaceCalls, 0, "stream.append/close never cold-activate workspace residency");
+                    assert.equal(noteActivityCalls, 0, "passive WebSocket stream.append/close never call noteActivity");
+                });
+
+                // 3. Passive `stream/event` emits `_plurnk_telemetry` without calling `readEntry`
+                h.port.emitEvent(1, "stream/event", {
+                    entryId: 42,
+                    sessionId: 999,
+                    target: "telegram:///chats/99/messages.jsonl",
+                    channel: "body",
+                    state: "passive",
+                    contentLength: 8,
+                    mimetype: "application/jsonl",
+                });
+                await waitFor(() =>
+                    telemetryUpdates.some(
+                        (u) =>
+                            u.sessionUpdate === "_plurnk_telemetry"
+                            && isRecord((u._meta as { plurnk?: unknown } | undefined)?.plurnk)
+                            && "passiveStream" in ((u._meta as { plurnk: Record<string, unknown> }).plurnk),
+                    ),
+                );
+            });
+        } finally {
+            await h.close();
+        }
+    });
 });

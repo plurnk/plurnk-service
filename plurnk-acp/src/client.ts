@@ -35,6 +35,7 @@ import type {
     ModelProvidersResult,
     ModelRoute,
     OperationResult,
+    PassiveStreamResult,
     ProposalProjection,
     ProviderAccounting,
     RollbackReport,
@@ -503,6 +504,21 @@ export interface PlurnkActionMap {
             readonly limit?: number;
         };
         readonly result: ClientEntryFindResult;
+    };
+    readonly "stream.append": {
+        readonly params: AcpActionTargetParams & {
+            readonly target: string;
+            readonly content: string;
+            readonly mimetype?: string;
+            readonly mode?: "append" | "replace";
+        };
+        readonly result: PassiveStreamResult;
+    };
+    readonly "stream.close": {
+        readonly params: AcpActionTargetParams & {
+            readonly target: string;
+        };
+        readonly result: PassiveStreamResult;
     };
     readonly "op.exec": {
         readonly params: AcpActionTargetParams & {

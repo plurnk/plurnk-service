@@ -1,0 +1,751 @@
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test, { describe } from "node:test";
+import { createHttpStream } from "@agentclientprotocol/sdk/experimental/http-client";
+import { PROTOCOL_VERSION, client as createAcpClient, methods as acpMethods } from "@agentclientprotocol/sdk/experimental/v2/unstable";
+import { createWebSocketStream } from "@agentclientprotocol/sdk/experimental/ws-client";
+import { Problems, Validator, type OperationResult, type PassiveStreamResult, type ProblemDetails } from "@plurnk/plurnk-contracts";
+import { Mock } from "@plurnk/plurnk-providers";
+import HostPaths from "../../src/core/HostPaths.ts";
+import Daemon from "../../src/server/Daemon.ts";
+import HttpListener from "../../src/server/HttpListener.ts";
+import { serverProposals } from "./_approval.ts";
+import { insertSession, insertWorkspace, openMigrated } from "./_db.ts";
+import { makeMockResponse, userText } from "./_mock.ts";
+import { viableWindow } from "./_provider.ts";
+import { waitFor, waitForDb } from "./_rpc.ts";
+
+const expectProblem = async (attempt: Promise<unknown>): Promise<ProblemDetails> => {
+    try {
+        await attempt;
+    } catch (cause) {
+        const problem = Problems.fromError(cause);
+        if (problem !== null) return problem;
+        throw cause;
+    }
+    assert.fail("expected operation to throw a Problem");
+};
+
+const waitLoopTerminated = async (
+    daemon: Daemon,
+    run: () => Promise<{ readonly loopId: number }>,
+): Promise<{ readonly loopId: number; readonly result: OperationResult }> => {
+    const ended: Array<{ loopId: number; result: OperationResult }> = [];
+    const off = daemon.subscribeToEvents((_ws, method, params) => {
+        if (method === "loop/terminated") {
+            ended.push(params as { loopId: number; result: OperationResult });
+        }
+    });
+    try {
+        const started = await run();
+        await waitFor(() => ended, (items) => items.some((item) => item.loopId === started.loopId), { timeoutMs: 20_000 });
+        const matched = ended.find((item) => item.loopId === started.loopId);
+        assert.ok(matched, "expected terminated event for loop");
+        return matched;
+    } finally {
+        off();
+    }
+};
+
+describe("{§stream} Passive streams & segmented forever streams", () => {
+    test("{§stream} {§channels}: producer target admission refuses core/static/executor schemes and admits external producer schemes across append, replace, named channels, and close", async (t) => {
+        const db = await openMigrated();
+        const daemon = new Daemon({ db });
+        t.after(async () => {
+            await daemon.stop();
+            await db.close();
+        });
+        await daemon.start();
+        const workspaceId = await insertWorkspace(db, `passive-admission-${crypto.randomUUID()}`);
+
+        const rejectedTargets = [
+            "",
+            "relative/feed.jsonl",
+            "1bad:///feed.jsonl",
+            "telegram:///",
+            "telegram://",
+            "telegram:///chats/42?foo=1",
+            "session://session1/feed.jsonl",
+            "workspace:///feed.jsonl",
+            "file:///tmp/feed.jsonl",
+            "exec:///sh/1",
+            "http://example.com/feed.jsonl",
+            "https://example.com/feed.jsonl",
+            "ws://example.com/feed",
+            "wss://example.com/feed",
+            "mcp:///plurnk.md",
+            "plurnk:///AGENTS.md",
+            "skill://plurnk/SKILL.md",
+            "persona://reviewer/PERSONA.md",
+            "storage:///workspace",
+            "schedule:///daily",
+            "message://session1/operator_1",
+            "sh:///run.sh",
+            "js:///run.js",
+            "python3:///run.py",
+        ];
+        for (const badTarget of rejectedTargets) {
+            const problem = await expectProblem(
+                daemon.appendPassiveStream({
+                    workspaceId,
+                    target: badTarget,
+                    content: "{\"seq\":1}\n",
+                }),
+            );
+            assert.equal(problem.status, 400, `expected 400 for ${JSON.stringify(badTarget)}`);
+            assert.ok(
+                problem.type === "https://problems.plurnk.xyz/daemon/stream/invalid-stream-target"
+                || problem.type === "https://problems.plurnk.xyz/daemon/stream/scheme-not-passive-stream",
+                `unexpected problem type ${problem.type} for ${badTarget}`,
+            );
+        }
+
+        const streamEvents: Array<{ target: string; channel: string; text?: string }> = [];
+        t.after(
+            daemon.subscribeToRuntimeStream((wsId, method, params) => {
+                if (wsId === workspaceId && method === "stream/event") {
+                    streamEvents.push(params as { target: string; channel: string; text?: string });
+                }
+            }),
+        );
+
+        const r1 = await daemon.appendPassiveStream({
+            workspaceId,
+            target: "telegram:///chats/-1001234/messages.jsonl",
+            content: "{\"id\":1,\"text\":\"hello\"}\n",
+        });
+        Validator.assertPassiveStreamResult(r1);
+        assert.equal(r1.target, "telegram:///chats/-1001234/messages.jsonl");
+        assert.equal(r1.channel, "body");
+        assert.equal(r1.mimetype, "application/jsonl");
+        assert.equal(r1.state, "passive");
+        assert.equal(r1.firstLine, 1);
+        assert.equal(r1.lines, 1);
+        assert.ok(r1.retainedBytes > 0);
+        assert.equal(streamEvents.length, 1);
+        assert.equal(streamEvents[0]?.target, "telegram:///chats/-1001234/messages.jsonl");
+
+        const r2 = await daemon.appendPassiveStream({
+            workspaceId,
+            target: "telegram://bot_alpha/chats/42/events.json#audit",
+            content: "{\"status\":\"ready\"}\n",
+            mimetype: "application/json",
+            mode: "replace",
+        });
+        Validator.assertPassiveStreamResult(r2);
+        assert.equal(r2.target, "telegram:///bot_alpha/chats/42/events.json#audit");
+        assert.equal(r2.channel, "audit");
+        assert.equal(r2.mimetype, "application/json");
+        assert.equal(r2.state, "passive");
+
+        const closedOk = await daemon.closePassiveStream({
+            workspaceId,
+            target: "telegram:///chats/-1001234/messages.jsonl",
+        });
+        assert.equal(closedOk.state, "closed");
+        assert.equal(closedOk.lines, 1);
+
+        const closedNamed = await daemon.closePassiveStream({
+            workspaceId,
+            target: "telegram://bot_alpha/chats/42/events.json#audit",
+        });
+        assert.equal(closedNamed.state, "closed");
+
+        const missingClose = await expectProblem(
+            daemon.closePassiveStream({
+                workspaceId,
+                target: "telegram:///chats/missing/messages.jsonl",
+            }),
+        );
+        assert.equal(missingClose.status, 404);
+    });
+
+    test("{§stream} {§content-store} {§matcher-dispatch}: segmented forever-stream FIFO head rotation preserves monotonic 1-based line coordinates across READ and FIND and returns 416 on evicted lines", async (t) => {
+        serverProposals(t, "accept");
+        const prevSeg = process.env.PLURNK_SERVICE_STREAM_SEGMENT_BYTES;
+        const prevRetain = process.env.PLURNK_SERVICE_RETAIN_STREAM_BYTES;
+        const prevPreviewLines = process.env.PLURNK_SERVICE_PREVIEW_LINES;
+        process.env.PLURNK_SERVICE_STREAM_SEGMENT_BYTES = "64";
+        process.env.PLURNK_SERVICE_RETAIN_STREAM_BYTES = "180";
+        process.env.PLURNK_SERVICE_PREVIEW_LINES = "3";
+        t.after(() => {
+            if (prevSeg === undefined) delete process.env.PLURNK_SERVICE_STREAM_SEGMENT_BYTES;
+            else process.env.PLURNK_SERVICE_STREAM_SEGMENT_BYTES = prevSeg;
+            if (prevRetain === undefined) delete process.env.PLURNK_SERVICE_RETAIN_STREAM_BYTES;
+            else process.env.PLURNK_SERVICE_RETAIN_STREAM_BYTES = prevRetain;
+            if (prevPreviewLines === undefined) delete process.env.PLURNK_SERVICE_PREVIEW_LINES;
+            else process.env.PLURNK_SERVICE_PREVIEW_LINES = prevPreviewLines;
+        });
+
+        const db = await openMigrated();
+        const workspaceId = await insertWorkspace(db, `forever-stream-${crypto.randomUUID()}`);
+        const sessionId = await insertSession(db, workspaceId, null, "reader", "model");
+
+        const target = "telegram:///chats/forever/messages.jsonl";
+        const mock = new Mock({
+            contextWindow: viableWindow(),
+            responses: [
+                makeMockResponse(
+                    [
+                        `await plurnk.read(${JSON.stringify({ path: target })});`,
+                        `await plurnk.read(${JSON.stringify({ path: target, range: "-3,-1" })});`,
+                        `await plurnk.read(${JSON.stringify({ path: target, range: "1,2" })});`,
+                        `await plurnk.read(${JSON.stringify({ path: target, pattern: "/needle_19/" })});`,
+                        `await plurnk.find(${JSON.stringify({ path: "telegram:///**", pattern: "/needle_18/" })});`,
+                        `await plurnk.find(${JSON.stringify({ path: "telegram:///**", pattern: "~needle_20" })});`,
+                        `await plurnk.done({"text":"Verified forever stream."});`,
+                    ].join("\n"),
+                ),
+                makeMockResponse(`await plurnk.done({"text":"Verified forever stream after strike-free recovery."});`),
+            ],
+        });
+        const daemon = new Daemon({ db, provider: mock });
+        t.after(async () => {
+            await daemon.stop();
+            await db.close();
+        });
+        await daemon.start();
+
+        let latest!: PassiveStreamResult;
+        for (let i = 1; i <= 20; i += 1) {
+            const line = `{"line":${i},"tag":"needle_${i}","body":"payload-${String(i).padStart(3, "0")}"}\n`;
+            latest = await daemon.appendPassiveStream({
+                workspaceId,
+                target,
+                content: line,
+            });
+        }
+
+        assert.equal(latest.lines, 20, "total monotonic line count reaches 20");
+        assert.ok(latest.firstLine > 1, `expected head segments evicted (firstLine=${latest.firstLine} > 1)`);
+        assert.ok(latest.retainedBytes <= 256, `expected bounded retainedBytes, got ${latest.retainedBytes}`);
+
+        const segments = await db.test_passive_channel_segments.all<{
+            seq: number;
+            first_line: number;
+            lines: number;
+            byte_length: number;
+            content: string;
+        }>({
+            entry_id: latest.entryId,
+            name: "body",
+        });
+        assert.ok(segments.length >= 2 && segments.length <= 4, `expected bounded segment count, got ${segments.length}`);
+        assert.equal(segments[0]?.first_line, latest.firstLine);
+
+        const clientFullRead = await daemon.readEntryChannel({
+            workspaceId,
+            sessionId,
+            target,
+        });
+        const fullBody = clientFullRead.entry?.channels.body;
+        assert.equal(fullBody?.mimetype, "application/jsonl");
+        assert.equal(fullBody?.state, "passive");
+        assert.ok(fullBody?.content.includes(`"needle_20"`));
+        assert.ok(!fullBody?.content.includes(`"needle_1"`), "evicted head line is absent from retained body");
+
+        await waitLoopTerminated(daemon, () =>
+            daemon.runLoop({ workspaceId, sessionId, prompt: "Inspect the rotated telegram stream." }),
+        );
+
+        const logRows = await daemon.readLog({ workspaceId, sessionId, limit: 200 });
+        const modelOps = logRows.filter((r) => r.origin === "model" && (r.op === "read" || r.op === "find"));
+
+        // 1. Markerless READ returns first retained page starting at `firstLine`
+        const markerlessRead = modelOps.find((r) => {
+            if (r.op !== "read" || r.statusRx !== 200 || typeof r.rx !== "object" || r.rx === null) return false;
+            return (r.rx as { startLine?: number }).startLine === latest.firstLine;
+        });
+        assert.ok(markerlessRead, `expected markerless READ starting at firstLine=${latest.firstLine}`);
+
+        // 2. Negative tail READ (`-3,-1`) returns lines [18, 20]
+        const tailRead = modelOps.find((r) => {
+            if (r.op !== "read" || r.statusRx !== 200 || typeof r.rx !== "object" || r.rx === null) return false;
+            const parsed = r.rx as { startLine?: number; range?: { returned?: number[] }; content?: string };
+            return parsed.startLine === 18 && parsed.range?.returned?.[1] === 20 && Boolean(parsed.content?.includes("needle_20"));
+        });
+        assert.ok(tailRead, "expected negative tail READ (-3,-1) to return lines 18..20");
+
+        // 3. Evicted head READ (`1,2`) fails 416 range-not-satisfiable naming firstLine
+        const evictedRead = modelOps.find((r) => r.op === "read" && r.statusRx === 416);
+        assert.ok(evictedRead, `expected 416 on evicted head lines in ${JSON.stringify(modelOps)}`);
+        const evictedParsed = evictedRead.rx as OperationResult;
+        assert.equal(evictedParsed.problem?.type, "https://problems.plurnk.xyz/schemes/slicer/range-not-satisfiable");
+        assert.match(evictedParsed.problem?.detail ?? "", new RegExp(`\\(${latest.firstLine}\\.\\.`, "u"));
+
+        // 4. Pattern READ (`/needle_19/`) shifts line coordinate to 19
+        const patternRead = modelOps.find((r) => {
+            if (r.op !== "read" || r.statusRx !== 200 || typeof r.rx !== "object" || r.rx === null) return false;
+            const parsed = r.rx as { startLine?: number; content?: string };
+            return parsed.startLine === 19 && Boolean(parsed.content?.includes("needle_19"));
+        });
+        assert.ok(patternRead, "expected pattern READ (/needle_19/) to report monotonic startLine=19");
+
+        // 5. Regex FIND (`/needle_18/`) & FTS FIND (`~needle_20`) shift region coordinates to 18 and 20
+        const findRows = modelOps.filter((r) => r.op === "find" && r.statusRx === 200);
+        const regexFind = findRows.find((r) => JSON.stringify(r.rx).includes("18,") && JSON.stringify(r.rx).includes("telegram:///chats/forever/messages.jsonl"));
+        assert.ok(regexFind, `expected regex FIND match at line 18 in ${JSON.stringify(findRows)}`);
+        const ftsFind = findRows.find((r) => JSON.stringify(r.rx).includes("20,") && JSON.stringify(r.rx).includes("telegram:///chats/forever/messages.jsonl"));
+        assert.ok(ftsFind, `expected FTS FIND match at line 20 in ${JSON.stringify(findRows)}`);
+    });
+
+    test("{§stream} {§stream-control} {§session-initialization-entry} {§env-delta} {§machine-processes}: Turn-0 discovery, coalesced env-delta (broadcast & session-scoped), read-only model enforcement, COPY source, and FORK exclusion", async (t) => {
+        serverProposals(t, "accept");
+        const prevFilesItems = process.env.PLURNK_SERVICE_FILES_ITEMS;
+        process.env.PLURNK_SERVICE_FILES_ITEMS = "-1";
+        t.after(() => {
+            if (prevFilesItems === undefined) delete process.env.PLURNK_SERVICE_FILES_ITEMS;
+            else process.env.PLURNK_SERVICE_FILES_ITEMS = prevFilesItems;
+        });
+
+        const db = await openMigrated();
+        const workspaceId = await insertWorkspace(db, `passive-model-${crypto.randomUUID()}`);
+        const sessionA = await insertSession(db, workspaceId, null, "alpha", "model");
+        const sessionB = await insertSession(db, workspaceId, null, "beta", "model");
+
+        const feedUri = "telegram:///chats/general/messages.jsonl";
+        const privateUri = "telegram:///dms/alpha/messages.jsonl";
+
+        const mock = new Mock({
+            contextWindow: viableWindow(),
+            responses: [
+                // Loop 1 on sessionA: Turn-0 discovers telegram:///*; model verifies COPY works and EDIT/MOVE/KILL fail 403
+                makeMockResponse(
+                    [
+                        `await plurnk.copy(${JSON.stringify({ from: feedUri, to: "workspace:///archive.jsonl" })});`,
+                        `await plurnk.edit(${JSON.stringify({ path: feedUri, range: "-1", content: "forged\\n" })});`,
+                        `await plurnk.move(${JSON.stringify({ from: feedUri, to: "workspace:///stolen.jsonl" })});`,
+                        `await plurnk.kill(${JSON.stringify({ path: feedUri })});`,
+                        `await plurnk.done({"text":"Turn 1 complete."});`,
+                    ].join("\n"),
+                ),
+                makeMockResponse(`await plurnk.done({"text":"Turn 1 settled after expected 403 refusals."});`),
+                // Loop 2 on sessionA: observes coalesced broadcast + alpha-scoped env-delta
+                makeMockResponse(`await plurnk.done({"text":"Observed coalesced delta on alpha."});`),
+                // Loop 1 on sessionB: observes staggered coalesced broadcast delta, NOT alpha-scoped delta
+                makeMockResponse(`await plurnk.done({"text":"Observed coalesced delta on beta."});`),
+            ],
+        });
+
+        const daemon = new Daemon({ db, provider: mock });
+        t.after(async () => {
+            await daemon.stop();
+            await db.close();
+        });
+        await daemon.start();
+
+        // Seed stream before sessionA's very first loop so Turn-0 discovers `telegram:///*`
+        await daemon.appendPassiveStream({
+            workspaceId,
+            target: feedUri,
+            content: "{\"m\":1}\n{\"m\":2}\n",
+        });
+
+        await waitLoopTerminated(daemon, () =>
+            daemon.runLoop({ workspaceId, sessionId: sessionA, prompt: "Check Turn-0 and read-only rules." }),
+        );
+
+        const packet0 = userText(mock.received[0] ?? []);
+        assert.match(packet0, /telegram:\/\/\/\*/u, "Turn-0 catalog preview discovers external telegram:///* scheme");
+
+        const alphaLog1 = await daemon.readLog({ workspaceId, sessionId: sessionA, limit: 200 });
+
+        const copyRow = alphaLog1.find((r) => r.origin === "model" && r.op === "copy");
+        assert.equal(copyRow?.statusRx, 201, "COPY from passive stream into workspace:/// succeeds");
+
+        const editRow = alphaLog1.find((r) => r.origin === "model" && r.op === "edit" && r.scheme === "telegram");
+        assert.equal(editRow?.statusRx, 403, "model EDIT on passive stream fails 403");
+
+        const moveRow = alphaLog1.find((r) => r.origin === "model" && r.op === "move");
+        assert.equal(moveRow?.statusRx, 403, "model MOVE from passive stream fails 403");
+
+        const killRow = alphaLog1.find((r) => r.origin === "model" && r.op === "kill" && r.scheme === "telegram");
+        assert.equal(killRow?.statusRx, 403, "model KILL on passive stream fails 403");
+        assert.equal(
+            (killRow?.rx as OperationResult | undefined)?.problem?.type,
+            "https://problems.plurnk.xyz/engine/dispatcher/passive-stream-read-only",
+        );
+
+        // Append 5 times while both sessions are idle -> must coalesce in place in `ambient_events`!
+        const eventsBefore = await db.test_passive_ambient_events_by_workspace.all<{ id: number; pathname: string }>({
+            workspace_id: workspaceId,
+        });
+        for (let m = 3; m <= 7; m += 1) {
+            await daemon.appendPassiveStream({
+                workspaceId,
+                target: feedUri,
+                content: `{"m":${m}}\n`,
+            });
+        }
+        const eventsAfterBurst = await db.test_passive_ambient_events_by_workspace.all<{
+            id: number;
+            recipient_session_id: number | null;
+            source: string;
+            pathname: string | null;
+            rx: string;
+        }>({
+            workspace_id: workspaceId,
+        });
+        const newFeedEvents = eventsAfterBurst.filter(
+            (e) => e.pathname === "/chats/general/messages.jsonl" && !eventsBefore.some((prev) => prev.id === e.id),
+        );
+        assert.equal(newFeedEvents.length, 1, "5 idle appends coalesce into 1 ambient_events row");
+        assert.equal(newFeedEvents[0]?.source, "telegram");
+        assert.equal(newFeedEvents[0]?.recipient_session_id, null);
+        const coalescedReceipt = (JSON.parse(newFeedEvents[0]?.rx ?? "{}") as { receipt?: { before?: number; after?: number } }).receipt;
+        assert.equal(coalescedReceipt?.before, 2);
+        assert.equal(coalescedReceipt?.after, 7);
+
+        // Also append a session-scoped passive update for sessionA ONLY
+        await daemon.appendPassiveStream({
+            workspaceId,
+            sessionId: sessionA,
+            target: privateUri,
+            content: "{\"dm\":\"secret-for-alpha\"}\n",
+        });
+
+        // Wake sessionA (advancing sessionA's cursor past line 7), then append 2 MORE lines (8..9) before waking sessionB!
+        // sessionB's pull over (cursor, highWater] sees TWO ambient_events rows (2->7 and 7->9) and must coalesce them at pull time into ONE log row (2->9 or 0->9)!
+        await waitLoopTerminated(daemon, () =>
+            daemon.runLoop({ workspaceId, sessionId: sessionA, prompt: "Observe burst." }),
+        );
+
+        const alphaDeltas = (await daemon.readLog({ workspaceId, sessionId: sessionA, limit: 200 }))
+            .filter((r) => r.loopSeq === 2 && r.origin === "_plurnk" && r.source === "telegram" && r.op === "edit");
+        assert.equal(
+            alphaDeltas.filter((r) => r.pathname === "/chats/general/messages.jsonl").length,
+            1,
+            "sessionA receives exactly 1 coalesced delta row for feedUri",
+        );
+        assert.equal(
+            alphaDeltas.filter((r) => r.pathname === "/dms/alpha/messages.jsonl").length,
+            1,
+            "sessionA receives its session-scoped delta row",
+        );
+
+        await daemon.appendPassiveStream({
+            workspaceId,
+            target: feedUri,
+            content: "{\"m\":8}\n{\"m\":9}\n",
+        });
+
+        await waitLoopTerminated(daemon, () =>
+            daemon.runLoop({ workspaceId, sessionId: sessionB, prompt: "Observe staggered burst." }),
+        );
+
+        const betaDeltas = (await daemon.readLog({ workspaceId, sessionId: sessionB, limit: 200 }))
+            .filter((r) => r.origin === "_plurnk" && r.source === "telegram" && r.op === "edit");
+        const betaFeedDeltas = betaDeltas.filter((r) => r.pathname === "/chats/general/messages.jsonl");
+        assert.equal(betaFeedDeltas.length, 1, "sessionB coalesces staggered ambient_events into 1 log row");
+        const betaReceipt = (betaFeedDeltas[0]?.rx as { receipt?: { before?: number; after?: number } } | undefined)?.receipt;
+        assert.equal(betaReceipt?.before, 0);
+        assert.equal(betaReceipt?.after, 9);
+        assert.equal(
+            betaDeltas.filter((r) => r.pathname === "/dms/alpha/messages.jsonl").length,
+            0,
+            "sessionB never receives sessionA's session-scoped passive delta",
+        );
+
+        // FORK sessionA -> forked session succeeds without copying or failing on external passive streams
+        const forked = await daemon.forkSession({
+            workspaceId,
+            sessionId: sessionA,
+            name: "alpha-fork",
+        });
+        assert.equal(forked.sessionName, "alpha-fork");
+        const forkRead = await daemon.readEntryChannel({
+            workspaceId,
+            sessionId: forked.sessionId,
+            target: feedUri,
+        });
+        assert.ok(forkRead.entry?.channels.body?.content.includes("\"m\":9"), "workspace passive stream remains readable from forked session");
+    });
+
+    test("{§service-quiescence} {§acp-daemon-client} {§acp-action-binding} {§stream}: ?passive=1 ACP WebSocket and HTTP stream.append/stream.close preserve idleSince and survive cold daemon restart", async () => {
+        const sandbox = await mkdtemp(join(tmpdir(), "plurnk-passive-restart-"));
+        const stateDir = join(sandbox, "state");
+        const cacheDir = join(sandbox, "cache");
+        const configDir = join(sandbox, "config");
+        const dataDir = join(sandbox, "data");
+        await Promise.all([
+            mkdir(stateDir, { recursive: true }),
+            mkdir(cacheDir, { recursive: true }),
+            mkdir(configDir, { recursive: true }),
+            mkdir(dataDir, { recursive: true }),
+        ]);
+        const dbPath = join(dataDir, "plurnk.db");
+        const hostPaths = new HostPaths({
+            env: {
+                XDG_STATE_HOME: stateDir,
+                XDG_CACHE_HOME: cacheDir,
+                XDG_CONFIG_HOME: configDir,
+                XDG_DATA_HOME: dataDir,
+            },
+            home: sandbox,
+        });
+        const prevSched = process.env.PLURNK_SCHEDULE_ENABLED;
+        const prevMcp = process.env.PLURNK_MCP_ENABLED;
+        process.env.PLURNK_SCHEDULE_ENABLED = "0";
+        process.env.PLURNK_MCP_ENABLED = "0";
+        let db = await openMigrated(dbPath);
+        let listener: HttpListener | undefined;
+        let daemon: Daemon | undefined;
+        try {
+            const workspaceId = await insertWorkspace(db, "quiescent-bot");
+            const workspace = { workspaceId };
+            listener = await HttpListener.bind({
+                host: "127.0.0.1",
+                port: 0,
+                onActivity: () => {
+                    daemon?.noteActivity();
+                },
+            });
+            daemon = new Daemon({ db, http: listener, hostPaths });
+            await daemon.start();
+
+            await new Promise((r) => setTimeout(r, 80));
+            await waitForDb(() => daemon!.quiescence(), (q) => q.idle, { timeoutMs: 5_000 });
+            const qInitial = await daemon.quiescence();
+            assert.equal(qInitial.idle, true);
+            assert.notEqual(qInitial.idleSince, null);
+
+            const addr = listener.httpAddress();
+            const wsPassiveUrl = `ws://${addr.host}:${addr.port}/acp?passive=1`;
+            const httpPassiveUrl = `http://${addr.host}:${addr.port}/acp?passive=1`;
+
+            // 1. Passive WebSocket producer: initialize + stream.append + service.quiescence preserves idleSince!
+            const wsStream = createWebSocketStream(wsPassiveUrl);
+            const wsApp = createAcpClient().onConnect((conn) => {
+                void conn.agent.request(acpMethods.agent.initialize, {
+                    protocolVersion: PROTOCOL_VERSION,
+                    info: { name: "plurnkbot-ws", version: "1.0.0" },
+                    capabilities: {},
+                });
+            });
+            await wsApp.connectWith(wsStream, async (conn) => {
+                await conn.initialized;
+                const appended = Validator.assertPassiveStreamResult(
+                    await conn.request("_plurnk/action", {
+                        kind: "stream.append",
+                        params: {
+                            workspaceId: workspace.workspaceId,
+                            target: "telegram:///chats/777/messages.jsonl",
+                            content: "{\"from\":\"ws\",\"seq\":1}\n",
+                        },
+                    }),
+                );
+                assert.equal(appended.state, "passive");
+                assert.equal(appended.lines, 1);
+
+                const qDuringWs = Validator.assertServiceQuiescence(
+                    await conn.request("_plurnk/action", { kind: "service.quiescence", params: {} }),
+                );
+                assert.equal(
+                    qDuringWs.idle,
+                    true,
+                    `expected idle=true, got ${JSON.stringify({ qDuringWs, prep: daemon!.workspacePreparationStatus(workspace.workspaceId) })}`,
+                );
+                assert.deepEqual(qDuringWs.blockers, []);
+                assert.equal(
+                    qDuringWs.idleSince,
+                    qInitial.idleSince,
+                    "passive WebSocket stream.append never resets idleSince",
+                );
+            });
+
+            // 2. Passive Streamable HTTP producer: initialize + stream.append + stream.close preserves idleSince!
+            const httpStream = createHttpStream(httpPassiveUrl);
+            const httpApp = createAcpClient().onConnect((conn) => {
+                void conn.agent.request(acpMethods.agent.initialize, {
+                    protocolVersion: PROTOCOL_VERSION,
+                    info: { name: "plurnkbot-http", version: "1.0.0" },
+                    capabilities: {},
+                });
+            });
+            await httpApp.connectWith(httpStream, async (conn) => {
+                await conn.initialized;
+                const appended2 = Validator.assertPassiveStreamResult(
+                    await conn.request("_plurnk/action", {
+                        kind: "stream.append",
+                        params: {
+                            workspaceId: workspace.workspaceId,
+                            target: "telegram:///chats/777/messages.jsonl",
+                            content: "{\"from\":\"http\",\"seq\":2}\n",
+                        },
+                    }),
+                );
+                assert.equal(appended2.lines, 2);
+
+                const closedSecondary = Validator.assertPassiveStreamResult(
+                    await conn.request("_plurnk/action", {
+                        kind: "stream.append",
+                        params: {
+                            workspaceId: workspace.workspaceId,
+                            target: "telegram:///chats/777/status.json",
+                            content: "{\"online\":true}\n",
+                            mimetype: "application/json",
+                            mode: "replace",
+                        },
+                    }),
+                );
+                assert.equal(closedSecondary.state, "passive");
+                const closedRes = Validator.assertPassiveStreamResult(
+                    await conn.request("_plurnk/action", {
+                        kind: "stream.close",
+                        params: {
+                            workspaceId: workspace.workspaceId,
+                            target: "telegram:///chats/777/status.json",
+                        },
+                    }),
+                );
+                assert.equal(closedRes.state, "closed");
+            });
+
+            const qAfterBoth = await daemon.quiescence();
+            assert.equal(qAfterBoth.idle, true, `expected qAfterBoth idle=true, got ${JSON.stringify(qAfterBoth)}`);
+            assert.equal(
+                qAfterBoth.idleSince,
+                qInitial.idleSince,
+                "passive HTTP stream.append + stream.close never reset idleSince",
+            );
+
+            // 3. Cold hibernation & restart: stop daemon + close DB + boot fresh daemon with ZERO plugin registration
+            await daemon.stop();
+            daemon = undefined;
+            await listener.close();
+            listener = undefined;
+            await db.close();
+
+            db = await openMigrated(dbPath);
+            daemon = new Daemon({ db, hostPaths });
+            await daemon.start();
+
+            const listedAfterRestart = await daemon.findEntries({
+                workspaceId: workspace.workspaceId,
+                path: "telegram:///**",
+            });
+            assert.equal(listedAfterRestart.total, 2, "external passive streams survive cold restart without re-registration");
+
+            const readAfterRestart = await daemon.readEntryChannel({
+                workspaceId: workspace.workspaceId,
+                target: "telegram:///chats/777/messages.jsonl",
+            });
+            assert.equal(
+                readAfterRestart.entry?.channels.body?.content,
+                "{\"from\":\"ws\",\"seq\":1}\n{\"from\":\"http\",\"seq\":2}\n",
+            );
+
+            const resumedAppend = await daemon.appendPassiveStream({
+                workspaceId: workspace.workspaceId,
+                target: "telegram:///chats/777/messages.jsonl",
+                content: "{\"from\":\"post-restart\",\"seq\":3}\n",
+            });
+            assert.equal(resumedAppend.state, "passive", "passive state survives restart without 500 interruption");
+            assert.equal(resumedAppend.lines, 3);
+        } finally {
+            await daemon?.stop();
+            await listener?.close();
+            await db.close();
+            if (prevSched === undefined) delete process.env.PLURNK_SCHEDULE_ENABLED;
+            else process.env.PLURNK_SCHEDULE_ENABLED = prevSched;
+            if (prevMcp === undefined) delete process.env.PLURNK_MCP_ENABLED;
+            else process.env.PLURNK_MCP_ENABLED = prevMcp;
+            await rm(sandbox, { recursive: true, force: true });
+        }
+    });
+
+    test("{§storage-quota} {§content-store} {§stream}: emergency quota reclamation trims sealed stream head segments before refusing 507 and keeps closePassiveStream 507-exempt", async () => {
+        const sandbox = await mkdtemp(join(tmpdir(), "plurnk-passive-quota-"));
+        const stateDir = join(sandbox, "state");
+        const cacheDir = join(sandbox, "cache");
+        const configDir = join(sandbox, "config");
+        const dataDir = join(sandbox, "data");
+        await Promise.all([
+            mkdir(stateDir, { recursive: true }),
+            mkdir(cacheDir, { recursive: true }),
+            mkdir(configDir, { recursive: true }),
+            mkdir(dataDir, { recursive: true }),
+        ]);
+        const dbPath = join(dataDir, "plurnk.db");
+        const hostPaths = new HostPaths({
+            env: {
+                XDG_STATE_HOME: stateDir,
+                XDG_CACHE_HOME: cacheDir,
+                XDG_CONFIG_HOME: configDir,
+                XDG_DATA_HOME: dataDir,
+            },
+            home: sandbox,
+        });
+
+        const saved = new Map<string, string | undefined>();
+        const setEnv = (key: string, value: string): void => {
+            if (!saved.has(key)) saved.set(key, process.env[key]);
+            process.env[key] = value;
+        };
+        setEnv("PLURNK_SERVICE_STREAM_SEGMENT_BYTES", "1024");
+        setEnv("PLURNK_SERVICE_RETAIN_STREAM_BYTES", "65536");
+        setEnv("PLURNK_SERVICE_STORAGE_QUOTA_SCOPE", "state");
+
+        const db = await openMigrated(dbPath);
+        let daemon: Daemon | undefined;
+        try {
+            daemon = new Daemon({ db, dbPath, hostPaths });
+            await daemon.start();
+            const ws = await daemon.createWorkspace({ name: "quota-passive" });
+
+            // Write 12 segments (~15 KiB) into a passive stream
+            const chunk = `${"x".repeat(1100)}\n`;
+            let seededEntryId = 0;
+            for (let i = 0; i < 12; i += 1) {
+                const seeded = await daemon.appendPassiveStream({
+                    workspaceId: ws.workspaceId,
+                    target: "telegram:///chats/quota/feed.log",
+                    content: chunk,
+                });
+                seededEntryId = seeded.entryId;
+            }
+
+            // Now clamp workspace quota tightly to 1 byte so subsequent append triggers emergency reclaim
+            // (which trims all sealed head segments down to the single tail segment) and then refuses 507!
+            setEnv("PLURNK_SERVICE_WORKSPACE_QUOTA_BYTES", "1");
+
+            const problem = await expectProblem(
+                daemon.appendPassiveStream({
+                    workspaceId: ws.workspaceId,
+                    target: "telegram:///chats/quota/feed.log",
+                    content: chunk,
+                }),
+            );
+            assert.equal(problem.status, 507);
+            assert.equal(problem.type, "https://problems.plurnk.xyz/storage/quota-exceeded");
+
+            const remainingSegments = await db.test_passive_channel_segments.all<{ seq: number; first_line: number }>({
+                entry_id: seededEntryId,
+                name: "body",
+            });
+            assert.equal(
+                remainingSegments.length,
+                1,
+                "emergency quota reclamation aggressively evicted all sealed stream head segments",
+            );
+            assert.ok((remainingSegments[0]?.first_line ?? 1) > 1);
+
+            // `closePassiveStream` remains 507-exempt even when workspace is over quota
+            const closed = await daemon.closePassiveStream({
+                workspaceId: ws.workspaceId,
+                target: "telegram:///chats/quota/feed.log",
+            });
+            assert.equal(closed.state, "closed");
+        } finally {
+            await daemon?.stop();
+            await db.close();
+            for (const [k, v] of saved) {
+                if (v === undefined) delete process.env[k];
+                else process.env[k] = v;
+            }
+            await rm(sandbox, { recursive: true, force: true });
+        }
+    });
+});
