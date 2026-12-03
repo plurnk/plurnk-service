@@ -502,12 +502,55 @@ export default class WorkspacePlaces {
     async deleteWorkspace(args: {
         readonly workspaceId: number;
         readonly deleteFiles?: boolean;
-        readonly allowUnconfinedFiles?: boolean;
     }): Promise<ApplicationWorkspaceDeletion> {
         const workspaceId = ClientInput.assertId("workspace.delete", "workspaceId", args.workspaceId);
         const requestedDeleteFiles = args.deleteFiles === undefined
             ? undefined
             : ClientInput.assertFlag("workspace.delete", "deleteFiles", args.deleteFiles);
+
+        // Validate file-deletion policy before mutating DB rows or stateDir ({§storage-quota}).
+        const existingRow = await this.#db.envelope_get_workspace.get<{ project_root: string | null }>({ id: workspaceId });
+        let isConfinedSubdir = false;
+        let isProtectedRoot = false;
+        if (existingRow !== undefined && existingRow.project_root !== null) {
+            const rootPolicy = ProjectRootPolicy.parse(process.env, this.#hostPaths.home);
+            const resolvedRoot = resolve(existingRow.project_root);
+            const resolvedHome = resolve(this.#hostPaths.home);
+            const [realRoot, realHome] = await Promise.all([
+                realpath(existingRow.project_root).catch(() => resolvedRoot),
+                realpath(this.#hostPaths.home).catch(() => resolvedHome),
+            ]);
+            isProtectedRoot =
+                resolvedRoot === "/"
+                || realRoot === "/"
+                || resolvedRoot === resolvedHome
+                || realRoot === realHome;
+            if (rootPolicy.mode === "confined" && await ProjectRootPolicy.isWithinDirectory(rootPolicy.base, existingRow.project_root)) {
+                const realBase = await realpath(rootPolicy.base).catch(() => resolve(rootPolicy.base));
+                isConfinedSubdir = realRoot !== realBase;
+            }
+            if (requestedDeleteFiles === true) {
+                if (isProtectedRoot) {
+                    throw daemonFailure(
+                        "daemon:workspace",
+                        "delete-files-forbidden",
+                        403,
+                        "Refusing to delete '/' or the user home directory.",
+                        { workspaceId, retryable: false },
+                    );
+                }
+                if (rootPolicy.mode === "none" || (rootPolicy.mode === "confined" && !isConfinedSubdir)) {
+                    throw daemonFailure(
+                        "daemon:workspace",
+                        "delete-files-confined",
+                        403,
+                        "Operator policy permits deleting workspace files only for confined subdirectories inside the project root base.",
+                        { workspaceId, retryable: false },
+                    );
+                }
+            }
+        }
+
         const storage = this.#storageAccounting?.();
         const bytesBefore = storage === null || storage === undefined
             ? undefined
@@ -531,27 +574,10 @@ export default class WorkspacePlaces {
 
         let deletedFiles = false;
         if (deleted.projectRoot !== null) {
-            const rootPolicy = ProjectRootPolicy.parse(process.env, this.#hostPaths.home);
-            let isConfinedSubdir = false;
-            if (rootPolicy.mode === "confined" && await ProjectRootPolicy.isWithinDirectory(rootPolicy.base, deleted.projectRoot)) {
-                const [realRoot, realBase] = await Promise.all([
-                    realpath(deleted.projectRoot).catch(() => resolve(deleted.projectRoot!)),
-                    realpath(rootPolicy.base).catch(() => resolve(rootPolicy.base)),
-                ]);
-                isConfinedSubdir = realRoot !== realBase;
-            }
             const shouldDeleteFiles = requestedDeleteFiles ?? isConfinedSubdir;
-            if (shouldDeleteFiles) {
-                const resolvedRoot = resolve(deleted.projectRoot);
-                const resolvedHome = resolve(this.#hostPaths.home);
-                const allowed =
-                    resolvedRoot !== "/"
-                    && resolvedRoot !== resolvedHome
-                    && (isConfinedSubdir || args.allowUnconfinedFiles !== false);
-                if (allowed) {
-                    await rm(deleted.projectRoot, { recursive: true, force: true });
-                    deletedFiles = true;
-                }
+            if (shouldDeleteFiles && !isProtectedRoot) {
+                await rm(deleted.projectRoot, { recursive: true, force: true });
+                deletedFiles = true;
             }
         }
 

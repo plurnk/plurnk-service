@@ -7,6 +7,7 @@ import { Validator, type ApplicationStream, type ApplicationStreamChannel, type 
 import LogEntry, { type LogEntryRow } from "./logEntry.ts";
 import ClientInput from "./client-input.ts";
 import Results from "../core/results.ts";
+import RuntimeSession from "../core/RuntimeSession.ts";
 import type WorkspaceGate from "../core/WorkspaceGate.ts";
 import type WorkspaceResidency from "./WorkspaceResidency.ts";
 import { daemonFailure } from "./daemon-results.ts";
@@ -55,13 +56,27 @@ export default class ClientReads {
     // then project one workspace entry without exposing persistence columns.
     async readEntry(args: {
         workspaceId: number;
-        sessionId: number;
+        sessionId?: number;
         target: string;
         channel?: string;
         offset?: number;
     }): Promise<EntryReadResult> {
         const workspaceId = ClientInput.assertId("entry.read", "workspaceId", args.workspaceId);
-        const sessionId = ClientInput.assertId("entry.read", "sessionId", args.sessionId);
+        let sessionId: number;
+        if (args.sessionId === undefined) {
+            if (await this.#db.envelope_get_workspace.get({ id: workspaceId }) === undefined) {
+                throw daemonFailure(
+                    "daemon:workspace",
+                    "workspace-not-found",
+                    404,
+                    `Workspace ${workspaceId} does not exist.`,
+                    { workspaceId },
+                );
+            }
+            sessionId = await RuntimeSession.ensure(this.#db, workspaceId);
+        } else {
+            sessionId = ClientInput.assertId("entry.read", "sessionId", args.sessionId);
+        }
         if (typeof args.target !== "string" || args.target.length === 0) {
             throw daemonFailure(
                 "daemon:input",
@@ -77,28 +92,30 @@ export default class ClientReads {
             );
         }
         const channel = ClientInput.assertOptionalChannel("entry.read", args.channel);
-        const session = await this.#db.envelope_get_session_by_id.get<{ workspace_id: number }>({ id: sessionId });
-        if (session === undefined) {
-            throw daemonFailure(
-                "daemon:session",
-                "session-not-found",
-                404,
-                `Session ${sessionId} does not exist.`,
-                { sessionId },
-            );
-        }
-        if (session.workspace_id !== workspaceId) {
-            throw daemonFailure(
-                "daemon:session",
-                "workspace-mismatch",
-                409,
-                `Session ${sessionId} does not belong to workspace ${workspaceId}.`,
-                {
-                    sessionId,
-                    workspaceId,
-                    actualWorkspaceId: session.workspace_id,
-                    retryable: false },
-            );
+        if (args.sessionId !== undefined) {
+            const session = await this.#db.envelope_get_session_by_id.get<{ workspace_id: number }>({ id: sessionId });
+            if (session === undefined) {
+                throw daemonFailure(
+                    "daemon:session",
+                    "session-not-found",
+                    404,
+                    `Session ${sessionId} does not exist.`,
+                    { sessionId },
+                );
+            }
+            if (session.workspace_id !== workspaceId) {
+                throw daemonFailure(
+                    "daemon:session",
+                    "workspace-mismatch",
+                    409,
+                    `Session ${sessionId} does not belong to workspace ${workspaceId}.`,
+                    {
+                        sessionId,
+                        workspaceId,
+                        actualWorkspaceId: session.workspace_id,
+                        retryable: false },
+                );
+            }
         }
         let parsed;
         try {
@@ -257,7 +274,7 @@ export default class ClientReads {
 
     // {§methods} The channel `target` selects, its fragment's or else its scheme's default, read as
     // `readEntry` reads it, complete: the HTTP form of an address answers with it.
-    async readEntryChannel(args: { workspaceId: number; sessionId: number; target: string }): Promise<EntryReadResult> {
+    async readEntryChannel(args: { workspaceId: number; sessionId?: number; target: string }): Promise<EntryReadResult> {
         let parsed;
         try {
             parsed = typeof args.target === "string" ? parsePath(args.target) : null;

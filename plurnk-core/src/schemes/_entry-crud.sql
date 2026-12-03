@@ -82,6 +82,16 @@ LEFT JOIN entry_channel_rows c ON c.entry_id = e.id AND c.name = 'body'
 WHERE e.workspace_id = $workspace_id
   AND e.scheme = $scheme AND e.authority = $authority AND e.pathname = $pathname;
 
+-- PREP: crud_list_workspace_file_sigs
+-- {§workspace-files} {§file-snapshot-revision} Batch snapshot signatures and source mimetypes for all file entries in a workspace.
+SELECT e.pathname, e.synced_sig,
+       COALESCE(json_extract(e.attributes, '$.sourceProjection.mimetype'), c.mimetype) AS mimetype
+FROM entries e
+LEFT JOIN entry_channel_rows c ON c.entry_id = e.id AND c.name = 'body'
+WHERE e.workspace_id = $workspace_id
+  AND e.scheme = 'file'
+  AND e.authority = '';
+
 -- PREP: crud_read_file_snapshot
 -- {§file-snapshot-revision}: content and its source revision come from one read snapshot.
 SELECT e.id, e.synced_sig, e.membership_origin, e.attributes, COALESCE(c.buffer, b.content) AS content,

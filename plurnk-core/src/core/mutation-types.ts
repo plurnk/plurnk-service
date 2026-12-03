@@ -98,4 +98,5 @@ export type ProposalIds = {
     turnId: number;
     // {§log-wire-format} — the operation row being settled, for the facts a scheme keeps on it.
     logEntryId?: number;
+    writer?: PlurnkSchemeContext["writer"];
 };

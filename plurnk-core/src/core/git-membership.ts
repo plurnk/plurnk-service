@@ -1021,18 +1021,20 @@ export default class GitMembership {
                 else writtenPaths.push(divergence.pathname);
             }
         }
-        if (writtenPaths.length > 0) {
+        const [firstWritten, ...restWritten] = [...new Set(writtenPaths)];
+        if (firstWritten !== undefined) {
             ctx.fileChangedNotify?.({
                 workspaceId: ctx.workspaceId,
-                paths: [...new Set(writtenPaths)],
+                paths: [firstWritten, ...restWritten],
                 source: "external",
                 event: "write",
             });
         }
-        if (deletedPaths.length > 0) {
+        const [firstDeleted, ...restDeleted] = [...new Set(deletedPaths)];
+        if (firstDeleted !== undefined) {
             ctx.fileChangedNotify?.({
                 workspaceId: ctx.workspaceId,
-                paths: [...new Set(deletedPaths)],
+                paths: [firstDeleted, ...restDeleted],
                 source: "external",
                 event: "delete",
             });

@@ -1143,7 +1143,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         return this.#places.setWorkspaceArchived(args);
     }
 
-    deleteWorkspace(args: { readonly workspaceId: number; readonly deleteFiles?: boolean; readonly allowUnconfinedFiles?: boolean }): Promise<ApplicationWorkspaceDeletion> {
+    deleteWorkspace(args: { readonly workspaceId: number; readonly deleteFiles?: boolean }): Promise<ApplicationWorkspaceDeletion> {
         this.#syncEnvironment();
         return this.#places.deleteWorkspace(args);
     }
@@ -1240,7 +1240,6 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         readonly workspaceId: number;
         readonly path: string;
         readonly stream: AsyncIterable<Uint8Array>;
-        readonly contentType?: string;
         readonly expectedHash?: string;
         readonly createOnly?: boolean;
         readonly signal?: AbortSignal;
@@ -1672,9 +1671,9 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         this.#engine.registerRuntimes(FunctionalityManager.runtimeRegistrations(this.#functionality, {
             storagePort: {
                 db: this.#db,
+                hostPaths: this.#hostPaths,
                 storageStatus: (args) => this.storageStatus(args),
                 deleteSession: (args) => this.deleteSession(args),
-                deleteWorkspace: (args) => this.deleteWorkspace(args),
                 invalidateWorkspaceFs: (projectRoot) => this.#storageAccounting.invalidateWorkspaceFs(projectRoot),
                 collectAfterDeletion: (workspaceId) => this.#storageAccounting.collectAfterDeletion(workspaceId),
                 notifyFileChanged: (payload) => {

@@ -1,11 +1,11 @@
-// {§storage-quota} Pure model-facing packet gauge formatter for `## Storage Quota`,
+// {§storage-quota} {§workspace-horizon} Pure model-facing packet gauge formatter for `## Storage Quota`,
 // isomorphic to BudgetReadout ({§tokenomics}): omitted completely below pressure for zero
-// token/cache cost, and emitting one compact, cross-workspace-safe JSON object when pressured or exceeded.
+// token/cache cost, and emitting one compact JSON object confined to the active workspace when pressured or exceeded.
 
 import type { ServiceStorageStatus, StorageConsumerItem } from "@plurnk/plurnk-contracts";
 
 interface PacketStorageConsumer {
-    readonly kind: "dir" | "file" | "entry" | "session" | "workspace";
+    readonly kind: "dir" | "file" | "entry" | "session";
     readonly workspace: string;
     readonly bytes: number;
     readonly path?: string;
@@ -15,7 +15,9 @@ interface PacketStorageConsumer {
     readonly updatedAt?: string;
 }
 
-const projectConsumer = (item: StorageConsumerItem): PacketStorageConsumer => ({
+const projectConsumer = (
+    item: StorageConsumerItem & { readonly kind: PacketStorageConsumer["kind"] },
+): PacketStorageConsumer => ({
     kind: item.kind,
     workspace: item.workspace,
     ...(item.path === undefined ? {} : { path: item.path }),
@@ -25,6 +27,12 @@ const projectConsumer = (item: StorageConsumerItem): PacketStorageConsumer => ({
     ...(item.modifiedAt === undefined ? {} : { modifiedAt: item.modifiedAt }),
     ...(item.updatedAt === undefined ? {} : { updatedAt: item.updatedAt }),
 });
+
+const isActiveWorkspaceConsumer = (
+    item: StorageConsumerItem,
+    activeWorkspaceId: number,
+): item is StorageConsumerItem & { readonly kind: PacketStorageConsumer["kind"] } =>
+    item.workspaceId === activeWorkspaceId && item.kind !== "workspace";
 
 export default class StorageReadout {
     static render(
@@ -41,12 +49,13 @@ export default class StorageReadout {
         if (!daemonPressured && !workspacePressured) return "";
 
         const limit = largestLimit ?? status.largest.length;
+        // {§workspace-horizon}: never emit foreign workspaces or cross-workspace consumers to model sessions.
+        const wsLargest = status.largest
+            .filter((item) => isActiveWorkspaceConsumer(item, activeWorkspaceId))
+            .slice(0, Math.max(0, limit))
+            .map(projectConsumer);
+
         if (!daemonPressured && workspacePressured && activeWs !== undefined) {
-            // Only the active workspace quota is pressured/exceeded: show strictly workspace-scoped consumers.
-            const wsLargest = status.largest
-                .filter((item) => item.workspaceId === activeWorkspaceId && item.kind !== "workspace")
-                .slice(0, Math.max(0, limit))
-                .map(projectConsumer);
             return JSON.stringify({
                 state: activeWs.state,
                 scope: "workspace",
@@ -64,12 +73,7 @@ export default class StorageReadout {
             });
         }
 
-        // Daemon-wide quota is pressured/exceeded.
-        // Cross-workspace privacy invariant: never emit file paths, Extended Storage paths, or session names belonging to other workspaces.
-        const safeLargest = status.largest
-            .filter((item) => item.workspaceId === activeWorkspaceId || item.kind === "workspace")
-            .slice(0, Math.max(0, limit))
-            .map(projectConsumer);
+        // Daemon-wide quota is pressured/exceeded: preserve host/daemon aggregate posture while keeping consumers inside {§workspace-horizon}.
         return JSON.stringify({
             state: status.state,
             usedBytes: status.usedBytes,
@@ -92,7 +96,7 @@ export default class StorageReadout {
                     },
                 }
                 : {}),
-            ...(safeLargest.length > 0 ? { largest: safeLargest } : {}),
+            ...(wsLargest.length > 0 ? { largest: wsLargest } : {}),
         });
     }
 }

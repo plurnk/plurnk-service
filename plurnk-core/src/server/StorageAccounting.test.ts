@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import SqlRite from "@possumtech/sqlrite";
 import { ConfigurationError } from "@plurnk/plurnk-meta";
-import { Validator } from "@plurnk/plurnk-contracts";
+import { Validator, type StorageChangedNotification } from "@plurnk/plurnk-contracts";
 import { contentHash } from "../core/content-hash.ts";
 import HostPaths from "../core/HostPaths.ts";
 import { sqlFunctionPaths } from "../core/sql-functions.ts";
@@ -286,6 +286,86 @@ test("{§storage-quota} StorageAccounting measures physical DB/WAL/state/files a
             if (prevQuota === undefined) delete process.env.PLURNK_SERVICE_STORAGE_QUOTA_BYTES;
             else process.env.PLURNK_SERVICE_STORAGE_QUOTA_BYTES = prevQuota;
         }
+    } finally {
+        await db.close();
+        await rm(sandbox, { recursive: true, force: true });
+    }
+});
+
+test("{§storage-quota} overlapping workspace roots preserve per-workspace filesBytes across cached scans while deduplicating daemon filesBytes, and workspace-only quota transitions emit storage/changed", async () => {
+    const sandbox = await mkdtemp(join(tmpdir(), "plurnk-storage-overlap-"));
+    const stateDir = join(sandbox, "state");
+    const cacheDir = join(sandbox, "cache");
+    const configDir = join(sandbox, "config");
+    const dataDir = join(sandbox, "data");
+    const confinedBase = join(sandbox, "workspaces");
+    const parentWs = join(confinedBase, "parent");
+    const childWs = join(parentWs, "nested-child");
+    await Promise.all([
+        mkdir(stateDir, { recursive: true }),
+        mkdir(cacheDir, { recursive: true }),
+        mkdir(configDir, { recursive: true }),
+        mkdir(dataDir, { recursive: true }),
+        mkdir(childWs, { recursive: true }),
+    ]);
+    await writeFile(join(parentWs, "root.bin"), Buffer.alloc(32 * 1024, 0x41));
+    await writeFile(join(childWs, "shared.bin"), Buffer.alloc(64 * 1024, 0x42));
+
+    const dbPath = join(dataDir, "plurnk.db");
+    const db = await openFileDb(dbPath);
+    const retention = new Retention(db, retentionPolicy());
+    await retention.prepareStorage();
+
+    const parentRow = await db.envelope_insert_workspace.get<{ id: number }>({ name: "parent", project_root: parentWs, settings: "{}" });
+    const childRow = await db.envelope_insert_workspace.get<{ id: number }>({ name: "child", project_root: childWs, settings: "{}" });
+    assert.ok(parentRow !== undefined && childRow !== undefined);
+
+    const hostPaths = new HostPaths({
+        env: {
+            XDG_STATE_HOME: stateDir,
+            XDG_CACHE_HOME: cacheDir,
+            XDG_CONFIG_HOME: configDir,
+            XDG_DATA_HOME: dataDir,
+        },
+        home: sandbox,
+    });
+    const emitted: StorageChangedNotification[] = [];
+    const accounting = new StorageAccounting({
+        db,
+        hostPaths,
+        dbPath,
+        retention: () => retention,
+        notifyChanged: (payload) => emitted.push(payload),
+    });
+
+    const baseEnv = envWith({
+        PLURNK_SERVICE_PROJECT_ROOT_BASE: confinedBase,
+        PLURNK_SERVICE_STORAGE_QUOTA_BYTES: "-1",
+        PLURNK_SERVICE_STORAGE_QUOTA_SCOPE: "auto",
+        PLURNK_SERVICE_WORKSPACE_QUOTA_BYTES: "-1",
+    });
+
+    try {
+        // Uncached pass: parent sees 96 KiB, nested child sees 64 KiB (never poisoned to 0!), daemon deduplicates to 96 KiB.
+        const first = await accounting.status({ workspaceId: childRow.id, refresh: true, env: baseEnv });
+        assert.equal(first.breakdown.filesBytes, 96 * 1024, "daemon deduplicates overlapping workspace inodes");
+        assert.equal(first.workspaces.find((w) => w.id === parentRow.id)?.filesBytes, 96 * 1024);
+        assert.equal(first.workspaces.find((w) => w.id === childRow.id)?.filesBytes, 64 * 1024);
+
+        // Cached pass (`refresh: false`): both per-workspace and daemon deduplicated bytes stay exact.
+        const cached = await accounting.status({ workspaceId: childRow.id, refresh: false, env: baseEnv });
+        assert.equal(cached.breakdown.filesBytes, 96 * 1024);
+        assert.equal(cached.workspaces.find((w) => w.id === parentRow.id)?.filesBytes, 96 * 1024);
+        assert.equal(cached.workspaces.find((w) => w.id === childRow.id)?.filesBytes, 64 * 1024);
+
+        // Workspace-only quota transition (with unlimited daemon quota) emits storage/changed carrying workspaceId.
+        emitted.length = 0;
+        const tightWsEnv = { ...baseEnv, PLURNK_SERVICE_WORKSPACE_QUOTA_BYTES: String(48 * 1024) };
+        const exceededWs = await accounting.status({ workspaceId: childRow.id, refresh: false, env: tightWsEnv });
+        assert.equal(exceededWs.state, "unlimited");
+        assert.equal(exceededWs.workspace?.state, "exceeded");
+        assert.equal(emitted.length, 1, "workspace-only quota transition emits storage/changed");
+        assert.equal(emitted[0]?.workspaceId, childRow.id);
     } finally {
         await db.close();
         await rm(sandbox, { recursive: true, force: true });

@@ -181,6 +181,7 @@ type ApplyIds = {
     // {§log-wire-format} — the operation row this application settles, so a scheme can keep
     // what it did on that row.
     logEntryId?: number;
+    writer?: PlurnkSchemeContext["writer"];
     resources?: PlurnkSchemeContext["resources"];
 };
 
@@ -981,9 +982,10 @@ export default class ProposalLifecycle {
         return {
         db: this.#db, workspaceId, sessionId, loopId, turnId,
         ...(ids.logEntryId === undefined ? {} : { logEntryId: ids.logEntryId }),
-        writer: "model", signal: this.#loopSignal(loopId),
+        writer: ids.writer ?? "model", signal: this.#loopSignal(loopId),
         streamEventNotify: this.#notify.streamEventNotify,
         wakeSessionNotify: this.#notify.wakeSessionNotify,
+        fileChangedNotify: this.#notify.fileChangedNotify,
         weigh: this.#weighContent,
         mimetypes: this.#mimetypes,
         ...(ids.resources === undefined ? {} : { resources: ids.resources }),

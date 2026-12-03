@@ -242,6 +242,15 @@ test("{§workspace-files} rooted Git and non-Git lifecycle: list, read, optimist
         assert.equal(paged2.items.length, 1);
         assert.equal(paged2.nextOffset, undefined);
 
+        // Vanished Git-tracked member on disk does not corrupt total or nextOffset pagination invariants!
+        await rm(join(projectRoot, "docs/guide.md"));
+        const pagedWithVanished = await daemon.listWorkspaceFiles({ workspaceId, limit: 1, offset: 0 });
+        Validator.assertWorkspaceFilesListResult(pagedWithVanished);
+        assert.equal(pagedWithVanished.total, 2);
+        assert.equal(pagedWithVanished.items.length, 1);
+        assert.equal(pagedWithVanished.nextOffset, 1);
+        await writeFile(join(projectRoot, "docs/guide.md"), "# Guide\n", "utf8");
+
         const queried = await daemon.listWorkspaceFiles({ workspaceId, query: "GUIDE" });
         assert.deepEqual(queried.items.map((i) => i.path), ["docs/guide.md"]);
 
@@ -448,21 +457,38 @@ test("{§workspace-files} {§storage-quota} delete and shrinking writes stay adm
             }));
             assert.equal(blockedUpload.status, 507);
 
-            // Shrinking an existing file via write stays admitted while over quota.
+            // Shrinking an existing file via write AND via streaming upload stays admitted while over quota.
             const current = await daemon.readWorkspaceFile({ workspaceId, path: "big.txt" });
             const shrunk = await daemon.writeWorkspaceFile({
                 workspaceId,
                 path: "big.txt",
-                content: "B".repeat(50_000),
+                content: "B".repeat(80_000),
                 expectedRevision: current.revision,
             });
-            assert.equal(shrunk.sizeBytes, 50_000);
+            assert.equal(shrunk.sizeBytes, 80_000);
+
+            const shrunkUpload = await daemon.uploadWorkspaceFile({
+                workspaceId,
+                path: "big.txt",
+                stream: Readable.from([Buffer.alloc(50_000, 0x43)]),
+                expectedHash: shrunk.revision.hash ?? undefined,
+            });
+            assert.equal(shrunkUpload.sizeBytes, 50_000);
+
+            // Growing an existing file via upload while over quota still fails 507.
+            const growingUpload = await problemOf(daemon.uploadWorkspaceFile({
+                workspaceId,
+                path: "big.txt",
+                stream: Readable.from([Buffer.alloc(90_000, 0x44)]),
+                expectedHash: shrunkUpload.revision.hash ?? undefined,
+            }));
+            assert.equal(growingUpload.status, 507);
 
             // Delete is unconditionally 507-exempt and reclaims quota so subsequent writes succeed.
             const deleted = await daemon.deleteWorkspaceFile({
                 workspaceId,
                 path: "big.txt",
-                expectedRevision: shrunk.revision,
+                expectedRevision: shrunkUpload.revision,
             });
             assert.ok(deleted.reclaimedBytes >= 50_000);
             assert.equal(await exists(join(projectRoot, "big.txt")), false);
