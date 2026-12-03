@@ -19,16 +19,19 @@ WHERE ae.kind IN ('loop_termination', 'reply')
 -- PREP: engine_session_stream_channels
 -- {§exec-stream} — every not-yet-terminally-published stream channel the session
 -- owns, with its durable per-subscription cursor. Log curation never rewinds it.
-SELECT s.id AS subscription_id, sp.id AS publication_id,
+SELECT s.id AS subscription_id, s.entry_id AS entry_id, sp.id AS publication_id,
     sp.published_end, sp.terminal_published,
     e.scheme AS runtime, e.authority, e.pathname AS coord,
-    ec.name AS channel, ec.content AS content, ec.mimetype AS mimetype,
+    ec.name AS channel, ec.segmented AS segmented, ec.first_line AS first_line, ec.lines AS lines, ec.retained_bytes AS retained_bytes,
+    CASE WHEN ec.segmented = 1 THEN '' ELSE b.content END AS content,
+    ec.mimetype AS mimetype,
     ec.state AS state, ec.producer_result AS producer_result,
     s.published_channel, e.default_channel
 FROM subscriptions s
 JOIN entries e ON e.id = s.entry_id
 JOIN subscription_publications sp ON sp.subscription_id = s.id
-JOIN entry_channels ec ON ec.entry_id = s.entry_id AND ec.name = sp.channel
+JOIN entry_channel_rows ec ON ec.entry_id = s.entry_id AND ec.name = sp.channel
+LEFT JOIN contents b ON b.id = ec.content_id
 WHERE s.session_id = $session_id
   AND sp.terminal_published = 0
 ORDER BY s.id, ec.name;

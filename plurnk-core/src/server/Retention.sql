@@ -51,6 +51,17 @@ WHERE id IN (
 )
 AND NOT EXISTS (SELECT 1 FROM provider_requests pr WHERE pr.inference_call_id = inference_calls.id AND pr.state = 'pending');
 
+-- PREP: retention_collect_stream_segments
+-- {§stream} {§content-store}: candidate segmented channels whose sealed head segments may rotate by byte cap, age, or quota pressure.
+SELECT ec.entry_id, ec.name, ec.first_line, ec.lines, ec.retained_bytes, ec.weight, ec.state,
+       s.seq, s.start_line, s.lines AS seg_lines, s.bytes AS seg_bytes, s.created_at, s.content,
+       (SELECT MAX(tail.seq) FROM entry_channel_segments tail WHERE tail.entry_id = ec.entry_id AND tail.name = ec.name) AS max_seq
+FROM entry_channel_rows ec
+JOIN entry_channel_segments s ON s.entry_id = ec.entry_id AND s.name = ec.name
+WHERE ec.segmented = 1
+  AND ($only_settled = 0 OR ec.state != 'active')
+ORDER BY s.created_at ASC, ec.entry_id ASC, ec.name ASC, s.seq ASC;
+
 -- PREP: retention_collect_packet_items
 -- {§packet}: an item no turn's composition references is transient data.
 DELETE FROM packet_items

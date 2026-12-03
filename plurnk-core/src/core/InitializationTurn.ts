@@ -13,6 +13,7 @@ import Turn, { type TurnRow } from "./Turn.ts";
 import TurnOps from "./TurnOps.ts";
 import WorkspaceConfig from "./WorkspaceConfig.ts";
 import EffectPolicy from "../schemes/EffectPolicy.ts";
+import PassiveStreams from "./PassiveStreams.ts";
 
 // PLURNK_SERVICE_FILES_ITEMS — the turn-0 catalog preview. null = off;
 // -1 = the ordinary markerless page; positive N explicitly caps file rows. 0 / unset = off.
@@ -155,6 +156,10 @@ export default class InitializationTurn {
     }): Promise<Array<FindStatement | ReadStatement>> {
         const { db, schemes, workspaceId, sessionName, filesItems } = args;
         const catalogSchemes = await db.engine_scheme_catalog_summary.all<{ scheme: string; entries: number; shallow_items: number }>({ workspace_id: workspaceId });
+        const passiveSchemes = new Set(
+            (await PassiveStreams.listSchemes(db, workspaceId))
+                .filter((scheme) => schemes.get(scheme, workspaceId) === undefined),
+        );
         const fileItems = catalogSchemes.find(({ scheme }) => scheme === "file")?.shallow_items ?? 0;
         const mcpEntries = catalogSchemes.find(({ scheme }) => scheme === "mcp")?.entries ?? 0;
         const fileCap = filesItems > 0 && fileItems > 0 ? Math.min(filesItems, fileItems) : null;
@@ -229,6 +234,27 @@ export default class InitializationTurn {
                 headers: null,
                 matcher: null, body: null, lineMarker: null, position: UNKNOWN_POSITION,
             },
+            ...[...passiveSchemes].map((scheme): FindStatement => ({
+                op: "find",
+                aside: `find ${scheme} streams`,
+                target: {
+                    kind: "url",
+                    raw: `${scheme}:///*`,
+                    scheme,
+                    username: null,
+                    password: null,
+                    hostname: null,
+                    port: null,
+                    pathname: "/*",
+                    query: null,
+                    fragment: null,
+                },
+                headers: null,
+                matcher: null,
+                body: null,
+                lineMarker: null,
+                position: UNKNOWN_POSITION,
+            })),
         ];
         return surveys.filter((statement) => {
             const scheme = statement.target?.kind === "url" ? statement.target.scheme : "file";
@@ -242,7 +268,7 @@ export default class InitializationTurn {
             if (scheme === "mcp") {
                 return mcpEntries > 0 && schemes.get("mcp", workspaceId) !== undefined;
             }
-            return schemes.get(scheme, workspaceId) !== undefined;
+            return passiveSchemes.has(scheme) || schemes.get(scheme, workspaceId) !== undefined;
         });
     }
 }

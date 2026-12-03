@@ -205,7 +205,7 @@ BEGIN
     WHERE e.workspace_id = NEW.workspace_id
       AND e.authority = (SELECT name FROM sessions WHERE id = COALESCE(NEW.fork_source_session_id, NEW.parent_session_id))
       AND e.scheme = 'session'
-      AND NOT EXISTS (SELECT 1 FROM entry_channels c WHERE c.entry_id = e.id AND c.state = 'active')
+      AND NOT EXISTS (SELECT 1 FROM entry_channels c WHERE c.entry_id = e.id AND c.state IN ('active', 'passive'))
     ORDER BY e.id;
 
     INSERT INTO entry_channels (entry_id, name, content, mimetype, weight, content_hash, deep_hash, state, producer_result)
@@ -217,7 +217,7 @@ BEGIN
     WHERE oe.workspace_id = NEW.workspace_id
       AND oe.authority = (SELECT name FROM sessions WHERE id = COALESCE(NEW.fork_source_session_id, NEW.parent_session_id))
       AND oe.scheme = 'session'
-      AND NOT EXISTS (SELECT 1 FROM entry_channels a WHERE a.entry_id = oe.id AND a.state = 'active');
+      AND NOT EXISTS (SELECT 1 FROM entry_channels a WHERE a.entry_id = oe.id AND a.state IN ('active', 'passive'));
 END;
 
 -- PREP: fork_resolve_anchor

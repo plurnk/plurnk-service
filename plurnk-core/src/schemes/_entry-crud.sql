@@ -7,13 +7,13 @@ CREATE TEMP TABLE IF NOT EXISTS _support_floor_probe (id INTEGER);
 CREATE TEMP TRIGGER _support_floor_guard BEFORE INSERT ON _support_floor_probe
 WHEN (EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'workspaces')
   AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'workspaces_project_root'))
-  OR (SELECT user_version FROM pragma_user_version) BETWEEN 34 AND 2147483646
+  OR (SELECT user_version FROM pragma_user_version) BETWEEN 35 AND 2147483646
 BEGIN
     SELECT CASE
         WHEN EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'workspaces')
          AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'workspaces_project_root')
         THEN RAISE(ABORT, 'database schema (version ' || (SELECT user_version FROM pragma_user_version) || ') precedes the 8.0.0 support floor (schema version 25); point PLURNK_SERVICE_DB_PATH at a new file or move the database and its -wal and -shm sidecars aside once every daemon holding it has stopped ({§db-migrations})')
-        ELSE RAISE(ABORT, 'database schema (version ' || (SELECT user_version FROM pragma_user_version) || ') is newer than this build (schema version 33); run the @plurnk/plurnk-service release that wrote it or point PLURNK_SERVICE_DB_PATH at another file ({§db-migrations})')
+        ELSE RAISE(ABORT, 'database schema (version ' || (SELECT user_version FROM pragma_user_version) || ') is newer than this build (schema version 34); run the @plurnk/plurnk-service release that wrote it or point PLURNK_SERVICE_DB_PATH at another file ({§db-migrations})')
     END;
 END;
 INSERT INTO _support_floor_probe (id) VALUES (1);
@@ -30,7 +30,30 @@ WHERE e.workspace_id = $workspace_id
 -- PREP: crud_read_entry
 -- {§scheme-manifest} One read snapshot covers metadata and every channel.
 -- An outer join cannot flatten the entry_channels view, so this one reads its tables ({§content-store}).
-SELECT e.id, e.attributes, e.synced_sig, c.name, COALESCE(c.buffer, b.content) AS content, c.mimetype, c.state, c.producer_result
+SELECT e.id, e.attributes, e.synced_sig, c.name, c.segmented, c.first_line, c.lines, c.retained_bytes,
+       CASE WHEN c.segmented = 1
+            THEN COALESCE((
+                SELECT group_concat(seg.content, '')
+                FROM (
+                    SELECT content
+                    FROM entry_channel_segments s
+                    WHERE s.entry_id = c.entry_id AND s.name = c.name
+                    ORDER BY s.seq ASC
+                ) seg
+            ), '')
+            ELSE b.content
+       END AS content,
+       c.mimetype, c.state, c.producer_result
+FROM entries e
+LEFT JOIN entry_channel_rows c ON c.entry_id = e.id
+LEFT JOIN contents b ON b.id = c.content_id
+WHERE e.workspace_id = $workspace_id AND e.scheme = $scheme
+  AND e.authority = $authority AND e.pathname = $pathname;
+
+-- PREP: crud_read_entry_meta
+-- {§stream} {§scheme-manifest} Channel metadata and non-segmented content without concatenating segmented streams.
+SELECT e.id, e.attributes, e.synced_sig, c.name, c.segmented, c.first_line, c.lines, c.retained_bytes,
+       b.content AS content, c.mimetype, c.state, c.producer_result
 FROM entries e
 LEFT JOIN entry_channel_rows c ON c.entry_id = e.id
 LEFT JOIN contents b ON b.id = c.content_id
@@ -94,7 +117,7 @@ WHERE e.workspace_id = $workspace_id
 
 -- PREP: crud_read_file_snapshot
 -- {§file-snapshot-revision}: content and its source revision come from one read snapshot.
-SELECT e.id, e.synced_sig, e.membership_origin, e.attributes, COALESCE(c.buffer, b.content) AS content,
+SELECT e.id, e.synced_sig, e.membership_origin, e.attributes, b.content AS content,
        COALESCE(json_extract(e.attributes, '$.sourceProjection.mimetype'), c.mimetype) AS source_mimetype
 FROM entries e
 LEFT JOIN entry_channel_rows c ON c.entry_id = e.id AND c.name = 'body'
@@ -223,8 +246,13 @@ DELETE FROM entry_channels WHERE entry_id = $entry_id AND name = 'readable';
 -- path, including model edit, extension channel capabilities, and streams.
 DROP TRIGGER IF EXISTS entry_channels_invalidate_derivation;
 CREATE TRIGGER entry_channels_invalidate_derivation
-AFTER UPDATE OF content_id, buffer, mimetype ON entry_channel_rows
-WHEN OLD.content_id IS NOT NEW.content_id OR OLD.buffer IS NOT NEW.buffer OR OLD.mimetype IS NOT NEW.mimetype
+AFTER UPDATE OF content_id, segmented, first_line, lines, retained_bytes, mimetype ON entry_channel_rows
+WHEN OLD.content_id IS NOT NEW.content_id
+  OR OLD.segmented IS NOT NEW.segmented
+  OR OLD.first_line IS NOT NEW.first_line
+  OR OLD.lines IS NOT NEW.lines
+  OR OLD.retained_bytes IS NOT NEW.retained_bytes
+  OR OLD.mimetype IS NOT NEW.mimetype
 BEGIN
     UPDATE entry_channel_rows
     SET deep_hash = NULL
@@ -246,7 +274,7 @@ END;
 -- INIT: entries_touch_on_channel_update
 DROP TRIGGER IF EXISTS entries_touch_on_channel_update;
 CREATE TRIGGER entries_touch_on_channel_update
-AFTER UPDATE OF content_id, buffer, mimetype, weight, state, producer_result ON entry_channel_rows
+AFTER UPDATE OF content_id, segmented, lines, retained_bytes, mimetype, weight, state, producer_result ON entry_channel_rows
 BEGIN
     UPDATE entries SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = NEW.entry_id;
 END;

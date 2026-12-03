@@ -8,7 +8,7 @@ RETURNING id;
 -- PREP: execution_output_describe
 SELECT e.pathname, e.default_channel, ec.name AS channel, ec.mimetype
 FROM entries e
-JOIN entry_channels ec ON ec.entry_id = e.id
+JOIN entry_channel_rows ec ON ec.entry_id = e.id
 WHERE e.workspace_id = $workspace_id AND e.scheme = 'exec' AND e.authority = $authority
   AND e.output = 1 AND ($pathname IS NULL OR e.pathname = $pathname);
 

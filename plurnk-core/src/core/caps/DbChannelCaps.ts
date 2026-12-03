@@ -6,6 +6,7 @@
 // and re-tokenizes at write. Absent entry or channel → 404.
 
 import { Results, type ChannelCaps, type ChannelState, type SchemeResult } from "@plurnk/plurnk-schemes";
+import ChannelSegments from "../ChannelSegments.ts";
 import type { PlurnkSchemeContext } from "../scheme-types.ts";
 import CapsResolve from "./CapsResolve.ts";
 import { renderAddress } from "../plurnk-uri.ts";
@@ -39,10 +40,22 @@ export default class DbChannelCaps implements ChannelCaps {
     async append(pathname: string, channel: string, content: string): Promise<SchemeResult> {
         const entryId = await CapsResolve.entryId(this.#ctx, this.#scheme, this.#authority, pathname);
         if (entryId === null) return this.#failure("entry-not-found", `No entry exists at ${renderAddress({ scheme: this.#scheme, authority: this.#authority, pathname })}.`, pathname);
-        const r = await this.#ctx.db.append_to_channel.all({ chunk: content, entry_id: entryId, channel });
-        return r.length > 0
-            ? Results.assert({ status: 200 })
-            : this.#failure("channel-not-found", `Entry ${renderAddress({ scheme: this.#scheme, authority: this.#authority, pathname })} has no '${channel}' channel.`, pathname, channel);
+        const segmented = await ChannelSegments.append(this.#ctx.db, {
+            entryId,
+            channel,
+            chunk: content,
+            ...(this.#ctx.weigh === undefined ? {} : { weigh: this.#ctx.weigh }),
+        });
+        if (segmented === null) {
+            return this.#failure("channel-not-found", `Entry ${renderAddress({ scheme: this.#scheme, authority: this.#authority, pathname })} has no '${channel}' channel.`, pathname, channel);
+        }
+        if (segmented === "unsegmented") {
+            const r = await this.#ctx.db.append_to_channel.all({ chunk: content, entry_id: entryId, channel });
+            if (r.length === 0) {
+                return this.#failure("channel-not-found", `Entry ${renderAddress({ scheme: this.#scheme, authority: this.#authority, pathname })} has no '${channel}' channel.`, pathname, channel);
+            }
+        }
+        return Results.assert({ status: 200 });
     }
 
     async replace(pathname: string, channel: string, content: string): Promise<SchemeResult> {
@@ -50,12 +63,19 @@ export default class DbChannelCaps implements ChannelCaps {
         if (weigh === undefined) throw new Error("DbChannelCaps.replace: ctx.weigh is required for token accounting");
         const entryId = await CapsResolve.entryId(this.#ctx, this.#scheme, this.#authority, pathname);
         if (entryId === null) return this.#failure("entry-not-found", `No entry exists at ${renderAddress({ scheme: this.#scheme, authority: this.#authority, pathname })}.`, pathname);
-        const r = await this.#ctx.db.replace_channel_content.all({
-            content, weight: weigh(content), entry_id: entryId, channel,
-        });
-        return r.length > 0
-            ? Results.assert({ status: 200 })
-            : this.#failure("channel-not-found", `Entry ${renderAddress({ scheme: this.#scheme, authority: this.#authority, pathname })} has no '${channel}' channel.`, pathname, channel);
+        const segmented = await ChannelSegments.replace(this.#ctx.db, { entryId, channel, content, weigh });
+        if (segmented === null) {
+            return this.#failure("channel-not-found", `Entry ${renderAddress({ scheme: this.#scheme, authority: this.#authority, pathname })} has no '${channel}' channel.`, pathname, channel);
+        }
+        if (segmented === "unsegmented") {
+            const r = await this.#ctx.db.replace_channel_content.all({
+                content, weight: weigh(content), entry_id: entryId, channel,
+            });
+            if (r.length === 0) {
+                return this.#failure("channel-not-found", `Entry ${renderAddress({ scheme: this.#scheme, authority: this.#authority, pathname })} has no '${channel}' channel.`, pathname, channel);
+            }
+        }
+        return Results.assert({ status: 200 });
     }
 
     async setState(pathname: string, channel: string, state: ChannelState): Promise<SchemeResult> {

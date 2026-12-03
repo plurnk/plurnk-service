@@ -926,6 +926,7 @@ export default class StorageAccounting {
             await retention.run(Date.now(), {
                 forceVacuum: true,
                 waitForIdle: true,
+                aggressiveStreamTrim: emergency,
                 onCollected: () => { this.#pendingContentCollection = false; },
             });
             this.#fsCache.clear();
@@ -1008,6 +1009,7 @@ export default class StorageAccounting {
         let report = {
             retiredPackets: 0,
             retiredResponses: 0,
+            evictedStreamSegments: 0,
             collectedItems: 0,
             collectedDerivations: 0,
             collectedContents: 0,

@@ -1,14 +1,17 @@
 // A person's client operations: each one an administrative loop in the workspace's runtime session with its own
 // cancellation scope, the statements it dispatches as client turns, its cancellation, and the rollback that runs as
 // one such operation. Split out of Daemon, which keeps the delegating port entry points.
-import { isRecord, Validator, type ClientEntryWriteResult, type PlurnkStatement, type RollbackReport } from "@plurnk/plurnk-contracts";
+import { isRecord, Validator, type ClientEntryWriteResult, type PassiveStreamResult, type PlurnkStatement, type RollbackReport } from "@plurnk/plurnk-contracts";
+import type { Mimetypes } from "@plurnk/plurnk-mimetypes/runtime";
 import { parsePath } from "@plurnk/plurnk-parser";
-import ChannelWrite from "../core/ChannelWrite.ts";
+import ChannelWrite, { type StreamEventNotify } from "../core/ChannelWrite.ts";
 import type { Db } from "../core/Db.ts";
 import type Engine from "../core/Engine.ts";
 import ErrorDetail from "../core/ErrorDetail.ts";
+import PassiveStreams from "../core/PassiveStreams.ts";
 import { renderAddress } from "../core/plurnk-uri.ts";
 import RuntimeSession from "../core/RuntimeSession.ts";
+import type SchemeRegistry from "../core/SchemeRegistry.ts";
 import Turn from "../core/Turn.ts";
 import type WorkspaceGate from "../core/WorkspaceGate.ts";
 import Results, { OperationFailureError, type SchemeResult } from "../core/results.ts";
@@ -16,6 +19,7 @@ import ClientInput from "./client-input.ts";
 import { daemonFailure } from "./daemon-results.ts";
 import Envelope from "./envelope.ts";
 import Rollback from "./Rollback.ts";
+import type StorageAccounting from "./StorageAccounting.ts";
 import type WorkspaceResidency from "./WorkspaceResidency.ts";
 
 // {§connection-lifecycle} A client operation cancelled mid-way settles its loop with what happened.
@@ -47,6 +51,10 @@ const clientActionFailure = (error: unknown): SchemeResult => {
 export default class ClientOperations {
     readonly #db: Db;
     readonly #engine: Engine;
+    readonly #schemes: SchemeRegistry;
+    readonly #mimetypes: Mimetypes;
+    readonly #storageAccounting: StorageAccounting;
+    readonly #notifyStreamEvent: StreamEventNotify;
     readonly #residency: WorkspaceResidency;
     readonly #workspaceGate: WorkspaceGate;
     readonly #assertModelSession: (workspaceId: number, sessionId: number) => Promise<void>;
@@ -56,13 +64,30 @@ export default class ClientOperations {
     readonly #loops = new Map<number, {
         readonly workspaceId: number; readonly scope: AbortController; readonly settled: Promise<void>;
     }>();
+    readonly #passiveWrites = new Set<Promise<unknown>>();
     // {§session-causal-admission} Every client operation's scope descends from this one, which shutdown aborts:
     // an operation still dispatching, and every execution an operation started, ends with the daemon.
     #scope = new AbortController();
 
-    constructor({ db, engine, residency, workspaceGate, assertModelSession, assertSessionOwned, emitLogEntry }: {
+    constructor({
+        db,
+        engine,
+        schemes,
+        mimetypes,
+        storageAccounting,
+        notifyStreamEvent,
+        residency,
+        workspaceGate,
+        assertModelSession,
+        assertSessionOwned,
+        emitLogEntry,
+    }: {
         db: Db;
         engine: Engine;
+        schemes: SchemeRegistry;
+        mimetypes: Mimetypes;
+        storageAccounting: StorageAccounting;
+        notifyStreamEvent: StreamEventNotify;
         residency: WorkspaceResidency;
         workspaceGate: WorkspaceGate;
         assertModelSession: (workspaceId: number, sessionId: number) => Promise<void>;
@@ -71,6 +96,10 @@ export default class ClientOperations {
     }) {
         this.#db = db;
         this.#engine = engine;
+        this.#schemes = schemes;
+        this.#mimetypes = mimetypes;
+        this.#storageAccounting = storageAccounting;
+        this.#notifyStreamEvent = notifyStreamEvent;
         this.#residency = residency;
         this.#workspaceGate = workspaceGate;
         this.#assertModelSession = assertModelSession;
@@ -88,12 +117,15 @@ export default class ClientOperations {
     }
 
     hasActiveOperations(): boolean {
-        return this.#loops.size > 0;
+        return this.#loops.size > 0 || this.#passiveWrites.size > 0;
     }
 
-    // Every operation in flight has settled its loop.
+    // Every operation in flight has settled its loop or passive write.
     async idle(): Promise<void> {
-        await Promise.all([...this.#loops.values()].map(({ settled }) => settled));
+        await Promise.all([
+            ...[...this.#loops.values()].map(({ settled }) => settled),
+            ...[...this.#passiveWrites].map((write) => write.catch(() => undefined)),
+        ]);
     }
 
     // {§connection-lifecycle} A person's client operation: one administrative loop in the workspace's runtime
@@ -448,6 +480,86 @@ export default class ClientOperations {
             created: result.status === 201,
             changed: result.status !== 304,
             bytes: Buffer.byteLength(channel?.content ?? args.content, "utf8"),
+        });
+    }
+
+    #trackPassiveWrite<T>(work: () => Promise<T>): Promise<T> {
+        const promise = work();
+        this.#passiveWrites.add(promise);
+        return promise.finally(() => {
+            this.#passiveWrites.delete(promise);
+        });
+    }
+
+    async appendPassiveStream(args: {
+        workspaceId: number;
+        target: string;
+        content: string;
+        mimetype?: string;
+        mode?: "append" | "replace";
+        sessionId?: number;
+    }): Promise<PassiveStreamResult> {
+        return this.#trackPassiveWrite(async () => {
+            const workspaceId = ClientInput.assertId("stream.append", "workspaceId", args.workspaceId);
+            const sessionId = args.sessionId === undefined
+                ? undefined
+                : ClientInput.assertId("stream.append", "sessionId", args.sessionId);
+            if (await this.#db.envelope_get_workspace.get({ id: workspaceId }) === undefined) {
+                throw daemonFailure(
+                    "daemon:workspace",
+                    "workspace-not-found",
+                    404,
+                    `Workspace ${workspaceId} does not exist.`,
+                    { workspaceId },
+                );
+            }
+            if (sessionId !== undefined) {
+                await this.#assertModelSession(workspaceId, sessionId);
+            }
+            if (typeof args.content === "string" && args.content.length > 0) {
+                await this.#storageAccounting.assertWriteAdmitted({
+                    workspaceId,
+                    estimatedDeltaBytes: Buffer.byteLength(args.content, "utf8"),
+                    operation: "stream.append",
+                });
+            }
+            return PassiveStreams.append({
+                db: this.#db,
+                schemes: this.#schemes,
+                mimetypes: this.#mimetypes,
+                workspaceId,
+                target: args.target,
+                content: args.content,
+                ...(args.mimetype === undefined ? {} : { mimetype: args.mimetype }),
+                ...(args.mode === undefined ? {} : { mode: args.mode }),
+                ...(sessionId === undefined ? {} : { sessionId }),
+                notify: this.#notifyStreamEvent,
+            });
+        });
+    }
+
+    async closePassiveStream(args: {
+        workspaceId: number;
+        target: string;
+    }): Promise<PassiveStreamResult> {
+        return this.#trackPassiveWrite(async () => {
+            const workspaceId = ClientInput.assertId("stream.close", "workspaceId", args.workspaceId);
+            if (await this.#db.envelope_get_workspace.get({ id: workspaceId }) === undefined) {
+                throw daemonFailure(
+                    "daemon:workspace",
+                    "workspace-not-found",
+                    404,
+                    `Workspace ${workspaceId} does not exist.`,
+                    { workspaceId },
+                );
+            }
+            return PassiveStreams.close({
+                db: this.#db,
+                schemes: this.#schemes,
+                workspaceId,
+                target: args.target,
+                notify: this.#notifyStreamEvent,
+            });
         });
     }
 }

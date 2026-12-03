@@ -44,13 +44,21 @@ WHERE c.id = $session_id;
 -- size, publication cursor and durable activity clock. Powers the Open Work streams
 -- inventory ({§child-orientation}); output bodies remain explicit reads while active ({§exec-stream}).
 SELECT s.scheme, e.authority, e.pathname, sp.id AS publication_id, ec.name AS channel,
-    (length(ec.content) - length(replace(ec.content, char(10), ''))) AS lines,
-    length(ec.content) AS bytes, sp.published_end AS reported,
+    CASE WHEN ec.segmented = 1
+         THEN COALESCE((SELECT SUM(length(seg.content) - length(replace(seg.content, char(10), ''))) FROM entry_channel_segments seg WHERE seg.entry_id = ec.entry_id AND seg.name = ec.name), 0)
+         ELSE (length(b.content) - length(replace(b.content, char(10), '')))
+    END AS lines,
+    CASE WHEN ec.segmented = 1
+         THEN COALESCE((SELECT SUM(length(seg.content)) FROM entry_channel_segments seg WHERE seg.entry_id = ec.entry_id AND seg.name = ec.name), 0)
+         ELSE length(b.content)
+    END AS bytes,
+    sp.published_end AS reported,
     s.opened_at, s.output_changed_at
 FROM subscriptions s
 JOIN entries e ON e.id = s.entry_id
 JOIN subscription_publications sp ON sp.subscription_id = s.id
-JOIN entry_channels ec ON ec.entry_id = s.entry_id AND ec.name = sp.channel
+JOIN entry_channel_rows ec ON ec.entry_id = s.entry_id AND ec.name = sp.channel
+LEFT JOIN contents b ON b.id = ec.content_id
 WHERE s.session_id = $session_id AND s.closed_at IS NULL
 ORDER BY e.pathname, ec.name;
 
@@ -345,7 +353,7 @@ SELECT
     e.scheme AS scheme,
     e.pathname AS pathname,
     w.project_root AS project_root,
-    CAST(COALESCE(ec.buffer, b.content) AS TEXT) AS content
+    CAST(b.content AS TEXT) AS content
 FROM entries e
 JOIN workspaces w
     ON w.id = e.workspace_id

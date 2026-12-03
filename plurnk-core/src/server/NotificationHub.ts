@@ -38,6 +38,11 @@ export default class NotificationHub {
         readonly filter: NotificationFilter | undefined;
     }>();
     readonly #runtimeStreamSubscribers = new Set<ApplicationRuntimeStreamHandler>();
+    #suppressRuntimeActivity = false;
+
+    get isSuppressingRuntimeActivity(): boolean {
+        return this.#suppressRuntimeActivity;
+    }
 
     subscribeToEvents(handler: ApplicationEventHandler, filter?: NotificationFilter): () => void {
         const sub = { handler, filter };
@@ -139,12 +144,18 @@ export default class NotificationHub {
     }
 
     notifyStreamEvent(workspaceId: number, event: StreamEventPayload): void {
-        const { loop_seq: loopSeq, turn_seq: turnSeq, ...rest } = event;
-        this.emitRuntimeStream(workspaceId, "stream/event", {
-            ...rest,
-            ...(loopSeq !== undefined ? { loopSeq } : {}),
-            ...(turnSeq !== undefined ? { turnSeq } : {}),
-        });
+        const { loop_seq: loopSeq, turn_seq: turnSeq, passive, ...rest } = event;
+        const previous = this.#suppressRuntimeActivity;
+        if (passive === true) this.#suppressRuntimeActivity = true;
+        try {
+            this.emitRuntimeStream(workspaceId, "stream/event", {
+                ...rest,
+                ...(loopSeq !== undefined ? { loopSeq } : {}),
+                ...(turnSeq !== undefined ? { turnSeq } : {}),
+            });
+        } finally {
+            this.#suppressRuntimeActivity = previous;
+        }
     }
 
     notifyReasoningEvent(workspaceId: number, event: ReasoningEventPayload): void {

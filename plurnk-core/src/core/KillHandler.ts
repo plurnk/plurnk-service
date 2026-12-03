@@ -205,6 +205,13 @@ export default class KillHandler {
                 { scheme: schemeName, retryable: false },
             );
         }
+        const passiveDenial = await this.#denyPassiveStreamKill(
+            schemeName,
+            path,
+            { scheme: schemeName, authority: coordinate.authority, pathname: coordinate.pathname },
+            ctx,
+        );
+        if (passiveDenial !== null) return passiveDenial;
         const resolved = await this.#resolveDataEntryAddress({
             target: path,
             routedScheme: schemeName,
@@ -229,6 +236,40 @@ export default class KillHandler {
         // A host-effecting delete (file) returns 202 to PROPOSE — pass its attrs through so the proposal
         // carries the delete target to review (#isProposal fires on 202). Plurnk-internal deletes execute inline.
         return this.#deleteEntry(schemeName, resolved.address, ctx);
+    }
+
+    async #denyPassiveStreamKill(
+        schemeName: string,
+        path: ParsedPath,
+        address: ResolvedDataEntryAddress,
+        ctx: PlurnkSchemeContext,
+    ): Promise<DispatchResult | null> {
+        const entry = await this.#db.crud_find_workspace_entry.get<{ id: number; default_channel: string }>({
+            workspace_id: ctx.workspaceId,
+            scheme: address.scheme,
+            authority: address.authority,
+            pathname: address.pathname,
+        });
+        if (entry === undefined) return null;
+        const channel = path.fragment ?? entry.default_channel;
+        const stateRow = await this.#db.channel_segment_state.get<{ state: string }>({
+            entry_id: entry.id,
+            channel,
+        });
+        if (stateRow?.state !== "passive") return null;
+        return this.#failure(
+            "passive-stream-read-only",
+            403,
+            `Passive stream '${path.raw}' is producer-owned and cannot be killed by '${ctx.writer}'.`,
+            {},
+            {
+                writer: ctx.writer,
+                scheme: schemeName,
+                target: path.raw,
+                allowedWriters: [],
+                retryable: false,
+            },
+        );
     }
 
     // {§stream-control} — KILL of an entry with a live subscription cancels the stream through the

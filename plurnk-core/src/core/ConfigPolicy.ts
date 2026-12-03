@@ -156,6 +156,7 @@ const INTEGER_MIN_MINUS_ONE_KEYS = new Set<string>([
     "PLURNK_SERVICE_FILES_ITEMS",
     "PLURNK_SERVICE_MAX_COMMANDS",
     "PLURNK_SERVICE_MAX_TURNS",
+    "PLURNK_SERVICE_RETAIN_STREAM_MS",
 ]);
 
 const INTEGER_MIN_ZERO_KEYS = new Set<string>([
@@ -178,6 +179,7 @@ const INTEGER_MIN_ONE_KEYS = new Set<string>([
     "PLURNK_SERVICE_MAX_CYCLE_PERIOD",
     "PLURNK_SERVICE_EMISSION_ATTEMPTS",
     "PLURNK_SERVICE_EXEC_HOLD_MS",
+    "PLURNK_SERVICE_STREAM_SEGMENT_BYTES",
 ]);
 
 const EMISSION_HISTORY_MODES = ["none", "latest", "all"] as const;
@@ -595,7 +597,13 @@ export default class ConfigPolicy {
             }
             return value;
         }
-        if (key === "PLURNK_SERVICE_WORKSPACE_QUOTA_BYTES") {
+        if (
+            key === "PLURNK_SERVICE_WORKSPACE_QUOTA_BYTES"
+            || key === "PLURNK_SERVICE_FILE_MATERIALIZE_MAX_BYTES"
+            || key === "PLURNK_SERVICE_FILE_UPLOAD_MAX_BYTES"
+            || key === "PLURNK_SERVICE_FILE_EDIT_MAX_BYTES"
+            || key === "PLURNK_SERVICE_RETAIN_STREAM_BYTES"
+        ) {
             const parsed = parseStrictInteger(value);
             if (parsed === null || (parsed !== -1 && parsed < 1)) {
                 throw failConfig(400, "config-value-invalid", `${key} must be -1 or a positive integer byte count; got ${JSON.stringify(value)}.`, {

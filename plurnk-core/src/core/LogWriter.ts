@@ -13,7 +13,7 @@ import LogBody from "./LogBody.ts";
 import LogVisibility from "./LogVisibility.ts";
 import LogEntryProjection from "./LogEntryProjection.ts";
 import type { DispatchResult } from "./Dispatcher.ts";
-import { STORAGE_MAXIMUM_BYTES, sqliteCharacterCount } from "./file-materialization.ts";
+import { isSqliteTooBig } from "./file-materialization.ts";
 
 // The columns `engine_insert_log_entry` takes, as one dispatch writes them.
 export interface LogRecord extends LogAddressColumns, Record<string, unknown> {
@@ -49,16 +49,15 @@ export default class LogWriter {
         this.#isProposal = isProposal;
     }
 
-    static payloadLimitFailure(observedCharacters: number, retainedAttrs?: Readonly<Record<string, unknown>>): DispatchResult {
+    static payloadLimitFailure(observedBytes: number, retainedAttrs?: Readonly<Record<string, unknown>>): DispatchResult {
         const result = Results.failure(
             "engine:log",
             "result-payload-too-large",
             413,
-            `Operation payload is ${observedCharacters} characters and exceeds the ${STORAGE_MAXIMUM_BYTES}-character log storage limit.`,
+            `Operation payload is ${observedBytes} bytes and exceeds SQLite's maximum row size.`,
             {},
             {
-                maximumCharacters: STORAGE_MAXIMUM_BYTES,
-                observedCharacters,
+                observedBytes,
                 retryable: false,
             },
         );
@@ -95,9 +94,59 @@ export default class LogWriter {
             statement, result, workspaceId, sessionId, loopId, turnId, sequence, origin, curationPlan, modelCallId, emissionIndex,
         });
         await this.#canonColumns(record, workspaceId);
-        const row = await this.#db.engine_insert_log_entry.get<{ id: number }>(record);
+        let row: { id: number } | undefined;
+        let finalResult = effectiveResult;
+        try {
+            row = await this.#db.engine_insert_log_entry.get<{ id: number }>(record);
+        } catch (error) {
+            if (!isSqliteTooBig(error)) throw error;
+            const parsedAttrs: unknown = JSON.parse(record.attrs);
+            const retainedAttrs: Record<string, unknown> = {};
+            if (emissionIndex !== undefined) retainedAttrs.emissionIndex = emissionIndex;
+            if (isRecord(parsedAttrs) && Object.hasOwn(parsedAttrs, "fanout")) retainedAttrs.fanout = parsedAttrs.fanout;
+            const observedBytes = Math.max(Buffer.byteLength(record.tx, "utf8"), Buffer.byteLength(record.rx, "utf8"));
+            finalResult = LogWriter.payloadLimitFailure(observedBytes, retainedAttrs);
+            const seqs = await this.#db.engine_loop_turn_seqs.get<{ loop_seq: number; turn_seq: number }>({
+                loop_id: loopId,
+                turn_id: turnId,
+            });
+            if (seqs === undefined) {
+                throw new Error(`Dispatcher.#writeLog: loop_turn_seqs returned no row for loop=${loopId} turn=${turnId}`);
+            }
+            let durableStatement = DurableStatement.project(statement);
+            let txJson = record.tx;
+            if ("body" in durableStatement && typeof durableStatement.body === "string" && durableStatement.body.length > 0) {
+                durableStatement = { ...durableStatement, body: "" };
+                txJson = JSON.stringify(durableStatement);
+            }
+            const coordinate = LogEntryProjection.coordinate(
+                `${seqs.loop_seq}/${seqs.turn_seq}/${sequence}`,
+                { op: writtenOp(durableStatement), origin, tx: durableStatement, attrs: retainedAttrs },
+            );
+            Results.attachInstance(finalResult, `log:///${coordinate}`);
+            const { attrs: _failedAttrs, ...failedWire } = finalResult;
+            const rxJson = JSON.stringify(failedWire);
+            const attrsJson = JSON.stringify(retainedAttrs);
+            const fallbackRecord: LogRecord = {
+                ...record,
+                tx: txJson,
+                rx: rxJson,
+                status_rx: 413,
+                state: "resolved",
+                attrs: attrsJson,
+                weight: LogBody.weight({
+                    op: record.op,
+                    attrs: attrsJson,
+                    tx: txJson,
+                    rx: rxJson,
+                    mimetypeTx: "application/json",
+                    mimetypeRx: "application/json",
+                }, this.#weighContent),
+            };
+            row = await this.#db.engine_insert_log_entry.get<{ id: number }>(fallbackRecord);
+        }
         if (row === undefined) throw new Error("Dispatcher.#writeLog: INSERT ... RETURNING produced no row");
-        return { id: row.id, result: effectiveResult };
+        return { id: row.id, result: finalResult };
     }
 
     // The row a dispatch would write, before it is written: the fit test renders it to weigh it
@@ -121,7 +170,7 @@ export default class LogWriter {
         modelCallId: number | null;
         emissionIndex?: number;
     }): Promise<{ record: LogRecord; result: DispatchResult }> {
-        let durableStatement = DurableStatement.project(statement);
+        const durableStatement = DurableStatement.project(statement);
         const target = this.#extractTarget(primaryTargetOf(durableStatement), workspaceId);
         const lineMarker = primaryLineMarkerOf(durableStatement);
         const lineMarkerJson = lineMarker !== null
@@ -132,9 +181,9 @@ export default class LogWriter {
         // scheme-supplied payload (file diff, exec command, etc.) the client renders
         // for review and the scheme consumes on accept. A WAIT is
         // parked, not proposed (#isProposal) → state='resolved'.
-        let effectiveResult = result;
-        let isProposed = this.#isProposal(statement, effectiveResult);
-        let attrsObj: Record<string, unknown> = isRecord(effectiveResult.attrs) ? { ...effectiveResult.attrs } : {};
+        const effectiveResult = result;
+        const isProposed = this.#isProposal(statement, effectiveResult);
+        const attrsObj: Record<string, unknown> = isRecord(effectiveResult.attrs) ? { ...effectiveResult.attrs } : {};
         if (Object.hasOwn(attrsObj, "emissionIndex")) throw new Error("Result attrs collide with content-operation provenance.");
         if (emissionIndex !== undefined) attrsObj.emissionIndex = emissionIndex;
         if (curationPlan !== null) {
@@ -151,7 +200,7 @@ export default class LogWriter {
             loop_id: loopId,
             turn_id: turnId,
         });
-        let seqs = isExecution(statement) || effectiveResult.problem !== undefined
+        const seqs = isExecution(statement) || effectiveResult.problem !== undefined
             ? await fetchSeqs()
             : undefined;
         if ((isExecution(statement) || effectiveResult.problem !== undefined) && seqs === undefined) {
@@ -177,29 +226,8 @@ export default class LogWriter {
         // Strip internal `attrs` before serializing wire `rx` so proposal payloads are not
         // duplicated inside `contents.content` alongside `log_entry_rows.attrs`.
         const { attrs: _wireAttrs, ...wireResult } = effectiveResult;
-        let txJson = JSON.stringify(durableStatement);
-        let rxJson = JSON.stringify(wireResult);
-        const txChars = txJson.length > STORAGE_MAXIMUM_BYTES ? sqliteCharacterCount(txJson) : txJson.length;
-        const rxChars = rxJson.length > STORAGE_MAXIMUM_BYTES ? sqliteCharacterCount(rxJson) : rxJson.length;
-        if (txChars > STORAGE_MAXIMUM_BYTES || rxChars > STORAGE_MAXIMUM_BYTES) {
-            const retainedAttrs: Record<string, unknown> = {};
-            if (emissionIndex !== undefined) retainedAttrs.emissionIndex = emissionIndex;
-            if (Object.hasOwn(attrsObj, "fanout")) retainedAttrs.fanout = attrsObj.fanout;
-            effectiveResult = LogWriter.payloadLimitFailure(Math.max(txChars, rxChars), retainedAttrs);
-            isProposed = false;
-            attrsObj = retainedAttrs;
-            if (txChars > STORAGE_MAXIMUM_BYTES && "body" in durableStatement && typeof durableStatement.body === "string") {
-                durableStatement = { ...durableStatement, body: "" };
-                txJson = JSON.stringify(durableStatement);
-            }
-            seqs ??= await fetchSeqs();
-            if (seqs === undefined) {
-                throw new Error(`Dispatcher.#writeLog: loop_turn_seqs returned no row for loop=${loopId} turn=${turnId}`);
-            }
-            Results.attachInstance(effectiveResult, `log:///${coordinateOf(seqs, attrsObj)}`);
-            const { attrs: _failedAttrs, ...failedWire } = effectiveResult;
-            rxJson = JSON.stringify(failedWire);
-        }
+        const txJson = JSON.stringify(durableStatement);
+        const rxJson = JSON.stringify(wireResult);
         const attrs = JSON.stringify(attrsObj);
         const record: LogRecord = {
             session_id: sessionId,

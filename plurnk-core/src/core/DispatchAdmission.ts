@@ -3,6 +3,7 @@ import type { Db } from "./Db.ts";
 import type ExecutorRegistry from "./ExecutorRegistry.ts";
 import type SchemeRegistry from "./SchemeRegistry.ts";
 import ExecOutputScheme from "../schemes/ExecOutputScheme.ts";
+import PassiveStreams from "./PassiveStreams.ts";
 import { execRouteOf } from "../schemes/exec-runtime.ts";
 import Results from "./results.ts";
 import SessionOwners from "./SessionOwners.ts";
@@ -182,6 +183,72 @@ export default class DispatchAdmission {
         ); // {§scheme-surface}
     }
 
+    async #checkDynamicPassiveWritable(
+        statement: PlurnkStatement,
+        ctx: PlurnkSchemeContext,
+    ): Promise<DispatchResult | null> {
+        const { op } = statement;
+        if (op === "read" || op === "find" || op === "note" || op === "done" || op === "fail" || TurnDisposition.is(statement) || isExecution(statement) || this.#isSessionControl(statement)) {
+            return null;
+        }
+        const denyDynamic = async (target: ParsedPath | null): Promise<DispatchResult | null> => {
+            const schemeName = schemeNameOf(target);
+            if (schemeName === null || this.#schemes.get(schemeName, ctx.workspaceId) !== undefined) return null;
+            const manifest = await PassiveStreams.manifest(this.#db, ctx.workspaceId, target);
+            if (manifest === null) return null;
+            if (op === "send" && ctx.writer === "model") {
+                return this.#failure(
+                    "send-target-not-a-recipient",
+                    400,
+                    "The addressed scheme is not a send recipient.",
+                    {},
+                    {
+                        target: target?.raw ?? schemeName,
+                        stage: "dispatch",
+                        recovery: "Name a message address or a recipient that implements send.",
+                        retryable: false,
+                    },
+                );
+            }
+            if (op === "kill") {
+                return this.#failure(
+                    "passive-stream-read-only",
+                    403,
+                    `Passive stream scheme '${schemeName}' is producer-owned and cannot be killed by '${ctx.writer}'.`,
+                    {},
+                    {
+                        writer: ctx.writer,
+                        scheme: schemeName,
+                        allowedWriters: [],
+                        retryable: false,
+                    },
+                );
+            }
+            return this.#failure(
+                "writer-forbidden",
+                403,
+                `Writer '${ctx.writer}' cannot modify scheme '${schemeName}'.`,
+                {},
+                {
+                    writer: ctx.writer,
+                    scheme: schemeName,
+                    allowedWriters: [...manifest.writableBy],
+                    retryable: false,
+                },
+            );
+        };
+        if (op === "copy" || op === "move") {
+            const dstDenial = await denyDynamic(statement.destination.target);
+            if (dstDenial !== null) return dstDenial;
+            if (op === "move") {
+                const srcDenial = await denyDynamic(statement.source.target);
+                if (srcDenial !== null) return srcDenial;
+            }
+            return null;
+        }
+        return denyDynamic(statement.target);
+    }
+
     // {§question-tool} {§session-ownership} — gate scheme writability, unattended interaction tools,
     // and unreadable matchers before proposal handling or execution.
     async admit(
@@ -190,6 +257,8 @@ export default class DispatchAdmission {
     ): Promise<DispatchResult | null> {
         const writable = this.checkWritable(statement, ctx.writer, ctx.workspaceId);
         if (writable !== null) return writable;
+        const dynamicWritable = await this.#checkDynamicPassiveWritable(statement, ctx);
+        if (dynamicWritable !== null) return dynamicWritable;
         if (isExecution(statement)) {
             const executors = this.#executors();
             const route = execRouteOf(statement);

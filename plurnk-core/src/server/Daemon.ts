@@ -382,6 +382,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
             this.noteActivity();
         });
         this.#notifications.subscribeToRuntimeStream(() => {
+            if (this.#notifications.isSuppressingRuntimeActivity) return;
             this.noteActivity();
         });
         this.#functionality = new Functionality({
@@ -634,6 +635,10 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         this.#clientOperations = new ClientOperations({
             db,
             engine: this.#engine,
+            schemes: this.#schemes,
+            mimetypes: this.#mimetypes,
+            storageAccounting: this.#storageAccounting,
+            notifyStreamEvent: (workspaceId, event) => this.notifyStreamEvent(workspaceId, event),
             residency: this.#residency,
             workspaceGate: this.#workspaceGate,
             assertModelSession: (workspaceId, sessionId) =>
@@ -1799,6 +1804,14 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
 
     async writeEntry(...args: Parameters<ClientOperations["writeEntry"]>): ReturnType<ClientOperations["writeEntry"]> {
         return this.#clientOperations.writeEntry(...args);
+    }
+
+    async appendPassiveStream(...args: Parameters<ClientOperations["appendPassiveStream"]>): ReturnType<ClientOperations["appendPassiveStream"]> {
+        return this.#clientOperations.appendPassiveStream(...args);
+    }
+
+    async closePassiveStream(...args: Parameters<ClientOperations["closePassiveStream"]>): ReturnType<ClientOperations["closePassiveStream"]> {
+        return this.#clientOperations.closePassiveStream(...args);
     }
 
     async findEntries(...args: Parameters<ClientReads["findEntries"]>): ReturnType<ClientReads["findEntries"]> {

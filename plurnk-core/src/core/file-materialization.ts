@@ -6,16 +6,11 @@ import type { Mimetypes } from "@plurnk/plurnk-mimetypes/runtime";
 import MimetypeBinary from "../content/mimetype-binary.ts";
 
 const CONFIG_NAME = "PLURNK_SERVICE_FILE_MATERIALIZE_MAX_BYTES";
-export const STORAGE_MAXIMUM_BYTES = 104857600;
 
-export const sqliteCharacterCount = (content: string): number => {
-    if (content.length <= STORAGE_MAXIMUM_BYTES) return content.length;
-    let count = 0;
-    for (let i = 0; i < content.length; ) {
-        i += content.codePointAt(i)! > 0xffff ? 2 : 1;
-        count += 1;
-    }
-    return count;
+export const isSqliteTooBig = (error: unknown): boolean => {
+    if (!isRecord(error)) return false;
+    if (error.errcode === 18) return true;
+    return typeof error.message === "string" && /string or blob too big/iu.test(error.message);
 };
 
 export interface FileMaterializationMetadata {
@@ -45,9 +40,9 @@ export default class FileMaterialization {
     }
 
     static maximumBytes(): number {
-        const value = Knob.integer(CONFIG_NAME, 1);
-        if (value > STORAGE_MAXIMUM_BYTES) {
-            throw new RangeError(`${CONFIG_NAME} must be a safe integer byte count between 1 and ${STORAGE_MAXIMUM_BYTES}, got ${value}.`);
+        const value = Knob.integer(CONFIG_NAME, -1);
+        if (value === 0) {
+            throw new RangeError(`${CONFIG_NAME} must be -1 or a positive safe integer byte count, got ${value}.`);
         }
         return value;
     }
@@ -58,7 +53,7 @@ export default class FileMaterialization {
         }
         const maximumBytes = FileMaterialization.maximumBytes();
         return {
-            disposition: observedBytes > maximumBytes ? "input-limit" : "materialized",
+            disposition: maximumBytes >= 0 && observedBytes > maximumBytes ? "input-limit" : "materialized",
             maximumBytes,
             observedBytes,
         };
@@ -80,9 +75,11 @@ export default class FileMaterialization {
         }
         const { disposition, maximumBytes, observedBytes } = candidate;
         if ((disposition !== "materialized" && disposition !== "input-limit")
-            || !isSafeInteger(maximumBytes) || maximumBytes <= 0
+            || !isSafeInteger(maximumBytes) || (maximumBytes !== -1 && maximumBytes <= 0)
             || !isSafeInteger(observedBytes) || observedBytes < 0
-            || (disposition === "input-limit" ? observedBytes <= maximumBytes : observedBytes > maximumBytes)) {
+            || (disposition === "input-limit"
+                ? maximumBytes < 0 || observedBytes <= maximumBytes
+                : maximumBytes >= 0 && observedBytes > maximumBytes)) {
             throw new TypeError("sourceMaterialization metadata is malformed.");
         }
         return { disposition, maximumBytes, observedBytes };
@@ -110,8 +107,8 @@ export default class FileMaterialization {
                 maximumBytes: metadata.maximumBytes,
                 observedBytes: metadata.observedBytes,
                 recovery: proposed
-                    ? `Write smaller content or raise ${CONFIG_NAME} up to ${STORAGE_MAXIMUM_BYTES}.`
-                    : `Use an executor call for bounded access, hide the file, or raise ${CONFIG_NAME} up to ${STORAGE_MAXIMUM_BYTES}.`,
+                    ? `Write smaller content or raise ${CONFIG_NAME} (or set -1 for unbounded).`
+                    : `Use an executor call for bounded access, hide the file, or raise ${CONFIG_NAME} (or set -1 for unbounded).`,
                 retryable: false,
             },
         };

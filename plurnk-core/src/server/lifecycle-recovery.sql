@@ -22,6 +22,7 @@ DELETE FROM inference_calls WHERE NOT EXISTS (SELECT 1 FROM workspaces w WHERE w
 DELETE FROM entries WHERE NOT EXISTS (SELECT 1 FROM workspaces w WHERE w.id = entries.workspace_id);
 DELETE FROM subscriptions WHERE NOT EXISTS (SELECT 1 FROM entries e WHERE e.id = subscriptions.entry_id);
 DELETE FROM entry_channel_rows WHERE NOT EXISTS (SELECT 1 FROM entries e WHERE e.id = entry_channel_rows.entry_id) OR (content_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM contents c WHERE c.id = entry_channel_rows.content_id));
+DELETE FROM entry_channel_segments WHERE NOT EXISTS (SELECT 1 FROM entry_channel_rows r WHERE r.entry_id = entry_channel_segments.entry_id AND r.name = entry_channel_segments.name);
 UPDATE entry_channel_rows SET deep_hash = NULL WHERE deep_hash IS NOT NULL AND NOT EXISTS (SELECT 1 FROM derivations d WHERE d.deep_hash = entry_channel_rows.deep_hash AND (d.content_id IS NULL OR EXISTS (SELECT 1 FROM contents c WHERE c.id = d.content_id)));
 UPDATE turn_source_rows SET deep_hash = NULL WHERE deep_hash IS NOT NULL AND NOT EXISTS (SELECT 1 FROM derivations d WHERE d.deep_hash = turn_source_rows.deep_hash AND (d.content_id IS NULL OR EXISTS (SELECT 1 FROM contents c WHERE c.id = d.content_id)));
 UPDATE log_entry_rows SET deep_hash = NULL WHERE deep_hash IS NOT NULL AND NOT EXISTS (SELECT 1 FROM derivations d WHERE d.deep_hash = log_entry_rows.deep_hash AND (d.content_id IS NULL OR EXISTS (SELECT 1 FROM contents c WHERE c.id = d.content_id)));

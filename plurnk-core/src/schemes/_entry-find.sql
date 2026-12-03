@@ -13,9 +13,11 @@
 -- $scope_prefix: the literal pathname prefix before any glob syntax, or NULL
 -- for no prefix. TypeScript applies the authoritative shell-glob match; this
 -- query supplies only a safe candidate superset.
-SELECT e.id AS entry_id, e.authority, e.pathname, ec.name AS channel, ec.deep_hash, ec.content, ec.mimetype
+SELECT e.id AS entry_id, e.authority, e.pathname, ec.name AS channel, ec.deep_hash,
+       ec.segmented, ec.first_line, ec.lines, b.content AS content, ec.mimetype
 FROM entries e
-JOIN entry_channels ec ON ec.entry_id = e.id AND ec.name = COALESCE($channel, e.default_channel)
+JOIN entry_channel_rows ec ON ec.entry_id = e.id AND ec.name = COALESCE($channel, e.default_channel)
+LEFT JOIN contents b ON b.id = ec.content_id
 WHERE e.workspace_id = $workspace_id
   AND e.scheme = $scheme
   AND ($authority IS NULL OR e.authority = $authority)
@@ -26,9 +28,9 @@ ORDER BY e.authority, e.pathname;
 -- Relation matchers need the same target candidate set without loading every
 -- candidate body across the SQL boundary. The ranker joins these identities to
 -- derivations and performs exhaustive ranking within the selected set.
-SELECT e.id AS entry_id, e.authority, e.pathname, ec.name AS channel, ec.deep_hash
+SELECT e.id AS entry_id, e.authority, e.pathname, ec.name AS channel, ec.deep_hash, ec.first_line
 FROM entries e
-JOIN entry_channels ec ON ec.entry_id = e.id AND ec.name = COALESCE($channel, e.default_channel)
+JOIN entry_channel_rows ec ON ec.entry_id = e.id AND ec.name = COALESCE($channel, e.default_channel)
 WHERE e.workspace_id = $workspace_id
   AND e.scheme = $scheme
   AND ($authority IS NULL OR e.authority = $authority)
@@ -42,7 +44,7 @@ ORDER BY e.authority, e.pathname;
 -- crosses this boundary.
 SELECT (e.scheme || ':' || e.id || '#' || ec.name) AS key, ec.deep_hash
 FROM entries e
-JOIN entry_channels ec ON ec.entry_id = e.id
+JOIN entry_channel_rows ec ON ec.entry_id = e.id
 WHERE e.workspace_id = $workspace_id
 ORDER BY e.id, ec.name;
 

@@ -55,8 +55,19 @@ describe("retention", () => {
 
 
 
-const counts = ({ reclaimedPages: _reclaimed, collectedContents: _contents, ...rest }: Awaited<ReturnType<Retention["run"]>>) => rest;
-const KEEP_ALL = { PLURNK_SERVICE_RETAIN_PACKET_TURNS: "-1", PLURNK_SERVICE_RETAIN_PACKET_MS: "-1", PLURNK_SERVICE_RETAIN_RESPONSE_TURNS: "-1", PLURNK_SERVICE_RETAIN_RESPONSE_MS: "-1", PLURNK_SERVICE_RETENTION_INTERVAL_MS: "3600000", PLURNK_SERVICE_AUTO_VACUUM: "incremental", PLURNK_SERVICE_RECLAIM_MIN_FREE_BYTES: "0" };
+const counts = ({ reclaimedPages: _reclaimed, collectedContents: _contents, evictedStreamSegments: _streams, ...rest }: Awaited<ReturnType<Retention["run"]>>) => rest;
+const KEEP_ALL = {
+    PLURNK_SERVICE_RETAIN_PACKET_TURNS: "-1",
+    PLURNK_SERVICE_RETAIN_PACKET_MS: "-1",
+    PLURNK_SERVICE_RETAIN_RESPONSE_TURNS: "-1",
+    PLURNK_SERVICE_RETAIN_RESPONSE_MS: "-1",
+    PLURNK_SERVICE_RETAIN_STREAM_BYTES: "-1",
+    PLURNK_SERVICE_RETAIN_STREAM_MS: "-1",
+    PLURNK_SERVICE_STREAM_SEGMENT_BYTES: "65536",
+    PLURNK_SERVICE_RETENTION_INTERVAL_MS: "3600000",
+    PLURNK_SERVICE_AUTO_VACUUM: "incremental",
+    PLURNK_SERVICE_RECLAIM_MIN_FREE_BYTES: "0",
+};
 const CAPACITY = JSON.stringify({ decision: "admit", contextWindow: 1001, maxInputTokens: null, maxOutputTokens: null, outputBudget: 1, reasoningBudget: null, inputCapacity: 1000, prompt: { kind: "exact", tokens: 10, source: "retention-fixture" } });
 const record = (n: number): string => `### log:///1/1/${n}/read\n{"status":200}\n1:line ${n}`;
 const packet = (upTo: number): DurablePacket => {
@@ -93,13 +104,29 @@ test("{§content-store}: the shipped panel bounds transient data by count and ag
     assert.equal(shipped.retainResponseMs, sevenDays, "so are raw response bodies");
     assert.equal(shipped.retainPacketTurns, 200, "and capped at the newest 200 turns per loop on default hardware");
     assert.equal(shipped.retainResponseTurns, 200);
+    assert.equal(shipped.retainStreamBytes, 67_108_864, "streams retain 64 MiB of segmented history by default");
+    assert.equal(shipped.retainStreamMs, -1);
+    assert.equal(shipped.streamSegmentBytes, 65_536);
 });
 
 test("{§content-store}: the keep-everything fixture retires nothing and refuses malformed knobs", async () => {
     const policy = retentionPolicy(KEEP_ALL);
-    assert.deepEqual(policy, { retainPacketTurns: -1, retainPacketMs: -1, retainResponseTurns: -1, retainResponseMs: -1, intervalMs: 3_600_000, autoVacuum: "incremental", reclaimMinFreeBytes: 0 });
+    assert.deepEqual(policy, {
+        retainPacketTurns: -1,
+        retainPacketMs: -1,
+        retainResponseTurns: -1,
+        retainResponseMs: -1,
+        retainStreamBytes: -1,
+        retainStreamMs: -1,
+        streamSegmentBytes: 65_536,
+        intervalMs: 3_600_000,
+        autoVacuum: "incremental",
+        reclaimMinFreeBytes: 0,
+    });
     for (const [key, value] of [
         ["PLURNK_SERVICE_RETAIN_PACKET_TURNS", "-2"],
+        ["PLURNK_SERVICE_RETAIN_STREAM_BYTES", "0"],
+        ["PLURNK_SERVICE_STREAM_SEGMENT_BYTES", "0"],
         ["PLURNK_SERVICE_AUTO_VACUUM", "full"],
         ["PLURNK_SERVICE_RECLAIM_MIN_FREE_BYTES", "-1"],
         ["PLURNK_SERVICE_RETENTION_INTERVAL_MS", ""],

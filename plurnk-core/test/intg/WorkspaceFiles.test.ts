@@ -162,8 +162,14 @@ test("{§workspace-files} validateConfiguration enforces upload and edit byte bo
     });
     assert.deepEqual(valid, { uploadMaxBytes: 1024, editMaxBytes: 512 });
 
+    const unbounded = WorkspaceFiles.validateConfiguration({
+        PLURNK_SERVICE_FILE_UPLOAD_MAX_BYTES: "-1",
+        PLURNK_SERVICE_FILE_EDIT_MAX_BYTES: "-1",
+    });
+    assert.deepEqual(unbounded, { uploadMaxBytes: -1, editMaxBytes: -1 });
+
     for (const key of ["PLURNK_SERVICE_FILE_UPLOAD_MAX_BYTES", "PLURNK_SERVICE_FILE_EDIT_MAX_BYTES"] as const) {
-        for (const bad of ["0", "-1", "104857601", "not-a-number"]) {
+        for (const bad of ["0", "-2", "not-a-number"]) {
             assert.throws(
                 () => WorkspaceFiles.validateConfiguration({
                     PLURNK_SERVICE_FILE_UPLOAD_MAX_BYTES: "1024",

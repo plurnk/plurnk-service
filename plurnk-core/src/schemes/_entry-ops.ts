@@ -1,15 +1,17 @@
 import EntryCrud from "./_entry-crud.ts";
 import EntryReadable from "./_entry-readable.ts";
-import type { RangeExtent, ReadStatement, TextRegion } from "@plurnk/plurnk-contracts";
+import type { LineMarker, RangeExtent, ReadStatement, TextRegion } from "@plurnk/plurnk-contracts";
 import { entryCoordinateOf, missDetail, missExtensions } from "../core/plurnk-uri.ts";
 import type { PlurnkSchemeContext, SchemeManifest } from "../core/scheme-types.ts";
-import type { ByteSource } from "../content/byte-view.ts";
+import ByteView, { type ByteSource } from "../content/byte-view.ts";
 import EntryManifest from "./_entry-manifest.ts";
 import { EDIT_NOOP_DETAIL, EditCollision, LineAnchors, MimetypeBinary, ReadProjector, editReceipt } from "../content/index.ts";
+import type { AnchoredReadResult } from "../content/read-projector.ts";
 import type { EditBatchReceipt, LineAnchorPrecondition } from "../content/index.ts";
 import Results, { type SchemeResultBase } from "../core/results.ts";
-import { STORAGE_MAXIMUM_BYTES, sqliteCharacterCount } from "../core/file-materialization.ts";
-import { PathMimetype, Slicer, TEXT_PRIMITIVE_MIMETYPE, type ResolvedEditStatement, type ScopeNormalization } from "@plurnk/plurnk-schemes";
+import { isSqliteTooBig } from "../core/file-materialization.ts";
+import ChannelSegments from "../core/ChannelSegments.ts";
+import { PathMimetype, Slicer, TEXT_PRIMITIVE_MIMETYPE, type MatchEvidence, type ResolvedEditStatement, type ScopeNormalization, type StoredEntryData } from "@plurnk/plurnk-schemes";
 import { contentHash } from "../core/content-hash.ts";
 import DbProjectionCaps from "../core/caps/DbProjectionCaps.ts";
 import NativeContent from "../core/NativeContent.ts";
@@ -284,23 +286,6 @@ export default class EntryOps {
             };  // {§edit} — teaching rides the receipt, not the hot path (#342)
         }
 
-        if (newContent.length > STORAGE_MAXIMUM_BYTES) {
-            const observedCharacters = sqliteCharacterCount(newContent);
-            if (observedCharacters > STORAGE_MAXIMUM_BYTES) {
-                return failure(
-                    "entry-content-limit",
-                    413,
-                    `Edited content is ${observedCharacters} characters and exceeds the ${STORAGE_MAXIMUM_BYTES}-character storage limit.`,
-                    { entryId: existingEntryId, channel: targetChannel },
-                    {
-                        maximumCharacters: STORAGE_MAXIMUM_BYTES,
-                        observedCharacters,
-                        retryable: false,
-                    },
-                );
-            }
-        }
-
         const formatError = await new DbProjectionCaps(ctx).validateContent(
             newContent,
             effectiveMimetype,
@@ -347,12 +332,27 @@ export default class EntryOps {
             weight: ctx.weigh(newContent),
             content_hash: contentHash(newContent),
         };
-        const landed = channel === undefined
-            ? await db.ops_insert_channel_if_absent.get<{ name: string }>(write)
-            : await db.ops_update_channel_if_content.get<{ name: string }>({
-                ...write,
-                expected_content: originalContent,
-            });
+        let landed: { name: string } | undefined;
+        try {
+            landed = channel === undefined
+                ? await db.ops_insert_channel_if_absent.get<{ name: string }>(write)
+                : await db.ops_update_channel_if_content.get<{ name: string }>({
+                    ...write,
+                    expected_content: originalContent,
+                });
+        } catch (error) {
+            if (isSqliteTooBig(error)) {
+                if (createdNow) await db.crud_delete_empty_entry.run({ entry_id: entryId });
+                return failure(
+                    "entry-content-limit",
+                    413,
+                    "Edited content exceeds SQLite's maximum row size.",
+                    { entryId: existingEntryId, channel: targetChannel },
+                    { retryable: false },
+                );
+            }
+            throw error;
+        }
         if (landed === undefined) {
             return EditCollision.result(
                 precondition?.identity ?? EntryManifest.toPath(scheme, authority, pathname),
@@ -478,14 +478,14 @@ export default class EntryOps {
         const visible = (scheme === "mcp" || scheme === "plurnk" || scheme === "workspace") && ctx.referenceVisibility !== undefined
             ? await ctx.referenceVisibility()
             : undefined;
-        const stored = visible !== undefined && !visible(pathname)
-            ? { status: 404, entry: null }
-            : await EntryCrud.readEntry({ authority, pathname }, ctx, scheme);
+        const storedMeta = visible !== undefined && !visible(pathname)
+            ? { status: 404, entryId: null, channels: {} }
+            : await EntryCrud.readEntryMeta({ authority, pathname }, ctx, scheme);
         // {§read} + {§fs-namespace} — ENOENT carries its fact, the RESOLVED name in wire
         // canon: the model distinguishes wrong-address from wrong-range by the strings alone.
-        if (stored.entry === null) {
+        if (storedMeta.entryId === null) {
             const extensions = missExtensions(scheme, path);
-            const recovery = extensions.recovery ?? stored.problem?.recovery;
+            const recovery = extensions.recovery ?? storedMeta.problem?.recovery;
             return failure(
                 "entry-not-found",
                 404,
@@ -494,16 +494,212 @@ export default class EntryOps {
                 recovery === undefined ? extensions : { ...extensions, recovery },
             );
         }
-        let representation = stored.entry;
-        if (visible !== undefined && (pathname.endsWith(".md") || pathname.endsWith(".json"))) {
-            const channels = Object.fromEntries(await Promise.all(
-                Object.entries(representation.channels).map(async ([name, ch]) => [
-                    name,
-                    { ...ch, content: await ToolResources.filterDocumentForVisibleTools(pathname, ch.content, visible) },
-                ]),
-            ));
-            representation = { ...representation, channels };
+
+        const selectedMeta = Object.hasOwn(storedMeta.channels, selectedChannel)
+            ? storedMeta.channels[selectedChannel]
+            : undefined;
+        const isBytesView = selectedChannel === ByteView.CHANNEL && !Object.hasOwn(manifest.channels, selectedChannel);
+
+        // {§stream} Fast windowed read over segmented streams without full-stream concatenation.
+        if (
+            !isBytesView
+            && selectedMeta !== undefined
+            && selectedMeta.segmented === 1
+            && !publishesLineAnchors
+            && statement.matcher === null
+            && !(await MimetypeBinary.isBinaryMimetype(selectedMeta.mimetype, ctx.mimetypes))
+        ) {
+            if (LineAnchors.hasAnchor(statement.lineMarker)) {
+                return failure(
+                    "line-anchor-unsupported",
+                    400,
+                    `The representation at ${path} does not publish line anchors.`,
+                    { content: null, mimetype: null, channel: selectedChannel === "" ? null : selectedChannel },
+                    {
+                        target: path,
+                        recovery: "Use numeric text coordinates.",
+                        retryable: false,
+                    },
+                );
+            }
+            const rawMarker = statement.lineMarker as LineMarker | null;
+            const normalization = rawMarker === null ? undefined : Slicer.readScope(rawMarker);
+            const effectiveMarker: LineMarker | null = normalization === undefined
+                ? rawMarker
+                : { marks: [normalization.canonical[0], normalization.canonical[1]] };
+            const streamPointer = typeof storedMeta.attributes?.stream === "string" ? storedMeta.attributes.stream : null;
+            const resolved = await ChannelSegments.readSlice(ctx.db, {
+                entryId: storedMeta.entryId,
+                channel: selectedChannel,
+                firstLine: selectedMeta.firstLine,
+                lines: selectedMeta.lines,
+                mimetype: selectedMeta.mimetype,
+                lineMarker: effectiveMarker,
+                allowPastEndEmpty: streamPointer === null,
+            });
+            if (resolved.status >= 400) {
+                if (resolved.problem !== undefined) {
+                    return Results.assertReadResult({
+                        ...resolved,
+                        ...(resolved.status === 416 && streamPointer !== null
+                            ? { problem: { ...resolved.problem, stream: streamPointer } }
+                            : {}),
+                        content: null,
+                        channel: selectedChannel === "" ? null : selectedChannel,
+                    });
+                }
+                return failure(
+                    resolved.status === 416 ? "range-not-satisfiable" : "read-resolution-failed",
+                    resolved.status,
+                    resolved.reason ?? `Read failed with status ${resolved.status}.`,
+                    { content: null, mimetype: resolved.mimetype, channel: selectedChannel === "" ? null : selectedChannel },
+                    resolved.range === undefined ? {} : { range: resolved.range, stage: "projection" },
+                );
+            }
+            const siblings = ctx.weigh === undefined
+                ? []
+                : Object.entries(storedMeta.channels)
+                    .filter(([name]) => name !== selectedChannel)
+                    .map(([name, ch]) => [`#${name}`, ch.weight] as const);
+            const isStream = manifest.channels[selectedChannel] === "text/stream"
+                || selectedMeta.state === "active"
+                || selectedMeta.state === "passive";
+            const contentDelivered = isStream && typeof resolved.content === "string" && resolved.content.length > 0;
+            const liveness = selectedMeta.state === "static"
+                ? {}
+                : { terminal: selectedMeta.state !== "active" && selectedMeta.state !== "passive" };
+            const range = normalization !== undefined && resolved.range !== undefined
+                ? { ...resolved.range, requested: [0, normalization.requested[1]] as [number, number] }
+                : resolved.range;
+            const normList: ReadonlyArray<ScopeNormalization> | undefined = normalization === undefined
+                ? resolved.scopeNormalizations
+                : [normalization, ...(resolved.scopeNormalizations ?? [])];
+            const baseResult: AnchoredReadResult = {
+                ...resolved,
+                ...(range === undefined ? {} : { range }),
+                ...(normList === undefined ? {} : { scopeNormalizations: normList }),
+                channel: selectedChannel === "" ? null : selectedChannel,
+                ...(resolved.mimetype === selectedMeta.mimetype ? {} : { sourceMimetype: selectedMeta.mimetype }),
+                ...(siblings.length === 0 ? {} : { channels: Object.fromEntries(siblings) }),
+                ...liveness,
+                lineAnchorIdentity: identity,
+            };
+            const producerResult = selectedMeta.producerResult;
+            return producerResult === undefined || (producerResult.status >= 400 && contentDelivered)
+                ? baseResult
+                : { ...Results.assertReadResult({ ...producerResult, ...baseResult, status: producerResult.status }), lineAnchorIdentity: identity };
         }
+
+        // Hydrate full channel representation for non-segmented channels, binary views, or matcher reads.
+        const hydratedChannels: StoredEntryData["channels"] = {};
+        for (const [name, meta] of Object.entries(storedMeta.channels)) {
+            const rawContent = meta.segmented === 1
+                ? await ChannelSegments.readRetainedContent(ctx.db, storedMeta.entryId, name)
+                : (meta.content ?? "");
+            const filtered = visible !== undefined && (pathname.endsWith(".md") || pathname.endsWith(".json"))
+                ? await ToolResources.filterDocumentForVisibleTools(pathname, rawContent, visible)
+                : rawContent;
+            hydratedChannels[name] = {
+                content: filtered,
+                mimetype: meta.mimetype,
+                state: meta.state,
+                ...(meta.producerResult === undefined ? {} : { producerResult: meta.producerResult }),
+            };
+        }
+        const representation: StoredEntryData = {
+            channels: hydratedChannels,
+            ...(storedMeta.attributes === undefined ? {} : { attributes: storedMeta.attributes }),
+        };
+
+        // {§stream} Shift pattern-read coordinates on rotated segmented streams (`firstLine > 1`) into monotonic stream lines.
+        if (selectedMeta !== undefined && selectedMeta.segmented === 1 && selectedMeta.firstLine > 1 && statement.matcher !== null) {
+            const shift = selectedMeta.firstLine - 1;
+            const total = ChannelSegments.monotonicExtent(selectedMeta.firstLine, selectedMeta.lines);
+            let localStatement = statement;
+            if (statement.lineMarker !== null && !LineAnchors.hasAnchor(statement.lineMarker)) {
+                const rawMarker = statement.lineMarker as LineMarker;
+                const norm = Slicer.readScope(rawMarker);
+                const canonicalMarker: LineMarker = norm === undefined
+                    ? rawMarker
+                    : { marks: [norm.canonical[0], norm.canonical[1]] };
+                if (canonicalMarker.marks.length === 1 || canonicalMarker.marks.length === 2) {
+                    const win = Slicer.window(canonicalMarker, total, "line");
+                    if (win.status === 416) {
+                        return Results.assertReadResult({
+                            ...win,
+                            content: null,
+                            mimetype: selectedMeta.mimetype,
+                            channel: selectedChannel === "" ? null : selectedChannel,
+                        });
+                    }
+                    if (win.start !== null && win.start !== undefined && win.start < selectedMeta.firstLine) {
+                        const rotated = await ChannelSegments.readSlice(ctx.db, {
+                            entryId: storedMeta.entryId,
+                            channel: selectedChannel,
+                            firstLine: selectedMeta.firstLine,
+                            lines: selectedMeta.lines,
+                            mimetype: selectedMeta.mimetype,
+                            lineMarker: canonicalMarker,
+                        });
+                        return Results.assertReadResult({
+                            ...rotated,
+                            content: null,
+                            channel: selectedChannel === "" ? null : selectedChannel,
+                        });
+                    }
+                    if (win.start !== null && win.start !== undefined && win.end !== null && win.end !== undefined) {
+                        localStatement = { ...statement, lineMarker: { marks: [win.start - shift, win.end - shift] } };
+                    }
+                }
+            }
+            const projected = await ReadProjector.project({
+                statement: localStatement,
+                manifest: { ...manifest, name: scheme },
+                publishesLineAnchors,
+                target: path,
+                identity,
+                representation,
+                context: ctx,
+                mimetypes: ctx.mimetypes,
+                ...(ctx.weigh === undefined ? {} : { weigh: ctx.weigh }),
+                retainNative: (content) => NativeContent.retain(ctx.db, content),
+            });
+            if (projected.status >= 400) return projected;
+            const shiftRegion = (reg: TextRegion | undefined): TextRegion | undefined =>
+                reg === undefined ? undefined : { ...reg, startLine: reg.startLine + shift, endLine: reg.endLine + shift };
+            const shiftedMatches: ReadonlyArray<MatchEvidence> | undefined = projected.matches?.map((m) => ({
+                ...m,
+                ...(m.region === undefined ? {} : { region: shiftRegion(m.region)! }),
+                ...(m.enclosingRegion === undefined ? {} : { enclosingRegion: shiftRegion(m.enclosingRegion)! }),
+            }));
+            const shiftedRange: RangeExtent | undefined = projected.range === undefined
+                ? undefined
+                : {
+                    ...projected.range,
+                    total: projected.range.unit === "line" ? total : projected.range.total,
+                    requested: statement.lineMarker !== null
+                        && (statement.lineMarker.marks.length === 1 || statement.lineMarker.marks.length === 2)
+                        && typeof statement.lineMarker.marks[0] === "number"
+                        ? [
+                            statement.lineMarker.marks[0],
+                            typeof statement.lineMarker.marks[1] === "number" ? statement.lineMarker.marks[1] : statement.lineMarker.marks[0],
+                        ]
+                        : [projected.range.requested[0] + shift, projected.range.requested[1] + shift],
+                    ...(projected.range.returned === undefined
+                        ? {}
+                        : { returned: [projected.range.returned[0] + shift, projected.range.returned[1] + shift] as [number, number] }),
+                };
+            return {
+                ...projected,
+                ...(projected.startLine === undefined || projected.startLine === null
+                    ? {}
+                    : { startLine: projected.startLine + shift }),
+                ...(projected.region === undefined ? {} : { region: shiftRegion(projected.region)! }),
+                ...(shiftedRange === undefined ? {} : { range: shiftedRange }),
+                ...(shiftedMatches === undefined ? {} : { matches: shiftedMatches }),
+            };
+        }
+
         // {§binary-parity} — a DB entry keeps binary bytes base64 in its default channel content; when
         // the scheme supplied no byte source, recover one from that content so the byte view and #bytes
         // read exactly as a File member's do. A text channel is left as text.
