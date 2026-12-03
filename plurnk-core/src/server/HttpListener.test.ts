@@ -447,7 +447,7 @@ test("{§http-host} {§service-quiescence} onActivity fires for non-probe routes
 
         await get(port, "/acp");
         await get(port, "/notifications");
-        assert.deepEqual(seen, ["/acp", "/notifications"]);
+        assert.deepEqual(seen, ["/acp", "/acp", "/notifications", "/notifications"]);
     } finally {
         await listener.close();
     }

@@ -288,7 +288,8 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
     readonly #places: WorkspacePlaces;
     readonly #reloadEnvironment: ((options?: { readonly force?: boolean }) => { readonly generation: number }) | undefined;
     readonly #workspaceEnvGenerations = new Map<number, number>();
-    #idleSinceMs: number | null = Date.now();
+    #lastActivityMs: number = Date.now();
+    #idleSinceMs: number | null = this.#lastActivityMs;
     #activityGeneration = 0;
 
     constructor({
@@ -1547,6 +1548,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
 
     noteActivity(): void {
         this.#activityGeneration++;
+        this.#lastActivityMs = Math.max(this.#lastActivityMs, Date.now());
         this.#idleSinceMs = null;
     }
 
@@ -1605,6 +1607,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         }
         const sortedBlockers = [...blockers].toSorted();
         if (sortedBlockers.length > 0) {
+            this.#lastActivityMs = Math.max(this.#lastActivityMs, now);
             this.#idleSinceMs = null;
             return Validator.assertServiceQuiescence({
                 idle: false,
@@ -1613,7 +1616,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
                 nextWakeAt,
             });
         }
-        this.#idleSinceMs ??= now;
+        this.#idleSinceMs ??= Math.min(now, this.#lastActivityMs);
         return Validator.assertServiceQuiescence({
             idle: true,
             idleSince: new Date(this.#idleSinceMs).toISOString(),
