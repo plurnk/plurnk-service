@@ -417,7 +417,7 @@ test("{§startup-admission} {§http-host} consumeSocketActivation enforces sd_li
     scrubCheck(malformedEnv);
 });
 
-test("{§http-host} {§service-quiescence} onActivity fires for non-probe routes and upgrades while ignoring /health, /healthz, and /quiescence", async () => {
+test("{§http-host} {§service-quiescence} onActivity fires for non-probe routes and upgrades while ignoring /health, /healthz, /quiescence, and /storage", async () => {
     const seen: string[] = [];
     const listener = await HttpListener.bind({
         host: "127.0.0.1",
@@ -427,13 +427,15 @@ test("{§http-host} {§service-quiescence} onActivity fires for non-probe routes
     try {
         const { port } = listener.httpAddress();
         listener.registerHttpRoute("/quiescence", reply("quiescence"));
+        listener.registerHttpRoute("/storage", reply("storage"));
         listener.registerHttpRoute("/acp", reply("acp"));
         listener.admit();
 
         await get(port, "/health");
         await get(port, "/healthz");
         await get(port, "/quiescence");
-        assert.deepEqual(seen, [], "readiness and quiescence probes never trigger onActivity");
+        await get(port, "/storage");
+        assert.deepEqual(seen, [], "readiness, quiescence, and storage probes never trigger onActivity");
 
         await get(port, "/acp");
         assert.deepEqual(seen, ["/acp"]);

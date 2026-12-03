@@ -971,10 +971,16 @@ export default class StorageAccounting {
         readonly workspaceId?: number;
         readonly refresh?: boolean;
         readonly autoReclaimOnPressure?: boolean;
+        readonly readOnly?: boolean;
         readonly env?: NodeJS.ProcessEnv;
     } = {}): Promise<ServiceStorageStatus> {
-        await this.#syncSqliteLimitsIfChanged(options.env ?? process.env);
+        if (options.readOnly !== true) {
+            await this.#syncSqliteLimitsIfChanged(options.env ?? process.env);
+        }
         let measured = await this.#measure(options);
+        if (options.readOnly === true) {
+            return measured.status;
+        }
         const exceeded =
             measured.status.state === "exceeded"
             || measured.status.workspace?.state === "exceeded";

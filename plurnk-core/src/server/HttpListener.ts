@@ -23,7 +23,7 @@ interface Mount {
 
 export default class HttpListener implements HttpHost {
     static readonly #HEALTH_PATHS = new Set(["/health", "/healthz"]);
-    static readonly #PROBE_PATHS = new Set(["/health", "/healthz", "/quiescence"]);
+    static readonly #PROBE_PATHS = new Set(["/health", "/healthz", "/quiescence", "/storage"]);
     static readonly #HEALTH_BODY = JSON.stringify({ status: "pass" });
     readonly #server: Server;
     readonly #host: string;
@@ -229,7 +229,11 @@ export default class HttpListener implements HttpHost {
             ));
             return;
         }
-        if (!HttpListener.#PROBE_PATHS.has(pathname) && !pathname.startsWith("/quiescence/")) {
+        if (
+            !HttpListener.#PROBE_PATHS.has(pathname)
+            && !pathname.startsWith("/quiescence/")
+            && !pathname.startsWith("/storage/")
+        ) {
             this.#onActivity?.(pathname);
         }
         try {
@@ -278,7 +282,11 @@ export default class HttpListener implements HttpHost {
             ));
             return;
         }
-        if (!HttpListener.#PROBE_PATHS.has(pathname) && !pathname.startsWith("/quiescence/")) {
+        if (
+            !HttpListener.#PROBE_PATHS.has(pathname)
+            && !pathname.startsWith("/quiescence/")
+            && !pathname.startsWith("/storage/")
+        ) {
             this.#onActivity?.(pathname);
         }
         try {
