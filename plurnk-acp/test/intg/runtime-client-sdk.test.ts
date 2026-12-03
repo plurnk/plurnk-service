@@ -42,6 +42,9 @@ test(
                     makeMockResponse('await plurnk.done({ text: "Turn 1 reply." });'),
                     makeMockResponse('await plurnk.sh({ command: "echo sdk-gate-ok" });'),
                     makeMockResponse('await plurnk.done({ text: "Turn 2 approved reply." });'),
+                    makeMockResponse(
+                        'await plurnk.note({ text: "internal note" }); await plurnk.done({ text: "Turn 3 missed reply." });',
+                    ),
                 ],
             }),
         });
@@ -61,6 +64,7 @@ test(
 
         let watchClient: NotificationsClient | null = null;
         let acpClient: PlurnkAcpClient | null = null;
+        let messagesClient: PlurnkAcpClient | null = null;
 
         try {
             await daemon.start();
@@ -117,7 +121,6 @@ test(
                 sessionName: "main",
                 reference: { namespace: "telegram", reference: "chat:777" },
             });
-            assert.ok("sessionId" in created);
             const sessionId = created.sessionId;
             assert.equal(sessionId, "1#main");
 
@@ -125,7 +128,6 @@ test(
                 cwd: "/tmp/sdk-intg-ws",
                 reference: { namespace: "telegram", reference: "chat:777" },
             });
-            assert.ok("sessionId" in reattached);
             assert.equal(reattached.sessionId, "1#main");
 
             const refBinding = await acpClient.action("session.reference.read", {
@@ -203,6 +205,76 @@ test(
             );
             await waitFor(() => (watchClient?.watchState.proposals.size ?? 0) === 0);
 
+            // Second client attaches with projection: "messages" + replayFrom: { type: "start" } via reference,
+            // advances latestCursorId from message coordinates without cursor_update, disconnects, and delta-replays Turn 3
+            const msgTexts: string[] = [];
+            const msgToolCalls: string[] = [];
+            const msgCursorFrames: string[] = [];
+            let msgReplays = 0;
+            messagesClient = new PlurnkAcpClient({
+                url: origin,
+                transport: "websocket",
+                passive: true,
+                WebSocket: TrackingWsCtor,
+                onSessionUpdate: ({ update }) => {
+                    if (
+                        (SessionUpdate.isUserMessageChunk(update) || SessionUpdate.isAgentMessageChunk(update))
+                        && ContentBlock.isText(update.content)
+                    ) {
+                        msgTexts.push(update.content.text);
+                    }
+                    if (SessionUpdate.isToolCallUpdate(update)) {
+                        msgToolCalls.push(update.toolCallId);
+                    }
+                    if (SessionUpdate.isCursorUpdate(update)) {
+                        msgCursorFrames.push(update.cursorId);
+                    }
+                    if (SessionUpdate.isReplayComplete(update)) {
+                        msgReplays += 1;
+                    }
+                },
+            });
+
+            const msgSocketStartIdx = sockets.length;
+            const msgEnsured = await messagesClient.ensureSession({
+                cwd: "/tmp/sdk-intg-ws",
+                reference: { namespace: "telegram", reference: "chat:777" },
+                projection: "messages",
+                replayFrom: { type: "start" },
+                control: false,
+            });
+            assert.equal(msgEnsured.sessionId, "1#main");
+            await waitFor(() => msgReplays === 1);
+            assert.ok(msgTexts.join("\n").includes("Turn 1 reply."));
+            assert.ok(msgTexts.join("\n").includes("Turn 2 approved reply."));
+            assert.deepEqual(msgToolCalls, [], "projection: messages replay omits tool_call_update");
+            assert.deepEqual(msgCursorFrames, [], "projection: messages replay omits cursor_update");
+            const cursorAfterTurn2 = messagesClient.latestCursorId("1#main");
+            assert.match(cursorAfterTurn2 ?? "", /^after:[1-9]\d*\/[1-9]\d*\/[1-9]\d*$/u);
+            const countBeforeDrop = msgTexts.length;
+
+            // Drop messagesClient before any live update arrives, run Turn 3 on acpClient, then reconnect messagesClient
+            sockets[msgSocketStartIdx]?.close();
+            await waitFor(() => messagesClient?.connected === false);
+
+            await acpClient.prompt({
+                sessionId,
+                prompt: [{ type: "text", text: "Hello Turn 3" }],
+            });
+            await waitFor(() => agentReplies.join("").includes("Turn 3 missed reply."));
+
+            await messagesClient.action("ping", {});
+            await waitFor(() => msgReplays === 2 && msgTexts.join("\n").includes("Turn 3 missed reply."));
+            const deltaTexts = msgTexts.slice(countBeforeDrop);
+            assert.ok(!deltaTexts.join("\n").includes("Turn 1 reply."), "Turn 1 not duplicated on delta reconnect");
+            assert.ok(
+                !deltaTexts.join("\n").includes("Turn 2 approved reply."),
+                "Turn 2 not duplicated on delta reconnect",
+            );
+            assert.deepEqual(msgToolCalls, [], "projection: messages preserved across reconnect resume");
+            assert.deepEqual(msgCursorFrames, [], "projection: messages omits cursor_update on reconnect resume");
+            assert.notEqual(messagesClient.latestCursorId("1#main"), cursorAfterTurn2);
+
             // Announce hibernation -> both Watch and ACP clients record hibernating payload
             daemon.announceHibernating({
                 idleSince: "2026-12-03T17:20:00.000Z",
@@ -219,6 +291,7 @@ test(
             });
         } finally {
             watchClient?.close();
+            messagesClient?.close();
             acpClient?.close();
             await daemon.stop();
             await http.close();

@@ -128,13 +128,20 @@ export interface EnsureSessionOptions {
     readonly activate?: boolean;
     readonly bodies?: "inline" | "link";
     readonly reasoning?: "inline" | "link";
+    readonly projection?: "all" | "messages";
     readonly window?: boolean;
+    readonly historyLoops?: number;
+    readonly historyPageChars?: number;
     readonly replayFrom?: ResumeSessionRequest["replayFrom"];
     readonly configOptions?: NewSessionRequest["configOptions"];
     readonly systemPrompt?: NewSessionRequest["systemPrompt"];
     readonly additionalDirectories?: NewSessionRequest["additionalDirectories"];
     readonly mcpServers?: NewSessionRequest["mcpServers"];
 }
+
+export type EnsureSessionResponse = (NewSessionResponse | ResumeSessionResponse) & {
+    readonly sessionId: string;
+};
 
 interface TrackedSessionRecord {
     readonly sessionId: string;
@@ -348,6 +355,59 @@ const createRuntimeWebSocketConstructor = (): WebSocketConstructor => {
     };
 };
 
+const ROOT_COORDINATE_PATTERN = /^[1-9]\d*\/[1-9]\d*\/[1-9]\d*$/u;
+
+const parseAfterCursorTuple = (cursorId: string): readonly [number, number, number] | null => {
+    if (!cursorId.startsWith("after:")) return null;
+    const coord = cursorId.slice("after:".length);
+    if (!ROOT_COORDINATE_PATTERN.test(coord)) return null;
+    const parts = coord.split("/");
+    return [Number(parts[0]), Number(parts[1]), Number(parts[2])];
+};
+
+const pickNewerAfterCursor = (current: string | null | undefined, candidate: string | null | undefined): string | null => {
+    if (candidate === null || candidate === undefined) return current ?? null;
+    if (current === null || current === undefined) return candidate;
+    const curTuple = parseAfterCursorTuple(current);
+    const nextTuple = parseAfterCursorTuple(candidate);
+    if (nextTuple === null) return current;
+    if (curTuple === null) return candidate;
+    const cmp = (nextTuple[0] - curTuple[0]) || (nextTuple[1] - curTuple[1]) || (nextTuple[2] - curTuple[2]);
+    return cmp >= 0 ? candidate : current;
+};
+
+const extractAfterCursorFromUpdate = (update: UpdateSessionNotification["update"]): string | null => {
+    if (
+        update.sessionUpdate === "cursor_update"
+        && typeof update.cursorId === "string"
+        && parseAfterCursorTuple(update.cursorId) !== null
+    ) {
+        return update.cursorId;
+    }
+    if (update.sessionUpdate === "user_message_chunk" || update.sessionUpdate === "agent_message_chunk") {
+        const meta = update._meta;
+        if (
+            isRecord(meta)
+            && isRecord(meta.plurnk)
+            && typeof meta.plurnk.coordinate === "string"
+            && ROOT_COORDINATE_PATTERN.test(meta.plurnk.coordinate)
+        ) {
+            return `after:${meta.plurnk.coordinate}`;
+        }
+    }
+    return null;
+};
+
+const resolveCanonicalBoundSessionId = (meta: unknown, fallbackSessionId: string): string =>
+    isRecord(meta)
+    && isRecord(meta.plurnk)
+    && isRecord(meta.plurnk.workspace)
+    && typeof meta.plurnk.workspace.id === "number"
+    && isRecord(meta.plurnk.session)
+    && typeof meta.plurnk.session.name === "string"
+        ? `${meta.plurnk.workspace.id}#${meta.plurnk.session.name}`
+        : fallbackSessionId;
+
 const extractHibernatingTelemetry = (update: UpdateSessionNotification["update"]): ServiceHibernatingNotification | null => {
     if (update.sessionUpdate !== "_plurnk_telemetry") return null;
     const meta = update._meta;
@@ -375,6 +435,7 @@ export class PlurnkAcpClient {
     #reconnectPromise: Promise<ClientConnection> | null = null;
 
     readonly #boundSessions = new Map<string, TrackedSessionRecord>();
+    readonly #observedCursors = new Map<string, string>();
     readonly #permissionGates = new Map<string, PermissionGateController>();
     readonly #elicitationGates = new Map<string, ElicitationGateController>();
 
@@ -444,6 +505,10 @@ export class PlurnkAcpClient {
 
     get trackedSessionIds(): readonly string[] {
         return [...this.#boundSessions.keys()];
+    }
+
+    latestCursorId(sessionId: string): string | null {
+        return this.#boundSessions.get(sessionId)?.latestCursorId ?? this.#observedCursors.get(sessionId) ?? null;
     }
 
     onSessionUpdate(listener: (notification: UpdateSessionNotification) => void | Promise<void>): () => void {
@@ -566,14 +631,15 @@ export class PlurnkAcpClient {
         let updateChain = Promise.resolve();
         app.onNotification(methods.client.session.update, (ctx) => {
             const { sessionId, update } = ctx.params;
-            if (
-                update.sessionUpdate === "cursor_update"
-                && typeof update.cursorId === "string"
-                && update.cursorId.startsWith("after:")
-            ) {
+            const candidateCursor = extractAfterCursorFromUpdate(update);
+            if (candidateCursor !== null) {
+                const nextObserved = pickNewerAfterCursor(this.#observedCursors.get(sessionId), candidateCursor);
+                if (nextObserved !== null) {
+                    this.#observedCursors.set(sessionId, nextObserved);
+                }
                 const tracked = this.#boundSessions.get(sessionId);
                 if (tracked !== undefined) {
-                    tracked.latestCursorId = update.cursorId;
+                    tracked.latestCursorId = pickNewerAfterCursor(tracked.latestCursorId, candidateCursor);
                 }
             }
             const hib = extractHibernatingTelemetry(update);
@@ -751,6 +817,7 @@ export class PlurnkAcpClient {
     close(): void {
         this.#explicitlyClosed = true;
         this.#boundSessions.clear();
+        this.#observedCursors.clear();
         for (const gate of [...this.#permissionGates.values()]) {
             gate.abortOnDisconnect();
         }
@@ -866,7 +933,17 @@ export class PlurnkAcpClient {
             ...existing?.plurnkMeta,
         };
         if (isRecord(rawMeta) && isRecord(rawMeta.plurnk)) {
-            for (const key of ["control", "interactive", "bodies", "reasoning", "window", "descendants"]) {
+            for (const key of [
+                "control",
+                "interactive",
+                "bodies",
+                "reasoning",
+                "projection",
+                "window",
+                "historyLoops",
+                "historyPageChars",
+                "descendants",
+            ]) {
                 if (rawMeta.plurnk[key] !== undefined) {
                     nextPlurnk[key] = rawMeta.plurnk[key];
                 }
@@ -876,7 +953,7 @@ export class PlurnkAcpClient {
             sessionId,
             cwd,
             plurnkMeta: nextPlurnk,
-            latestCursorId: existing?.latestCursorId ?? null,
+            latestCursorId: pickNewerAfterCursor(existing?.latestCursorId, this.#observedCursors.get(sessionId)),
         });
     }
 
@@ -907,21 +984,12 @@ export class PlurnkAcpClient {
             (conn) => conn.agent.request(methods.agent.session.resume, params),
             { excludeSessionId: params.sessionId },
         );
-        const meta = res._meta;
-        const canonicalSessionId =
-            isRecord(meta)
-            && isRecord(meta.plurnk)
-            && isRecord(meta.plurnk.workspace)
-            && typeof meta.plurnk.workspace.id === "number"
-            && isRecord(meta.plurnk.session)
-            && typeof meta.plurnk.session.name === "string"
-                ? `${meta.plurnk.workspace.id}#${meta.plurnk.session.name}`
-                : params.sessionId;
+        const canonicalSessionId = resolveCanonicalBoundSessionId(res._meta, params.sessionId);
         this.#trackBoundSession(canonicalSessionId, params.cwd, params._meta);
         return res;
     }
 
-    async ensureSession(options: EnsureSessionOptions): Promise<NewSessionResponse | ResumeSessionResponse> {
+    async ensureSession(options: EnsureSessionOptions): Promise<EnsureSessionResponse> {
         const plurnkMeta: Record<string, unknown> = {
             ...(options.workspaceId !== undefined ? { workspaceId: options.workspaceId } : {}),
             ...(options.workspaceName !== undefined ? { workspaceName: options.workspaceName } : {}),
@@ -933,7 +1001,10 @@ export class PlurnkAcpClient {
             ...(options.activate !== undefined ? { activate: options.activate } : {}),
             ...(options.bodies !== undefined ? { bodies: options.bodies } : {}),
             ...(options.reasoning !== undefined ? { reasoning: options.reasoning } : {}),
+            ...(options.projection !== undefined ? { projection: options.projection } : {}),
             ...(options.window !== undefined ? { window: options.window } : {}),
+            ...(options.historyLoops !== undefined ? { historyLoops: options.historyLoops } : {}),
+            ...(options.historyPageChars !== undefined ? { historyPageChars: options.historyPageChars } : {}),
         };
         const common = {
             cwd: options.cwd,
@@ -943,7 +1014,7 @@ export class PlurnkAcpClient {
             ...(options.mcpServers !== undefined ? { mcpServers: options.mcpServers } : {}),
         };
         if (options.sessionId !== undefined && options.reference === undefined) {
-            return await this.resumeSession({
+            const resumed = await this.resumeSession({
                 ...common,
                 sessionId: options.sessionId,
                 ...(options.replayFrom !== undefined ? { replayFrom: options.replayFrom } : {}),
@@ -954,11 +1025,31 @@ export class PlurnkAcpClient {
                     },
                 },
             });
+            return {
+                ...resumed,
+                sessionId: resolveCanonicalBoundSessionId(resumed._meta, options.sessionId),
+            };
         }
-        return await this.newSession({
+        const created = await this.newSession({
             ...common,
             ...(Object.keys(plurnkMeta).length > 0 ? { _meta: { plurnk: plurnkMeta } } : {}),
         });
+        if (options.replayFrom !== undefined) {
+            const resumePlurnkMeta = { ...plurnkMeta };
+            delete resumePlurnkMeta.reference;
+            delete resumePlurnkMeta.create;
+            const resumed = await this.resumeSession({
+                cwd: options.cwd,
+                sessionId: created.sessionId,
+                replayFrom: options.replayFrom,
+                ...(Object.keys(resumePlurnkMeta).length > 0 ? { _meta: { plurnk: resumePlurnkMeta } } : {}),
+            });
+            return {
+                ...resumed,
+                sessionId: created.sessionId,
+            };
+        }
+        return created;
     }
 
     async forkSession(params: ForkSessionRequest): Promise<ForkSessionResponse> {
@@ -971,6 +1062,7 @@ export class PlurnkAcpClient {
 
     async closeSession(params: CloseSessionRequest): Promise<CloseSessionResponse> {
         this.#boundSessions.delete(params.sessionId);
+        this.#observedCursors.delete(params.sessionId);
         return await this.#withAutoReconnect(
             (conn) => conn.agent.request(methods.agent.session.close, params),
             { excludeSessionId: params.sessionId },
@@ -985,6 +1077,7 @@ export class PlurnkAcpClient {
 
     async archiveSession(params: ArchiveSessionRequest): Promise<ArchiveSessionResponse> {
         this.#boundSessions.delete(params.sessionId);
+        this.#observedCursors.delete(params.sessionId);
         return await this.#withAutoReconnect(
             (conn) => conn.agent.request(methods.agent.session.archive, params),
             { excludeSessionId: params.sessionId },
@@ -999,6 +1092,7 @@ export class PlurnkAcpClient {
 
     async deleteSession(params: DeleteSessionRequest): Promise<DeleteSessionResponse> {
         this.#boundSessions.delete(params.sessionId);
+        this.#observedCursors.delete(params.sessionId);
         return await this.#withAutoReconnect(
             (conn) => conn.agent.request(methods.agent.session.delete, params),
             { excludeSessionId: params.sessionId },

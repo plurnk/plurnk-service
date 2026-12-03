@@ -1423,7 +1423,58 @@ test("{§db-migrations} {§service-quiescence}: chapter 033 upgrades v32 databas
     }
 });
 
-test("{§db-migrations} {§stream}: chapter 034 upgrades v33 databases in place, migrates channel buffers into entry_channel_segments, and preserves contents foreign keys", async (t) => {
+test("{§db-migrations} {§stream}: chapter 034 upgrades initialized v10.0.1 (v31) and v33 databases with live INIT triggers in place, migrates channel buffers into entry_channel_segments, and preserves contents foreign keys", async (t) => {
+    const v10Root = await mkdtemp(join(tmpdir(), "plurnk-init-v10-"));
+    t.after(() => rm(v10Root, { recursive: true, force: true }));
+    const v10Migrations = join(v10Root, "migrations");
+    const v10Src = join(v10Root, "src");
+    await mkdir(v10Migrations, { recursive: true });
+    await mkdir(v10Src, { recursive: true });
+    const v10Chapters = execFileSync("git", ["ls-tree", "--name-only", "v10.0.1:plurnk-core/migrations"], {
+        cwd: REPO_ROOT,
+        encoding: "utf8",
+    })
+        .split("\n")
+        .filter((name) => name.endsWith(".sql"));
+    await Promise.all(
+        v10Chapters.map((name) =>
+            writeFile(
+                join(v10Migrations, name),
+                execFileSync("git", ["show", `v10.0.1:plurnk-core/migrations/${name}`], {
+                    cwd: REPO_ROOT,
+                    encoding: "utf8",
+                }),
+            ),
+        ),
+    );
+    const v10SqlFiles = execFileSync("git", ["ls-tree", "-r", "--name-only", "v10.0.1", "plurnk-core/src"], {
+        cwd: REPO_ROOT,
+        encoding: "utf8",
+    })
+        .split("\n")
+        .filter((name) => name.endsWith(".sql"));
+    await Promise.all(
+        v10SqlFiles.map(async (rel, idx) => {
+            const sql = execFileSync("git", ["show", `v10.0.1:${rel}`], { cwd: REPO_ROOT, encoding: "utf8" });
+            await writeFile(join(v10Src, `${String(idx).padStart(3, "0")}.sql`), sql);
+        }),
+    );
+    const bootedV10Path = join(v10Root, "booted-v10.db");
+    (await SqlRiteSync.open({ path: bootedV10Path, dir: [v10Migrations, v10Src], functions: sqlFunctionPaths })).close();
+    const v10Check = new DatabaseSync(bootedV10Path, { readOnly: true });
+    try {
+        assert.ok(
+            v10Check
+                .prepare("SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'log_entries_apply_curation'")
+                .get(),
+            "booted v10.0.1 database holds live INIT triggers before upgrade",
+        );
+    } finally {
+        v10Check.close();
+    }
+    const upgradedFromV10 = await openMigrated(bootedV10Path);
+    await upgradedFromV10.close();
+
     const path = await baseline(t, V10_1_0_ACTIVE_LOOPS);
     const before = new DatabaseSync(path);
     try {
@@ -1455,6 +1506,30 @@ test("{§db-migrations} {§stream}: chapter 034 upgrades v33 databases in place,
         `);
     } finally {
         before.close();
+    }
+
+    const v33Src = join(v10Root, "src-v33");
+    await mkdir(v33Src, { recursive: true });
+    await Promise.all(
+        v10SqlFiles.map(async (rel, idx) => {
+            const sql = execFileSync("git", ["show", `v10.0.1:${rel}`], { cwd: REPO_ROOT, encoding: "utf8" }).replace(
+                "BETWEEN 32 AND 2147483646",
+                "BETWEEN 34 AND 2147483646",
+            );
+            await writeFile(join(v33Src, `${String(idx).padStart(3, "0")}.sql`), sql);
+        }),
+    );
+    (await SqlRiteSync.open({ path, dir: [v33Src], functions: sqlFunctionPaths })).close();
+    const checkV33 = new DatabaseSync(path, { readOnly: true });
+    try {
+        assert.ok(
+            checkV33
+                .prepare("SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'log_entries_apply_curation'")
+                .get(),
+            "initialized v33 database holds live INIT triggers before migration 034",
+        );
+    } finally {
+        checkV33.close();
     }
 
     const upgraded = await openMigrated(path);
