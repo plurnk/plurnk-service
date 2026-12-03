@@ -625,6 +625,7 @@ export default class Service {
                 acpUrl = `http://${hostBracketed}:${acpAddr.port}/acp`;
                 healthUrl = `http://${hostBracketed}:${acpAddr.port}/health`;
             }
+            const bootActivityGeneration = daemon.activityGeneration;
             admitted = true;
             await queueLockAnnotation(routeText);
             process.stdout.write(`plurnk-service acp=${acpUrl} db=${JSON.stringify(dbPath)} route=${JSON.stringify(routeText)}\n`);
@@ -653,37 +654,48 @@ export default class Service {
                     () => process.exit(process.exitCode ?? 0),
                 );
             };
-            const armIdleMonitor = (): void => {
-                clearIdleTimer();
-                if (shuttingDown || daemon === null) return;
+            const effectiveIdleThreshold = (currentDaemon: Daemon): number => {
                 let idleExitSeconds = 0;
                 try {
                     idleExitSeconds = DaemonClass.idleExitSeconds();
                 } catch {
                     idleExitSeconds = 0;
                 }
-                if (idleExitSeconds <= 0) return;
-                const step = Math.min(1000, Math.max(100, Math.floor((idleExitSeconds * 1000) / 4)));
+                if (idleExitSeconds <= 0) return 0;
+                if (currentDaemon.activityGeneration !== bootActivityGeneration) {
+                    return idleExitSeconds;
+                }
+                let passiveSeconds = 0;
+                try {
+                    passiveSeconds = DaemonClass.passiveIdleExitSeconds();
+                } catch {
+                    passiveSeconds = 0;
+                }
+                return passiveSeconds > 0 ? Math.min(idleExitSeconds, passiveSeconds) : idleExitSeconds;
+            };
+            const armIdleMonitor = (): void => {
+                clearIdleTimer();
+                if (shuttingDown || daemon === null) return;
+                const effectiveIdleSeconds = effectiveIdleThreshold(daemon);
+                if (effectiveIdleSeconds <= 0) return;
+                const step = Math.min(1000, Math.max(100, Math.floor((effectiveIdleSeconds * 1000) / 4)));
                 idleTimer = setTimeout(() => {
                     idleTimer = null;
                     void (async () => {
                         if (shuttingDown || daemon === null) return;
-                        let thresholdSeconds = 0;
-                        try {
-                            thresholdSeconds = DaemonClass.idleExitSeconds();
-                        } catch {
-                            thresholdSeconds = 0;
-                        }
-                        if (thresholdSeconds <= 0) return;
                         const generationBefore = daemon.activityGeneration;
+                        const thresholdSeconds = effectiveIdleThreshold(daemon);
+                        if (thresholdSeconds <= 0) return;
                         const snapshot = await daemon.quiescence();
+                        const finalThresholdSeconds = effectiveIdleThreshold(daemon);
                         if (
                             !shuttingDown
                             && daemon !== null
+                            && finalThresholdSeconds > 0
                             && daemon.activityGeneration === generationBefore
                             && snapshot.idle
                             && snapshot.idleSince !== null
-                            && Date.now() - Date.parse(snapshot.idleSince) >= thresholdSeconds * 1000
+                            && Date.now() - Date.parse(snapshot.idleSince) >= finalThresholdSeconds * 1000
                         ) {
                             shuttingDown = true;
                             daemon.announceHibernating({
@@ -695,7 +707,7 @@ export default class Service {
                             // 503 service-stopping, while teardown drains open passive observer streams.
                             void listener.close().catch(() => {});
                             process.stderr.write(
-                                `plurnk-service: idle for ${thresholdSeconds}s (since ${snapshot.idleSince}); hibernating\n`,
+                                `plurnk-service: idle for ${finalThresholdSeconds}s (since ${snapshot.idleSince}); hibernating\n`,
                             );
                             shutdown();
                             return;
