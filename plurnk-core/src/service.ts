@@ -78,6 +78,19 @@ export interface SystemdUnitInspection {
     readonly ownsDaemon: boolean;
 }
 
+export interface LaunchdAgentProbeResult {
+    readonly state?: string;
+    readonly pid?: number;
+}
+
+export interface LaunchdAgentInspection {
+    readonly path: string;
+    readonly installed: boolean;
+    readonly state?: string;
+    readonly pid?: number;
+    readonly ownsDaemon: boolean;
+}
+
 // The `plurnk-service` executable: launches the daemon (start) or applies the schema baseline.
 // Not the user-facing client — that is the separate `plurnk` project.
 export default class Service {
@@ -923,6 +936,70 @@ export default class Service {
         });
     }
 
+    static #probeLaunchdAgent(): LaunchdAgentProbeResult | null {
+        const uid = process.getuid?.();
+        if (uid === undefined) return null;
+        try {
+            const out = execFileSync("launchctl", ["print", `gui/${String(uid)}/plurnk`], {
+                encoding: "utf8",
+                stdio: ["ignore", "pipe", "ignore"],
+            });
+            const stateMatch = /^\s*state\s*=\s*([^\r\n]+)/mu.exec(out);
+            const pidMatch = /^\s*pid\s*=\s*(\d+)/mu.exec(out);
+            const state = stateMatch?.[1]?.trim();
+            const rawPid = pidMatch?.[1] !== undefined ? Number(pidMatch[1]) : 0;
+            const pid = Number.isSafeInteger(rawPid) && rawPid > 0 ? rawPid : undefined;
+            return {
+                ...(state ? { state } : {}),
+                ...(pid !== undefined ? { pid } : {}),
+            };
+        } catch {
+            return null;
+        }
+    }
+
+    // {§installation}: report installed macOS launchd user LaunchAgent and whether its PID owns the daemon.
+    static inspectLaunchdAgent({
+        agentPath = Service.#hostPaths.userLaunchdAgentFile,
+        daemonPid = null,
+        exists = existsSync,
+        probe = Service.#probeLaunchdAgent,
+    }: {
+        readonly agentPath?: string;
+        readonly daemonPid?: number | null;
+        readonly exists?: (path: string) => boolean;
+        readonly probe?: () => LaunchdAgentProbeResult | null;
+    } = {}): LaunchdAgentInspection {
+        if (!exists(agentPath)) {
+            return { path: agentPath, installed: false, ownsDaemon: false };
+        }
+        const probed = probe();
+        const pid = probed?.pid !== undefined && probed.pid > 0 ? probed.pid : undefined;
+        const ownsDaemon = daemonPid != null && daemonPid > 0 && pid === daemonPid;
+        return {
+            path: agentPath,
+            installed: true,
+            ...(probed?.state ? { state: probed.state } : {}),
+            ...(pid !== undefined ? { pid } : {}),
+            ownsDaemon,
+        };
+    }
+
+    static formatLaunchdLine(
+        agent: LaunchdAgentInspection,
+        daemonPid: number | null = null,
+    ): string {
+        if (!agent.installed) return "launchd: no user agent installed";
+        const details = [agent.state ?? "installed"];
+        if (agent.pid !== undefined) details.push(`pid ${String(agent.pid)}`);
+        if (agent.ownsDaemon) {
+            details.push("owns daemon");
+        } else if (daemonPid != null && daemonPid > 0) {
+            details.push("does not own daemon");
+        }
+        return `launchd user agent: ${agent.path} (${details.join(", ")})`;
+    }
+
     static #operatorFiles(): string[] {
         const configFile = Service.#configFileArg();
         return [
@@ -985,6 +1062,7 @@ export default class Service {
         const dbPath = Service.#databasePath();
         const daemonStatus = await Service.#liveDaemonStatus(dbPath);
         const systemdUnits = Service.inspectSystemdUnits({ daemonPid: daemonStatus?.pid ?? null });
+        const launchdAgent = Service.inspectLaunchdAgent({ daemonPid: daemonStatus?.pid ?? null });
         const entries = Service.#resolvedEntries();
         const overridden = entries.filter((e) => e.overridden);
         const currentOverridesMap = Object.fromEntries(overridden.map((e) => [e.key, { value: e.value, source: e.source }]));
@@ -1002,12 +1080,14 @@ export default class Service {
                 restartRequired: restartRequired !== null,
                 staleConfigFiles: staleFiles,
                 systemd: systemdUnits,
+                launchd: launchdAgent,
                 model: modelText,
                 declaredAliases: aliases === null ? null : aliases.map(({ alias }) => alias),
                 templates: {
                     installGuide: Paths.installGuide,
                     systemdUnit: Paths.systemdUnit,
                     systemdSocket: Paths.systemdSocket,
+                    launchdAgent: Paths.launchdAgent,
                     nginxConfig: Paths.nginxConfig,
                 },
                 entries: showAll ? entries : overridden,
@@ -1026,7 +1106,9 @@ export default class Service {
                 `config: ${Service.#hostPaths.configFile} (${existsSync(Service.#hostPaths.configFile) ? "present" : "absent"})`,
                 daemonLine,
                 ...(restartRequired === null ? [] : [restartRequired]),
-                ...Service.formatSystemdLines(systemdUnits, daemonStatus?.pid ?? null),
+                ...(process.platform === "darwin"
+                    ? [Service.formatLaunchdLine(launchdAgent, daemonStatus?.pid ?? null)]
+                    : Service.formatSystemdLines(systemdUnits, daemonStatus?.pid ?? null)),
                 "sources (low -> high):",
                 "  package .env.defaults floor",
                 `  ${Service.#hostPaths.configFile}${existsSync(Service.#hostPaths.configFile) ? "" : " (absent)"}`,
@@ -1057,6 +1139,7 @@ export default class Service {
                 `  install guide: ${Paths.installGuide}`,
                 `  systemd unit template (user scope): ${Paths.systemdUnit} (skill://plurnk/configuration/plurnk.service)`,
                 `  systemd socket template (user scope): ${Paths.systemdSocket} (skill://plurnk/configuration/plurnk.socket)`,
+                `  launchd agent template (user scope): ${Paths.launchdAgent} (skill://plurnk/configuration/plurnk.plist)`,
                 `  nginx reverse proxy: ${Paths.nginxConfig} (skill://plurnk/configuration/plurnk.nginx.conf)`,
                 "effective: plurnk-service config show",
                 "defaults: plurnk-service config defaults",

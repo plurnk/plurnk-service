@@ -1,8 +1,8 @@
-# Plurnk service
+# Plurnk Service
 
-The runtime behind [Plurnk](https://github.com/plurnk/plurnk): an agentic operating environment powered by a virtual machine shared across `model`, `client`, and `_plurnk` principals — with one universal `mcp` tool envelope, one URI address space, one selection algebra, a persistent SQLite journal, and a durable multi-session and obligation graph.
+The runtime behind [Plurnk](https://github.com/plurnk/plurnk): an agentic operating environment on Linux, macOS, and Windows via WSL2, powered by a virtual machine shared across `model`, `client`, and `_plurnk` principals — with one universal `mcp` tool envelope, one URI address space, one selection algebra, a persistent SQLite journal, and a durable multi-session and obligation graph.
 
-- **Start here to use Plurnk:** [terminal client](https://github.com/plurnk/plurnk#get-started) (`plurnk` CLI & Term; browser UI at `http://127.0.0.1:1066/`).
+- **Start here to use Plurnk:** [Plurnk](https://github.com/plurnk/plurnk#get-started) (`plurnk` CLI, **Plurnk Term**, and **Plurnk Web** at `http://127.0.0.1:1066/`).
 - **Why it is built this way:** [MANIFESTO.md](MANIFESTO.md).
 
 ## Core organs
@@ -64,8 +64,8 @@ flowchart LR
 | `/mcp[/<workspace>[/<session>]]` | `@plurnk/plurnk-mcp` | MCP v2 Streamable HTTP server exposing the 14 VM verbs, executors (`sh`, `js`, `python3`), 6 Functionality families, `skill://` SEP-2640 Skills, and `subscriptions/listen` push notifications. |
 | `/notifications` | `@plurnk/plurnk-service` | `GET /notifications[/<workspace>[/<session>]]` SSE stream of discrete `DaemonNotification` envelopes with `Last-Event-ID` replay ([guide](plurnk-core/docs/notifications.md)). |
 | `/.well-known/oauth-protected-resource` | `@plurnk/plurnk-auth` | Optional RFC 9728 Protected Resource Metadata + `jose` JWT verification when `PLURNK_AUTH_ISSUER` is configured. |
-| `/` | `@plurnk/plurnk-web` | Browser client mounted by default via `optionalDependencies` (`--omit=optional` omits). |
-| `/xr` | `@plurnk/plurnk-xr` | WebXR and spatial-audio peripheral awareness surface mounted by default via `optionalDependencies` (`--omit=optional` omits). |
+| `/` | `@plurnk/plurnk-web` | **Plurnk Web** browser and installable PWA client mounted by default via `optionalDependencies` (`--omit=optional` omits). |
+| `/xr` | `@plurnk/plurnk-xr` | **Plurnk XR** WebXR and spatial-audio peripheral awareness surface mounted by default via `optionalDependencies` (`--omit=optional` omits). |
 | `/health`, `/healthz` | `@plurnk/plurnk-service` | Unauthenticated `GET`/`HEAD` readiness probes (`200` `{"status":"pass"}` or `503 service-starting`). |
 
 ## Reference

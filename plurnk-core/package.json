@@ -42,6 +42,7 @@
         "INSTALL.md",
         "plurnk.service",
         "plurnk.socket",
+        "plurnk.plist",
         "plurnk.nginx.conf",
         "SPEC.md"
     ],

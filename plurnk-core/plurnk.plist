@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  plurnk-service macOS launchd user LaunchAgent. Install and enable explicitly.
+  Locate:   plurnk-service config   (prints the installed path of this template)
+  Install:  mkdir -p ~/Library/LaunchAgents
+            cp "$(npm root -g)/@plurnk/plurnk-service/plurnk.plist" ~/Library/LaunchAgents/
+            launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/plurnk.plist
+  Reload:   plurnk-service reload   (or `launchctl kill SIGHUP "gui/$(id -u)/plurnk"`)
+  Restart:  launchctl kickstart -k "gui/$(id -u)/plurnk"
+  Unload:   launchctl bootout "gui/$(id -u)" ~/Library/LaunchAgents/plurnk.plist
+  Requires: npm install -g --ignore-scripts @plurnk/plurnk-service
+  If Node/npm live outside /opt/homebrew/bin and /usr/local/bin (for example, install.sh
+  under ~/.local/share/plurnk/node/bin, ~/.local/bin, nvm, or fnm), update PATH below or
+  replace ProgramArguments with the absolute paths printed by `command -v node plurnk-service`.
+  launchd does not source ~/.zprofile or ~/.zshrc. Set provider API keys with
+  `plurnk-service config set <KEY>` (encrypted in ~/.local/state/plurnk/config-secrets.enc)
+  or in ~/.config/plurnk/.env (mode 0600); plurnk-service loads and hot-reloads ~/.config/plurnk/.env*
+  directly. Set PLURNK_CLIENT_AUTOSTART=0 so `plurnk` never spawns an unsupervised daemon when unloaded.
+  Readiness probe: curl -fsS http://127.0.0.1:1066/health  (or /healthz; port is PLURNK_PORT)
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>plurnk</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/bin/env</string>
+        <string>plurnk-service</string>
+        <string>start</string>
+    </array>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+        <key>NODE_OPTIONS</key>
+        <string>--max-semi-space-size=4</string>
+    </dict>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <dict>
+        <key>SuccessfulExit</key>
+        <false/>
+    </dict>
+    <key>ThrottleInterval</key>
+    <integer>5</integer>
+</dict>
+</plist>

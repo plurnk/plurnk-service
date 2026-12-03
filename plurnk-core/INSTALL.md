@@ -2,7 +2,7 @@
 
 ## Summary
 
-Configure the settings cascade (`.env`), model routes, persistence, permissions, skills, personas, extensions, systemd, and nginx.
+Configure the settings cascade (`.env`), model routes, persistence, permissions, skills, personas, extensions, `systemd` / `launchd` supervision, and `nginx`.
 
 Each package's `.env.defaults` owns its declared keys. Inspect the complete catalog via `plurnk-service config defaults` or `skill://plurnk/configuration/.env.defaults`.
 
@@ -18,15 +18,16 @@ plurnk-service stop     # stop the running daemon and wait for exit
 
 First start seeds `~/.config/plurnk/.env` and `AGENTS.md` once; `plurnk` autostarts this daemon when none listens (`PLURNK_CLIENT_AUTOSTART=0` disables). No model ships active — [configure a model route](https://github.com/plurnk/plurnk-service/blob/main/plurnk-providers/README.md#configure-a-model) or select a catalog model via `/model` once a provider API key is exported.
 
-### Linux `systemd --user` & `nginx`
+### Background supervision (`systemd --user`, macOS `launchd`, & `nginx`)
 
-Templates ship in `@plurnk/plurnk-service`: [`plurnk.service`](./plurnk.service) (`skill://plurnk/configuration/plurnk.service`), [`plurnk.socket`](./plurnk.socket) (`skill://plurnk/configuration/plurnk.socket`), and [`plurnk.nginx.conf`](./plurnk.nginx.conf) (`skill://plurnk/configuration/plurnk.nginx.conf`).
+Templates ship in `@plurnk/plurnk-service`: [`plurnk.service`](./plurnk.service) (`skill://plurnk/configuration/plurnk.service`), [`plurnk.socket`](./plurnk.socket) (`skill://plurnk/configuration/plurnk.socket`), [`plurnk.plist`](./plurnk.plist) (`skill://plurnk/configuration/plurnk.plist`), and [`plurnk.nginx.conf`](./plurnk.nginx.conf) (`skill://plurnk/configuration/plurnk.nginx.conf`). Windows is supported strictly via POSIX inside WSL2.
 
 | Concern | Rule |
 | --- | --- |
-| User unit (`~/.config/systemd/user/plurnk.service`) | Inherits `~/.config/environment.d/*.conf` (`0600`) for provider API keys without copying secrets into `~/.config/plurnk/.env`. Run `loginctl enable-linger "$USER"` to survive logout. |
-| Socket activation & idle hibernation (`~/.config/systemd/user/plurnk.socket`) | Optional scale-to-zero posture: enable `plurnk.socket` (which passes `LISTEN_FDS=1` fd 3 to `plurnk.service` on first request) and set `PLURNK_SERVICE_IDLE_EXIT_SEC` (for example `300`) so the daemon checkpoints its SQLite WAL and exits `0` to `0 MB` RSS when quiescent (`GET /quiescence`), preserving pending human `review` proposals and `question` interactions across restarts. `PLURNK_SERVICE_IDLE_SCHEDULE_MODE=hold` (default) keeps the daemon resident while schedules are armed; `delegate` allows idle exit beyond `PLURNK_SERVICE_IDLE_SCHEDULE_HORIZON_SEC` while publishing `nextWakeAt`. |
-| Hot-reload vs. restart | `.env`, `.env.local`, and `--config` reload automatically at turn/model/capability/`/health` boundaries or via `plurnk-service reload` / `systemctl --user reload plurnk`. Listener/storage/auth keys (`PLURNK_HOST`, `PLURNK_PORT`, `PLURNK_SERVICE_DB_PATH`, `PLURNK_SERVICE_STATE_ROOT`, `PLURNK_SERVICE_SQLITE_*`, `PLURNK_AUTH_*`) and `environment.d` require `restart`. |
+| Linux / WSL2 user unit (`~/.config/systemd/user/plurnk.service`) | Inherits `~/.config/environment.d/*.conf` (`0600`) for provider API keys without copying secrets into `~/.config/plurnk/.env`. Run `loginctl enable-linger "$USER"` to survive logout. |
+| Socket activation & idle hibernation (`~/.config/systemd/user/plurnk.socket`) | Optional scale-to-zero posture on Linux: enable `plurnk.socket` (which passes `LISTEN_FDS=1` fd 3 to `plurnk.service` on first request) and set `PLURNK_SERVICE_IDLE_EXIT_SEC` (for example `300`) so the daemon checkpoints its SQLite WAL and exits `0` to `0 MB` RSS when quiescent (`GET /quiescence`), preserving pending human `review` proposals and `question` interactions across restarts. `PLURNK_SERVICE_IDLE_SCHEDULE_MODE=hold` (default) keeps the daemon resident while schedules are armed; `delegate` allows idle exit beyond `PLURNK_SERVICE_IDLE_SCHEDULE_HORIZON_SEC` while publishing `nextWakeAt`. |
+| macOS `launchd` user agent (`~/Library/LaunchAgents/plurnk.plist`) | Copy `plurnk.plist` into `~/Library/LaunchAgents/` and load with `launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/plurnk.plist` (`KeepAlive.SuccessfulExit = false` restarts crashes while respecting explicit `plurnk-service stop`). Set provider keys via `plurnk-service config set <KEY>` (encrypted in `~/.local/state/plurnk/config-secrets.enc`) or `~/.config/plurnk/.env` (`0600`), as `launchd` does not source `~/.zprofile`. |
+| Hot-reload vs. restart | `.env`, `.env.local`, and `--config` reload automatically at turn/model/capability/`/health` boundaries or via `plurnk-service reload` (`systemctl --user reload plurnk` / `launchctl kill SIGHUP "gui/$(id -u)/plurnk"`). Listener/storage/auth keys (`PLURNK_HOST`, `PLURNK_PORT`, `PLURNK_SERVICE_DB_PATH`, `PLURNK_SERVICE_STATE_ROOT`, `PLURNK_SERVICE_SQLITE_*`, `PLURNK_AUTH_*`) and `environment.d` require `restart`. |
 | Network exposure | Set `PLURNK_HOST=0.0.0.0` on a trusted LAN; front untrusted networks with an authenticating TLS edge proxy (Caddy, `oauth2-proxy`, Cloudflare Access, Authelia, Tailscale Serve, or [`plurnk.nginx.conf`](./plurnk.nginx.conf)) and/or configure `PLURNK_AUTH_ISSUER` + `PLURNK_AUTH_CLIENT_ID` + `PLURNK_AUTH_USERS`. `/health` and `/healthz` answer `200` `{"status":"pass"}` (`503` while starting). |
 
 ### XDG & discovery paths

@@ -45,6 +45,7 @@ export default class PlurnkSkill implements SkillTree {
         ["configuration/extensibility.md", Paths.teachingSource(TEACHING_CORPUS.skillChapters.extensibility)],
         ["configuration/models.md", resolve(dirname(fileURLToPath(import.meta.resolve("@plurnk/plurnk-providers/package.json"))), "docs/models.md")],
         ["configuration/plurnk.nginx.conf", Paths.nginxConfig],
+        ["configuration/plurnk.plist", Paths.launchdAgent],
         ["configuration/plurnk.service", Paths.systemdUnit],
         ["configuration/plurnk.socket", Paths.systemdSocket],
         ["copy-move.md", resolve(Paths.packageRoot, "docs/copy-move.md")],

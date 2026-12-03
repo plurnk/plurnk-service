@@ -63,6 +63,10 @@ Optional systemd user unit shipped in the package; installation is manual.
 Optional systemd user socket unit shipped in the package;
 installation is manual.
 .TP
+.I plurnk.plist
+Optional macOS launchd user agent shipped in the package;
+installation is manual.
+.TP
 .I plurnk.nginx.conf
 Optional nginx front shipped in the package: TLS, headers, sign-in throttling.
 .SH SEE ALSO
