@@ -1617,6 +1617,20 @@ describe("{§acp-action-binding} plurnk-acp actions & options", { concurrency: t
             h.port.activateWorkspace = async () => {
                 activateWorkspaceCalls += 1;
             };
+            h.port.storageStatus = async () => ({
+                state: "normal",
+                scope: "auto",
+                quotaBytes: null,
+                pressureThreshold: 0.8,
+                headroomBytes: 0,
+                usedBytes: 1024,
+                percent: null,
+                reclaimableBytes: 0,
+                breakdown: { filesBytes: 0, extendedBytes: 1024, sessionsBytes: 0, otherBytes: 0 },
+                workspaces: [],
+                largest: [],
+                measuredAt: "2026-12-03T00:00:00.000Z",
+            });
             h.port.appendPassiveStream = async (args) => {
                 appends.push({ ...args });
                 return Validator.assertPassiveStreamResult({
@@ -1718,8 +1732,13 @@ describe("{§acp-action-binding} plurnk-acp actions & options", { concurrency: t
                     });
                     Validator.assertPassiveStreamResult(closedRes);
                     assert.equal(closes.length, 1);
+
+                    await passiveCtx.request("_plurnk/action", {
+                        kind: "service.storage.status",
+                        params: { workspaceId: 1 },
+                    });
                     assert.equal(activateWorkspaceCalls, 0, "stream.append/close never cold-activate workspace residency");
-                    assert.equal(noteActivityCalls, 0, "passive WebSocket stream.append/close never call noteActivity");
+                    assert.equal(noteActivityCalls, 0, "passive WebSocket stream.append/close/storage.status never call noteActivity");
                 });
 
                 // 3. Passive `stream/event` emits `_plurnk_telemetry` without calling `readEntry`
