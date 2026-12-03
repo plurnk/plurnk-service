@@ -244,6 +244,27 @@ describe("Daemon.service-quiescence", () => {
             assert.deepEqual(qDelegate.blockers, []);
             assert.equal(qDelegate.nextWakeAt, qHold.nextWakeAt);
 
+            // 6b. Read-only HTTP GET /storage probe ({§http-host}, {§storage-quota}) never perturbs idleSince
+            const storageOpt = await fetch(`${baseUrl}/storage`, { method: "OPTIONS" });
+            assert.equal(storageOpt.status, 204);
+            const storagePost = await fetch(`${baseUrl}/storage`, { method: "POST" });
+            assert.equal(storagePost.status, 405);
+            const storageHead = await fetch(`${baseUrl}/storage`, { method: "HEAD" });
+            assert.equal(storageHead.status, 200);
+            assert.equal(await storageHead.text(), "");
+            const storageBadQuery = await fetch(`${baseUrl}/storage?unknown=1`);
+            assert.equal(storageBadQuery.status, 400);
+            const storageMissingWs = await fetch(`${baseUrl}/storage?workspace=nonexistent`);
+            assert.equal(storageMissingWs.status, 404);
+            const storageRes = await fetch(`${baseUrl}/storage?refresh=1&workspace=${encodeURIComponent(ws.workspaceName)}`);
+            assert.equal(storageRes.status, 200);
+            const storageBody = await storageRes.json() as { usedBytes: number; workspace?: { id: number; name: string } };
+            assert.ok(storageBody.usedBytes > 0);
+            assert.equal(storageBody.workspace?.id, ws.workspaceId);
+            assert.equal(storageBody.workspace?.name, ws.workspaceName);
+            const qAfterStorage = (await getQuiescence(baseUrl)).body;
+            assert.equal(qAfterStorage.idleSince, qDelegate.idleSince, "GET /storage?refresh=1 never resets idleSince");
+
             // 7. Bearer authentication enforcement when CredentialFace is published
             daemon.credentials.publish({
                 issuer: () => "https://issuer.example.test",
@@ -256,6 +277,12 @@ describe("Daemon.service-quiescence", () => {
             const authed = await getQuiescence(baseUrl, { authorization: "Bearer secret-quiescence-token" });
             assert.equal(authed.status, 200);
             assert.equal(authed.body.idle, true);
+            assert.equal((await fetch(`${baseUrl}/storage`)).status, 401);
+            assert.equal((await fetch(`${baseUrl}/storage?access_token=secret-quiescence-token`)).status, 401);
+            assert.equal(
+                (await fetch(`${baseUrl}/storage`, { headers: { authorization: "Bearer secret-quiescence-token" } })).status,
+                200,
+            );
         } finally {
             if (prevMode === undefined) delete process.env.PLURNK_SERVICE_IDLE_SCHEDULE_MODE;
             else process.env.PLURNK_SERVICE_IDLE_SCHEDULE_MODE = prevMode;

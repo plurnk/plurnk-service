@@ -163,6 +163,7 @@ import QuiescenceEndpoint from "./QuiescenceEndpoint.ts";
 import Retention, { retentionPolicy } from "./Retention.ts";
 import SessionModels, { type EffortSource } from "./SessionModels.ts";
 import StorageAccounting from "./StorageAccounting.ts";
+import StorageEndpoint from "./StorageEndpoint.ts";
 import WorkspacePlaces from "./WorkspacePlaces.ts";
 import WorkspaceResidency from "./WorkspaceResidency.ts";
 import WorkspaceFiles from "./WorkspaceFiles.ts";
@@ -373,6 +374,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         if (this.#http !== null) {
             this.#modules.register(new NotificationsEndpoint(), "@plurnk/plurnk-service");
             this.#modules.register(new QuiescenceEndpoint(), "@plurnk/plurnk-service");
+            this.#modules.register(new StorageEndpoint(), "@plurnk/plurnk-service");
         }
         this.#notifications.subscribeToEvents(() => {
             this.noteActivity();
@@ -1148,14 +1150,17 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         return this.#places.deleteWorkspace(args);
     }
 
-    storageStatus(args?: { readonly workspaceId?: number; readonly refresh?: boolean }): Promise<ServiceStorageStatus> {
-        this.#syncEnvironment();
+    storageStatus(args?: { readonly workspaceId?: number; readonly refresh?: boolean; readonly readOnly?: boolean }): Promise<ServiceStorageStatus> {
+        if (args?.readOnly !== true) {
+            this.#syncEnvironment();
+        }
         const workspaceId = args?.workspaceId === undefined
             ? undefined
             : ClientInput.assertId("service.storage.status", "workspaceId", args.workspaceId);
         return this.#storageAccounting.status({
             ...(workspaceId === undefined ? {} : { workspaceId }),
             ...(args?.refresh === undefined ? {} : { refresh: args.refresh }),
+            ...(args?.readOnly === undefined ? {} : { readOnly: args.readOnly }),
         });
     }
 

@@ -117,7 +117,7 @@ export interface ApplicationPort extends HttpHost {
     /** {§application-session-observation} Read-only daemon quiescence and next-wake projection across all activity planes. */
     quiescence?(): Promise<ServiceQuiescence>;
     /** {§storage-quota} Physical and logical daemon storage footprint, quota state, and largest consumers. */
-    storageStatus?(args?: { readonly workspaceId?: number; readonly refresh?: boolean }): Promise<ServiceStorageStatus>;
+    storageStatus?(args?: { readonly workspaceId?: number; readonly refresh?: boolean; readonly readOnly?: boolean }): Promise<ServiceStorageStatus>;
     /** {§storage-quota} Run retention retirement, unreferenced content GC, incremental vacuum, and WAL truncation. */
     reclaimStorage?(): Promise<ServiceStorageReclaimResult>;
     registerSessionOwner(workspaceId: number, owner: SessionOwner): Promise<void>;
