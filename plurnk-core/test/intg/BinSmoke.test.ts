@@ -524,7 +524,7 @@ test("{§acp-daemon-client} bin: an occupied client port fails before durable st
             });
         });
 
-        assert.equal(result.code, 1, `occupied listener refuses startup (signal=${result.signal})`);
+        assert.equal(result.code, 75, `occupied listener refuses startup with EX_TEMPFAIL 75 (signal=${result.signal})`);
         assert.match(stderr, /EADDRINUSE/, "the originating address error remains legible");
         assert.deepEqual(
             await snapshotDirectory(dataDir),

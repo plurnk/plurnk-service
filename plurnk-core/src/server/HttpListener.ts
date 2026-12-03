@@ -3,9 +3,12 @@
 // a socket of their own (#641). Until the daemon admits it, after every module has started
 // ({§module-contract}), every request is answered 503; after that each request goes to the
 // longest mounted prefix, or receives 404 when no mounted prefix claims it.
+import { lstat, mkdir, unlink } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { createConnection } from "node:net";
+import { dirname } from "node:path";
 import type { Duplex } from "node:stream";
-import { Problems, type ProblemDetails } from "@plurnk/plurnk-contracts";
+import { errnoCode, Problems, type ProblemDetails } from "@plurnk/plurnk-contracts";
 import {
     writeHttpProblem,
     writeUpgradeProblem,
@@ -40,6 +43,7 @@ export default class HttpListener implements HttpHost {
     static readonly #HEALTH_BODY = JSON.stringify({ status: "pass" });
     readonly #server: Server;
     readonly #host: string;
+    readonly #socketPath: string | null;
     readonly #inheritedFd: boolean;
     readonly #onHealthProbe: (() => void | Promise<void>) | undefined;
     readonly #onActivity: ((pathname: string) => void) | undefined;
@@ -49,11 +53,13 @@ export default class HttpListener implements HttpHost {
 
     private constructor(
         host: string,
+        socketPath: string | null,
         inheritedFd: boolean,
         onHealthProbe?: () => void | Promise<void>,
         onActivity?: (pathname: string) => void,
     ) {
         this.#host = host;
+        this.#socketPath = socketPath;
         this.#inheritedFd = inheritedFd;
         this.#onHealthProbe = onHealthProbe;
         this.#onActivity = onActivity;
@@ -92,17 +98,73 @@ export default class HttpListener implements HttpHost {
         return 3;
     }
 
+    static #probeUnixSocketInUse(socketPath: string): Promise<boolean> {
+        return new Promise((resolvePromise) => {
+            const probe = createConnection({ path: socketPath });
+            probe.once("connect", () => {
+                probe.destroy();
+                resolvePromise(true);
+            });
+            probe.once("error", (err: NodeJS.ErrnoException) => {
+                probe.destroy();
+                resolvePromise(err.code !== "ECONNREFUSED" && err.code !== "ENOENT");
+            });
+        });
+    }
+
+    static async #prepareUnixSocketPath(socketPath: string): Promise<void> {
+        await mkdir(dirname(socketPath), { recursive: true, mode: 0o700 });
+        let stats;
+        try {
+            stats = await lstat(socketPath);
+        } catch (cause) {
+            if (errnoCode(cause) === "ENOENT") return;
+            throw cause;
+        }
+        if (!stats.isSocket()) {
+            const err: NodeJS.ErrnoException = new Error(
+                `listen EADDRINUSE: path already exists and is not a socket ${socketPath}`,
+            );
+            err.code = "EADDRINUSE";
+            throw err;
+        }
+        if (await HttpListener.#probeUnixSocketInUse(socketPath)) {
+            const err: NodeJS.ErrnoException = new Error(
+                `listen EADDRINUSE: address already in use ${socketPath}`,
+            );
+            err.code = "EADDRINUSE";
+            throw err;
+        }
+        await unlink(socketPath).catch((cause: unknown) => {
+            if (errnoCode(cause) !== "ENOENT") throw cause;
+        });
+    }
+
     // {§startup-admission} — a lost bind race rejects with the socket's own error, before
     // anything durable has been touched.
     static async bind(options: {
         readonly host: string;
         readonly port: number;
+        readonly socketPath?: string | null;
         readonly fd?: number | null;
         readonly onHealthProbe?: () => void | Promise<void>;
         readonly onActivity?: (pathname: string) => void;
     }): Promise<HttpListener> {
         const inheritedFd = options.fd != null;
-        const listener = new HttpListener(options.host, inheritedFd, options.onHealthProbe, options.onActivity);
+        const normalizedSocket =
+            !inheritedFd && typeof options.socketPath === "string" && options.socketPath.trim().length > 0
+                ? options.socketPath.trim()
+                : null;
+        if (normalizedSocket !== null) {
+            await HttpListener.#prepareUnixSocketPath(normalizedSocket);
+        }
+        const listener = new HttpListener(
+            options.host,
+            normalizedSocket,
+            inheritedFd,
+            options.onHealthProbe,
+            options.onActivity,
+        );
         await new Promise<void>((resolve, reject) => {
             const onError = (cause: Error): void => {
                 listener.#server.off("listening", onListening);
@@ -116,6 +178,8 @@ export default class HttpListener implements HttpHost {
             listener.#server.once("listening", onListening);
             if (options.fd != null) {
                 listener.#server.listen({ fd: options.fd });
+            } else if (normalizedSocket !== null) {
+                listener.#server.listen(normalizedSocket);
             } else {
                 listener.#server.listen(options.port, options.host);
             }
@@ -123,9 +187,25 @@ export default class HttpListener implements HttpHost {
         return listener;
     }
 
-    httpAddress(): { readonly host: string; readonly port: number } {
+    httpAddress(): { readonly host: string; readonly port: number; readonly socketPath?: string } {
+        if (!this.#server.listening) throw new Error("http listener: not bound");
         const address = this.#server.address();
-        if (address === null || typeof address === "string") throw new Error("http listener: not bound to a TCP address");
+        if (typeof address === "string") {
+            return {
+                host: "127.0.0.1",
+                port: 0,
+                ...(address.length > 0 ? { socketPath: address } : this.#socketPath !== null ? { socketPath: this.#socketPath } : {}),
+            };
+        }
+        if (address === null) {
+            if (this.#inheritedFd) {
+                return { host: "127.0.0.1", port: 0 };
+            }
+            if (this.#socketPath !== null) {
+                return { host: "127.0.0.1", port: 0, socketPath: this.#socketPath };
+            }
+            throw new Error("http listener: not bound to a TCP address");
+        }
         const host = this.#inheritedFd && address.address.length > 0 ? address.address : this.#host;
         return { host, port: address.port };
     }

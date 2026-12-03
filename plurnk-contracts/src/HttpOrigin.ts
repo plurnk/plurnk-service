@@ -35,6 +35,9 @@ export const requestOrigin = (req: RequestHeaders, listener: { readonly host: st
     if (named !== undefined && named.length > 0) {
         try { return `http://${new URL(`http://${named}`).host}`; } catch { /* a Host that is no address names nothing */ }
     }
+    if (listener.port <= 0) {
+        return "http://localhost";
+    }
     return `http://${formatHostPort(listener.host, listener.port)}`;
 };
 
@@ -50,7 +53,7 @@ export const resolvePublicOrigin = (
     credentials?: CredentialAuthority | null,
 ): string => {
     const rawHost = typeof listener.host === "string" ? listener.host : "";
-    const hasPort = typeof listener.port === "number";
+    const hasPort = typeof listener.port === "number" && listener.port > 0;
     const rawListenerOrigin = rawHost.length > 0 && hasPort ? `http://${formatHostPort(rawHost, listener.port)}` : "";
     const defaultHost = rawHost.length === 0 ? "" : isWildcardBindHost(rawHost) ? "127.0.0.1" : rawHost;
     const defaultListenerOrigin = defaultHost.length > 0 && hasPort ? `http://${formatHostPort(defaultHost, listener.port)}` : "";
@@ -297,7 +300,7 @@ export const admitBrowserOrigin = (
         firstHeader(req.headers.forwarded) !== undefined;
     const rawHostHeader = (firstHeader(req.headers["x-forwarded-host"])?.split(",", 1)[0]?.trim() || firstHeader(req.headers.host)?.trim()) ?? "";
 
-    if (isLoopbackHost(options.listener.host) && !hasForwarded && rawHostHeader.length > 0) {
+    if (options.listener.port > 0 && isLoopbackHost(options.listener.host) && !hasForwarded && rawHostHeader.length > 0) {
         try {
             const parsedHost = new URL(`http://${rawHostHeader}`);
             if (!isLoopbackHost(parsedHost.hostname)) {

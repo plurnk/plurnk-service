@@ -121,6 +121,7 @@ const redactMcpDefinitionValue = (rawValue: string, env: NodeJS.ProcessEnv): str
 const BIND_TIME_EXACT = new Set([
     "PLURNK_HOST",
     "PLURNK_PORT",
+    "PLURNK_SOCKET",
     "PLURNK_SERVICE_DB_PATH",
     "PLURNK_SERVICE_STATE_ROOT",
     "PLURNK_SERVICE_AUTO_VACUUM",

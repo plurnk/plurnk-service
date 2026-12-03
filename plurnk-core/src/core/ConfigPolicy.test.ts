@@ -10,6 +10,7 @@ test("{§operator-config-precedence} hard floor refuses bind-time, host-confinem
     const bindTime = [
         "PLURNK_HOST",
         "PLURNK_PORT",
+        "PLURNK_SOCKET",
         "PLURNK_SERVICE_DB_PATH",
         "PLURNK_SERVICE_STATE_ROOT",
         "PLURNK_SERVICE_AUTO_VACUUM",

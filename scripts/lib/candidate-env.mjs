@@ -16,7 +16,7 @@ export const parseCandidateClientEnv = (raw) => {
     ) {
         throw new Error("PLURNK_CANDIDATE_CLIENT_ENV must be a JSON object with string values.");
     }
-    if ("PLURNK_HOST" in parsed || "PLURNK_PORT" in parsed) {
+    if ("PLURNK_HOST" in parsed || "PLURNK_PORT" in parsed || "PLURNK_SOCKET" in parsed) {
         throw new Error("PLURNK_CANDIDATE_CLIENT_ENV may not override candidate-owned daemon routing.");
     }
     return parsed;

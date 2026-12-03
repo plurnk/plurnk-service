@@ -97,7 +97,7 @@ export type HttpUpgradeHandler = (req: IncomingMessage, socket: Duplex, head: Bu
 export interface HttpHost {
     registerHttpRoute(prefix: string, handler: HttpRouteHandler): void;
     registerHttpUpgrade(prefix: string, handler: HttpUpgradeHandler): void;
-    httpAddress(): { readonly host: string; readonly port: number };
+    httpAddress(): { readonly host: string; readonly port: number; readonly socketPath?: string };
 }
 
 /** {§workspace-files} Streamed download descriptor returned by `ApplicationPort.openWorkspaceFileDownload`. */

@@ -145,6 +145,25 @@ test("{§http-host} admitBrowserOrigin blocks cross-site CSRF, cross-site WebSoc
     assert.equal(dnsRebind.ok, false);
     if (!dnsRebind.ok) assert.equal(dnsRebind.problem.code, "acp/http/host-not-allowed");
 
+    // Unix domain socket listeners (`port === 0`) cannot be DNS-rebound by browsers directly, so same-origin Host===Origin passes while cross-origin still fails.
+    const unixListener = { host: "127.0.0.1", port: 0 };
+    assert.deepEqual(
+        admitBrowserOrigin(
+            { headers: { host: "tenant.example.com", origin: "https://tenant.example.com", "sec-fetch-site": "same-origin" } },
+            { allowOrigin: "", listener: unixListener },
+        ),
+        { ok: true },
+    );
+    assert.equal(
+        admitBrowserOrigin(
+            { headers: { host: "tenant.example.com", origin: "https://evil.example", "sec-fetch-site": "cross-site" } },
+            { allowOrigin: "", listener: unixListener },
+        ).ok,
+        false,
+    );
+    assert.equal(resolvePublicOrigin({ headers: { host: "tenant.example.com" } }, unixListener), "http://tenant.example.com");
+    assert.equal(requestOrigin({ headers: {} }, unixListener), "http://localhost");
+
     // Explicit allowOrigin admits matching cross-origin PLURNK_ACP_URL web host and rejects others.
     assert.deepEqual(
         admitBrowserOrigin(

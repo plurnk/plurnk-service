@@ -5,6 +5,7 @@ import "./core/runtime-guard.ts";
 import { parseArgs, parseEnv } from "node:util";
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, statSync } from "node:fs";
+import { request as httpRequest } from "node:http";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isIPv6 } from "node:net";
 import { fileURLToPath } from "node:url";
@@ -145,6 +146,13 @@ export default class Service {
         const configured = process.env.PLURNK_SERVICE_DB_PATH;
         return configured === undefined || configured.length === 0
             ? Service.#hostPaths.databaseFile
+            : resolve(Service.#hostPaths.expandUserPath(configured));
+    }
+
+    static #socketPath(): string | null {
+        const configured = process.env.PLURNK_SOCKET?.trim();
+        return configured === undefined || configured.length === 0
+            ? null
             : resolve(Service.#hostPaths.expandUserPath(configured));
     }
 
@@ -472,8 +480,9 @@ export default class Service {
         }
         const dbPath = Service.#databasePath();
         const host = Service.#requireEnv("PLURNK_HOST");
-        // {§http-host} — PLURNK_PORT is the daemon's one listener for all module mounts.
+        // {§http-host} — PLURNK_PORT / PLURNK_SOCKET is the daemon's one listener for all module mounts.
         const port = Number(Service.#requireEnv("PLURNK_PORT"));
+        const socketPath = Service.#socketPath();
 
         const configuration = Service.#configuration;
         await configuration.capture("model-aliases", () => parseAliasesFromEnv());
@@ -534,6 +543,7 @@ export default class Service {
         const listener = await HttpListener.bind({
             host,
             port,
+            socketPath,
             fd: Service.#socketActivation.fd,
             onHealthProbe: async () => {
                 await daemon?.reloadEnvironmentNow();
@@ -583,13 +593,15 @@ export default class Service {
             process.stderr.write(authEnabled
                 ? `plurnk-service: authentication on (OIDC issuer ${(configuredIssuer || "").trim()})\n`
                 : "plurnk-service: authentication off (loopback/proxy mode)\n");
-            for (const warning of Service.startupSecurityWarnings({
-                authenticated: authEnabled,
-                host: acpAddr.host,
-                port: acpAddr.port,
-                issuer: process.env.PLURNK_AUTH_ISSUER,
-            })) {
-                process.stderr.write(`${warning}\n`);
+            if (acpAddr.port > 0 && acpAddr.socketPath === undefined) {
+                for (const warning of Service.startupSecurityWarnings({
+                    authenticated: authEnabled,
+                    host: acpAddr.host,
+                    port: acpAddr.port,
+                    issuer: process.env.PLURNK_AUTH_ISSUER,
+                })) {
+                    process.stderr.write(`${warning}\n`);
+                }
             }
             const activeRoute = configuration.captureSync("model", () => resolveActiveRoute());
             const invalidModel = activeRoute === null && Boolean(process.env.PLURNK_MODEL);
@@ -600,10 +612,19 @@ export default class Service {
                 );
             }
             const routeText = invalidModel ? "invalid model configuration" : activeRoute === null ? "no model" : Service.#formatModelRoute(activeRoute);
-            // {§startup-admission} — a URL (IPv6 in brackets), then two JSON strings: exact under spaces.
-            const hostBracketed = isIPv6(acpAddr.host) ? `[${acpAddr.host}]` : acpAddr.host;
-            acpUrl = `http://${hostBracketed}:${acpAddr.port}/acp`;
-            healthUrl = `http://${hostBracketed}:${acpAddr.port}/health`;
+            // {§startup-admission} — a URL (IPv6 in brackets, or http+unix:// for UDS), then two JSON strings: exact under spaces.
+            if (acpAddr.socketPath !== undefined) {
+                const encodedSocket = encodeURIComponent(acpAddr.socketPath);
+                acpUrl = `http+unix://${encodedSocket}/acp`;
+                healthUrl = `http+unix://${encodedSocket}/health`;
+            } else if (acpAddr.port === 0) {
+                acpUrl = "http+unix://fd%3A3/acp";
+                healthUrl = "";
+            } else {
+                const hostBracketed = isIPv6(acpAddr.host) ? `[${acpAddr.host}]` : acpAddr.host;
+                acpUrl = `http://${hostBracketed}:${acpAddr.port}/acp`;
+                healthUrl = `http://${hostBracketed}:${acpAddr.port}/health`;
+            }
             admitted = true;
             await queueLockAnnotation(routeText);
             process.stdout.write(`plurnk-service acp=${acpUrl} db=${JSON.stringify(dbPath)} route=${JSON.stringify(routeText)}\n`);
@@ -756,8 +777,25 @@ export default class Service {
             if (errnoCode(cause) === "ESRCH") throw new Error(`daemon is not running (${dbPath})`, { cause });
             throw cause;
         }
-        if (daemonStatus.healthUrl !== undefined) {
-            await fetch(daemonStatus.healthUrl).catch(() => {});
+        if (daemonStatus.healthUrl !== undefined && daemonStatus.healthUrl.length > 0) {
+            if (daemonStatus.healthUrl.startsWith("http+unix://")) {
+                await new Promise<void>((resolvePromise) => {
+                    try {
+                        const parsed = new URL(daemonStatus.healthUrl!);
+                        const unixPath = decodeURIComponent(parsed.hostname);
+                        const req = httpRequest({ socketPath: unixPath, path: parsed.pathname || "/health", method: "GET" }, (res) => {
+                            res.resume();
+                            res.once("end", () => resolvePromise());
+                        });
+                        req.once("error", () => resolvePromise());
+                        req.end();
+                    } catch {
+                        resolvePromise();
+                    }
+                });
+            } else {
+                await fetch(daemonStatus.healthUrl).catch(() => {});
+            }
         } else {
             await sleep(STOP_POLL_MS);
         }
@@ -1439,7 +1477,7 @@ export default class Service {
         try { await handler(); }
         catch (cause) {
             process.stderr.write(ServiceTeardown.diagnostic(name, cause));
-            process.exit(1);
+            process.exit(errnoCode(cause) === "EADDRINUSE" ? 75 : 1);
         }
     }
 }

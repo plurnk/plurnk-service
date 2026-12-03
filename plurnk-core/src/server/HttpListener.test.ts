@@ -526,3 +526,134 @@ print("SOCKET_ACTIVATION_OK")
     const { stdout } = await execFileAsync("python3", ["-c", pySupervisor, process.execPath], { timeout: 20_000 });
     assert.equal(stdout.trim(), "SOCKET_ACTIVATION_OK");
 });
+
+test("{§startup-admission} {§http-host} Unix domain socket HttpListener serves HTTP, reclaims stale crashed sockets, refuses live or non-socket paths with EADDRINUSE, and adopts AF_UNIX LISTEN_FDS=1", async () => {
+    const { mkdtemp, rm, writeFile, lstat } = await import("node:fs/promises");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const { request: httpRequest } = await import("node:http");
+    const { execFile } = await import("node:child_process");
+    const { promisify } = await import("node:util");
+    const execFileAsync = promisify(execFile);
+
+    const unixGet = (socketPath: string, path: string): Promise<{ status: number; body: string }> =>
+        new Promise((resolvePromise, rejectPromise) => {
+            const req = httpRequest({ socketPath, path, method: "GET" }, (res) => {
+                let body = "";
+                res.setEncoding("utf8");
+                res.on("data", (chunk: string) => { body += chunk; });
+                res.on("end", () => resolvePromise({ status: res.statusCode ?? 0, body }));
+            });
+            req.on("error", rejectPromise);
+            req.end();
+        });
+
+    const scratch = await mkdtemp(join(tmpdir(), "plurnk-uds-"));
+    try {
+        // 1. Non-socket regular file is never unlinked; fails EADDRINUSE
+        const regularPath = join(scratch, "not-a-socket");
+        await writeFile(regularPath, "keep-me", "utf8");
+        await assert.rejects(
+            () => HttpListener.bind({ host: "127.0.0.1", port: 0, socketPath: regularPath }),
+            { code: "EADDRINUSE" },
+        );
+        assert.equal((await lstat(regularPath)).isFile(), true, "regular file untouched");
+
+        // 2. Live Unix domain socket serves HTTP and refuses concurrent EADDRINUSE without unlinking
+        const sockPath = join(scratch, "nested", "plurnk.sock");
+        const live = await HttpListener.bind({ host: "127.0.0.1", port: 0, socketPath: sockPath });
+        try {
+            assert.deepEqual(live.httpAddress(), { host: "127.0.0.1", port: 0, socketPath: sockPath });
+            live.registerHttpRoute("/acp", reply("uds-ok"));
+            live.admit();
+            assert.deepEqual(await unixGet(sockPath, "/acp"), { status: 200, body: "uds-ok" });
+
+            await assert.rejects(
+                () => HttpListener.bind({ host: "127.0.0.1", port: 0, socketPath: sockPath }),
+                { code: "EADDRINUSE" },
+            );
+            assert.deepEqual(await unixGet(sockPath, "/acp"), { status: 200, body: "uds-ok" }, "live socket still serves");
+        } finally {
+            await live.close();
+        }
+
+        // 3. Stale socket left behind by a crashed process (simulate via python AF_UNIX bind without unlink) is reclaimed cleanly
+        const stalePath = join(scratch, "stale.sock");
+        await execFileAsync("python3", [
+            "-c",
+            "import socket, sys; s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.bind(sys.argv[1]); s.close()",
+            stalePath,
+        ]);
+        assert.equal((await lstat(stalePath)).isSocket(), true);
+
+        const reclaimed = await HttpListener.bind({ host: "127.0.0.1", port: 0, socketPath: stalePath });
+        try {
+            reclaimed.registerHttpRoute("/acp", reply("reclaimed-ok"));
+            reclaimed.admit();
+            assert.deepEqual(await unixGet(stalePath, "/acp"), { status: 200, body: "reclaimed-ok" });
+        } finally {
+            await reclaimed.close();
+        }
+
+        // 4. AF_UNIX LISTEN_FDS=1 socket activation
+        const workerUrl = new URL("./HttpListener.ts", import.meta.url).href;
+        const afUnixPath = join(scratch, "activated.sock");
+        const pyAfUnix = `
+import os, socket, subprocess, sys
+
+sock_path = sys.argv[2]
+sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+sock.bind(sock_path)
+sock.listen(8)
+
+worker_code = """
+import HttpListener from ${JSON.stringify(workerUrl)};
+const fd = HttpListener.consumeSocketActivation(process.env, process.pid);
+const listener = await HttpListener.bind({ host: "127.0.0.1", port: 0, fd });
+const addr = listener.httpAddress();
+if (addr.port !== 0) throw new Error("expected port 0 on AF_UNIX fd, got " + String(addr.port));
+listener.registerHttpRoute("/acp", (_req, res) => {
+    res.writeHead(200, { "connection": "close" });
+    res.end("af-unix-fd-ok");
+    setImmediate(async () => {
+        await listener.close();
+        process.exit(0);
+    });
+});
+listener.admit();
+"""
+
+def pass_fd3():
+    if sock.fileno() != 3:
+        os.dup2(sock.fileno(), 3)
+    os.set_inheritable(3, True)
+
+env = dict(os.environ)
+env["LISTEN_FDS"] = "1"
+env["NODE_BIN"] = sys.argv[1]
+env["WORKER_CODE"] = worker_code
+wrapper = "import os; os.environ['LISTEN_PID'] = str(os.getpid()); os.execvp(os.environ['NODE_BIN'], [os.environ['NODE_BIN'], '--conditions=plurnk-dev', '--input-type=module', '-e', os.environ['WORKER_CODE']])"
+proc = subprocess.Popen([sys.executable, "-c", wrapper], env=env, preexec_fn=pass_fd3, close_fds=True, pass_fds=(3,))
+
+client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+client.connect(sock_path)
+client.sendall(b"GET /acp HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n")
+resp = b""
+while True:
+    chunk = client.recv(4096)
+    if not chunk:
+        break
+    resp += chunk
+client.close()
+assert b"af-unix-fd-ok" in resp, resp
+assert proc.wait(timeout=10) == 0
+sock.close()
+assert os.path.exists(sock_path), "inherited AF_UNIX fd must not unlink supervisor-owned socket"
+print("AF_UNIX_FD_OK")
+`;
+        const { stdout } = await execFileAsync("python3", ["-c", pyAfUnix, process.execPath, afUnixPath], { timeout: 20_000 });
+        assert.equal(stdout.trim(), "AF_UNIX_FD_OK");
+    } finally {
+        await rm(scratch, { recursive: true, force: true });
+    }
+});
