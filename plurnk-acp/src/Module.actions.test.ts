@@ -482,6 +482,8 @@ describe("{§acp-action-binding} plurnk-acp actions & options", { concurrency: t
                 );
                 assert.equal(discovered.actions.ping?.inputSchema.additionalProperties, false);
                 assert.equal(discovered.actions["entry.read"]?.scope, "workspace");
+                assert.equal(discovered.actions["entry.write"]?.scope, "workspace");
+                assert.equal(discovered.actions["entry.find"]?.scope, "workspace");
                 assert.deepEqual(discovered.actions["op.exec"]?.inputSchema.required, ["text"]);
 
                 const updateAction = await ctx.request<{ catalog: { status: string }; service: { artifact: string } }>(

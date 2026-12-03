@@ -544,6 +544,161 @@ test(
                 assert.match(summaryPacket, /Alice passive chatter/u);
                 assert.match(summaryPacket, /Bob passive chatter/u);
                 assert.match(summaryPacket, /System cast alert/u);
+
+                // 5. Structured entry.write (replace + append) and entry.find over virtual schemes (#1627)
+                const writeCreated = await ctx.request<{
+                    entryId: number | null;
+                    target: string;
+                    channel: string;
+                    mimetype: string;
+                    created: boolean;
+                    changed: boolean;
+                    bytes: number;
+                }>("_plurnk/action", {
+                    kind: "entry.write",
+                    sessionId,
+                    params: {
+                        target: "session://room/transcript.jsonl",
+                        content: JSON.stringify({ seq: 1, text: "hello room" }),
+                        mode: "replace",
+                    },
+                });
+                assert.equal(writeCreated.target, "session://room/transcript.jsonl");
+                assert.equal(writeCreated.channel, "body");
+                assert.equal(writeCreated.mimetype, "application/jsonl");
+                assert.equal(writeCreated.created, true);
+                assert.equal(writeCreated.changed, true);
+
+                const writeNoop = await ctx.request<{ created: boolean; changed: boolean }>(
+                    "_plurnk/action",
+                    {
+                        kind: "entry.write",
+                        sessionId,
+                        params: {
+                            target: "session://room/transcript.jsonl",
+                            content: JSON.stringify({ seq: 1, text: "hello room" }),
+                            mode: "replace",
+                        },
+                    },
+                );
+                assert.equal(writeNoop.created, false);
+                assert.equal(writeNoop.changed, false);
+
+                const writeAppended = await ctx.request<{ created: boolean; changed: boolean; bytes: number }>(
+                    "_plurnk/action",
+                    {
+                        kind: "entry.write",
+                        sessionId,
+                        params: {
+                            target: "session://room/transcript.jsonl",
+                            content: JSON.stringify({ seq: 2, text: "second message" }),
+                            mode: "append",
+                        },
+                    },
+                );
+                assert.equal(writeAppended.created, false);
+                assert.equal(writeAppended.changed, true);
+                assert.ok(writeAppended.bytes > writeCreated.bytes);
+
+                await ctx.request("_plurnk/action", {
+                    kind: "entry.write",
+                    sessionId,
+                    params: {
+                        target: "session://room/notes.md",
+                        content: "# Room Notes\nKeep it concise.",
+                    },
+                });
+                await ctx.request("_plurnk/action", {
+                    kind: "entry.write",
+                    sessionId,
+                    params: {
+                        target: "workspace:///commons.md",
+                        content: "Shared workspace knowledge",
+                    },
+                });
+
+                // Reject file:/// and read-only schemes on entry.write
+                await assert.rejects(
+                    () =>
+                        ctx.request("_plurnk/action", {
+                            kind: "entry.write",
+                            sessionId,
+                            params: { target: "file:///README.md", content: "nope" },
+                        }),
+                    /not a writable virtual entry URI/u,
+                );
+                await assert.rejects(
+                    () =>
+                        ctx.request("_plurnk/action", {
+                            kind: "entry.write",
+                            sessionId,
+                            params: { target: "plurnk:///card.md", content: "nope" },
+                        }),
+                    /not writable via entry\.write/u,
+                );
+
+                // Discover via entry.find (glob, limit, pattern on glob, pattern on exact entry)
+                const foundAll = await ctx.request<{
+                    total: number;
+                    truncated: boolean;
+                    items: Array<{ uri: string; mimetype: string | null; lines?: number; matchCount?: number }>;
+                }>("_plurnk/action", {
+                    kind: "entry.find",
+                    sessionId,
+                    params: { path: "session://room/**" },
+                });
+                assert.equal(foundAll.total, 2);
+                assert.equal(foundAll.truncated, false);
+                assert.deepEqual(
+                    foundAll.items.map((i) => i.uri).toSorted(),
+                    ["session://room/notes.md", "session://room/transcript.jsonl"],
+                );
+
+                const foundLimited = await ctx.request<{ total: number; truncated: boolean; items: unknown[] }>(
+                    "_plurnk/action",
+                    {
+                        kind: "entry.find",
+                        sessionId,
+                        params: { path: "session://room/**", limit: 1 },
+                    },
+                );
+                assert.equal(foundLimited.total, 2);
+                assert.equal(foundLimited.truncated, true);
+                assert.equal(foundLimited.items.length, 1);
+
+                const foundPattern = await ctx.request<{
+                    total: number;
+                    items: Array<{ uri: string; matchCount?: number }>;
+                }>("_plurnk/action", {
+                    kind: "entry.find",
+                    sessionId,
+                    params: { path: "session://room/**", pattern: "/second message/" },
+                });
+                assert.equal(foundPattern.total, 1);
+                assert.equal(foundPattern.items[0]?.uri, "session://room/transcript.jsonl");
+                assert.equal(foundPattern.items[0]?.matchCount, 1);
+
+                const foundExactPattern = await ctx.request<{
+                    total: number;
+                    items: Array<{ uri: string; matchCount?: number }>;
+                }>("_plurnk/action", {
+                    kind: "entry.find",
+                    sessionId,
+                    params: { path: "session://room/transcript.jsonl", pattern: "/seq/" },
+                });
+                assert.equal(foundExactPattern.total, 1);
+                assert.equal(foundExactPattern.items[0]?.uri, "session://room/transcript.jsonl");
+                assert.equal(foundExactPattern.items[0]?.matchCount, 2);
+
+                await assert.rejects(
+                    () =>
+                        ctx.request("_plurnk/action", {
+                            kind: "entry.find",
+                            sessionId,
+                            params: { path: "file:///**" },
+                        }),
+                    /not a virtual entry URI/u,
+                );
             });
         } finally {
             await daemon.stop();

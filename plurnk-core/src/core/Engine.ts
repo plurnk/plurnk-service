@@ -1,5 +1,5 @@
 import { RuntimeInvocation, RuntimeTag } from "@plurnk/plurnk-execs";
-import type { ClientInteractionProjection, ClientInteractionResolution, PlurnkStatement, ParsedPath, MessageEvidence, ProposalResolution, Notice, ProposalProjection, ApplicationOwnerIdentity, ApplicationGauge, LoopGateSettledNotification, ServiceStorageStatus } from "@plurnk/plurnk-contracts";
+import type { ClientInteractionProjection, ClientInteractionResolution, FindStatement, PlurnkStatement, ParsedPath, MessageEvidence, ProposalResolution, Notice, ProposalProjection, ApplicationOwnerIdentity, ApplicationGauge, LoopGateSettledNotification, ServiceStorageStatus } from "@plurnk/plurnk-contracts";
 import type SchemeRegistry from "./SchemeRegistry.ts";
 import { Mimetypes, emptyRegistry } from "@plurnk/plurnk-mimetypes/runtime";
 import Meta from "@plurnk/plurnk-meta";
@@ -578,6 +578,15 @@ export default class Engine {
         sessionId: number;
     }): Promise<ClientEntryAcquisition | null> {
         return this.#dispatcher.readClientEntry(context);
+    }
+
+    // {§methods}
+    findClientEntries(context: {
+        statement: FindStatement;
+        workspaceId: number;
+        sessionId: number;
+    }): ReturnType<Dispatcher["findClientEntries"]> {
+        return this.#dispatcher.findClientEntries(context);
     }
 
     // {§connection-lifecycle} A client operation's loop carries its own cancellation scope, as a model loop's does;

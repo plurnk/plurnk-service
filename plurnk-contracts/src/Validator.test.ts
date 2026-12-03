@@ -850,6 +850,43 @@ test("{§text-region} EntryReadResult validates one exact client entry projectio
     }
 });
 
+test("{§text-region} ClientEntryWriteResult and ClientEntryFindResult validate structured entry write and find projections", () => {
+    const writeRes = {
+        entryId: 7,
+        target: "session://room/transcript.jsonl",
+        channel: "body",
+        mimetype: "application/jsonl",
+        created: true,
+        changed: true,
+        bytes: 28,
+    };
+    assert.equal(Validator.assertClientEntryWriteResult(writeRes), writeRes);
+    assert.throws(
+        () => Validator.assertClientEntryWriteResult({ ...writeRes, unexpected: true }),
+        /invalid ClientEntryWriteResult/,
+    );
+
+    const findRes = {
+        total: 2,
+        truncated: true,
+        items: [
+            {
+                uri: "session://room/transcript.jsonl",
+                mimetype: "application/jsonl",
+                weight: 12,
+                lines: 3,
+                matchCount: 2,
+                channels: ["readable"],
+            },
+        ],
+    };
+    assert.equal(Validator.assertClientEntryFindResult(findRes), findRes);
+    assert.throws(
+        () => Validator.assertClientEntryFindResult({ ...findRes, items: [{ uri: "", mimetype: null, weight: 0, channels: [] }] }),
+        /invalid ClientEntryFindResult/,
+    );
+});
+
 test("{§text-region} assertPlurnkStatement returns the statement its schema accepts and refuses the rest", () => {
     const note = { op: "note", aside: null, target: null, lineMarker: null, body: "kept", position: UNKNOWN_POSITION };
     assert.equal(Validator.assertPlurnkStatement(note), note);

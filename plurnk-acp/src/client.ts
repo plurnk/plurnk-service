@@ -10,6 +10,9 @@ import type {
     ApplicationWorkspaceArchiving,
     ApplicationWorkspaceDeletion,
     ClientEnvelope,
+    ClientEntryFindItem,
+    ClientEntryFindResult,
+    ClientEntryWriteResult,
     ClientInteractionProjection,
     ConfigListQuery,
     ConfigListResult,
@@ -478,6 +481,22 @@ export interface PlurnkActionMap {
             readonly offset?: number;
         };
         readonly result: EntryReadResult;
+    };
+    readonly "entry.write": {
+        readonly params: AcpActionTargetParams & {
+            readonly target: string;
+            readonly content: string;
+            readonly mode?: "replace" | "append";
+        };
+        readonly result: ClientEntryWriteResult;
+    };
+    readonly "entry.find": {
+        readonly params: AcpActionTargetParams & {
+            readonly path: string;
+            readonly pattern?: string;
+            readonly limit?: number;
+        };
+        readonly result: ClientEntryFindResult;
     };
     readonly "op.exec": {
         readonly params: AcpActionTargetParams & {

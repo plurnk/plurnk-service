@@ -1,7 +1,8 @@
 // A person's client operations: each one an administrative loop in the workspace's runtime session with its own
 // cancellation scope, the statements it dispatches as client turns, its cancellation, and the rollback that runs as
 // one such operation. Split out of Daemon, which keeps the delegating port entry points.
-import { isRecord, Validator, type PlurnkStatement, type RollbackReport } from "@plurnk/plurnk-contracts";
+import { isRecord, Validator, type ClientEntryWriteResult, type PlurnkStatement, type RollbackReport } from "@plurnk/plurnk-contracts";
+import { parsePath } from "@plurnk/plurnk-parser";
 import ChannelWrite from "../core/ChannelWrite.ts";
 import type { Db } from "../core/Db.ts";
 import type Engine from "../core/Engine.ts";
@@ -300,5 +301,153 @@ export default class ClientOperations {
             apply: async (statement) => await dispatch(statement),
         }, { workspaceId, sessionId, to: args.to }));
         return Validator.assertRollbackReport(report);
+    }
+
+    // {§methods} {§storage-quota} Write or append a client-writable virtual Extended Storage entry (`session://` or `workspace:///`).
+    async writeEntry(args: {
+        readonly workspaceId: number;
+        readonly sessionId?: number;
+        readonly actor?: string;
+        readonly target: string;
+        readonly content: string;
+        readonly mode?: "replace" | "append";
+    }): Promise<ClientEntryWriteResult> {
+        const workspaceId = ClientInput.assertId("entry.write", "workspaceId", args.workspaceId);
+        const actor = ClientInput.assertActor("entry.write", args.actor ?? "acp://operator");
+        const sessionId = args.sessionId === undefined
+            ? undefined
+            : ClientInput.assertId("entry.write", "sessionId", args.sessionId);
+        if (typeof args.target !== "string" || args.target.trim().length === 0) {
+            throw daemonFailure(
+                "daemon:input",
+                "target-invalid",
+                400,
+                "target must be a non-empty virtual entry URI.",
+                {
+                    context: "entry.write",
+                    field: "target",
+                    stage: "input-validation",
+                    recovery: "Provide a session://<name>/<path> or workspace:///<path> target URI.",
+                    retryable: false,
+                },
+            );
+        }
+        if (typeof args.content !== "string") {
+            throw daemonFailure(
+                "daemon:input",
+                "content-invalid",
+                400,
+                "content must be a string.",
+                { context: "entry.write", field: "content", stage: "input-validation", retryable: false },
+            );
+        }
+        if (args.mode !== undefined && args.mode !== "replace" && args.mode !== "append") {
+            throw daemonFailure(
+                "daemon:input",
+                "mode-invalid",
+                400,
+                "mode must be 'replace' or 'append'.",
+                { context: "entry.write", field: "mode", stage: "input-validation", retryable: false },
+            );
+        }
+        let parsed;
+        try {
+            parsed = parsePath(args.target);
+        } catch {
+            parsed = null;
+        }
+        if (parsed === null || parsed.kind !== "url" || parsed.scheme === "file") {
+            throw daemonFailure(
+                "daemon:entry",
+                "scheme-not-writable",
+                400,
+                `Target '${args.target}' is not a writable virtual entry URI.`,
+                {
+                    target: args.target,
+                    stage: "entry-write",
+                    recovery: "Use workspace.files.write for project files, session://<name>/<path> for session entries, or workspace:///<path> for workspace entries.",
+                    retryable: false,
+                },
+            );
+        }
+        if (parsed.username !== null || parsed.password !== null) {
+            throw daemonFailure(
+                "daemon:entry",
+                "userinfo-not-allowed",
+                400,
+                "Entry target URL userinfo is not allowed.",
+                { stage: "entry-write", recovery: "Remove credentials from the entry URL.", retryable: false },
+            );
+        }
+        if (parsed.scheme !== "session" && parsed.scheme !== "workspace") {
+            throw daemonFailure(
+                "daemon:entry",
+                "scheme-not-writable",
+                400,
+                `Scheme '${parsed.scheme}:' is not writable via entry.write.`,
+                {
+                    target: args.target,
+                    scheme: parsed.scheme,
+                    stage: "entry-write",
+                    recovery: "Use session://<name>/<path> or workspace:///<path>.",
+                    retryable: false,
+                },
+            );
+        }
+        if (await this.#db.envelope_get_workspace.get({ id: workspaceId }) === undefined) {
+            throw daemonFailure(
+                "daemon:workspace",
+                "workspace-not-found",
+                404,
+                `Workspace ${workspaceId} does not exist.`,
+                { workspaceId },
+            );
+        }
+        const mode = args.mode ?? "replace";
+        const statement: PlurnkStatement = {
+            op: "edit",
+            aside: null,
+            headers: null,
+            target: parsed,
+            lineMarker: mode === "append" ? { marks: [-1] } : { marks: [1, -1] },
+            matcher: null,
+            body: args.content,
+            position: { line: 0, column: 0 },
+        };
+        const [result] = await this.dispatchClientAction({
+            workspaceId,
+            actor,
+            ...(sessionId !== undefined ? { contextSessionId: sessionId } : {}),
+            statements: [statement],
+        });
+        if (result === undefined || result.status >= 400) {
+            throw new OperationFailureError(Results.assert(result ?? { status: 500 }));
+        }
+        const authority = parsed.scheme === "session" ? (parsed.hostname ?? "") : "";
+        const pathname = parsed.pathname === "/" ? "" : (parsed.pathname ?? "");
+        const channelName = parsed.fragment ?? "body";
+        const row = await this.#db.entry_read_lookup.get<{ id: number }>({
+            workspace_id: workspaceId,
+            scheme: parsed.scheme,
+            authority,
+            pathname,
+        });
+        const channelRows = row === undefined
+            ? []
+            : await this.#db.entry_read_channels.all<{ name: string; content: string; mimetype: string }>({
+                  entry_id: row.id,
+              });
+        const channel = channelRows.find((r) => r.name === channelName);
+        const canonicalBase = renderAddress({ scheme: parsed.scheme, authority, pathname });
+        const canonicalTarget = parsed.fragment !== null ? `${canonicalBase}#${parsed.fragment}` : canonicalBase;
+        return Validator.assertClientEntryWriteResult({
+            entryId: row?.id ?? null,
+            target: canonicalTarget,
+            channel: channelName,
+            mimetype: channel?.mimetype ?? "text/plain",
+            created: result.status === 201,
+            changed: result.status !== 304,
+            bytes: Buffer.byteLength(channel?.content ?? args.content, "utf8"),
+        });
     }
 }

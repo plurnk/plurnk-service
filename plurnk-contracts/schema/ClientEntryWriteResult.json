@@ -1,0 +1,39 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.plurnk.xyz/v0/ClientEntryWriteResult.json",
+    "title": "ClientEntryWriteResult",
+    "description": "Structured publication result for entry.write over virtual Extended Storage schemes (session:// and workspace:///).",
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["entryId", "target", "channel", "mimetype", "created", "changed", "bytes"],
+    "properties": {
+        "entryId": {
+            "type": ["integer", "null"],
+            "minimum": 1,
+            "maximum": 9007199254740991
+        },
+        "target": {
+            "type": "string",
+            "minLength": 1
+        },
+        "channel": {
+            "type": "string",
+            "minLength": 1
+        },
+        "mimetype": {
+            "type": "string",
+            "minLength": 1
+        },
+        "created": {
+            "type": "boolean"
+        },
+        "changed": {
+            "type": "boolean"
+        },
+        "bytes": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+        }
+    }
+}

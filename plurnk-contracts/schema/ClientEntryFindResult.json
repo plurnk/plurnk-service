@@ -1,0 +1,63 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.plurnk.xyz/v0/ClientEntryFindResult.json",
+    "title": "ClientEntryFindResult",
+    "description": "Typed virtual entry discovery result for entry.find over non-file URI schemes.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["total", "truncated", "items"],
+    "properties": {
+        "total": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+        },
+        "truncated": {
+            "type": "boolean"
+        },
+        "items": {
+            "type": "array",
+            "items": { "$ref": "#/$defs/ClientEntryFindItem" }
+        }
+    },
+    "$defs": {
+        "ClientEntryFindItem": {
+            "title": "ClientEntryFindItem",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["uri", "mimetype", "weight", "channels"],
+            "properties": {
+                "uri": {
+                    "type": "string",
+                    "minLength": 1
+                },
+                "mimetype": {
+                    "type": ["string", "null"],
+                    "minLength": 1
+                },
+                "weight": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                },
+                "lines": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                },
+                "aside": {
+                    "type": "string"
+                },
+                "matchCount": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                },
+                "channels": {
+                    "type": "array",
+                    "items": { "type": "string" }
+                }
+            }
+        }
+    }
+}

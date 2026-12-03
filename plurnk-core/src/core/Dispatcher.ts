@@ -1129,6 +1129,19 @@ export default class Dispatcher {
         return this.#entries.readClientEntry(context);
     }
 
+    findClientEntries(context: {
+        statement: FindStatement;
+        workspaceId: number;
+        sessionId: number;
+    }): Promise<DispatchResult> {
+        const { statement, workspaceId, sessionId } = context;
+        return ResourceBindings.using(
+            this.#schemes,
+            this.#buildSchemeCtx({ workspaceId, sessionId, loopId: 0, turnId: 0, origin: "client" }),
+            (ctx) => this.#dataRun.run(schemeNameOf(statement.target), statement, ctx),
+        );
+    }
+
     bindEntryAddress(
         target: ParsedPath,
         ctx: PlurnkSchemeContext,
