@@ -1781,7 +1781,7 @@ describe("{§acp-action-binding} plurnk-acp actions & options", { concurrency: t
                 assert.ok("session.reference.unbind" in discovery.actions);
 
                 // 1. Create workspace + session with _meta.plurnk.reference
-                const created = await ctx.request<{ sessionId: string }>(methods.agent.session.new, {
+                const created = await ctx.request(methods.agent.session.new, {
                     cwd: "/workspace/tg-bot",
                     _meta: {
                         plurnk: {
@@ -1813,25 +1813,25 @@ describe("{§acp-action-binding} plurnk-acp actions & options", { concurrency: t
                 });
 
                 // 3. Repeating session/new with old workspaceName + same reference re-attaches renamed workspace without duplicating!
-                const reattached = await ctx.request<{ sessionId: string; _meta?: { plurnk?: { workspace?: { name?: string } } } }>(
-                    methods.agent.session.new,
-                    {
-                        cwd: "/workspace/tg-bot",
-                        _meta: {
-                            plurnk: {
-                                workspaceName: "tg-chat-42",
-                                projectRoot: null,
-                                reference: { namespace: "telegram", reference: "chat:42" },
-                            },
+                const reattached = await ctx.request(methods.agent.session.new, {
+                    cwd: "/workspace/tg-bot",
+                    _meta: {
+                        plurnk: {
+                            workspaceName: "tg-chat-42",
+                            projectRoot: null,
+                            reference: { namespace: "telegram", reference: "chat:42" },
                         },
                     },
-                );
+                });
                 assert.equal(reattached.sessionId, created.sessionId);
                 assert.equal(h.port.workspaces.length, initialWorkspaceCount, "must not allocate duplicate workspace after rename");
-                assert.equal(reattached._meta?.plurnk?.workspace?.name, "alice-renamed");
+                const reattachedPlurnk = isRecord(reattached._meta) && isRecord(reattached._meta.plurnk)
+                    ? reattached._meta.plurnk
+                    : null;
+                assert.equal(isRecord(reattachedPlurnk?.workspace) ? reattachedPlurnk.workspace.name : null, "alice-renamed");
 
                 // 4. Explicit session.reference.bind conflict fails 409, unbind releases, ensure allocates
-                const otherSession = await ctx.request<{ sessionId: string }>(methods.agent.session.new, {
+                const otherSession = await ctx.request(methods.agent.session.new, {
                     cwd: "/workspace/alpha",
                     _meta: { plurnk: { sessionName: "second" } },
                 });
