@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import type { EditStatement } from "@plurnk/plurnk-contracts";
 import LogWriter, { type LogRecord } from "./LogWriter.ts";
 import type { Db } from "./Db.ts";
-import { STORAGE_MAXIMUM_BYTES } from "./file-materialization.ts";
+
+const MOCK_SQLITE_ROW_LIMIT = 1_048_576;
 
 const makeWriter = () => {
     const inserted: LogRecord[] = [];
@@ -13,6 +14,10 @@ const makeWriter = () => {
         },
         engine_insert_log_entry: {
             get: async (record: LogRecord) => {
+                if (record.tx.length > MOCK_SQLITE_ROW_LIMIT || record.rx.length > MOCK_SQLITE_ROW_LIMIT) {
+                    const err = Object.assign(new Error("string or blob too big"), { errcode: 18 });
+                    throw err;
+                }
                 inserted.push(record);
                 return { id: 99 };
             },
@@ -83,9 +88,9 @@ test("{§proposal} {§operation-results} LogWriter strips internal attrs from wi
     assert.equal(storedAttrs.emissionIndex, 0);
 });
 
-test("{§operation-results} LogWriter downgrades oversized rx or tx payloads to 413 result-payload-too-large within SQLite limits", async () => {
+test("{§operation-results} LogWriter downgrades SQLITE_TOOBIG rx or tx payloads to 413 result-payload-too-large", async () => {
     const { writer, inserted } = makeWriter();
-    const hugeDiff = "x".repeat(STORAGE_MAXIMUM_BYTES + 128);
+    const hugeDiff = "x".repeat(MOCK_SQLITE_ROW_LIMIT + 128);
     const rxLogged = await writer.writeDispatchedLog({
         statement: sampleEdit(),
         result: {
@@ -109,8 +114,8 @@ test("{§operation-results} LogWriter downgrades oversized rx or tx payloads to 
     assert.equal(rxLogged.result.problem?.instance, "log:///3/45/1/edit");
     const rxRecord = inserted[0];
     assert.equal(rxRecord.state, "resolved", "an oversized proposal settles immediately as 413 rather than parking");
-    assert.ok(rxRecord.rx.length <= STORAGE_MAXIMUM_BYTES);
-    assert.ok(rxRecord.tx.length <= STORAGE_MAXIMUM_BYTES);
+    assert.ok(rxRecord.rx.length <= MOCK_SQLITE_ROW_LIMIT);
+    assert.ok(rxRecord.tx.length <= MOCK_SQLITE_ROW_LIMIT);
     assert.deepEqual(JSON.parse(rxRecord.attrs), {
         emissionIndex: 2,
         fanout: { total: 2, index: 1 },
@@ -131,6 +136,6 @@ test("{§operation-results} LogWriter downgrades oversized rx or tx payloads to 
     assert.equal(txLogged.result.status, 413);
     assert.equal(txLogged.result.problem?.type, "https://problems.plurnk.xyz/engine/log/result-payload-too-large");
     const txRecord = inserted[1];
-    assert.ok(txRecord.tx.length <= STORAGE_MAXIMUM_BYTES);
-    assert.ok(txRecord.rx.length <= STORAGE_MAXIMUM_BYTES);
+    assert.ok(txRecord.tx.length <= MOCK_SQLITE_ROW_LIMIT);
+    assert.ok(txRecord.rx.length <= MOCK_SQLITE_ROW_LIMIT);
 });

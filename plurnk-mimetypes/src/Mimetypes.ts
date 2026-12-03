@@ -144,8 +144,8 @@ export const binaryInputMaximum = (): number => {
     const name = "PLURNK_MIMETYPES_BINARY_INPUT_MAX_BYTES";
     const raw = process.env[name];
     const value = Number(raw);
-    if (raw === undefined || raw.trim() === "" || !Number.isSafeInteger(value) || value <= 0) {
-        throw new RangeError(`${name} must be a positive safe integer; got ${JSON.stringify(raw)}.`);
+    if (raw === undefined || raw.trim() === "" || !Number.isSafeInteger(value) || (value !== -1 && value <= 0)) {
+        throw new RangeError(`${name} must be -1 or a positive safe integer; got ${JSON.stringify(raw)}.`);
     }
     return value;
 };
@@ -682,7 +682,7 @@ export default class Mimetypes {
         mimetype: string,
         maximumBytes = binaryInputMaximum(),
     ): void {
-        if (observedBytes > maximumBytes) {
+        if (maximumBytes >= 0 && observedBytes > maximumBytes) {
             throw new MimetypeInputLimitError({ mimetype, maximumBytes, observedBytes });
         }
     }

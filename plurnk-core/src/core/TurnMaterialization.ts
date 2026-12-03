@@ -19,6 +19,7 @@ import LogBody from "./LogBody.ts";
 import LogVisibility from "./LogVisibility.ts";
 import { TextCoordinates, type Mimetypes } from "@plurnk/plurnk-mimetypes/runtime";
 import { isDefaultExteriorActor, isRecord, type ExteriorActorProfile } from "@plurnk/plurnk-contracts";
+import ChannelSegments from "./ChannelSegments.ts";
 import PacketWire, { type StoredLogRow } from "./packet-wire.ts";
 import { reserved, resultSize, unfitResult, type ContextFit } from "./ContextFit.ts";
 
@@ -73,8 +74,81 @@ export default class TurnMaterialization {
         }>({ workspace_id: workspaceId, session_id: sessionId });
         const window = rows[0];
         if (window === undefined) throw new Error(`ambient pull: session ${sessionId} has no observation window`);
+
+        // {§env-delta} Coalesce multiple passive-stream epochs for the same channel within `(cursor, boundary]`
+        // into one metadata delta carrying `first.before -> latest.after` and anchored to the latest `event_id`.
+        const coalescedRows: typeof rows = [];
+        const passiveIndexByKey = new Map<string, number>();
+        for (const row of rows) {
+            if (row.event_id === null || row.attrs === null) {
+                coalescedRows.push(row);
+                continue;
+            }
+            const parsedAttrs: unknown = JSON.parse(row.attrs);
+            if (!isRecord(parsedAttrs) || parsedAttrs.kind !== "passive_stream") {
+                coalescedRows.push(row);
+                continue;
+            }
+            const key = `${row.scheme ?? ""}:${row.hostname ?? ""}:${row.pathname ?? ""}:${row.fragment ?? ""}`;
+            const priorIdx = passiveIndexByKey.get(key);
+            if (priorIdx === undefined) {
+                passiveIndexByKey.set(key, coalescedRows.length);
+                coalescedRows.push(row);
+                continue;
+            }
+            const prior = coalescedRows[priorIdx];
+            let mergedRx = row.rx;
+            if (prior.rx !== null && row.rx !== null) {
+                const priorParsed: unknown = JSON.parse(prior.rx);
+                const latestParsed: unknown = JSON.parse(row.rx);
+                if (
+                    isRecord(priorParsed) && isRecord(priorParsed.receipt)
+                    && isRecord(latestParsed) && isRecord(latestParsed.receipt) && isRecord(latestParsed.receipt.effect)
+                    && typeof priorParsed.receipt.before === "number"
+                    && typeof latestParsed.receipt.after === "number"
+                ) {
+                    const before = priorParsed.receipt.before;
+                    const after = latestParsed.receipt.after;
+                    const wasReplace = latestParsed.receipt.effect.requested === "1,-1" || after < before;
+                    const effect = wasReplace
+                        ? {
+                            requested: "1,-1",
+                            source: before === 0 ? "1,0" : `1,${before}`,
+                            result: after === 0 ? "1,0" : `1,${after}`,
+                            removed: before,
+                            inserted: after,
+                            context: "",
+                        }
+                        : {
+                            requested: "-1",
+                            source: before === 0 ? "1,0" : `${before + 1},${before}`,
+                            result: after === before
+                                ? `${after + 1},${after}`
+                                : after === before + 1
+                                    ? String(after)
+                                    : `${before + 1},${after}`,
+                            removed: 0,
+                            inserted: Math.max(0, after - before),
+                            context: "",
+                        };
+                    mergedRx = JSON.stringify({
+                        ...latestParsed,
+                        receipt: {
+                            ...latestParsed.receipt,
+                            before,
+                            after,
+                            effect,
+                        },
+                    });
+                }
+            }
+            coalescedRows[priorIdx] = { ...prior, event_id: null };
+            passiveIndexByKey.set(key, coalescedRows.length);
+            coalescedRows.push({ ...row, rx: mergedRx });
+        }
+
         const entryIds: number[] = [];
-        for (const r of rows) {
+        for (const r of coalescedRows) {
             if (r.event_id === null || r.producer_session_id === null || r.producer_session_name === null || r.kind === null
                 || r.at === null || r.op === null || r.tx === null || r.mimetype_tx === null
                 || r.rx === null || r.mimetype_rx === null || r.status_rx === null || r.state === null) continue;
@@ -90,6 +164,7 @@ export default class TurnMaterialization {
             if (!isRecord(parsedAttrs)) {
                 throw new TypeError(`ambient event ${r.event_id} attrs must be an object`);
             }
+            const isPassiveStream = parsedAttrs.kind === "passive_stream";
             // {§emission-history}: a producer's content ordinal belongs to the producer's emission, never the observer's turn.
             const { emissionIndex: _producerEmissionIndex, ...inherited } = parsedAttrs;
             let attrs = JSON.stringify(inherited);
@@ -114,11 +189,14 @@ export default class TurnMaterialization {
                     representation: TerminalResult.representation(outcome?.result ?? terminal, resource, r.terminated_by),
                 }));
             }
+            const effectiveSource = isPassiveStream && typeof r.source === "string" && r.source.length > 0
+                ? r.source
+                : SessionControlAddress.render(r.producer_session_name);
             const inserted = await this.#db.engine_insert_ambient_delta.get<{ id: number }>({
                 session_id: sessionId, loop_id: loopId, turn_id: turnId, sequence: fromSequence + entryIds.length,
                 at: r.at,
                 event_id: r.event_id,
-                source: SessionControlAddress.render(r.producer_session_name),
+                source: effectiveSource,
                 op: r.op,
                 signal: r.signal,
                 scheme: r.scheme,
@@ -172,8 +250,9 @@ export default class TurnMaterialization {
     }): Promise<number[]> {
         const { workspaceId, sessionId, loopId, turnId, fromSequence, fit } = args;
         const channels = await this.#db.engine_session_stream_channels.all<{
-            subscription_id: number; publication_id: number; published_end: number;
-            runtime: string; authority: string; coord: string; channel: string; content: string;
+            subscription_id: number; entry_id: number; publication_id: number; published_end: number;
+            runtime: string; authority: string; coord: string; channel: string;
+            segmented: 0 | 1; first_line: number; lines: number; retained_bytes: number; content: string;
             mimetype: string; state: string; producer_result: string | null; published_channel: string | null;
             default_channel: string;
         }>({ session_id: sessionId });
@@ -188,16 +267,23 @@ export default class TurnMaterialization {
             group.push(ch);
             closedBySubscription.set(ch.subscription_id, group);
         }
+        const hasChannelContent = (ch: (typeof channels)[number]): boolean =>
+            ch.segmented === 1 ? ch.retained_bytes > 0 : ch.content.length > 0;
+        const channelEndOffset = (ch: (typeof channels)[number]): number =>
+            ch.segmented === 1 ? ch.retained_bytes : ch.content.length;
         const skipped = new Set<number>();
         const siblings = new Map<number, Record<string, number>>();
         for (const group of closedBySubscription.values()) {
-            const withContent = group.filter((ch) => ch.content.length > 0);
+            const withContent = group.filter(hasChannelContent);
             const kept = withContent.length > 0 ? withContent : group.filter((ch) => ch.channel === ch.default_channel).slice(0, 1);
             if (kept.length === 0) kept.push(group[0]);
             for (const ch of group) {
                 if (kept.includes(ch)) continue;
                 skipped.add(ch.publication_id);
-                await this.#db.engine_mark_publication_terminal.run({ publication_id: ch.publication_id, published_end: ch.content.length });
+                await this.#db.engine_mark_publication_terminal.run({
+                    publication_id: ch.publication_id,
+                    published_end: Math.max(ch.published_end, channelEndOffset(ch)),
+                });
             }
             const empties = Object.fromEntries(group.filter((ch) => !kept.includes(ch)).map((ch) => [`#${ch.channel}`, 0]));
             for (const ch of kept) siblings.set(ch.publication_id, empties);
@@ -235,7 +321,17 @@ export default class TurnMaterialization {
             const terminal: SchemeResult = produced.status < 400 || failureRow.get(ch.subscription_id) === ch.publication_id
                 ? produced : { ...facts, status: 200 };
             const sequence = fromSequence + entryIds.length;
-            const page = await ReadResolve.resolve({ content: ch.content, mimetype: ch.mimetype, lineMarker: null, previewDirection: "tail" });
+            const page = ch.segmented === 1
+                ? await ChannelSegments.readSlice(this.#db, {
+                    entryId: ch.entry_id,
+                    channel: ch.channel,
+                    firstLine: ch.first_line,
+                    lines: ch.lines,
+                    mimetype: ch.mimetype,
+                    lineMarker: null,
+                    previewDirection: "tail",
+                })
+                : await ReadResolve.resolve({ content: ch.content, mimetype: ch.mimetype, lineMarker: null, previewDirection: "tail" });
             const emptySiblings = siblings.get(ch.publication_id) ?? {};
             const whole = Results.assert({
                 ...terminal,
@@ -248,6 +344,7 @@ export default class TurnMaterialization {
                 ...(page.range === undefined ? {} : { range: page.range }),
                 ...(page.range !== undefined || page.region === undefined ? {} : { region: page.region }),
             });
+            const endOffset = Math.max(ch.published_end, channelEndOffset(ch));
             const streamRow = (rendered: SchemeResult): StoredLogRow => ({
                 id: null, loop_seq: 0, turn_seq: 0, sequence, origin: "_plurnk", op: "read", signal: null,
                 scheme: ch.runtime, username: null, password: null, hostname: targetParts.hostname, port: targetParts.port,
@@ -255,7 +352,7 @@ export default class TurnMaterialization {
                 status_rx: rendered.status, rx: JSON.stringify(rendered), mimetype_rx: "application/json",
                 tx: "", mimetype_tx: "text/plain",
                 initial_folded: LogVisibility.serialize(LogVisibility.OPEN), folded: LogVisibility.serialize(LogVisibility.OPEN),
-                source: null, attrs: JSON.stringify({ streamEnd: ch.content.length }), producer: "_plurnk",
+                source: null, attrs: JSON.stringify({ streamEnd: endOffset }), producer: "_plurnk",
             });
             const unfit = await this.#unfit(workspaceId, loopId, turnId, fit === undefined ? undefined : reserved(fit, landing.length - index - 1), whole.content, () => streamRow(whole));
             // {§tokenomics} — too large for the remaining budget: the terminal's own status and Problem stay
@@ -291,7 +388,7 @@ export default class TurnMaterialization {
                     mimetypeRx: "application/json",
                 }, this.#weighContent),
                 status: result.status,
-                attrs: JSON.stringify({ streamEnd: ch.content.length }),
+                attrs: JSON.stringify({ streamEnd: endOffset }),
                 folded: LogVisibility.serialize(LogVisibility.OPEN), // {§exec-stream} — the conclusion is initially visible
             });
             if (inserted === undefined) throw new Error(`stream publication ${ch.publication_id} produced no log row`);

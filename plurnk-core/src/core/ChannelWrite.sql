@@ -4,10 +4,84 @@
 -- view, so a write that must know whether its channel exists returns the channel's name.
 
 -- PREP: channel_meta
-SELECT e.workspace_id, e.scheme, e.authority, e.pathname, ec.state, ec.mimetype, length(ec.content) AS contentLength
-FROM entry_channels ec
+SELECT e.workspace_id, e.scheme, e.authority, e.pathname, ec.state, ec.mimetype,
+       CASE WHEN ec.segmented = 1
+            THEN COALESCE((SELECT SUM(length(seg.content)) FROM entry_channel_segments seg WHERE seg.entry_id = ec.entry_id AND seg.name = ec.name), 0)
+            ELSE length(b.content)
+       END AS contentLength
+FROM entry_channel_rows ec
 JOIN entries e ON e.id = ec.entry_id
+LEFT JOIN contents b ON b.id = ec.content_id
 WHERE ec.entry_id = $entry_id AND ec.name = $channel;
+
+-- PREP: channel_segment_state
+SELECT segmented, first_line, lines, retained_bytes, weight, state, mimetype
+FROM entry_channel_rows
+WHERE entry_id = $entry_id AND name = $channel;
+
+-- PREP: channel_tail_segment
+SELECT seq, start_line, lines, bytes, content
+FROM entry_channel_segments
+WHERE entry_id = $entry_id AND name = $channel
+ORDER BY seq DESC
+LIMIT 1;
+
+-- PREP: channel_head_segments
+SELECT seq, start_line, lines, bytes, content
+FROM entry_channel_segments
+WHERE entry_id = $entry_id AND name = $channel AND seq < $max_seq
+ORDER BY seq ASC;
+
+-- PREP: channel_update_segment
+UPDATE entry_channel_segments
+SET lines = $lines, bytes = $bytes, content = $content
+WHERE entry_id = $entry_id AND name = $channel AND seq = $seq;
+
+-- PREP: channel_insert_segment
+INSERT INTO entry_channel_segments (entry_id, name, seq, start_line, lines, bytes, content)
+VALUES ($entry_id, $channel, $seq, $start_line, $lines, $bytes, $content);
+
+-- PREP: channel_delete_segments_through
+DELETE FROM entry_channel_segments
+WHERE entry_id = $entry_id AND name = $channel AND seq <= $cutoff_seq;
+
+-- PREP: channel_clear_segments
+DELETE FROM entry_channel_segments
+WHERE entry_id = $entry_id AND name = $channel;
+
+-- PREP: channel_update_segmented_totals
+UPDATE entry_channel_rows
+SET content_id = NULL,
+    segmented = 1,
+    first_line = $first_line,
+    lines = $lines,
+    retained_bytes = $retained_bytes,
+    weight = $weight,
+    deep_hash = NULL,
+    producer_result = NULL
+WHERE entry_id = $entry_id AND name = $channel
+RETURNING name;
+
+-- PREP: channel_read_segments_range
+SELECT seq, start_line, lines, bytes, content
+FROM entry_channel_segments INDEXED BY entry_channel_segments_lines
+WHERE entry_id = $entry_id
+  AND name = $channel
+  AND start_line >= COALESCE((
+      SELECT MAX(s2.start_line)
+      FROM entry_channel_segments s2
+      WHERE s2.entry_id = $entry_id
+        AND s2.name = $channel
+        AND s2.start_line <= $first_line
+  ), 1)
+  AND start_line <= $last_line
+ORDER BY start_line ASC, seq ASC;
+
+-- PREP: channel_list_segments
+SELECT seq, start_line, lines, bytes, content
+FROM entry_channel_segments
+WHERE entry_id = $entry_id AND name = $channel
+ORDER BY seq ASC;
 
 -- PREP: append_to_channel
 UPDATE entry_channels
@@ -55,11 +129,15 @@ WHERE id = $subscription_id AND closed_at IS NULL;
 -- PREP: subscription_published_channel_meta
 SELECT e.id AS entryId, s.session_id AS sessionId, e.workspace_id, e.scheme, e.authority, e.pathname,
        ec.name AS channel, ec.state, ec.mimetype,
-       length(ec.content) AS contentLength
+       CASE WHEN ec.segmented = 1
+            THEN COALESCE((SELECT SUM(length(seg.content)) FROM entry_channel_segments seg WHERE seg.entry_id = ec.entry_id AND seg.name = ec.name), 0)
+            ELSE length(b.content)
+       END AS contentLength
 FROM subscriptions s
 JOIN subscription_publications sp ON sp.subscription_id = s.id
 JOIN entries e ON e.id = s.entry_id
-JOIN entry_channels ec ON ec.entry_id = e.id AND ec.name = sp.channel
+JOIN entry_channel_rows ec ON ec.entry_id = e.id AND ec.name = sp.channel
+LEFT JOIN contents b ON b.id = ec.content_id
 WHERE s.id = $subscription_id;
 
 -- PREP: find_active_subscription
@@ -148,6 +226,50 @@ DROP TRIGGER IF EXISTS subscriptions_output_changed;
 CREATE TRIGGER subscriptions_output_changed
 INSTEAD OF UPDATE OF content ON entry_channels
 WHEN NEW.content IS NOT OLD.content
+BEGIN
+    UPDATE subscriptions
+    SET output_changed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+    WHERE entry_id = NEW.entry_id AND closed_at IS NULL
+      AND EXISTS (
+          SELECT 1 FROM subscription_publications sp
+          WHERE sp.subscription_id = subscriptions.id AND sp.channel = NEW.name
+      );
+END;
+
+-- INIT: subscriptions_segment_inserted
+DROP TRIGGER IF EXISTS subscriptions_segment_inserted;
+CREATE TRIGGER subscriptions_segment_inserted
+AFTER INSERT ON entry_channel_segments
+BEGIN
+    UPDATE subscriptions
+    SET output_changed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+    WHERE entry_id = NEW.entry_id AND closed_at IS NULL
+      AND EXISTS (
+          SELECT 1 FROM subscription_publications sp
+          WHERE sp.subscription_id = subscriptions.id AND sp.channel = NEW.name
+      );
+END;
+
+-- INIT: subscriptions_segment_updated
+DROP TRIGGER IF EXISTS subscriptions_segment_updated;
+CREATE TRIGGER subscriptions_segment_updated
+AFTER UPDATE OF content ON entry_channel_segments
+WHEN NEW.content IS NOT OLD.content
+BEGIN
+    UPDATE subscriptions
+    SET output_changed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+    WHERE entry_id = NEW.entry_id AND closed_at IS NULL
+      AND EXISTS (
+          SELECT 1 FROM subscription_publications sp
+          WHERE sp.subscription_id = subscriptions.id AND sp.channel = NEW.name
+      );
+END;
+
+-- INIT: subscriptions_segment_cleared
+DROP TRIGGER IF EXISTS subscriptions_segment_cleared;
+CREATE TRIGGER subscriptions_segment_cleared
+AFTER UPDATE OF retained_bytes ON entry_channel_rows
+WHEN NEW.segmented = 1 AND OLD.retained_bytes > 0 AND NEW.retained_bytes = 0
 BEGIN
     UPDATE subscriptions
     SET output_changed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')

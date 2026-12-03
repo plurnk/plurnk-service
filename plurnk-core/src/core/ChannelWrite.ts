@@ -8,6 +8,7 @@
 // callback the daemon wires in.
 
 import type { Db } from "./Db.ts";
+import ChannelSegments from "./ChannelSegments.ts";
 import { Results, type ChannelProducerResult, type ChannelState, type SchemeResult } from "@plurnk/plurnk-schemes";
 import type { Notice, MessageResource, Effort, ExteriorActorInput } from "@plurnk/plurnk-contracts";
 import { renderAddress } from "./plurnk-uri.ts";
@@ -35,6 +36,7 @@ export interface StreamEventPayload {
     turn_seq?: number;
     sequence?: number;
     mimetype?: string;             // current stored type — {§channels}
+    passive?: boolean;             // internal flag: ambient stream update that does not reset quiescence idleSince
 }
 
 export type StreamEventNotify = (workspaceId: number, event: StreamEventPayload) => void;
@@ -154,8 +156,12 @@ export default class ChannelWrite {
         db: Db,
         { entryId, producerSessionId, channel, chunk, notify, coordinate, mimetype }: { entryId: number; producerSessionId: number; channel: string; chunk: string; notify?: StreamEventNotify; coordinate?: StreamCoordinate; mimetype?: string },
     ): Promise<void> {
-        const result = await ChannelWrite.#appendStmt(db).all({ chunk, entry_id: entryId, channel });
-        if (result.length === 0) return;
+        const segmented = await ChannelSegments.append(db, { entryId, channel, chunk });
+        if (segmented === null) return;
+        if (segmented === "unsegmented") {
+            const result = await ChannelWrite.#appendStmt(db).all({ chunk, entry_id: entryId, channel });
+            if (result.length === 0) return;
+        }
         // A dynamic scheme may supply the body's per-call type; persist it only
         // when it changes. {§channels}
         if (mimetype !== undefined) await ChannelWrite.#mimetypeStmt(db).run({ mimetype, entry_id: entryId, channel });

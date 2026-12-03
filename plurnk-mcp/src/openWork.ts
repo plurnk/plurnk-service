@@ -24,7 +24,12 @@ export type StartSeam = Pick<
     Partial<
         Pick<
             ApplicationPort,
-            "listProviders" | "readSessionModel" | "setSessionModel" | "subscribeToRuntimeStream"
+            | "listProviders"
+            | "readSessionModel"
+            | "setSessionModel"
+            | "subscribeToRuntimeStream"
+            | "appendPassiveStream"
+            | "closePassiveStream"
         >
     >;
 

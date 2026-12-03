@@ -2,7 +2,8 @@
 // as set statements: on the daemon's cadence while it runs, and as a shutdown step before the
 // planner statistics. Packet/response retention is separate from unreferenced-content collection.
 import type { Db } from "../core/Db.ts";
-import { Knob } from "@plurnk/plurnk-meta";
+import { ConfigurationError, Knob } from "@plurnk/plurnk-meta";
+import ChannelSegments from "../core/ChannelSegments.ts";
 import ContentUse from "../core/ContentUse.ts";
 
 export interface RetentionPolicy {
@@ -10,6 +11,9 @@ export interface RetentionPolicy {
     readonly retainPacketMs: number;      // -1 = no age limit
     readonly retainResponseTurns: number; // -1 = every response body
     readonly retainResponseMs: number;    // -1 = no age limit
+    readonly retainStreamBytes: number;   // -1 = no byte limit, >0 = max retained bytes per stream
+    readonly retainStreamMs: number;      // -1 = no age limit
+    readonly streamSegmentBytes: number;  // >0 = target bytes per stream segment
     readonly intervalMs: number;          // 0 = shutdown only
     readonly autoVacuum: AutoVacuum;
     readonly reclaimMinFreeBytes: number; // 0 = reclaim every pass
@@ -20,15 +24,27 @@ type AutoVacuum = "incremental" | "none";
 // SQLite's PRAGMA auto_vacuum codes for the modes the daemon manages.
 const AUTO_VACUUM_CODE: Readonly<Record<AutoVacuum, number>> = Object.freeze({ none: 0, incremental: 2 });
 
-export const retentionPolicy = (env: NodeJS.ProcessEnv = process.env): RetentionPolicy => ({
-    retainPacketTurns: Knob.integer("PLURNK_SERVICE_RETAIN_PACKET_TURNS", -1, env),
-    retainPacketMs: Knob.integer("PLURNK_SERVICE_RETAIN_PACKET_MS", -1, env),
-    retainResponseTurns: Knob.integer("PLURNK_SERVICE_RETAIN_RESPONSE_TURNS", -1, env),
-    retainResponseMs: Knob.integer("PLURNK_SERVICE_RETAIN_RESPONSE_MS", -1, env),
-    intervalMs: Knob.integer("PLURNK_SERVICE_RETENTION_INTERVAL_MS", 0, env),
-    autoVacuum: Knob.choice("PLURNK_SERVICE_AUTO_VACUUM", ["incremental", "none"], env),
-    reclaimMinFreeBytes: Knob.integer("PLURNK_SERVICE_RECLAIM_MIN_FREE_BYTES", 0, env),
-});
+export const retentionPolicy = (env: NodeJS.ProcessEnv = process.env): RetentionPolicy => {
+    const retainStreamBytes = Knob.integer("PLURNK_SERVICE_RETAIN_STREAM_BYTES", -1, env);
+    if (retainStreamBytes === 0) {
+        throw new ConfigurationError(
+            "PLURNK_SERVICE_RETAIN_STREAM_BYTES",
+            "PLURNK_SERVICE_RETAIN_STREAM_BYTES must be -1 or a positive safe integer byte count, got 0.",
+        );
+    }
+    return {
+        retainPacketTurns: Knob.integer("PLURNK_SERVICE_RETAIN_PACKET_TURNS", -1, env),
+        retainPacketMs: Knob.integer("PLURNK_SERVICE_RETAIN_PACKET_MS", -1, env),
+        retainResponseTurns: Knob.integer("PLURNK_SERVICE_RETAIN_RESPONSE_TURNS", -1, env),
+        retainResponseMs: Knob.integer("PLURNK_SERVICE_RETAIN_RESPONSE_MS", -1, env),
+        retainStreamBytes,
+        retainStreamMs: Knob.integer("PLURNK_SERVICE_RETAIN_STREAM_MS", -1, env),
+        streamSegmentBytes: Knob.integer("PLURNK_SERVICE_STREAM_SEGMENT_BYTES", 1, env),
+        intervalMs: Knob.integer("PLURNK_SERVICE_RETENTION_INTERVAL_MS", 0, env),
+        autoVacuum: Knob.choice("PLURNK_SERVICE_AUTO_VACUUM", ["incremental", "none"], env),
+        reclaimMinFreeBytes: Knob.integer("PLURNK_SERVICE_RECLAIM_MIN_FREE_BYTES", 0, env),
+    };
+};
 
 export default class Retention {
     readonly #db: Db;
@@ -60,18 +76,29 @@ export default class Retention {
         return row;
     }
 
-    // Release expired compositions and response bodies before collecting unreferenced content.
+    // Release expired compositions, response bodies, and sealed stream head segments before collecting unreferenced content.
     async run(
         now: number = Date.now(),
-        options: { readonly forceVacuum?: boolean; readonly waitForIdle?: boolean; readonly onCollected?: () => void } = {},
-    ): Promise<{ retiredPackets: number; retiredResponses: number; collectedItems: number; collectedDerivations: number; collectedContents: number; reclaimedPages: number }> {
-        const { retainPacketTurns, retainPacketMs, retainResponseTurns, retainResponseMs } = this.#policy;
+        options: {
+            readonly forceVacuum?: boolean;
+            readonly waitForIdle?: boolean;
+            readonly aggressiveStreamTrim?: boolean;
+            readonly onCollected?: () => void;
+        } = {},
+    ): Promise<{ retiredPackets: number; retiredResponses: number; evictedStreamSegments: number; collectedItems: number; collectedDerivations: number; collectedContents: number; reclaimedPages: number }> {
+        const { retainPacketTurns, retainPacketMs, retainResponseTurns, retainResponseMs, retainStreamBytes, retainStreamMs } = this.#policy;
         const packets = await this.#db.retention_retire_packets.run({ keep_turns: retainPacketTurns, keep_ms: retainPacketMs, now_ms: now });
         const responses = await this.#db.retention_retire_responses.run({ keep_turns: retainResponseTurns, keep_ms: retainResponseMs, now_ms: now });
+        const streams = await ChannelSegments.rotateByPolicy(this.#db, {
+            maxBytes: options.aggressiveStreamTrim === true ? 0 : retainStreamBytes,
+            maxAgeMs: retainStreamMs,
+            nowMs: now,
+        });
         const collected = await this.collectAndReclaim(options);
         return {
             retiredPackets: packets.changes,
             retiredResponses: responses.changes,
+            evictedStreamSegments: streams.evictedSegments,
             ...collected,
         };
     }

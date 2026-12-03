@@ -34,7 +34,7 @@ SELECT e.scheme AS scheme,
         ELSE json_array('scope', e.authority, substr(ltrim(e.pathname, '/'), 1, instr(ltrim(e.pathname, '/'), '/')))
     END) AS shallow_items
 FROM entries e
-JOIN entry_channels ec ON ec.entry_id = e.id
+JOIN entry_channel_rows ec ON ec.entry_id = e.id
 WHERE e.workspace_id = $workspace_id
 GROUP BY e.scheme
 ORDER BY e.scheme;

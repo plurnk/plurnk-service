@@ -1146,6 +1146,31 @@ export const dispatchRuntimeStreamEvent = (
                 ...(typeof params.turnSeq === "number" ? { turnSeq: params.turnSeq } : {}),
                 ...(typeof params.sequence === "number" ? { sequence: params.sequence } : {}),
             };
+            const hasDirectBoundSession = [...peers].some((peer) =>
+                [...peer.sessions.values()].some(
+                    (session) => session.workspaceId === workspaceId && session.sessionId === sessionId,
+                ),
+            );
+            if (!hasDirectBoundSession || params.passive === true || params.state === "passive") {
+                for (const peer of peers) {
+                    const visited = new Set<BoundSession>();
+                    for (const session of peer.sessions.values()) {
+                        if (visited.has(session)) continue;
+                        visited.add(session);
+                        if (session.workspaceId !== workspaceId) continue;
+                        notifyPeerSession(peer, session.acpSessionId, {
+                            sessionUpdate: "_plurnk_telemetry",
+                            _meta: {
+                                plurnk: {
+                                    workspaceId,
+                                    passiveStream: streamMeta,
+                                },
+                            },
+                        });
+                    }
+                }
+                break;
+            }
             broadcastSessionUpdate(workspaceId, sessionId, (s) => [
                 {
                     sessionId: s.acpSessionId,

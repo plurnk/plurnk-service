@@ -19,7 +19,7 @@ import type { EditBatchReceipt, EditBatchResult, ResolvedEditStatement } from ".
 // Channel streaming-lifecycle state. Metadata, not an engine gate
 // (service SPEC {§channels}).
 export type TerminalChannelState = "closed" | "errored";
-export type ChannelState = "static" | "active" | TerminalChannelState;
+export type ChannelState = "static" | "active" | "passive" | TerminalChannelState;
 
 // Entry write shape. Omitting state selects the consumer's `static` default.
 export interface EntryData {

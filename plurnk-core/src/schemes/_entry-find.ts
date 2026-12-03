@@ -27,6 +27,7 @@ import EntryFts from "./_entry-fts.ts";
 import Results, { type ProblemDetails, type SchemeResultBase } from "../core/results.ts";
 import FileAddress from "../core/FileAddress.ts";
 import ToolResources from "../core/ToolResources.ts";
+import ChannelSegments from "../core/ChannelSegments.ts";
 import { Slicer, type MatchEvidence } from "@plurnk/plurnk-schemes";
 import { resolveSearchCandidates, type SearchCandidateSet } from "./_search-candidate.ts";
 import { pathFolderSummaries, pathScope, pathScopeMatches, type PathScope, type PathFolderSummary } from "./_path-scope.ts";
@@ -268,7 +269,32 @@ type FindScope = {
 };
 
 // {§find-result-projection} A candidate row retains the selected workspace and literal authority.
-type Candidate = { entry_id: number; authority: string; pathname: string; channel: string; deep_hash: string | null; content?: string; mimetype?: string };
+type Candidate = {
+    entry_id: number;
+    authority: string;
+    pathname: string;
+    channel: string;
+    deep_hash: string | null;
+    segmented?: 0 | 1;
+    first_line?: number;
+    lines?: number;
+    content?: string | null;
+    mimetype?: string;
+};
+
+const shiftRegionLines = (region: TextRegion | undefined, delta: number): TextRegion | undefined =>
+    region === undefined || delta === 0
+        ? region
+        : { ...region, startLine: region.startLine + delta, endLine: region.endLine + delta };
+
+const shiftMatchEvidence = (evidence: MatchEvidence, delta: number): MatchEvidence =>
+    delta === 0
+        ? evidence
+        : {
+            ...evidence,
+            ...(evidence.region === undefined ? {} : { region: shiftRegionLines(evidence.region, delta)! }),
+            ...(evidence.enclosingRegion === undefined ? {} : { enclosingRegion: shiftRegionLines(evidence.enclosingRegion, delta)! }),
+        };
 
 type SymbolDefSpan = {
     readonly defId: number;
@@ -511,7 +537,7 @@ export default class EntryFind {
         candidates = candidates.filter((candidate) => pathScopeMatches(authorityScope, candidate.authority));
         if (address.visible !== undefined) {
             candidates = (await Promise.all(candidates.map(async (candidate) => ({
-                candidate: candidate.content !== undefined && (candidate.pathname.endsWith(".md") || candidate.pathname.endsWith(".json"))
+                candidate: typeof candidate.content === "string" && (candidate.pathname.endsWith(".md") || candidate.pathname.endsWith(".json"))
                     ? {
                         ...candidate,
                         content: await ToolResources.filterDocumentForVisibleTools(candidate.pathname, candidate.content, address.visible!),
@@ -623,6 +649,7 @@ export default class EntryFind {
         const { candidates, ambientKeys, channelOf } = selection;
         let matches: Match[];
         if (statement.matcher !== null && statement.matcher.dialect === "fts") {
+            const shiftByPathname = new Map(candidates.map((c) => [c.pathname, (c.first_line ?? 1) - 1]));
             const candidateSet = resolveSearchCandidates(
                 candidates.map(({ pathname, deep_hash }) => ({ key: pathname, deepHash: deep_hash })),
             );
@@ -631,7 +658,13 @@ export default class EntryFind {
                 ctx.db, candidateSet.candidates, statement.matcher.raw.slice(1), ctx.signal,
             );
             if (ranked.status !== 200) return { status: ranked.status, matches: [], problem: ranked.problem };
-            matches = ranked.matches.map(({ key, matches: locations }) => ({ pathname: key, matches: locations }));
+            matches = ranked.matches.map(({ key, matches: locations }) => {
+                const shift = shiftByPathname.get(key) ?? 0;
+                return {
+                    pathname: key,
+                    matches: shift === 0 ? locations : locations.map((loc) => shiftMatchEvidence(loc, shift)),
+                };
+            });
         } else if (statement.matcher === null) {
             matches = [...candidates.map((c) => ({ pathname: c.pathname, matches: [] })), ...ambientKeys.map((pathname) => ({ pathname, matches: [] }))];
         } else if (statement.matcher.dialect === "graph") {
@@ -772,15 +805,24 @@ export default class EntryFind {
         // bytes a DB entry keeps base64 in its content. It is never handed to the text matcher, so its
         // bytes cannot poison a text search; a binary channel with neither source has nothing to search.
         const contentBytes = new Map<string, ByteSource>();
+        const shiftByPathname = new Map<string, number>();
         for (const c of candidates) {
-            if (c.content === undefined || c.mimetype === undefined) throw new Error("EntryFind.#matchContent: content candidate is incomplete");
+            if (c.mimetype === undefined) throw new Error("EntryFind.#matchContent: content candidate is incomplete");
+            const resolvedContent = c.segmented === 1
+                ? await ChannelSegments.readRetainedContent(ctx.db, c.entry_id, c.channel)
+                : c.content;
+            if (resolvedContent === undefined || resolvedContent === null) {
+                throw new Error("EntryFind.#matchContent: content candidate is incomplete");
+            }
+            const shift = c.segmented === 1 ? (c.first_line ?? 1) - 1 : 0;
+            if (shift > 0) shiftByPathname.set(c.pathname, shift);
             if (await MimetypeBinary.isBinaryMimetype(c.mimetype, mimetypes)) {
                 if (effectiveBytes !== undefined) byteCandidates.push(c.pathname);
-                else if (c.content !== "") {
+                else if (resolvedContent !== "") {
                     byteCandidates.push(c.pathname);
-                    contentBytes.set(c.pathname, EntryCrud.contentByteSource(c.content));
+                    contentBytes.set(c.pathname, EntryCrud.contentByteSource(resolvedContent));
                 }
-            } else textCandidates.push({ key: c.pathname, content: c.content, mimetype: c.mimetype });
+            } else textCandidates.push({ key: c.pathname, content: resolvedContent, mimetype: c.mimetype });
         }
         // {§membership-auto-add} — a candidate's text is matched from disk; a match admits it, and the
         // selection runs again over members, so an unadmitted candidate never shows its content.
@@ -813,10 +855,13 @@ export default class EntryFind {
             problem: bytesMatched.problem,
         };
         return [
-            ...r.matches.map((match) => ({
-                pathname: match.key,
-                matches: match.matches.map((evidence) => ({ channel: channelOf(match.key), ...evidence })),
-            })),
+            ...r.matches.map((match) => {
+                const shift = shiftByPathname.get(match.key) ?? 0;
+                return {
+                    pathname: match.key,
+                    matches: match.matches.map((evidence) => shiftMatchEvidence({ channel: channelOf(match.key), ...evidence }, shift)),
+                };
+            }),
             ...bytesMatched.matches,
         ];
     }
@@ -974,18 +1019,18 @@ export default class EntryFind {
         // Exact FIND consumes the same selected canonical producer as exact
         // READ. Query projection remains core-owned, while the durable selected-
         // channel outcome survives cold and warm acquisition identically.
-        const stored = await EntryCrud.readEntry(
+        const stored = await EntryCrud.readEntryMeta(
             { authority, pathname: address.pathname },
             ctx,
             scheme,
         );
-        if (stored.status !== 200 || stored.entry === null) {
+        if (stored.status !== 200 || stored.entryId === null) {
             throw new Error(
                 `EntryFind projected exact entry ${address.pathname} but could not read its canonical representation.`,
             );
         }
         if (match.channel === undefined) throw new Error("FIND selection succeeded without a selected channel");
-        const producerResult = stored.entry.channels[match.channel]?.producerResult;
+        const producerResult = stored.channels[match.channel]?.producerResult;
         return producerResult === undefined
             ? projected
             : Results.assert({

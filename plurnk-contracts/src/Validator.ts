@@ -15,12 +15,13 @@ import operationResultSchema from "../schema/OperationResult.json" with { type: 
 import entryReadResultSchema from "../schema/EntryReadResult.json" with { type: "json" };
 import clientEntryWriteResultSchema from "../schema/ClientEntryWriteResult.json" with { type: "json" };
 import clientEntryFindResultSchema from "../schema/ClientEntryFindResult.json" with { type: "json" };
+import passiveStreamResultSchema from "../schema/PassiveStreamResult.json" with { type: "json" };
 import textRegionSchema from "../schema/TextRegion.json" with { type: "json" };
 import rangeExtentSchema from "../schema/RangeExtent.json" with { type: "json" };
 import proposalProjectionSchema from "../schema/ProposalProjection.json" with { type: "json" };
 import proposalDispositionSchema from "../schema/ProposalDisposition.json" with { type: "json" };
 import sessionOwnerSchema from "../schema/SessionOwner.json" with { type: "json" };
-import type { SessionOwner, RollbackReport, AcpDiscovery, ClientDisplayCapabilities, ClientEntryFindResult, ClientEntryWriteResult, ClientInteractionProjection, ClientInteractionRequest, ClientInteractionResolution, ConfigListQuery, ConfigListResult, ConfigMutationResult, DaemonNotificationEnvelope, EntryReadResult, FunctionalityDiscoverResult, FunctionalityListQuery, FunctionalityListResult, FunctionalityMutationResult, HttpModuleSurface, McpOAuth, McpServerDefinition, ModelCatalogPage, ModelCatalogQuery, ModelProvidersResult, ModelReadiness, ModelRoute, Notice, OperationResult, ProblemDetails, ProblemProjection, ProposalProjection, RangeExtent, Effort, ServiceQuiescence, ServiceStorageReclaimResult, ServiceStorageStatus, SkillDefinition, TextRegion, JsonSchema, ParsedPath, PlurnkStatement, WorkspaceFileDeleteResult, WorkspaceFileMoveResult, WorkspaceFileReadResult, WorkspaceFileRevision, WorkspaceFilesListResult, WorkspaceFileUntrackResult, WorkspaceFileWriteResult } from "./types.generated.ts";
+import type { SessionOwner, RollbackReport, AcpDiscovery, ClientDisplayCapabilities, ClientEntryFindResult, ClientEntryWriteResult, ClientInteractionProjection, ClientInteractionRequest, ClientInteractionResolution, ConfigListQuery, ConfigListResult, ConfigMutationResult, DaemonNotificationEnvelope, EntryReadResult, FunctionalityDiscoverResult, FunctionalityListQuery, FunctionalityListResult, FunctionalityMutationResult, HttpModuleSurface, McpOAuth, McpServerDefinition, ModelCatalogPage, ModelCatalogQuery, ModelProvidersResult, ModelReadiness, ModelRoute, Notice, OperationResult, PassiveStreamResult, ProblemDetails, ProblemProjection, ProposalProjection, RangeExtent, Effort, ServiceQuiescence, ServiceStorageReclaimResult, ServiceStorageStatus, SkillDefinition, TextRegion, JsonSchema, ParsedPath, PlurnkStatement, WorkspaceFileDeleteResult, WorkspaceFileMoveResult, WorkspaceFileReadResult, WorkspaceFileRevision, WorkspaceFilesListResult, WorkspaceFileUntrackResult, WorkspaceFileWriteResult } from "./types.generated.ts";
 import workspaceFileRevisionSchema from "../schema/WorkspaceFileRevision.json" with { type: "json" };
 import workspaceFilesListResultSchema from "../schema/WorkspaceFilesListResult.json" with { type: "json" };
 import workspaceFileReadResultSchema from "../schema/WorkspaceFileReadResult.json" with { type: "json" };
@@ -96,6 +97,7 @@ export default class Validator {
         entryReadResultSchema,
         clientEntryWriteResultSchema,
         clientEntryFindResultSchema,
+        passiveStreamResultSchema,
         functionalityCandidateSchema,
         functionalityProvenanceSchema,
         functionalityDefinitionStateSchema,
@@ -310,6 +312,10 @@ export default class Validator {
 
     static assertClientEntryFindResult(value: unknown): ClientEntryFindResult {
         return Validator.#assert<ClientEntryFindResult>(clientEntryFindResultSchema, "ClientEntryFindResult", value);
+    }
+
+    static assertPassiveStreamResult(value: unknown): PassiveStreamResult {
+        return Validator.#assert<PassiveStreamResult>(passiveStreamResultSchema, "PassiveStreamResult", value);
     }
 
     static assertTextRegion(value: unknown): TextRegion {

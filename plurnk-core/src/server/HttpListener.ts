@@ -26,13 +26,12 @@ export default class HttpListener implements HttpHost {
     static readonly #PROBE_PATHS = new Set(["/health", "/healthz", "/quiescence", "/storage"]);
 
     static #isPassiveObserver(method: string, url: URL): boolean {
-        if (method !== "GET" && method !== "HEAD") return false;
         const { pathname } = url;
-        if (
-            pathname !== "/acp"
-            && pathname !== "/notifications"
-            && !pathname.startsWith("/notifications/")
-        ) {
+        if (pathname === "/acp") {
+            if (method !== "GET" && method !== "HEAD" && method !== "POST" && method !== "DELETE") return false;
+        } else if (pathname === "/notifications" || pathname.startsWith("/notifications/")) {
+            if (method !== "GET" && method !== "HEAD") return false;
+        } else {
             return false;
         }
         const values = url.searchParams.getAll("passive");

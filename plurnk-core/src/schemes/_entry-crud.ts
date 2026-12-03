@@ -15,11 +15,30 @@ import type { Mimetypes } from "@plurnk/plurnk-mimetypes/runtime";
 import MimetypeBinary from "../content/mimetype-binary.ts";
 import FileAddress from "../core/FileAddress.ts";
 import ChannelWrite from "../core/ChannelWrite.ts";
-import { STORAGE_MAXIMUM_BYTES, sqliteCharacterCount } from "../core/file-materialization.ts";
+import { isSqliteTooBig } from "../core/file-materialization.ts";
 
 
 export interface ReadEntryResult extends SchemeResultBase {
     entry: StoredEntryData | null;
+    readonly fileRevision?: string;
+}
+
+export interface StoredChannelMeta {
+    readonly segmented: 0 | 1;
+    readonly firstLine: number;
+    readonly lines: number;
+    readonly retainedBytes: number;
+    readonly content: string | null;
+    readonly mimetype: string;
+    readonly weight: number;
+    readonly state: ChannelState;
+    readonly producerResult?: ChannelProducerResult;
+}
+
+export interface ReadEntryMetaResult extends SchemeResultBase {
+    readonly entryId: number | null;
+    readonly channels: Readonly<Record<string, StoredChannelMeta>>;
+    readonly attributes?: Readonly<Record<string, unknown>>;
     readonly fileRevision?: string;
 }
 
@@ -135,6 +154,73 @@ export default class EntryCrud {
         };
     }
 
+    static async readEntryMeta(coordinate: EntryCoordinate, ctx: PlurnkSchemeContext, scheme: string): Promise<ReadEntryMetaResult> {
+        const { db, workspaceId } = ctx;
+        const { authority, pathname } = coordinate;
+        const rows = await db.crud_read_entry_meta.all<{
+            id: number;
+            attributes: string;
+            synced_sig: string | null;
+            name: string | null;
+            segmented: 0 | 1 | null;
+            first_line: number | null;
+            lines: number | null;
+            retained_bytes: number | null;
+            content: string | null;
+            mimetype: string | null;
+            weight: number | null;
+            state: ChannelState | null;
+            producer_result: string | null;
+        }>({ workspace_id: workspaceId, scheme, authority, pathname });
+        const entry = rows[0];
+        if (entry === undefined) {
+            const target = entryAddress(scheme, authority, pathname, scheme === "file" ? await FileAddress.projectRoot(ctx) : null);
+            const extensions = missExtensions(scheme, target);
+            const execRecovery = scheme === "exec" && extensions.recovery === undefined
+                ? await EntryCrud.execNearMiss(ctx, pathname)
+                : undefined;
+            return Results.failure(
+                `scheme:${scheme}`,
+                "entry-not-found",
+                404,
+                missDetail(scheme, target),
+                { entryId: null, channels: {} },
+                execRecovery === undefined ? extensions : { ...extensions, recovery: execRecovery },
+            );
+        }
+
+        const channels: Record<string, StoredChannelMeta> = {};
+        for (const row of rows) {
+            if (row.name === null || row.mimetype === null || row.state === null) continue;
+            channels[row.name] = {
+                segmented: row.segmented ?? 0,
+                firstLine: row.first_line ?? 1,
+                lines: row.lines ?? 0,
+                retainedBytes: row.retained_bytes ?? 0,
+                content: row.content,
+                mimetype: row.mimetype,
+                weight: row.weight ?? 0,
+                state: row.state,
+                ...(row.producer_result === null
+                    ? {}
+                    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- {§db-migrations}: a stored result is parsed, not re-asserted
+                    : { producerResult: JSON.parse(row.producer_result) as ChannelProducerResult }),
+            };
+        }
+
+        const attributes: unknown = JSON.parse(entry.attributes);
+        if (!isRecord(attributes)) {
+            throw new TypeError(`Entry ${entry.id} contains invalid attributes.`);
+        }
+        return {
+            status: 200,
+            entryId: entry.id,
+            ...(scheme === "file" && entry.synced_sig !== null ? { fileRevision: entry.synced_sig } : {}),
+            channels,
+            ...(Object.keys(attributes).length === 0 ? {} : { attributes }),
+        };
+    }
+
     static async writeEntry(coordinate: EntryCoordinate, entry: EntryData, ctx: PlurnkSchemeContext, scheme: string, representation: { defaultChannel?: string; output?: boolean; createOnly?: boolean; syncedSig?: string } = {}): Promise<WriteEntryResult> {
         const { db, workspaceId, weigh } = ctx;
         const { authority, pathname } = coordinate;
@@ -153,36 +239,32 @@ export default class EntryCrud {
                     ? Buffer.from(data.bytes).toString("base64")
                     : new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(data.bytes),
         })));
-        for (const { name, content } of channels) {
-            if (content.length <= STORAGE_MAXIMUM_BYTES) continue;
-            const observedCharacters = sqliteCharacterCount(content);
-            if (observedCharacters > STORAGE_MAXIMUM_BYTES) {
+        let published: { id: number; created: 0 | 1 } | undefined;
+        try {
+            published = await db.crud_publish_entry.get<{ id: number; created: 0 | 1 }>({
+                workspace_id: workspaceId, scheme, authority, pathname,
+                attributes: entry.attributes === undefined ? null : JSON.stringify(entry.attributes),
+                default_channel: defaultChannel, output,
+                synced_sig: representation.syncedSig ?? null,
+                create_only: representation.createOnly === true ? 1 : 0,
+                channels: JSON.stringify(Object.fromEntries(channels.map(({ name, data, content, producerResult }) => [name, {
+                    content, mimetype: data.mimetype, weight: weigh(content), content_hash: contentHash(content),
+                    state: data.state ?? "static", producer_result: producerResult,
+                }]))),
+            });
+        } catch (error) {
+            if (isSqliteTooBig(error)) {
                 return Results.failure(
                     `scheme:${scheme}`,
                     "entry-content-limit",
                     413,
-                    `Channel #${name} content is ${observedCharacters} characters and exceeds the ${STORAGE_MAXIMUM_BYTES}-character storage limit.`,
+                    "Entry channel content exceeds SQLite's maximum row size.",
                     { created: false, entryId: null },
-                    {
-                        channel: name,
-                        maximumCharacters: STORAGE_MAXIMUM_BYTES,
-                        observedCharacters,
-                        retryable: false,
-                    },
+                    { retryable: false },
                 );
             }
+            throw error;
         }
-        const published = await db.crud_publish_entry.get<{ id: number; created: 0 | 1 }>({
-            workspace_id: workspaceId, scheme, authority, pathname,
-            attributes: entry.attributes === undefined ? null : JSON.stringify(entry.attributes),
-            default_channel: defaultChannel, output,
-            synced_sig: representation.syncedSig ?? null,
-            create_only: representation.createOnly === true ? 1 : 0,
-            channels: JSON.stringify(Object.fromEntries(channels.map(({ name, data, content, producerResult }) => [name, {
-                content, mimetype: data.mimetype, weight: weigh(content), content_hash: contentHash(content),
-                state: data.state ?? "static", producer_result: producerResult,
-            }]))),
-        });
         if (published === undefined) {
             if (representation.createOnly === true) return Results.failure(
                 `scheme:${scheme}`, "entry-exists", 409,

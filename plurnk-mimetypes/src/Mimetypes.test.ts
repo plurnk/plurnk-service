@@ -240,6 +240,9 @@ describe("{§mimetype-binary-input} bounded readable projections", () => {
                     && error.maximumBytes === 3
                     && error.observedBytes === 4,
             );
+            process.env.PLURNK_MIMETYPES_BINARY_INPUT_MAX_BYTES = "-1";
+            const unbounded = await mimetypes.projectReadable({ path: file });
+            assert.equal(unbounded?.content, "projected 4 bytes");
         } finally {
             await fs.rm(root, { recursive: true, force: true });
             if (prior === undefined) delete process.env.PLURNK_MIMETYPES_BINARY_INPUT_MAX_BYTES;

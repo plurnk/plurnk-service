@@ -21,6 +21,8 @@ import {
 import { isRecord, type ParsedPath } from "@plurnk/plurnk-contracts";
 import type { SchemeManifest } from "./scheme-types.ts";
 import ExecOutputScheme from "../schemes/ExecOutputScheme.ts";
+import PassiveStreamScheme from "../schemes/PassiveStreamScheme.ts";
+import PassiveStreams from "./PassiveStreams.ts";
 import type ExecutorRegistry from "./ExecutorRegistry.ts";
 import type { RuntimeNamespaceOwner } from "./ExecutorRegistry.ts";
 import type { Executor } from "@plurnk/plurnk-execs";
@@ -121,6 +123,20 @@ export default class SchemeRegistry {
         if (this.#coreServices === undefined) throw new Error("Stored output requires bound core services.");
         handler.bindCore(this.#coreServices);
         return handler;
+    }
+
+    passiveStreamResource(manifest: SchemeManifest): PassiveStreamScheme {
+        const handler = new PassiveStreamScheme(manifest);
+        if (this.#coreServices === undefined) throw new Error("Passive stream resource requires bound core services.");
+        handler.bindCore(this.#coreServices);
+        return handler;
+    }
+
+    allowsPassiveStreamScheme(name: string, _workspaceId?: number): boolean {
+        if (PassiveStreams.isReservedNonPassiveScheme(name)) return false;
+        const claim = this.#claims.get(name);
+        if (claim !== undefined && !claim.key.startsWith("module-runtime:")) return false;
+        return true;
     }
 
     register(name: string, handler: RegisteredScheme): void {

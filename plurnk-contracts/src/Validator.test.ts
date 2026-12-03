@@ -885,6 +885,42 @@ test("{§text-region} ClientEntryWriteResult and ClientEntryFindResult validate 
         () => Validator.assertClientEntryFindResult({ ...findRes, items: [{ uri: "", mimetype: null, weight: 0, channels: [] }] }),
         /invalid ClientEntryFindResult/,
     );
+
+    const passiveRead = {
+        status: 200 as const,
+        entry: {
+            entryId: 9,
+            target: "telegram:///chats/1/messages.jsonl",
+            channels: {
+                body: {
+                    content: "{\"text\":\"hi\"}\n",
+                    contentOffset: 0,
+                    contentLength: 14,
+                    mimetype: "application/jsonl",
+                    weight: 7,
+                    state: "passive" as const,
+                },
+            },
+        },
+    };
+    assert.equal(Validator.assertEntryReadResult(passiveRead), passiveRead);
+
+    const streamRes = {
+        entryId: 9,
+        target: "telegram:///chats/1/messages.jsonl",
+        channel: "body",
+        mimetype: "application/jsonl",
+        state: "passive" as const,
+        firstLine: 1,
+        lines: 1,
+        retainedBytes: 14,
+        created: true,
+    };
+    assert.equal(Validator.assertPassiveStreamResult(streamRes), streamRes);
+    assert.throws(
+        () => Validator.assertPassiveStreamResult({ ...streamRes, state: "active" }),
+        /invalid PassiveStreamResult/,
+    );
 });
 
 test("{§text-region} assertPlurnkStatement returns the statement its schema accepts and refuses the rest", () => {

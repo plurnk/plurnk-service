@@ -35,7 +35,7 @@ import Results, { OperationFailureError } from "./results.ts";
 import LogBody from "./LogBody.ts";
 import LogEntryProjection from "./LogEntryProjection.ts";
 import LogWriter from "./LogWriter.ts";
-import { STORAGE_MAXIMUM_BYTES, sqliteCharacterCount } from "./file-materialization.ts";
+import { isSqliteTooBig } from "./file-materialization.ts";
 import type ClientInteractions from "./ClientInteractions.ts";
 import type EntryAddressBinding from "./EntryAddressBinding.ts";
 import GracefulGateSuspendError from "./GracefulGateSuspendError.ts";
@@ -1136,18 +1136,7 @@ export default class ProposalLifecycle {
         if (result.problem?.instance === undefined) Results.attachInstance(result, `log:///${pathname}`);
         const { attrs: _wireAttrs, ...wireResult } = result;
         let rx = JSON.stringify(wireResult);
-        if (rx.length > STORAGE_MAXIMUM_BYTES) {
-            const observedCharacters = sqliteCharacterCount(rx);
-            if (observedCharacters > STORAGE_MAXIMUM_BYTES) {
-                result = LogWriter.payloadLimitFailure(observedCharacters);
-                Results.attachInstance(result, `log:///${pathname}`);
-                rx = JSON.stringify(result);
-                state = "failed";
-                status = 413;
-                outcome = "apply_failed";
-            }
-        }
-        const weight = LogBody.weight({
+        let weight = LogBody.weight({
             op: coordinate.op,
             attrs: coordinate.attrs,
             tx: coordinate.tx,
@@ -1155,9 +1144,30 @@ export default class ProposalLifecycle {
             mimetypeTx: coordinate.mimetype_tx,
             mimetypeRx: coordinate.mimetype_rx,
         }, this.#weighContent);
-        await this.#db.engine_resolve_log_entry.run({
-            id: logEntryId, state, outcome, status_rx: status, rx, weight,
-        });
+        try {
+            await this.#db.engine_resolve_log_entry.run({
+                id: logEntryId, state, outcome, status_rx: status, rx, weight,
+            });
+        } catch (error) {
+            if (!isSqliteTooBig(error)) throw error;
+            result = LogWriter.payloadLimitFailure(Buffer.byteLength(rx, "utf8"));
+            Results.attachInstance(result, `log:///${pathname}`);
+            rx = JSON.stringify(result);
+            state = "failed";
+            status = 413;
+            outcome = "apply_failed";
+            weight = LogBody.weight({
+                op: coordinate.op,
+                attrs: coordinate.attrs,
+                tx: coordinate.tx,
+                rx,
+                mimetypeTx: coordinate.mimetype_tx,
+                mimetypeRx: coordinate.mimetype_rx,
+            }, this.#weighContent);
+            await this.#db.engine_resolve_log_entry.run({
+                id: logEntryId, state, outcome, status_rx: status, rx, weight,
+            });
+        }
         return result;
     }
 }

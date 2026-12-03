@@ -2,6 +2,7 @@ import type { ParsedPath } from "@plurnk/plurnk-contracts";
 import { Manifest, type SchemeHandler, type SchemeManifest } from "@plurnk/plurnk-schemes";
 import ExecutionOutputs from "./ExecutionOutputs.ts";
 import ExecOutputScheme from "../schemes/ExecOutputScheme.ts";
+import PassiveStreams from "./PassiveStreams.ts";
 import type SchemeRegistry from "./SchemeRegistry.ts";
 import type { PlurnkSchemeContext } from "./scheme-types.ts";
 import { schemeNameOf } from "./plurnk-uri.ts";
@@ -56,6 +57,12 @@ export default class ResourceBindings {
             const manifest = await ExecutionOutputs.manifest(this.#ctx.db, this.#ctx.workspaceId, target);
             if (manifest !== null && manifest.defaultChannel !== "") {
                 return { handler: handler ?? this.#schemes.outputResource(manifest), manifest };
+            }
+        }
+        if (handler === undefined) {
+            const manifest = await PassiveStreams.manifest(this.#ctx.db, this.#ctx.workspaceId, target);
+            if (manifest !== null) {
+                return { handler: this.#schemes.passiveStreamResource(manifest), manifest };
             }
         }
         return handler === undefined ? undefined : { handler, manifest: Manifest.of(handler, scheme) };

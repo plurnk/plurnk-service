@@ -96,7 +96,7 @@ export default class ReadProjector {
         const contentDelivered = isStream && typeof projected.content === "string" && projected.content.length > 0;
         const liveness = source === undefined || source.state === "static"
             ? {}
-            : { terminal: source.state !== "active" };
+            : { terminal: source.state !== "active" && source.state !== "passive" };
         return producerResult === undefined || (producerResult.status >= 400 && contentDelivered)
             ? { ...projected, ...liveness }
             : Results.assertReadResult({ ...producerResult, ...projected, ...liveness, status: producerResult.status });
@@ -212,7 +212,7 @@ export default class ReadProjector {
             const size = await bytes.size();
             if (size !== null) {
                 const maximumBytes = binaryInputMaximum();
-                if (size > maximumBytes) throw new MimetypeInputLimitError({ mimetype: mimetype, maximumBytes, observedBytes: size });
+                if (maximumBytes >= 0 && size > maximumBytes) throw new MimetypeInputLimitError({ mimetype: mimetype, maximumBytes, observedBytes: size });
                 content = Buffer.from(await bytes.read(1, size));
                 const snapshot = content;
                 bytes = { size: async () => snapshot.byteLength, read: async (start, end) => snapshot.subarray(start - 1, end) };

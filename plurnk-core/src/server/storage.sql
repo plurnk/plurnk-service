@@ -28,10 +28,10 @@ SELECT
     ) AS updated_at,
     (
         COALESCE((
-            SELECT SUM(length(CAST(ec.buffer AS BLOB)))
+            SELECT SUM(ec.retained_bytes)
             FROM entries e
             JOIN entry_channel_rows ec ON ec.entry_id = e.id
-            WHERE e.workspace_id = w.id AND ec.buffer IS NOT NULL
+            WHERE e.workspace_id = w.id AND ec.segmented = 1
         ), 0)
         + COALESCE((
             SELECT SUM(length(CAST(c.content AS BLOB)))
@@ -109,13 +109,13 @@ SELECT
     ) AS db_bytes,
     (
         COALESCE((
-            SELECT SUM(length(CAST(ec.buffer AS BLOB)))
+            SELECT SUM(ec.retained_bytes)
             FROM entries e
             JOIN entry_channel_rows ec ON ec.entry_id = e.id
             WHERE e.workspace_id = w.id
               AND e.scheme IN ('workspace', 'session')
               AND e.pathname <> ''
-              AND ec.buffer IS NOT NULL
+              AND ec.segmented = 1
         ), 0)
         + COALESCE((
             SELECT SUM(length(CAST(c.content AS BLOB)))
@@ -220,12 +220,12 @@ ORDER BY w.id ASC;
 SELECT
     (
         COALESCE((
-            SELECT SUM(length(CAST(ec.buffer AS BLOB)))
+            SELECT SUM(ec.retained_bytes)
             FROM entries e
             JOIN entry_channel_rows ec ON ec.entry_id = e.id
             WHERE e.scheme IN ('workspace', 'session')
               AND e.pathname <> ''
-              AND ec.buffer IS NOT NULL
+              AND ec.segmented = 1
         ), 0)
         + COALESCE((
             SELECT SUM(length(CAST(c.content AS BLOB)))
@@ -300,9 +300,9 @@ SELECT
     e.updated_at,
     (
         COALESCE((
-            SELECT SUM(length(CAST(ec.buffer AS BLOB)))
+            SELECT SUM(ec.retained_bytes)
             FROM entry_channel_rows ec
-            WHERE ec.entry_id = e.id AND ec.buffer IS NOT NULL
+            WHERE ec.entry_id = e.id AND ec.segmented = 1
         ), 0)
         + COALESCE((
             SELECT SUM(length(CAST(c.content AS BLOB)))

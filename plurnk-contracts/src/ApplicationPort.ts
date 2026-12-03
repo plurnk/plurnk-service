@@ -5,6 +5,7 @@ import type {
     ClientEntryWriteResult,
     FunctionalityPreparationActivity,
     HttpModuleSurface,
+    PassiveStreamResult,
     ProviderAccounting,
     RollbackReport,
     ServiceQuiescence,
@@ -354,6 +355,20 @@ export interface ApplicationPort extends HttpHost {
         readonly pattern?: string;
         readonly limit?: number;
     }): Promise<ClientEntryFindResult>;
+    /** {§stream} {§methods} Idempotently append or replace content on an external producer passive stream under `<scheme>://` without waking sessions or resetting daemon quiescence. */
+    appendPassiveStream?(args: {
+        readonly workspaceId: number;
+        readonly sessionId?: number;
+        readonly target: string;
+        readonly content: string;
+        readonly mode?: "append" | "replace";
+        readonly mimetype?: string;
+    }): Promise<PassiveStreamResult>;
+    /** {§stream} {§methods} Close an external producer passive stream under `<scheme>://` while retaining its stored segments for reading. */
+    closePassiveStream?(args: {
+        readonly workspaceId: number;
+        readonly target: string;
+    }): Promise<PassiveStreamResult>;
     forkSession(args: {
         readonly workspaceId: number;
         readonly sessionId: number;

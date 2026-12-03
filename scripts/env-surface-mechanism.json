@@ -5,7 +5,6 @@
     "plurnk-core/src/core/attachments.ts:AUDIO_TOKENS_PER_SECOND": "a stable curation unit by design: persisted weights depend on it, and calibration adjusts capacity instead",
     "plurnk-core/src/core/attachments.ts:PDF_BYTES_PER_TOKEN": "a stable curation unit by design: persisted weights depend on it, and calibration adjusts capacity instead",
     "plurnk-core/src/core/attachments.ts:PDF_TOKENS_PER_PAGE": "a stable curation unit by design: persisted weights depend on it, and calibration adjusts capacity instead",
-    "plurnk-core/src/core/file-materialization.ts:STORAGE_MAXIMUM_BYTES": "the schema's CHECK on a channel body; the bound on what PLURNK_SERVICE_FILE_MATERIALIZE_MAX_BYTES may say",
     "plurnk-core/src/core/MembershipMaterialization.ts:SETTLED_STAT_LIMIT": "per-database LRU bound on transient file-stat caches evicted on workspace cooling",
     "plurnk-core/src/launch/Launch.ts:LOG_POLL_MS": "how often a shared daemon's log is re-read for the readiness line; how long readiness may take is the caller's readyTimeoutMs",
     "plurnk-core/src/service.ts:STOP_POLL_MS": "how often `stop` looks for the signalled process to be gone; how long that may take is the service's own PLURNK_SERVICE_STOP_TIMEOUT_MS",

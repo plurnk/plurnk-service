@@ -147,6 +147,20 @@ const catalogEntry = (content: string, kind: string): EntryData => ({
     attributes: { kind },
 });
 
+export interface PassiveStreamSink {
+    readonly append: (args: {
+        readonly workspaceId: number;
+        readonly target: string;
+        readonly content: string;
+        readonly mimetype?: string;
+        readonly mode?: "append" | "replace";
+    }) => Promise<unknown>;
+    readonly close: (args: {
+        readonly workspaceId: number;
+        readonly target: string;
+    }) => Promise<unknown>;
+}
+
 interface ResourceStreamWatcher {
     readonly uri: string;
     readonly root: string;
@@ -155,13 +169,24 @@ interface ResourceStreamWatcher {
     readonly subscription: StreamSubscription;
 }
 
+interface PassiveResourceWatcher {
+    readonly uri: string;
+    readonly root: string;
+    readonly workspaceId: number;
+    readonly target: string;
+    readonly entries: EntryCaps;
+    readonly meta: Readonly<Record<string, unknown>> | undefined;
+}
+
 export default class McpResources {
     readonly #server: string;
     readonly #connection: ServerConnection;
     readonly #catalog: ServerCatalog;
     readonly #resolveCallerMeta: ((workspaceId: number, sessionId: number) => Promise<Readonly<Record<string, unknown>> | undefined>) | undefined;
     readonly #openStreams: boolean;
+    readonly #passiveStreams: PassiveStreamSink | undefined;
     readonly #resourceStreams = new Map<string, ResourceStreamWatcher>();
+    readonly #passiveWatchers = new Map<string, PassiveResourceWatcher>();
 
     constructor(
         server: string,
@@ -170,17 +195,22 @@ export default class McpResources {
         resolveCallerMeta?: (workspaceId: number, sessionId: number) => Promise<Readonly<Record<string, unknown>> | undefined>,
         openStreams = true,
         previous?: McpResources,
+        passiveStreams?: PassiveStreamSink,
     ) {
         this.#server = server;
         this.#connection = connection;
         this.#catalog = catalog;
         this.#resolveCallerMeta = resolveCallerMeta;
         this.#openStreams = openStreams;
+        this.#passiveStreams = passiveStreams;
         if (previous !== undefined) {
             for (const [uri, watcher] of previous.#resourceStreams) {
                 if (!watcher.subscription.aborted) {
                     this.#resourceStreams.set(uri, watcher);
                 }
+            }
+            for (const [uri, watcher] of previous.#passiveWatchers) {
+                this.#passiveWatchers.set(uri, watcher);
             }
         }
     }
@@ -207,38 +237,105 @@ export default class McpResources {
 
     async notifyResourceUpdated(uri: string): Promise<void> {
         const watcher = this.#resourceStreams.get(uri);
-        if (watcher === undefined || watcher.subscription.aborted) return;
-        this.#resourceStreams.delete(uri);
+        if (watcher !== undefined && !watcher.subscription.aborted) {
+            this.#resourceStreams.delete(uri);
+            try {
+                const updated = await this.#connection.readResource(
+                    uri,
+                    watcher.subscription,
+                    undefined,
+                    watcher.meta,
+                );
+                if (watcher.subscription.aborted) return;
+                await this.#writeResourceResult(watcher.root, updated, watcher.entries);
+                if (watcher.subscription.aborted) return;
+                await watcher.subscription.close({ status: 200 }, "resource updated");
+            } catch (error) {
+                if (watcher.subscription.aborted) return;
+                await watcher.subscription.close(
+                    Results.failure(
+                        "scheme:mcp",
+                        "resource-update-failed",
+                        502,
+                        "MCP resource update read failed.",
+                        {},
+                        {
+                            server: this.#server,
+                            stage: "mcp-resource",
+                            diagnostic: diagnostic(error),
+                            retryable: true,
+                        },
+                    ),
+                    "resource update failed",
+                ).catch(() => undefined);
+            }
+            return;
+        }
+
+        const passive = this.#passiveWatchers.get(uri);
+        if (passive === undefined) return;
         try {
             const updated = await this.#connection.readResource(
                 uri,
-                watcher.subscription,
                 undefined,
-                watcher.meta,
+                undefined,
+                passive.meta,
             );
-            if (watcher.subscription.aborted) return;
-            await this.#writeResourceResult(watcher.root, updated, watcher.entries);
-            if (watcher.subscription.aborted) return;
-            await watcher.subscription.close({ status: 200 }, "resource updated");
-        } catch (error) {
-            if (watcher.subscription.aborted) return;
-            await watcher.subscription.close(
-                Results.failure(
-                    "scheme:mcp",
-                    "resource-update-failed",
-                    502,
-                    "MCP resource update read failed.",
-                    {},
-                    {
-                        server: this.#server,
-                        stage: "mcp-resource",
-                        diagnostic: diagnostic(error),
-                        retryable: true,
+            const names = new ResourceNames();
+            const paths: string[] = [];
+            if (updated.contents.length !== 1) {
+                for (const resource of updated.contents) {
+                    const child = `${passive.root}/resources/${names.allocate(ResourceContent.name(resource), resource.uri)}`;
+                    requireEntrySuccess(await passive.entries.write(child, {
+                        channels: { body: ResourceContent.channel(resource) },
+                        attributes: { kind: RESOURCE_KIND },
+                    }));
+                    paths.push(child);
+                }
+            }
+            const body = updated.contents.length === 1
+                ? ResourceContent.channel(updated.contents[0])
+                : {
+                    content: (await Promise.all(paths.map(async (path) => `<${await passive.entries.address(path)}>`))).join("\n"),
+                    mimetype: "text/markdown",
+                };
+            const bodyContent = body.bytes !== undefined
+                ? new TextDecoder("utf-8", { fatal: false, ignoreBOM: true }).decode(body.bytes)
+                : body.content;
+            if (this.#passiveStreams !== undefined) {
+                await this.#passiveStreams.append({
+                    workspaceId: passive.workspaceId,
+                    target: passive.target,
+                    content: bodyContent,
+                    mimetype: body.mimetype,
+                    mode: "replace",
+                });
+            } else {
+                requireEntrySuccess(await passive.entries.write(passive.root, {
+                    channels: {
+                        body: { ...body, state: "passive" },
+                        json: { content: JSON.stringify(updated, null, 2), mimetype: "application/json" },
                     },
-                ),
-                "resource update failed",
-            ).catch(() => undefined);
+                    attributes: { kind: RESOURCE_KIND },
+                }));
+            }
+        } catch {
+            // Passive background updates do not fault the MCP connection on transient read errors.
         }
+    }
+
+    async closePassiveStreams(): Promise<void> {
+        const watchers = [...this.#passiveWatchers.values()];
+        this.#passiveWatchers.clear();
+        if (this.#passiveStreams === undefined || watchers.length === 0) return;
+        await Promise.allSettled(
+            watchers.map((watcher) =>
+                this.#passiveStreams!.close({
+                    workspaceId: watcher.workspaceId,
+                    target: watcher.target,
+                }),
+            ),
+        );
     }
 
     async #materializeCatalog(ctx: SchemeCtx): Promise<void> {
@@ -489,6 +586,7 @@ export default class McpResources {
         root: string,
         result: Awaited<ReturnType<ServerConnection["readResource"]>>,
         entries: EntryCaps,
+        passive = false,
     ): Promise<string[]> {
         const names = new ResourceNames();
         const paths: string[] = [];
@@ -502,8 +600,9 @@ export default class McpResources {
                 paths.push(child);
             }
         }
-        const body = result.contents.length === 1 ? ResourceContent.channel(result.contents[0])
+        const rawBody = result.contents.length === 1 ? ResourceContent.channel(result.contents[0])
             : { content: (await Promise.all(paths.map(async (path) => `<${await entries.address(path)}>`))).join("\n"), mimetype: "text/markdown" };
+        const body = passive ? { ...rawBody, state: "passive" as const } : rawBody;
         requireEntrySuccess(await entries.write(root, {
             channels: {
                 body,
@@ -535,24 +634,41 @@ export default class McpResources {
             meta,
         );
         const root = `${RESOURCE_PREFIX}${encoded}`;
-        const paths = await this.#writeResourceResult(root, result, ctx.entries);
-        if (pathname !== root && !paths.includes(pathname)) {
-            throw new EntryOperationFailure(Results.failure("scheme:mcp", "resource-part-not-found", 404, "The resource response does not contain this part.", {}, { target: await ctx.entries.address(pathname) }));
-        }
-        if (
-            this.#openStreams
-            && this.#catalog.capabilities.resources?.subscribe === true
-            && pathname === root
+        const subscribable = this.#catalog.capabilities.resources?.subscribe === true && pathname === root;
+        const willOpenActiveStream =
+            subscribable
+            && this.#openStreams
             && ctx.loopId > 0
             && "subscriptions" in ctx
             && ctx.subscriptions !== undefined
-            && !this.#resourceStreams.has(uri)
-        ) {
+            && !this.#resourceStreams.has(uri);
+        const paths = await this.#writeResourceResult(
+            root,
+            result,
+            ctx.entries,
+            subscribable && this.#openStreams && !willOpenActiveStream && !this.#resourceStreams.has(uri),
+        );
+        if (pathname !== root && !paths.includes(pathname)) {
+            throw new EntryOperationFailure(Results.failure("scheme:mcp", "resource-part-not-found", 404, "The resource response does not contain this part.", {}, { target: await ctx.entries.address(pathname) }));
+        }
+        if (subscribable && this.#openStreams) {
+            const target = await ctx.entries.address(root);
+            this.#passiveWatchers.set(uri, {
+                uri,
+                root,
+                workspaceId: ctx.workspaceId,
+                target,
+                entries: ctx.entries,
+                meta,
+            });
+        }
+        if (willOpenActiveStream && "subscriptions" in ctx && ctx.subscriptions !== undefined) {
             let closed = false;
             const subscription = await ctx.subscriptions.open(root, {
                 cancel: async () => {
                     const active = this.#resourceStreams.get(uri)?.subscription;
                     this.#resourceStreams.delete(uri);
+                    this.#passiveWatchers.delete(uri);
                     await this.#connection.deselectResource?.(uri);
                     if (closed || active === undefined) return;
                     closed = true;

@@ -433,11 +433,19 @@ test("{§derivation-dedup-parallel}: an oversized member degrades to an addressa
                 "lowering the ceiling reclassifies an unchanged member",
             );
 
-            process.env.PLURNK_SERVICE_FILE_MATERIALIZE_MAX_BYTES = "104857601";
+            process.env.PLURNK_SERVICE_FILE_MATERIALIZE_MAX_BYTES = "-1";
+            assert.deepEqual(await GitMembership.indexGitMembership(ctx), [], "unbounded (-1) rematerializes without fake EMI");
+            assert.equal(
+                (await readFileScheme(readStmt(filePath(trackedPath)), ctx)).status,
+                200,
+                "unbounded (-1) materializes the source file",
+            );
+
+            process.env.PLURNK_SERVICE_FILE_MATERIALIZE_MAX_BYTES = "0";
             await assert.rejects(
                 GitMembership.indexGitMembership(ctx),
-                /between 1 and 104857600/,
-                "the operator cannot configure snapshots beyond the canonical channel's storage bound",
+                /must be -1 or a positive safe integer byte count/,
+                "zero byte ceiling is rejected cleanly",
             );
             process.env.PLURNK_SERVICE_FILE_MATERIALIZE_MAX_BYTES = "1";
             assert.deepEqual(

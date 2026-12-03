@@ -54,7 +54,7 @@ export default class ByteView {
         const total = await source.size();
         if (total === null) return Results.failure("scheme:find", "entry-not-found", 404, `No bytes exist at '${pathname}'.`);
         const ceiling = binaryInputMaximum();
-        if (total > ceiling) return Results.failure("scheme:find", "bytes-too-large", 413,
+        if (ceiling >= 0 && total > ceiling) return Results.failure("scheme:find", "bytes-too-large", 413,
             `'${pathname}' holds ${total} bytes; the byte search ceiling is ${ceiling}.`, {}, { pathname, total, ceiling, retryable: false });
         return { bytes: total === 0 ? new Uint8Array() : await source.read(1, total) };
     }

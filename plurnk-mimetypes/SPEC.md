@@ -33,7 +33,7 @@ Durable entry representation belongs to consumers; the framework admits raw byte
 
 | Surface | Contract |
 |---|---|
-| `PLURNK_MIMETYPES_BINARY_INPUT_MAX_BYTES` | One positive-integer ceiling for filesystem, inline, and streamed binary inputs before handler execution (a format handler may impose a stricter limit, never weaker). |
+| `PLURNK_MIMETYPES_BINARY_INPUT_MAX_BYTES` | One ceiling (`-1` unbounded, or positive safe integer bytes) for filesystem, inline, and streamed binary inputs before handler execution (a format handler may impose a stricter limit, never weaker). |
 | `projectReadable(input)` | Returns derived Unicode, source mimetype, opaque projection identity, and optional `facts` (when the handler overrides `facts`); `null` when no content projection exists or `validate` refuses the source. |
 | `projectReadableStream(chunks, mimetype)` | Consumes `Uint8Array` chunks within the ceiling only for an installed binary content projection. |
 | `collectBinary(chunks, mimetype)` | Collects source bytes within the ceiling independently of readable projection availability; storage remains consumer-owned. |

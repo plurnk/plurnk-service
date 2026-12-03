@@ -101,7 +101,7 @@ export default class FileSnapshot {
         await using descriptor = handle;
         const initial = await descriptor.stat({ bigint: true });
         if (FileSnapshot.fingerprint(initial) !== observed.fingerprint) return null;
-        if (maximumBytes !== null && initial.size > BigInt(maximumBytes)) return null;
+        if (maximumBytes !== null && maximumBytes >= 0 && initial.size > BigInt(maximumBytes)) return null;
         const hash = createHash("sha256");
         const chunks: Buffer[] = [];
         let length = 0;

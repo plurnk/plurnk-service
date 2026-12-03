@@ -383,7 +383,7 @@ describe("contract-streaming", () => {
 //             the owning scheme (synthetic streaming scheme, the same pattern
 //             SEND.499.test.ts proves for the entry-bearing 501 case).
 //   - {§stream}  : a live streaming exec emits many chunks but writes ONE log row.
-//   - {§stream}  : the single engine-level cap (100 MiB / channel) — and nothing else.
+//   - {§stream}  : segmented stream storage (`entry_channel_segments`) with FIFO head rotation.
 //   - {§stream}  : daemon fires stream/event per chunk as channel content grows.
 //   - {§stream}    : engine has no transaction / connection-lifecycle surface; schemes
 //             own connection lifecycle, channels are static storage to the engine.
@@ -633,42 +633,55 @@ test("{§stream} multi-chunk exec writes ONE lifecycle log row, not one per chun
     } finally { await db.close(); }
 });
 
-// {§stream} — ONE engine-level constraint: 100 MiB (104857600 chars) per channel
-// body, enforced by CHECK on entry_channels.content. Over-cap → SQLITE_CONSTRAINT.
-// And NOTHING else is capped: a write well under the cap (1 MiB here) is stored
-// verbatim, un-truncated/un-throttled — the engine doesn't impose any smaller limit.
-test("{§stream} 100 MiB channel-body CHECK rejects over-cap; engine caps nothing below it", async () => {
+// {§stream} {§content-store} — Segmented stream storage splits active/passive channels into
+// line-aligned `entry_channel_segments` rows without an arbitrary character CHECK ceiling,
+// rotating sealed head segments when `PLURNK_SERVICE_RETAIN_STREAM_BYTES` is exceeded while
+// advancing monotonic `first_line`.
+test("{§stream} {§content-store} segmented stream storage coalesces line-aligned chunks and rotates sealed head segments with monotonic first_line", async (t) => {
+    const prevSeg = process.env.PLURNK_SERVICE_STREAM_SEGMENT_BYTES;
+    const prevRetain = process.env.PLURNK_SERVICE_RETAIN_STREAM_BYTES;
+    process.env.PLURNK_SERVICE_STREAM_SEGMENT_BYTES = "64";
+    process.env.PLURNK_SERVICE_RETAIN_STREAM_BYTES = "160";
+    t.after(() => {
+        if (prevSeg === undefined) delete process.env.PLURNK_SERVICE_STREAM_SEGMENT_BYTES;
+        else process.env.PLURNK_SERVICE_STREAM_SEGMENT_BYTES = prevSeg;
+        if (prevRetain === undefined) delete process.env.PLURNK_SERVICE_RETAIN_STREAM_BYTES;
+        else process.env.PLURNK_SERVICE_RETAIN_STREAM_BYTES = prevRetain;
+    });
     const db = await openMigrated();
     try {
-        const workspaceId = await insertWorkspace(db, `cap-${crypto.randomUUID()}`);
+        const workspaceId = await insertWorkspace(db, `seg-${crypto.randomUUID()}`);
         const entry = await db.test_seed_entry_workspace.get<{ id: number }>({
             attributes: null, default_channel: null, output: null,
-            workspace_id: workspaceId, scheme: "workspace", authority: "", pathname: "/cap",
+            workspace_id: workspaceId, scheme: "workspace", authority: "", pathname: "/seg",
         });
         const entryId = entry!.id;
+        const producerSessionId = await RuntimeSession.ensure(db, workspaceId);
 
-        const CAP = 104857600;
-
-        // Over the cap by one char → the single engine constraint fires.
-        await assert.rejects(
-            () => db.test_seed_channel.run({
-                entry_id: entryId, name: "toobig", content: "a".repeat(CAP + 1),
-                mimetype: "text/plain", state: "static",
-            }),
-            /CHECK constraint failed/,
-            "104857601-char body rejected by the 100 MiB cap",
-        );
-
-        // Well under the cap → stored verbatim. The engine throttles/truncates
-        // nothing below 100 MiB. Seed an empty channel and append into it.
-        const oneMiB = "x".repeat(1024 * 1024);
         await db.test_seed_channel.run({
-            entry_id: entryId, name: "under", content: "", mimetype: "text/plain", state: "active",
+            entry_id: entryId, name: "feed", content: "", mimetype: "text/plain", state: "active",
         });
-        await ChannelWrite.appendToChannel(db, { entryId, producerSessionId: await RuntimeSession.ensure(db, workspaceId), channel: "under", chunk: oneMiB });
-        await ChannelWrite.appendToChannel(db, { entryId, producerSessionId: await RuntimeSession.ensure(db, workspaceId), channel: "under", chunk: oneMiB });
-        const stored = await db.test_get_channel.get<{ content: string }>({ entry_id: entryId, name: "under" });
-        assert.equal(stored?.content.length, 2 * 1024 * 1024, "2 MiB stored verbatim — no engine cap below 100 MiB");
+
+        for (let i = 1; i <= 12; i++) {
+            await ChannelWrite.appendToChannel(db, {
+                entryId,
+                producerSessionId,
+                channel: "feed",
+                chunk: `event-line-${String(i).padStart(2, "0")}-payload\n`,
+            });
+        }
+
+        const state = await db.channel_segment_state.get<{
+            segmented: 0 | 1;
+            first_line: number;
+            lines: number;
+            retained_bytes: number;
+        }>({ entry_id: entryId, channel: "feed" });
+        assert.ok(state);
+        assert.equal(state.segmented, 1);
+        assert.ok(state.first_line > 1, `sealed head segments rotated forward (first_line=${state.first_line})`);
+        assert.equal(state.first_line + state.lines - 1, 12, "monotonic stream extent stays 12 after head rotation");
+        assert.ok(state.retained_bytes <= 160, `retained bytes (${state.retained_bytes}) stay within 160-byte retention window`);
     } finally { await db.close(); }
 });
 

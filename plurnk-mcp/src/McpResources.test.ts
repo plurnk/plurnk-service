@@ -558,6 +558,72 @@ test("{§mcp-open-work} reading a subscribable resource during an active loop op
     assert.equal(subscriptions.get(pathname)?.closedWith, 200, "resource update closes the StreamSubscription with 200 across catalog refresh");
 });
 
+test("{§mcp-open-work} subscribable resources publish continuous passive stream updates across subsequent notifications/resources/updated events and close passive streams on teardown", async () => {
+    let version = 1;
+    const connection = {
+        async readResource(uri: string) {
+            return {
+                contents: [{
+                    uri,
+                    mimeType: "application/json",
+                    text: `{"v":${version}}\n`,
+                }],
+            };
+        },
+    } as unknown as ServerConnection;
+    const catalog = {
+        protocolVersion: "2026-07-28",
+        server: { name: "sub", version: "1" },
+        capabilities: { resources: { subscribe: true } },
+        tools: [],
+        resources: [{ uri: "fixture://feed", name: "feed" }],
+        resourceTemplates: [],
+        prompts: [],
+        unsupportedLists: [],
+    } as unknown as ServerCatalog;
+
+    const passiveAppends: Array<Record<string, unknown>> = [];
+    const passiveCloses: Array<Record<string, unknown>> = [];
+    const sink = {
+        append: async (args: Record<string, unknown>) => {
+            passiveAppends.push({ ...args });
+        },
+        close: async (args: Record<string, unknown>) => {
+            passiveCloses.push({ ...args });
+        },
+    };
+    const resources = new McpResources("sub", connection, catalog, undefined, true, undefined, sink);
+
+    const { ctx, subscriptions } = context();
+    const pathname = "/resources/fixture%3A%2F%2Ffeed";
+    const initial = await resources.prepareRepresentation(preparationRequest(pathname), ctx);
+    assert.equal(initial.status, 200);
+    assert.equal(subscriptions.has(pathname), false, "outside an active loop, resident server opens a passive watch rather than an active StreamSubscription");
+
+    version = 2;
+    await resources.notifyResourceUpdated("fixture://feed");
+    assert.equal(passiveAppends.length, 1);
+    assert.deepEqual(passiveAppends[0], {
+        workspaceId: ctx.workspaceId,
+        target: "echo://owner/resources/fixture%3A%2F%2Ffeed",
+        content: "{\"v\":2}\n",
+        mimetype: "application/json",
+        mode: "replace",
+    });
+
+    version = 3;
+    const refreshed = new McpResources("sub", connection, catalog, undefined, true, resources, sink);
+    await refreshed.notifyResourceUpdated("fixture://feed");
+    assert.equal(passiveAppends.length, 2);
+    assert.equal(passiveAppends[1]?.content, "{\"v\":3}\n");
+
+    await refreshed.closePassiveStreams();
+    assert.deepEqual(passiveCloses, [{
+        workspaceId: ctx.workspaceId,
+        target: "echo://owner/resources/fixture%3A%2F%2Ffeed",
+    }]);
+});
+
 test("{§mcp-open-work} server /messages/<id> targets delegate to the workspace message mailbox", async () => {
     const { connection, resources } = await configured();
     try {

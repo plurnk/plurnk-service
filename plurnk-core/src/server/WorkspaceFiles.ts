@@ -28,7 +28,7 @@ import type { ByteSource } from "../content/byte-view.ts";
 import { MimetypeBinary } from "../content/index.ts";
 import type { Db } from "../core/Db.ts";
 import { contentWeight } from "../core/content-weight.ts";
-import FileMaterialization, { STORAGE_MAXIMUM_BYTES } from "../core/file-materialization.ts";
+import FileMaterialization from "../core/file-materialization.ts";
 import FilePublication from "../core/FilePublication.ts";
 import FileSnapshot, { type FileRevision } from "../core/FileSnapshot.ts";
 import GitMembership, { type FileCreationAdmission, type OverlayResolution, type OverlayRow } from "../core/git-membership.ts";
@@ -132,22 +132,22 @@ export default class WorkspaceFiles {
     }
 
     static uploadMaxBytes(env: NodeJS.ProcessEnv = process.env): number {
-        const value = Knob.integer(UPLOAD_MAX_KEY, 1, env);
-        if (value > STORAGE_MAXIMUM_BYTES) {
+        const value = Knob.integer(UPLOAD_MAX_KEY, -1, env);
+        if (value === 0) {
             throw new ConfigurationError(
                 UPLOAD_MAX_KEY,
-                `${UPLOAD_MAX_KEY} must be a safe integer byte count between 1 and ${STORAGE_MAXIMUM_BYTES}; got ${value}.`,
+                `${UPLOAD_MAX_KEY} must be -1 or a positive safe integer byte count; got ${value}.`,
             );
         }
         return value;
     }
 
     static editMaxBytes(env: NodeJS.ProcessEnv = process.env): number {
-        const value = Knob.integer(EDIT_MAX_KEY, 1, env);
-        if (value > STORAGE_MAXIMUM_BYTES) {
+        const value = Knob.integer(EDIT_MAX_KEY, -1, env);
+        if (value === 0) {
             throw new ConfigurationError(
                 EDIT_MAX_KEY,
-                `${EDIT_MAX_KEY} must be a safe integer byte count between 1 and ${STORAGE_MAXIMUM_BYTES}; got ${value}.`,
+                `${EDIT_MAX_KEY} must be -1 or a positive safe integer byte count; got ${value}.`,
             );
         }
         return value;
@@ -164,7 +164,11 @@ export default class WorkspaceFiles {
     }
 
     #effectiveEditMaxBytes(): number {
-        return Math.min(WorkspaceFiles.editMaxBytes(), FileMaterialization.maximumBytes());
+        const editMax = WorkspaceFiles.editMaxBytes();
+        const materializeMax = FileMaterialization.maximumBytes();
+        if (editMax < 0) return materializeMax;
+        if (materializeMax < 0) return editMax;
+        return Math.min(editMax, materializeMax);
     }
 
     #rootPolicy(): ParsedProjectRootPolicy {
@@ -472,7 +476,7 @@ export default class WorkspaceFiles {
                 path: rel,
                 sizeBytes,
                 mimetype,
-                editable: !binary && sizeBytes <= editMax,
+                editable: !binary && (editMax < 0 || sizeBytes <= editMax),
                 writable,
                 origin,
                 mtimeMs: Number(observed.stats.mtimeNs / 1_000_000n),
@@ -515,7 +519,7 @@ export default class WorkspaceFiles {
         }
         const editMax = this.#effectiveEditMaxBytes();
         const sizeBytes = Number(observed.stats.size);
-        if (sizeBytes > editMax) {
+        if (editMax >= 0 && sizeBytes > editMax) {
             throw fail(413, "file-edit-limit", `File '${resolved.rel}' (${sizeBytes} bytes) exceeds the ${editMax}-byte inline editor limit.`, {
                 path: resolved.rel,
                 observedBytes: sizeBytes,
@@ -567,7 +571,7 @@ export default class WorkspaceFiles {
         const resolved = await this.#resolvePath(root, realRoot, policy, args.path);
         const bytes = Buffer.from(args.content, "utf8");
         const editMax = this.#effectiveEditMaxBytes();
-        if (bytes.length > editMax) {
+        if (editMax >= 0 && bytes.length > editMax) {
             throw fail(413, "file-edit-limit", `Content for '${resolved.rel}' (${bytes.length} bytes) exceeds the ${editMax}-byte inline editor limit.`, {
                 path: resolved.rel,
                 observedBytes: bytes.length,
@@ -1017,7 +1021,7 @@ export default class WorkspaceFiles {
             args.signal?.throwIfAborted();
             const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
             totalBytes += buf.length;
-            if (totalBytes > uploadMax) {
+            if (uploadMax >= 0 && totalBytes > uploadMax) {
                 throw fail(413, "file-upload-limit", `Upload for '${resolved.rel}' exceeds the ${uploadMax}-byte upload limit.`, {
                     path: resolved.rel,
                     observedBytes: totalBytes,
