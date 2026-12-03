@@ -575,7 +575,8 @@
                 "repliedToMessageIds": {
                     "type": "array",
                     "items": { "type": "string", "minLength": 1 }
-                }
+                },
+                "originMessageId": { "type": "string", "minLength": 1 }
             }
         },
         "LoopStarted": {

@@ -668,6 +668,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
             replyAt: string;
             workspaceName: string;
             sessionName: string;
+            promptSource: string | null;
             replyCompletion: number | null;
             replyCoordinate: string;
             words: string | null;
@@ -681,6 +682,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
                       .map((src) => extractMessageId(src, row.sessionName))
                       .filter((id): id is string => id !== null)
                 : [];
+        const originMessageId = extractMessageId(row.promptSource, row.sessionName);
         this.#notifications.broadcast({ workspaceId }, "session/replied", {
             sessionId: entry.sessionId,
             workspaceName: row.workspaceName,
@@ -700,6 +702,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
                 ? { repliedToActors: entry.repliedToActors }
                 : {}),
             ...(repliedToMessageIds.length > 0 ? { repliedToMessageIds } : {}),
+            ...(originMessageId === null ? {} : { originMessageId }),
         });
     }
 

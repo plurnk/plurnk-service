@@ -168,6 +168,11 @@
             "description": "When the gate stops waiting and core cancels it (ISO 8601); absent while it waits indefinitely.",
             "type": "string",
             "format": "date-time"
+        },
+        "originMessageId": {
+            "description": "Client-supplied messageId of the prompt that opened this loop, when initiated by an addressed client message.",
+            "type": "string",
+            "minLength": 1
         }
     }
 }

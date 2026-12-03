@@ -259,6 +259,7 @@ describe("Notifications matrix, Watch homomorphism, and replay", () => {
                 workspaceId,
                 sessionId: mainSessionId,
                 prompt: "Run the notification matrix.",
+                source: "acp://operator/sessions/main/messages/msg-matrix-1",
             });
 
             await waitFor(
@@ -290,6 +291,7 @@ describe("Notifications matrix, Watch homomorphism, and replay", () => {
             const proposalEvent = allStream.notifications.find(
                 (n): n is Extract<DaemonNotification, { event: "loop/proposal" }> => n.event === "loop/proposal",
             )!;
+            assert.equal(proposalEvent.data.originMessageId, "msg-matrix-1");
             await daemon.resolveProposal(
                 proposalEvent.data.logEntryId,
                 { decision: "accept" },
@@ -331,6 +333,7 @@ describe("Notifications matrix, Watch homomorphism, and replay", () => {
                 (n): n is Extract<DaemonNotification, { event: "loop/interaction" }> =>
                     n.event === "loop/interaction",
             )!;
+            assert.equal(interactionEvent.data.originMessageId, "msg-matrix-1");
             await daemon.resolveClientInteraction(
                 interactionEvent.data.interactionId,
                 { action: "accept", content: { go: true } },
@@ -368,6 +371,7 @@ describe("Notifications matrix, Watch homomorphism, and replay", () => {
             assert.ok(repliedEvent !== undefined, "done() reply emits compact session/replied on Watch bus");
             assert.equal(repliedEvent.data.workspaceName, "matrix-ws-renamed");
             assert.equal(repliedEvent.data.sessionName, "main");
+            assert.equal(repliedEvent.data.originMessageId, "msg-matrix-1");
             assert.equal(repliedEvent.data.op, "done");
             assert.equal(repliedEvent.data.uri, `log:///${repliedEvent.data.reply.coordinate}/done`);
             assert.equal(repliedEvent.data.reply.excerpt, "Matrix loop completed.");
