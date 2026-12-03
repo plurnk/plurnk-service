@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { TREE_SITTER_REGISTRY } from "../plurnk-mimetypes/src/treesitter/registry.ts";
+import { stripComments } from "./env-surface-policy.mjs";
 import { usage } from "./lib/usage.mjs";
 
 usage(import.meta, `
@@ -128,6 +129,44 @@ const importsModuleContract = async (dir) => {
         if ((await fs.readFile(path.join(dir, "src", file), "utf8")).includes(`"${MODULE_CONTRACT}"`)) return true;
     }
     return false;
+};
+
+// Every shipped workspace source import (including erased `import type`) targeting a `@plurnk/*`
+// package must name a declared dependency, peer dependency, or optional dependency of that workspace (#1632).
+export const undeclaredWorkspaceImportViolations = (entries) => {
+    const violations = [];
+    for (const { file, manifest, sources = [] } of entries) {
+        const declared = new Set([
+            manifest.name,
+            ...GRAPH_SECTIONS.flatMap((section) => Object.keys(manifest[section] ?? {})),
+        ]);
+        for (const source of sources) {
+            const stripped = stripComments(source.content);
+            const seen = new Set();
+            for (const match of stripped.matchAll(/(?:from|import)\s*\(?\s*["'](@plurnk\/[^"'/]+)(?:\/[^"']*)?["']/gu)) {
+                const pkg = match[1];
+                if (!declared.has(pkg) && !seen.has(pkg)) {
+                    seen.add(pkg);
+                    violations.push(`${source.name}: imports ${pkg}, which is not declared in ${file}`);
+                }
+            }
+        }
+    }
+    return violations;
+};
+
+const readShippedWorkspaceSources = async (dir) => {
+    const files = await fs.readdir(path.join(dir, "src"), { recursive: true }).catch((error) => {
+        if (error?.code === "ENOENT") return [];
+        throw error;
+    });
+    const sources = [];
+    for (const rel of files.toSorted()) {
+        if (!/\.(?:ts|mts|js|mjs)$/u.test(rel) || /\.(?:test|spec)\.[^.]+$/u.test(rel)) continue;
+        const full = path.join(dir, "src", rel);
+        sources.push({ name: full, content: await fs.readFile(full, "utf8") });
+    }
+    return sources;
 };
 
 // {§release-candidate-graph} — Watched protocol dependencies (@agentclientprotocol/*, @modelcontextprotocol/*)
@@ -286,9 +325,13 @@ if (import.meta.main) {
         lockfile: JSON.parse(lockfileRaw),
     }));
     violations.push(...packageGraphViolations(workspaceManifests));
-    violations.push(...moduleContractViolations(await Promise.all(workspaceManifests.map(async (entry) => ({
-        ...entry, importsContract: await importsModuleContract(path.dirname(entry.file)),
-    })))));
+    const workspaceSources = await Promise.all(workspaceManifests.map(async (entry) => ({
+        ...entry,
+        importsContract: await importsModuleContract(path.dirname(entry.file)),
+        sources: await readShippedWorkspaceSources(path.dirname(entry.file)),
+    })));
+    violations.push(...moduleContractViolations(workspaceSources));
+    violations.push(...undeclaredWorkspaceImportViolations(workspaceSources));
 
     if (violations.length > 0) {
         console.error("Dependency policy violations:");

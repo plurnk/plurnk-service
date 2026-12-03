@@ -21,9 +21,9 @@ import {
     type ExteriorActorObject,
     type ProblemDetails,
     type ProposalProjection,
+    type ProviderAccounting,
 } from "@plurnk/plurnk-contracts";
 import type { ApplicationPort } from "@plurnk/plurnk-contracts/port";
-import type { ProviderAccounting } from "@plurnk/plurnk-providers";
 import type { AcpDescendantState } from "./client.ts";
 import SessionTranslator, { terminalIdForEntry } from "./SessionTranslator.ts";
 
