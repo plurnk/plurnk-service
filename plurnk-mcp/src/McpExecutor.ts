@@ -21,7 +21,7 @@ import type {
 import type ServerConnection from "./client.ts";
 import { AuthorizationRequiredError, awaitsSignIn, type ServerCatalog } from "./client.ts";
 import type { ContentBlock, Progress, Tool } from "@modelcontextprotocol/client";
-import { resourcePath } from "./McpResources.ts";
+import { buildMcpResourceUri } from "./McpResources.ts";
 import { HeaderDeclarationError } from "./protocolHeaders.ts";
 import ContentProjection from "./ContentProjection.ts";
 import type { ToolPolicy } from "./config.ts";
@@ -77,7 +77,7 @@ export const toolResultBody = async (result: ToolResultShape, runtime: string, e
     const rendered: string[] = [];
     for (const part of parts) {
         const projected = await ContentProjection.project(part, {
-            address: (uri) => `${runtime}://${resourcePath(uri)}`,
+            address: (uri) => buildMcpResourceUri(runtime, uri),
             ...(entry === undefined ? {} : {
                 publish: (channel, name) => entry(null, channel.bytes ?? channel.content, {
                     mimetype: channel.mimetype, ...(name === undefined ? {} : { name }),

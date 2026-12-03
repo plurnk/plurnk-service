@@ -9,7 +9,7 @@ import { SUBSCRIPTION_ID_META_KEY } from "@modelcontextprotocol/client";
 import { McpServer, createMcpHandler } from "@modelcontextprotocol/server";
 import { SkillsExtension, memorySkillFiles, type SkillSource } from "@modelcontextprotocol/server/ext/skills";
 import McpExecutor from "./McpExecutor.ts";
-import McpResources from "./McpResources.ts";
+import McpResources, { buildMcpResourceUri, resourcePath } from "./McpResources.ts";
 import ResourceContent from "./ResourceContent.ts";
 import ServerConnection, { type ServerCatalog } from "./client.ts";
 import { httpServer, stdioServer } from "../test/definitions.ts";
@@ -736,4 +736,13 @@ test("{§mcp-skills} SEP-2640 skills are exposed under <server>:///skills and ve
     } finally {
         await connection.close();
     }
+});
+
+test("{§mcp-authority} {§mcp-subscriptions} buildMcpResourceUri formats canonical <alias>:///resources/<encoded-uri> addresses", () => {
+    assert.equal(resourcePath("chat://media/42?size=orig"), "/resources/chat%3A%2F%2Fmedia%2F42%3Fsize%3Dorig");
+    assert.equal(
+        buildMcpResourceUri("plurnkbot", "chat://media/42?size=orig"),
+        "plurnkbot:///resources/chat%3A%2F%2Fmedia%2F42%3Fsize%3Dorig",
+    );
+    assert.throws(() => buildMcpResourceUri("Invalid Alias!", "chat://media/1"), RangeError);
 });

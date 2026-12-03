@@ -17,6 +17,7 @@ import {
     type MessageResource,
     isRecord,
     isSafeInteger,
+    validateWorkspaceName,
 } from "@plurnk/plurnk-contracts";
 import SessionName, { SessionNameError } from "../core/SessionName.ts";
 
@@ -107,32 +108,17 @@ export default class ClientInput {
     static assertOptionalWorkspaceName(context: string, field: string, value: unknown): string | undefined {
         const name = ClientInput.assertOptionalName(context, field, value);
         if (name === undefined) return undefined;
-        if (/^[0-9]+$/u.test(name)) {
-            ClientInput.#invalid(
-                context,
-                "name-invalid",
-                `${field} consists only of ASCII decimal digits, reserved for workspace IDs.`,
-                { field, recovery: `Provide a ${field} containing a non-digit character.` },
-            );
+        const checked = validateWorkspaceName(name, field);
+        if (!checked.ok) {
+            ClientInput.#invalid(context, "name-invalid", checked.detail, {
+                field,
+                ...(checked.reason === "dot-segment"
+                    ? { value: name, segment: checked.segment }
+                    : {}),
+                recovery: checked.recovery,
+            });
         }
-        if (!name.isWellFormed()) {
-            ClientInput.#invalid(
-                context,
-                "name-invalid",
-                `${field} is not well-formed Unicode: it holds an unpaired surrogate.`,
-                { field, recovery: `Provide a ${field} of well-formed Unicode.` },
-            );
-        }
-        const segment = name.split("/").find((part) => part === "." || part === "..");
-        if (segment !== undefined) {
-            ClientInput.#invalid(
-                context,
-                "name-invalid",
-                `${field} '${name}' has the path segment '${segment}'.`,
-                { field, value: name, segment, recovery: `Provide a ${field} with no '.' or '..' between its slashes; a dot within a segment is ordinary.` },
-            );
-        }
-        return name;
+        return checked.value;
     }
 
     static assertOptionalSessionName(context: string, field: string, value: unknown): string | undefined {
