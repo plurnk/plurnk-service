@@ -227,7 +227,7 @@ export const listSessionsOverview = async (
                       ...reply,
                       body: {
                           url: `${origin}/acp/${s.workspaceId}/${s.id}/entry?target=${encodeURIComponent(
-                              `log:///${reply.coordinate}/${reply.completion === 499 ? "fail" : "done"}`,
+                              `log:///${reply.coordinate}`,
                           )}`,
                           mimeType: "text/plain",
                       },

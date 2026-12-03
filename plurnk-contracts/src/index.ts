@@ -7,7 +7,14 @@ export {
 } from "./Validator.ts";
 export { default as Problems } from "./Problems.ts";
 export { errnoCode, isRecord, isSafeInteger } from "./guards.ts";
-export type { MessageResource, MessageResourceReceipt, MessageEvidence, ApplicationMessage, ApplicationInboxMessage } from "./MessageResource.ts";
+export {
+    extractMessageId,
+    type MessageResource,
+    type MessageResourceReceipt,
+    type MessageEvidence,
+    type ApplicationMessage,
+    type ApplicationInboxMessage,
+} from "./MessageResource.ts";
 export type { ApplicationStream, ApplicationStreamChannel } from "./ApplicationStream.ts";
 export {
     isActiveLoopLifecycle,

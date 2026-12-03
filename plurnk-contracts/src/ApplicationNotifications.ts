@@ -204,10 +204,15 @@ export interface SessionPolicyNotification {
 
 export interface SessionRepliedNotification {
     readonly sessionId: number;
+    readonly workspaceName: string;
+    readonly sessionName: string;
     readonly loopId: number;
     readonly loopSeq: number;
+    readonly op: "send" | "done" | "fail";
+    readonly uri: string;
     readonly reply: ApplicationSessionReply;
     readonly repliedToActors?: readonly ExteriorActorProfile[];
+    readonly repliedToMessageIds?: readonly string[];
 }
 
 export type LoopPacketNotification = ApplicationLoopPacket;

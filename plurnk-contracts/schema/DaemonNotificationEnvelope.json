@@ -558,15 +558,23 @@
         "SessionReplied": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["sessionId", "loopId", "loopSeq", "reply"],
+            "required": ["sessionId", "workspaceName", "sessionName", "loopId", "loopSeq", "op", "uri", "reply"],
             "properties": {
                 "sessionId": { "type": "integer", "minimum": 1 },
+                "workspaceName": { "type": "string", "minLength": 1 },
+                "sessionName": { "type": "string", "minLength": 1 },
                 "loopId": { "type": "integer", "minimum": 1 },
                 "loopSeq": { "type": "integer", "minimum": 1 },
+                "op": { "enum": ["send", "done", "fail"] },
+                "uri": { "type": "string", "minLength": 1 },
                 "reply": { "$ref": "#/$defs/OverviewReply" },
                 "repliedToActors": {
                     "type": "array",
                     "items": { "$ref": "#/$defs/ExteriorActorProfile" }
+                },
+                "repliedToMessageIds": {
+                    "type": "array",
+                    "items": { "type": "string", "minLength": 1 }
                 }
             }
         },

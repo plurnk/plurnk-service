@@ -50,7 +50,7 @@ Every `data:` payload conforms to `@plurnk/plurnk-contracts/schema/DaemonNotific
 | Session | `session/deleted` | `<id>` | `<id>` | `{ id, sessionIds }` |
 | Session | `session/titled` | `<id>` | `<id>` | `{ id, title }` |
 | Session | `session/policy` | `<id>` | `<id>` | `{ sessionId, model, childModel, persona? }` |
-| Session | `session/replied` | `<id>` | `<id>` | `{ sessionId, loopId, loopSeq, reply: { id, coordinate, completion, at, excerpt, continued }, repliedToActors? }` |
+| Session | `session/replied` | `<id>` | `<id>` | `{ sessionId, workspaceName, sessionName, loopId, loopSeq, op: "send" \| "done" \| "fail", uri: "log:///<coordinate>/<op>", reply: { id, coordinate, completion, at, excerpt, continued }, repliedToActors?, repliedToMessageIds? }` |
 | Loop & gates | `loop/started` | `<id>` | `<id>` | `{ sessionId, loopId, loopSeq, opening?, session? }` |
 | Loop & gates | `loop/parked` | `<id>` | `<id>` | `{ sessionId, loopId, loopSeq, status }` |
 | Loop & gates | `loop/proposal` | `<id>` | `<id>` | `ProposalProjection` (`disposition.decision === "review"` opens a client review gate) |

@@ -826,7 +826,10 @@ describe("{§acp-daemon-client} plurnk-acp Module", { concurrency: true }, () =>
                             typeof (scoutReplyMeta?.body as { url?: unknown } | undefined)?.url === "string",
                         );
 
-                        // 3b. Bodied wait projects agent_message_chunk with remaining open message actor attribution (#1555)
+                        // 3b. Model wait with aside projects tool_call_update (never agent_message_chunk) while retaining open-message attribution (#1630)
+                        const prevAgentChunks = hazoolUpdates.filter(
+                            (u) => u.sessionUpdate === "agent_message_chunk",
+                        ).length;
                         h.port.emitEvent(1, "log/entry", {
                             entry: {
                                 ...makeLogEntry({
@@ -845,16 +848,27 @@ describe("{§acp-daemon-client} plurnk-acp Module", { concurrency: true }, () =>
                                 repliedToSources: ["acp://hazool17/sessions/1%23session1/messages/msg-hazool-1"],
                             },
                         });
-                        await waitFor(
-                            () =>
-                                hazoolUpdates.filter((u) => u.sessionUpdate === "agent_message_chunk").length === 2,
+                        await waitFor(() =>
+                            hazoolUpdates.some(
+                                (u) => u.sessionUpdate === "tool_call_update" && u.toolCallId === "1/1/35",
+                            ),
                         );
-                        const waitChunk = hazoolUpdates.findLast(
-                            (u): u is Extract<SessionUpdate, { sessionUpdate: "agent_message_chunk" }> =>
-                                u.sessionUpdate === "agent_message_chunk",
+                        assert.equal(
+                            hazoolUpdates.filter((u) => u.sessionUpdate === "agent_message_chunk").length,
+                            prevAgentChunks,
+                            "wait never emits agent_message_chunk",
+                        );
+                        const waitToolUpdate = hazoolUpdates.findLast(
+                            (u): u is Extract<SessionUpdate, { sessionUpdate: "tool_call_update" }> =>
+                                u.sessionUpdate === "tool_call_update" && u.toolCallId === "1/1/35",
+                        );
+                        assert.equal(waitToolUpdate?.name, "wait");
+                        assert.equal(
+                            waitToolUpdate?.title,
+                            "wait — Checking hazool17's question in the background...",
                         );
                         const waitMeta = (
-                            waitChunk?._meta as { plurnk?: Record<string, unknown> } | undefined
+                            waitToolUpdate?._meta as { plurnk?: Record<string, unknown> } | undefined
                         )?.plurnk;
                         assert.equal(waitMeta?.op, "wait");
                         assert.equal(waitMeta?.actor, "hazool17");

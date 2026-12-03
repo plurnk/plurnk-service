@@ -133,8 +133,12 @@ test("{§application-session-observation} {§notifications} WatchStore homomorph
         }),
         toDaemonNotification(9, 1, "session/replied", {
             sessionId: 10,
+            workspaceName: "alpha",
+            sessionName: "main",
             loopId: 3,
             loopSeq: 1,
+            op: "done",
+            uri: "log:///1/1/3/done",
             reply: {
                 id: 90,
                 coordinate: "1/1/3",
@@ -144,6 +148,7 @@ test("{§application-session-observation} {§notifications} WatchStore homomorph
                 continued: false,
             },
             repliedToActors: [{ id: "sub-1", handle: "alice", name: "Alice" }],
+            repliedToMessageIds: ["msg-alice-1"],
         }),
         toDaemonNotification(10, 1, "workspace/renamed", { id: 1, name: "alpha-renamed" }),
         toDaemonNotification(11, 1, "loop/gate-settled", {
@@ -386,8 +391,12 @@ test("{§application-session-observation} {§notifications} WatchStore retains a
         state,
         toDaemonNotification(14, 1, "session/replied", {
             sessionId: 1,
+            workspaceName: "alpha",
+            sessionName: "s1",
             loopId: 5,
             loopSeq: 2,
+            op: "done",
+            uri: "log:///2/1/2/done",
             reply: { id: 40, coordinate: "2/1/2", completion: 200, at: 4000, excerpt: "r1-new", continued: false },
         }),
     ).state;

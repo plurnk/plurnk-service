@@ -7,6 +7,7 @@ import {
     SKILL_WORKSPACE_SOURCES,
     Validator,
     excerptOf,
+    extractMessageId,
     isRecord,
     type ApplicationDaemonPolicy,
     type ApplicationEventHandler,
@@ -657,6 +658,8 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         const row = await this.#db.overview_reply_by_entry.get<{
             id: number;
             replyAt: string;
+            workspaceName: string;
+            sessionName: string;
             replyCompletion: number | null;
             replyCoordinate: string;
             words: string | null;
@@ -664,10 +667,20 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         if (row === undefined || (row.replyCompletion !== 200 && row.replyCompletion !== 499)) {
             return;
         }
+        const repliedToMessageIds =
+            entry.repliedToSources !== undefined && entry.repliedToSources.length > 0
+                ? entry.repliedToSources
+                      .map((src) => extractMessageId(src, row.sessionName))
+                      .filter((id): id is string => id !== null)
+                : [];
         this.#notifications.broadcast({ workspaceId }, "session/replied", {
             sessionId: entry.sessionId,
+            workspaceName: row.workspaceName,
+            sessionName: row.sessionName,
             loopId: entry.loopId,
             loopSeq: entry.loopSeq,
+            op: entry.op,
+            uri: `log:///${row.replyCoordinate}/${entry.op}`,
             reply: {
                 id: row.id,
                 coordinate: row.replyCoordinate,
@@ -678,6 +691,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
             ...(entry.repliedToActors !== undefined && entry.repliedToActors.length > 0
                 ? { repliedToActors: entry.repliedToActors }
                 : {}),
+            ...(repliedToMessageIds.length > 0 ? { repliedToMessageIds } : {}),
         });
     }
 
