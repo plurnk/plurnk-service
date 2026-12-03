@@ -51,3 +51,35 @@ export interface ApplicationInboxMessage {
     /** The lifecycle of the loop holding it ({§application-session-observation}): a terminal one will never observe it. */
     readonly lifecycle: LoopLifecycle;
 }
+
+/**
+ * {§message-source-scheme} Extract the client-supplied message identifier from a canonical
+ * `acp://<actor>/sessions/<session>/messages/<messageId>` source address when it matches `sessionId`
+ * (or unconditionally when `sessionId` is omitted).
+ */
+export const extractMessageId = (source: string | null | undefined, sessionId?: string): string | null => {
+    if (typeof source !== "string" || source.length === 0) return null;
+    try {
+        const url = new URL(source);
+        if (url.protocol !== "acp:") return null;
+        const segments = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
+        if (segments.length === 4 && segments[0] === "sessions" && segments[2] === "messages") {
+            if (sessionId === undefined) {
+                return segments[3] ?? null;
+            }
+            const sourceSession = segments[1] ?? "";
+            const sourceUnqualified = sourceSession.includes("#")
+                ? sourceSession.slice(sourceSession.indexOf("#") + 1)
+                : sourceSession;
+            const targetUnqualified = sessionId.includes("#")
+                ? sessionId.slice(sessionId.indexOf("#") + 1)
+                : sessionId;
+            return sourceSession === sessionId || sourceUnqualified === targetUnqualified
+                ? (segments[3] ?? null)
+                : null;
+        }
+        return null;
+    } catch {
+        return null;
+    }
+};

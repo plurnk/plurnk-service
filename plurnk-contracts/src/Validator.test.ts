@@ -1193,8 +1193,12 @@ test("{§notifications} {§application-session-observation} {§provider-request-
         sessionId: 7,
         data: {
             sessionId: 7,
+            workspaceName: "alpha",
+            sessionName: "main",
             loopId: 9,
             loopSeq: 1,
+            op: "done",
+            uri: "log:///1/1/1/done",
             reply: {
                 id: 1,
                 coordinate: "1/1/1",
@@ -1204,6 +1208,7 @@ test("{§notifications} {§application-session-observation} {§provider-request-
                 continued: false,
             },
             repliedToActors: [{ id: "hazool17", handle: "hazool17" }],
+            repliedToMessageIds: ["msg-hazool-1"],
         },
     };
     const validSnapshot = {

@@ -3,6 +3,7 @@
 import type { ToolCallContent } from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import {
     extractActor,
+    extractMessageId,
     isRecord,
     isSafeInteger,
     type ApplicationInboxMessage,
@@ -10,36 +11,14 @@ import {
 } from "@plurnk/plurnk-contracts";
 import type { AcpInboxItem } from "./client.ts";
 
+export { extractMessageId };
+
 const MODEL_FACTS: ReadonlySet<string> = new Set(["lineAnchors", "lineAnchorIdentity", "lineNumberWidth"]);
 const BODY_ATTR_KEYS: ReadonlySet<string> = new Set(["original", "patched", "patch", "body", "content"]);
 const TOOL_CHANNEL_IMAGE_LINE = /^<(?:session|mcp|file):\/\/[^>\s]+>\s+—\s+image\/(?:png|jpeg|gif|webp)$/iu;
 
 export const stripBodyAttrs = (attrs: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> =>
     Object.fromEntries(Object.entries(attrs).filter(([key]) => !BODY_ATTR_KEYS.has(key)));
-
-export const extractMessageId = (source: string | null | undefined, sessionId: string): string | null => {
-    if (typeof source !== "string" || source.length === 0) return null;
-    try {
-        const url = new URL(source);
-        if (url.protocol !== "acp:") return null;
-        const segments = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
-        if (segments.length === 4 && segments[0] === "sessions" && segments[2] === "messages") {
-            const sourceSession = segments[1] ?? "";
-            const sourceUnqualified = sourceSession.includes("#")
-                ? sourceSession.slice(sourceSession.indexOf("#") + 1)
-                : sourceSession;
-            const targetUnqualified = sessionId.includes("#")
-                ? sessionId.slice(sessionId.indexOf("#") + 1)
-                : sessionId;
-            return sourceSession === sessionId || sourceUnqualified === targetUnqualified
-                ? (segments[3] ?? null)
-                : null;
-        }
-        return null;
-    } catch {
-        return null;
-    }
-};
 
 export const readAllLogEntries = async (
     seam: {
@@ -157,7 +136,6 @@ export const txBody = (tx: unknown, attrs?: Readonly<Record<string, unknown>>, p
             if (typeof parsed.body.raw === "string") return parsed.body.raw;
             if (parsed.body.json !== undefined) return JSON.stringify(parsed.body.json);
         }
-        if (parsed.op === "wait" && typeof parsed.aside === "string") return parsed.aside;
     }
     if (attrs !== undefined) {
         if (typeof attrs.body === "string") return attrs.body;

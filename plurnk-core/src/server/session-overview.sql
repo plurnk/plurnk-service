@@ -84,6 +84,7 @@ WHERE l.session_id IN (SELECT value FROM json_each($ids))
 -- PREP: overview_reply_by_entry
 -- {§application-session-observation} {§notifications}: projects a committed log row as a finished reply when it completed a message (200 or 499).
 SELECT le.id, le.at AS replyAt,
+       ws.name AS workspaceName, s.name AS sessionName,
        COALESCE(
            CASE WHEN le.mimetype_rx = 'application/json' AND json_valid(le.rx)
                 THEN json_extract(le.rx, '$.completion') END,
@@ -96,6 +97,7 @@ SELECT le.id, le.at AS replyAt,
        END AS words
 FROM log_entries le
 JOIN sessions s ON s.id = le.session_id
+JOIN workspaces ws ON ws.id = s.workspace_id
 LEFT JOIN sessions parent ON parent.id = s.parent_session_id
 JOIN loops reply_loop ON reply_loop.id = le.loop_id
 JOIN turns reply_turn ON reply_turn.id = le.turn_id

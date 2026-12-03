@@ -366,8 +366,19 @@ describe("Notifications matrix, Watch homomorphism, and replay", () => {
                     n.event === "session/replied" && n.sessionId === mainSessionId,
             );
             assert.ok(repliedEvent !== undefined, "done() reply emits compact session/replied on Watch bus");
+            assert.equal(repliedEvent.data.workspaceName, "matrix-ws-renamed");
+            assert.equal(repliedEvent.data.sessionName, "main");
+            assert.equal(repliedEvent.data.op, "done");
+            assert.equal(repliedEvent.data.uri, `log:///${repliedEvent.data.reply.coordinate}/done`);
             assert.equal(repliedEvent.data.reply.excerpt, "Matrix loop completed.");
             assert.equal(repliedEvent.data.reply.completion, 200);
+            const fullReplyRead = await daemon.readEntry({
+                workspaceId,
+                sessionId: mainSessionId,
+                target: repliedEvent.data.uri,
+            });
+            assert.equal(fullReplyRead.status, 200);
+            assert.equal(fullReplyRead.entry?.channels[""]?.content, "Matrix loop completed.");
 
             const startedEvent = allStream.notifications.find(
                 (n): n is Extract<DaemonNotification, { event: "loop/started" }> =>

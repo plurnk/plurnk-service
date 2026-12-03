@@ -245,7 +245,6 @@ export default class SessionTranslator {
         }
 
         const isResponse = isResponseMessage(entry, parsedRx, attrs, text, this.#acpSessionId);
-        const isBodiedWait = entry.origin === "model" && entry.op === "wait" && text.trim().length > 0;
         const repliedToSources =
             Array.isArray(entry.repliedToSources) && entry.repliedToSources.length > 0
                 ? entry.repliedToSources.filter((s): s is string => typeof s === "string" && s.length > 0)
@@ -347,12 +346,15 @@ export default class SessionTranslator {
                 ? { actorProfile: replyActorProfiles[0], actorProfiles: replyActorProfiles }
                 : {}),
             ...(replyActors.length > 0 ? { actors: replyActors } : {}),
+            ...(repliedToMessageIds !== undefined && repliedToMessageIds.length > 0
+                ? { inReplyTo: repliedToMessageIds[0], repliedToMessageIds }
+                : {}),
             ...(Object.keys(strippedAttrs).length > 0 ? { attrs: strippedAttrs } : {}),
             ...(isRecord(enrichedReceipt) ? { receipt: enrichedReceipt } : {}),
             ...(reasoningUrl !== undefined ? { reasoning: { url: reasoningUrl, mimeType: "text/plain" } } : {}),
         };
 
-        if (isResponse || isBodiedWait) {
+        if (isResponse) {
             updates.push({
                 sessionId: this.#acpSessionId,
                 update: {
@@ -370,10 +372,6 @@ export default class SessionTranslator {
                                       },
                                   }
                                 : {}),
-                            ...(repliedToMessageIds !== undefined && repliedToMessageIds.length > 0
-                                ? { inReplyTo: repliedToMessageIds[0], repliedToMessageIds }
-                                : {}),
-                            ...(isBodiedWait && isRecord(enrichedReceipt) ? { receipt: enrichedReceipt } : {}),
                         },
                     },
                 },
