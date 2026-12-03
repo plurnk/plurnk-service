@@ -96,10 +96,10 @@ export const createConnectionAgent = (
     };
 
     const acpPkg: unknown = createRequire(import.meta.url)("../package.json");
-    const acpPackageVersion =
-        isRecord(acpPkg) && typeof acpPkg.version === "string" && acpPkg.version.length > 0
-            ? acpPkg.version
-            : "3.0.0";
+    if (!isRecord(acpPkg) || typeof acpPkg.version !== "string" || acpPkg.version.length === 0) {
+        throw new Error("@plurnk/plurnk-acp package.json is missing a valid version.");
+    }
+    const acpPackageVersion = acpPkg.version;
     const serviceVersion =
         typeof seam.serviceVersion === "string" && seam.serviceVersion.length > 0
             ? seam.serviceVersion

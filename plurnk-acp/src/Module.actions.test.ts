@@ -12,6 +12,7 @@ import {
 import { createWebSocketStream } from "@agentclientprotocol/sdk/experimental/ws-client";
 import {
     Validator,
+    isRecord,
     type AcpDiscovery,
     type ClientInteractionProjection,
     type ProposalProjection,
@@ -469,7 +470,7 @@ describe("{§acp-action-binding} plurnk-acp actions & options", { concurrency: t
                             workspace: "alpha",
                             params: { unexpectedField: 123 },
                         }),
-                    /Action 'workspace\.mcp\.list' rejected parameters\./,
+                    /Action 'workspace\.mcp\.list' rejected parameters\. [^:]+: .+\./,
                 );
                 await assert.rejects(
                     () =>
@@ -477,9 +478,10 @@ describe("{§acp-action-binding} plurnk-acp actions & options", { concurrency: t
                             kind: "ping",
                             params: { unexpectedField: 123 },
                         }),
-                    /Action 'ping' rejected parameters\./,
+                    /Action 'ping' rejected parameters\. [^:]+: .+\./,
                 );
                 assert.equal(discovered.actions.ping?.inputSchema.additionalProperties, false);
+                assert.equal(discovered.actions["entry.read"]?.scope, "workspace");
                 assert.deepEqual(discovered.actions["op.exec"]?.inputSchema.required, ["text"]);
 
                 const updateAction = await ctx.request<{ catalog: { status: string }; service: { artifact: string } }>(
@@ -1085,6 +1087,27 @@ describe("{§acp-action-binding} plurnk-acp actions & options", { concurrency: t
                     await waitFor(() =>
                         peer1Updates.some(
                             (e) => e.sessionId === "1#session1" && e.update.sessionUpdate === "_plurnk_telemetry",
+                        ),
+                    );
+
+                    // 3b. storage/changed fans out _plurnk_telemetry with storage payload
+                    peer1Updates.length = 0;
+                    h.port.emitEvent(null, "storage/changed", {
+                        state: "pressure",
+                        usedBytes: 850,
+                        quotaBytes: 1000,
+                        percent: 85,
+                        reclaimableBytes: 0,
+                    });
+                    await waitFor(() =>
+                        peer1Updates.some(
+                            (e) =>
+                                e.sessionId === "1#session1" &&
+                                e.update.sessionUpdate === "_plurnk_telemetry" &&
+                                isRecord(e.update._meta) &&
+                                isRecord(e.update._meta.plurnk) &&
+                                isRecord(e.update._meta.plurnk.storage) &&
+                                e.update._meta.plurnk.storage.state === "pressure",
                         ),
                     );
 

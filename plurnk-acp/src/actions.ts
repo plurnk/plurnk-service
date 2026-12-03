@@ -25,6 +25,7 @@ import {
 import type { ApplicationPort } from "@plurnk/plurnk-contracts/port";
 import { PlurnkParser } from "@plurnk/plurnk-parser";
 import SessionTranslator from "./SessionTranslator.ts";
+import { resolveModuleOptions } from "./config.ts";
 import { readAllLogEntries } from "./log-entry-projection.ts";
 import { buildAvailableCommands } from "./session-commands.ts";
 import {
@@ -46,14 +47,23 @@ const TARGET_PROPS = {
 } as const;
 
 const FILE_REVISION_INPUT_SCHEMA = {
-    type: "object",
-    additionalProperties: false,
-    required: ["hash", "fingerprint"],
-    properties: {
-        hash: { type: ["string", "null"], minLength: 1 },
-        fingerprint: { type: "string", minLength: 1 },
-    },
+    $ref: "https://schemas.plurnk.xyz/v0/WorkspaceFileRevision.json",
 } as const;
+
+const formatParameterRejection = (
+    kind: string,
+    errors: ReadonlyArray<{ readonly instanceLocation?: string; readonly error?: string }>,
+): string => {
+    const leaf = errors.at(-1);
+    if (leaf === undefined) return `Action '${kind}' rejected parameters.`;
+    const path = typeof leaf.instanceLocation === "string" && leaf.instanceLocation.length > 0
+        ? leaf.instanceLocation
+        : "#";
+    const reason = typeof leaf.error === "string" && leaf.error.length > 0
+        ? leaf.error.replace(/\.+$/u, "")
+        : "invalid parameter";
+    return `Action '${kind}' rejected parameters. ${path}: ${reason}.`;
+};
 
 const EMPTY_OBJECT_SCHEMA = {
     type: "object",
@@ -524,7 +534,7 @@ const BUILTIN_ACTIONS: Readonly<
         },
     },
     "entry.read": {
-        scope: "session",
+        scope: "workspace",
         inputSchema: {
             type: "object",
             required: ["target"],
@@ -709,7 +719,7 @@ export const handlePlurnkAction = async (
     if (builtin !== undefined) {
         const validation = Validator.validateJsonSchemaInstance(builtin.inputSchema, params);
         if (!validation.valid) {
-            throw new RequestError(-32602, `Action '${kind}' rejected parameters.`);
+            throw new RequestError(-32602, formatParameterRejection(kind, validation.errors));
         }
     }
 
@@ -1022,12 +1032,7 @@ export const handlePlurnkAction = async (
     if (kind === "session.loops") {
         const target = await resolveActionTarget(seam, rawParams, params, false);
         const rawLoops = await seam.listSessionLoops({ workspaceId: target.workspaceId, sessionId: target.sessionId });
-        const excerptChars =
-            callbacks?.excerptChars ??
-            (() => {
-                const envVal = Number(process.env.PLURNK_ACP_EXCERPT_CHARS);
-                return Number.isInteger(envVal) && envVal > 0 ? envVal : 160;
-            })();
+        const excerptChars = callbacks?.excerptChars ?? resolveModuleOptions().excerptChars;
         const items = rawLoops.map((loop) => {
             const { excerpt: opening, continued } = excerptOf(loop.prompt ?? "", excerptChars);
             return {
@@ -1093,9 +1098,10 @@ export const handlePlurnkAction = async (
 
     if (kind === "entry.read") {
         const target = await resolveActionTarget(seam, rawParams, params, false);
+        await seam.activateWorkspace?.({ workspaceId: target.workspaceId });
         return await seam.readEntry({
             workspaceId: target.workspaceId,
-            sessionId: target.sessionId,
+            ...(target.hasSession ? { sessionId: target.sessionId } : {}),
             target: typeof params.target === "string" ? params.target : "",
             ...(typeof params.channel === "string" ? { channel: params.channel } : {}),
             ...(typeof params.offset === "number" ? { offset: params.offset } : {}),
@@ -1230,7 +1236,7 @@ export const handlePlurnkAction = async (
     if (isRecord(registered.inputSchema)) {
         const validation = Validator.validateJsonSchemaInstance(registered.inputSchema, params);
         if (!validation.valid) {
-            throw new RequestError(-32602, `Action '${kind}' rejected parameters.`);
+            throw new RequestError(-32602, formatParameterRejection(kind, validation.errors));
         }
     }
 
