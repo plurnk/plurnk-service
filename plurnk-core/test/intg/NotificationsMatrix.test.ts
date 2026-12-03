@@ -118,7 +118,7 @@ const openSse = async (
 
 describe("Notifications matrix, Watch homomorphism, and replay", () => {
     test(
-        "{§notifications} {§http-host} {§application-session-observation} {§storage-quota} {§workspace-files} all 22 discrete notification events and notifications/snapshot validate against DaemonNotificationEnvelope, maintain Watch homomorphism with SQLite overview, respect scoping, and keep log/entry on runtime stream",
+        "{§notifications} {§http-host} {§application-session-observation} {§storage-quota} {§workspace-files} all 23 discrete notification events and notifications/snapshot validate against DaemonNotificationEnvelope, maintain Watch homomorphism with SQLite overview, respect scoping, and keep log/entry on runtime stream",
         { timeout: 30_000 },
         async (t) => {
             const previousPersona = process.env.PLURNK_PERSONAS_reviewer;
@@ -513,6 +513,23 @@ describe("Notifications matrix, Watch homomorphism, and replay", () => {
                 { timeoutMs: 5_000 },
             );
 
+            // 23. service/hibernating (daemon-wide self-hibernation announcement; never mutates overview or resets idleSince)
+            daemon.announceHibernating({
+                idleSince: "2026-12-03T00:00:00.000Z",
+                nextWakeAt: "2026-12-03T01:00:00.000Z",
+            });
+            const [hibernatingNote] = await waitFor(
+                () => allStream.notifications.filter((n): n is Extract<DaemonNotification, { event: "service/hibernating" }> => n.event === "service/hibernating"),
+                (items) => items.length === 1,
+                { timeoutMs: 5_000 },
+            );
+            assert.equal(hibernatingNote.workspaceId, null);
+            assert.equal(hibernatingNote.sessionId, null);
+            assert.deepEqual(hibernatingNote.data, {
+                idleSince: "2026-12-03T00:00:00.000Z",
+                nextWakeAt: "2026-12-03T01:00:00.000Z",
+            });
+
             // Final end-to-end Watch homomorphism check after subtree/workspace archive & session/workspace delete!
             {
                 let endState = createWatchState();
@@ -533,12 +550,12 @@ describe("Notifications matrix, Watch homomorphism, and replay", () => {
                 );
             }
 
-            // Every single one of the 22 discrete events was emitted and validated on SSE.
+            // Every single one of the 23 discrete events was emitted and validated on SSE.
             const observedSet = new Set(allStream.notifications.map((n) => n.event));
             assert.deepEqual(
                 [...observedSet].toSorted(),
                 [...DAEMON_NOTIFICATION_EVENTS].toSorted(),
-                "all 22 discrete notification events are witnessed on GET /notifications",
+                "all 23 discrete notification events are witnessed on GET /notifications",
             );
 
             // Every SSE frame carries `<epoch>:<id>` matching daemon.notificationEpoch.

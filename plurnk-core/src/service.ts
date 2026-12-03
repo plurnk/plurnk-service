@@ -665,14 +665,17 @@ export default class Service {
                             && Date.now() - Date.parse(snapshot.idleSince) >= thresholdSeconds * 1000
                         ) {
                             shuttingDown = true;
-                            // {§service-quiescence}: close the HTTP listener synchronously before stopping the
-                            // daemon so arriving socket-activated TCP SYNs queue in the kernel backlog instead
-                            // of receiving 503 service-stopping from the exiting incarnation.
-                            const listenerClosed = listener.close();
+                            daemon.announceHibernating({
+                                idleSince: snapshot.idleSince,
+                                nextWakeAt: snapshot.nextWakeAt,
+                            });
+                            // {§service-quiescence}: initiate listener close synchronously so incoming
+                            // socket-activated SYNs queue in the kernel backlog instead of receiving
+                            // 503 service-stopping, while teardown drains open passive observer streams.
+                            void listener.close().catch(() => {});
                             process.stderr.write(
                                 `plurnk-service: idle for ${thresholdSeconds}s (since ${snapshot.idleSince}); hibernating\n`,
                             );
-                            await listenerClosed;
                             shutdown();
                             return;
                         }

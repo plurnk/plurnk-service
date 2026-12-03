@@ -421,19 +421,39 @@ def spawn_daemon():
         pass_fds=(3,),
     )
 
-# Incarnation 1: boot via LISTEN_FDS=1, wait for readiness line, inspect /quiescence, then let it self-hibernate!
+# Incarnation 1: boot via LISTEN_FDS=1, attach a live ?passive=1 SSE observer, inspect /quiescence,
+# verify event: service/hibernating arrives before EOF, and let it self-hibernate cleanly!
 d1 = spawn_daemon()
 ready1 = d1.stdout.readline().strip()
 assert f"acp=http://127.0.0.1:{port}/acp" in ready1, ready1
+
+sse_frames = []
+sse_ready = threading.Event()
+def passive_sse_reader():
+    req = urllib.request.Request(f"http://127.0.0.1:{port}/notifications?passive=1&since=now")
+    with urllib.request.urlopen(req, timeout=15) as sse:
+        sse_ready.set()
+        while True:
+            line = sse.readline()
+            if not line:
+                break
+            sse_frames.append(line.decode("utf-8"))
+
+sse_thread = threading.Thread(target=passive_sse_reader, daemon=True)
+sse_thread.start()
+assert sse_ready.wait(timeout=10), "passive SSE failed to open"
 
 with urllib.request.urlopen(f"http://127.0.0.1:{port}/quiescence", timeout=10) as r:
     q1 = json.loads(r.read().decode("utf-8"))
 assert q1["idle"] is True, q1
 
 rc1 = d1.wait(timeout=15)
+sse_thread.join(timeout=5)
 err1 = d1.stderr.read()
 assert rc1 == 0, f"expected exit 0, got {rc1}: {err1}"
 assert "hibernating" in err1, err1
+joined_sse = "".join(sse_frames)
+assert "event: service/hibernating\\n" in joined_sse, f"missing service/hibernating in SSE: {joined_sse!r}"
 
 # Verify WAL was truncated/checkpointed cleanly on hibernate
 wal_path = os.path.join(scratch, "data", "plurnk", "plurnk.db-wal")
