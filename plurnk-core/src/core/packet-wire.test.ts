@@ -11,6 +11,7 @@ import { NOTICE_RESERVE } from "./ContextFit.ts";
 
 import ReadResolve from "../content/read-resolve.ts";
 import LogVisibility from "./LogVisibility.ts";
+import { Validator } from "@plurnk/plurnk-contracts";
 import { TextCoordinates } from "@plurnk/plurnk-mimetypes";
 import { editReceipt as buildEditReceipt, projectEditReceipt } from "../content/edit-receipt.ts";
 describe("packet-wire", () => {
@@ -1607,23 +1608,47 @@ test("{§tokenomics} log render: EDIT@200 with no tx → meta line only (defensi
     assert.doesNotMatch(out, /plurnk\.edit/);
 });
 
-test("{§operation-results} a notice is one callout: the level picks it, the directive leads, the kind closes", () => {
+test("{§operation-results} renderNotices emits a compact Notice[] JSON array and omits empty lists", () => {
+    assert.equal(PacketWire.renderNotices([]), "");
     const out = PacketWire.renderNotices([
         { source: "engine:slicer", kind: "edit_merged", level: "warn",
-            directive: "Inspect the row's merged coordinates before editing adjacent lines.", message: "edit resolution applied: adjacent; the row's merged fact has the coordinates." },
+            directive: "Inspect the row's merged coordinates before editing adjacent lines.", message: "edit resolution applied: adjacent; the row's merged fact has the coordinates.", extraInternal: 42 },
         { source: "engine:grammar", kind: "invalid_emission", level: "error",
             directive: "Emit operations as `mcp` tool calls.",
             message: "Response rejected before dispatch;\n no operations were performed.", position: { type: "content-offset", line: 2, column: 4 } },
         { source: "provider:test", kind: "output_unaccounted", level: "warn",
             message: "5000 output tokens billed; 1 visible across content and reasoning.", position: { type: "content-offset", line: 1, column: 0 } },
     ]);
-    assert.equal(out, [
-        "> [!WARNING]\n> Inspect the row's merged coordinates before editing adjacent lines. edit resolution applied: adjacent; the row's merged fact has the coordinates. [edit_merged]",
-        "> [!CAUTION]\n> Emit operations as `mcp` tool calls. Response rejected before dispatch; no operations were performed. @ 2:4 [invalid_emission]",
-        "> [!WARNING]\n> 5000 output tokens billed; 1 visible across content and reasoning. @ 1:0 [output_unaccounted]",
-    ].join("\n\n"), "an environment notice carries no directive; whitespace is normalized; a blank line separates callouts");
-    assert.doesNotMatch(out, /\{"/, "no JSON dump");
-    assert.equal(PacketWire.renderNotices([{ source: "engine:turn", kind: "loop_status", level: "info" }]), "> [!NOTE]\n> [loop_status]");
+    assert.equal(out, `[${[
+        JSON.stringify({
+            level: "warn",
+            kind: "edit_merged",
+            source: "engine:slicer",
+            directive: "Inspect the row's merged coordinates before editing adjacent lines.",
+            message: "edit resolution applied: adjacent; the row's merged fact has the coordinates.",
+        }),
+        JSON.stringify({
+            level: "error",
+            kind: "invalid_emission",
+            source: "engine:grammar",
+            directive: "Emit operations as `mcp` tool calls.",
+            message: "Response rejected before dispatch; no operations were performed.",
+            position: { type: "content-offset", line: 2, column: 4 },
+        }),
+        JSON.stringify({
+            level: "warn",
+            kind: "output_unaccounted",
+            source: "provider:test",
+            message: "5000 output tokens billed; 1 visible across content and reasoning.",
+            position: { type: "content-offset", line: 1, column: 0 },
+        }),
+    ].join(",\n")}]`, "schema-projected Notice[] JSON array, one object per line, whitespace normalized, extra internal properties stripped");
+    const parsed = JSON.parse(out) as unknown[];
+    for (const item of parsed) Validator.assertNotice(item);
+    assert.equal(
+        PacketWire.renderNotices([{ source: "engine:turn", kind: "loop_status", level: "info" }]),
+        `[${JSON.stringify({ level: "info", kind: "loop_status", source: "engine:turn" })}]`,
+    );
 });
 
 test("{§operation-results} {§tokenomics} a stateful failure notice carries a LogCoordinate pointer without restating row body", () => {
@@ -1636,7 +1661,13 @@ test("{§operation-results} {§tokenomics} a stateful failure notice carries a L
     }]);
     assert.equal(
         out,
-        "> [!CAUTION]\n> read file:///ledger.md -> 413 @ log:///1/1/2/read [result_exceeds_budget]",
+        `[${JSON.stringify({
+            level: "error",
+            kind: "result_exceeds_budget",
+            source: "engine:log",
+            message: "read file:///ledger.md -> 413",
+            position: { type: "log-coordinate", coordinate: "log:///1/1/2/read", op: "read" },
+        })}]`,
         "stateful failure notice points to the surviving log coordinate",
     );
     const bodiless413 = PacketWire.renderNotices([{
@@ -1645,11 +1676,11 @@ test("{§operation-results} {§tokenomics} a stateful failure notice carries a L
         level: "error",
         message: "413 read (telemetry-15.txt): 1 line, 1254 tokens; 287 tokens remain: read a range, or kill log:///... first.",
     }]);
-    const calloutWeight = contentWeight(`${bodiless413}\n\n`);
-    assert.ok(calloutWeight >= 60 && calloutWeight <= NOTICE_RESERVE, `bodiless 413 notice weight (${calloutWeight}) is tightly bounded by NOTICE_RESERVE (${NOTICE_RESERVE})`);
+    const itemWeight = contentWeight(`${bodiless413.slice(1, -1)},\n`);
+    assert.ok(itemWeight >= 80 && itemWeight <= NOTICE_RESERVE, `bodiless 413 JSON notice weight (${itemWeight}) is tightly bounded by NOTICE_RESERVE (${NOTICE_RESERVE})`);
 });
 
-test("{§operation-results} {§tokenomics} over-budget curation mandate and inline refusal notices render as uniform callouts", () => {
+test("{§operation-results} {§tokenomics} over-budget curation mandate and inline refusal notices render in Notice[] JSON", () => {
     const out = PacketWire.renderNotices([
         {
             source: "engine:capacity",
@@ -1664,10 +1695,20 @@ test("{§operation-results} {§tokenomics} over-budget curation mandate and inli
             message: "kill log:///1/1/99/read -> 404: No log entry at 1/1/99.",
         },
     ]);
-    assert.equal(out, [
-        '> [!WARNING]\n> Context exceeds budget; new `read` and `find` bodies fail `413` until `log:///` items are retired with `mcp({ server: "plurnk", tool: "kill", aside: "...", arguments: { path: "log:///..." } })` or moved. [budget_exceeded]',
-        "> [!CAUTION]\n> kill log:///1/1/99/read -> 404: No log entry at 1/1/99. [log_entry_not_found]",
-    ].join("\n\n"));
+    assert.equal(out, `[${[
+        JSON.stringify({
+            level: "warn",
+            kind: "budget_exceeded",
+            source: "engine:capacity",
+            message: 'Context exceeds budget; new `read` and `find` bodies fail `413` until `log:///` items are retired with `mcp({ server: "plurnk", tool: "kill", aside: "...", arguments: { path: "log:///..." } })` or moved.',
+        }),
+        JSON.stringify({
+            level: "error",
+            kind: "log_entry_not_found",
+            source: "engine:log",
+            message: "kill log:///1/1/99/read -> 404: No log entry at 1/1/99.",
+        }),
+    ].join(",\n")}]`);
 });
 
 test("{§tokenomics} log render: FIND@200 renders its result catalog, not just the echoed query", () => {

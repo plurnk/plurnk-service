@@ -243,7 +243,12 @@ test("{§exec-stream} a failed execution with output on both channels is one fai
             assert.equal(JSON.parse(sibling.rx).problem, undefined, "the sibling row is a plain read of its channel");
             assert.equal(JSON.parse(sibling.rx).content, "last words\n");
             const packet = JSON.parse((await db.test_get_packet.get<{ packet: string }>({ id: turn2 }))?.packet ?? "{}");
-            assert.equal([...packetSection(packet, "notices").matchAll(/@ log:\/\/\//gu)].length, 1, "one LogCoordinate notice pointer for one failed execution");
+            const turn2Notices = JSON.parse(packetSection(packet, "notices")) as Array<{ position?: { type: string; coordinate?: string } }>;
+            assert.equal(
+                turn2Notices.filter((n) => n.position?.type === "log-coordinate" && n.position.coordinate?.startsWith("log:///")).length,
+                1,
+                "one LogCoordinate notice pointer for one failed execution",
+            );
         } finally { ws.close(); }
     });
 });

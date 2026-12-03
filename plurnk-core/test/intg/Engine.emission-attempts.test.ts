@@ -1037,8 +1037,9 @@ test("{§matcher-prefix-claims}: a malformed COPY statement preserves siblings, 
         const packet = JSON.parse((await db.test_get_packet.get<{ packet: string }>({ id: next.turnId }))!.packet);
         assert.equal(logEntries(packet).filter(({ status }) => status === 400).length, 0, "stateless syntax refusals stay out of the active Log");
         const notices = packetSection(packet, "notices");
-        assert.match(notices, /400: copy requires both from and to targets\./u);
-        assert.match(notices, /@ 2:0/u);
+        const parsedNotices = JSON.parse(notices) as Array<{ message?: string; position?: unknown }>;
+        assert.match(parsedNotices[0]?.message ?? "", /400: copy requires both from and to targets\./u);
+        assert.deepEqual(parsedNotices[0]?.position, { type: "content-offset", line: 2, column: 0 });
         assert.equal(notices.includes("attempt"), false, "the attempt never reaches the model's packet");
         // {§parse-recovery} The row records the statement the parser refused, as written; the packet shows the model nothing new.
         const [refused] = await db.test_log_entries_by_session_op_full.all<{ attrs: string; rx: string }>({ session_id: sessionId, op: "error" });
@@ -1258,7 +1259,8 @@ test("{§emission-admission} exhausted private attempts expose the latest respon
         assert.match(provider.packets[2], /file:\/\/\/main\.go/);
         assert.doesNotMatch(provider.packets[2], /first private invalid|first-private-invalid/);
         // {§emission-admission} — the informed turn carries the parser's diagnostic and position.
-        assert.match(provider.packets[2], /Parser: .+ @ \d+:\d+/, "the parser's diagnosis reaches the informed turn");
+        const informedUser = (JSON.parse(provider.packets[2]) as Array<{ role: string; content: string }>).find((m) => m.role === "user")!.content;
+        assert.match(informedUser, /Parser: .+"position":\{"type":"content-offset","line":\d+,"column":\d+\}/, "the parser's diagnosis reaches the informed turn");
         assert.doesNotMatch(provider.packets[3], /file:\/\/\/main\.go/, "the rejected emission is projected only into its recovery packet");
 
         const [, failedTurnId, recoveryTurnId, finalTurnId] = result.turnIds;
@@ -1998,10 +2000,13 @@ test("{§operation-results} a length finish surfaces the output allowance on the
         assert.ok(t1.turnId < t2.turnId);
         const row = await db.test_get_packet.get<{ packet: string }>({ id: t2.turnId });
         const packet = JSON.parse(row?.packet ?? "{}");
-        const notices = packetSection(packet, "notices");
+        const notices = JSON.parse(packetSection(packet, "notices")) as Array<{ kind: string; directive?: string; message?: string }>;
+        assert.equal(notices.length, 1);
+        assert.equal(notices[0]?.kind, "output_truncated");
+        assert.equal(notices[0]?.directive, "Emit fewer or shorter operations per turn to stay within the output allowance.");
         assert.match(
-            notices,
-            /^> Emit fewer or shorter operations per turn to stay within the output allowance\. Emission truncated at the output allowance \(\d+ tokens\)\. \[output_truncated\]$/m,
+            notices[0]?.message ?? "",
+            /^Emission truncated at the output allowance \(\d+ tokens\)\.$/u,
             "the ceiling cut names its cause and the number",
         );
     } finally { await db.close(); }
@@ -2024,9 +2029,10 @@ test("{§outside-text} (#478) a cut too deep to parse names the truncation, neve
         // {§outside-text} — the cut response is an admitted empty turn, never a private resample;
         // packets[1] is the next request and carries the engine's own reading of the cut.
         assert.equal(provider.packets.length, 3);
+        const cutUser = (JSON.parse(provider.packets[1]) as Array<{ role: string; content: string }>).find((m) => m.role === "user")!.content;
         assert.match(
-            provider.packets[1],
-            /> Emit fewer or shorter operations per turn to stay within the output allowance\. Emission truncated at the output allowance \(\d+ tokens\); no authored operations were performed\. \[output_truncated\]/,
+            cutUser,
+            /"kind":"output_truncated","source":"engine:turn","directive":"Emit fewer or shorter operations per turn to stay within the output allowance\.","message":"Emission truncated at the output allowance \(\d+ tokens\); no authored operations were performed\."/,
             "the next packet names the engine's cut and the recovery fact",
         );
         assert.doesNotMatch(provider.packets[1], /Parser: /, "the parser's symptom never blames the model for the ceiling's cut");

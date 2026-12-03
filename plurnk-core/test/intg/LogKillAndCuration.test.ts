@@ -1249,12 +1249,12 @@ test("{§log-kill-scope} {§parse-recovery} {§operation-results}: a missed log 
             assert.equal((JSON.parse(missedKill.tx) as { body: string | null }).body, null);
             assert.equal((JSON.parse(missedKill.tx) as { aside: string | null }).aside, "missed cleanup");
             const storedNext = JSON.parse((await db.test_get_packet.get<{ packet: string }>({ id: ids[2] }))!.packet) as Record<string, unknown>;
-            const notices = packetSection(storedNext, "notices");
-            assert.match(notices, /404 kill \(log:\/\/\/9\/9\/9\):/u, "missed log KILL surfaces once in ## Notices");
-            assert.match(
-                notices,
-                /> \[!WARNING\]\n> 200 kill \(log:\/\/\/1\/2\/1\/send\): Retired 1 log entry, including open message message:\/\/[A-Za-z0-9_-]+\/00\. Re-read any still needed \(e\.g\. `mcp\(\{ server: "plurnk", tool: "read", aside: "\.\.\.", arguments: \{ path: "message:\/\/[A-Za-z0-9_-]+\/00", range: "1,-1" \} \}\)`\)\. \[log_curated\]/u,
-                "retiring an unanswered inbound message SEND emits a one-turn [!WARNING] naming its message://<session>/<key> recovery call",
+            const notices = JSON.parse(packetSection(storedNext, "notices")) as Array<{ level: string; kind: string; message?: string }>;
+            assert.ok(notices.some((n) => /404 kill \(log:\/\/\/9\/9\/9\):/u.test(n.message ?? "")), "missed log KILL surfaces once in ## Notices");
+            assert.ok(
+                notices.some((n) => n.level === "warn" && n.kind === "log_curated"
+                    && /^200 kill \(log:\/\/\/1\/2\/1\/send\): Retired 1 log entry, including open message message:\/\/[A-Za-z0-9_-]+\/00\. Re-read any still needed \(e\.g\. `mcp\(\{ server: "plurnk", tool: "read", aside: "\.\.\.", arguments: \{ path: "message:\/\/[A-Za-z0-9_-]+\/00", range: "1,-1" \} \}\)`\)\.$/u.test(n.message ?? "")),
+                "retiring an unanswered inbound message SEND emits a one-turn warn notice naming its message://<session>/<key> recovery call",
             );
         } finally { ws.close(); }
     });
@@ -1297,7 +1297,12 @@ for (const partial of [false, true]) {
             "curation retires/trims the NOTE and does not replay the 200 log:/// kill itself",
         );
         const user = userText(after);
-        assert.match(user, partial ? /200 kill \(log:\/\/\/1\/2\/3\/note\): Trimmed 1 log entry\. \[log_curated\]/u : /200 kill \(log:\/\/\/1\/2\/3\/note\): Retired 1 log entry\. \[log_curated\]/u);
+        assert.match(
+            user,
+            partial
+                ? /"kind":"log_curated","source":"engine:log","message":"200 kill \(log:\/\/\/1\/2\/3\/note\): Trimmed 1 log entry\."/u
+                : /"kind":"log_curated","source":"engine:log","message":"200 kill \(log:\/\/\/1\/2\/3\/note\): Retired 1 log entry\."/u,
+        );
         assert.doesNotMatch(user, /Obsolete line\./u);
         assert.match(user, /### log:\/\/\/1\/2\/4\/note · \d+/u, "the other NOTE retains its own curation handle");
         if (partial) {

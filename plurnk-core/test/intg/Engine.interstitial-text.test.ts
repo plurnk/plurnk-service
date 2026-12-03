@@ -620,8 +620,14 @@ test("{§share-packet-names}: selectors prune emitted evidence and each selectio
 describe("note-continuity", () => {
 type Row = { op: string | null; origin: string };
 
-// {§operation-results} {§diagnostic-observation} — the card's command as the notice's directive, in callout form.
-const NOTICE = "> [!WARNING]\n> Record conclusions, findings, and plans with `note` alongside tool calls. The turn continued without a `note`. [continued_without_note]";
+// {§operation-results} {§diagnostic-observation} — the card's command as the notice's directive, in Notice[] JSON form.
+const NOTICE = `[${JSON.stringify({
+    level: "warn",
+    kind: "continued_without_note",
+    source: "engine:turn",
+    directive: "Record conclusions, findings, and plans with `note` alongside tool calls.",
+    message: "The turn continued without a `note`.",
+})}]`;
 
 const makeCrmEngine = async (db: Db, schemes = new SchemeRegistry()): Promise<{ engine: Engine; schemes: SchemeRegistry }> => {
     const base = await testExecutors();
@@ -803,7 +809,12 @@ test("{§operation-results} {§loop-completion}: a turn that emits DONE beside u
         assert.equal(first.status, 102);
         const final = await engine.runTurn({ ...context, provider, messages: [] });
         assert.equal(final.status, 200);
-        assert.equal(await noticesOf(db, final.turnId), '> [!NOTE]\n> All Open Work resolved; 1 operation delivered unread log receipts (`mcp({ server: "plurnk", tool: "done", aside: "...", arguments: { text: "" } })` concludes the loop). [results_pending]');
+        assert.equal(await noticesOf(db, final.turnId), `[${JSON.stringify({
+            level: "info",
+            kind: "results_pending",
+            source: "engine:turn",
+            message: "All Open Work resolved; 1 unread log receipt delivered above. Respond with no tool calls (or only a note) to conclude.",
+        })}]`);
     } finally { await db.close(); }
 });
 
@@ -823,7 +834,7 @@ test("{§operation-results}: continued_without_note is skipped when Open Message
             ] });
             assert.equal((await engine.runTurn({ workspaceId, sessionId, loopId, provider, messages: [] })).status, 102);
             const second = await engine.runTurn({ workspaceId, sessionId, loopId, provider, messages: [] });
-            assert.doesNotMatch(await noticesOf(db, second.turnId), /\[continued_without_note\]/u);
+            assert.doesNotMatch(await noticesOf(db, second.turnId), /"continued_without_note"/u);
             await quiesceExecs(schemes);
         }
         // 2. Failed operation (status >= 400)
@@ -840,7 +851,7 @@ test("{§operation-results}: continued_without_note is skipped when Open Message
             const second = await engine.runTurn({ workspaceId, sessionId, loopId, provider, messages: [] });
             assert.equal(second.status, 200);
             const notices = await noticesOf(db, second.turnId);
-            assert.doesNotMatch(notices, /\[continued_without_note\]/u);
+            assert.doesNotMatch(notices, /"continued_without_note"/u);
             assert.match(notices, /unknown_tool/u, "stateless 404 crm refusal surfaces once in Notices");
             const p2 = JSON.parse((await db.test_get_turn.get<{ packet: string }>({ id: second.turnId }))!.packet);
             assert.equal(logEntries(p2).some((e) => e.status === 404 && e.logPath.endsWith("/crm")), false, "stateless 404 crm refusal stays out of Log");
@@ -868,7 +879,7 @@ test("{§operation-results}: continued_without_note is skipped when Open Message
             const second = await engine.runTurn({ workspaceId, sessionId, loopId, provider, messages: [] });
             assert.equal(second.status, 200);
             const notices = await noticesOf(db, second.turnId);
-            assert.doesNotMatch(notices, /\[continued_without_note\]/u);
+            assert.doesNotMatch(notices, /"continued_without_note"/u);
             assert.match(notices, /400:/u);
             await quiesceExecs(schemes);
         }
@@ -885,7 +896,7 @@ test("{§operation-results}: continued_without_note is skipped when Open Message
             assert.equal((await engine.runTurn({ workspaceId, sessionId, loopId, provider, messages: [] })).status, 102);
             const second = await engine.runTurn({ workspaceId, sessionId, loopId, provider, messages: [] });
             assert.equal(second.status, 200);
-            assert.doesNotMatch(await noticesOf(db, second.turnId), /\[continued_without_note\]/u);
+            assert.doesNotMatch(await noticesOf(db, second.turnId), /"continued_without_note"/u);
             await quiesceExecs(schemes);
         }
         // 5. Over curation budget (curationOverflow !== null)
@@ -916,7 +927,7 @@ test("{§operation-results}: continued_without_note is skipped when Open Message
             }
             assert.equal((await engine.runTurn({ workspaceId, sessionId, loopId, provider: tight, messages: [] })).status, 102);
             const third = await engine.runTurn({ workspaceId, sessionId, loopId, provider: tight, messages: [] });
-            assert.doesNotMatch(await noticesOf(db, third.turnId), /\[continued_without_note\]/u);
+            assert.doesNotMatch(await noticesOf(db, third.turnId), /"continued_without_note"/u);
             await quiesceExecs(schemes);
         }
     } finally { await db.close(); }
@@ -934,7 +945,7 @@ test("{§outside-text} {§operation-results}: an operation-free response records
         assert.ok((await rowsOf(db, empty)).some(({ origin, op }) => origin === "_plurnk" && op === "error"), "the empty turn has its durable row");
         const notices = await noticesOf(db, final);
         assert.match(notices, /422: The turn performed no operation\./u, "the rail feedback surfaces transiently in Notices");
-        assert.doesNotMatch(notices, /\[continued_without_note\]/u);
+        assert.doesNotMatch(notices, /"continued_without_note"/u);
     } finally { await db.close(); }
 });
 });

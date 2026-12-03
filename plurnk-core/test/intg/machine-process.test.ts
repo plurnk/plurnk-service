@@ -618,10 +618,10 @@ test("{§log-history-projection} {§operation-results} a KILL that worked never 
             const noticesOf = async (index: number) => noticesSection(await rawPacket(index));
             const afterCuration = await packetOf(3);
             assert.deepEqual(rows(afterCuration, "kill"), [], "neither 200 log KILLs nor stateless 404 log KILLs enter ## Log or tool-error replay");
-            const notices3 = await noticesOf(3);
-            assert.match(notices3, /200 kill \(log:\/\/\/1\/\*\*\/read\): Trimmed \d+ log entr(?:y|ies)\. \[log_curated\]/u);
-            assert.match(notices3, /200 kill \(log:\/\/\/1\/\*\*\/edit\): Retired 1 log entry \([^)]+\)\. \[log_curated\]/u);
-            assert.match(notices3, /404 kill \(log:\/\/\/9\/9\/9\):/u, "missed log KILL surfaces once in Notices");
+            const notices3 = JSON.parse(await noticesOf(3)) as Array<{ kind: string; message?: string }>;
+            assert.ok(notices3.some((n) => n.kind === "log_curated" && /200 kill \(log:\/\/\/1\/\*\*\/read\): Trimmed \d+ log entr(?:y|ies)\./u.test(n.message ?? "")));
+            assert.ok(notices3.some((n) => n.kind === "log_curated" && /200 kill \(log:\/\/\/1\/\*\*\/edit\): Retired 1 log entry \([^)]+\)\./u.test(n.message ?? "")));
+            assert.ok(notices3.some((n) => /404 kill \(log:\/\/\/9\/9\/9\):/u.test(n.message ?? "")), "missed log KILL surfaces once in Notices");
             assert.equal(row(afterCuration, "edit"), undefined, "the killed EDIT row is retired from the projection");
             const trimmed = rows(afterCuration, "read").find(({ logPath }) => logPath === "log:///1/2/4/read");
             assert.match(String(trimmed?.body), /first line/u, "scoped curation retains the untrimmed line");
@@ -630,16 +630,21 @@ test("{§log-history-projection} {§operation-results} a KILL that worked never 
             assert.deepEqual(rows(afterRepeat, "kill").map(({ logPath, status }) => ({ logPath, status })), [
                 { logPath: "log:///1/4/5/kill", status: undefined },
             ], "only the stateful workspace deletion replays in tool receipts while log KILLs stay transient");
-            const notices4 = await noticesOf(4);
-            assert.match(notices4, /204 kill \(log:\/\/\/1\/\*\*\/edit\): .*\[no_match\]/u, "204 log KILL mismatch surfaces once in Notices");
-            assert.match(notices4, /404 read \(log:\/\/\/1\/3\/2\/kill\):/u, "reading an inactive 200 log KILL coordinate surfaces a 404 notice");
+            const notices4 = JSON.parse(await noticesOf(4)) as Array<{ kind: string; message?: string }>;
+            assert.ok(notices4.some((n) => n.kind === "no_match" && /204 kill \(log:\/\/\/1\/\*\*\/edit\):/u.test(n.message ?? "")), "204 log KILL mismatch surfaces once in Notices");
+            assert.ok(notices4.some((n) => /404 read \(log:\/\/\/1\/3\/2\/kill\):/u.test(n.message ?? "")), "reading an inactive 200 log KILL coordinate surfaces a 404 notice");
             const afterNext = await packetOf(5);
             assert.deepEqual(rows(afterNext, "kill").map(({ logPath, status }) => ({ logPath, status })), [
                 { logPath: "log:///1/4/5/kill", status: undefined },
             ], "active stateful receipts stay in the cached prefix until curated");
-            assert.equal(
-                await noticesOf(5),
-                "> [!NOTE]\n> Only `note` performed; Open Messages remain unresolved (`mcp({ server: \"plurnk\", tool: \"done\", aside: \"...\", arguments: { text: \"...\" } })` resolves an Open Message). [open_messages_unresolved]",
+            assert.deepEqual(
+                JSON.parse(await noticesOf(5)),
+                [{
+                    level: "info",
+                    kind: "open_messages_unresolved",
+                    source: "engine:turn",
+                    message: 'Only `note` performed; Open Messages remain unresolved (`mcp({ server: "plurnk", tool: "done", aside: "...", arguments: { text: "..." } })` resolves an Open Message).',
+                }],
             );
             const history = await db.test_log_entries_by_loop.all<{
                 op: string | null; pathname: string | null; scheme: string | null;

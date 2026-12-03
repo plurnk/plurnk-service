@@ -1356,27 +1356,37 @@ for (const completionFirst of [false, true]) {
             assert.equal(first.status, 102);
             assert.deepEqual(await speech(f), ["Delivered answer."], "delivery does not wait for observation");
             assert.equal((await f.db.test_get_channel_by_pathname.get({ pathname: "/answer", name: "body" }))?.content, "42");
-            assert.ok(f.notices.some(({ message }) => message === 'All Open Work resolved; 1 operation delivered unread log receipts (`mcp({ server: "plurnk", tool: "done", aside: "...", arguments: { text: "" } })` concludes the loop).'));
+            assert.ok(f.notices.some(({ message }) => message === "All Open Work resolved; 1 unread log receipt delivered above. Respond with no tool calls (or only a note) to conclude."));
             const second = await f.turn();
             assert.equal(second.status, 200);
             const packet = JSON.parse((await f.db.test_get_packet.get<{ packet: string }>({ id: second.turnId }))!.packet);
-            assert.match(packetSection(packet, "notices"), /> \[!NOTE\]\n> All Open Work resolved; 1 operation delivered unread log receipts \(`mcp\(\{ server: "plurnk", tool: "done", aside: "\.\.\.", arguments: \{ text: "" \} \}\)` concludes the loop\)\. \[results_pending\]/u);
+            assert.deepEqual(JSON.parse(packetSection(packet, "notices")), [{
+                level: "info",
+                kind: "results_pending",
+                source: "engine:turn",
+                message: "All Open Work resolved; 1 unread log receipt delivered above. Respond with no tool calls (or only a note) to conclude.",
+            }]);
             assert.deepEqual(await speech(f), ["Delivered answer."], "settlement does not replay or erase the reply");
         });
     }
 
-    test(`{§loop-completion}: multiple unread receipts ${completionFirst ? "after" : "before"} completion report exact plural operation count`, async (t) => {
+    test(`{§loop-completion}: multiple unread receipts ${completionFirst ? "after" : "before"} completion report exact plural receipt count`, async (t) => {
         const edit = 'plurnk.edit({"path":"workspace:///answer","content":"42"});';
         const read = 'plurnk.read({"path":"workspace:///answer"});';
         const reply = 'plurnk.done({"text":"Delivered answer."});';
         const f = await setup([response((completionFirst ? [reply, edit, read] : [edit, read, reply]).join("\n\n")), response('plurnk.done({"text":""})')]);
         t.after(() => f.db.close());
         assert.equal((await f.turn()).status, 102);
-        assert.ok(f.notices.some(({ message }) => message === 'All Open Work resolved; 2 operations delivered unread log receipts (`mcp({ server: "plurnk", tool: "done", aside: "...", arguments: { text: "" } })` concludes the loop).'));
+        assert.ok(f.notices.some(({ message }) => message === "All Open Work resolved; 2 unread log receipts delivered above. Respond with no tool calls (or only a note) to conclude."));
         const second = await f.turn();
         assert.equal(second.status, 200);
         const packet = JSON.parse((await f.db.test_get_packet.get<{ packet: string }>({ id: second.turnId }))!.packet);
-        assert.match(packetSection(packet, "notices"), /> \[!NOTE\]\n> All Open Work resolved; 2 operations delivered unread log receipts \(`mcp\(\{ server: "plurnk", tool: "done", aside: "\.\.\.", arguments: \{ text: "" \} \}\)` concludes the loop\)\. \[results_pending\]/u);
+        assert.deepEqual(JSON.parse(packetSection(packet, "notices")), [{
+            level: "info",
+            kind: "results_pending",
+            source: "engine:turn",
+            message: "All Open Work resolved; 2 unread log receipts delivered above. Respond with no tool calls (or only a note) to conclude.",
+        }]);
     });
 
     test(`{§loop-completion}: curation ${completionFirst ? "after" : "before"} completion runs without extending the loop`, async (t) => {
@@ -1485,7 +1495,12 @@ test("{§outside-text} {§operation-results}: a continuing turn performing only 
     const t2 = await f1.turn();
     assert.equal(t2.status, 200);
     const p2 = JSON.parse((await f1.db.test_get_packet.get<{ packet: string }>({ id: t2.turnId }))!.packet);
-    assert.match(packetSection(p2, "notices"), /> \[!NOTE\]\n> Only `note` performed; Open Messages remain unresolved \(`mcp\(\{ server: "plurnk", tool: "done", aside: "\.\.\.", arguments: \{ text: "\.\.\." \} \}\)` resolves an Open Message\)\. \[open_messages_unresolved\]/u);
+    assert.deepEqual(JSON.parse(packetSection(p2, "notices")), [{
+        level: "info",
+        kind: "open_messages_unresolved",
+        source: "engine:turn",
+        message: 'Only `note` performed; Open Messages remain unresolved (`mcp({ server: "plurnk", tool: "done", aside: "...", arguments: { text: "..." } })` resolves an Open Message).',
+    }]);
 
     const fNoteTool = await setup([
         response('plurnk.note({"text":"Thinking through both."})'),

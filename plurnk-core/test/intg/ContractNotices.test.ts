@@ -35,7 +35,13 @@ import { hermeticGitEnv } from "../../src/core/git-env.ts";
 import { type PlurnkSchemeContext } from "../../src/core/scheme-types.ts";
 
 describe("contract-notices", () => {
-const UNACCOUNTED = "> [!WARNING]\n> 5000 output tokens billed; 1 visible across content and reasoning @ 3:12 [output_unaccounted]";
+const UNACCOUNTED = `[${JSON.stringify({
+    level: "warn",
+    kind: "output_unaccounted",
+    source: "provider:mock",
+    message: "5000 output tokens billed; 1 visible across content and reasoning",
+    position: { type: "content-offset", line: 3, column: 12 },
+})}]`;
 
 // A complete, admitted draining turn. Its only job is to run so the model's
 // next packet drains the notices buffer on read.
@@ -111,12 +117,9 @@ test("{§operation-results} a content-offset NOTICE (output_unaccounted) carries
             "the notice surfaced on the next packet with its bounded message and content-offset",
         );
 
-        // The wire: a meta line carrying the position, no snippet or error:// reference.
-        // Render ## Notices alone ({§packet-assembly}) so the log's JSON rows don't blur the assertions.
+        // The wire: Notice[] JSON directly under ## Notices ({§packet-assembly}), no snippet or error:// reference.
         const wire = PacketWire.renderSection(p2.sections.find((s) => s.name === "notices")!);
-        assert.match(wire, /## Notices/);
-        assert.doesNotMatch(wire, /\{"/, "no JSON dump — the section renders terse lines, not events");
-        assert.match(wire, /^> 5000 output tokens billed; 1 visible across content and reasoning @ 3:12 \[output_unaccounted\]$/m);
+        assert.equal(wire, `## Notices\n${UNACCOUNTED}`);
 
         const programs = await db.test_turn_sources.all<{ turn_id: number; kind: string; content: string }>({ session_id: sessionId });
         const source = programs.find(({ turn_id, kind }) => turn_id === t1.turnId && kind === "ops");
