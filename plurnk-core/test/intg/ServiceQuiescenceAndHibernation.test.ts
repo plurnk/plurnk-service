@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test, { describe } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { PROTOCOL_VERSION, client as createAcpClient, methods as acpMethods } from "@agentclientprotocol/sdk/experimental/v2/unstable";
@@ -157,10 +158,24 @@ describe("Daemon.service-quiescence", () => {
             assert.equal(qWatch.idle, false);
             assert.equal(qWatch.idleSince, null);
             assert.ok(qWatch.blockers.includes("http:watch"), `expected http:watch in ${JSON.stringify(qWatch.blockers)}`);
+            await delay(260);
+            const sseCloseStartMs = Date.now();
             sseAbort.abort();
-            await waitForDb(
-                async () => (await getQuiescence(baseUrl)).body,
-                (snap) => snap.idle && !snap.blockers.includes("http:watch"),
+            // Do NOT poll /quiescence during quiet period: the very first /quiescence call must report
+            // actual elapsed idle time since the stream closed, not Date.now() (#1633).
+            await delay(280);
+            const qAfterSse = (await getQuiescence(baseUrl)).body;
+            assert.equal(qAfterSse.idle, true);
+            assert.ok(!qAfterSse.blockers.includes("http:watch"));
+            assert.ok(qAfterSse.idleSince !== null);
+            const sseIdleSinceMs = Date.parse(qAfterSse.idleSince);
+            assert.ok(
+                sseIdleSinceMs >= sseCloseStartMs,
+                `expected idleSince (${qAfterSse.idleSince}) >= stream close start (${new Date(sseCloseStartMs).toISOString()})`,
+            );
+            assert.ok(
+                Date.now() - sseIdleSinceMs >= 200,
+                `expected first unpolled /quiescence to report >= 200ms elapsed idle time, got ${Date.now() - sseIdleSinceMs}ms`,
             );
 
             // 3. Connected ACP WebSocket client + service.quiescence action -> "acp:connected"
@@ -171,6 +186,7 @@ describe("Daemon.service-quiescence", () => {
                     capabilities: {},
                 });
             });
+            let wsCloseStartMs = 0;
             await app.connectWith(
                 createWebSocketStream(`ws://${addr.host}:${addr.port}/acp`),
                 async (conn) => {
@@ -180,11 +196,23 @@ describe("Daemon.service-quiescence", () => {
                     );
                     assert.equal(viaAcp.idle, false);
                     assert.ok(viaAcp.blockers.includes("acp:connected"));
+                    await delay(260);
+                    wsCloseStartMs = Date.now();
                 },
             );
-            await waitForDb(
-                async () => (await getQuiescence(baseUrl)).body,
-                (snap) => snap.idle && !snap.blockers.includes("acp:connected"),
+            await delay(280);
+            const qAfterWs = (await getQuiescence(baseUrl)).body;
+            assert.equal(qAfterWs.idle, true);
+            assert.ok(!qAfterWs.blockers.includes("acp:connected"));
+            assert.ok(qAfterWs.idleSince !== null);
+            const wsIdleSinceMs = Date.parse(qAfterWs.idleSince);
+            assert.ok(
+                wsIdleSinceMs >= wsCloseStartMs,
+                `expected idleSince (${qAfterWs.idleSince}) >= WS close start (${new Date(wsCloseStartMs).toISOString()})`,
+            );
+            assert.ok(
+                Date.now() - wsIdleSinceMs >= 200,
+                `expected first unpolled /quiescence after WS close to report >= 200ms elapsed idle time, got ${Date.now() - wsIdleSinceMs}ms`,
             );
 
             // 4. Running background sh command -> "exec:running" + "loop:running"

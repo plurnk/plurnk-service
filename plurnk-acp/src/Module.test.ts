@@ -1884,6 +1884,7 @@ describe("{§acp-daemon-client} plurnk-acp Module", { concurrency: true }, () =>
                 releaseRpc?.();
                 await slowRpc;
                 await waitFor(() => (h.acpModule.quiescence().blockers?.length ?? 0) === 0);
+                assert.equal(activityBumps, 2, "completion of non-probe RPC over passive WS advances noteActivity");
 
                 // A second non-passive WS connecting alongside the passive WS holds acp:connected
                 const activeStream = createWebSocketStream(h.wsUrl, { WebSocket: WsConstructor });

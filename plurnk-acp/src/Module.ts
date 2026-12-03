@@ -509,6 +509,9 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                               );
                           } finally {
                               this.#activePassiveRpcRequests -= 1;
+                              if (!isPassiveHandshakeOrProbe) {
+                                  this.#seam.noteActivity?.();
+                              }
                           }
                       },
                   }

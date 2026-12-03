@@ -244,13 +244,21 @@ export default class HttpListener implements HttpHost {
             ));
             return;
         }
-        if (
+        const isActiveRequest =
             !HttpListener.#PROBE_PATHS.has(pathname)
             && !pathname.startsWith("/quiescence/")
             && !pathname.startsWith("/storage/")
-            && !HttpListener.#isPassiveObserver(req.method ?? "GET", parsedUrl)
-        ) {
+            && !HttpListener.#isPassiveObserver(req.method ?? "GET", parsedUrl);
+        let closeNoted = false;
+        const noteRequestEnd = (): void => {
+            if (closeNoted) return;
+            closeNoted = true;
             this.#onActivity?.(pathname);
+        };
+        if (isActiveRequest) {
+            this.#onActivity?.(pathname);
+            res.once("close", noteRequestEnd);
+            res.once("finish", noteRequestEnd);
         }
         try {
             await handler(req, res);
@@ -266,6 +274,10 @@ export default class HttpListener implements HttpHost {
                 "http", "route-failed", 500, "The mounted route failed while answering the request.",
                 { stage: "route", retryable: false },
             ));
+        } finally {
+            if (isActiveRequest && (res.writableEnded || res.destroyed)) {
+                noteRequestEnd();
+            }
         }
     }
 
@@ -299,13 +311,16 @@ export default class HttpListener implements HttpHost {
             ));
             return;
         }
-        if (
+        const isActiveUpgrade =
             !HttpListener.#PROBE_PATHS.has(pathname)
             && !pathname.startsWith("/quiescence/")
             && !pathname.startsWith("/storage/")
-            && !HttpListener.#isPassiveObserver(req.method ?? "GET", parsedUrl)
-        ) {
+            && !HttpListener.#isPassiveObserver(req.method ?? "GET", parsedUrl);
+        if (isActiveUpgrade) {
             this.#onActivity?.(pathname);
+            socket.once("close", () => {
+                this.#onActivity?.(pathname);
+            });
         }
         try {
             await handler(req, socket, head);
