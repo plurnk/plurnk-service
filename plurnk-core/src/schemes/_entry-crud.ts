@@ -23,7 +23,7 @@ export interface ReadEntryResult extends SchemeResultBase {
     readonly fileRevision?: string;
 }
 
-export interface StoredChannelMeta {
+interface StoredChannelMeta {
     readonly segmented: 0 | 1;
     readonly firstLine: number;
     readonly lines: number;

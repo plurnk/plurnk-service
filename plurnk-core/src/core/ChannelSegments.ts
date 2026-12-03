@@ -1,7 +1,6 @@
 // Segmented SQLite stream storage and head-segment rotation ({§stream}, {§channels}, {§content-store}).
 import type { LineMarker, RangeExtent, TextRegion } from "@plurnk/plurnk-contracts";
 import { ConfigurationError, Knob } from "@plurnk/plurnk-meta";
-import { TextCoordinates } from "@plurnk/plurnk-mimetypes/runtime";
 import { Results, Slicer, TEXT_PRIMITIVE_MIMETYPE } from "@plurnk/plurnk-schemes";
 import BodyPreview from "../content/body-preview.ts";
 import type { ReadSliceResult } from "../content/read-resolve.ts";
@@ -39,9 +38,6 @@ interface BuiltSegment {
 
 const endsWithLineBreak = (text: string): boolean =>
     text.endsWith("\n") || text.endsWith("\r");
-
-export const countLogicalLines = (text: string): number =>
-    text.length === 0 ? 0 : TextCoordinates.logicalLines(text).length;
 
 const splitIntoLineSegments = (text: string, maxSegmentBytes: number): BuiltSegment[] => {
     if (text.length === 0) return [];
