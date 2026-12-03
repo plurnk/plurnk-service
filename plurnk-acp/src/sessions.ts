@@ -540,6 +540,7 @@ export const extractPlurnkMeta = (meta: unknown): {
     readonly window?: boolean;
     readonly reasoning?: "link" | "inline";
     readonly bodies?: "link" | "inline";
+    readonly projection?: "all" | "messages";
     readonly historyLoops?: number;
     readonly historyPageChars?: number;
     readonly messageId?: string;
@@ -587,6 +588,12 @@ export const extractPlurnkMeta = (meta: unknown): {
     const window = typeof p.window === "boolean" ? p.window : undefined;
     const reasoning = p.reasoning === "link" ? "link" : p.reasoning === "inline" ? "inline" : undefined;
     const bodies = p.bodies === "link" ? "link" : p.bodies === "inline" ? "inline" : undefined;
+    if (p.projection !== undefined && p.projection !== null && p.projection !== "all" && p.projection !== "messages") {
+        throw RequestError.invalidParams({
+            detail: "_meta.plurnk.projection must be 'all' or 'messages'.",
+        });
+    }
+    const projection = p.projection === "messages" ? "messages" : p.projection === "all" ? "all" : undefined;
     const historyLoops = typeof p.historyLoops === "number" && Number.isInteger(p.historyLoops) && p.historyLoops > 0
         ? p.historyLoops
         : undefined;
@@ -675,6 +682,7 @@ export const extractPlurnkMeta = (meta: unknown): {
         ...(window !== undefined ? { window } : {}),
         ...(reasoning !== undefined ? { reasoning } : {}),
         ...(bodies !== undefined ? { bodies } : {}),
+        ...(projection !== undefined ? { projection } : {}),
         ...(historyLoops !== undefined ? { historyLoops } : {}),
         ...(historyPageChars !== undefined ? { historyPageChars } : {}),
         ...(messageId !== undefined ? { messageId } : {}),

@@ -1,21 +1,85 @@
 // {§acp-history-window} Inference-free session history replay and pagination links for ACP v2.
 
+import type { SessionUpdate } from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import {
     addressOf,
     extractActor,
+    extractExteriorActorId,
     isRecord,
     isSafeInteger,
     type ApplicationInboxMessage,
     type LogEntryWire,
 } from "@plurnk/plurnk-contracts";
-import { attrRecord, extractMessageId, statusOf } from "./log-entry-projection.ts";
+import { attrRecord, extractMessageId, normalizeActorTarget, statusOf } from "./log-entry-projection.ts";
 import type SessionTranslator from "./SessionTranslator.ts";
 import type { AcpSessionUpdate } from "./SessionTranslator.ts";
+
+const REPLAY_CURSOR_PATTERN = /^(before|after):([1-9]\d*)\/([1-9]\d*)\/([1-9]\d*)$/u;
+
+export interface ReplayCursor {
+    readonly raw: string;
+    readonly position: "before" | "after";
+    readonly loopSeq: number;
+    readonly turnSeq: number;
+    readonly sequence: number;
+}
+
+export const parseReplayCursorId = (cursorId: string): ReplayCursor | null => {
+    const match = REPLAY_CURSOR_PATTERN.exec(cursorId);
+    if (match === null) return null;
+    return {
+        raw: cursorId,
+        position: match[1] === "before" ? "before" : "after",
+        loopSeq: Number(match[2]),
+        turnSeq: Number(match[3]),
+        sequence: Number(match[4]),
+    };
+};
+
+const rowMatchesCursor = (row: LogEntryWire, cursor: ReplayCursor): boolean => {
+    const cmp =
+        (row.loopSeq - cursor.loopSeq) ||
+        (row.turnSeq - cursor.turnSeq) ||
+        (row.sequence - cursor.sequence);
+    return cursor.position === "before" ? cmp >= 0 : cmp > 0;
+};
+
+const updateMatchesActor = (update: SessionUpdate, targetActor: string): boolean => {
+    const meta = isRecord(update._meta) && isRecord(update._meta.plurnk)
+        ? update._meta.plurnk
+        : undefined;
+    if (meta === undefined) return false;
+    if (typeof meta.actor === "string" && meta.actor === targetActor) return true;
+    if (Array.isArray(meta.actors) && meta.actors.includes(targetActor)) return true;
+    if (
+        isRecord(meta.actorProfile) &&
+        (meta.actorProfile.id === targetActor || meta.actorProfile.handle === targetActor)
+    ) {
+        return true;
+    }
+    if (
+        Array.isArray(meta.actorProfiles) &&
+        meta.actorProfiles.some(
+            (p) => isRecord(p) && (p.id === targetActor || p.handle === targetActor),
+        )
+    ) {
+        return true;
+    }
+    if (
+        typeof meta.source === "string" &&
+        (extractExteriorActorId(meta.source) === targetActor || extractActor(meta.source) === targetActor)
+    ) {
+        return true;
+    }
+    return false;
+};
 
 interface ReplayHistoryLinks {
     readonly older?: string;
     readonly newer?: string;
 }
+
+export type ReplayProjectionMode = "all" | "messages";
 
 export type ReplayResult = AcpSessionUpdate[] & {
     readonly updates: AcpSessionUpdate[];
@@ -32,13 +96,24 @@ export const replaySessionHistory = (
         readonly beforeLoopSeq?: number;
         readonly afterLoopSeq?: number;
         readonly exactLoopSeq?: number;
+        readonly fromCursor?: ReplayCursor;
+        readonly projection?: ReplayProjectionMode;
+        readonly actor?: string;
+        readonly limitParam?: number;
         readonly hasOlderHint?: boolean;
         readonly hasNewerHint?: boolean;
         readonly openStreamTargets?: ReadonlySet<string>;
     } = {},
 ): ReplayResult => {
+    const messagesOnly = options.projection === "messages";
+    const targetActor =
+        typeof options.actor === "string" && options.actor.trim().length > 0
+            ? normalizeActorTarget(options.actor)
+            : undefined;
+
     const activeRows = rows
         .filter((row) => !("inherited_history" in row && row.inherited_history === 1))
+        .filter((row) => (options.fromCursor !== undefined ? rowMatchesCursor(row, options.fromCursor) : true))
         .toSorted(
             (a, b) =>
                 (a.loopSeq - b.loopSeq) ||
@@ -47,18 +122,90 @@ export const replaySessionHistory = (
                 (a.id - b.id),
         );
 
-    const allLoopSeqs = [...new Set(activeRows.map((r) => r.loopSeq).filter(isSafeInteger))].toSorted(
+    const rawLoopSeqs = [...new Set(activeRows.map((r) => r.loopSeq).filter(isSafeInteger))].toSorted(
         (a, b) => a - b,
     );
 
-    let candidateSeqs = allLoopSeqs;
+    let preCandidateSeqs = rawLoopSeqs;
     if (typeof options.exactLoopSeq === "number") {
-        candidateSeqs = allLoopSeqs.filter((seq) => seq === options.exactLoopSeq);
+        preCandidateSeqs = rawLoopSeqs.filter((seq) => seq === options.exactLoopSeq);
     } else if (typeof options.beforeLoopSeq === "number") {
-        candidateSeqs = allLoopSeqs.filter((seq) => seq < options.beforeLoopSeq!);
+        preCandidateSeqs = rawLoopSeqs.filter((seq) => seq < options.beforeLoopSeq!);
     } else if (typeof options.afterLoopSeq === "number") {
-        candidateSeqs = allLoopSeqs.filter((seq) => seq > options.afterLoopSeq!);
+        preCandidateSeqs = rawLoopSeqs.filter((seq) => seq > options.afterLoopSeq!);
     }
+
+    // When filtering by actor, translate matching loops first so empty-for-actor loops never consume historyLoops slots.
+    const preSelectedLoops =
+        targetActor !== undefined
+            ? new Set(preCandidateSeqs)
+            : typeof options.exactLoopSeq !== "number" &&
+                typeof options.historyLoops === "number" &&
+                options.historyLoops > 0 &&
+                preCandidateSeqs.length > options.historyLoops
+              ? new Set(
+                    typeof options.afterLoopSeq === "number"
+                        ? preCandidateSeqs.slice(0, options.historyLoops)
+                        : preCandidateSeqs.slice(-options.historyLoops),
+                )
+              : new Set(preCandidateSeqs);
+
+    const updatesByLoop = new Map<number, AcpSessionUpdate[]>();
+    for (let i = 0; i < activeRows.length; i += 1) {
+        const row = activeRows[i];
+        if (!preSelectedLoops.has(row.loopSeq)) continue;
+        const bucket = updatesByLoop.get(row.loopSeq) ?? [];
+        const emitted = translator.logEntry({ entry: row });
+        for (const item of emitted) {
+            if (
+                messagesOnly &&
+                item.update.sessionUpdate !== "user_message_chunk" &&
+                item.update.sessionUpdate !== "agent_message_chunk"
+            ) {
+                continue;
+            }
+            if (targetActor !== undefined && !updateMatchesActor(item.update, targetActor)) {
+                continue;
+            }
+            bucket.push(item);
+        }
+        if (!messagesOnly && targetActor === undefined) {
+            const attrs = attrRecord(row.attrs);
+            if (typeof attrs.stream === "string") {
+                const streamEnded =
+                    (options.openStreamTargets !== undefined && !options.openStreamTargets.has(attrs.stream)) ||
+                    activeRows
+                        .slice(i + 1)
+                        .some(
+                            (later) =>
+                                addressOf(later) === attrs.stream ||
+                                later.loopSeq > row.loopSeq ||
+                                (later.loopSeq === row.loopSeq && later.turnSeq > row.turnSeq),
+                        );
+                if (streamEnded) {
+                    bucket.push(
+                        ...translator.terminalConcluded(row.id, statusOf(row), { target: attrs.stream }),
+                    );
+                }
+            }
+        }
+        if (targetActor === undefined || bucket.length > 0) {
+            updatesByLoop.set(row.loopSeq, bucket);
+        }
+    }
+
+    const allLoopSeqs =
+        targetActor !== undefined
+            ? rawLoopSeqs.filter((seq) => {
+                  if (!preSelectedLoops.has(seq)) return true;
+                  return (updatesByLoop.get(seq)?.length ?? 0) > 0;
+              })
+            : rawLoopSeqs;
+
+    const candidateSeqs =
+        targetActor !== undefined
+            ? preCandidateSeqs.filter((seq) => (updatesByLoop.get(seq)?.length ?? 0) > 0)
+            : preCandidateSeqs;
 
     const selectedLoops =
         typeof options.exactLoopSeq !== "number" &&
@@ -71,32 +218,12 @@ export const replaySessionHistory = (
                       : candidateSeqs.slice(-options.historyLoops),
               )
             : new Set(candidateSeqs);
-
-    const updatesByLoop = new Map<number, AcpSessionUpdate[]>();
-    for (let i = 0; i < activeRows.length; i += 1) {
-        const row = activeRows[i];
-        if (!selectedLoops.has(row.loopSeq)) continue;
-        const bucket = updatesByLoop.get(row.loopSeq) ?? [];
-        bucket.push(...translator.logEntry({ entry: row }));
-        const attrs = attrRecord(row.attrs);
-        if (typeof attrs.stream === "string") {
-            const streamEnded =
-                (options.openStreamTargets !== undefined && !options.openStreamTargets.has(attrs.stream)) ||
-                activeRows
-                    .slice(i + 1)
-                    .some(
-                        (later) =>
-                            addressOf(later) === attrs.stream ||
-                            later.loopSeq > row.loopSeq ||
-                            (later.loopSeq === row.loopSeq && later.turnSeq > row.turnSeq),
-                    );
-            if (streamEnded) {
-                bucket.push(
-                    ...translator.terminalConcluded(row.id, statusOf(row), { target: attrs.stream }),
-                );
+    if (targetActor !== undefined) {
+        for (const seq of [...updatesByLoop.keys()]) {
+            if (!selectedLoops.has(seq)) {
+                updatesByLoop.delete(seq);
             }
         }
-        updatesByLoop.set(row.loopSeq, bucket);
     }
 
     let trimmedSingleLoopSeq: number | undefined;
@@ -233,6 +360,14 @@ export const replaySessionHistory = (
                     ? `${translator.origin}/acp/${translator.workspaceId}/${translator.sessionId}/entry?target=${encodeURIComponent(msg.path)}`
                     : undefined;
             const inboxActor = extractActor(msg.source ?? msg.path, msg.actor);
+            if (targetActor !== undefined) {
+                const matchesInboxActor =
+                    inboxActor === targetActor ||
+                    msg.actor?.id === targetActor ||
+                    msg.actor?.handle === targetActor ||
+                    extractExteriorActorId(msg.source ?? msg.path) === targetActor;
+                if (!matchesInboxActor) continue;
+            }
             updates.push({
                 sessionId: translator.acpSessionId,
                 update: {
@@ -258,7 +393,15 @@ export const replaySessionHistory = (
     }
 
     const baseOrigin = translator.origin ?? "http://127.0.0.1";
-    const modeParams = `${translator.reasoningMode === "link" ? "&reasoning=link" : ""}${translator.bodiesMode === "link" ? "&bodies=link" : ""}`;
+    const modeParams = [
+        translator.reasoningMode === "link" ? "&reasoning=link" : "",
+        translator.bodiesMode === "link" ? "&bodies=link" : "",
+        messagesOnly ? "&projection=messages" : "",
+        typeof options.actor === "string" && options.actor.trim().length > 0
+            ? `&actor=${encodeURIComponent(options.actor.trim())}`
+            : "",
+        typeof options.limitParam === "number" ? `&limit=${options.limitParam}` : "",
+    ].join("");
     const messagesBase = `${baseOrigin}/acp/${translator.workspaceId}/${translator.sessionId}/messages?session=${encodeURIComponent(translator.acpSessionId)}${modeParams}`;
     const history: ReplayHistoryLinks = {
         ...(trimmedSingleLoopSeq !== undefined

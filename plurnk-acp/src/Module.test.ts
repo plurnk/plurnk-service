@@ -1899,4 +1899,217 @@ describe("{§acp-daemon-client} plurnk-acp Module", { concurrency: true }, () =>
             await h.close();
         }
     });
+
+    test("{§acp-history-window}: session/resume _plurnk_cursor replayFrom, projection: messages, and actor-scoped /messages pagination (#1626)", async () => {
+        const h = await createHarness({ authMode: "none", env: { PLURNK_ACP_HISTORY_LOOPS: "2" } });
+        try {
+            // Seed 6 loops: Bob in loops 1 & 2 (with tool calls), then Alice in loops 3..6 so Bob is outside the default 2-loop global window!
+            const pushActorLoop = (loopSeq: number, idBase: number, actorId: string, handle: string, msgText: string, replyText: string) => {
+                h.port.logs.push(
+                    makeLogEntry({
+                        id: idBase + 1,
+                        sessionId: 1,
+                        loopId: loopSeq,
+                        loopSeq,
+                        turnId: loopSeq * 10 + 1,
+                        turnSeq: 1,
+                        sequence: 1,
+                        origin: "_plurnk",
+                        op: "send",
+                        source: `acp://${encodeURIComponent(actorId)}/sessions/1%23session1/messages/msg-${handle}-${loopSeq}`,
+                        pathname: `message://session1/${handle}_${loopSeq}`,
+                        attrs: {
+                            kind: "message",
+                            body: msgText,
+                            actor: { id: actorId, handle },
+                        },
+                        rx: { status: 200, content: msgText, mimetype: "text/plain" },
+                    }),
+                    makeLogEntry({
+                        id: idBase + 2,
+                        sessionId: 1,
+                        loopId: loopSeq,
+                        loopSeq,
+                        turnId: loopSeq * 10 + 1,
+                        turnSeq: 1,
+                        sequence: 2,
+                        origin: "model",
+                        op: "read",
+                        pathname: "README.md",
+                        tx: JSON.stringify({ op: "read", aside: `Read for ${handle}`, target: "README.md" }),
+                        rx: { status: 200, content: "docs", mimetype: "text/markdown" },
+                    }),
+                    {
+                        ...makeLogEntry({
+                            id: idBase + 3,
+                            sessionId: 1,
+                            loopId: loopSeq,
+                            loopSeq,
+                            turnId: loopSeq * 10 + 1,
+                            turnSeq: 1,
+                            sequence: 3,
+                            origin: "model",
+                            op: "done",
+                            tx: JSON.stringify({ op: "done", body: replyText }),
+                            rx: {
+                                status: 200,
+                                content: replyText,
+                                mimetype: "text/markdown",
+                                receipt: {
+                                    delivered: true,
+                                    repliedTo: [`message://session1/${handle}_${loopSeq}`],
+                                    completion: 200,
+                                },
+                            },
+                        }),
+                        repliedToSources: [`acp://${encodeURIComponent(actorId)}/sessions/1%23session1/messages/msg-${handle}-${loopSeq}`],
+                        repliedToActors: [{ id: actorId, handle }],
+                    },
+                );
+            };
+
+            pushActorLoop(1, 100, "tg:201", "bob", "Bob question 1", "Bob answer 1");
+            pushActorLoop(2, 200, "tg:201", "bob", "Bob question 2", "Bob answer 2");
+            pushActorLoop(3, 300, "tg:101", "alice", "Alice question 3", "Alice answer 3");
+            pushActorLoop(4, 400, "tg:101", "alice", "Alice question 4", "Alice answer 4");
+            pushActorLoop(5, 500, "tg:101", "alice", "Alice question 5", "Alice answer 5");
+            pushActorLoop(6, 600, "tg:101", "alice", "Alice question 6", "Alice answer 6");
+
+            const updates: SessionUpdate[] = [];
+            const stream = createWebSocketStream(h.wsUrl, { WebSocket: WsConstructor });
+            const app = createAcpClient().onNotification(methods.client.session.update, ({ params }) => {
+                updates.push(params.update);
+            });
+
+            await app.connectWith(stream, async (conn) => {
+                await conn.initialized;
+
+                // 1. Reject unprefixed custom type, malformed cursorId, unknown coordinate, and invalid projection with -32602
+                await assert.rejects(
+                    () =>
+                        (conn.request as (m: string, p: unknown) => Promise<unknown>)(
+                            methods.agent.session.resume,
+                            {
+                                sessionId: "1#session1",
+                                cwd: "/workspace/alpha",
+                                replayFrom: { type: "cursor", cursorId: "after:5/1/3" },
+                            },
+                        ),
+                    (err: { code?: number }) => err.code === -32602,
+                );
+                await assert.rejects(
+                    () =>
+                        conn.request(methods.agent.session.resume, {
+                            sessionId: "1#session1",
+                            cwd: "/workspace/alpha",
+                            replayFrom: { type: "_plurnk_cursor", cursorId: "invalid" },
+                        }),
+                    (err: { code?: number }) => err.code === -32602,
+                );
+                await assert.rejects(
+                    () =>
+                        conn.request(methods.agent.session.resume, {
+                            sessionId: "1#session1",
+                            cwd: "/workspace/alpha",
+                            replayFrom: { type: "_plurnk_cursor", cursorId: "after:99/1/1" },
+                        }),
+                    (err: { code?: number }) => err.code === -32602,
+                );
+                await assert.rejects(
+                    () =>
+                        conn.request(methods.agent.session.resume, {
+                            sessionId: "1#session1",
+                            cwd: "/workspace/alpha",
+                            replayFrom: { type: "start" },
+                            _meta: { plurnk: { projection: "invalid" } },
+                        }),
+                    (err: { code?: number }) => err.code === -32602,
+                );
+
+                // 2. Incremental resume from after:5/1/3 with projection: "messages" replays only loop 6 chat messages + replay_complete
+                updates.length = 0;
+                await conn.request(methods.agent.session.resume, {
+                    sessionId: "1#session1",
+                    cwd: "/workspace/alpha",
+                    replayFrom: { type: "_plurnk_cursor", cursorId: "after:5/1/3" },
+                    _meta: { plurnk: { projection: "messages" } },
+                });
+                const replayCompleteIdx = updates.findIndex((u) => u.sessionUpdate === "replay_complete");
+                assert.ok(replayCompleteIdx >= 0, "replay_complete emitted for _plurnk_cursor");
+                const replayedFrames = updates.slice(0, replayCompleteIdx);
+                assert.deepEqual(
+                    replayedFrames.map((u) => u.sessionUpdate),
+                    ["user_message_chunk", "agent_message_chunk"],
+                    "projection: messages omits tool_call_update, plan_update, and cursor_update",
+                );
+                const textOf = (u: SessionUpdate | undefined): string => {
+                    const c = (u as { content?: { type?: string; text?: string } } | undefined)?.content;
+                    return c?.type === "text" && typeof c.text === "string" ? c.text : "";
+                };
+                assert.equal(textOf(replayedFrames[0]), "Alice question 6");
+                assert.equal(textOf(replayedFrames[1]), "Alice answer 6");
+
+                // 3. Incremental resume from before:6/1/3 includes 6/1/3 itself
+                updates.length = 0;
+                await conn.request(methods.agent.session.resume, {
+                    sessionId: "1#session1",
+                    cwd: "/workspace/alpha",
+                    replayFrom: { type: "_plurnk_cursor", cursorId: "before:6/1/3" },
+                    _meta: { plurnk: { projection: "messages" } },
+                });
+                const beforeCompleteIdx = updates.findIndex((u) => u.sessionUpdate === "replay_complete");
+                const beforeFrames = updates.slice(0, beforeCompleteIdx);
+                assert.deepEqual(beforeFrames.map((u) => u.sessionUpdate), ["agent_message_chunk"]);
+                assert.equal(textOf(beforeFrames[0]), "Alice answer 6");
+            });
+
+            // 4. HTTP GET /messages query validation + ?afterCursor + ?actor + ?projection=messages + ?limit
+            assert.equal((await fetch(`${h.baseUrl}/1/1/messages?projection=bogus`)).status, 400);
+            assert.equal((await fetch(`${h.baseUrl}/1/1/messages?afterCursor=bogus`)).status, 400);
+            assert.equal((await fetch(`${h.baseUrl}/1/1/messages?actor=`)).status, 400);
+            assert.equal((await fetch(`${h.baseUrl}/1/1/messages?limit=0`)).status, 400);
+
+            const deltaRes = await fetch(
+                `${h.baseUrl}/1/1/messages?afterCursor=${encodeURIComponent("after:5/1/3")}&projection=messages`,
+            );
+            assert.equal(deltaRes.status, 200);
+            const deltaBody = (await deltaRes.json()) as { updates: SessionUpdate[] };
+            assert.deepEqual(
+                deltaBody.updates.map((u) => u.sessionUpdate),
+                ["user_message_chunk", "agent_message_chunk"],
+            );
+
+            // Bob is 4 Alice loops behind the global window, yet ?actor=tg:201&projection=messages&limit=1 finds Bob's loop 2 immediately!
+            const bobPage1Res = await fetch(
+                `${h.baseUrl}/1/1/messages?actor=${encodeURIComponent("tg:201")}&projection=messages&limit=1`,
+            );
+            assert.equal(bobPage1Res.status, 200);
+            const bobPage1 = (await bobPage1Res.json()) as {
+                updates: SessionUpdate[];
+                history: { older?: string; newer?: string };
+            };
+            assert.deepEqual(
+                bobPage1.updates.map((u) => (u as { content?: { text?: string } }).content?.text),
+                ["Bob question 2", "Bob answer 2"],
+            );
+            assert.ok(typeof bobPage1.history.older === "string" && bobPage1.history.older.includes("actor=tg%3A201"));
+            assert.ok(bobPage1.history.older!.includes("projection=messages"));
+            assert.ok(bobPage1.history.older!.includes("limit=1"));
+
+            const bobPage2Res = await fetch(bobPage1.history.older!);
+            assert.equal(bobPage2Res.status, 200);
+            const bobPage2 = (await bobPage2Res.json()) as {
+                updates: SessionUpdate[];
+                history: { older?: string; newer?: string };
+            };
+            assert.deepEqual(
+                bobPage2.updates.map((u) => (u as { content?: { text?: string } }).content?.text),
+                ["Bob question 1", "Bob answer 1"],
+            );
+            assert.equal(bobPage2.history.older, undefined);
+            assert.ok(typeof bobPage2.history.newer === "string");
+        } finally {
+            await h.close();
+        }
+    });
 });

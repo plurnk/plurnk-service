@@ -19,6 +19,7 @@ import {
 import { isRecord, lifecycleOfLoopStatus, selectSessionLoop } from "@plurnk/plurnk-contracts";
 import { broadcastConfigOptionsUpdate } from "../events.ts";
 import { projectInboxItems, readAllLogEntries } from "../log-entry-projection.ts";
+import { parseReplayCursorId, type ReplayCursor } from "../replay.ts";
 import SessionTranslator from "../SessionTranslator.ts";
 import { buildAvailableCommands } from "../session-commands.ts";
 import {
@@ -152,13 +153,27 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
             assertSinglePortSecurity(ctx.params);
             const rawReplayFrom = ctx.params.replayFrom;
             let shouldReplay = false;
+            let resumeCursor: ReplayCursor | undefined;
             if (rawReplayFrom !== undefined && rawReplayFrom !== null) {
                 if (isRecord(rawReplayFrom) && rawReplayFrom.type === "start") {
                     shouldReplay = true;
+                } else if (isRecord(rawReplayFrom) && rawReplayFrom.type === "_plurnk_cursor") {
+                    const parsed =
+                        typeof rawReplayFrom.cursorId === "string"
+                            ? parseReplayCursorId(rawReplayFrom.cursorId)
+                            : null;
+                    if (parsed === null) {
+                        throw new RequestError(
+                            -32602,
+                            "Malformed _plurnk_cursor replayFrom; expected { type: \"_plurnk_cursor\", cursorId: \"<before|after>:<L>/<T>/<S>\" }.",
+                        );
+                    }
+                    shouldReplay = true;
+                    resumeCursor = parsed;
                 } else {
                     throw new RequestError(
                         -32602,
-                        "Unsupported or malformed replayFrom cursor; only { type: \"start\" } or null is supported.",
+                        "Unsupported or malformed replayFrom cursor; only { type: \"start\" }, { type: \"_plurnk_cursor\", cursorId }, or null is supported.",
                     );
                 }
             }
@@ -218,7 +233,11 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
                 readAllLogEntries(seam, {
                     workspaceId: bound.workspaceId,
                     sessionId: bound.sessionId,
-                    ...(useWindow ? { lastLoops: effectiveHistoryLoops + 1 } : {}),
+                    ...(resumeCursor !== undefined
+                        ? { afterLoopSeq: resumeCursor.loopSeq - 1 }
+                        : useWindow
+                          ? { lastLoops: effectiveHistoryLoops + 1 }
+                          : {}),
                 }),
                 seam.readInbox({ workspaceId: bound.workspaceId, sessionId: bound.sessionId }),
                 seam.readOpenMessages({ workspaceId: bound.workspaceId, sessionId: bound.sessionId }),
@@ -269,6 +288,21 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
                 }
             }
 
+            if (
+                resumeCursor !== undefined &&
+                !entries.some(
+                    (r) =>
+                        r.loopSeq === resumeCursor.loopSeq &&
+                        r.turnSeq === resumeCursor.turnSeq &&
+                        r.sequence === resumeCursor.sequence,
+                )
+            ) {
+                throw new RequestError(
+                    -32602,
+                    `Cursor '${resumeCursor.raw}' does not exist in this session.`,
+                );
+            }
+
             const replayed = SessionTranslator.replay(bound.translator, entries, inbox, {
                 ...(useWindow
                     ? {
@@ -276,6 +310,8 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
                           historyPageChars: resumeMeta.historyPageChars ?? opts.historyPageChars,
                       }
                     : {}),
+                ...(resumeCursor !== undefined ? { fromCursor: resumeCursor } : {}),
+                ...(resumeMeta.projection !== undefined ? { projection: resumeMeta.projection } : {}),
                 openStreamTargets: new Set(streams.map((s) => s.target)),
             });
 
