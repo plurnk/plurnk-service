@@ -33,7 +33,13 @@ import {
     resolveSessionBinding,
     toRequestError,
 } from "../sessions.ts";
-import { joinPromptSegments, uriLeaf, type AgentPeerRuntime, type PromptSegment } from "./context.ts";
+import {
+    joinPromptSegments,
+    resolveMediaAttachmentIdentity,
+    uriLeaf,
+    type AgentPeerRuntime,
+    type PromptSegment,
+} from "./context.ts";
 
 export const registerSessionPromptHandler = (app: AgentApp, rt: AgentPeerRuntime): void => {
     const { peer, actionCallbacks } = rt;
@@ -273,13 +279,12 @@ export const registerSessionPromptHandler = (app: AgentApp, rt: AgentPeerRuntime
                     typeof block.data === "string" &&
                     typeof block.mimeType === "string"
                 ) {
-                    const blockUri = isRecord(rawBlock) && typeof rawBlock.uri === "string" ? rawBlock.uri : undefined;
-                    const name = (blockUri !== undefined ? uriLeaf(blockUri) : null) ?? block.type;
+                    const { name, target } = resolveMediaAttachmentIdentity(rawBlock, block.type, block.mimeType);
                     attachments.push({
                         name,
                         mediaType: block.mimeType,
                         bytes: new Uint8Array(Buffer.from(block.data, "base64")),
-                        ...(blockUri !== undefined && blockUri.length > 0 ? { target: blockUri } : {}),
+                        ...(target !== undefined ? { target } : {}),
                     });
                 }
             }
