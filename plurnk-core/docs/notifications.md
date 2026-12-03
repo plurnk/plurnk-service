@@ -40,7 +40,7 @@ Every `data:` payload conforms to `@plurnk/plurnk-contracts/schema/DaemonNotific
 | Workspace | `workspace/created` | `<id>` | `null` | `{ id, name, projectRoot, projectLabel }` |
 | Workspace | `workspace/renamed` | `<id>` | `null` | `{ id, name }` |
 | Workspace | `workspace/archived` | `<id>` | `null` | `{ id, archivedAt }` |
-| Workspace | `workspace/deleted` | `<id>` | `null` | `{ id }` |
+| Workspace | `workspace/deleted` | `<id>` | `null` | `{ id, name, deletedFiles, reclaimedBytes }` |
 | Workspace | `workspace/file-changed` | `<id>` | `null` | `{ workspaceId, paths, source: "client" \| "model" \| "external", event: "create" \| "write" \| "move" \| "delete" \| "untrack" }` |
 | Storage | `storage/changed` | `null` | `null` | `{ state, scope, quotaBytes, pressureThreshold, headroomBytes, usedBytes, percent, reclaimableBytes, breakdown, measuredAt }` |
 | Config | `config/changed` | `<id> \| null` | `<id> \| null` | `{ workspaceId, sessionId?, scope: "service" \| "workspace" \| "session", key }` |

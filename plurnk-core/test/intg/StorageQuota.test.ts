@@ -316,6 +316,7 @@ test("{§storage-quota} workspace.delete enforces confined vs unconfined file sa
         // 1. Confined workspace defaults deleteFiles = true and deletes directory + DB rows + stateDir.
         const deletedConfined = await daemon.deleteWorkspace({ workspaceId: wsConfined.workspaceId });
         assert.equal(deletedConfined.id, wsConfined.workspaceId);
+        assert.equal(deletedConfined.name, wsConfined.workspaceName);
         assert.equal(deletedConfined.deletedFiles, true);
         assert.ok(deletedConfined.reclaimedBytes >= 128 * 1024, `expected >= 128 KiB reclaimed, got ${deletedConfined.reclaimedBytes}`);
         assert.equal(await exists(confinedDir), false, "confined workspace directory deleted");

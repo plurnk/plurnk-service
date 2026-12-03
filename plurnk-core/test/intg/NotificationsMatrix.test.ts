@@ -485,11 +485,12 @@ describe("Notifications matrix, Watch homomorphism, and replay", () => {
             const disposable = await daemon.createWorkspace({ name: "matrix-disposable", projectRoot: null });
             await daemon.deleteWorkspace({ workspaceId: disposable.workspaceId });
 
-            await waitFor(
+            const [deletedNote] = await waitFor(
                 () => allStream.notifications.filter((n) => n.event === "workspace/deleted"),
                 (items) => items.length === 1,
                 { timeoutMs: 5_000 },
             );
+            assert.equal(deletedNote.data.name, "matrix-disposable");
             await waitFor(
                 () => allStream.notifications.filter((n) => n.event === "workspace/archived"),
                 (items) => items.length === 1,

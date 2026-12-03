@@ -586,6 +586,7 @@ export default class WorkspacePlaces {
             : await storage.collectAfterDeletion(undefined, bytesBefore);
         const result: ApplicationWorkspaceDeletion = {
             id: deleted.id,
+            name: deleted.name,
             deletedFiles,
             reclaimedBytes: reclaimed.reclaimedBytes,
         };
