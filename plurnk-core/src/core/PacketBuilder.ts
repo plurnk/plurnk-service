@@ -266,7 +266,21 @@ export default class PacketBuilder {
         });
         const { operations, paired, turns, assistantReplay, programCoordinates } = OperationHistory.project(log, programs);
         for (const [coordinate, operation] of operations) paired.set(coordinate, { ...paired.get(coordinate)!, tokens: weighContent(operation) });
-        const { notices: logNotices, maxLogId } = await this.#buildLogNotices(loopId, projectRoot, paired);
+        const visibleModelTurns = new Set<string>();
+        for (const [coord, calls] of turns) {
+            if (calls.length > 0) {
+                const [l, t] = coord.split("/", 3);
+                visibleModelTurns.add(`${l}/${t}`);
+            }
+        }
+        for (const row of log) {
+            const coord = String(row.coordinate);
+            if (row.origin === "model" && !programCoordinates.has(coord)) {
+                const [l, t] = coord.split("/", 3);
+                visibleModelTurns.add(`${l}/${t}`);
+            }
+        }
+        const { notices: logNotices, maxLogId } = await this.#buildLogNotices(loopId, projectRoot, paired, visibleModelTurns);
         const combinedNotices = [...logNotices, ...notices];
         const renderedLog = PacketWire.renderLogWithAccounting(
             log,
@@ -614,9 +628,11 @@ export default class PacketBuilder {
             retired_targets?: string | null;
         },
         projectRoot: string | null,
+        omittedTurnPrefix = "",
     ): Notice {
         const entry = PacketWire.entryView(row);
         const identity = PacketRowFacts.rowIdentity(entry, { projectRoot });
+        const hiddenLogKillPrefix = omittedTurnPrefix;
         const rx = isRecord(entry.rx) ? entry.rx : null;
         if (row.status_rx >= 400) {
             const rawProblem = rx !== null && isRecord(rx.problem) ? rx.problem : null;
@@ -688,7 +704,7 @@ export default class PacketBuilder {
                 source: "engine:log",
                 kind,
                 level: "error",
-                message: [subject, detail, errorsHint, anchorsHint, diagnostic, recovery, streamHint].filter((part): part is string => part !== null && part.length > 0).join(" "),
+                message: [ `${hiddenLogKillPrefix}${subject}`, detail, errorsHint, anchorsHint, diagnostic, recovery, streamHint].filter((part): part is string => part !== null && part.length > 0).join(" "),
                 ...(position === undefined ? {} : { position }),
             });
         }
@@ -758,7 +774,7 @@ export default class PacketBuilder {
                     source: "engine:log",
                     kind: "log_curated",
                     level: "warn",
-                    message: `${subject} ${countClause} ${recoveryClause}`,
+                    message: `${hiddenLogKillPrefix}${subject} ${countClause} ${recoveryClause}`,
                 });
             }
             const parsedRetiredTargetsRaw: unknown = typeof row.retired_targets === "string" && row.retired_targets.length > 0
@@ -803,7 +819,7 @@ export default class PacketBuilder {
                 source: "engine:log",
                 kind: "log_curated",
                 level: "info",
-                message: `${subject} ${detail}`,
+                message: `${hiddenLogKillPrefix}${subject} ${detail}`,
             });
         }
         const kind = row.status_rx === 204 ? "no_match" : "not_modified";
@@ -819,7 +835,7 @@ export default class PacketBuilder {
             source: "engine:log",
             kind,
             level: "warn",
-            message: `${subject} ${detail}`,
+            message: `${hiddenLogKillPrefix}${subject} ${detail}`,
         });
     }
 
@@ -827,6 +843,7 @@ export default class PacketBuilder {
         loopId: number,
         projectRoot: string | null,
         paired: ReadonlyMap<string, unknown>,
+        visibleModelTurns: ReadonlySet<string>,
     ): Promise<{ notices: Notice[]; maxLogId: number }> {
         const [rows, highWater] = await Promise.all([
             this.#db.engine_render_log_notices.all<StoredLogRow & {
@@ -842,10 +859,24 @@ export default class PacketBuilder {
             this.#db.engine_log_notice_high_water.get<{ max_id: number }>({ loop_id: loopId }),
         ]);
         const maxLogId = highWater?.max_id ?? 0;
+        const announcedOmittedTurns = new Set<string>();
         return {
             notices: rows
                 .filter((row) => !paired.has(`${row.loop_seq}/${row.turn_seq}/${row.sequence}`))
-                .map((row) => PacketBuilder.#logRowToNotice(row, projectRoot)),
+                .map((row) => {
+                    const turnKey = `${row.loop_seq}/${row.turn_seq}`;
+                    const shouldAnnounceOmittedTurn = row.active === 0
+                        && row.origin === "model"
+                        && row.scheme === "log"
+                        && row.op === "kill"
+                        && !visibleModelTurns.has(turnKey)
+                        && !announcedOmittedTurns.has(turnKey);
+                    if (shouldAnnounceOmittedTurn) announcedOmittedTurns.add(turnKey);
+                    const prefix = shouldAnnounceOmittedTurn
+                        ? `Your prior turn (${turnKey}, omitted from tool-call history) — `
+                        : "";
+                    return PacketBuilder.#logRowToNotice(row, projectRoot, prefix);
+                }),
             maxLogId,
         };
     }

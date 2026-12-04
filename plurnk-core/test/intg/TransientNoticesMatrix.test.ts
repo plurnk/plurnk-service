@@ -115,10 +115,17 @@ test("{§log-history-projection} {§emission-history} {§tokenomics}: 100 succes
         const p3 = await getPacket(db, t3.turnId);
         assert.doesNotMatch(packetSection(p3, "emission-history"), /temp-fact-|call_1_3_/u, "all 100 notes were retired and none of the 100 200 log:/// kills replay");
         const notices3 = JSON.parse(packetSection(p3, "notices")) as Array<{ kind: string; message?: string }>;
+        assert.match(
+            notices3[0]?.message ?? "",
+            /^Your prior turn \(1\/3, omitted from tool-call history\) — 200 kill \(log:\/\/\/1\/2\/3\/note\): Retired 1 log entry\.$/u,
+            "the first notice of an omitted curation turn names the prior turn once",
+        );
         assert.equal(
-            notices3.filter((n) => n.kind === "log_curated" && /^200 kill \(log:\/\/\/1\/2\/\d+\/note\): Retired 1 log entry\.$/u.test(n.message ?? "")).length,
+            notices3.filter((n, idx) => n.kind === "log_curated" && (idx === 0
+                ? /^Your prior turn \(1\/3, omitted from tool-call history\) — 200 kill \(log:\/\/\/1\/2\/\d+\/note\): Retired 1 log entry\.$/u.test(n.message ?? "")
+                : /^200 kill \(log:\/\/\/1\/2\/\d+\/note\): Retired 1 log entry\.$/u.test(n.message ?? ""))).length,
             100,
-            "all 100 curations surface once in T+1 Notices",
+            "all 100 curations surface once in T+1 Notices without repeating the omitted-turn prefix",
         );
 
         const t4 = await engine.runTurn({ provider, workspaceId, sessionId, loopId, messages: [] });
@@ -135,7 +142,7 @@ test("{§log-history-projection} {§emission-history} {§tokenomics}: 100 succes
         assert.equal(notices4[0]?.kind, "log_curated");
         assert.match(
             notices4[0]?.message ?? "",
-            /^200 kill \(log:\/\/\/1\/\[1-2\]\/\*\): Retired \d+ log entries, including open message message:\/\/alice\/00(?: and Turn-1 orientation \([^)]+\))?\. Re-read(?: or re-find)? any still needed \(e\.g\. `mcp\(\{ server: "plurnk", tool: "read", aside: "\.\.\.", arguments: \{ path: "[^"]+", range: "1,-1" \} \}\)`\)\.$/u,
+            /^Your prior turn \(1\/4, omitted from tool-call history\) — 200 kill \(log:\/\/\/1\/\[1-2\]\/\*\): Retired \d+ log entries, including open message message:\/\/alice\/00(?: and Turn-1 orientation \([^)]+\))?\. Re-read(?: or re-find)? any still needed \(e\.g\. `mcp\(\{ server: "plurnk", tool: "read", aside: "\.\.\.", arguments: \{ path: "[^"]+", range: "1,-1" \} \}\)`\)\.$/u,
             "prior 100 log_curated notices vanished on T+2 and retired unanswered message://alice/00 surfaces a one-turn warn notice",
         );
     } finally {
