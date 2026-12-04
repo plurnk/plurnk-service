@@ -11,13 +11,18 @@ import {
     type SseFrame,
 } from "./index.ts";
 
-const makeStream = (chunks: readonly string[]): ReadableStream<Uint8Array> => {
+const makeStream = (chunks: readonly string[], signal?: AbortSignal | null): ReadableStream<Uint8Array> => {
     const encoder = new TextEncoder();
     let index = 0;
     return new ReadableStream<Uint8Array>({
+        start(controller) {
+            signal?.addEventListener("abort", () => {
+                try { controller.close(); } catch { /* already closed */ }
+            }, { once: true });
+        },
         pull(controller) {
             if (index >= chunks.length) {
-                controller.close();
+                if (signal == null) controller.close();
                 return;
             }
             controller.enqueue(encoder.encode(chunks[index]));
@@ -145,7 +150,7 @@ test("{§application-session-observation} {§notifications} {§service-quiescenc
             );
         }
         return new Response(
-            makeStream([": heartbeat\n\n"]),
+            makeStream([": heartbeat\n\n"], init?.signal),
             { status: 200, headers: { "content-type": "text/event-stream" } },
         );
     };
