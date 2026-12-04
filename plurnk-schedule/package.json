@@ -45,7 +45,7 @@
     },
     "dependencies": {
         "@plurnk/plurnk-meta": "^4.2.0",
-        "rrule-temporal": "^2.3.0"
+        "rrule-temporal": "^2.3.1"
     },
     "devDependencies": {
         "@plurnk/plurnk-providers": "^7.1.0"
