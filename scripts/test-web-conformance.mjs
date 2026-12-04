@@ -63,14 +63,34 @@ const pack = async (cwd, args = []) => {
     return packed.map(({ filename }) => join(archivesDir, filename));
 };
 
+const CANDIDATE_TIMEOUT_MS = 20 * 60 * 1000;
+
 const runCandidate = (cwd, candidateDir, env) => new Promise((accept, reject) => {
     const child = spawn("npm", ["run", "test:candidate", "--", candidateDir], {
         cwd,
         env,
         stdio: "inherit",
+        detached: process.platform !== "win32",
     });
-    child.once("error", reject);
+    let timedOut = false;
+    const timer = setTimeout(() => {
+        timedOut = true;
+        try {
+            if (child.pid && process.platform !== "win32") process.kill(-child.pid, "SIGKILL");
+            else child.kill("SIGKILL");
+        } catch { /* already exited */ }
+    }, CANDIDATE_TIMEOUT_MS);
+    timer.unref?.();
+    child.once("error", (error) => {
+        clearTimeout(timer);
+        reject(error);
+    });
     child.once("exit", (code, signal) => {
+        clearTimeout(timer);
+        if (timedOut) {
+            reject(new Error(`plurnk-web test:candidate timed out after ${CANDIDATE_TIMEOUT_MS}ms`));
+            return;
+        }
         if (code === 0) accept(undefined);
         else reject(new Error(`plurnk-web test:candidate exited ${code ?? signal}`));
     });
