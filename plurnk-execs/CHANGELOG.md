@@ -1,5 +1,20 @@
 # @plurnk/plurnk-execs
 
+## 5.0.2
+
+### Patch Changes
+
+- Updated dependencies [be6b390]
+- Updated dependencies [5ca1f2b]
+- Updated dependencies [bca4b01]
+- Updated dependencies [17b3518]
+- Updated dependencies [ea75954]
+- Updated dependencies [d6ecb57]
+  - @plurnk/plurnk-contracts@12.0.0
+  - @plurnk/plurnk-meta@4.2.0
+  - @plurnk/plurnk-parser@6.2.0
+  - @plurnk/plurnk-schemes@4.0.0
+
 ## 5.0.1
 
 ### Patch Changes

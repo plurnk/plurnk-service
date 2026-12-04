@@ -1,5 +1,23 @@
 # @plurnk/plurnk-parser
 
+## 6.2.0
+
+### Minor Changes
+
+- bca4b01: Add non-obligating passive (`reply: false`) and active cast (`reply: false,
+  wake: true`) message delivery across `plurnk.send`, `ApplicationPort.runLoop`,
+  and ACP `session/prompt` (`_meta.plurnk`) (#1615).
+
+### Patch Changes
+
+- d6ecb57: Coerce bare `SESSION_NAME` `target` values on model-tier `work` and `fork`
+  calls alongside non-empty prompts to `session://<name>` URIs (#1655).
+- Updated dependencies [be6b390]
+- Updated dependencies [bca4b01]
+- Updated dependencies [17b3518]
+- Updated dependencies [ea75954]
+  - @plurnk/plurnk-contracts@12.0.0
+
 ## 6.1.0
 
 ### Minor Changes

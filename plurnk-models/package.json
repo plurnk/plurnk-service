@@ -1,6 +1,6 @@
 {
     "name": "@plurnk/plurnk-models",
-    "version": "4.1.0",
+    "version": "4.1.1",
     "description": "Release-time snapshot of Models.dev provider and model metadata for PLURNK.",
     "keywords": [
         "plurnk",
@@ -57,6 +57,6 @@
         "@possumtech/sqlrite": "^7.0.0"
     },
     "devDependencies": {
-        "@opencode-ai/models": "^0.0.154"
+        "@opencode-ai/models": "^0.0.155"
     }
 }

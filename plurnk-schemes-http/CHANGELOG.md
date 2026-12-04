@@ -1,5 +1,18 @@
 # @plurnk/plurnk-schemes-http
 
+## 3.1.3
+
+### Patch Changes
+
+- Updated dependencies [be6b390]
+- Updated dependencies [5ca1f2b]
+- Updated dependencies [bca4b01]
+- Updated dependencies [17b3518]
+- Updated dependencies [ea75954]
+  - @plurnk/plurnk-contracts@12.0.0
+  - @plurnk/plurnk-meta@4.2.0
+  - @plurnk/plurnk-schemes@4.0.0
+
 ## 3.1.2
 
 ### Patch Changes

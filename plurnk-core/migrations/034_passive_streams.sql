@@ -1,4 +1,5 @@
 -- MIGRATE: 34 passive streams and uncapped segmented channel storage
+-- Released in 11.0.0 and frozen ({§db-migrations}).
 -- {§db-migrations} {§stream} {§channels} {§content-store}
 -- Uncap SQLite `contents` storage, replace single-cell stream `buffer` storage with
 -- line-segmented `entry_channel_segments`, and add `'passive'` channel state.

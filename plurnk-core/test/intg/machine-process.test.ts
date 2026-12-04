@@ -910,9 +910,9 @@ const V9_0_0_SCHEDULE_RULES: BaselineChapter = Object.freeze({ version: 28, labe
 const V9_0_0_CHILD_MODEL: BaselineChapter = Object.freeze({ version: 29, label: "9.0.0 child model", shape: "fc7f63e9e5279c87e4840577091907c758ad3e5f3a38ef34cb4ab3f3a887aaf9" });
 const V9_0_0: BaselineChapter = Object.freeze({ version: 30, label: "9.0.0", shape: "fc7f63e9e5279c87e4840577091907c758ad3e5f3a38ef34cb4ab3f3a887aaf9" });
 const V10_0_0: BaselineChapter = Object.freeze({ version: 31, label: "10.0.0 service tier", shape: "5f5fe323b1933256a41740507325eadf7691e60551ffaf225c625c9e61e3a980" });
-const V10_1_0_FORK_DONOR: BaselineChapter = Object.freeze({ version: 32, label: "10.1.0 fork donor and cursor", shape: "f31c33c900b5bd88937f251c8eb34eda1aa3b663a8eed65f87c85a9c4ab9fb19" });
-const V10_1_0_ACTIVE_LOOPS: BaselineChapter = Object.freeze({ version: 33, label: "10.1.0 active loop status index", shape: "e01c99baac789e2110c3d59d08150ae602660aa9c1e0c22c272e33a828364c6a" });
-const V11_0_0_PASSIVE_STREAMS: BaselineChapter = Object.freeze({ version: 34, label: "11.0.0 passive streams and segmented channels", shape: "" });
+const V11_0_0_FORK_DONOR: BaselineChapter = Object.freeze({ version: 32, label: "11.0.0 fork donor and cursor", shape: "f31c33c900b5bd88937f251c8eb34eda1aa3b663a8eed65f87c85a9c4ab9fb19" });
+const V11_0_0_ACTIVE_LOOPS: BaselineChapter = Object.freeze({ version: 33, label: "11.0.0 active loop status index", shape: "e01c99baac789e2110c3d59d08150ae602660aa9c1e0c22c272e33a828364c6a" });
+const V11_0_0_PASSIVE_STREAMS: BaselineChapter = Object.freeze({ version: 34, label: "11.0.0 passive streams and segmented channels", shape: "5a171254b70d7741017d9d8567bf5d7244bd4c4eb6c18a399e9686e8bc03bbdd" });
 
 const REPO_ROOT = resolve(dirname(MIGRATIONS_DIR), "..");
 
@@ -1165,7 +1165,7 @@ for (const release of [V7_0_0, V6_1_0, V6_0_0, V5_3_0, V5_2_0, V5_0_0, V4_3_3, V
     });
 }
 
-for (const chapter of [V8_0_0_BASELINE, V9_0_0_EXEC_STREAMS, V9_0_0_PROPOSAL_POLICY, V9_0_0_SCHEDULE_RULES, V9_0_0_CHILD_MODEL, V9_0_0, V10_0_0, V10_1_0_FORK_DONOR, V10_1_0_ACTIVE_LOOPS]) {
+for (const chapter of [V8_0_0_BASELINE, V9_0_0_EXEC_STREAMS, V9_0_0_PROPOSAL_POLICY, V9_0_0_SCHEDULE_RULES, V9_0_0_CHILD_MODEL, V9_0_0, V10_0_0, V11_0_0_FORK_DONOR, V11_0_0_ACTIVE_LOOPS, V11_0_0_PASSIVE_STREAMS]) {
     test(`{§db-migrations}: versions 25-${chapter.version} keep the ${chapter.label} shape`, async (t) => {
         assert.equal(shape(await baseline(t, chapter)), chapter.shape, `a baseline migration changed shape; add the next MIGRATE version instead of editing versions 25-${chapter.version}`);
     });
@@ -1392,7 +1392,7 @@ test("{§db-migrations} {§machine-processes}: chapter 032 upgrades v31 database
 });
 
 test("{§db-migrations} {§service-quiescence}: chapter 033 upgrades v32 databases and adds partial index loops_active_status", async (t) => {
-    const path = await baseline(t, V10_1_0_FORK_DONOR);
+    const path = await baseline(t, V11_0_0_FORK_DONOR);
     const before = new DatabaseSync(path);
     try {
         before.exec(`
@@ -1475,7 +1475,7 @@ test("{§db-migrations} {§stream}: chapter 034 upgrades initialized v10.0.1 (v3
     const upgradedFromV10 = await openMigrated(bootedV10Path);
     await upgradedFromV10.close();
 
-    const path = await baseline(t, V10_1_0_ACTIVE_LOOPS);
+    const path = await baseline(t, V11_0_0_ACTIVE_LOOPS);
     const before = new DatabaseSync(path);
     try {
         before.exec(`

@@ -1,4 +1,5 @@
 -- MIGRATE: 32 fork donor and cursor
+-- Released in 11.0.0 and frozen ({§db-migrations}).
 -- {§db-migrations} {§machine-processes} {§session-scheme}
 -- Decouple fork history donor (`fork_source_session_id`) from supervision lineage (`parent_session_id`),
 -- and record point-in-time fork cuts (`fork_through_log_entry_id`).

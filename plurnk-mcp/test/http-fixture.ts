@@ -78,6 +78,7 @@ export const serveMcpHttp = async (
     const { port } = server.address() as AddressInfo;
     t.after(async () => {
         await handler.close();
+        server.closeAllConnections();
         await new Promise<void>((resolve, reject) => {
             server.close((error) => {
                 if (error === undefined) resolve();

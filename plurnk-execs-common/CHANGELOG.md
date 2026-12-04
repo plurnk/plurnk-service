@@ -1,5 +1,15 @@
 # @plurnk/plurnk-execs-common
 
+## 3.0.9
+
+### Patch Changes
+
+- Updated dependencies [be6b390]
+- Updated dependencies [bca4b01]
+- Updated dependencies [17b3518]
+- Updated dependencies [ea75954]
+  - @plurnk/plurnk-contracts@12.0.0
+
 ## 3.0.8
 
 ### Patch Changes

@@ -1,5 +1,11 @@
 # @plurnk/plurnk-models
 
+## 4.1.1
+
+### Patch Changes
+
+- Refresh release-time Models.dev catalog snapshot with `@opencode-ai/models` `0.0.155` (#1656).
+
 ## 4.1.0
 
 ### Minor Changes

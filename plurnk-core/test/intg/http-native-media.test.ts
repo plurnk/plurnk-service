@@ -7,6 +7,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import http, { createServer } from "node:http";
 import https from "node:https";
 import net from "node:net";
+import type { Duplex } from "node:stream";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import tls from "node:tls";
@@ -354,9 +355,12 @@ test("{§ambient-http-transport}: WebFetcher, ModelProvider, and MCP streamable-
         const originBase = `https://127.0.0.1:${originPort}`;
 
         let proxyConnectCount = 0;
+        const tunnelSockets = new Set<Duplex>();
         const proxy = http.createServer((_req, res) => { res.writeHead(502).end(); });
         proxy.on("connect", (req, clientSocket, head) => {
             proxyConnectCount += 1;
+            tunnelSockets.add(clientSocket);
+            clientSocket.once("close", () => tunnelSockets.delete(clientSocket));
             const [host, portStr] = (req.url ?? "").split(":");
             const upstream = net.connect(Number(portStr), host, () => {
                 clientSocket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
@@ -364,6 +368,8 @@ test("{§ambient-http-transport}: WebFetcher, ModelProvider, and MCP streamable-
                 upstream.pipe(clientSocket);
                 clientSocket.pipe(upstream);
             });
+            tunnelSockets.add(upstream);
+            upstream.once("close", () => tunnelSockets.delete(upstream));
             upstream.on("error", () => clientSocket.destroy());
             clientSocket.on("error", () => upstream.destroy());
         });
@@ -436,6 +442,10 @@ test("{§ambient-http-transport}: WebFetcher, ModelProvider, and MCP streamable-
             );
         } finally {
             await mcpHandler.close();
+            for (const sock of tunnelSockets) sock.destroy();
+            tunnelSockets.clear();
+            proxy.closeAllConnections();
+            httpsOrigin.closeAllConnections();
             await new Promise<void>((resolve) => proxy.close(() => resolve()));
             await new Promise<void>((resolve) => httpsOrigin.close(() => resolve()));
             rmSync(dir, { recursive: true, force: true });

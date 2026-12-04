@@ -1,5 +1,18 @@
 # @plurnk/plurnk-meta
 
+## 4.2.0
+
+### Minor Changes
+
+- bca4b01: Add non-obligating passive (`reply: false`) and active cast (`reply: false,
+  wake: true`) message delivery across `plurnk.send`, `ApplicationPort.runLoop`,
+  and ACP `session/prompt` (`_meta.plurnk`) (#1615).
+
+### Patch Changes
+
+- 5ca1f2b: Normalize model self-session send calls, clarify silent done completion, and
+  suppress blank or lateral-peer Watch session/replied events (#1614).
+
 ## 4.1.1
 
 ### Patch Changes
