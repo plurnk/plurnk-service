@@ -675,6 +675,33 @@ describe("StatementLowering and ExpressionSerializer", () => {
             assert.equal(bareDonor.items[0].statement.from?.raw, "session://scout");
         }
 
+        const bareWorkTarget = PlurnkParser.lowerMcpCall({
+            name: "mcp",
+            arguments: {
+                server: "plurnk",
+                tool: "work",
+                aside: "spawn pong helper",
+                arguments: { target: "pong", text: "Answer ping N with pong N." },
+            },
+        });
+        assert.equal(bareWorkTarget.items[0]?.kind, "statement");
+        if (bareWorkTarget.items[0]?.kind === "statement" && bareWorkTarget.items[0].statement.op === "work") {
+            assert.equal(bareWorkTarget.items[0].statement.target?.raw, "session://pong");
+        }
+
+        const fileLikeWorkTarget = PlurnkParser.lowerMcpCall({
+            name: "mcp",
+            arguments: {
+                server: "plurnk",
+                tool: "work",
+                arguments: { target: "missing.md", text: "x" },
+            },
+        });
+        assert.equal(fileLikeWorkTarget.items[0]?.kind, "statement");
+        if (fileLikeWorkTarget.items[0]?.kind === "statement" && fileLikeWorkTarget.items[0].statement.op === "work") {
+            assert.equal(fileLikeWorkTarget.items[0].statement.target?.raw, "missing.md");
+        }
+
         const badFrom = PlurnkParser.lowerToolCall("plurnk", "fork", {
             from: 123,
             text: "Specialize",
