@@ -6,7 +6,7 @@ import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test, { describe, it } from "node:test";
 import { liveInvocation } from "../plurnk-core/scripts/live.mjs";
-import { coverageReport, docsOnly, formatPhaseSummary, hostBudget, partitionByScript, scopeIntg, shares, shouldRunClientConformance, shouldRunWebConformance, tierFiles } from "./drill.mjs";
+import { coverageReport, docsOnly, formatPhaseSummary, hostBudget, partitionByScript, run as runLane, scopeIntg, shares, shouldRunClientConformance, shouldRunWebConformance, tierFiles } from "./drill.mjs";
 import { candidateDaemonArgs } from "./lib/candidate-daemon.mjs";
 import { gateProfile } from "./lib/environment.mjs";
 import { benchmarksRoot, testArtifactDirectory, testArtifactPath, tierRunPath } from "./lib/test-artifacts.ts";
@@ -180,14 +180,14 @@ describe("drill parallelism — the host's, shared by work", () => {
         assert.deepEqual(shares(8, [0, 0]), [8, 8], "lanes whose files are unknown each have the budget");
     });
 
-    it("{§lint-gate} every node --test tier takes its share, positions native coverage before --test, and sets no coverage threshold", async () => {
+    it("{§lint-gate} every node --test tier takes its share, bounds per-test execution, positions native coverage before --test, and sets no coverage threshold", async () => {
         const manifest = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
         const dirs = [".", ...manifest.workspaces];
         for (const dir of dirs) {
             const { scripts = {} } = JSON.parse(await readFile(new URL(`../${dir}/package.json`, import.meta.url), "utf8"));
             for (const [name, command] of Object.entries(scripts)) {
                 if (!/ --test( |$)/u.test(command)) continue;
-                assert.match(command, / --experimental-test-coverage --test-coverage-include-all '?--test-coverage-include=[^\s']+'? --test \$\{PLURNK_TEST_CONCURRENCY:\+--test-concurrency=\$PLURNK_TEST_CONCURRENCY\}/u, `${dir} ${name} positions report-only coverage before --test and takes the drill's share`);
+                assert.match(command, / --experimental-test-coverage --test-coverage-include-all '?--test-coverage-include=[^\s']+'? --test \$\{PLURNK_TEST_CONCURRENCY:\+--test-concurrency=\$PLURNK_TEST_CONCURRENCY\} --test-timeout=[1-9]\d*/u, `${dir} ${name} positions report-only coverage before --test, takes the drill's share, and sets a positive --test-timeout`);
                 assert.doesNotMatch(command, /--test-concurrency=\d/u, `${dir} ${name} fixes no concurrency of its own`);
                 assert.doesNotMatch(command, /--test-coverage-(?:branches|functions|lines)/u, `${dir} ${name} sets no coverage threshold`);
                 if (name === "test:unit" || name === "test:intg") {
@@ -195,6 +195,33 @@ describe("drill parallelism — the host's, shared by work", () => {
                 }
             }
         }
+    });
+
+    it("{§lint-gate} kills the whole lane process group and fails red when a lane exceeds its deadline", async (t) => {
+        const fixture = await mkdtemp(join(tmpdir(), "plurnk-drill-timeout-"));
+        t.after(() => rm(fixture, { recursive: true, force: true }));
+        const pidFile = join(fixture, "grandchild.pid");
+        const hangScript = join(fixture, "hang.mjs");
+        writeFileSync(hangScript, [
+            'import { spawn } from "node:child_process";',
+            'import { writeFileSync } from "node:fs";',
+            `const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "inherit" });`,
+            `writeFileSync(${JSON.stringify(pidFile)}, String(child.pid));`,
+            "setInterval(() => {}, 1000);",
+        ].join("\n"));
+        writeFileSync(join(fixture, "package.json"), JSON.stringify({
+            name: "drill-hang-fixture",
+            private: true,
+            type: "module",
+            scripts: { "test:unit": `node ${hangScript}` },
+        }, null, 4));
+
+        const result = await runLane(fixture, "test:unit", 1, 250);
+        assert.equal(result.code, 124);
+        assert.match(result.out, /timed out after 250ms; killing lane process group/u);
+        const grandchildPid = Number(readFileSync(pidFile, "utf8").trim());
+        assert.ok(Number.isInteger(grandchildPid) && grandchildPid > 0);
+        assert.throws(() => process.kill(grandchildPid, 0), { code: "ESRCH" });
     });
 
     it("{§lint-gate} coverageReport extracts the per-file coverage table from passing output without altering phase red/green semantics", () => {

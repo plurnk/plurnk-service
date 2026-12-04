@@ -1053,7 +1053,7 @@ export default class ServerConnection {
                     arguments: args,
                     ...(meta === undefined ? {} : { _meta: meta }),
                 },
-                signal,
+                signal: requestSignal,
                 interact: interact ?? this.#options.interact,
                 sample: this.#options.sample,
                 meta,

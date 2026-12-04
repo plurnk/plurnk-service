@@ -24,12 +24,22 @@ const writeResponse = async (response: Response, target: ServerResponse): Promis
         return;
     }
     const reader = response.body.getReader();
-    while (true) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        target.write(Buffer.from(value));
+    let completed = false;
+    try {
+        while (true) {
+            const { value, done } = await reader.read();
+            if (done) {
+                completed = true;
+                break;
+            }
+            if (target.destroyed || target.writableEnded) break;
+            target.write(Buffer.from(value));
+        }
+    } finally {
+        if (completed) reader.releaseLock();
+        else await reader.cancel().catch(() => undefined);
     }
-    target.end();
+    if (!target.destroyed && !target.writableEnded) target.end();
 };
 
 export const serveMcpHttp = async (
@@ -39,39 +49,53 @@ export const serveMcpHttp = async (
 ): Promise<{ url: string; requests: ReceivedRequest[] }> => {
     const requests: ReceivedRequest[] = [];
     const server = createServer((incoming, outgoing) => {
-        void (async () => {
-            const body = await requestBody(incoming);
-            const controller = new AbortController();
-            const abort = (): void => {
-                if (!controller.signal.aborted) {
-                    controller.abort(new Error("HTTP test client disconnected."));
-                }
-            };
-            incoming.once("aborted", abort);
-            outgoing.once("close", () => {
-                if (!outgoing.writableEnded) abort();
-            });
-            const request = new Request(
-                new URL(incoming.url ?? "/", `http://${incoming.headers.host}`).href,
-                {
-                    method: incoming.method,
-                    headers: incoming.headers as HeadersInit,
-                    signal: controller.signal,
-                    ...(body.length === 0 ? {} : { body: body.toString("utf8") }),
-                },
-            );
-            let parsed: unknown = null;
-            if (body.length > 0) {
-                parsed = request.headers.get("content-type")?.startsWith("application/json") === true
-                    ? JSON.parse(body.toString("utf8"))
-                    : body.toString("utf8");
+        const socket = incoming.socket;
+        const controller = new AbortController();
+        const abort = (): void => {
+            if (!controller.signal.aborted) {
+                controller.abort(new Error("HTTP test client disconnected."));
             }
-            requests.push({ headers: request.headers, body: parsed });
-            const routed = await route(request);
-            await writeResponse(routed ?? await handler.fetch(request), outgoing);
+        };
+        const onOutgoingClose = (): void => {
+            if (!outgoing.writableEnded) abort();
+        };
+        incoming.once("aborted", abort);
+        outgoing.once("close", onOutgoingClose);
+        socket.once("close", abort);
+        socket.once("error", abort);
+        void (async () => {
+            try {
+                const body = await requestBody(incoming);
+                const request = new Request(
+                    new URL(incoming.url ?? "/", `http://${incoming.headers.host}`).href,
+                    {
+                        method: incoming.method,
+                        headers: incoming.headers as HeadersInit,
+                        signal: controller.signal,
+                        ...(body.length === 0 ? {} : { body: body.toString("utf8") }),
+                    },
+                );
+                let parsed: unknown = null;
+                if (body.length > 0) {
+                    parsed = request.headers.get("content-type")?.startsWith("application/json") === true
+                        ? JSON.parse(body.toString("utf8"))
+                        : body.toString("utf8");
+                }
+                requests.push({ headers: request.headers, body: parsed });
+                const routed = await route(request);
+                await writeResponse(routed ?? await handler.fetch(request), outgoing);
+            } finally {
+                incoming.off("aborted", abort);
+                outgoing.off("close", onOutgoingClose);
+                socket.off("close", abort);
+                socket.off("error", abort);
+            }
         })().catch((cause: unknown) => {
             outgoing.destroy(cause instanceof Error ? cause : new Error(String(cause)));
         });
+    });
+    server.on("connection", (socket) => {
+        socket.setKeepAlive(true, 1_000);
     });
     server.listen(0, "127.0.0.1");
     await once(server, "listening");

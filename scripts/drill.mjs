@@ -101,19 +101,49 @@ const intgTargets = (files) => {
     return changed === null ? null : workspaces.filter((w) => changed.has(w.dir));
 };
 
+// {§lint-gate} Each node --test tier bounds individual tests, and the drill bounds each lane's whole process group.
+export const LANE_TIMEOUT_MS = 10 * 60 * 1_000;
+const activeLanePids = new Set();
+
+const killProcessGroup = (pid) => {
+    if (typeof pid !== "number") return;
+    try {
+        process.kill(-pid, "SIGKILL");
+    } catch {
+        // Group already exited.
+    }
+};
+
 // {§lint-gate} A lane runs with its share as its test runner's concurrency and shares the drill's reclaimed TMPDIR.
 let drillTmpDir = null;
-const run = (dir, script, share = BUDGET) => new Promise((resolve) => {
+export const run = (dir, script, share = BUDGET, timeoutMs = LANE_TIMEOUT_MS) => new Promise((resolve) => {
     const env = {
         ...process.env,
         PLURNK_TEST_CONCURRENCY: String(share),
         ...(drillTmpDir === null ? {} : { TMPDIR: drillTmpDir }),
     };
-    const child = spawn("npm", ["run", script, "--silent"], { cwd: dir, env });
+    const child = spawn("npm", ["run", script, "--silent"], { cwd: dir, env, detached: true });
+    if (typeof child.pid === "number") activeLanePids.add(child.pid);
     let out = "";
+    let timedOut = false;
+    const timer = setTimeout(() => {
+        timedOut = true;
+        out += `\n[drill] ${dir} (${script}) timed out after ${timeoutMs}ms; killing lane process group.\n`;
+        killProcessGroup(child.pid);
+    }, timeoutMs);
     child.stdout.on("data", (c) => { out += c; });
     child.stderr.on("data", (c) => { out += c; });
-    child.once("close", (code) => resolve({ dir, script, code, out }));
+    child.once("close", (code) => {
+        clearTimeout(timer);
+        if (typeof child.pid === "number") activeLanePids.delete(child.pid);
+        resolve({ dir, script, code: timedOut ? 124 : (code ?? 1), out });
+    });
+    child.once("error", (error) => {
+        clearTimeout(timer);
+        if (typeof child.pid === "number") activeLanePids.delete(child.pid);
+        out += `\n[drill] ${dir} (${script}) failed to spawn: ${error.message}\n`;
+        resolve({ dir, script, code: 1, out });
+    });
 });
 
 const pool = async (jobs) => {
@@ -210,6 +240,13 @@ const phase = async (title, script, subset) => {
 if (import.meta.main) {
     const t0 = Date.now();
     drillTmpDir = await fs.mkdtemp(path.join(tmpdir(), "plurnk-drill-"));
+    const reapAndExit = (signalCode) => {
+        for (const pid of activeLanePids) killProcessGroup(pid);
+        activeLanePids.clear();
+        process.exit(128 + signalCode);
+    };
+    process.once("SIGINT", () => reapAndExit(2));
+    process.once("SIGTERM", () => reapAndExit(15));
     let exitCode = 0;
     try {
         console.log(`parallelism: ${BUDGET} (${availableParallelism()} cores, ${Math.floor(process.availableMemory() / 2 ** 20)} MiB available)`);
