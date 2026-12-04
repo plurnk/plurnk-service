@@ -8,6 +8,99 @@ Issue numbers (`#N`) reference our private development forge rather than public
 GitHub issues — our apologies for the opaque provenance; open public bug reports
 and questions on [GitHub issues](https://github.com/plurnk/plurnk-service/issues).
 
+## 11.0.0 — 2026-12-04
+
+Features:
+
+- acp: ship runtime PlurnkAcpClient and Watch NotificationsClient SDK (#1638)
+- core: add PLURNK_SERVICE_PASSIVE_IDLE_EXIT_SEC cold-wake linger (#1636)
+- core: support Unix domain socket listening, AF_UNIX fd 3, and EX_TEMPFAIL 75 (#1640)
+- core: emit service/hibernating Watch event before self-hibernation (#1637)
+- acp: expose durable session reference bindings and workspaceId on replies (#1644)
+- core: propagate causal originMessageId onto replies, proposals, and elicitations (#1643)
+- contracts: export workspace-name, elicitation-schema, and MCP URI helpers (#1641)
+- acp: wire quiescent stream.append/close actions and passive MCP watches (#1634)
+- core: add segmented SQLite forever streams and producer passive streams (#1634)
+- contracts: add PassiveStreamResult contract and unbounded binary input knob (#1634)
+- acp: support \_plurnk_cursor replayFrom, messages projection, and actor history (#1626)
+- acp: make reply delivery self-sufficient and retire bodied wait (#1630)
+- acp: add structured entry.write and entry.find actions (#1627)
+- core: support ?passive=1 observer streams for quiescence (#1628)
+- core: expose authenticated read-only HTTP GET /storage probe (#1631)
+- core: add macOS launchd template, supervision check, and surface naming (#1460)
+- acp: raise default PLURNK_ACP_HISTORY_LOOPS window from 2 to 25 (#1623)
+- acp: expose workspace.files.* actions and /acp/:workspaceId/files routes (#1620)
+- core: implement WorkspaceFiles service and file-changed notifications (#1620)
+- contracts: add workspace.files schemas, port methods, and file-changed event (#1620)
+- acp: expose storage actions, workspace.delete, and /storage command (#1619)
+- core: add storage quota accounting, 507 write gate, storage:///, and cleanup (#1619)
+- parser: register plurnk.storage runtime tool (#1619)
+- contracts: add storage quota schemas, port hooks, and Watch events (#1619)
+- config: extend configuration cascade plane to session.config.* (#1616)
+- core: add passive and cast message delivery via reply and wake options (#1615)
+- core: bundle @plurnk/plurnk-xr in optionalDependencies (#1613)
+- core: add LISTEN_FDS socket activation, /quiescence, and idle hibernation (#1605)
+- core: preserve pending review proposals and questions across graceful restarts (#1605)
+- acp: report live connection quiescence and expose service.quiescence (#1605)
+- mcp: report active, resident, OAuth, and HTTP server quiescence (#1605)
+- schedule: report delivery blockers and nextWakeAt quiescence (#1605)
+- modules: add ModuleQuiescence contribution seam to StartedModule (#1605)
+- contracts: add ServiceQuiescence schema and ApplicationPort seam (#1605)
+- acp: emit background work and session cursors (#1607)
+- core: add donor fork and point-in-time cursor cuts (#1607)
+- parser: lower and serialize fork donor from option (#1607)
+- contracts: add fork donor field and forkSession cursorId (#1607)
+- acp: advertise mounted HTTP module surfaces on initialize (#1610)
+- core: discover module plugins and validate HTTP surfaces (#1610)
+- auth: serve shared OAuth PKCE /auth/callback when issuer is configured (#1610)
+- modules: add declarative HTTP surfaces to DaemonModule (#1610)
+- meta: add module extension kind to discovery (#1610)
+- contracts: add HttpModuleSurface schema and BrowserOAuthClient (#1610)
+- schemes: align scheme and runtime display glyphs with unified taxonomy (#1612)
+
+Fixes:
+
+- gate: reclaim drill TMPDIR per phase and update @plurnk/plurnk-web to ^6.0.6 (#1656)
+- mcp: propagate close signal on direct tool calls and bound drill lane timeouts (#1656)
+- parser: coerce bare SESSION_NAME target on work and fork (#1655)
+- core: attribute omitted model curation turns in log kill notices (#1653)
+- core: filter hidden tools across runtime summaries and docs (#1651)
+- core: deliver authorization notices to model packets (#1652)
+- core: normalize Functionality origin scope and alias list queries (#1650)
+- acp: support messages projection and coordinate cursors in PlurnkAcpClient (#1649)
+- core: drop live INIT triggers before altering contents in migration 034 (#1648)
+- core: isolate host provider credentials from service-tier endpoint overrides (#1639)
+- acp: preserve media attachment filename and MIME-derived extension (#1642)
+- acp: exempt read-only service.storage.status on ?passive=1 (#1645)
+- core: drop unreachable PassiveStreamScheme methods and cover 4-mark reads (#1634)
+- core: track actual idleSince timestamp across unpolled quiescence (#1633)
+- contracts: include workspace name on ApplicationWorkspaceDeletion (#1629)
+- acp: import ProviderAccounting from contracts and lint workspace imports (#1632)
+- acp: fan out storage events, scope entry.read to workspace, and complete action map (#1625)
+- core: enforce workspace horizon and harden storage and file boundaries (#1625)
+- contracts: add /storage command, tighten storage/files validators, and align ports (#1625)
+- core: collect orphaned contents on delete, storage reclaim, and 507 admission (#1621)
+- core: gate proposal discovery and shutdown suspension on preparation (#1616)
+- core: apply arrival context-fit on passive message publication (#1615)
+- core: normalize model self-session send and filter Watch session/replied (#1614)
+- core: index active loops for quiescence and guard null stream attrs (#1605)
+
+Performance:
+
+- mcp: isolate resource-uri helpers from eager MCP SDK cold import (#1641)
+
+Refactors:
+
+- core: import resourcePath from @plurnk/plurnk-mcp in intg tests (#1641)
+- core: render ## Notices as Notice JSON array and clarify results_pending (#1624)
+- storage: abstract quota buckets, Extended Storage, and model tool surface (#1622)
+- contracts: replace storage internals with domain buckets and entry items (#1622)
+
+Documentation:
+
+- align architecture, assurance, and watch event docs (#1625)
+- meta: document cross-session donor fork in session.md (#1607)
+
 ## 10.0.1 — 2026-11-29
 
 Fixes:
