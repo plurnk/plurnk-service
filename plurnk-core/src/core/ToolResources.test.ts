@@ -196,29 +196,101 @@ test("{§tools-resource-materialization} a registry-less runtime with no details
     assert.ok(taught.content.endsWith("Set `scale` first."), "the body closes the document");
 });
 
-test("{§functionality-model-projection} plurnk runtime summary surfaces its complete tool roster and filters hidden tools cleanly (#1473, #1479)", async () => {
-    const [resource] = ToolResources.render({
-        runtime: plurnkRuntimeDecl.name, ...plurnkRuntimeDecl, details: "",
-        registry: { tools: ["env", "mcp", "skills", "personas", "schedule", "members", "question"].map((target) => ({
-            target, summary: target, invocation: plurnkRuntimeDecl.invocation,
+test("{§functionality-model-projection} {§question-tool} plurnk and external runtime docs and catalogs filter hidden tools regardless of position (#1473, #1479, #1651)", async () => {
+    const targets = ["env", "mcp", "skills", "personas", "schedule", "members", "question", "storage"];
+    const plurnkResources = ToolResources.render({
+        runtime: plurnkRuntimeDecl.name, ...plurnkRuntimeDecl, resourcesPath: "/tools", details: "",
+        registry: { tools: targets.map((target) => ({
+            target, summary: `${target} summary.`, invocation: plurnkRuntimeDecl.invocation,
+            definition: { name: target, description: `${target} summary.` },
         })) },
     });
-    const summary = resource.content.split("## Summary\n\n")[1].split("\n\n")[0];
-    assert.equal(summary, "Core operations, code execution, workspace configuration, and user questions. Tools: env, mcp, skills, personas, schedule, members, question.");
+    const plurnkDoc = plurnkResources.find(({ pathname }) => pathname === "/plurnk.md")!;
+    const plurnkCatalog = plurnkResources.find(({ pathname }) => pathname === "/plurnk.json")!;
+    const summary = plurnkDoc.content.split("## Summary\n\n")[1].split("\n\n")[0];
+    assert.equal(summary, "Core operations, code execution, workspace configuration, and user questions. Tools: env, mcp, skills, personas, schedule, members, question, storage.");
 
-    const filteredPlurnkSummary = await ToolResources.filterSummaryForVisibleTools(
-        "/plurnk.md",
-        summary,
-        (path) => path !== "/plurnk/question.json",
-    );
-    assert.equal(filteredPlurnkSummary, "Core operations, code execution, and workspace configuration. Tools: env, mcp, skills, personas, schedule, members.");
+    const hideQuestion = (path: string) => path !== "/plurnk/question.json";
+    const filteredPlurnkSummary = await ToolResources.filterSummaryForVisibleTools("/plurnk.md", summary, hideQuestion);
+    assert.equal(filteredPlurnkSummary, "Core operations, code execution, and workspace configuration. Tools: env, mcp, skills, personas, schedule, members, storage.");
 
-    const filteredExternalSummary = await ToolResources.filterSummaryForVisibleTools(
-        "/external.md",
-        "External MCP Server. Tools: alpha, secret, beta.",
-        (path) => path !== "/external/secret.json",
+    const expectedWithoutQuestion = ToolResources.render({
+        runtime: plurnkRuntimeDecl.name,
+        ...plurnkRuntimeDecl,
+        summary: { from: "tools", description: "Core operations, code execution, and workspace configuration." },
+        resourcesPath: "/tools",
+        details: "",
+        registry: { tools: targets.filter((t) => t !== "question").map((target) => ({
+            target, summary: `${target} summary.`, invocation: plurnkRuntimeDecl.invocation,
+            definition: { name: target, description: `${target} summary.` },
+        })) },
+    });
+    assert.equal(
+        await ToolResources.filterDocumentForVisibleTools("/plurnk.md", plurnkDoc.content, hideQuestion),
+        expectedWithoutQuestion.find(({ pathname }) => pathname === "/plurnk.md")!.content,
+        "filtering hidden non-trailing question produces the exact document without question",
     );
-    assert.equal(filteredExternalSummary, "External MCP Server. Tools: alpha, beta.");
+    assert.equal(
+        await ToolResources.filterDocumentForVisibleTools("/plurnk.json", plurnkCatalog.content, hideQuestion),
+        expectedWithoutQuestion.find(({ pathname }) => pathname === "/plurnk.json")!.content,
+        "filtering /plurnk.json removes hidden tools cleanly",
+    );
+
+    const externalInvocation = {
+        body: { role: "JSON arguments", required: false },
+        target: { role: "MCP tool", required: true, kind: "literal" as const },
+        signature: "{}",
+    };
+    const makeExternalTool = (target: string) => ({
+        target,
+        summary: `Run ${target}.`,
+        invocation: externalInvocation,
+        details: `## Notes\n\n\`\`\`md\n## Fenced inside ${target}\n\`\`\``,
+        definition: { name: target, description: `Run ${target}.` },
+    });
+    const externalAll = ToolResources.render({
+        runtime: "external",
+        resourcesPath: "/tools",
+        summary: { from: "tools", description: "External MCP Server" },
+        invocation: externalInvocation,
+        details: "",
+        registry: { tools: ["alpha", "secret/ask", "beta"].map(makeExternalTool) },
+    });
+    const externalExpected = ToolResources.render({
+        runtime: "external",
+        resourcesPath: "/tools",
+        summary: { from: "tools", description: "External MCP Server" },
+        invocation: externalInvocation,
+        details: "",
+        registry: { tools: ["alpha", "beta"].map(makeExternalTool) },
+    });
+    const hideSecret = (path: string) => path !== "/external/secret%2Fask.json";
+    assert.equal(
+        await ToolResources.filterSummaryForVisibleTools(
+            "/external.md",
+            "External MCP Server. Tools: alpha, secret/ask, beta.",
+            hideSecret,
+        ),
+        "External MCP Server. Tools: alpha, beta.",
+    );
+    assert.equal(
+        await ToolResources.filterDocumentForVisibleTools(
+            "/external.md",
+            externalAll.find(({ pathname }) => pathname === "/external.md")!.content,
+            hideSecret,
+        ),
+        externalExpected.find(({ pathname }) => pathname === "/external.md")!.content,
+        "external runtime Markdown filters summary, invocation paragraph, and demoted detail section",
+    );
+    assert.equal(
+        await ToolResources.filterDocumentForVisibleTools(
+            "/external.json",
+            externalAll.find(({ pathname }) => pathname === "/external.json")!.content,
+            hideSecret,
+        ),
+        externalExpected.find(({ pathname }) => pathname === "/external.json")!.content,
+        "external runtime JSON catalog filters hidden tools by percent-encoded segment",
+    );
 });
 
 test("{§tools-resource-materialization} percent-encodes exact targets without reserving ordinary tool names", () => {

@@ -30,6 +30,51 @@ const inlineCode = (value: string): string => {
     return `${fence}${padding}${value}${padding}${fence}`;
 };
 
+const unwrapLeadingInlineCode = (line: string): string | undefined => {
+    const fence = /^(`+)/u.exec(line)?.[1];
+    if (fence === undefined) return undefined;
+    const rest = line.slice(fence.length);
+    const close = new RegExp(`(?<!\`)${fence}(?!\`)`, "u").exec(rest);
+    if (close === null) return undefined;
+    const inner = rest.slice(0, close.index);
+    if (
+        inner.length >= 2
+        && inner.startsWith(" ")
+        && inner.endsWith(" ")
+        && (inner[1] === "`" || inner[inner.length - 2] === "`")
+    ) {
+        return inner.slice(1, -1);
+    }
+    return inner;
+};
+
+const splitToolsBody = (body: string): { invocations: string[]; sections: string[] } => {
+    const lines = body.split("\n");
+    let fence: string | undefined;
+    const sectionStarts: number[] = [];
+    for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        const ticks = /^(`{3,}|~{3,})/u.exec(line)?.[1];
+        if (fence === undefined && ticks !== undefined) fence = ticks;
+        else if (fence !== undefined && line.trimEnd() === fence) fence = undefined;
+        else if (fence === undefined && line.startsWith("## ") && i >= 2 && lines[i - 1] === "") {
+            sectionStarts.push(i);
+        }
+    }
+    if (sectionStarts.length === 0) {
+        return { invocations: body.length === 0 ? [] : body.split("\n\n"), sections: [] };
+    }
+    const invocationsText = lines.slice(0, sectionStarts[0] - 1).join("\n");
+    const sections = sectionStarts.map((start, idx) => {
+        const end = idx + 1 < sectionStarts.length ? sectionStarts[idx + 1] - 1 : lines.length;
+        return lines.slice(start, end).join("\n");
+    });
+    return {
+        invocations: invocationsText.length === 0 ? [] : invocationsText.split("\n\n"),
+        sections,
+    };
+};
+
 const escapeCell = (value: string): string => value.replaceAll("|", "\\|");
 
 const summaryParagraph = (value: string): string =>
@@ -248,24 +293,74 @@ export default class ToolResources {
         visible: (pathname: string) => boolean | Promise<boolean>,
     ): Promise<string> {
         if ((!pathname.endsWith(".md") && !pathname.endsWith(".json")) || pathname.slice(1).includes("/")) return content;
-        if (pathname === "/plurnk.md" && !(await visible("/plurnk/question.json"))) {
-            return content
-                .replace(
-                    ", workspace configuration, and user questions.",
-                    ", and workspace configuration.",
-                )
-                .replace(", question.", ".")
-                .replace(/\n\n`question`[^\n]*/u, "");
-        }
-        if (pathname === "/plurnk.json" && !(await visible("/plurnk/question.json"))) {
-            const parsed: unknown = JSON.parse(content);
-            if (typeof parsed === "object" && parsed !== null && "tools" in parsed && Array.isArray(parsed.tools)) {
-                const tools = parsed.tools.filter((tool): boolean =>
-                    typeof tool !== "object" || tool === null || !("name" in tool) || tool.name !== "question");
-                return JSON.stringify({ ...parsed, tools }, null, 2);
+        if (pathname.endsWith(".json")) {
+            const root = pathname.slice(0, -".json".length);
+            let parsed: unknown;
+            try {
+                parsed = JSON.parse(content);
+            } catch {
+                return content;
             }
+            if (!isRecord(parsed) || !Array.isArray(parsed.tools)) return content;
+            const checks = await Promise.all(parsed.tools.map(async (tool) =>
+                !isRecord(tool) || typeof tool.name !== "string"
+                    ? true
+                    : await visible(`${root}/${ToolResources.targetSegment(tool.name)}.json`),
+            ));
+            if (checks.every(Boolean)) return content;
+            return JSON.stringify({
+                ...parsed,
+                tools: parsed.tools.filter((_, index) => checks[index]),
+            }, null, 2);
         }
-        return content;
+        const summaryMarker = "\n## Summary\n\n";
+        const toolsMarker = "\n## Tools\n\n";
+        const summaryStart = content.indexOf(summaryMarker);
+        if (summaryStart === -1) return content;
+        const summaryLineStart = summaryStart + summaryMarker.length;
+        const summaryLineEnd = content.indexOf("\n\n", summaryLineStart);
+        if (summaryLineEnd === -1) return content;
+        const summaryLine = content.slice(summaryLineStart, summaryLineEnd);
+        const unescapedSummary = summaryLine.startsWith("\\") ? summaryLine.slice(1) : summaryLine;
+        const filteredSummaryRaw = await ToolResources.filterSummaryForVisibleTools(pathname, unescapedSummary, visible);
+        const filteredSummary = filteredSummaryRaw === undefined || filteredSummaryRaw === unescapedSummary
+            ? summaryLine
+            : summaryParagraph(filteredSummaryRaw);
+        const toolsIndex = content.indexOf(toolsMarker, summaryLineEnd);
+        if (toolsIndex === -1) {
+            return filteredSummary === summaryLine
+                ? content
+                : `${content.slice(0, summaryLineStart)}${filteredSummary}${content.slice(summaryLineEnd)}`;
+        }
+        const root = pathname.slice(0, -".md".length);
+        const { invocations, sections } = splitToolsBody(content.slice(toolsIndex + toolsMarker.length));
+        const [invocationChecks, sectionChecks] = await Promise.all([
+            Promise.all(invocations.map(async (paragraph) => {
+                const target = unwrapLeadingInlineCode(paragraph);
+                return target === undefined ? true : await visible(`${root}/${ToolResources.targetSegment(target)}.json`);
+            })),
+            Promise.all(sections.map(async (section) => {
+                const firstLine = section.split("\n", 1)[0] ?? "";
+                const target = firstLine.startsWith("## ") ? unwrapLeadingInlineCode(firstLine.slice(3)) : undefined;
+                return target === undefined ? true : await visible(`${root}/${ToolResources.targetSegment(target)}.json`);
+            })),
+        ]);
+        if (
+            filteredSummary === summaryLine
+            && invocationChecks.every(Boolean)
+            && sectionChecks.every(Boolean)
+        ) {
+            return content;
+        }
+        const keptInvocations = invocations.filter((_, index) => invocationChecks[index]);
+        const keptSections = sections.filter((_, index) => sectionChecks[index]);
+        const tail = [
+            "## Tools",
+            "",
+            keptInvocations.join("\n\n"),
+            ...(keptSections.length === 0 ? [] : ["", keptSections.join("\n\n")]),
+        ].join("\n");
+        return `${content.slice(0, summaryLineStart)}${filteredSummary}${content.slice(summaryLineEnd, toolsIndex + 1)}${tail}`;
     }
 
     static render(source: ToolSource): ToolResource[] {
