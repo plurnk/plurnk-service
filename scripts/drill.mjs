@@ -146,10 +146,10 @@ export const run = (dir, script, share = BUDGET, timeoutMs = LANE_TIMEOUT_MS) =>
     });
 });
 
-const pool = async (jobs) => {
+const pool = async (jobs, budget = BUDGET) => {
     const results = [];
     let i = 0;
-    const sessions = Array.from({ length: Math.min(BUDGET, jobs.length) }, async () => {
+    const sessions = Array.from({ length: Math.min(budget, jobs.length) }, async () => {
         while (i < jobs.length) results.push(await jobs[i++]());
     });
     await Promise.all(sessions);
@@ -209,14 +209,15 @@ export const shouldRunWebConformance = async (
 const phase = async (title, script, subset) => {
     const started = Date.now();
     const { included, excluded } = partitionByScript(subset, script);
-    // {§lint-gate} The largest lanes start first, each with its share of the host.
+    // {§lint-gate} The largest lanes start first, each with its share of the host's live memory budget.
+    const phaseBudget = hostBudget();
     const counts = await Promise.all(included.map((w) => tierFiles(w.dir, w.commands[script])));
-    const share = shares(BUDGET, counts);
+    const share = shares(phaseBudget, counts);
     const jobs = included
         .map((w, index) => ({ w, files: counts[index], share: share[index] }))
         .toSorted((left, right) => right.files - left.files)
         .map(({ w, share: lane }) => () => run(w.dir, script, lane));
-    const results = await pool(jobs);
+    const results = await pool(jobs, phaseBudget);
     const reds = results.filter((r) => r.code !== 0);
     console.log(formatPhaseSummary({
         title,
@@ -233,6 +234,10 @@ const phase = async (title, script, subset) => {
     for (const r of reds) {
         console.log(`\n===== RED ${r.dir} (${r.script}) =====`);
         console.log(r.out);
+    }
+    if (reds.length === 0 && drillTmpDir !== null) {
+        await fs.rm(drillTmpDir, { recursive: true, force: true });
+        drillTmpDir = await fs.mkdtemp(path.join(tmpdir(), "plurnk-drill-"));
     }
     return reds.length === 0;
 };
