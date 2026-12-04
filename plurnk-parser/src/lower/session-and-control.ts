@@ -1,5 +1,6 @@
 import {
     PlurnkParseError,
+    SESSION_NAME,
     isRecord,
     type BareStatement,
     type DispositionStatement,
@@ -155,19 +156,27 @@ export const buildDelegation = (
         ) {
             throw new PlurnkParseError(pos.line, pos.column, "visitor", `${op} target must be a URI string.`, "error", recovery);
         }
-        const rawTarget = op === "bare"
-            ? undefined
-            : (first.target ?? first.path ?? first.uri ?? first.resource ?? (typeof first.session === "string" && first.session.length > 0
-                ? (first.session.includes("://") ? first.session : `session://${first.session}`)
-                : undefined));
-        if (rawTarget !== undefined && rawTarget !== null && rawTarget !== "" && typeof rawTarget !== "string") {
-            throw new PlurnkParseError(pos.line, pos.column, "visitor", `${op} target must be a URI string.`, "error", recovery);
-        }
-        const target = typeof rawTarget === "string" && rawTarget.length > 0 ? parsePath(rawTarget, pos) : null;
         const rawPrompt = first.text ?? first.prompt ?? first.body ?? first.content ?? first.message;
         const body = rawPrompt === undefined || rawPrompt === null
             ? ""
             : ctx.coerceBodyString(rawPrompt);
+        const normalizeBareSessionTarget = (value: string): string => {
+            const trimmed = value.trim();
+            return ctx.tier === "model" && body.trim().length > 0 && SESSION_NAME.test(trimmed) && trimmed !== "_plurnk"
+                ? `session://${trimmed}`
+                : value;
+        };
+        const rawTarget = op === "bare"
+            ? undefined
+            : (typeof first.target === "string" && first.target.length > 0
+                ? normalizeBareSessionTarget(first.target)
+                : (first.target ?? first.path ?? first.uri ?? first.resource ?? (typeof first.session === "string" && first.session.length > 0
+                    ? (first.session.includes("://") ? first.session : `session://${first.session}`)
+                    : undefined)));
+        if (rawTarget !== undefined && rawTarget !== null && rawTarget !== "" && typeof rawTarget !== "string") {
+            throw new PlurnkParseError(pos.line, pos.column, "visitor", `${op} target must be a URI string.`, "error", recovery);
+        }
+        const target = typeof rawTarget === "string" && rawTarget.length > 0 ? parsePath(rawTarget, pos) : null;
         const spawnOpts = op === "bare" ? {} : extractSpawnOptions(op, first, recovery, pos);
         return ctx.emitStatement({ op, aside: ctx.resolveAside(first), target, lineMarker: null, body, ...spawnOpts, position: pos });
     }
