@@ -635,7 +635,7 @@ test("{§emission-history}: curation removes memory receipts; source READ still 
     assert.doesNotMatch(userText(provider.received[1]), /REASONING-MEMORY/u);
     assert.doesNotMatch(userText(provider.received[1]), /CURATABLE-MEMORY/u, "the paired NOTE receipt does not duplicate its body");
     assert.equal(previous(provider.received[2]), editReplay, "the curated NOTE leaves the replay and the 200 log:/// KILL adds zero replay calls");
-    assert.match(userText(provider.received[2]), /"kind":"log_curated","source":"engine:log","message":"200 kill \(log:\/\/\/1\/2\/\*\/note\): Retired 1 log entry\."/u);
+    assert.match(userText(provider.received[2]), /"kind":"log_curated","source":"engine:log","message":"Your prior turn \(1\/3, omitted from tool-call history\) — 200 kill \(log:\/\/\/1\/2\/\*\/note\): Retired 1 log entry\."/u);
     assert.doesNotMatch(userText(provider.received[2]), /CURATABLE-MEMORY/u, "the curated NOTE has no historical replay duplicate");
     assert.equal(previous(provider.received[3]), `${editReplay}\n\n${readReplay}`, "the explicit source READ joins the surviving history while the T+1 curation notice clears");
     assert.doesNotMatch(userText(provider.received[3]), /"log_curated"/u);

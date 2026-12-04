@@ -1300,8 +1300,8 @@ for (const partial of [false, true]) {
         assert.match(
             user,
             partial
-                ? /"kind":"log_curated","source":"engine:log","message":"200 kill \(log:\/\/\/1\/2\/3\/note\): Trimmed 1 log entry\."/u
-                : /"kind":"log_curated","source":"engine:log","message":"200 kill \(log:\/\/\/1\/2\/3\/note\): Retired 1 log entry\."/u,
+                ? /"kind":"log_curated","source":"engine:log","message":"Your prior turn \(1\/3, omitted from tool-call history\) — 200 kill \(log:\/\/\/1\/2\/3\/note\): Trimmed 1 log entry\."/u
+                : /"kind":"log_curated","source":"engine:log","message":"Your prior turn \(1\/3, omitted from tool-call history\) — 200 kill \(log:\/\/\/1\/2\/3\/note\): Retired 1 log entry\."/u,
         );
         assert.doesNotMatch(user, /Obsolete line\./u);
         assert.match(user, /### log:\/\/\/1\/2\/4\/note · \d+/u, "the other NOTE retains its own curation handle");

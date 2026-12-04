@@ -1870,7 +1870,7 @@ test("{§tokenomics}: _plurnk-origin mcp:// and skill:// reference seeds are exc
                 level: "warn",
                 kind: "log_curated",
                 source: "engine:log",
-                message: '200 kill (log:///2/1/*): Retired 2 log entries, including Turn-1 orientation (mcp:///plurnk.md, workspace:///*). Re-read or re-find any still needed (e.g. `mcp({ server: "plurnk", tool: "read", aside: "...", arguments: { path: "mcp:///plurnk.md", range: "1,-1" } })`).',
+                message: 'Your prior turn (2/2, omitted from tool-call history) — 200 kill (log:///2/1/*): Retired 2 log entries, including Turn-1 orientation (mcp:///plurnk.md, workspace:///*). Re-read or re-find any still needed (e.g. `mcp({ server: "plurnk", tool: "read", aside: "...", arguments: { path: "mcp:///plurnk.md", range: "1,-1" } })`).',
             }],
             "killing Turn-1 initialization entries emits a one-turn warn notice naming retired orientation targets and recovery",
         );
