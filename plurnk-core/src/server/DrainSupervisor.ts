@@ -272,6 +272,14 @@ export default class DrainSupervisor {
         }
     }
 
+    async wakeSession(workspaceId: number, sessionId: number): Promise<void> {
+        const systemPrompt = await this.#readSystemPrompt(); // {§packet-inject}
+        await this.#trackSettlement(
+            this.#getOrSpawnSession(sessionId).wakeParked(workspaceId, systemPrompt),
+            "wake-on-authorization",
+        );
+    }
+
     settleCompletionWake(
         workspaceId: number,
         sessionId: number,

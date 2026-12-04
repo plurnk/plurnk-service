@@ -773,6 +773,14 @@ export default class Engine {
         return this.#withPromptWriteLock(args.loopId, () => this.#turnRunner.publishPassiveTurn(args));
     }
 
+    pushLoopNotice(workspaceId: number, sessionId: number, loopId: number, notice: Notice): void {
+        this.#notices.push(workspaceId, sessionId, loopId, notice);
+    }
+
+    flushNotices(): Promise<void> {
+        return this.#notices.flush();
+    }
+
     async runLoop(...args: Parameters<LoopDriver["runLoop"]>): ReturnType<LoopDriver["runLoop"]> {
         return this.#loopDriver.runLoop(...args);
     }

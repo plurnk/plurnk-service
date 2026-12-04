@@ -414,6 +414,31 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
                 this.#notifications.emitRuntimeStream(workspaceId, "workspace/preparation", { workspaceId, preparation }),
             functionalityChanged: (workspaceId, sessionId, family) =>
                 this.#notifications.broadcast(workspaceId === null ? "all" : { workspaceId }, "functionality/changed", { workspaceId, sessionId, family }),
+            authorizationCompleted: async (workspaceId, family, aliases) => {
+                const openLoops = await this.#db.workspace_open_model_loops.all<{
+                    loop_id: number;
+                    session_id: number;
+                    status: number;
+                }>({ workspace_id: workspaceId });
+                if (openLoops.length === 0) return;
+                for (const alias of aliases) {
+                    const notice: Notice = {
+                        source: `functionality:${family}`,
+                        kind: "authorization_completed",
+                        level: "info",
+                        message: family === "mcp"
+                            ? `MCP server '${alias}' is now authorized and active (mcp:///${alias}.md).`
+                            : `${family} '${alias}' is now authorized and active.`,
+                    };
+                    for (const row of openLoops) {
+                        this.#engine.pushLoopNotice(workspaceId, row.session_id, row.loop_id, notice);
+                    }
+                }
+                await this.#engine.flushNotices();
+                for (const sessionId of new Set(openLoops.map((row) => row.session_id))) {
+                    void this.#drains.wakeSession(workspaceId, sessionId);
+                }
+            },
         });
         this.#members = new MembersFunctionality({ db, engine: () => this.#engine, home: this.#hostPaths.home, handle: () => membersHandle });
         const membersHandle = this.#functionality.register(this.#members);

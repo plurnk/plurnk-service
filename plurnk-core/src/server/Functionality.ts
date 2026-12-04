@@ -86,6 +86,7 @@ export interface FunctionalityHost {
     retainWorkspace(workspaceId: number): () => void;
     preparationChanged(workspaceId: number, preparation: readonly FunctionalityPreparationActivity[]): void;
     functionalityChanged?(workspaceId: number | null, sessionId: number | null, family: string): void;
+    authorizationCompleted?(workspaceId: number, family: string, aliases: readonly string[]): Promise<void> | void;
 }
 
 // "action": an explicit client action under user authority — publishes now,
@@ -1251,6 +1252,16 @@ export default class Functionality {
         };
         await commit();
         const outcomes = prepared?.outcomes ?? new Map();
+        const authorizedAliases = previousSlot?.prepared == null
+            ? []
+            : [...outcomes.entries()]
+                .filter(([alias, outcome]) =>
+                    outcome.state === "active"
+                    && previousSlot.prepared?.outcomes.get(alias)?.state === "authorization-required")
+                .map(([alias]) => alias);
+        if (authorizedAliases.length > 0) {
+            await this.#host.authorizationCompleted?.(identity.workspaceId, adapter.family, authorizedAliases);
+        }
         const unchangedFailure =
             previousSlot?.configurationFailure != null &&
             configurationFailure !== null &&

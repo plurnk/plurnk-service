@@ -139,12 +139,20 @@ export default class NoticeChannel {
             && (notice.kind === "provider_unavailable" || notice.kind === "provider_recovered")) {
             return "engine:provider:availability";
         }
+        if (notice.source.startsWith("functionality:")
+            && (notice.kind === "authorization_required" || notice.kind === "authorization_completed")) {
+            const alias = /^[^']+'([^']+)'/u.exec(notice.message ?? "")?.[1];
+            return alias === undefined ? null : `${notice.source}:authorization:${alias}`;
+        }
         return null;
     }
 }
 
 const isPacketInfoNotice = (notice: Notice): boolean =>
-    notice.kind === "results_pending" || notice.kind === "open_messages_unresolved";
+    notice.kind === "results_pending"
+    || notice.kind === "open_messages_unresolved"
+    || notice.kind === "authorization_required"
+    || notice.kind === "authorization_completed";
 
 const loopTelemetryOnly = (notice: Notice): boolean =>
     (notice.source === "engine:turn" && notice.level === "info" && !isPacketInfoNotice(notice))

@@ -617,6 +617,10 @@ export default class SessionProcess {
         }
     }
 
+    wakeParked(workspaceId: number, systemPrompt: string): Promise<void> {
+        return this.#wakeParkedLoops(workspaceId, systemPrompt, { eventOnly: false });
+    }
+
     // {§session-causal-admission} — non-sliding Coalescing state: sibling completions share the
     // initial deadline and wake immediately once live obligations reach zero.
     settleCompletionWake(workspaceId: number, systemPrompt: string): Promise<void> {
@@ -1145,14 +1149,21 @@ export default class SessionProcess {
         return held !== undefined && (held.streams === 1 || held.sessions === 1);
     }
 
-    async #wakeParkedLoops(workspaceId: number, systemPrompt: string): Promise<void> {
+    async #wakeParkedLoops(
+        workspaceId: number,
+        systemPrompt: string,
+        options: { eventOnly?: boolean } = { eventOnly: true },
+    ): Promise<void> {
         if (!this.#isAcceptingWork()) return;
         const woke = await this.#enqueueControl(async () => {
             if (!this.#isAcceptingWork()) return false;
             const waits = await this.#lifecycle.parked(this.sessionId);
             let changed = false;
             for (const wait of waits) {
-                if (await this.#wakeLoopLocked(workspaceId, wait.id, { revision: wait.wait_revision, eventOnly: true })) {
+                if (await this.#wakeLoopLocked(workspaceId, wait.id, {
+                    revision: wait.wait_revision,
+                    ...(options.eventOnly === false ? {} : { eventOnly: true }),
+                })) {
                     changed = true;
                 }
             }
