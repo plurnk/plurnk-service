@@ -1,5 +1,77 @@
 # @plurnk/plurnk-service
 
+## 11.0.0
+
+### Major Changes
+
+- be6b390: Complete pre-v11 consumer integration capabilities: passive cold-wake linger
+  (`PLURNK_SERVICE_PASSIVE_IDLE_EXIT_SEC`), discrete `service/hibernating` Watch
+  notifications, Unix domain socket listening (`PLURNK_SOCKET`, `--socket`,
+  `AF_UNIX` `LISTEN_FDS=1`, and `EX_TEMPFAIL` `75` on `EADDRINUSE`), service-tier
+  provider credential scope isolation, shared contract and MCP URI helpers, ACP
+  media attachment filename/extension preservation, causal `originMessageId`
+  propagation across replies and gates, durable `session.reference.*` ACP actions
+  with `workspaceId` on `session/replied`, and `?passive=1` `service.storage.status`
+  quiescence exemption (#1636, #1637, #1639, #1640, #1641, #1642, #1643, #1644, #1645).
+- 17b3518: Add producer-owned Passive Streams (`stream.append`, `stream.close`, continuous
+  MCP resource watches, and coalesced `{§env-delta}` updates), retire the static
+  SQLite content length ceiling, and replace single-cell stream buffers with
+  line-segmented SQLite forever streams (`entry_channel_segments`) with FIFO head
+  rotation (#1634).
+
+### Minor Changes
+
+- bca4b01: Add non-obligating passive (`reply: false`) and active cast (`reply: false,
+  wake: true`) message delivery across `plurnk.send`, `ApplicationPort.runLoop`,
+  and ACP `session/prompt` (`_meta.plurnk`) (#1615).
+
+### Patch Changes
+
+- b54001d: Retain `authorization_required` and `authorization_completed` notices in
+  `loop_notices` (`## Notices`) with per-alias supersession and wake `202`-parked
+  loops when out-of-band sign-in activates a Functionality definition (#1652).
+- 649222e: Drop live `-- INIT:` triggers referencing `log_entries` and `contents` before
+  rebuilding tables in migration `034_passive_streams.sql`, and wire
+  `projection: "messages"` and message-coordinate `_plurnk_cursor` advancement
+  into `PlurnkAcpClient` (#1648, #1649).
+- 3ad5825: Normalize writable `origin` scopes on non-`list` Functionality model calls and
+  treat named-family `{ alias, ...listQuery }` invocations as read-only
+  single-alias inspections (#1650).
+- 54dcdb1: Attribute `log:///` `kill` notices whose model turn left zero active rows in
+  tool-call history (`Your prior turn (<L>/<T>, omitted from tool-call history)`)
+  so models recognize their own completed curation turn (#1653).
+- 5ca1f2b: Normalize model self-session send calls, clarify silent done completion, and
+  suppress blank or lateral-peer Watch session/replied events (#1614).
+- 84cddd1: Apply `{§tokenomics}` arrival context-fit on non-waking passive (`reply: false`)
+  message publication so oversized passive payloads land born-folded (#1615).
+- df64124: Filter hidden tools across runtime Markdown summaries, tool invocations, detail
+  sections, and JSON catalogs regardless of tool order (#1651).
+- d6ecb57: Coerce bare `SESSION_NAME` `target` values on model-tier `work` and `fork`
+  calls alongside non-empty prompts to `session://<name>` URIs (#1655).
+- Updated dependencies [be6b390]
+- Updated dependencies [649222e]
+- Updated dependencies [5ca1f2b]
+- Updated dependencies [bca4b01]
+- Updated dependencies [17b3518]
+- Updated dependencies [ea75954]
+- Updated dependencies [d6ecb57]
+  - @plurnk/plurnk-contracts@12.0.0
+  - @plurnk/plurnk-mcp@5.3.0
+  - @plurnk/plurnk-acp@5.1.0
+  - @plurnk/plurnk-meta@4.2.0
+  - @plurnk/plurnk-parser@6.2.0
+  - @plurnk/plurnk-schemes@4.0.0
+  - @plurnk/plurnk-mimetypes@3.2.0
+  - @plurnk/plurnk-agent-skills@2.1.2
+  - @plurnk/plurnk-auth@2.2.1
+  - @plurnk/plurnk-digest@4.0.4
+  - @plurnk/plurnk-execs@5.0.2
+  - @plurnk/plurnk-modules@5.2.1
+  - @plurnk/plurnk-personas@1.2.2
+  - @plurnk/plurnk-providers@7.1.2
+  - @plurnk/plurnk-schedule@4.1.2
+  - @plurnk/plurnk-skills@3.3.2
+
 ## 10.0.1
 
 ### Patch Changes

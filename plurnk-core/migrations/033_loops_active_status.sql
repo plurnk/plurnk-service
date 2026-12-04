@@ -1,4 +1,5 @@
 -- MIGRATE: 33 active loop status index
+-- Released in 11.0.0 and frozen ({§db-migrations}).
 -- {§db-migrations} {§service-quiescence}
 -- Partial covering index over active queued/running loops so quiescence probes stay O(active).
 CREATE TEMP TABLE IF NOT EXISTS _support_floor_probe (id INTEGER);

@@ -1,5 +1,25 @@
 # @plurnk/plurnk-schemes
 
+## 4.0.0
+
+### Major Changes
+
+- 17b3518: Add producer-owned Passive Streams (`stream.append`, `stream.close`, continuous
+  MCP resource watches, and coalesced `{§env-delta}` updates), retire the static
+  SQLite content length ceiling, and replace single-cell stream buffers with
+  line-segmented SQLite forever streams (`entry_channel_segments`) with FIFO head
+  rotation (#1634).
+
+### Patch Changes
+
+- Updated dependencies [be6b390]
+- Updated dependencies [5ca1f2b]
+- Updated dependencies [bca4b01]
+- Updated dependencies [17b3518]
+- Updated dependencies [ea75954]
+  - @plurnk/plurnk-contracts@12.0.0
+  - @plurnk/plurnk-meta@4.2.0
+
 ## 3.6.0
 
 ### Minor Changes

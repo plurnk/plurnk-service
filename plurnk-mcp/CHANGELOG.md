@@ -1,5 +1,37 @@
 # @plurnk/plurnk-mcp
 
+## 5.3.0
+
+### Minor Changes
+
+- be6b390: Complete pre-v11 consumer integration capabilities: passive cold-wake linger
+  (`PLURNK_SERVICE_PASSIVE_IDLE_EXIT_SEC`), discrete `service/hibernating` Watch
+  notifications, Unix domain socket listening (`PLURNK_SOCKET`, `--socket`,
+  `AF_UNIX` `LISTEN_FDS=1`, and `EX_TEMPFAIL` `75` on `EADDRINUSE`), service-tier
+  provider credential scope isolation, shared contract and MCP URI helpers, ACP
+  media attachment filename/extension preservation, causal `originMessageId`
+  propagation across replies and gates, durable `session.reference.*` ACP actions
+  with `workspaceId` on `session/replied`, and `?passive=1` `service.storage.status`
+  quiescence exemption (#1636, #1637, #1639, #1640, #1641, #1642, #1643, #1644, #1645).
+- 17b3518: Add producer-owned Passive Streams (`stream.append`, `stream.close`, continuous
+  MCP resource watches, and coalesced `{§env-delta}` updates), retire the static
+  SQLite content length ceiling, and replace single-cell stream buffers with
+  line-segmented SQLite forever streams (`entry_channel_segments`) with FIFO head
+  rotation (#1634).
+
+### Patch Changes
+
+- Updated dependencies [be6b390]
+- Updated dependencies [5ca1f2b]
+- Updated dependencies [bca4b01]
+- Updated dependencies [17b3518]
+- Updated dependencies [ea75954]
+- Updated dependencies [d6ecb57]
+  - @plurnk/plurnk-contracts@12.0.0
+  - @plurnk/plurnk-meta@4.2.0
+  - @plurnk/plurnk-parser@6.2.0
+  - @plurnk/plurnk-schemes@4.0.0
+
 ## 5.2.1
 
 ### Patch Changes

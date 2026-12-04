@@ -1,6 +1,6 @@
 {
     "name": "@plurnk/plurnk-acp",
-    "version": "5.0.0",
+    "version": "5.1.0",
     "description": "ACP v2 WebSocket interface for the PLURNK daemon",
     "type": "module",
     "license": "MIT",
@@ -68,15 +68,15 @@
     "author": "@wikitopian",
     "peerDependencies": {
         "@plurnk/plurnk-modules": "^5.0.0",
-        "@plurnk/plurnk-schemes": "^3.0.0"
+        "@plurnk/plurnk-schemes": "^4.0.0"
     },
     "publishConfig": {
         "access": "public"
     },
     "dependencies": {
         "@agentclientprotocol/sdk": "^2.12.1",
-        "@plurnk/plurnk-contracts": "^11.0.0",
-        "@plurnk/plurnk-parser": "^6.1.0",
+        "@plurnk/plurnk-contracts": "^12.0.0",
+        "@plurnk/plurnk-parser": "^6.2.0",
         "diff": "^9.0.0",
         "ws": "^8.23.1"
     }
