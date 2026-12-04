@@ -391,7 +391,26 @@ test("{§mcp-transports} HTTP transport does not permit non-TLS OAuth token exch
     assert.equal(externalRequests, 0, "TLS validation refuses before any token request");
 });
 
-test("{§mcp-transports} HTTP progress and stream cancellation settle the same request", async (t) => {
+test("{§mcp-setup} closing a connection interrupts an in-flight direct tool call", { timeout: 5_000 }, async (t) => {
+    const waitStarted = Promise.withResolvers<void>();
+    const waitCancelled = Promise.withResolvers<void>();
+    const served = await serveMcpHttp(
+        t,
+        lifecycleHandler(() => waitStarted.resolve(), () => waitCancelled.resolve()),
+    );
+    const connection = new ServerConnection(httpServer("closing-direct", served.url), floor);
+    t.after(() => connection.close());
+
+    const running = connection.callTool("wait", {});
+    const rejected = assert.rejects(running, /closed|abort/iu);
+    await waitStarted.promise;
+    await connection.close();
+    await rejected;
+    await waitCancelled.promise;
+    assert.equal(connection.activeRequests, 0);
+});
+
+test("{§mcp-transports} HTTP progress and stream cancellation settle the same request", { timeout: 10_000 }, async (t) => {
     let startWait = (): void => undefined;
     const waitStarted = new Promise<void>((resolve) => { startWait = resolve; });
     let recordCancellation = (): void => undefined;
