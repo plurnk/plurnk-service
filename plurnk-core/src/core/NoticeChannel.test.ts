@@ -95,6 +95,39 @@ test("{§operation-results} NoticeChannel broadcasts every provider checkpoint b
     channel.push(1, 3, 2, recovered);
     assert.deepEqual(channel.drain(2), [recovered], "recovery supersedes the stale unavailable state");
 });
+
+test("{§operation-results} {§functionality-model-projection} NoticeChannel retains authorization_required and supersedes it per alias on authorization_completed", async () => {
+    const channel = new NoticeChannel();
+    const pendingAlpha = {
+        source: "functionality:mcp",
+        kind: "authorization_required",
+        level: "info" as const,
+        message: "MCP server 'alpha' awaits sign-in (/mcp oauth alpha).",
+    };
+    const pendingBeta = {
+        source: "functionality:mcp",
+        kind: "authorization_required",
+        level: "info" as const,
+        message: "MCP server 'beta' awaits sign-in (/mcp oauth beta).",
+    };
+    const completedAlpha = {
+        source: "functionality:mcp",
+        kind: "authorization_completed",
+        level: "info" as const,
+        message: "MCP server 'alpha' is now authorized and active (mcp:///alpha.md).",
+    };
+
+    channel.push(1, 3, 2, pendingAlpha);
+    channel.push(1, 3, 2, pendingBeta);
+    assert.deepEqual((await channel.peekDurable(2)).notices, [pendingAlpha, pendingBeta]);
+
+    channel.push(1, 3, 2, completedAlpha);
+    assert.deepEqual(
+        (await channel.peekDurable(2)).notices,
+        [completedAlpha, pendingBeta],
+        "completion supersedes only its own alias while preserving sibling authorization notices",
+    );
+});
 });
 
 describe("results", () => {

@@ -1203,6 +1203,8 @@ test("{§functionality-model-projection} authorization-required settles model mu
         const first = await runLoopToTerminal(ws, 2, { prompt: "Add the candidate fixture." }, { timeoutMs: 8_000 });
         assert.equal(first.finalStatus, 200, JSON.stringify(first.result));
         assert.equal(notices.length, 1, "the sign-in requirement is announced when authorization-required publishes");
+        const secondTurnPacket = provider.received[1]?.map((msg) => typeof msg.content === "string" ? msg.content : JSON.stringify(msg.content)).join("\n") ?? "";
+        assert.match(secondTurnPacket, /"kind":"authorization_required"/u, "authorization_required reaches the model's ## Notices packet");
         assert.ok(first.modelSessionId !== undefined, "the loop identifies its model session");
         const rows = await daemon.readLog({ workspaceId, sessionId: first.modelSessionId, limit: Number.MAX_SAFE_INTEGER });
         const observed = rows.find((row) => row.op === "read" && row.scheme === "exec" && JSON.stringify(row.rx).includes("authorization-required"));
@@ -1221,6 +1223,54 @@ test("{§functionality-model-projection} authorization-required settles model mu
         const second = await runLoopToTerminal(ws, 3, { prompt: "Run the authorized candidate fixture." }, { timeoutMs: 8_000 });
         assert.equal(second.finalStatus, 200, JSON.stringify(second.result));
         assert.equal(log.filter((line) => line === "run:candidate").length, 1, "the subsequent loop runs the newly authorized tool");
+    } finally { ws.close(); await daemon.stop(); await db.close(); }
+});
+
+test("{§functionality-model-projection} {§operation-results} out-of-band authorization completion wakes a parked loop and delivers authorization_completed in ## Notices", { timeout: 15_000 }, async (t) => {
+    serverProposals(t, "accept");
+    const log: string[] = [];
+    const provider = new Mock({ contextWindow: 1_000_000, responses: [
+        makeMockResponse(
+            `await plurnk.fx(${JSON.stringify({ alias: "candidate", kind: "auth" })});\n`
+            + "await plurnk.sh({\"text\":\"exec sleep 30\"});\n"
+            + "await plurnk.wait({\"seconds\":30});",
+        ),
+        makeMockResponse(
+            "await plurnk.candidate(\"fixture\");\n"
+            + "await plurnk.kill({\"path\":\"exec:///sh/*\"});\n"
+            + "await plurnk.done({\"text\":\"Completed after out-of-band authorization.\"});",
+        ),
+        makeMockResponse("await plurnk.note({\"text\":\"Observed settled receipts.\"});"),
+    ] });
+    const db = await openMigrated();
+    const daemon = new Daemon({ db, provider });
+    daemon.registerModule({ setup: (seam) => { seam.registerFunctionalityAdapter(fixtureAdapter(log)); } }, "test-module");
+    const ws = await connect({ daemon });
+    try {
+        await daemon.start();
+        const created = await rpcCall(ws, 1, "workspace.create", { name: `authorization-wake-${crypto.randomUUID()}` });
+        const workspaceId = (created.result as { id: number }).id;
+        let completedSignIn: Promise<unknown> | undefined;
+        const unsubscribe = daemon.subscribeToEvents((eventWorkspaceId, method, params) => {
+            if (eventWorkspaceId !== workspaceId || method !== "loop/parked" || completedSignIn !== undefined) return;
+            if ((params as { status?: number }).status !== 202) return;
+            completedSignIn = daemon.invokeModuleAction(
+                "workspace.fx.replace",
+                { alias: "candidate", kind: "ok" },
+                workspaceContext(workspaceId),
+            );
+        });
+        t.after(unsubscribe);
+
+        const startedAt = Date.now();
+        const finished = await runLoopToTerminal(ws, 2, { prompt: "Add candidate and run it once signed in." }, { timeoutMs: 8_000 });
+        await completedSignIn;
+        assert.equal(finished.finalStatus, 200, JSON.stringify(finished.result));
+        assert.ok(Date.now() - startedAt < 8_000, "the 30s parked wait woke immediately on authorization completion");
+        const wokenPacket = provider.received[1]?.map((msg) => typeof msg.content === "string" ? msg.content : JSON.stringify(msg.content)).join("\n") ?? "";
+        assert.match(wokenPacket, /"kind":"authorization_completed"/u, "authorization_completed reaches the woken packet");
+        assert.doesNotMatch(wokenPacket, /"kind":"authorization_required"/u, "authorization_completed superseded unacknowledged authorization_required");
+        assert.equal(log.filter((line) => line === "run:candidate").length, 1, "the woken loop runs the newly authorized tool");
     } finally { ws.close(); await daemon.stop(); await db.close(); }
 });
 

@@ -17,6 +17,15 @@ DELETE FROM workspace_module_state
 WHERE workspace_id = $workspace_id
   AND namespace_owner = $namespace_owner;
 
+-- PREP: workspace_open_model_loops
+SELECT l.id AS loop_id, l.session_id, l.status
+FROM loops l
+JOIN sessions s ON s.id = l.session_id
+WHERE s.workspace_id = $workspace_id
+  AND s.origin = 'model'
+  AND l.status IN (100, 102, 202)
+ORDER BY l.id ASC;
+
 -- Session-scoped module state ({§module-lifecycle}). Same snapshot, different owner: a
 -- family declares its scope and the coordinator keys state by it, so origin, enabledness and the
 -- service-baseline rules stay one implementation across every family.
