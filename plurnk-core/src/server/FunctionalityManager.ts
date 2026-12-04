@@ -279,7 +279,10 @@ export default class FunctionalityManager extends BaseExecutor {
         try {
             const parsed: unknown = JSON.parse(trimmed);
             if (!isRecord(parsed)) return "host";
-            const normalized = FunctionalityManager.#normalizeFamilyInput(entry, parsed);
+            const normalized = FunctionalityManager.#normalizeNonListScope(
+                entry,
+                FunctionalityManager.#normalizeFamilyInput(entry, parsed),
+            );
             if (FunctionalityManager.#isScheduleTrigger(entry, normalized) || FunctionalityManager.#isScheduleStatus(entry, normalized)) {
                 return "host";
             }
@@ -543,13 +546,52 @@ export default class FunctionalityManager extends BaseExecutor {
         return listProps !== null && Object.hasOwn(listProps, "scope");
     }
 
+    static #writableScopes(entry: FunctionalityFamilyEntry): ReadonlySet<string> {
+        const listProps = isRecord(entry.inputSchemas.list) && isRecord(entry.inputSchemas.list.properties)
+            ? entry.inputSchemas.list.properties
+            : null;
+        const scopeProp = listProps !== null && isRecord(listProps.scope) ? listProps.scope : null;
+        if (scopeProp !== null && Array.isArray(scopeProp.enum)) {
+            return new Set(scopeProp.enum.filter((item): item is string => typeof item === "string"));
+        }
+        return new Set(["workspace"]);
+    }
+
+    static #normalizeNonListScope(
+        entry: FunctionalityFamilyEntry,
+        normalized: Readonly<Record<string, unknown>>,
+    ): Record<string, unknown> {
+        const hasScope = FunctionalityManager.#hasScope(entry);
+        let out: Record<string, unknown> = !hasScope && normalized.scope === "workspace"
+            ? (() => {
+                const { scope: _scope, ...rest } = normalized;
+                return rest;
+            })()
+            : { ...normalized };
+        if (typeof out.origin === "string" && FunctionalityManager.#writableScopes(entry).has(out.origin)) {
+            const originScope = out.origin;
+            if (!hasScope) {
+                const { origin: _origin, ...rest } = out;
+                out = rest;
+            } else if (!Object.hasOwn(out, "scope")) {
+                const { origin: _origin, ...rest } = out;
+                out = { ...rest, scope: originScope };
+            } else if (out.scope === originScope) {
+                const { origin: _origin, ...rest } = out;
+                out = rest;
+            }
+        }
+        return out;
+    }
+
     static #isSingleAliasInspect(
         entry: FunctionalityFamilyEntry,
         normalized: Readonly<Record<string, unknown>>,
     ): normalized is Readonly<Record<string, unknown>> & { readonly alias: string } {
-        if (entry.family === "members") return false;
+        if (entry.family === "members" || typeof normalized.alias !== "string") return false;
         const nonScopeKeys = Object.keys(normalized).filter((key) => key !== "scope");
-        return nonScopeKeys.length === 1 && nonScopeKeys[0] === "alias" && typeof normalized.alias === "string";
+        return nonScopeKeys.includes("alias")
+            && nonScopeKeys.every((key) => key === "alias" || LIST_FILTER_KEYS.has(key));
     }
 
     static #isScheduleTrigger(
@@ -689,17 +731,17 @@ export default class FunctionalityManager extends BaseExecutor {
             return { verb: "list", params: {} };
         }
         const normalized = FunctionalityManager.#normalizeFamilyInput(entry, rawParsed);
-        const parsed = !FunctionalityManager.#hasScope(entry) && normalized.scope === "workspace"
+        const listParsed = !FunctionalityManager.#hasScope(entry) && normalized.scope === "workspace"
             ? (() => {
                 const { scope: _scope, ...rest } = normalized;
                 return rest;
             })()
             : normalized;
-        const keys = Object.keys(parsed);
-        const nonScopeKeys = keys.filter((key) => key !== "scope");
-        if (nonScopeKeys.every((key) => LIST_FILTER_KEYS.has(key))) {
-            return { verb: "list", params: parsed };
+        if (Object.keys(listParsed).filter((key) => key !== "scope").every((key) => LIST_FILTER_KEYS.has(key))) {
+            return { verb: "list", params: listParsed };
         }
+        const parsed = FunctionalityManager.#normalizeNonListScope(entry, normalized);
+        const nonScopeKeys = Object.keys(parsed).filter((key) => key !== "scope");
         if (Object.hasOwn(parsed, "discover")) {
             const { discover: rawDiscover, ...rest } = parsed;
             if (typeof rawDiscover === "string") {
@@ -786,7 +828,10 @@ export default class FunctionalityManager extends BaseExecutor {
             parsedBody = parsed;
         }
         if (entry.family === "schedule" && parsedBody !== null) {
-            const normalized = FunctionalityManager.#normalizeFamilyInput(entry, parsedBody);
+            const normalized = FunctionalityManager.#normalizeNonListScope(
+                entry,
+                FunctionalityManager.#normalizeFamilyInput(entry, parsedBody),
+            );
             const isTrigger = FunctionalityManager.#isScheduleTrigger(entry, normalized);
             const isStatusUpdate = FunctionalityManager.#isScheduleStatus(entry, normalized);
             if (isTrigger || isStatusUpdate) {
@@ -814,7 +859,10 @@ export default class FunctionalityManager extends BaseExecutor {
                 return refusal ?? { status: result.status };
             }
         }
-        const normalizedInspect = parsedBody === null ? null : FunctionalityManager.#normalizeFamilyInput(entry, parsedBody);
+        const normalizedRaw = parsedBody === null ? null : FunctionalityManager.#normalizeFamilyInput(entry, parsedBody);
+        const normalizedInspect = normalizedRaw === null
+            ? null
+            : FunctionalityManager.#normalizeNonListScope(entry, normalizedRaw);
         if (
             normalizedInspect !== null
             && FunctionalityManager.#isSingleAliasInspect(entry, normalizedInspect)

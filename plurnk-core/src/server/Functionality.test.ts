@@ -1207,4 +1207,144 @@ test("{§client-collection-browsing} {§functionality-model-projection} Function
         "readOnly fields are omitted and mutation/discovery keys precede list filters",
     );
 });
+
+test("{§functionality-model-projection} {§parse-recovery} FunctionalityManager normalizes writable origin scopes on non-list calls and inspects named aliases paired with list-query keys", async () => {
+    const recorded: Array<{ family: string; verb: string; params: Record<string, unknown> }> = [];
+    const scopedEnvSchemas = {
+        ...inputSchemas,
+        list: {
+            type: "object",
+            additionalProperties: false,
+            properties: {
+                scope: { type: "string", enum: ["session", "workspace"] },
+                query: { type: "string" },
+                state: { type: "string" },
+                origin: { type: "string" },
+            },
+        },
+    };
+    const matrixCoordinator = {
+        invoke: async (family: string, verb: string, params: Record<string, unknown>) => {
+            recorded.push({ family, verb, params });
+            if (verb === "list") {
+                return {
+                    status: 200,
+                    body: {
+                        family,
+                        definitions: [
+                            { alias: "verification-service", origin: "workspace", state: "active", definition: { kind: "ok" } },
+                        ],
+                    },
+                };
+            }
+            return { status: verb === "add" ? 201 : 200, body: { family, verb, params } };
+        },
+    } as unknown as Functionality;
+
+    const envManager = new FunctionalityManager({
+        family: "env",
+        workspaceId: 1,
+        coordinator: matrixCoordinator,
+        inputSchemas: scopedEnvSchemas,
+    });
+    const skillsManager = new FunctionalityManager({
+        family: "skills",
+        workspaceId: 1,
+        coordinator: matrixCoordinator,
+        inputSchemas,
+    });
+
+    // Multi-scope env promotes writable origin ("session" | "workspace") to scope on mutations, while pure list retains origin filter.
+    assert.equal(envManager.effectForInvocation("env", '{"origin":"host"}'), "read");
+    assert.deepEqual(await envManager.run(args("env", '{"origin":"host"}').args), { status: 200 });
+    assert.deepEqual(recorded.at(-1), { family: "env", verb: "list", params: { origin: "host" } });
+
+    assert.equal(envManager.effectForInvocation("env", '{"name":"CARGO_TARGET_DIR","value":"/tmp/shared","origin":"session"}'), "host");
+    assert.deepEqual(
+        await envManager.run(args("env", '{"name":"CARGO_TARGET_DIR","value":"/tmp/shared","origin":"session"}').args),
+        { status: 201 },
+    );
+    assert.deepEqual(recorded.at(-1), {
+        family: "env",
+        verb: "add",
+        params: { alias: "CARGO_TARGET_DIR", value: "/tmp/shared", scope: "session" },
+    });
+
+    assert.deepEqual(
+        await envManager.run(args("env", '{"name":"CARGO_TARGET_DIR","remove":true,"origin":"workspace"}').args),
+        { status: 200 },
+    );
+    assert.deepEqual(recorded.at(-1), {
+        family: "env",
+        verb: "remove",
+        params: { alias: "CARGO_TARGET_DIR", scope: "workspace" },
+    });
+
+    // Unwritable origin ("host") or conflicting scope+origin stays intact so coordinator validation rejects it.
+    await envManager.run(args("env", '{"name":"CARGO_TARGET_DIR","value":"/tmp/shared","origin":"host"}').args);
+    assert.deepEqual(recorded.at(-1), {
+        family: "env",
+        verb: "add",
+        params: { alias: "CARGO_TARGET_DIR", value: "/tmp/shared", origin: "host" },
+    });
+    await envManager.run(args("env", '{"name":"CARGO_TARGET_DIR","value":"/tmp/shared","scope":"workspace","origin":"session"}').args);
+    assert.deepEqual(recorded.at(-1), {
+        family: "env",
+        verb: "add",
+        params: { alias: "CARGO_TARGET_DIR", value: "/tmp/shared", scope: "workspace", origin: "session" },
+    });
+
+    // Workspace-only families strip redundant origin="workspace" on mutations while preserving origin on pure list.
+    assert.deepEqual(await skillsManager.run(args("skills", '{"origin":"workspace"}').args), { status: 200 });
+    assert.deepEqual(recorded.at(-1), { family: "skills", verb: "list", params: { origin: "workspace" } });
+
+    assert.deepEqual(
+        await skillsManager.run(args("skills", '{"name":"source-review","remove":true,"origin":"workspace"}').args),
+        { status: 200 },
+    );
+    assert.deepEqual(recorded.at(-1), {
+        family: "skills",
+        verb: "remove",
+        params: { alias: "source-review" },
+    });
+
+    assert.deepEqual(
+        await skillsManager.run(args("skills", '{"name":"source-review","enabled":true,"origin":"workspace"}').args),
+        { status: 200 },
+    );
+    assert.deepEqual(recorded.at(-1), {
+        family: "skills",
+        verb: "enable",
+        params: { alias: "source-review" },
+    });
+
+    await skillsManager.run(args("skills", '{"name":"source-review","remove":true,"origin":"host"}').args);
+    assert.deepEqual(recorded.at(-1), {
+        family: "skills",
+        verb: "remove",
+        params: { alias: "source-review", origin: "host" },
+    });
+
+    // Named-family alias + list-query keys inspect the alias with read effect instead of misrouting to add (#1650).
+    const mcpManager = new FunctionalityManager({
+        family: "mcp",
+        workspaceId: 1,
+        coordinator: matrixCoordinator,
+        inputSchemas,
+    });
+    for (const inspectBody of [
+        '{"name":"verification-service","query":"state"}',
+        '{"alias":"verification-service","state":"active"}',
+        '{"alias":"verification-service","origin":"host"}',
+    ]) {
+        assert.equal(mcpManager.effectForInvocation("mcp", inspectBody), "read", `${inspectBody} is read`);
+        const inspectRun = args("mcp", inspectBody);
+        assert.deepEqual(await mcpManager.run(inspectRun.args), { status: 200 });
+        assert.deepEqual(JSON.parse(inspectRun.written.join("")), {
+            family: "mcp",
+            alias: "verification-service",
+            definition: { alias: "verification-service", origin: "workspace", state: "active", definition: { kind: "ok" } },
+        });
+    }
+});
 });
