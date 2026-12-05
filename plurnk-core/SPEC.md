@@ -1274,7 +1274,7 @@ sequenceDiagram
 | Notices (`## Notices`) | Durable loop notices in `loop_notices` plus unacknowledged log-derived notices after `loops.notice_log_cursor` (excluding rows paired in `emission-history`) render in `## Notices`, broadcast live via `notice/event` (`level: "error" \| "warn" \| "info"`), and advance/delete only after a completed emission call returns. Packet rendering emits a compact `Notice[]` JSON array matching `Notice.json` (`level`, `kind`, `source`, plus normalized non-empty `directive`, `message`, `position`) with one object per line directly under `## Notices`, and omits the section completely when empty. |
 | Notice kinds | Includes problem-code slugs, `log_curated`, `no_match`, `not_modified`, `budget_exceeded`, `continued_without_note`, `open_messages_unresolved`, `authorization_required`, `authorization_completed`, `output_truncated`, `output_unaccounted`, `provider_unavailable`, `provider_recovered`, `loop_status` (`status`, `loopSeq`, `waitUntil`, `packetCount`, `claimedAt`), and `turn_awaiting_model` / `turn_generated` (with turn wire accounting). |
 | Diagnostic observation | Problem `detail` and notice messages report only what the producer read, what it did with it, and where, plus the working form of a refused construct; they never speculate on author intent or cause. |
-| Unregistered scheme recovery | Addressing an unknown scheme returns `501 https://problems.plurnk.xyz/Resource/scheme-not-found` and lists `Registered schemes: <comma-separated names>.` |
+| Unregistered scheme recovery | Addressing an unknown scheme returns `501 https://problems.plurnk.xyz/engine/dispatcher/scheme-not-found` and lists `Registered schemes: <comma-separated names>.` |
 
 #### Dispatch Problem Codes
 

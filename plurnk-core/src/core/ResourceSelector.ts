@@ -102,7 +102,7 @@ export default class ResourceSelector {
             return MutationEffects.failure(
                 "scheme-not-found",
                 501,
-                `Resource selection addressed the unregistered scheme '${scheme}'.`,
+                `Scheme '${scheme}' is not registered.`,
                 {},
                 {
                     scheme,
