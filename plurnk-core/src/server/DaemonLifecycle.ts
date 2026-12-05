@@ -1,19 +1,132 @@
 // {§module-lifecycle} {§module-shutdown-order} {§content-store}
 // Boot lifecycle recovery and deadline-bounded daemon shutdown orchestration.
 
+import type {
+    ApplicationSessionDeletion,
+    DaemonNotificationPayloadMap,
+    ServiceStorageStatus,
+} from "@plurnk/plurnk-contracts";
+import type { ApplicationPort } from "@plurnk/plurnk-contracts/port";
 import type { Mimetypes } from "@plurnk/plurnk-mimetypes/runtime";
 import type { Db } from "../core/Db.ts";
 import type Engine from "../core/Engine.ts";
+import ExecutorRegistry from "../core/ExecutorRegistry.ts";
+import type HostPaths from "../core/HostPaths.ts";
 import type SchemeRegistry from "../core/SchemeRegistry.ts";
 import StopDeadline from "../core/StopDeadline.ts";
 import { readInstructionsSystem } from "../core/teaching-corpus.ts";
 import Exec from "../schemes/Exec.ts";
 import type ClientOperations from "./ClientOperations.ts";
+import type ConfigurationDiagnostics from "./ConfigurationDiagnostics.ts";
 import type DaemonModules from "./DaemonModules.ts";
 import type DrainSupervisor from "./DrainSupervisor.ts";
 import type Functionality from "./Functionality.ts";
+import FunctionalityManager from "./FunctionalityManager.ts";
+import type { HostSetupSeam } from "./ModuleHost.ts";
+import type NotificationHub from "./NotificationHub.ts";
 import type Retention from "./Retention.ts";
+import type StorageAccounting from "./StorageAccounting.ts";
 import type WorkspaceResidency from "./WorkspaceResidency.ts";
+
+export const startDaemonLifecycle = async (args: {
+    readonly db: Db;
+    readonly hostPaths: HostPaths;
+    readonly discoveryCwd: string;
+    readonly configuration: ConfigurationDiagnostics;
+    readonly retention: Retention | null;
+    readonly storageAccounting: StorageAccounting;
+    readonly clientOperations: ClientOperations;
+    readonly drains: DrainSupervisor;
+    readonly mimetypes: Mimetypes;
+    readonly engine: Engine;
+    readonly schemes: SchemeRegistry;
+    readonly functionality: Functionality;
+    readonly residency: WorkspaceResidency;
+    readonly modules: DaemonModules;
+    readonly notifications: NotificationHub;
+    readonly hostSeam: ApplicationPort & HostSetupSeam;
+    readonly isStarted: () => boolean;
+    readonly storageStatus: (query?: {
+        readonly workspaceId?: number;
+        readonly refresh?: boolean;
+        readonly readOnly?: boolean;
+    }) => Promise<ServiceStorageStatus>;
+    readonly deleteSession: (target: {
+        readonly workspaceId: number;
+        readonly sessionId: number;
+    }) => Promise<ApplicationSessionDeletion>;
+}): Promise<void> => {
+    const {
+        db,
+        hostPaths,
+        discoveryCwd,
+        configuration,
+        retention,
+        storageAccounting,
+        drains,
+        mimetypes,
+        engine,
+        schemes,
+        functionality,
+        residency,
+        modules,
+        notifications,
+        hostSeam,
+        isStarted,
+        storageStatus,
+        deleteSession,
+    } = args;
+    if (retention !== null) {
+        const storage = await retention.prepareStorage();
+        if (storage.converted) {
+            console.error(
+                `database: converted to auto_vacuum=${retention.policy.autoVacuum} (${storage.pagesBefore} → ${storage.pagesAfter} pages)`,
+            );
+        }
+    }
+    await storageAccounting.applySqliteLimits();
+    drains.start();
+    retention?.start((cause) => {
+        console.error("retention pass failed:", cause instanceof Error ? cause.message : String(cause));
+    });
+    await mimetypes.ready();
+    const executors = await ExecutorRegistry.build({ cwd: discoveryCwd });
+    for (const { runtime, error } of executors.configurationErrors()) {
+        configuration.record(`executor:${runtime}`, error);
+    }
+    engine.setExecutors(executors);
+    engine.setFunctionalityDocuments((workspaceId) => functionality.documents(workspaceId)); // {§exec-target-routing}
+    schemes.registerRuntimeSchemes(executors); // {§exec}
+    await configuration.capture("schemes", () => schemes.discoverExternal(discoveryCwd)); // {§extension-discovery}
+    await modules.setup(hostSeam);
+    // {§functionality-model-projection} {§question-tool} {§storage-quota}
+    await functionality.ready();
+    engine.registerRuntimes(
+        FunctionalityManager.runtimeRegistrations(functionality, {
+            storagePort: {
+                db,
+                hostPaths,
+                storageStatus,
+                deleteSession,
+                invalidateWorkspaceFs: (projectRoot) => storageAccounting.invalidateWorkspaceFs(projectRoot),
+                collectAfterDeletion: (workspaceId) => storageAccounting.collectAfterDeletion(workspaceId),
+                notifyFileChanged: (payload: DaemonNotificationPayloadMap["workspace/file-changed"]) => {
+                    notifications.broadcast({ workspaceId: payload.workspaceId }, "workspace/file-changed", payload);
+                },
+            },
+        }),
+    );
+    await configuration.capture("schemes", () => schemes.ready());
+    residency.publish();
+    await recoverDaemonLifecycle({
+        db,
+        engine,
+        drains,
+        isStarted,
+    });
+    await modules.start(hostSeam);
+    modules.admitMounts();
+};
 
 export const recoverDaemonLifecycle = async (args: {
     readonly db: Db;

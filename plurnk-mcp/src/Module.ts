@@ -8,14 +8,10 @@ import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { readDefinition } from "./definition.ts";
 import {
-    Validator,
     type Notice,
     type FunctionalityAdmission,
     type FunctionalityCaller,
-    type FunctionalityCandidate,
     type FunctionalityDefinitionSource,
-    type FunctionalityDiscoverPage,
-    type FunctionalityDiscoverQuery,
     type FunctionalityFamilyHandle,
     type FunctionalityIdentity,
     type FunctionalityOrigin,
@@ -29,7 +25,7 @@ import {
 import type { RuntimeRegistration } from "@plurnk/plurnk-execs";
 import type { RuntimeSchemeFacet } from "@plurnk/plurnk-schemes";
 import type { ContainedConfiguration, DaemonModule, FunctionalitySeam, ModuleQuiescence, ModuleSetupSeam } from "@plurnk/plurnk-modules";
-import { ConfigurationError, isPublicUrl } from "@plurnk/plurnk-meta";
+import { ConfigurationError } from "@plurnk/plurnk-meta";
 
 import type ServerConnection from "./client.ts";
 import type * as ClientRuntimeModule from "./client-runtime.ts";
@@ -43,7 +39,6 @@ import {
     retryPacing,
     registrySettings,
     serverSettings,
-    serviceDefinitions,
     workspaceTransports,
     type ToolPolicy,
 } from "./config.ts";
@@ -51,31 +46,25 @@ import {
     OpenWorkCoordinator,
     assertWorkspaceDefinitionScope,
     matchesWorkspaceBinding,
-    rawSessionBinding,
-    rawWorkspaceBinding,
     resolveServerBinding,
     withSyntheticEnv,
     type ServerBinding,
     type StartSeam,
 } from "./openWork.ts";
-import { RegistryError, registryEntries, searchRegistry, type RegistrySearchPage } from "./registry.ts";
 import McpFamilyResources from "./McpFamilyResources.ts";
 import type McpResources from "./McpResources.ts";
-import GrantStore, { type GrantScope, type StoredGrantEntry } from "./grantStore.ts";
-import SecretStore, { SECRET_KEY_NAME, computeSecretDigest, isReservedPlurnkKey } from "./secretStore.ts";
-import type { OAuthGrant } from "./oauth.ts";
+import GrantStore from "./grantStore.ts";
+import SecretStore, { computeSecretDigest } from "./secretStore.ts";
 import {
     FAMILY,
     OWNER,
     ModuleActionError,
     actionError,
     activeDetail,
-    assertActionKeys,
     attachmentConnection,
     bindingOf,
     errorsOf,
     objectOf,
-    requiredString,
     sameBinding,
     statusOf,
     workspaceIdentityOf,
@@ -86,6 +75,26 @@ import {
     type Snapshot,
 } from "./attachment.ts";
 import type { ContinuationHost, PendingServiceAuthorization, ServiceContinuationHost } from "./continuation.ts";
+import { GrantCoordinator, createServiceContinuationHost } from "./oauthHosts.ts";
+import {
+    assertWorkspaceDefinitionPolicy,
+    discoverRegistryCandidates,
+    executeSkillsAction,
+    startResidentWorkspaces,
+    type Registry,
+} from "./moduleHelpers.ts";
+import {
+    readAdmissionSecrets,
+    readSecretsPatch,
+    resolveServerSecrets,
+    serviceSecretsList,
+    serviceSecretsSet,
+    serviceSecretsUnset,
+    workspaceSecretsList,
+    workspaceSecretsSet,
+    workspaceSecretsUnset,
+    type McpSecretsHost,
+} from "./secretsActions.ts";
 
 const NONEMPTY_STRING = { type: "string", minLength: 1 } as const;
 const OPEN_OBJECT = { type: "object", additionalProperties: true } as const;
@@ -102,12 +111,6 @@ const actionInput = (
 
 export interface ModuleOptions {
     readonly env?: NodeJS.ProcessEnv;
-}
-
-// {§mcp-module} — the registry `discover` searches.
-interface Registry {
-    readonly url: string;
-    readonly limit: number;
 }
 
 // {§module-seam-slices} — the slices this module uses.
@@ -143,7 +146,7 @@ export default class Module implements DaemonModule<SetupSeam> {
     readonly #challenged = new Set<string>();
     // {§oauth-continuation} Each alias's accepted sign-in, by pending key, with the definition it was accepted for; cooling
     // keeps it.
-    readonly #grants = new Map<string, McpBinding & { readonly grant: OAuthGrant }>();
+    readonly #grantCoord = new GrantCoordinator(() => this.#grantStore, () => this.#closed);
     readonly #connections = new Set<ServerConnection>();
     readonly #resourceSchemes = new WeakMap<ServerConnection, McpResources>();
     readonly #refreshTimers = new Map<string, NodeJS.Timeout>();
@@ -241,7 +244,7 @@ export default class Module implements DaemonModule<SetupSeam> {
                     emptyListsAll: true,
                     details: "`{\"discover\": true}` browses the MCP Registry; `{\"discover\": \"<query>\"}` searches by server name (`cursor` and `limit` paginate results). Each candidate carries the exact definition to add.",
                 },
-                discover: (query) => this.#discover(query, registry),
+                discover: (query) => discoverRegistryCandidates(this.#env, query, registry),
             }),
             available: (identity) => this.#available(identity),
             configurationNotices: ({ workspaceId }) => this.#configurationNotices.get(workspaceId) ?? [],
@@ -315,6 +318,7 @@ export default class Module implements DaemonModule<SetupSeam> {
             outputSchema: OPEN_OBJECT,
             handler: async (params, context) => (await this.#loadClientRuntime()).completePromptOrResource(continuation, workspaceIdentityOf(context).workspaceId, params),
         });
+        const secretsHost = this.#secretsHost();
         seam.registerModuleAction({
             name: "workspace.mcp.skills",
             scope: "workspace",
@@ -326,7 +330,12 @@ export default class Module implements DaemonModule<SetupSeam> {
                 verify: { type: "boolean" },
             }, ["server"]),
             outputSchema: OPEN_OBJECT,
-            handler: (params, context) => this.#skillsAction(workspaceIdentityOf(context).workspaceId, params),
+            handler: (params, context) => executeSkillsAction({
+                workspaceId: workspaceIdentityOf(context).workspaceId,
+                params,
+                withServerConnection: (wsId, srv, fn) => this.#withServerConnection(wsId, srv, fn),
+                loadClientRuntime: () => this.#loadClientRuntime(),
+            }),
         });
         seam.registerModuleAction({
             name: "service.mcp.secrets.list",
@@ -336,7 +345,7 @@ export default class Module implements DaemonModule<SetupSeam> {
             outputSchema: OPEN_OBJECT,
             handler: (params, context) => {
                 if (context.scope !== "daemon") throw new Error("service.mcp.secrets.list requires a daemon-scoped context.");
-                return this.#serviceSecretsList(params);
+                return serviceSecretsList(secretsHost, params);
             },
         });
         seam.registerModuleAction({
@@ -347,7 +356,7 @@ export default class Module implements DaemonModule<SetupSeam> {
             outputSchema: OPEN_OBJECT,
             handler: (params, context) => {
                 if (context.scope !== "daemon") throw new Error("service.mcp.secrets.set requires a daemon-scoped context.");
-                return this.#serviceSecretsSet(params);
+                return serviceSecretsSet(secretsHost, params);
             },
         });
         seam.registerModuleAction({
@@ -358,7 +367,7 @@ export default class Module implements DaemonModule<SetupSeam> {
             outputSchema: OPEN_OBJECT,
             handler: (params, context) => {
                 if (context.scope !== "daemon") throw new Error("service.mcp.secrets.unset requires a daemon-scoped context.");
-                return this.#serviceSecretsUnset(params);
+                return serviceSecretsUnset(secretsHost, params);
             },
         });
         seam.registerModuleAction({
@@ -367,7 +376,7 @@ export default class Module implements DaemonModule<SetupSeam> {
             residency: "none",
             inputSchema: actionInput({ alias: NONEMPTY_STRING }),
             outputSchema: OPEN_OBJECT,
-            handler: (params, context) => this.#workspaceSecretsList(workspaceIdentityOf(context).workspaceId, params),
+            handler: (params, context) => workspaceSecretsList(secretsHost, workspaceIdentityOf(context).workspaceId, params),
         });
         seam.registerModuleAction({
             name: "workspace.mcp.secrets.set",
@@ -375,7 +384,7 @@ export default class Module implements DaemonModule<SetupSeam> {
             residency: "none",
             inputSchema: actionInput({ alias: NONEMPTY_STRING, secrets: secretsMapSchema }, ["alias", "secrets"]),
             outputSchema: OPEN_OBJECT,
-            handler: (params, context) => this.#workspaceSecretsSet(workspaceIdentityOf(context).workspaceId, params),
+            handler: (params, context) => workspaceSecretsSet(secretsHost, workspaceIdentityOf(context).workspaceId, params),
         });
         seam.registerModuleAction({
             name: "workspace.mcp.secrets.unset",
@@ -383,86 +392,19 @@ export default class Module implements DaemonModule<SetupSeam> {
             residency: "none",
             inputSchema: actionInput({ alias: NONEMPTY_STRING, keys: secretKeysArraySchema }, ["alias"]),
             outputSchema: OPEN_OBJECT,
-            handler: (params, context) => this.#workspaceSecretsUnset(workspaceIdentityOf(context).workspaceId, params),
+            handler: (params, context) => workspaceSecretsUnset(secretsHost, workspaceIdentityOf(context).workspaceId, params),
         });
     }
 
     async start(seam: StartSeam): Promise<void> {
         this.#startSeam = seam;
         this.#openWork.attachSeam(seam);
-        await this.#startResidentWorkspaces(seam);
-    }
-
-    async #startResidentWorkspaces(seam: StartSeam): Promise<void> {
-        let envDefs: ReturnType<typeof serviceDefinitions>;
-        try {
-            envDefs = serviceDefinitions(this.#env).filter((entry) => entry.enabled);
-        } catch {
-            return;
-        }
-        let workspaces = await seam.listWorkspaces({ archived: false });
-        const needsBootstrapWorkspace = envDefs.some((entry) => {
-            try {
-                return rawWorkspaceBinding(entry.alias, entry.definition, this.#env) !== undefined
-                    || rawSessionBinding(entry.alias, entry.definition, this.#env) !== undefined;
-            } catch {
-                return false;
-            }
+        await startResidentWorkspaces({
+            env: this.#env,
+            seam,
+            openWork: this.#openWork,
+            workspacePaths: (workspaceId) => this.#paths(workspaceId),
         });
-        if (workspaces.length === 0 && needsBootstrapWorkspace) {
-            await this.#openWork.ensureWorkspace("default");
-            workspaces = await seam.listWorkspaces({ archived: false });
-        }
-        let operatorDefs = envDefs;
-        if (workspaces.length > 0) {
-            try {
-                const firstId = workspaces[0].id;
-                const { configurationRoots } = await this.#paths(firstId);
-                const nonProjectDirs = configurationRoots
-                    .filter(({ scope }) => scope !== "project")
-                    .map(({ directory }) => directory);
-                operatorDefs = (await configuredDefinitions(nonProjectDirs, this.#env, () => {}))
-                    .filter((entry) => entry.enabled);
-            } catch {
-                // Invalid optional configuration is reported lazily during workspace sync ({§configuration-repair-path}).
-            }
-        }
-        const activateIds = new Set<number>();
-        for (const entry of operatorDefs) {
-            let rawWs: string | readonly string[] | undefined;
-            let rawSess: string | undefined;
-            try {
-                rawWs = rawWorkspaceBinding(entry.alias, entry.definition, this.#env);
-                rawSess = rawSessionBinding(entry.alias, entry.definition, this.#env);
-            } catch {
-                continue;
-            }
-            if (rawWs === undefined && rawSess === undefined) continue;
-            const targetWorkspaces: Array<{ readonly id: number; readonly name: string }> = [];
-            if (rawWs === undefined || rawWs === "*" || (Array.isArray(rawWs) && rawWs.includes("*"))) {
-                if (workspaces.length === 0) {
-                    const created = await this.#openWork.ensureWorkspace("default");
-                    workspaces = await seam.listWorkspaces({ archived: false });
-                    targetWorkspaces.push(created);
-                } else {
-                    for (const ws of workspaces) targetWorkspaces.push({ id: ws.id, name: ws.name });
-                }
-            } else {
-                const names = typeof rawWs === "string" ? [rawWs] : [...rawWs];
-                for (const name of names) {
-                    targetWorkspaces.push(await this.#openWork.ensureWorkspace(name));
-                }
-            }
-            for (const ws of targetWorkspaces) {
-                if (rawSess !== undefined && rawSess.length > 0 && !rawSess.includes("${")) {
-                    await this.#openWork.ensureSession(ws.id, rawSess);
-                }
-                activateIds.add(ws.id);
-            }
-        }
-        for (const workspaceId of activateIds) {
-            await seam.activateWorkspace({ workspaceId });
-        }
     }
 
     async #available(identity: FunctionalityIdentity): ReturnType<typeof configuredDefinitions> {
@@ -508,105 +450,6 @@ export default class Module implements DaemonModule<SetupSeam> {
         await this.#handleOrThrow().refresh(identity, { gate: "none", ifChanged: true });
     }
 
-    // {§mcp-module} {§client-collection-browsing} Candidates are complete definitions, never installations.
-    async #discover(query: FunctionalityDiscoverQuery, { url, limit }: Registry): Promise<FunctionalityDiscoverPage> {
-        const term = query.query?.trim();
-        const effectiveLimit = query.limit !== undefined ? Math.min(Math.max(1, query.limit), 100) : limit;
-        let page: RegistrySearchPage;
-        try {
-            page = await searchRegistry({
-                url,
-                ...(term !== undefined && term.length > 0 ? { query: term } : {}),
-                ...(query.cursor !== undefined ? { cursor: query.cursor } : {}),
-                limit: effectiveLimit,
-                timeoutMs: connectTimeoutMs(this.#env),
-            });
-        } catch (cause) {
-            throw actionError("discover-failed", 502, cause instanceof RegistryError ? cause.message : `The MCP Registry search${term ? ` for '${term}'` : ""} failed.`, {
-                ...(term !== undefined && term.length > 0 ? { query: term } : {}), retryable: true,
-            }, cause);
-        }
-        let allowed: readonly string[];
-        try {
-            allowed = workspaceTransports(this.#env);
-        } catch (cause) {
-            if (!(cause instanceof ConfigurationError)) throw cause;
-            allowed = [];
-        }
-        const candidates = page.servers
-            .flatMap(registryEntries)
-            .filter((found) => allowed.includes(found.entry.type))
-            .map((found): FunctionalityCandidate => ({
-                alias: found.alias,
-                summary: found.summary,
-                definition: readDefinition(structuredClone(found.entry), found.alias),
-                provenance: { kind: "registry", source: url, reference: found.reference },
-            }));
-        return {
-            candidates,
-            ...(page.nextCursor !== undefined ? { nextCursor: page.nextCursor } : {}),
-        };
-    }
-
-    // {§mcp-configuration} — enforce operator transport allowlist and public-only SSRF rules on non-operator definitions.
-    async #assertWorkspaceDefinitionPolicy(alias: string, definition: McpServerDefinition): Promise<void> {
-        let policy: ReturnType<typeof mcpPolicy>;
-        try {
-            policy = mcpPolicy(this.#env);
-        } catch (cause) {
-            if (!(cause instanceof ConfigurationError)) throw cause;
-            throw actionError(
-                "configuration-invalid",
-                503,
-                `MCP confinement policy is invalid: ${cause.message}`,
-                { key: cause.key, retryable: false },
-                cause,
-            );
-        }
-        const allowed = policy.workspaceTransports;
-        if (!allowed.includes(definition.type)) {
-            throw actionError(
-                "mcp-transport-forbidden",
-                403,
-                `MCP transport '${definition.type}' is disabled for workspace definitions by operator policy.`,
-                {
-                    server: alias,
-                    type: definition.type,
-                    allowedTransports: [...allowed],
-                    recovery: allowed.length === 0
-                        ? "Ask the operator to configure this MCP server."
-                        : `Use an admitted transport (${allowed.join(", ")}).`,
-                    retryable: false,
-                },
-            );
-        }
-        if (definition.type === "streamable-http" && policy.publicOnly) {
-            const urls: string[] = [definition.url];
-            const auth = definition.authorization;
-            if (auth?.type === "oauth" || auth?.type === "client-credentials") {
-                if (auth.issuer !== undefined) urls.push(auth.issuer);
-            }
-            if (auth?.type === "oauth" && "clientMetadataUrl" in auth && auth.clientMetadataUrl !== undefined) {
-                urls.push(auth.clientMetadataUrl);
-            }
-            for (const candidateUrl of urls) {
-                if (!(await isPublicUrl(candidateUrl))) {
-                    throw actionError(
-                        "mcp-url-forbidden",
-                        403,
-                        `MCP server '${alias}' targets a non-public URL forbidden by operator policy.`,
-                        {
-                            server: alias,
-                            url: candidateUrl,
-                            recovery: "Use a public http(s):// URL.",
-                            retryable: false,
-                        },
-                    );
-                }
-            }
-        }
-    }
-
     #isOperatorDefinition(workspaceId: number, alias: string, definition: McpServerDefinition): boolean {
         const operatorDef = this.#operatorDefinitions.get(workspaceId)?.get(alias);
         return operatorDef !== undefined && isDeepStrictEqual(operatorDef, definition);
@@ -629,213 +472,21 @@ export default class Module implements DaemonModule<SetupSeam> {
         }
     }
 
-    static #assertValidAlias(alias: string): void {
-        if (!SERVER_NAME.test(alias)) {
-            throw actionError("alias-invalid", 400, `MCP server alias '${alias}' must match ${SERVER_NAME}.`, {
-                server: alias,
-                retryable: false,
-            });
-        }
-    }
-
-    static #assertSecretKeyName(key: string): void {
-        if (!SECRET_KEY_NAME.test(key)) {
-            throw actionError(
-                "secret-key-invalid",
-                400,
-                `Secret key '${key}' must match ${SECRET_KEY_NAME}.`,
-                { key, retryable: false },
-            );
-        }
-        if (isReservedPlurnkKey(key)) {
-            throw actionError(
-                "secret-key-reserved",
-                400,
-                `Secret key '${key}' uses the reserved PLURNK_ prefix.`,
-                { key, retryable: false },
-            );
-        }
-    }
-
-    static #readSecretsPatch(params: Readonly<Record<string, unknown>>): Record<string, string> {
-        const raw = objectOf(params.secrets);
-        if (raw === null) {
-            throw actionError("parameters-invalid", 400, "'secrets' must be a non-empty object of string values.", {
-                field: "secrets",
-                retryable: false,
-            });
-        }
-        const entries = Object.entries(raw);
-        if (entries.length === 0) {
-            throw actionError("parameters-invalid", 400, "'secrets' must contain at least one key.", {
-                field: "secrets",
-                retryable: false,
-            });
-        }
-        const patch: Record<string, string> = {};
-        for (const [key, value] of entries) {
-            Module.#assertSecretKeyName(key);
-            if (typeof value !== "string") {
-                throw actionError("parameters-invalid", 400, `Secret value for '${key}' must be a string.`, {
-                    field: "secrets",
-                    key,
-                    retryable: false,
-                });
-            }
-            patch[key] = value;
-        }
-        return patch;
-    }
-
-    static #readUnsetKeys(params: Readonly<Record<string, unknown>>): readonly string[] | undefined {
-        if (params.keys === undefined) return undefined;
-        if (!Array.isArray(params.keys)) {
-            throw actionError("parameters-invalid", 400, "'keys' must be an array of secret key names.", {
-                field: "keys",
-                retryable: false,
-            });
-        }
-        const out: string[] = [];
-        for (const item of params.keys) {
-            if (typeof item !== "string" || item.length === 0) {
-                throw actionError("parameters-invalid", 400, "'keys' entries must be non-empty strings.", {
-                    field: "keys",
-                    retryable: false,
-                });
-            }
-            Module.#assertSecretKeyName(item);
-            out.push(item);
-        }
-        return out;
-    }
-
-    async #serviceSecretsList(params: Readonly<Record<string, unknown>>): Promise<object> {
-        this.#assertOpen();
-        assertActionKeys(params, ["alias"]);
-        const alias = params.alias === undefined ? undefined : requiredString(params, "alias");
-        if (alias !== undefined) Module.#assertValidAlias(alias);
-        const stored = await this.#secretStore.listByServer("service");
-        const byServer: Record<string, readonly string[]> = {};
-        for (const name of Object.keys(stored).toSorted()) {
-            const keys = Object.keys(stored[name].secrets).toSorted();
-            if (keys.length > 0) byServer[name] = keys;
-        }
-        if (alias !== undefined) {
-            return { alias, keys: byServer[alias] ?? [], byServer };
-        }
-        return { byServer };
-    }
-
-    async #serviceSecretsSet(params: Readonly<Record<string, unknown>>): Promise<object> {
-        this.#assertOpen();
-        assertActionKeys(params, ["alias", "secrets"]);
-        const alias = requiredString(params, "alias");
-        Module.#assertValidAlias(alias);
-        const patch = Module.#readSecretsPatch(params);
-        const listed = await this.#handleOrThrow().invoke("list", {}, { scope: "service" });
-        const entry = Validator.assertFunctionalityListResult(listed.body).definitions.find((item) => item.alias === alias);
-        if (entry === undefined) {
-            throw actionError("server-unknown", 404, `MCP server '${alias}' is not configured in service scope.`, {
-                server: alias,
-                retryable: false,
-            });
-        }
-        const keys = await this.#secretStore.set("service", alias, patch, null);
-        await this.#refreshServiceAfterSecretChange(alias);
-        return { alias, keys };
-    }
-
-    async #serviceSecretsUnset(params: Readonly<Record<string, unknown>>): Promise<object> {
-        this.#assertOpen();
-        assertActionKeys(params, ["alias", "keys"]);
-        const alias = requiredString(params, "alias");
-        Module.#assertValidAlias(alias);
-        const targetKeys = Module.#readUnsetKeys(params);
-        const keys = await this.#secretStore.unset("service", alias, targetKeys);
-        await this.#refreshServiceAfterSecretChange(alias);
-        return { alias, keys };
-    }
-
-    async #workspaceSecretsList(workspaceId: number, params: Readonly<Record<string, unknown>>): Promise<object> {
-        this.#assertOpen();
-        assertActionKeys(params, ["alias"]);
-        const alias = params.alias === undefined ? undefined : requiredString(params, "alias");
-        if (alias !== undefined) Module.#assertValidAlias(alias);
-        const [workspaceStored, serviceStored, listed] = await Promise.all([
-            this.#secretStore.listByServer(workspaceId),
-            this.#secretStore.listByServer("service"),
-            this.#handleOrThrow().invoke("list", {}, { workspaceId, scope: "workspace" }),
-        ]);
-        const definitions = Validator.assertFunctionalityListResult(listed.body).definitions;
-        if (definitions.some((d) => d.origin === "host") && !this.#operatorDefinitions.has(workspaceId)) {
-            await this.#available({ workspaceId, scope: "workspace" });
-        }
-        const effectiveByAlias = new Map(definitions.map((d) => [d.alias, d] as const));
-        const allAliases = new Set<string>([
-            ...Object.keys(workspaceStored),
-            ...definitions.map((d) => d.alias),
-        ]);
-        const byServer: Record<string, { readonly keys: readonly string[]; readonly inheritedKeys: readonly string[] }> = {};
-        for (const name of [...allAliases].toSorted()) {
-            const wsKeys = Object.keys(workspaceStored[name]?.secrets ?? {}).toSorted();
-            const def = effectiveByAlias.get(name);
-            const inheritsService = def !== undefined && (
-                def.origin === "service"
-                || (def.origin === "host" && this.#isOperatorDefinition(workspaceId, name, Validator.assertMcpServerDefinition(def.definition)))
-            );
-            const inheritedKeys = inheritsService
-                ? Object.keys(serviceStored[name]?.secrets ?? {}).toSorted()
-                : [];
-            if (wsKeys.length > 0 || inheritedKeys.length > 0) {
-                byServer[name] = { keys: wsKeys, inheritedKeys };
-            }
-        }
-        if (alias !== undefined) {
-            return {
-                alias,
-                keys: byServer[alias]?.keys ?? [],
-                inheritedKeys: byServer[alias]?.inheritedKeys ?? [],
-                byServer,
-            };
-        }
-        return { byServer };
-    }
-
-    async #workspaceSecretsSet(workspaceId: number, params: Readonly<Record<string, unknown>>): Promise<object> {
-        this.#assertOpen();
-        assertActionKeys(params, ["alias", "secrets"]);
-        const alias = requiredString(params, "alias");
-        Module.#assertValidAlias(alias);
-        const patch = Module.#readSecretsPatch(params);
-        const listed = await this.#handleOrThrow().invoke("list", {}, { workspaceId, scope: "workspace" });
-        const entry = Validator.assertFunctionalityListResult(listed.body).definitions.find((item) => item.alias === alias);
-        if (entry === undefined) {
-            throw actionError("server-unknown", 404, `MCP server '${alias}' is not configured in workspace ${workspaceId}.`, {
-                server: alias,
-                retryable: false,
-            });
-        }
-        const definition = Validator.assertMcpServerDefinition(entry.definition);
-        if (entry.origin === "host" && !this.#operatorDefinitions.has(workspaceId)) {
-            await this.#available({ workspaceId, scope: "workspace" });
-        }
-        const projectDefinition = entry.origin === "host" && !this.#isOperatorDefinition(workspaceId, alias, definition)
-            ? definition
-            : null;
-        const keys = await this.#secretStore.set(workspaceId, alias, patch, projectDefinition);
-        await this.#refreshWorkspaceAfterSecretChange(workspaceId, alias);
-        return { alias, keys };
-    }
-
-    async #workspaceSecretsUnset(workspaceId: number, params: Readonly<Record<string, unknown>>): Promise<object> {
-        this.#assertOpen();
-        assertActionKeys(params, ["alias", "keys"]);
-        const alias = requiredString(params, "alias");
-        Module.#assertValidAlias(alias);
-        const targetKeys = Module.#readUnsetKeys(params);
-        const keys = await this.#secretStore.unset(workspaceId, alias, targetKeys);
-        await this.#refreshWorkspaceAfterSecretChange(workspaceId, alias);
-        return { alias, keys };
+    #secretsHost(): McpSecretsHost {
+        return {
+            assertOpen: () => this.#assertOpen(),
+            secretStore: () => this.#secretStore,
+            invokeList: (identity) => this.#handleOrThrow().invoke("list", {}, identity),
+            ensureOperatorDefinitions: async (workspaceId) => {
+                await this.#available({ workspaceId, scope: "workspace" });
+            },
+            hasOperatorDefinitions: (workspaceId) => this.#operatorDefinitions.has(workspaceId),
+            isOperatorDefinition: (workspaceId, alias, definition) =>
+                this.#isOperatorDefinition(workspaceId, alias, definition),
+            refreshServiceAfterSecretChange: (alias) => this.#refreshServiceAfterSecretChange(alias),
+            refreshWorkspaceAfterSecretChange: (workspaceId, alias) =>
+                this.#refreshWorkspaceAfterSecretChange(workspaceId, alias),
+        };
     }
 
     async #refreshServiceAfterSecretChange(alias: string): Promise<void> {
@@ -861,21 +512,9 @@ export default class Module implements DaemonModule<SetupSeam> {
         }
     }
 
-    static #readAdmissionSecrets(preparation: unknown): Readonly<Record<string, string>> | undefined {
-        const rec = objectOf(preparation);
-        if (rec === null) return undefined;
-        const secretsRec = objectOf(rec.secrets);
-        if (secretsRec === null) return undefined;
-        const out: Record<string, string> = {};
-        for (const [key, value] of Object.entries(secretsRec)) {
-            if (typeof value === "string") out[key] = value;
-        }
-        return Object.keys(out).length > 0 ? out : undefined;
-    }
-
     async #commitService(admissions: readonly FunctionalityAdmission<McpServerDefinition>[]): Promise<void> {
         for (const admission of admissions) {
-            const patch = Module.#readAdmissionSecrets(admission.preparation);
+            const patch = readAdmissionSecrets(admission.preparation);
             if (patch === undefined) continue;
             await this.#secretStore.set("service", admission.alias, patch, null);
             for (const [workspaceId, snapshot] of this.#attachments) {
@@ -892,21 +531,7 @@ export default class Module implements DaemonModule<SetupSeam> {
         binding: McpBinding,
         stagedWorkspaceSecrets?: Readonly<Record<string, string>>,
     ): Promise<Readonly<Record<string, string>>> {
-        const { alias, definition } = binding;
-        if (binding.origin === "host" && !this.#operatorDefinitions.has(workspaceId)) {
-            await this.#available({ workspaceId, scope: "workspace" });
-        }
-        const operatorScoped = binding.origin !== undefined
-            ? binding.origin === "host" && this.#isOperatorDefinition(workspaceId, alias, definition)
-            : this.#isOperatorDefinition(workspaceId, alias, definition);
-        const serviceScoped = binding.origin === "service";
-        const serviceSecrets = operatorScoped || serviceScoped
-            ? await this.#secretStore.loadForDefinition("service", alias, definition)
-            : {};
-        const workspaceSecrets = await this.#secretStore.loadForDefinition(workspaceId, alias, definition);
-        return stagedWorkspaceSecrets === undefined
-            ? { ...serviceSecrets, ...workspaceSecrets }
-            : { ...serviceSecrets, ...workspaceSecrets, ...stagedWorkspaceSecrets };
+        return resolveServerSecrets(this.#secretsHost(), workspaceId, binding, stagedWorkspaceSecrets);
     }
 
     // {§mcp-server-definition} {§mcp-secrets} Live additions use the same schema as configured definitions;
@@ -929,14 +554,14 @@ export default class Module implements DaemonModule<SetupSeam> {
                 { server: alias, retryable: false },
             );
         }
-        const secretsPatch = rawSecrets === undefined ? undefined : Module.#readSecretsPatch({ secrets: rawSecrets });
+        const secretsPatch = rawSecrets === undefined ? undefined : readSecretsPatch({ secrets: rawSecrets });
         let definition: McpServerDefinition;
         try {
             definition = readDefinition(rawDefinition, alias);
         } catch (cause) {
             throw actionError("definition-invalid", 400, "The MCP server definition is invalid.", { retryable: false }, cause);
         }
-        await this.#assertWorkspaceDefinitionPolicy(alias, definition);
+        await assertWorkspaceDefinitionPolicy(this.#env, alias, definition);
         if (identity !== undefined && identity.scope !== "service" && definition.plurnkWorkspace !== undefined) {
             const [{ workspaceName }, environment] = await Promise.all([
                 this.#paths(identity.workspaceId),
@@ -1050,7 +675,7 @@ export default class Module implements DaemonModule<SetupSeam> {
                 ? baseExpansionEnv
                 : { ...baseExpansionEnv, ...serverSecrets };
             if (!operatorScoped) {
-                await this.#assertWorkspaceDefinitionPolicy(alias, definition);
+                await assertWorkspaceDefinitionPolicy(this.#env, alias, definition);
             }
             let enforcePublicOnly = false;
             if (!operatorScoped) {
@@ -1084,7 +709,7 @@ export default class Module implements DaemonModule<SetupSeam> {
                 projectRoot,
                 stateDir,
             };
-            const grant = oauthRedirectUrl === undefined ? await this.#grantFor(workspaceId, binding) : undefined;
+            const grant = oauthRedirectUrl === undefined ? await this.#grantCoord.grantFor(workspaceId, binding) : undefined;
             signal?.throwIfAborted();
             this.#assertOpen();
             const launchEnv = withSyntheticEnv(effectiveLaunchBaseEnv, syntheticContext);
@@ -1228,7 +853,7 @@ export default class Module implements DaemonModule<SetupSeam> {
         const previous = preparation.previous ?? new Map<string, Attachment>();
         const stagedSecretsByAlias = new Map<string, Readonly<Record<string, string>>>();
         for (const admission of preparation.admissions) {
-            const patch = Module.#readAdmissionSecrets(admission.preparation);
+            const patch = readAdmissionSecrets(admission.preparation);
             if (patch !== undefined) stagedSecretsByAlias.set(admission.alias, patch);
         }
         const nextSecretDigests = new Map<string, string>();
@@ -1548,8 +1173,8 @@ export default class Module implements DaemonModule<SetupSeam> {
             authorizing: this.#authorizing,
             challenged: this.#challenged,
             dirty: this.#dirty,
-            grants: this.#grants,
-            recordGrant: (workspaceId, entry) => this.#recordGrant(workspaceId, entry),
+            grants: this.#grantCoord.grants,
+            recordGrant: (workspaceId, entry) => this.#grantCoord.record(workspaceId, entry),
             pendingKey: (workspaceId, name) => this.#pendingKey(workspaceId, name),
             retain: (workspaceId) => this.#retain(workspaceId),
             closeOwned: (connections) => this.#closeOwned(connections),
@@ -1560,81 +1185,25 @@ export default class Module implements DaemonModule<SetupSeam> {
     }
 
     #serviceContinuationHost(): ServiceContinuationHost {
-        return {
+        return createServiceContinuationHost({
+            env: this.#env,
             isClosed: () => this.#closed,
+            assertOpen: () => this.#assertOpen(),
             servicePending: this.#servicePending,
             authorizing: this.#authorizing,
-            readServiceDefinition: async (alias) => {
-                const listed = await this.#handleOrThrow().invoke("list", {}, { scope: "service" });
-                const entry = Validator.assertFunctionalityListResult(listed.body).definitions.find(
-                    (item) => item.alias === alias && item.state !== "disabled",
-                );
-                if (entry === undefined) return null;
-                return {
-                    alias: entry.alias,
-                    origin: entry.origin,
-                    definition: Validator.assertMcpServerDefinition(entry.definition),
-                };
-            },
-            createServiceOAuthConnection: async (alias, origin, definition, redirectUrl) => {
-                this.#assertOpen();
-                const operatorScoped = origin === "host";
-                const serviceScoped = origin === "service";
-                if (!operatorScoped) {
-                    await this.#assertWorkspaceDefinitionPolicy(alias, definition);
-                }
-                let enforcePublicOnly = false;
-                if (!operatorScoped) {
-                    try {
-                        enforcePublicOnly = publicOnly(this.#env);
-                    } catch (cause) {
-                        if (!(cause instanceof ConfigurationError)) throw cause;
-                        enforcePublicOnly = true;
-                    }
-                }
-                const rt = await this.#loadClientRuntime();
-                const serviceOverlay = this.#serviceEnvironment === undefined
-                    ? null
-                    : await this.#serviceEnvironment();
-                const serviceSecrets = operatorScoped || serviceScoped
-                    ? await this.#secretStore.loadForDefinition("service", alias, definition)
-                    : {};
-                const sanitizedBase = this.#operatorEnvironment(this.#env);
-                const rawServiceLaunchEnv = serviceOverlay === null
-                    ? sanitizedBase
-                    : serviceOverlay(sanitizedBase);
-                const serviceLaunchEnv = Object.keys(serviceSecrets).length === 0
-                    ? rawServiceLaunchEnv
-                    : { ...rawServiceLaunchEnv, ...serviceSecrets };
-                const baseServiceExpansionEnv = operatorScoped
-                    ? (serviceOverlay === null ? this.#env : serviceOverlay(this.#env))
-                    : rawServiceLaunchEnv;
-                const serviceExpansionEnv = Object.keys(serviceSecrets).length === 0
-                    ? baseServiceExpansionEnv
-                    : { ...baseServiceExpansionEnv, ...serviceSecrets };
-                const connection = new rt.ServerConnection(definition, this.#env, {
-                    alias,
-                    oauthRedirectUrl: redirectUrl,
-                    environment: serviceLaunchEnv,
-                    expansionEnv: serviceExpansionEnv,
-                    ...(enforcePublicOnly ? { publicOnly: true } : {}),
-                });
-                this.#connections.add(connection);
-                return connection;
-            },
-            recordServiceGrant: (entry) => this.#recordGrant("service", entry),
-            refreshServiceWorkspaces: async (alias) => {
-                for (const [workspaceId, snapshot] of this.#attachments) {
-                    const current = snapshot.get(alias);
-                    if (current === undefined || current.origin === "workspace") continue;
-                    const key = this.#pendingKey(workspaceId, alias);
-                    this.#challenged.delete(key);
-                    this.#dirty.set(key, Symbol());
-                }
-                await this.#handleOrThrow().refreshAll?.({ gate: "try" });
-            },
+            handleOrThrow: () => this.#handleOrThrow(),
+            loadClientRuntime: () => this.#loadClientRuntime(),
+            readServiceEnvironment: () => this.#serviceEnvironment,
+            secretStore: () => this.#secretStore,
+            operatorEnvironment: (source) => this.#operatorEnvironment(source),
+            connections: this.#connections,
+            recordServiceGrant: (entry) => this.#grantCoord.record("service", entry),
+            attachments: this.#attachments,
+            challenged: this.#challenged,
+            dirty: this.#dirty,
+            pendingKey: (workspaceId, name) => this.#pendingKey(workspaceId, name),
             closeOwned: (connections) => this.#closeOwned(connections),
-        };
+        });
     }
 
     async #withServerConnection<T>(
@@ -1697,138 +1266,6 @@ export default class Module implements DaemonModule<SetupSeam> {
         }
     }
 
-    // {§mcp-skills} — SEP-2640 skill listing, verification, and file retrieval for `<server>:///skills`.
-    async #skillsAction(
-        workspaceId: number,
-        params: Readonly<Record<string, unknown>>,
-    ): Promise<unknown> {
-        const server = requiredString(params, "server");
-        const skillName = typeof params.skill === "string" && params.skill.length > 0 ? params.skill : undefined;
-        const includeFiles = params.includeFiles === true;
-        const verify = params.verify === true;
-        return await this.#withServerConnection(workspaceId, server, async (connection) => {
-            const rt = await this.#loadClientRuntime();
-            try {
-                const skills = await connection.skills();
-                if (skillName === undefined) {
-                    const out = [];
-                    for (const s of skills) {
-                        const main = verify ? await connection.readSkill(s) : undefined;
-                        out.push({
-                            name: s.frontmatter.name,
-                            description: s.frontmatter.description,
-                            uri: s.uri,
-                            commit: rt.computeSkillCommit(s, main?.bytes),
-                            dynamic: s.resources === "dynamic",
-                        });
-                    }
-                    return { skills: out };
-                }
-                const matched = skills.find((s) => s.frontmatter.name === skillName);
-                if (matched === undefined) return { found: false };
-                if (includeFiles) {
-                    const verified = await rt.fetchVerifiedSkillFiles(connection, matched);
-                    return {
-                        found: true,
-                        skill: {
-                            name: matched.frontmatter.name,
-                            description: matched.frontmatter.description,
-                            uri: matched.uri,
-                            commit: verified.commit,
-                            dynamic: matched.resources === "dynamic",
-                            files: verified.files,
-                        },
-                    };
-                }
-                const main = await connection.readSkill(matched);
-                return {
-                    found: true,
-                    skill: {
-                        name: matched.frontmatter.name,
-                        description: matched.frontmatter.description,
-                        uri: matched.uri,
-                        commit: rt.computeSkillCommit(matched, main.bytes),
-                        dynamic: matched.resources === "dynamic",
-                    },
-                };
-            } catch (cause) {
-                if (cause instanceof rt.SkillVerificationError) {
-                    throw actionError(
-                        "skill-verification-failed",
-                        502,
-                        cause.message,
-                        { server, ...(skillName === undefined ? {} : { skill: skillName }), retryable: false },
-                        cause,
-                    );
-                }
-                throw cause;
-            }
-        });
-    }
-
-    #grantKey(scope: GrantScope, alias: string): string {
-        return `${scope}:${alias}`;
-    }
-
-    async #loadGrantFromScope(scope: GrantScope, binding: McpBinding): Promise<OAuthGrant | undefined> {
-        const key = this.#grantKey(scope, binding.alias);
-        const held = this.#grants.get(key);
-        if (held !== undefined) {
-            if (!isDeepStrictEqual(held.definition, binding.definition)) {
-                this.#grants.delete(key);
-                await this.#grantStore.delete(scope, binding.alias);
-                return undefined;
-            }
-            return held.grant.signedIn ? held.grant : undefined;
-        }
-        const stored = await this.#grantStore.load(scope, binding.alias);
-        if (stored === undefined) return undefined;
-        if (!isDeepStrictEqual(stored.definition, binding.definition) || !stored.grant.signedIn) {
-            await this.#grantStore.delete(scope, binding.alias);
-            return undefined;
-        }
-        stored.grant.onChange = () => this.#persistGrant(scope, stored);
-        this.#grants.set(key, stored);
-        return stored.grant;
-    }
-
-    // {§oauth-continuation} The alias's grant, for a connection with the definition it was accepted for, while it holds tokens.
-    async #grantFor(workspaceId: number, binding: McpBinding): Promise<OAuthGrant | undefined> {
-        const workspaceGrant = await this.#loadGrantFromScope(workspaceId, binding);
-        if (workspaceGrant !== undefined) return workspaceGrant;
-        if (binding.origin !== "workspace") {
-            try {
-                return await this.#loadGrantFromScope("service", binding);
-            } catch {
-                return undefined;
-            }
-        }
-        return undefined;
-    }
-
-    async #recordGrant(scope: GrantScope, entry: StoredGrantEntry): Promise<void> {
-        const key = this.#grantKey(scope, entry.alias);
-        entry.grant.onChange = () => this.#persistGrant(scope, entry);
-        this.#grants.set(key, entry);
-        await this.#grantStore.save(scope, entry);
-    }
-
-    #persistGrant(scope: GrantScope, entry: StoredGrantEntry): void {
-        if (this.#closed) return;
-        const key = this.#grantKey(scope, entry.alias);
-        if (this.#grants.get(key)?.grant !== entry.grant) return;
-        if (entry.grant.signedIn) {
-            void this.#grantStore.save(scope, entry).catch((error: unknown) => {
-                console.error(`MCP server '${entry.alias}' OAuth grant persistence failed:`, error);
-            });
-            return;
-        }
-        this.#grants.delete(key);
-        void this.#grantStore.delete(scope, entry.alias).catch((error: unknown) => {
-            console.error(`MCP server '${entry.alias}' OAuth grant removal failed:`, error);
-        });
-    }
-
     async #forget(
         source: FunctionalityDefinitionSource<McpServerDefinition>,
         identity: FunctionalityIdentity,
@@ -1854,7 +1291,7 @@ export default class Module implements DaemonModule<SetupSeam> {
                 this.#servicePending.delete(source.alias);
                 await this.#closeOwned([pending.connection]);
             }
-            this.#grants.delete(this.#grantKey("service", source.alias));
+            this.#grantCoord.deleteCached("service", source.alias);
             await Promise.all([
                 this.#grantStore.delete("service", source.alias),
                 this.#secretStore.delete("service", source.alias),
@@ -1871,7 +1308,7 @@ export default class Module implements DaemonModule<SetupSeam> {
                 { server: source.alias, activeRequests, retryable: true },
             );
         }
-        this.#grants.delete(this.#grantKey(identity.workspaceId, source.alias));
+        this.#grantCoord.deleteCached(identity.workspaceId, source.alias);
         await Promise.all([
             this.#grantStore.delete(identity.workspaceId, source.alias),
             this.#secretStore.delete(identity.workspaceId, source.alias),
@@ -1948,7 +1385,7 @@ export default class Module implements DaemonModule<SetupSeam> {
         this.#refreshTimers.clear();
         this.#dirty.clear();
         this.#challenged.clear();
-        this.#grants.clear();
+        this.#grantCoord.clear();
         const closing = this.#closeOwned([...this.#connections]);
         this.#attachments.clear();
         this.#configurationNotices.clear();

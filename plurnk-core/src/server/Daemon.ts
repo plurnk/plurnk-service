@@ -2,75 +2,64 @@
 // the transport-free module seam ({§rpc}).
 
 import { dirname, resolve } from "node:path";
-import {
-    MCP_WORKSPACE_TRANSPORTS,
-    SKILL_WORKSPACE_SOURCES,
-    Validator,
-    excerptOf,
-    extractMessageId,
-    isRecord,
-    type ApplicationDaemonPolicy,
-    type ApplicationEventHandler,
-    type ApplicationMcpPolicy,
-    type ApplicationSkillsPolicy,
-    type McpWorkspaceTransport,
-    type SkillWorkspaceSource,
-    type ApplicationGauge,
-    type ApplicationInboxMessage,
-    type ApplicationLoopProjection,
-    type ApplicationMessage,
-    type ApplicationOwnerIdentity,
-    type ApplicationPersonaProjection,
-    type ApplicationRuntimeStreamHandler,
-    type ApplicationServiceUpdateResult,
-    type ApplicationSessionArchiving,
-    type ApplicationSessionCreation,
-    type ApplicationSessionDeletion,
-    type ApplicationSessionIdentity,
-    type ApplicationSessionOverview,
-    type ApplicationSessionProjection,
-    type ApplicationSessionQuery,
-    type ApplicationSessionTitling,
-    type ApplicationWorkspaceArchiving,
-    type ApplicationWorkspaceDeletion,
-    type ClientDisplayCapabilities,
-    type ClientEntryChannel,
-    type ClientEnvelope,
-    type ClientInteractionProjection,
-    type ClientInteractionResolution,
-    type DaemonNotificationPayloadMap,
-    type Effort,
-    type ExteriorActorProfile,
-    type FunctionalityFamilyHandle,
-    type FunctionalityPreparationActivity,
-    type MessageResource,
-    type ModelCatalogPage,
-    type ModelCatalogQuery,
-    type ModelProvidersResult,
-    type ModelRoute,
-    type Notice,
-    type NotificationFilter,
-    type NotificationReplayResult,
-    type PlurnkStatement,
-    type ProposalPolicy,
-    type ProposalProjection,
-    type ProposalResolution,
-    type RollbackReport,
-    type ServiceQuiescence,
-    type ServiceStorageReclaimResult,
-    type ServiceStorageStatus,
-    type SessionOwner,
-    type WorkspaceFileDeleteResult,
-    type WorkspaceFileMoveResult,
-    type WorkspaceFileReadResult,
-    type WorkspaceFileRevision,
-    type WorkspaceFilesListResult,
-    type WorkspaceFileUntrackResult,
-    type WorkspaceFileWriteResult,
+import type {
+    ApplicationDaemonPolicy,
+    ApplicationEventHandler,
+    ApplicationGauge,
+    ApplicationInboxMessage,
+    ApplicationLoopProjection,
+    ApplicationMessage,
+    ApplicationOwnerIdentity,
+    ApplicationPersonaProjection,
+    ApplicationRuntimeStreamHandler,
+    ApplicationServiceUpdateResult,
+    ApplicationSessionArchiving,
+    ApplicationSessionCreation,
+    ApplicationSessionDeletion,
+    ApplicationSessionIdentity,
+    ApplicationSessionOverview,
+    ApplicationSessionProjection,
+    ApplicationSessionQuery,
+    ApplicationSessionTitling,
+    ApplicationWorkspaceArchiving,
+    ApplicationWorkspaceDeletion,
+    ClientDisplayCapabilities,
+    ClientEntryChannel,
+    ClientEnvelope,
+    ClientInteractionProjection,
+    ClientInteractionResolution,
+    DaemonNotificationPayloadMap,
+    Effort,
+    ExteriorActorProfile,
+    FunctionalityFamilyHandle,
+    FunctionalityPreparationActivity,
+    MessageResource,
+    ModelCatalogPage,
+    ModelCatalogQuery,
+    ModelProvidersResult,
+    ModelRoute,
+    Notice,
+    NotificationFilter,
+    NotificationReplayResult,
+    PlurnkStatement,
+    ProposalPolicy,
+    ProposalProjection,
+    ProposalResolution,
+    RollbackReport,
+    ServiceQuiescence,
+    ServiceStorageReclaimResult,
+    ServiceStorageStatus,
+    SessionOwner,
+    WorkspaceFileDeleteResult,
+    WorkspaceFileMoveResult,
+    WorkspaceFileReadResult,
+    WorkspaceFileRevision,
+    WorkspaceFilesListResult,
+    WorkspaceFileUntrackResult,
+    WorkspaceFileWriteResult,
 } from "@plurnk/plurnk-contracts";
 import type { ApplicationPort, HttpRouteHandler, HttpUpgradeHandler, WorkspaceFileDownload } from "@plurnk/plurnk-contracts/port";
-import { RuntimeDeclaration, type RuntimeRegistration } from "@plurnk/plurnk-execs";
-import { ConfigurationError, Knob } from "@plurnk/plurnk-meta";
+import type { RuntimeRegistration } from "@plurnk/plurnk-execs";
 import { Mimetypes } from "@plurnk/plurnk-mimetypes/runtime";
 import { loadCatalogCache } from "@plurnk/plurnk-models";
 import type {
@@ -85,27 +74,19 @@ import type {
     WorkspacePaths,
 } from "@plurnk/plurnk-modules";
 import {
-    MODULE_METADATA_MAX_KEYS,
-    isValidModuleMetadataKey,
     resolveActiveRoute,
-    validateAttributionHeadersFromEnv,
     type Provider,
     type ProviderAccounting,
 } from "@plurnk/plurnk-providers";
 import type { ResourceTreeSource, SchemeHandler } from "@plurnk/plurnk-schemes";
 import { SERVICE_VERSION } from "../build-info.ts";
 import type { StreamEventPayload } from "../core/ChannelWrite.ts";
-import ConfigPolicy from "../core/ConfigPolicy.ts";
 import { contentWeight } from "../core/content-weight.ts";
 import type { Db } from "../core/Db.ts";
 import Engine, { type WorkspaceDerivationStatus } from "../core/Engine.ts";
-import ExecutorRegistry, { type RegistryEntry } from "../core/ExecutorRegistry.ts";
-import FileCreationPolicy from "../core/file-creation-policy.ts";
 import HostPaths from "../core/HostPaths.ts";
 import LoopLifecycle from "../core/LoopLifecycle.ts";
 import MessageResources from "../core/MessageResources.ts";
-import ProjectRootPolicy from "../core/ProjectRootPolicy.ts";
-import ProposalPolicies from "../core/ProposalPolicies.ts";
 import ProviderInstantiate from "../core/ProviderInstantiate.ts";
 import type { ReasoningEventPayload } from "../core/ReasoningEvent.ts";
 import { OperationFailureError, type SchemeResult } from "../core/results.ts";
@@ -113,13 +94,10 @@ import SchemeRegistry from "../core/SchemeRegistry.ts";
 import ServiceUpdater from "../core/ServiceUpdater.ts";
 import type StopDeadline from "../core/StopDeadline.ts";
 import { readInstructionsSystem } from "../core/teaching-corpus.ts";
-import TurnDispositionHandler from "../core/TurnDispositionHandler.ts";
 import WorkspaceGate from "../core/WorkspaceGate.ts";
-import EffectPolicy from "../schemes/EffectPolicy.ts";
 import Exec from "../schemes/Exec.ts";
 import ExecEnv from "../schemes/exec-env.ts";
 import ResourceTreeScheme from "../schemes/ResourceTreeScheme.ts";
-import { agentRootScopes, workspacePaths } from "./AgentRoots.ts";
 import ClientInput from "./client-input.ts";
 import { lowerClientToolCalls } from "./ClientCallLowering.ts";
 import ClientOperations from "./ClientOperations.ts";
@@ -127,7 +105,7 @@ import ClientReads from "./ClientReads.ts";
 import ConfigService, { type ConfigCascadeBridge } from "./ConfigService.ts";
 import ConfigurationDiagnostics from "./ConfigurationDiagnostics.ts";
 import Credentials from "./Credentials.ts";
-import { recoverDaemonLifecycle, stopDaemon } from "./DaemonLifecycle.ts";
+import { startDaemonLifecycle, stopDaemon } from "./DaemonLifecycle.ts";
 import DaemonModules from "./DaemonModules.ts";
 import {
     readPendingClientInteractions,
@@ -140,14 +118,40 @@ import {
     setWorkspacePolicy,
     type DaemonProposalPolicyResult,
 } from "./DaemonProposalPolicies.ts";
+import {
+    captureReloadableConfiguration,
+    captureStartupConfiguration,
+    computeDaemonPolicy,
+    computeDaemonQuiescence,
+    idleExitSeconds,
+    idleScheduleHorizonSeconds,
+    idleScheduleMode,
+    listDaemonClientDisplayCapabilities,
+    passiveIdleExitSeconds,
+    validateDaemonConfiguration,
+    validateIdleConfiguration,
+    validateWorkspaceConfiguration,
+} from "./DaemonQuiescenceAndPolicy.ts";
+import {
+    announceSessionPolicy,
+    buildServicePaths,
+    buildWorkspacePaths,
+    collectProviderMetadata,
+    emitCommittedLogEntry,
+    normalizeRuntimeRegistration,
+    notifyFunctionalityAuthorizationCompleted,
+    readDaemonServiceModuleState,
+    readSessionEnvironmentSnapshot,
+    replaceDaemonServiceModuleState,
+    shareDaemonWorkspace,
+    writeDaemonWorkspaceModuleState,
+} from "./DaemonSeamHelpers.ts";
 import DrainSupervisor, { type DrainInjectionArgs, type DrainInjectionResult } from "./DrainSupervisor.ts";
-import EnvFunctionality, { ENV_OWNER } from "./EnvFunctionality.ts";
+import EnvFunctionality from "./EnvFunctionality.ts";
 import { bindDaemonExecScheme, createDaemonEnvFunctionality } from "./EnvSchemeWiring.ts";
 import Functionality from "./Functionality.ts";
-import FunctionalityManager from "./FunctionalityManager.ts";
 import type HttpListener from "./HttpListener.ts";
-import LogEntry from "./logEntry.ts";
-import MembersFunctionality, { modelScope, serviceMembers } from "./MembersFunctionality.ts";
+import MembersFunctionality from "./MembersFunctionality.ts";
 import MessageDelivery from "./MessageDelivery.ts";
 import { listModelProviders } from "./model-catalog.ts";
 import type {
@@ -161,7 +165,7 @@ import NotificationHub, { type NotifyTarget } from "./NotificationHub.ts";
 import NotificationsEndpoint from "./NotificationsEndpoint.ts";
 import PlurnkSkill from "./PlurnkSkill.ts";
 import QuiescenceEndpoint from "./QuiescenceEndpoint.ts";
-import Retention, { retentionPolicy } from "./Retention.ts";
+import type Retention from "./Retention.ts";
 import SessionModels, { type EffortSource } from "./SessionModels.ts";
 import StorageAccounting from "./StorageAccounting.ts";
 import StorageEndpoint from "./StorageEndpoint.ts";
@@ -178,78 +182,35 @@ type DrainRunLoopResult = Awaited<ReturnType<DrainCallbacks["runLoop"]>>;
 
 export default class Daemon implements ApplicationPort, HostSetupSeam {
     static idleExitSeconds(): number {
-        return Knob.integer("PLURNK_SERVICE_IDLE_EXIT_SEC", 0);
+        return idleExitSeconds();
     }
 
     static passiveIdleExitSeconds(): number {
-        return Knob.integer("PLURNK_SERVICE_PASSIVE_IDLE_EXIT_SEC", 0);
+        return passiveIdleExitSeconds();
     }
 
     static idleScheduleMode(): "hold" | "delegate" {
-        return Knob.choice("PLURNK_SERVICE_IDLE_SCHEDULE_MODE", ["hold", "delegate"] as const);
+        return idleScheduleMode();
     }
 
     static idleScheduleHorizonSeconds(): number {
-        return Knob.integer("PLURNK_SERVICE_IDLE_SCHEDULE_HORIZON_SEC", 0);
+        return idleScheduleHorizonSeconds();
     }
 
     static validateIdleConfiguration(): void {
-        Daemon.idleExitSeconds();
-        Daemon.passiveIdleExitSeconds();
-        Daemon.idleScheduleMode();
-        Daemon.idleScheduleHorizonSeconds();
+        validateIdleConfiguration();
     }
 
     static validateConfiguration(): void {
-        ConfigPolicy.validateAllowlist(process.env);
-        ProjectRootPolicy.parse();
-        FileCreationPolicy.serviceScope();
-        EffectPolicy.validateConfiguration();
-        ProposalPolicies.read();
-        TurnDispositionHandler.configuredWaitSeconds();
-        retentionPolicy();
-        StorageAccounting.validateConfiguration();
-        WorkspaceFiles.validateConfiguration();
-        Exec.validateConfiguration();
-        ExecutorRegistry.validateConfiguration();
-        ServiceUpdater.validateConfiguration();
-        NotificationsEndpoint.heartbeatMs();
-        NotificationsEndpoint.bufferSize();
-        Daemon.validateIdleConfiguration();
-        validateAttributionHeadersFromEnv(process.env);
+        validateDaemonConfiguration();
     }
 
     static validateWorkspaceConfiguration(): void {
-        agentRootScopes();
-        serviceMembers();
-        modelScope();
+        validateWorkspaceConfiguration();
     }
 
     static captureReloadableConfiguration(configuration: ConfigurationDiagnostics, hostPaths: HostPaths): void {
-        configuration.captureSync("client-config", () => ConfigPolicy.validateAllowlist(process.env));
-        configuration.captureSync("project-root-confinement", () => ProjectRootPolicy.parse(process.env, hostPaths.home));
-        configuration.captureSync("file-creation", () => FileCreationPolicy.serviceScope());
-        configuration.captureSync("effect-policy", () => EffectPolicy.validateConfiguration());
-        configuration.captureSync("proposal-policy", () => ProposalPolicies.read());
-        configuration.captureSync("wait", () => TurnDispositionHandler.configuredWaitSeconds());
-        configuration.captureSync("retention", () => retentionPolicy());
-        configuration.captureSync("storage", () => StorageAccounting.validateConfiguration());
-        configuration.captureSync("workspace-files", () => WorkspaceFiles.validateConfiguration());
-        configuration.captureSync("execution", () => Exec.validateConfiguration(hostPaths));
-        configuration.captureSync("updater", () => ServiceUpdater.validateConfiguration());
-        configuration.captureSync("notifications", () => {
-            NotificationsEndpoint.heartbeatMs();
-            NotificationsEndpoint.bufferSize();
-            NotificationsEndpoint.sessionsLimit();
-            NotificationsEndpoint.excerptChars();
-        });
-        configuration.captureSync("idle-hibernation", () => Daemon.validateIdleConfiguration());
-        configuration.captureSync("workspace-config", () => {
-            agentRootScopes();
-            serviceMembers();
-            modelScope();
-        });
-        configuration.captureSync("provider-attribution", () => validateAttributionHeadersFromEnv(process.env));
+        captureReloadableConfiguration(configuration, hostPaths);
     }
 
     #db: Db;
@@ -365,7 +326,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
             db,
             engine: () => this.#engine,
             workspaceGate: this.#workspaceGate,
-            normalizeRuntime: (registration) => this.#normalizeRuntime(registration),
+            normalizeRuntime: (registration) => normalizeRuntimeRegistration(registration),
         });
         this.#modules = new DaemonModules({
             db,
@@ -414,31 +375,8 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
                 this.#notifications.emitRuntimeStream(workspaceId, "workspace/preparation", { workspaceId, preparation }),
             functionalityChanged: (workspaceId, sessionId, family) =>
                 this.#notifications.broadcast(workspaceId === null ? "all" : { workspaceId }, "functionality/changed", { workspaceId, sessionId, family }),
-            authorizationCompleted: async (workspaceId, family, aliases) => {
-                const openLoops = await this.#db.workspace_open_model_loops.all<{
-                    loop_id: number;
-                    session_id: number;
-                    status: number;
-                }>({ workspace_id: workspaceId });
-                if (openLoops.length === 0) return;
-                for (const alias of aliases) {
-                    const notice: Notice = {
-                        source: `functionality:${family}`,
-                        kind: "authorization_completed",
-                        level: "info",
-                        message: family === "mcp"
-                            ? `MCP server '${alias}' is now authorized and active (mcp:///${alias}.md).`
-                            : `${family} '${alias}' is now authorized and active.`,
-                    };
-                    for (const row of openLoops) {
-                        this.#engine.pushLoopNotice(workspaceId, row.session_id, row.loop_id, notice);
-                    }
-                }
-                await this.#engine.flushNotices();
-                for (const sessionId of new Set(openLoops.map((row) => row.session_id))) {
-                    void this.#drains.wakeSession(workspaceId, sessionId);
-                }
-            },
+            authorizationCompleted: (workspaceId, family, aliases) =>
+                notifyFunctionalityAuthorizationCompleted(this.#db, this.#engine, this.#drains, workspaceId, family, aliases),
         });
         this.#members = new MembersFunctionality({ db, engine: () => this.#engine, home: this.#hostPaths.home, handle: () => membersHandle });
         const membersHandle = this.#functionality.register(this.#members);
@@ -683,59 +621,8 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         });
     }
 
-    async #emitCommittedLogEntry(workspaceId: number, logEntryId: number): Promise<void> {
-        const entry = await LogEntry.fetchLogEntry(this.#db, logEntryId);
-        this.#notifications.emitRuntimeStream(workspaceId, "log/entry", { entry });
-        if (
-            entry.origin !== "model" ||
-            entry.state !== "resolved" ||
-            entry.statusRx >= 400 ||
-            (entry.op !== "send" && entry.op !== "done" && entry.op !== "fail")
-        ) {
-            return;
-        }
-        const row = await this.#db.overview_reply_by_entry.get<{
-            id: number;
-            replyAt: string;
-            workspaceName: string;
-            sessionName: string;
-            promptSource: string | null;
-            replyCompletion: number | null;
-            replyCoordinate: string;
-            words: string | null;
-        }>({ entry_id: logEntryId });
-        if (row === undefined || (row.replyCompletion !== 200 && row.replyCompletion !== 499)) {
-            return;
-        }
-        const repliedToMessageIds =
-            entry.repliedToSources !== undefined && entry.repliedToSources.length > 0
-                ? entry.repliedToSources
-                      .map((src) => extractMessageId(src, row.sessionName))
-                      .filter((id): id is string => id !== null)
-                : [];
-        const originMessageId = extractMessageId(row.promptSource, row.sessionName);
-        this.#notifications.broadcast({ workspaceId }, "session/replied", {
-            workspaceId,
-            sessionId: entry.sessionId,
-            workspaceName: row.workspaceName,
-            sessionName: row.sessionName,
-            loopId: entry.loopId,
-            loopSeq: entry.loopSeq,
-            op: entry.op,
-            uri: `log:///${row.replyCoordinate}/${entry.op}`,
-            reply: {
-                id: row.id,
-                coordinate: row.replyCoordinate,
-                completion: row.replyCompletion,
-                at: Date.parse(row.replyAt),
-                ...excerptOf(row.words ?? "", NotificationsEndpoint.excerptChars()),
-            },
-            ...(entry.repliedToActors !== undefined && entry.repliedToActors.length > 0
-                ? { repliedToActors: entry.repliedToActors }
-                : {}),
-            ...(repliedToMessageIds.length > 0 ? { repliedToMessageIds } : {}),
-            ...(originMessageId === null ? {} : { originMessageId }),
-        });
+    #emitCommittedLogEntry(workspaceId: number, logEntryId: number): Promise<void> {
+        return emitCommittedLogEntry(this.#db, this.#notifications, workspaceId, logEntryId);
     }
 
     #syncEnvironment(options?: { readonly force?: boolean }): { readonly generation: number } {
@@ -1006,26 +893,8 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
     }
 
     // {§mcp-server-definition}
-    async listClientDisplayCapabilities(): Promise<ClientDisplayCapabilities> {
-        const schemes: ClientDisplayCapabilities = this.#schemes
-            .list()
-            .filter((scheme) => scheme !== "exec")
-            .map((scheme) => {
-                const glyph = this.#schemes.manifestFor(scheme)?.glyph;
-                return {
-                    kind: "scheme" as const,
-                    scheme,
-                    display: glyph === undefined ? {} : { glyph },
-                };
-            });
-        const mimetypes: ClientDisplayCapabilities = (await this.#mimetypes.displayMetadata()).map(
-            ({ mimetype, glyph }) => ({
-                kind: "mimetype" as const,
-                mimetype,
-                display: glyph.length === 0 ? {} : { glyph },
-            }),
-        );
-        return Validator.assertClientDisplayCapabilities([...schemes, ...mimetypes]);
+    listClientDisplayCapabilities(): Promise<ClientDisplayCapabilities> {
+        return listDaemonClientDisplayCapabilities(this.#schemes, this.#mimetypes);
     }
 
     listWorkspaces(query: { readonly archived?: boolean } = {}): ReturnType<ApplicationPort["listWorkspaces"]> {
@@ -1076,20 +945,8 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
     }
 
     // {§share}
-    async shareWorkspace({ workspaceId, folder }: { readonly workspaceId: number; readonly folder: string }): Promise<{ readonly folder: string }> {
-        const checkedWorkspaceId = ClientInput.assertId("workspace.share", "workspaceId", workspaceId);
-        const checkedFolder = ClientInput.assertShareFolder("workspace.share", folder);
-        if (this.#dbPath === undefined) throw new Error("this daemon was started without its database path");
-        const [{ Share }, { default: EvidenceReader }] = await Promise.all([
-            import("@plurnk/plurnk-digest"),
-            import("@plurnk/plurnk-service/evidence"),
-        ]);
-        return await Share.write({
-            openEvidence: EvidenceReader.open,
-            dbPath: this.#dbPath,
-            folder: checkedFolder,
-            workspaceId: checkedWorkspaceId,
-        });
+    shareWorkspace(args: { readonly workspaceId: number; readonly folder: string }): Promise<{ readonly folder: string }> {
+        return shareDaemonWorkspace(this.#dbPath, args);
     }
 
     // {§startup-admission}
@@ -1124,48 +981,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
     // {§operator-config-workspace-settings}
     daemonPolicy(): ApplicationDaemonPolicy {
         this.#syncEnvironment();
-        let projectRoot: ApplicationDaemonPolicy["projectRoot"] = "none";
-        try {
-            projectRoot = ProjectRootPolicy.parse(process.env, this.#hostPaths.home).mode;
-        } catch (cause) {
-            if (!(cause instanceof ConfigurationError)) throw cause;
-        }
-        const rawMcp = this.#functionality.policy("mcp");
-        let mcp: ApplicationMcpPolicy | undefined;
-        if (
-            isRecord(rawMcp)
-            && Array.isArray(rawMcp.workspaceTransports)
-            && rawMcp.workspaceTransports.every((item): item is McpWorkspaceTransport =>
-                typeof item === "string" && (MCP_WORKSPACE_TRANSPORTS as readonly string[]).includes(item))
-            && typeof rawMcp.publicOnly === "boolean"
-        ) {
-            mcp = {
-                workspaceTransports: [...rawMcp.workspaceTransports],
-                publicOnly: rawMcp.publicOnly,
-            };
-        }
-        const rawSkills = this.#functionality.policy("skills");
-        let skills: ApplicationSkillsPolicy | undefined;
-        if (
-            isRecord(rawSkills)
-            && Array.isArray(rawSkills.workspaceSources)
-            && rawSkills.workspaceSources.every((item): item is SkillWorkspaceSource =>
-                typeof item === "string" && (SKILL_WORKSPACE_SOURCES as readonly string[]).includes(item))
-            && typeof rawSkills.publicOnly === "boolean"
-        ) {
-            skills = {
-                workspaceSources: [...rawSkills.workspaceSources],
-                publicOnly: rawSkills.publicOnly,
-            };
-        }
-        return {
-            projectRoot,
-            families: this.#functionality.families(),
-            familyScopes: this.#functionality.familyScopes(),
-            config: this.#configService.policy(),
-            ...(mcp === undefined ? {} : { mcp }),
-            ...(skills === undefined ? {} : { skills }),
-        };
+        return computeDaemonPolicy(this.#hostPaths, this.#functionality, this.#configService);
     }
 
     createWorkspace(args: { name?: string; projectRoot?: string | null; config?: Readonly<Record<string, string>>; client?: string }): Promise<ClientEnvelope> {
@@ -1348,7 +1164,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
     }
 
     async registerRuntimes(registrations: readonly RuntimeRegistration[]): Promise<void> {
-        const normalized = registrations.map((registration) => this.#normalizeRuntime(registration));
+        const normalized = registrations.map((registration) => normalizeRuntimeRegistration(registration));
         this.#engine.registerRuntimes(normalized);
         await this.#residency.rematerializeActive();
     }
@@ -1365,32 +1181,6 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
 
     registerResourceTreeScheme(name: string, source: ResourceTreeSource): Promise<void> {
         return this.registerScheme(name, new ResourceTreeScheme(name, source));
-    }
-
-    #normalizeRuntime({ namespaceOwner, decl, executor, availability, scheme }: RuntimeRegistration): {
-        tag: string;
-        entry: RegistryEntry;
-        scheme: RuntimeRegistration["scheme"];
-    } {
-        if (typeof namespaceOwner !== "string" || namespaceOwner.trim().length === 0) {
-            throw new Error("runtime registration namespaceOwner must be a non-empty string");
-        }
-        const runtime = RuntimeDeclaration.assert(decl, namespaceOwner);
-        return {
-            tag: runtime.name,
-            entry: {
-                executor,
-                namespaceOwner: { kind: "module", name: namespaceOwner },
-                glyph: runtime.glyph ?? "",
-                summary: runtime.summary,
-                invocation: runtime.invocation,
-                details: runtime.details ?? "",
-                ...(runtime.resourcesPath === undefined ? {} : { resourcesPath: runtime.resourcesPath }),
-                available: availability.available,
-                detail: availability.detail,
-            },
-            scheme,
-        };
     }
 
     // {§http-host} {§module-contract} {§module-seam-slices}
@@ -1444,38 +1234,8 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         this.#providerMetadataContributors.push(contributor);
     }
 
-    async #collectProviderMetadata(context: ProviderMetadataContext): Promise<Readonly<Record<string, string>> | undefined> {
-        if (this.#providerMetadataContributors.length === 0) return undefined;
-        const merged: Record<string, string> = {};
-        let count = 0;
-        for (const contributor of this.#providerMetadataContributors) {
-            const contributed = await contributor(context);
-            if (contributed === undefined) continue;
-            if (!isRecord(contributed)) {
-                throw new TypeError("provider metadata contributor must return a plain string record or undefined");
-            }
-            for (const [key, value] of Object.entries(contributed)) {
-                if (!isValidModuleMetadataKey(key)) {
-                    throw new TypeError(
-                        `provider metadata contributor returned invalid key ${JSON.stringify(key)}; keys must match /^[a-z0-9][a-z0-9-]{0,63}$/`,
-                    );
-                }
-                if (typeof value !== "string") {
-                    throw new TypeError(`provider metadata contributor returned non-string value for key ${JSON.stringify(key)}`);
-                }
-                if (Object.hasOwn(merged, key)) {
-                    throw new Error(`provider metadata key ${JSON.stringify(key)} was contributed by more than one module`);
-                }
-                count += 1;
-                if (count > MODULE_METADATA_MAX_KEYS) {
-                    throw new RangeError(
-                        `provider metadata contributors emitted more than ${MODULE_METADATA_MAX_KEYS} keys`,
-                    );
-                }
-                merged[key] = value;
-            }
-        }
-        return count === 0 ? undefined : merged;
+    #collectProviderMetadata(context: ProviderMetadataContext): Promise<Readonly<Record<string, string>> | undefined> {
+        return collectProviderMetadata(this.#providerMetadataContributors, context);
     }
 
     async readServiceEnvironment(): Promise<(ambient?: NodeJS.ProcessEnv) => NodeJS.ProcessEnv> {
@@ -1498,34 +1258,12 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
 
     servicePaths(): WorkspacePaths {
         this.#syncEnvironment();
-        let projectRootConfinement: ApplicationDaemonPolicy["projectRoot"] = "none";
-        try {
-            projectRootConfinement = ProjectRootPolicy.parse(process.env, this.#hostPaths.home).mode;
-        } catch (cause) {
-            if (!(cause instanceof ConfigurationError)) throw cause;
-        }
-        return {
-            ...workspacePaths(this.#hostPaths, null),
-            projectRootConfinement,
-        };
+        return buildServicePaths(this.#hostPaths);
     }
 
-    async workspacePaths(workspaceId: number): ReturnType<HostSetupSeam["workspacePaths"]> {
+    workspacePaths(workspaceId: number): ReturnType<HostSetupSeam["workspacePaths"]> {
         this.#syncEnvironment();
-        let projectRootConfinement: ApplicationDaemonPolicy["projectRoot"] = "none";
-        try {
-            projectRootConfinement = ProjectRootPolicy.parse(process.env, this.#hostPaths.home).mode;
-        } catch (cause) {
-            if (!(cause instanceof ConfigurationError)) throw cause;
-        }
-        const workspace = await this.#db.envelope_get_workspace.get<{ name: string; project_root: string | null }>({
-            id: workspaceId,
-        });
-        return {
-            ...workspacePaths(this.#hostPaths, workspace?.project_root ?? null),
-            projectRootConfinement,
-            ...(workspace === undefined ? {} : { workspaceName: workspace.name }),
-        };
+        return buildWorkspacePaths(this.#db, this.#hostPaths, workspaceId);
     }
 
     async readProvidedSkills(): ReturnType<HostSetupSeam["readProvidedSkills"]> {
@@ -1541,44 +1279,24 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         return ExecEnv.withoutOwnSecrets(combined, this.#hostPaths);
     }
 
-    async readSessionEnvironment(workspaceId: number, sessionId: number): Promise<(ambient?: NodeJS.ProcessEnv) => NodeJS.ProcessEnv> {
-        await this.#places.assertSessionOwned(workspaceId, sessionId);
-        const shared = await EnvFunctionality.workspace(this.#db, workspaceId, this.#hostPaths);
-        const row = await this.#db.session_module_state_get.get<{ state: string }>({
-            session_id: sessionId,
-            namespace_owner: ENV_OWNER,
-        });
-        const state: unknown = row === undefined ? { version: 1, definitions: {} } : JSON.parse(row.state);
-        return (ambient) => EnvFunctionality.compose(shared(ambient).env, state).env;
+    readSessionEnvironment(workspaceId: number, sessionId: number): Promise<(ambient?: NodeJS.ProcessEnv) => NodeJS.ProcessEnv> {
+        return readSessionEnvironmentSnapshot(this.#db, this.#hostPaths, this.#places, workspaceId, sessionId);
     }
 
-    async readServiceModuleState(namespaceOwner: string): Promise<unknown> {
-        const row = await this.#db.service_module_state_get.get<{ state: string }>({ namespace_owner: namespaceOwner });
-        return row === undefined ? null : JSON.parse(row.state);
+    readServiceModuleState(namespaceOwner: string): Promise<unknown> {
+        return readDaemonServiceModuleState(this.#db, namespaceOwner);
     }
 
-    async replaceServiceModuleState(namespaceOwner: string, state: unknown): Promise<void> {
-        if (state === null || state === undefined) {
-            await this.#db.service_module_state_delete.run({ namespace_owner: namespaceOwner });
-        } else {
-            await this.#db.service_module_state_put.run({
-                namespace_owner: namespaceOwner,
-                state: JSON.stringify(state),
-            });
-        }
+    replaceServiceModuleState(namespaceOwner: string, state: unknown): Promise<void> {
+        return replaceDaemonServiceModuleState(this.#db, namespaceOwner, state);
     }
 
     async readWorkspaceModuleState(workspaceId: number, namespaceOwner: string): Promise<unknown> {
         return this.#residency.readModuleState(workspaceId, namespaceOwner);
     }
 
-    async writeWorkspaceModuleState(workspaceId: number, namespaceOwner: string, state: unknown): Promise<void> {
-        const key = { workspace_id: workspaceId, namespace_owner: namespaceOwner };
-        if (state === null || state === undefined) {
-            await this.#db.workspace_module_state_delete.run(key);
-        } else {
-            await this.#db.workspace_module_state_put.run({ ...key, state: JSON.stringify(state) });
-        }
+    writeWorkspaceModuleState(workspaceId: number, namespaceOwner: string, state: unknown): Promise<void> {
+        return writeDaemonWorkspaceModuleState(this.#db, workspaceId, namespaceOwner, state);
     }
 
     async lowerClientCalls(calls: readonly ClientToolCallInput[], workspaceId?: number): Promise<readonly PlurnkStatement[]> {
@@ -1608,74 +1326,22 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
 
     // {§service-quiescence} — daemon-wide idle readiness snapshot across loops, spawns,
     // derivations, ephemeral interactions, module connections, and armed schedules.
-    async quiescence(): Promise<ServiceQuiescence> {
-        const now = Date.now();
-        const blockers = new Set<string>();
-        const paused = this.#engine.indefiniteReviewWaitState();
-        const activeLoopRows = await this.#db.quiescence_active_loop_ids.all<{ id: number }>({});
-        const hasRunningDbLoop = activeLoopRows.some(({ id }) => !paused.loopIds.has(id));
-        if (
-            this.#clientOperations.hasActiveOperations()
-            || this.#drains.hasActiveWork(paused.sessionIds)
-            || hasRunningDbLoop
-        ) {
-            blockers.add("loop:running");
-        }
-        const exec = this.#schemes.get("exec");
-        if (exec instanceof Exec && exec.hasActiveNonQuestionSpawns()) {
-            blockers.add("exec:running");
-        }
-        if (this.#engine.hasActiveDerivations()) {
-            blockers.add("workspace:deriving");
-        }
-        if (this.#residency.hasActiveTransitions() || this.#functionality.hasActivePreparations()) {
-            blockers.add("workspace:preparing");
-        }
-        if (this.#engine.hasEphemeralClientInteractions()) {
-            blockers.add("interaction:ephemeral");
-        }
-        const moduleQuiescence = await this.#modules.quiescence();
-        for (const blocker of moduleQuiescence.blockers) {
-            blockers.add(blocker);
-        }
-        const { nextWakeAt } = moduleQuiescence;
-        if (nextWakeAt !== null) {
-            let mode: "hold" | "delegate" = "hold";
-            let horizonSeconds = 60;
-            try {
-                mode = Daemon.idleScheduleMode();
-            } catch {
-                mode = "hold";
-            }
-            try {
-                horizonSeconds = Daemon.idleScheduleHorizonSeconds();
-            } catch {
-                horizonSeconds = 60;
-            }
-            const remainingMs = Date.parse(nextWakeAt) - now;
-            if (!Number.isNaN(remainingMs) && remainingMs <= horizonSeconds * 1000) {
-                blockers.add("schedule:imminent");
-            } else if (mode === "hold") {
-                blockers.add("schedule:armed");
-            }
-        }
-        const sortedBlockers = [...blockers].toSorted();
-        if (sortedBlockers.length > 0) {
-            this.#lastActivityMs = Math.max(this.#lastActivityMs, now);
-            this.#idleSinceMs = null;
-            return Validator.assertServiceQuiescence({
-                idle: false,
-                idleSince: null,
-                blockers: sortedBlockers,
-                nextWakeAt,
-            });
-        }
-        this.#idleSinceMs ??= Math.min(now, this.#lastActivityMs);
-        return Validator.assertServiceQuiescence({
-            idle: true,
-            idleSince: new Date(this.#idleSinceMs).toISOString(),
-            blockers: [],
-            nextWakeAt,
+    quiescence(): Promise<ServiceQuiescence> {
+        return computeDaemonQuiescence({
+            db: this.#db,
+            engine: this.#engine,
+            clientOperations: this.#clientOperations,
+            drains: this.#drains,
+            schemes: this.#schemes,
+            residency: this.#residency,
+            functionality: this.#functionality,
+            modules: this.#modules,
+            lastActivityMs: this.#lastActivityMs,
+            idleSinceMs: this.#idleSinceMs,
+            setActivityTiming: (lastActivityMs, idleSinceMs) => {
+                this.#lastActivityMs = lastActivityMs;
+                this.#idleSinceMs = idleSinceMs;
+            },
         });
     }
     configurationNotices(workspaceId?: number): readonly Notice[] {
@@ -1702,71 +1368,30 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
     async start(): Promise<void> {
         if (this.#started) throw new Error("daemon already started");
         await this.#configService.hydrate();
-        await this.#configuration.capture("project-root-confinement", () => ProjectRootPolicy.parse(process.env, this.#hostPaths.home));
-        await this.#configuration.capture("file-creation", () => FileCreationPolicy.serviceScope());
-        await this.#configuration.capture("effect-policy", () => EffectPolicy.validateConfiguration());
-        await this.#configuration.capture("proposal-policy", () => ProposalPolicies.read());
-        await this.#configuration.capture("wait", () => TurnDispositionHandler.configuredWaitSeconds());
-        await this.#configuration.capture("execution", () => Exec.validateConfiguration(this.#hostPaths));
-        await this.#configuration.capture("notifications", () => {
-            NotificationsEndpoint.heartbeatMs();
-            NotificationsEndpoint.bufferSize();
-            NotificationsEndpoint.sessionsLimit();
-            NotificationsEndpoint.excerptChars();
-        });
-        await this.#configuration.capture("idle-hibernation", () => Daemon.validateIdleConfiguration());
-        await this.#configuration.capture("provider-attribution", () => validateAttributionHeadersFromEnv(process.env));
-        await this.#configuration.capture("storage", () => StorageAccounting.validateConfiguration());
-        await this.#configuration.capture("workspace-files", () => WorkspaceFiles.validateConfiguration());
-        this.#retention = await this.#configuration.capture("retention", () => new Retention(this.#db, retentionPolicy()));
+        this.#retention = await captureStartupConfiguration(this.#db, this.#configuration, this.#hostPaths);
         this.#clientOperations.start();
         this.#started = true;
-        if (this.#retention !== null) {
-            const storage = await this.#retention.prepareStorage();
-            if (storage.converted) {
-                console.error(`database: converted to auto_vacuum=${this.#retention.policy.autoVacuum} (${storage.pagesBefore} → ${storage.pagesAfter} pages)`);
-            }
-        }
-        await this.#storageAccounting.applySqliteLimits();
-        this.#drains.start();
-        this.#retention?.start((cause) => {
-            console.error("retention pass failed:", cause instanceof Error ? cause.message : String(cause));
-        });
-        await this.#mimetypes.ready();
-        const executors = await ExecutorRegistry.build({ cwd: this.#discoveryCwd });
-        for (const { runtime, error } of executors.configurationErrors()) {
-            this.#configuration.record(`executor:${runtime}`, error);
-        }
-        this.#engine.setExecutors(executors);
-        this.#engine.setFunctionalityDocuments((workspaceId) => this.#functionality.documents(workspaceId)); // {§exec-target-routing}
-        this.#schemes.registerRuntimeSchemes(executors); // {§exec}
-        await this.#configuration.capture("schemes", () => this.#schemes.discoverExternal(this.#discoveryCwd)); // {§extension-discovery}
-        await this.#modules.setup(this);
-        // {§functionality-model-projection} {§question-tool} {§storage-quota}
-        await this.#functionality.ready();
-        this.#engine.registerRuntimes(FunctionalityManager.runtimeRegistrations(this.#functionality, {
-            storagePort: {
-                db: this.#db,
-                hostPaths: this.#hostPaths,
-                storageStatus: (args) => this.storageStatus(args),
-                deleteSession: (args) => this.deleteSession(args),
-                invalidateWorkspaceFs: (projectRoot) => this.#storageAccounting.invalidateWorkspaceFs(projectRoot),
-                collectAfterDeletion: (workspaceId) => this.#storageAccounting.collectAfterDeletion(workspaceId),
-                notifyFileChanged: (payload) => {
-                    this.#notifications.broadcast({ workspaceId: payload.workspaceId }, "workspace/file-changed", payload);
-                },
-            },
-        }));
-        await this.#configuration.capture("schemes", () => this.#schemes.ready());
-        this.#residency.publish();
-        await recoverDaemonLifecycle({
+        await startDaemonLifecycle({
             db: this.#db,
-            engine: this.#engine,
+            hostPaths: this.#hostPaths,
+            discoveryCwd: this.#discoveryCwd,
+            configuration: this.#configuration,
+            retention: this.#retention,
+            storageAccounting: this.#storageAccounting,
+            clientOperations: this.#clientOperations,
             drains: this.#drains,
+            mimetypes: this.#mimetypes,
+            engine: this.#engine,
+            schemes: this.#schemes,
+            functionality: this.#functionality,
+            residency: this.#residency,
+            modules: this.#modules,
+            notifications: this.#notifications,
+            hostSeam: this,
             isStarted: () => this.#started,
+            storageStatus: (args) => this.storageStatus(args),
+            deleteSession: (args) => this.deleteSession(args),
         });
-        await this.#modules.start(this);
-        this.#modules.admitMounts();
     }
 
     async stop(deadline?: StopDeadline): Promise<void> {
@@ -1821,22 +1446,15 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         return exec instanceof Exec && exec.hasActiveSpawns(sessionId);
     }
 
-    async #announceSessionPolicy(sessionId: number, override?: { readonly persona: string | null }): Promise<void> {
-        const workspaceId = (
-            await this.#db.drain_get_session_workspace.get<{ workspace_id: number }>({ session_id: sessionId })
-        )?.workspace_id;
-        if (workspaceId === undefined) return;
-        const [{ model, childModel }, session] = await Promise.all([
-            this.#sessionModels.readSessionModel({ workspaceId, sessionId }),
-            this.#places.readSession({ workspaceId, identity: { id: sessionId } }),
-        ]);
-        const persona = override !== undefined ? override.persona : session?.persona;
-        this.#notifications.broadcast({ workspaceId }, "session/policy", {
+    #announceSessionPolicy(sessionId: number, override?: { readonly persona: string | null }): Promise<void> {
+        return announceSessionPolicy(
+            this.#db,
+            this.#sessionModels,
+            this.#places,
+            this.#notifications,
             sessionId,
-            model,
-            childModel,
-            ...(override !== undefined || persona != null ? { persona: persona ?? null } : {}),
-        });
+            override,
+        );
     }
 
     async readEntry(...args: Parameters<ClientReads["readEntry"]>): ReturnType<ClientReads["readEntry"]> {
