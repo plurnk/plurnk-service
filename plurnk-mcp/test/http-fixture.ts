@@ -61,11 +61,15 @@ export const serveMcpHttp = async (
         };
         incoming.once("aborted", abort);
         outgoing.once("close", onOutgoingClose);
+        socket.once("end", abort);
         socket.once("close", abort);
         socket.once("error", abort);
         void (async () => {
             try {
                 const body = await requestBody(incoming);
+                if (socket.destroyed || socket.readableEnded) {
+                    abort();
+                }
                 const request = new Request(
                     new URL(incoming.url ?? "/", `http://${incoming.headers.host}`).href,
                     {
@@ -87,6 +91,7 @@ export const serveMcpHttp = async (
             } finally {
                 incoming.off("aborted", abort);
                 outgoing.off("close", onOutgoingClose);
+                socket.off("end", abort);
                 socket.off("close", abort);
                 socket.off("error", abort);
             }
