@@ -244,6 +244,7 @@ const filterAndPageList = (
 const flatDefinitionInput = (
     definitionSchema: JsonSchema,
     scopeProperties: Readonly<Record<string, JsonSchema>>,
+    extraProperties: Readonly<Record<string, JsonSchema>> = {},
 ): JsonSchema => {
     const deref = typeof definitionSchema.$ref === "string"
         ? Validator.schemaByRef(definitionSchema.$ref)
@@ -275,6 +276,7 @@ const flatDefinitionInput = (
                     ...scopeProperties,
                     alias: { type: "string", minLength: 1 },
                     ...branchProps,
+                    ...extraProperties,
                 },
             };
         });
@@ -296,6 +298,7 @@ const flatDefinitionInput = (
             ...scopeProperties,
             alias: { type: "string", minLength: 1 },
             ...defProps,
+            ...extraProperties,
         },
         ...(defs === undefined ? {} : { $defs: defs }),
     });
@@ -306,6 +309,7 @@ export default class Functionality {
     readonly #adapters = new Map<string, HostFunctionalityAdapter>();
     readonly #owners = new Set<string>();
     readonly #schemas = new Map<string, Readonly<Partial<Record<FunctionalityVerb, JsonSchema>>>>();
+    readonly #actionSchemas = new Map<string, Readonly<Partial<Record<FunctionalityVerb, JsonSchema>>>>();
     readonly #serviceSchemas = new Map<string, Readonly<Partial<Record<FunctionalityVerb, JsonSchema>>>>();
     readonly #families = new Map<string, WorkspaceFamily>();
     readonly #queues = new Map<string, Promise<unknown>>();
@@ -373,9 +377,19 @@ export default class Functionality {
         if (addressing !== undefined && [addressing.add, addressing.select].some((schema) => !isRecord(schema) || !isRecord(schema.properties))) {
             throw new Error(`Functionality family '${family}' declares addressing without object input schemas.`);
         }
+        const clientExtraProps = adapter.actionAddProperties ?? {};
+        const hasClientExtraProps = Object.keys(clientExtraProps).length > 0;
         const addInput: JsonSchema = addressing === undefined
             ? flatDefinitionInput(adapter.definitionSchema, scopeProperties)
             : scopedInput(addressing.add);
+        const actionAddInput: JsonSchema = !hasClientExtraProps
+            ? addInput
+            : addressing === undefined
+                ? flatDefinitionInput(adapter.definitionSchema, scopeProperties, clientExtraProps)
+                : scopedInput({
+                    ...addressing.add,
+                    properties: { ...(isRecord(addressing.add.properties) ? addressing.add.properties : {}), ...clientExtraProps },
+                });
         const selectInput = scopedInput(addressing?.select ?? ALIAS_INPUT);
         // {§functionality-replacement} A family without discovery has no discover verb.
         const schemas: Readonly<Partial<Record<FunctionalityVerb, JsonSchema>>> = Object.freeze({
@@ -387,9 +401,21 @@ export default class Functionality {
             disable: selectInput,
             remove: selectInput,
         });
+        const actionSchemas: Readonly<Partial<Record<FunctionalityVerb, JsonSchema>>> = hasClientExtraProps
+            ? Object.freeze({
+                ...schemas,
+                add: actionAddInput,
+                ...(addressing === undefined ? { replace: actionAddInput } : {}),
+            })
+            : schemas;
         const serviceAddInput: JsonSchema = addressing === undefined
-            ? flatDefinitionInput(adapter.definitionSchema, {})
-            : addressing.add;
+            ? flatDefinitionInput(adapter.definitionSchema, {}, clientExtraProps)
+            : hasClientExtraProps
+                ? {
+                    ...addressing.add,
+                    properties: { ...(isRecord(addressing.add.properties) ? addressing.add.properties : {}), ...clientExtraProps },
+                }
+                : addressing.add;
         const serviceSelectInput: JsonSchema = addressing?.select ?? ALIAS_INPUT;
         const serviceSchemas: Readonly<Partial<Record<FunctionalityVerb, JsonSchema>>> = Object.freeze({
             list: LIST_QUERY_INPUT,
@@ -410,6 +436,7 @@ export default class Functionality {
         this.#adapters.set(family, adapter);
         this.#owners.add(namespaceOwner);
         this.#schemas.set(family, schemas);
+        this.#actionSchemas.set(family, actionSchemas);
         if (hasServiceScope) {
             this.#serviceSchemas.set(family, serviceSchemas);
         }
@@ -439,7 +466,7 @@ export default class Functionality {
         // {§functionality-coordinator} The action context binds one of the family's supported scopes.
         for (const scope of scopes) {
             for (const verb of FUNCTIONALITY_VERBS) {
-                const inputSchema = schemas[verb];
+                const inputSchema = actionSchemas[verb];
                 if (inputSchema === undefined) continue;
                 this.#host.registerModuleAction({
                     name: `${scope}.${family}.${verb}`,
@@ -770,7 +797,10 @@ export default class Functionality {
             }
             return this.#serialize(`service:${family}`, () => this.#invokeForService(adapter, verb, input, signal));
         }
-        const schema = this.#schemas.get(family)![verb];
+        const familySchemas = caller === "action"
+            ? this.#actionSchemas.get(family)!
+            : this.#schemas.get(family)!;
+        const schema = familySchemas[verb];
         // Neither projection offers a verb the family does not serve ({§functionality-replacement}).
         if (schema === undefined) throw new Error(`Functionality family '${family}' serves no ${verb}.`);
         const validation = Validator.validateJsonSchemaInstance(schema, params);
@@ -985,10 +1015,14 @@ export default class Functionality {
         const nextState: FamilyState = { version: STATE_VERSION, definitions: transition.definitions };
         signal.throwIfAborted();
         await this.#host.replaceServiceModuleState(adapter.namespaceOwner, FunctionalityState.persisted(nextState));
+        const hasSidecarPreparation = transition.admissions.some((admission) => admission.preparation !== undefined);
+        if (hasSidecarPreparation) {
+            await adapter.commitService?.(transition.admissions);
+        }
         const effectiveAfter = await this.#effective(adapter, identity, nextState);
         const outcomes = new Map([...effectiveAfter.keys()].map((alias) => [alias, { state: "dormant" as const }]));
         this.#host.functionalityChanged?.(null, null, adapter.family);
-        await this.refreshAllWorkspaces(adapter.family, { gate: "try", ifChanged: true });
+        await this.refreshAllWorkspaces(adapter.family, { gate: "try", ifChanged: !hasSidecarPreparation });
         return FunctionalityState.mutationResult(adapter, verb, transition, effectiveAfter, outcomes);
     }
 

@@ -104,6 +104,10 @@ export interface FunctionalityAdapter<Runtime = never, SchemeFacet = never, Defi
     // The exact definition the coordinator persists: what `add`/`replace` accept, or what an addressing
     // family's `admit` produces from its own `add` input.
     readonly definitionSchema: JsonSchema;
+    // {§functionality-adapter} Optional client-only (`caller === "action"`) input properties merged into
+    // `service.<family>.{add,replace}` and `workspace.<family>.{add,replace}` action schemas without
+    // entering `definitionSchema` or model-projected `mcp:///plurnk/<family>.json`.
+    readonly actionAddProperties?: Readonly<Record<string, JsonSchema>>;
     // Teaching for the family's generated document ({§functionality-model-projection}): one exact
     // `add` input.
     readonly example?: object;
@@ -129,6 +133,9 @@ export interface FunctionalityAdapter<Runtime = never, SchemeFacet = never, Defi
         identity: FunctionalityIdentity,
     ): Promise<void> | void;
     prepare(preparation: FunctionalityPreparation<Definition, Snapshot>): Promise<FunctionalityPrepared<Runtime, Snapshot>>;
+    // {§functionality-adapter} Persist attempt-local `admission.preparation` sidecar state for a committed
+    // `service`-scope `add` or `replace` before warm workspaces refresh.
+    commitService?(admissions: readonly FunctionalityAdmission<Definition>[]): Promise<void>;
     teardown(snapshot: Snapshot, identity: WorkspaceCapabilityIdentity): Promise<void>;
     // Release what the workspace or service definition installed or provisioned, before the coordinator
     // forgets it on `remove`; a failure rejects the removal.
