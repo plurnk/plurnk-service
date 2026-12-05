@@ -211,7 +211,11 @@ try {
     // The consumer installs the projected tarballs (#797), the same bytes a release publishes.
     for (const archive of serviceSpecs) await projectTarball(archive);
     const contractsSpec = serviceSpecs.find((spec) => spec.includes("plurnk-plurnk-contracts-"));
-    if (contractsSpec === undefined) throw new Error("packed platform omitted @plurnk/plurnk-contracts");
+    const parserSpec = serviceSpecs.find((spec) => spec.includes("plurnk-plurnk-parser-"));
+    const acpSpec = serviceSpecs.find((spec) => spec.includes("plurnk-plurnk-acp-"));
+    if (contractsSpec === undefined || parserSpec === undefined || acpSpec === undefined) {
+        throw new Error("packed platform omitted @plurnk/plurnk-contracts, @plurnk/plurnk-parser, or @plurnk/plurnk-acp");
+    }
 
     await cp(terminalRoot, terminalStage, {
         recursive: true,
@@ -222,7 +226,7 @@ try {
     });
     await run("npm", [
         "install", "--ignore-scripts", "--no-audit", "--no-fund",
-        "--package-lock=false", "--no-save", contractsSpec,
+        "--package-lock=false", "--no-save", contractsSpec, parserSpec, acpSpec,
     ], { cwd: terminalStage, maxBuffer: 64 * 1024 * 1024 });
     await run("npm", ["run", "build"], { cwd: terminalStage, maxBuffer: 64 * 1024 * 1024 });
     const [clientSpec] = await pack(terminalStage);

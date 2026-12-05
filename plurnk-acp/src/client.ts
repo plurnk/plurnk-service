@@ -697,6 +697,10 @@ export type PlurnkActionParams<K extends PlurnkActionName> = PlurnkActionMap[K][
 export type PlurnkActionResult<K extends PlurnkActionName> = PlurnkActionMap[K]["result"];
 
 export {
+    MemoryAcpCookieStore,
+    type AcpCookieStore,
+} from "@agentclientprotocol/sdk/experimental/http-client";
+export {
     ElicitationGateController,
     PermissionGateController,
     type ElicitationAcceptContent,
@@ -709,6 +713,7 @@ export {
     classifyPreFlightDisconnect,
     normalizeAcpUrl,
     toAcpWebSocketUrl,
+    type AcpClientStream,
     type AcpTransportPreference,
     type EnsureSessionOptions,
     type EnsureSessionResponse,

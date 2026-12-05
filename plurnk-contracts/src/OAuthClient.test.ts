@@ -75,6 +75,7 @@ test("{§client-oauth-pkce} validates OAuth URLs, parses WWW-Authenticate, build
                     authorization_endpoint: "https://idp.example.com/realms/dev/authorize",
                     token_endpoint: "https://idp.example.com/realms/dev/token",
                     registration_endpoint: "https://idp.example.com/realms/dev/register",
+                    revocation_endpoint: "https://idp.example.com/realms/dev/revoke",
                     code_challenge_methods_supported: ["S256"],
                 }),
                 { status: 200 },
@@ -90,6 +91,7 @@ test("{§client-oauth-pkce} validates OAuth URLs, parses WWW-Authenticate, build
     const asMeta = await discoverAuthorizationServerMetadata("https://idp.example.com/realms/dev", fakeFetch);
     assert.equal(asMeta.tokenEndpoint, "https://idp.example.com/realms/dev/token");
     assert.equal(asMeta.registrationEndpoint, "https://idp.example.com/realms/dev/register");
+    assert.equal(asMeta.revocationEndpoint, "https://idp.example.com/realms/dev/revoke");
 
     await assert.rejects(
         () =>
@@ -327,6 +329,68 @@ test("{§client-oauth-pkce} BrowserOAuthClient coordinates PKCE S256 login, /aut
         const refused = await tabWeb.completeCallback({ search: "?error=access_denied&error_description=Cancelled" });
         assert.equal(refused.ok, false);
         if (!refused.ok) assert.equal(refused.message, "Cancelled");
+
+        // 7. Caller-1 AbortSignal cancellation does not poison Caller-2 sharing the single-flight refresh,
+        // 3-arg `{ signal }` lock coordinator receives signal, and hung endpoints time out within `timeoutMs`.
+        let lockOptionsSeen = false;
+        const threeArgLocks: OAuthLockCoordinator = {
+            async request<T>(
+                _name: string,
+                optionsOrCallback: { readonly signal?: AbortSignal } | (() => Promise<T>),
+                maybeCallback?: () => Promise<T>,
+            ): Promise<T> {
+                if (typeof optionsOrCallback === "function") return await optionsOrCallback();
+                lockOptionsSeen = optionsOrCallback.signal instanceof AbortSignal;
+                return await maybeCallback!();
+            },
+        };
+        const isolateStore = createMemoryStorage();
+        const grantGate = Promise.withResolvers<void>();
+        const slowClient = new BrowserOAuthClient({
+            acpOrigin: "https://plurnk.example.com",
+            webOrigin: "https://plurnk.example.com",
+            localStorage: isolateStore,
+            locks: threeArgLocks,
+            timeoutMs: 2_000,
+            fetch: async () => {
+                await grantGate.promise;
+                return new Response(
+                    JSON.stringify({ access_token: "hdr.isolated.sig", refresh_token: "rt-isolated-2", expires_in: 120 }),
+                    { status: 200 },
+                );
+            },
+        });
+        slowClient.writeGrant({
+            acpOrigin: "https://plurnk.example.com",
+            issuer: "https://idp.example.com",
+            clientId: "plurnk-public",
+            tokenEndpoint: "https://idp.example.com/token",
+            accessToken: "hdr.stale.sig",
+            refreshToken: "rt-isolated-1",
+            expiresAt: 1,
+        });
+        const caller1Abort = new AbortController();
+        const p1 = slowClient.refreshGrant(slowClient.readGrant(), caller1Abort.signal);
+        const p2 = slowClient.refreshGrant(slowClient.readGrant());
+        caller1Abort.abort();
+        assert.equal(await p1, null);
+        grantGate.resolve();
+        const r2 = await p2;
+        assert.equal(r2?.accessToken, "hdr.isolated.sig");
+        assert.equal(lockOptionsSeen, true);
+        slowClient.close();
+
+        const hungClient = new BrowserOAuthClient({
+            acpOrigin: "https://plurnk.example.com",
+            webOrigin: "https://plurnk.example.com",
+            localStorage: createMemoryStorage(),
+            sessionStorage: createMemoryStorage(),
+            timeoutMs: 30,
+            fetch: () => new Promise<Response>(() => {}),
+        });
+        const hungRecovery = await hungClient.recoverFromUnauthorized();
+        assert.equal(hungRecovery.status, "unavailable");
+        hungClient.close();
     } finally {
         tabWeb.close();
         tabXr.close();

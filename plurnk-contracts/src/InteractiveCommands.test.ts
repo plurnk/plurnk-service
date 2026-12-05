@@ -236,14 +236,16 @@ test("{§client-interactive-commands} {§client-composer-sigils} longestCommonPr
         text: "Explain line 1\nand line 2",
     });
 
-    const skills = new Set(["triage", "release-check"]);
+    const skills = new Set(["triage", "release-check", "release.audit"]);
     assert.deepEqual(buildPromptBlocks(""), []);
     assert.deepEqual(buildPromptBlocks("$triage", skills), [{ type: "skill", name: "triage" }]);
-    assert.deepEqual(buildPromptBlocks("Run $triage on $100 budget ($release-check).", skills), [
+    assert.deepEqual(buildPromptBlocks("Run $triage on $100 budget ($release-check, $release.audit.)", skills), [
         { type: "text", text: "Run " },
         { type: "skill", name: "triage" },
         { type: "text", text: " on $100 budget (" },
         { type: "skill", name: "release-check" },
-        { type: "text", text: ")." },
+        { type: "text", text: ", " },
+        { type: "skill", name: "release.audit" },
+        { type: "text", text: ".)" },
     ]);
 });

@@ -84,8 +84,19 @@ describe("{§acp-daemon-client} PlurnkAcpClient & GateController SDK", { concurr
 
             const wsList = await httpClient.action("workspace.list", {});
             assert.equal(wsList.workspaces[0]?.name, "alpha");
+
+            const discoverRes = await httpClient.action("discover", {}, { sessionId: "1#session1" });
+            assert.ok("ping" in discoverRes.actions);
+
+            const mcpListEnvelope = await httpClient.action("workspace.mcp.list", {}, { workspaceId: 1 });
+            assert.equal(mcpListEnvelope.family, "mcp");
+
+            const mcpListInline = await httpClient.action("workspace.mcp.list", { workspaceId: 1 });
+            assert.equal(mcpListInline.family, "mcp");
+
             httpClient.close();
 
+            let wrappedFrames = 0;
             const hibernatingSeen: ServiceHibernatingNotification[] = [];
             const disconnects: Array<ServiceHibernatingNotification | null> = [];
             const wsClient = new PlurnkAcpClient({
@@ -94,6 +105,10 @@ describe("{§acp-daemon-client} PlurnkAcpClient & GateController SDK", { concurr
                 passive: true,
                 WebSocket: WsConstructor,
                 getToken: () => currentToken,
+                streamWrapper: (stream) => {
+                    wrappedFrames += 1;
+                    return stream;
+                },
                 onHibernating: (payload) => {
                     hibernatingSeen.push(payload);
                 },
@@ -104,6 +119,8 @@ describe("{§acp-daemon-client} PlurnkAcpClient & GateController SDK", { concurr
 
             await wsClient.connect();
             assert.equal(wsClient.connected, true);
+            assert.equal(wrappedFrames, 1);
+            assert.equal(wsClient.signal?.aborted, false);
             assert.deepEqual(h.acpModule.quiescence().blockers, [], "passive WebSocket leaves acp module quiescent");
 
             const bound = await wsClient.ensureSession({
@@ -111,6 +128,9 @@ describe("{§acp-daemon-client} PlurnkAcpClient & GateController SDK", { concurr
                 reference: { namespace: "telegram", reference: "topic:42" },
             });
             assert.ok("sessionId" in bound && bound.sessionId.startsWith("1#"));
+            assert.ok(wsClient.trackedSessionIds.includes(bound.sessionId));
+            wsClient.untrackSession(bound.sessionId);
+            assert.equal(wsClient.trackedSessionIds.includes(bound.sessionId), false);
 
             const refRead = await wsClient.action("session.reference.read", {
                 namespace: "telegram",

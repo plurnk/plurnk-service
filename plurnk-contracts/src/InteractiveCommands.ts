@@ -591,33 +591,34 @@ export const buildPromptBlocks = (
     availableSkills?: ReadonlySet<string>,
 ): readonly PromptContentBlock[] => {
     if (text.length === 0) return [];
-    if (availableSkills === undefined || availableSkills.size === 0) {
+    if (availableSkills === undefined || availableSkills.size === 0 || !text.includes("$")) {
         return [{ type: "text", text }];
     }
-    const pattern = /(^|[\s([{,])\$([A-Za-z0-9][A-Za-z0-9_-]{0,62})(?=$|[\s)\]}.,;:!?])/gu;
+    const tokenPattern = /(?<=^|[\s([{,])\$([^\s,;:!?)\]}]+)/gu;
     const blocks: PromptContentBlock[] = [];
-    let buffer = "";
     let cursor = 0;
 
-    for (const match of text.matchAll(pattern)) {
-        const matchIndex = match.index ?? 0;
-        const prefix = match[1] ?? "";
-        const skillName = match[2] ?? "";
-        if (!availableSkills.has(skillName)) {
+    for (const match of text.matchAll(tokenPattern)) {
+        const dollarIndex = match.index ?? 0;
+        let candidate = match[1] ?? "";
+        while (candidate.length > 0 && !availableSkills.has(candidate) && candidate.endsWith(".")) {
+            candidate = candidate.slice(0, -1);
+        }
+        if (!availableSkills.has(candidate)) {
             continue;
         }
-        buffer += text.slice(cursor, matchIndex) + prefix;
-        if (buffer.length > 0) {
-            blocks.push({ type: "text", text: buffer });
-            buffer = "";
+        if (dollarIndex > cursor) {
+            blocks.push({ type: "text", text: text.slice(cursor, dollarIndex) });
         }
-        blocks.push({ type: "skill", name: skillName });
-        cursor = matchIndex + match[0].length;
+        blocks.push({ type: "skill", name: candidate });
+        cursor = dollarIndex + 1 + candidate.length;
     }
 
-    buffer += text.slice(cursor);
-    if (buffer.length > 0) {
-        blocks.push({ type: "text", text: buffer });
+    if (blocks.length === 0) {
+        return [{ type: "text", text }];
+    }
+    if (cursor < text.length) {
+        blocks.push({ type: "text", text: text.slice(cursor) });
     }
     return blocks;
 };

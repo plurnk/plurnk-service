@@ -78,6 +78,7 @@ import {
 
 export type AcpTransportPreference = "auto" | "http" | "websocket";
 export type ReconnectReplayMode = "cursor" | "start" | "none";
+export type AcpClientStream = ReturnType<typeof createHttpStream>;
 
 export interface PlurnkAcpClientOptions {
     readonly url: string;
@@ -92,6 +93,7 @@ export interface PlurnkAcpClientOptions {
     readonly fetch?: typeof globalThis.fetch;
     readonly WebSocket?: WebSocketConstructor;
     readonly cookieStore?: AcpCookieStore;
+    readonly streamWrapper?: (stream: AcpClientStream) => AcpClientStream;
     readonly clientInfo?: {
         readonly name: string;
         readonly title?: string;
@@ -433,6 +435,8 @@ export class PlurnkAcpClient {
     #explicitlyClosed = false;
     #hibernating: ServiceHibernatingNotification | null = null;
     #reconnectPromise: Promise<ClientConnection> | null = null;
+    #permissionHandler: PlurnkAcpClientOptions["onPermissionRequest"];
+    #elicitationHandler: PlurnkAcpClientOptions["onElicitationRequest"];
 
     readonly #boundSessions = new Map<string, TrackedSessionRecord>();
     readonly #observedCursors = new Map<string, string>();
@@ -456,6 +460,8 @@ export class PlurnkAcpClient {
         this.#cookieStore = options.cookieStore ?? new MemoryAcpCookieStore();
         this.#fetchImpl = options.fetch ?? globalThis.fetch.bind(globalThis);
         this.#wsConstructor = options.WebSocket ?? createRuntimeWebSocketConstructor();
+        this.#permissionHandler = options.onPermissionRequest;
+        this.#elicitationHandler = options.onElicitationRequest;
 
         if (options.onSessionUpdate !== undefined) this.#updateListeners.add(options.onSessionUpdate);
         if (options.onAuthStatusUpdate !== undefined) this.#authStatusListeners.add(options.onAuthStatusUpdate);
@@ -486,6 +492,14 @@ export class PlurnkAcpClient {
 
     get connected(): boolean {
         return this.#connection !== null && !this.#connection.signal.aborted && this.#initResponse !== null;
+    }
+
+    get closed(): Promise<void> {
+        return this.#connection?.closed ?? Promise.resolve();
+    }
+
+    get signal(): AbortSignal | undefined {
+        return this.#connection?.signal;
     }
 
     get initializeResponse(): InitializeResponse | null {
@@ -569,6 +583,18 @@ export class PlurnkAcpClient {
         };
     }
 
+    setPermissionHandler(handler: PlurnkAcpClientOptions["onPermissionRequest"] | undefined): void {
+        this.#permissionHandler = handler;
+    }
+
+    setElicitationHandler(handler: PlurnkAcpClientOptions["onElicitationRequest"] | undefined): void {
+        this.#elicitationHandler = handler;
+    }
+
+    untrackSession(sessionId: string): void {
+        this.#dropTrackedSession(sessionId);
+    }
+
     async #resolveHeaders(): Promise<Record<string, string>> {
         const dynamicHeaders = this.#options.getHeaders !== undefined ? await this.#options.getHeaders() : {};
         const dynamicToken = this.#options.getToken !== undefined ? await this.#options.getToken() : this.#options.token;
@@ -610,7 +636,7 @@ export class PlurnkAcpClient {
 
     #supportsElicitation(): boolean {
         return (
-            this.#options.onElicitationRequest !== undefined
+            this.#elicitationHandler !== undefined
             || this.#elicitationGateListeners.size > 0
             || this.#gateListeners.size > 0
         );
@@ -690,8 +716,8 @@ export class PlurnkAcpClient {
         });
 
         app.onRequest(methods.client.session.requestPermission, async (ctx): Promise<RequestPermissionResponse> => {
-            if (this.#options.onPermissionRequest !== undefined) {
-                return await this.#options.onPermissionRequest(ctx.params, ctx.signal);
+            if (this.#permissionHandler !== undefined) {
+                return await this.#permissionHandler(ctx.params, ctx.signal);
             }
             if (this.#permissionGateListeners.size === 0 && this.#gateListeners.size === 0) {
                 throw new Error("No permission gate handler registered on PlurnkAcpClient.");
@@ -721,8 +747,8 @@ export class PlurnkAcpClient {
         });
 
         app.onRequest(methods.client.elicitation.create, async (ctx): Promise<CreateElicitationResponse> => {
-            if (this.#options.onElicitationRequest !== undefined) {
-                return await this.#options.onElicitationRequest(ctx.params, ctx.signal);
+            if (this.#elicitationHandler !== undefined) {
+                return await this.#elicitationHandler(ctx.params, ctx.signal);
             }
             if (this.#elicitationGateListeners.size === 0 && this.#gateListeners.size === 0) {
                 throw new Error("No elicitation gate handler registered on PlurnkAcpClient.");
@@ -751,7 +777,7 @@ export class PlurnkAcpClient {
             return await gate.responsePromise;
         });
 
-        const stream = useWebSocket
+        const rawStream = useWebSocket
             ? createWebSocketStream(targetUrl, {
                   WebSocket: this.#wsConstructor,
                   headers: initialHeaders,
@@ -761,6 +787,9 @@ export class PlurnkAcpClient {
                   fetch: (input, init) => this.#fetchWithAuth(input, init),
                   cookieStore: this.#cookieStore,
               });
+        const stream = this.#options.streamWrapper !== undefined
+            ? this.#options.streamWrapper(rawStream)
+            : rawStream;
 
         const conn = app.connect(stream);
         activeConn = conn;
@@ -1021,11 +1050,11 @@ export class PlurnkAcpClient {
         params: PlurnkActionParams<K>,
         target?: AcpActionTargetParams,
     ): Promise<PlurnkActionResult<K>> {
-        const mergedParams = target !== undefined ? { ...target, ...params } : params;
         return await this.#withAutoReconnect((conn) =>
             conn.agent.request<PlurnkActionResult<K>>("_plurnk/action", {
+                ...(target !== undefined ? target : {}),
                 kind,
-                params: mergedParams,
+                params,
             }),
         );
     }
