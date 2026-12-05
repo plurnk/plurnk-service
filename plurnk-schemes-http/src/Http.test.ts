@@ -1202,7 +1202,7 @@ test("{§http-host-policy} byte path sends Plurnk's own identity, never a browse
     await withFetch(probe, async () => {
         await prepareRepresentation(new Http(), readStmt(urlTarget("https://api.example.com/d.json", "/d.json")), ctx);
     });
-    assert.match(ua, /^PlurnkBot\//u, "Plurnk says what it is");
+    assert.match(ua, /^Plurnk\//u, "Plurnk says what it is");
     assert.doesNotMatch(ua, /Mozilla|Chrome|Safari/u, "and never claims to be a browser");
 });
 

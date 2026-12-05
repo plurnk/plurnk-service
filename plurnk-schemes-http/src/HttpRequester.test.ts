@@ -145,7 +145,7 @@ test("{§http-lifecycle} READ: headers are threaded into the fetch", async () =>
     // Plurnk's own identity rides first when the model supplied no UA block.
     assert(Array.isArray(seenHeaders));
     assert.deepEqual(seenHeaders, [["User-Agent", seenHeaders[0][1]], ["Authorization", "Bearer T"], ["Accept", "application/json"]]);
-    assert.match(seenHeaders[0][1], /^PlurnkBot\//u);
+    assert.match(seenHeaders[0][1], /^Plurnk\//u);
 });
 
 test("{§http-manifest} HTTP rejects an invalid header name without reflecting header values", async () => {
