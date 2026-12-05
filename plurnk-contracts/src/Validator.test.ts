@@ -582,8 +582,13 @@ test("{§diagnostic-observation} Problems creates canonical typed occurrences", 
 test("{§diagnostic-observation} Problems recognizes validated failures without depending on producer exception classes", () => {
     const problem = Problems.create("fixture", "unavailable", 502, "The fixture is unavailable.", { retryable: false });
     const result = { status: 502, problem };
-    for (const error of [Object.assign(new Error(problem.detail), { problem }), Object.assign(new Error(problem.detail), { result })]) {
-        assert.equal(Problems.fromError(error), problem);
+    for (const error of [
+        Object.assign(new Error(problem.detail), { problem }),
+        Object.assign(new Error(problem.detail), { result }),
+        Object.assign(new Error(problem.detail), { code: -32000, data: { ...problem, problem } }),
+        Object.assign(new Error(problem.detail), { code: -32000, data: problem }),
+    ]) {
+        assert.deepEqual(Problems.fromError(error), problem);
     }
     for (const error of [
         null, "failure", new Error("unexpected"),
@@ -591,6 +596,9 @@ test("{§diagnostic-observation} Problems recognizes validated failures without 
         { result: { status: 502 } },
         { result: { status: 200, problem } },
         { result: { status: 500, problem }, problem },
+        { code: -32603, data: { detail: "internal error without problem fields" } },
+        { code: -32000, data: { problem: { status: 502 } } },
+        { code: -32000, data: "non-object" },
     ]) {
         assert.equal(Problems.fromError(error), null, "malformed carriers remain unrecognized failures");
     }

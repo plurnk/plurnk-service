@@ -78,6 +78,7 @@ export interface AcpThoughtMetadata {
 
 export interface AcpOperationMetadata {
     readonly id: number;
+    readonly workspaceId?: number;
     readonly sessionId: number;
     readonly sessionName: string;
     readonly coordinate: string;
@@ -99,6 +100,9 @@ export interface AcpOperationMetadata {
     readonly actorProfile?: ExteriorActorProfile;
     readonly actorProfiles?: readonly ExteriorActorProfile[];
     readonly actors?: readonly string[];
+    readonly inReplyTo?: string;
+    readonly repliedToMessageIds?: readonly string[];
+    readonly originMessageId?: string;
     readonly attrs?: Readonly<Record<string, unknown>>;
     readonly receipt?: Readonly<Record<string, unknown>>;
     readonly reasoning?: { readonly url: string; readonly mimeType: string };
