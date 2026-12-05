@@ -275,6 +275,54 @@ test(
             assert.deepEqual(msgCursorFrames, [], "projection: messages omits cursor_update on reconnect resume");
             assert.notEqual(messagesClient.latestCursorId("1#main"), cursorAfterTurn2);
 
+            // Unqualified sessionId resume seeds canonical latestCursorId and preserves _plurnk_cursor delta replay (#1658)
+            const unqualifiedTexts: string[] = [];
+            let unqualifiedReplays = 0;
+            const unqualSocketIdx = sockets.length;
+            const unqualifiedClient = new PlurnkAcpClient({
+                url: origin,
+                transport: "websocket",
+                WebSocket: TrackingWsCtor,
+                onSessionUpdate: ({ update }) => {
+                    if (
+                        (SessionUpdate.isAgentMessageChunk(update) || SessionUpdate.isUserMessageChunk(update)) &&
+                        ContentBlock.isText(update.content)
+                    ) {
+                        unqualifiedTexts.push(update.content.text);
+                    }
+                    if (SessionUpdate.isReplayComplete(update)) {
+                        unqualifiedReplays += 1;
+                    }
+                },
+            });
+            try {
+                const unqualEnsured = await unqualifiedClient.ensureSession({
+                    sessionId: "main",
+                    cwd: "/tmp/sdk-intg-ws",
+                    projection: "messages",
+                    replayFrom: { type: "start" },
+                    control: false,
+                });
+                assert.equal(unqualEnsured.sessionId, "1#main");
+                await waitFor(() => unqualifiedReplays === 1);
+                const canonicalCursor = unqualifiedClient.latestCursorId("1#main");
+                assert.match(canonicalCursor ?? "", /^after:[1-9]\d*\/[1-9]\d*\/[1-9]\d*$/u);
+                assert.equal(unqualifiedClient.latestCursorId("main"), canonicalCursor);
+                const unqualCountBeforeDrop = unqualifiedTexts.length;
+
+                sockets[unqualSocketIdx]?.close();
+                await waitFor(() => !unqualifiedClient.connected);
+                await unqualifiedClient.action("ping", {});
+                await waitFor(() => unqualifiedReplays === 2);
+                assert.equal(
+                    unqualifiedTexts.length,
+                    unqualCountBeforeDrop,
+                    "unqualified sessionId reconnect uses _plurnk_cursor delta replay without duplicating prior messages",
+                );
+            } finally {
+                unqualifiedClient.close();
+            }
+
             // Announce hibernation -> both Watch and ACP clients record hibernating payload
             daemon.announceHibernating({
                 idleSince: "2026-12-03T17:20:00.000Z",
