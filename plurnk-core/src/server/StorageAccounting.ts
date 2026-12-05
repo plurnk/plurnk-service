@@ -906,21 +906,30 @@ export default class StorageAccounting {
         }
     }
 
-    async #coalescedAutoReclaim(emergency: boolean): Promise<boolean> {
+    async #coalescedAutoReclaim(options: {
+        readonly bypassCooldown: boolean;
+        readonly aggressiveStreamTrim: boolean;
+        readonly workspaceId?: number;
+    }): Promise<boolean> {
         const retention = this.#retention();
         if (retention === null) return false;
+        const { bypassCooldown, aggressiveStreamTrim, workspaceId } = options;
         const now = Date.now();
-        if (!emergency && now - this.#lastAutoReclaimMs < AUTO_RECLAIM_COOLDOWN_MS) return false;
+        if (!bypassCooldown && now - this.#lastAutoReclaimMs < AUTO_RECLAIM_COOLDOWN_MS) return false;
         if (this.#inFlightReclaim !== null) {
             await this.#inFlightReclaim;
-            return true;
+            if (!aggressiveStreamTrim) return true;
+            while (this.#inFlightReclaim !== null) {
+                await this.#inFlightReclaim;
+            }
         }
-        this.#lastAutoReclaimMs = now;
+        this.#lastAutoReclaimMs = Date.now();
         const run = (async () => {
             await retention.run(Date.now(), {
                 forceVacuum: true,
                 waitForIdle: true,
-                aggressiveStreamTrim: emergency,
+                aggressiveStreamTrim,
+                ...(workspaceId === undefined ? {} : { workspaceId }),
                 onCollected: () => { this.#pendingContentCollection = false; },
             });
             this.#fsCache.clear();
@@ -988,7 +997,10 @@ export default class StorageAccounting {
             && pressured
             && (measured.freelistBytes > 0 || measured.walBytes > WAL_AUTO_RECLAIM_BYTES || this.#pendingContentCollection)
         ) {
-            const ran = await this.#coalescedAutoReclaim(exceeded || this.#pendingContentCollection);
+            const ran = await this.#coalescedAutoReclaim({
+                bypassCooldown: exceeded || this.#pendingContentCollection,
+                aggressiveStreamTrim: false,
+            });
             if (ran) {
                 measured = await this.#measure({ ...options, refresh: true });
             }
@@ -1078,8 +1090,13 @@ export default class StorageAccounting {
         }
 
         // Trigger one emergency auto-reclaim pass before refusing with 507.
+        const daemonExceeded = exceedsDaemon(measured.status);
         if (measured.freelistBytes > 0 || measured.walBytes > WAL_AUTO_RECLAIM_BYTES || this.#retention() !== null) {
-            await this.#coalescedAutoReclaim(true);
+            await this.#coalescedAutoReclaim({
+                bypassCooldown: true,
+                aggressiveStreamTrim: true,
+                ...(daemonExceeded || check.workspaceId === undefined ? {} : { workspaceId: check.workspaceId }),
+            });
             measured = await this.#measure({ workspaceId: check.workspaceId, refresh: true });
         }
         this.#maybeEmitChange(measured.status, false);

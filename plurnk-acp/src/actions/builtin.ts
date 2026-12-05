@@ -259,6 +259,7 @@ export const dispatchBuiltinAction = async (args: {
             result: await seam.storageStatus({
                 ...(workspaceId === undefined ? {} : { workspaceId }),
                 ...(typeof params.refresh === "boolean" ? { refresh: params.refresh } : {}),
+                readOnly: true,
             }),
         };
     }
