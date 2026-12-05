@@ -240,16 +240,24 @@ export const serveHttpExchange = async (args: {
     const controller = new AbortController();
     const exchange: ActiveHttpExchange = { controller, res };
     activeExchanges.add(exchange);
+    const socket = req.socket;
     const onAbort = (): void => {
         if (!controller.signal.aborted) {
             controller.abort(new Error("HTTP client disconnected"));
         }
     };
-    req.once("aborted", onAbort);
-    res.once("close", () => {
+    const onResponseClose = (): void => {
         activeExchanges.delete(exchange);
         if (!res.writableEnded) onAbort();
-    });
+    };
+    req.once("aborted", onAbort);
+    res.once("close", onResponseClose);
+    socket.once("end", onAbort);
+    socket.once("close", onAbort);
+    socket.once("error", onAbort);
+    if (socket.destroyed || socket.readableEnded) {
+        onAbort();
+    }
 
     try {
         const headers = new Headers();
@@ -280,6 +288,10 @@ export const serveHttpExchange = async (args: {
         await writeWebResponse(req, res, response, controller.signal);
     } finally {
         req.off("aborted", onAbort);
+        res.off("close", onResponseClose);
+        socket.off("end", onAbort);
+        socket.off("close", onAbort);
+        socket.off("error", onAbort);
         activeExchanges.delete(exchange);
     }
 };

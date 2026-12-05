@@ -1,4 +1,8 @@
 import assert from "node:assert/strict";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { once } from "node:events";
+import { createServer } from "node:http";
+import { createConnection, type AddressInfo } from "node:net";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import {
@@ -27,6 +31,8 @@ import {
     MCP_TASKS_EXTENSION_ID,
 } from "./protocol.ts";
 import { httpServer } from "../test/definitions.ts";
+import type { McpRequestContext } from "./server/EventBus.ts";
+import { readRequestBody, serveHttpExchange, type ActiveHttpExchange } from "./server/HttpExchange.ts";
 
 const floor = {
     PLURNK_MCP_CONNECT_TIMEOUT_MS: "30000",
@@ -435,6 +441,72 @@ test("{§mcp-transports} HTTP progress and stream cancellation settle the same r
         false,
         "Streamable HTTP cancellation closes the request instead of posting a cancellation notification",
     );
+});
+
+test("{§mcp-transports} {§mcp-http-server} half-closed client TCP FIN aborts in-flight Streamable HTTP exchanges", { timeout: 5_000 }, async (t) => {
+    const dispatched = Promise.withResolvers<void>();
+    const exchangeAborted = Promise.withResolvers<void>();
+    const activeExchanges = new Set<ActiveHttpExchange>();
+    const requestContext = new AsyncLocalStorage<McpRequestContext>();
+
+    const server = createServer((req, res) => {
+        assert.equal(req.socket.allowHalfOpen, true);
+        void (async () => {
+            const bodyBuffer = await readRequestBody(req);
+            await serveHttpExchange({
+                activeExchanges,
+                requestContext,
+                req,
+                res,
+                url: new URL(req.url ?? "/mcp", "http://127.0.0.1"),
+                method: req.method ?? "POST",
+                bodyBuffer,
+                target: { workspaceId: 1, sessionId: 1, runtimeSessionId: 1, isModelSession: false },
+                subject: null,
+                dispatch: async (webRequest) => {
+                    dispatched.resolve();
+                    if (webRequest.signal.aborted) {
+                        exchangeAborted.resolve();
+                    } else {
+                        webRequest.signal.addEventListener("abort", () => exchangeAborted.resolve(), { once: true });
+                    }
+                    await exchangeAborted.promise;
+                    return new Response(null, { status: 499 });
+                },
+            });
+        })().catch(() => res.destroy());
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const { port } = server.address() as AddressInfo;
+    t.after(async () => {
+        server.closeAllConnections();
+        await new Promise<void>((resolve, reject) => server.close((err) => err ? reject(err) : resolve()));
+    });
+
+    const payload = JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "wait", arguments: {} },
+    });
+    const clientSocket = createConnection({ host: "127.0.0.1", port });
+    t.after(() => clientSocket.destroy());
+    await once(clientSocket, "connect");
+    clientSocket.write(
+        `POST /mcp HTTP/1.1\r\n` +
+        `Host: 127.0.0.1:${port}\r\n` +
+        `Content-Type: application/json\r\n` +
+        `Accept: application/json, text/event-stream\r\n` +
+        `MCP-Protocol-Version: ${MCP_PROTOCOL_VERSION}\r\n` +
+        `Content-Length: ${Buffer.byteLength(payload)}\r\n\r\n` +
+        payload,
+    );
+
+    await dispatched.promise;
+    // Send clean half-close TCP FIN while keeping the client read side open (no RST).
+    clientSocket.end();
+    await exchangeAborted.promise;
 });
 
 test("{§mcp-authority} Streamable HTTP retries MRTR with a fresh ID and exact private continuation state", async (t) => {
