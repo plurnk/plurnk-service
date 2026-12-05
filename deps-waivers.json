@@ -13,12 +13,14 @@
     },
     "ownerVeto": [
         "@agentclientprotocol/sdk",
+        "@earendil-works/pi-ai",
         "@modelcontextprotocol/client",
         "@modelcontextprotocol/core",
         "@modelcontextprotocol/server"
     ],
     "watchedFamilies": [
         "@agentclientprotocol/",
+        "@earendil-works/",
         "@modelcontextprotocol/"
     ],
     "watched": [
@@ -33,6 +35,18 @@
             "verifiedAt": "2026-12-03",
             "budgetDays": 14,
             "why": "ACP v2 draft; wire protocol and TypeScript SDK surface may change in any release"
+        },
+        {
+            "name": "@earendil-works/pi-ai",
+            "workspaces": [
+                "plurnk-providers"
+            ],
+            "requirement": "exact",
+            "resolved": "1.8.0",
+            "verifiedLatest": "1.8.0",
+            "verifiedAt": "2026-12-04",
+            "budgetDays": 14,
+            "why": "rapid-cadence multi-provider LLM substrate with no shipped changelog; pinned exact across plurnk-providers"
         },
         {
             "name": "@modelcontextprotocol/client",
