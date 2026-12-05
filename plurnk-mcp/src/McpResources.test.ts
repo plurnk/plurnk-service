@@ -22,6 +22,7 @@ const interactionFixture = fileURLToPath(new URL("../test/fixtures/interaction-s
 const env = {
     PLURNK_MCP_CONNECT_TIMEOUT_MS: "30000",
     PLURNK_MCP_REQUEST_TIMEOUT_MS: "30000", PLURNK_MCP_RETRY_FLOOR_MS: "250", PLURNK_MCP_RETRY_CEILING_MS: "5000",
+    PLURNK_MCP_MAX_RESPONSE_BYTES: "67108864",
 };
 const retainWorkspace = (): (() => void) => () => undefined;
 

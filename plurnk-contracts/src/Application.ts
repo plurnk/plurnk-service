@@ -41,6 +41,8 @@ export type McpWorkspaceTransport = typeof MCP_WORKSPACE_TRANSPORTS[number];
 export interface ApplicationMcpPolicy {
     readonly workspaceTransports: readonly McpWorkspaceTransport[];
     readonly publicOnly: boolean;
+    readonly httpsOnly?: boolean;
+    readonly hosts?: readonly string[] | null;
 }
 
 /** {§skills-module} Admitted workspace skill source kinds. */

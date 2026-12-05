@@ -33,6 +33,9 @@ import {
     SERVER_NAME,
     configuredDefinitions,
     connectTimeoutMs,
+    httpsOnly,
+    maxResponseBytes,
+    mcpHosts,
     mcpPolicy,
     publicOnly,
     retryDelayMs,
@@ -186,7 +189,13 @@ export default class Module implements DaemonModule<SetupSeam> {
             if (!(cause instanceof ConfigurationError)) throw cause;
             contained.push({ key: cause.key, message: cause.message });
         }
-        for (const check of [() => workspaceTransports(environ), () => publicOnly(environ)]) {
+        for (const check of [
+            () => workspaceTransports(environ),
+            () => publicOnly(environ),
+            () => httpsOnly(environ),
+            () => maxResponseBytes(environ),
+            () => mcpHosts(environ),
+        ]) {
             try {
                 check();
             } catch (cause) {
@@ -260,7 +269,7 @@ export default class Module implements DaemonModule<SetupSeam> {
                 try {
                     return mcpPolicy(this.#env);
                 } catch {
-                    return { workspaceTransports: [], publicOnly: true };
+                    return { workspaceTransports: [], publicOnly: true, httpsOnly: true, hosts: [] };
                 }
             },
         });
@@ -678,12 +687,18 @@ export default class Module implements DaemonModule<SetupSeam> {
                 await assertWorkspaceDefinitionPolicy(this.#env, alias, definition);
             }
             let enforcePublicOnly = false;
+            let enforceHttpsOnly = false;
+            let allowedHosts: readonly string[] | null = null;
             if (!operatorScoped) {
                 try {
                     enforcePublicOnly = publicOnly(this.#env);
+                    enforceHttpsOnly = httpsOnly(this.#env);
+                    allowedHosts = mcpHosts(this.#env);
                 } catch (cause) {
                     if (!(cause instanceof ConfigurationError)) throw cause;
                     enforcePublicOnly = true;
+                    enforceHttpsOnly = true;
+                    allowedHosts = [];
                 }
             }
             let serverBinding: ServerBinding;
@@ -720,6 +735,8 @@ export default class Module implements DaemonModule<SetupSeam> {
                 ...(grant === undefined ? {} : { oauthGrant: grant }),
                 ...(cwd === undefined ? {} : { cwd }),
                 ...(enforcePublicOnly ? { publicOnly: true } : {}),
+                ...(enforceHttpsOnly ? { httpsOnly: true } : {}),
+                ...(allowedHosts === null ? {} : { allowedHosts }),
                 resident: serverBinding.resident,
                 sample: (params, reqSignal) => this.#openWork.sample({
                     server: alias,

@@ -17,7 +17,15 @@ import { harness, httpHandler, rejectsManagementProblem } from "../test/module-h
 import ServerConnection from "./client.ts";
 import SecretStore from "./secretStore.ts";
 import { OWNER } from "./attachment.ts";
-import { mcpPolicy, publicOnly, validateConfiguration, workspaceTransports } from "./config.ts";
+import {
+    httpsOnly,
+    maxResponseBytes,
+    mcpHosts,
+    mcpPolicy,
+    publicOnly,
+    validateConfiguration,
+    workspaceTransports,
+} from "./config.ts";
 
 const floor = {
     PLURNK_MCP_ENABLED: "1",
@@ -30,6 +38,8 @@ const floor = {
     PLURNK_MCP_ALLOW_ORIGIN: "*",
     PLURNK_MCP_WORKSPACE_TRANSPORTS: "stdio,streamable-http",
     PLURNK_MCP_PUBLIC_ONLY: "0",
+    PLURNK_MCP_HTTPS_ONLY: "0",
+    PLURNK_MCP_MAX_RESPONSE_BYTES: "67108864",
 };
 
 test("{§mcp-configuration} workspaceTransports, publicOnly, and mcpPolicy parse and validate operator confinement controls", () => {
@@ -38,11 +48,29 @@ test("{§mcp-configuration} workspaceTransports, publicOnly, and mcpPolicy parse
         workspaceTransports: ["stdio", "streamable-http"],
         publicOnly: false,
     });
+    assert.deepEqual(
+        mcpPolicy({ ...floor, PLURNK_MCP_HTTPS_ONLY: "1", PLURNK_MCP_HOSTS: '["api.example.com"]' }),
+        {
+            workspaceTransports: ["stdio", "streamable-http"],
+            publicOnly: false,
+            httpsOnly: true,
+            hosts: ["api.example.com"],
+        },
+    );
     assert.deepEqual(workspaceTransports({ ...floor, PLURNK_MCP_WORKSPACE_TRANSPORTS: "" }), []);
     assert.deepEqual(workspaceTransports({ ...floor, PLURNK_MCP_WORKSPACE_TRANSPORTS: "streamable-http" }), ["streamable-http"]);
     assert.deepEqual(workspaceTransports({ ...floor, PLURNK_MCP_WORKSPACE_TRANSPORTS: "stdio, streamable-http, stdio" }), ["stdio", "streamable-http"]);
     assert.equal(publicOnly({ ...floor, PLURNK_MCP_PUBLIC_ONLY: "1" }), true);
     assert.equal(publicOnly({ ...floor, PLURNK_MCP_PUBLIC_ONLY: "0" }), false);
+    assert.equal(httpsOnly({ ...floor, PLURNK_MCP_HTTPS_ONLY: "1" }), true);
+    assert.equal(httpsOnly({ ...floor, PLURNK_MCP_HTTPS_ONLY: "0" }), false);
+    assert.equal(maxResponseBytes({ ...floor, PLURNK_MCP_MAX_RESPONSE_BYTES: "-1" }), -1);
+    assert.equal(maxResponseBytes({ ...floor, PLURNK_MCP_MAX_RESPONSE_BYTES: "4096" }), 4096);
+    assert.equal(mcpHosts(floor), null);
+    assert.deepEqual(mcpHosts({ ...floor, PLURNK_MCP_HOSTS: '["api.example.com", "*.mcp.example.org"]' }), [
+        "api.example.com",
+        "*.mcp.example.org",
+    ]);
 
     assert.throws(
         () => workspaceTransports({ ...floor, PLURNK_MCP_WORKSPACE_TRANSPORTS: "sse" }),
@@ -51,6 +79,18 @@ test("{§mcp-configuration} workspaceTransports, publicOnly, and mcpPolicy parse
     assert.throws(
         () => publicOnly({ ...floor, PLURNK_MCP_PUBLIC_ONLY: "yes" }),
         (error: unknown) => error instanceof ConfigurationError && error.key === "PLURNK_MCP_PUBLIC_ONLY",
+    );
+    assert.throws(
+        () => httpsOnly({ ...floor, PLURNK_MCP_HTTPS_ONLY: "true" }),
+        (error: unknown) => error instanceof ConfigurationError && error.key === "PLURNK_MCP_HTTPS_ONLY",
+    );
+    assert.throws(
+        () => maxResponseBytes({ ...floor, PLURNK_MCP_MAX_RESPONSE_BYTES: "0" }),
+        (error: unknown) => error instanceof ConfigurationError && error.key === "PLURNK_MCP_MAX_RESPONSE_BYTES",
+    );
+    assert.throws(
+        () => mcpHosts({ ...floor, PLURNK_MCP_HOSTS: "not-json" }),
+        (error: unknown) => error instanceof ConfigurationError && error.key === "PLURNK_MCP_HOSTS",
     );
     assert.throws(
         () => validateConfiguration({ ...floor, PLURNK_MCP_WORKSPACE_TRANSPORTS: "bogus" }),
@@ -344,6 +384,8 @@ test("{§mcp-configuration} {§module-contract} invalid confinement knobs are co
             assert.deepEqual(h.adapter().policy?.(), {
                 workspaceTransports: [],
                 publicOnly: true,
+                httpsOnly: true,
+                hosts: [],
             });
             await rejectsManagementProblem(
                 () => h.adapter().admit({ alias: "x", type: "streamable-http", url: "https://93.184.216.34/mcp" }, h.identity(1)),
@@ -711,5 +753,76 @@ test("{§mcp-secrets} {§mcp-module} {§mcp-configuration} per-server encrypted 
     } finally {
         if (h.snapshots.has(1)) await h.teardown(1);
         await h.module.stop();
+    }
+});
+
+test("{§mcp-configuration} {§mcp-module} PLURNK_MCP_HTTPS_ONLY, PLURNK_MCP_HOSTS, and PLURNK_MCP_MAX_RESPONSE_BYTES enforce structured 403/413 boundaries while exempting operator host definitions", async (t) => {
+    const served = await serveMcpHttp(t, httpHandler());
+
+    // 1. HTTPS_ONLY=1 refuses workspace http:// additions with 403 mcp-url-forbidden while operator host definition stays active.
+    const hHttps = harness({
+        PLURNK_MCP_HTTPS_ONLY: "1",
+        PLURNK_MCP_opshttp: JSON.stringify(httpServer("opshttp", served.url)),
+    });
+    try {
+        await hHttps.setup();
+        await hHttps.adapter().available({ workspaceId: 1 });
+        await rejectsManagementProblem(
+            () => hHttps.adapter().admit({ alias: "plainws", ...httpServer("plainws", served.url) }, { workspaceId: 1 }, "action"),
+            "mcp-url-forbidden",
+            403,
+        );
+        const hostPrep = await hHttps.lane(
+            1,
+            new Map([["opshttp", httpServer("opshttp", served.url)]]),
+            { failure: "publish-unavailable", origins: new Map([["opshttp", "host"]]) },
+        );
+        assert.equal(hostPrep.outcomes.get("opshttp")?.state, "active");
+    } finally {
+        if (hHttps.snapshots.has(1)) await hHttps.teardown(1);
+        await hHttps.module.stop();
+    }
+
+    // 2. PLURNK_MCP_HOSTS refuses unlisted hosts with 403 mcp-host-forbidden and admits matching hosts.
+    const hHosts = harness({
+        PLURNK_MCP_HOSTS: '["allowed.example.com"]',
+    });
+    try {
+        await hHosts.setup();
+        await rejectsManagementProblem(
+            () => hHosts.adapter().admit({ alias: "blocked", ...httpServer("blocked", served.url) }, { workspaceId: 1 }, "action"),
+            "mcp-host-forbidden",
+            403,
+        );
+        const admitted = await hHosts.adapter().admit(
+            { alias: "okhost", ...httpServer("okhost", "https://allowed.example.com/mcp") },
+            { workspaceId: 1 },
+            "action",
+        );
+        assert.ok(admitted);
+    } finally {
+        await hHosts.module.stop();
+    }
+
+    // 3. PLURNK_MCP_MAX_RESPONSE_BYTES isolates oversized HTTP responses with 413 response-too-large.
+    const hTiny = harness({
+        PLURNK_MCP_MAX_RESPONSE_BYTES: "8",
+    });
+    try {
+        await hTiny.setup();
+        const prep = await hTiny.lane(
+            1,
+            new Map([["oversized", httpServer("oversized", served.url)]]),
+            { failure: "publish-unavailable", origins: new Map([["oversized", "workspace"]]) },
+        );
+        const outcome = prep.outcomes.get("oversized");
+        assert.equal(outcome?.state, "unavailable");
+        if (outcome?.state === "unavailable") {
+            assert.equal(outcome.problem.status, 413);
+            assert.match(outcome.problem.type, /response-too-large$/u);
+        }
+    } finally {
+        if (hTiny.snapshots.has(1)) await hTiny.teardown(1);
+        await hTiny.module.stop();
     }
 });

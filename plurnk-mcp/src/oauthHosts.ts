@@ -8,7 +8,7 @@ import type { ModuleSetupSeam } from "@plurnk/plurnk-modules";
 import { ConfigurationError } from "@plurnk/plurnk-meta";
 import type ServerConnection from "./client.ts";
 import type * as ClientRuntimeModule from "./client-runtime.ts";
-import { publicOnly } from "./config.ts";
+import { httpsOnly, mcpHosts, publicOnly } from "./config.ts";
 import type GrantStore from "./grantStore.ts";
 import type { GrantScope, StoredGrantEntry } from "./grantStore.ts";
 import type SecretStore from "./secretStore.ts";
@@ -140,12 +140,18 @@ export const createServiceContinuationHost = (args: {
             await assertWorkspaceDefinitionPolicy(args.env, alias, definition);
         }
         let enforcePublicOnly = false;
+        let enforceHttpsOnly = false;
+        let allowedHosts: readonly string[] | null = null;
         if (!operatorScoped) {
             try {
                 enforcePublicOnly = publicOnly(args.env);
+                enforceHttpsOnly = httpsOnly(args.env);
+                allowedHosts = mcpHosts(args.env);
             } catch (cause) {
                 if (!(cause instanceof ConfigurationError)) throw cause;
                 enforcePublicOnly = true;
+                enforceHttpsOnly = true;
+                allowedHosts = [];
             }
         }
         const rt = await args.loadClientRuntime();
@@ -173,6 +179,8 @@ export const createServiceContinuationHost = (args: {
             environment: serviceLaunchEnv,
             expansionEnv: serviceExpansionEnv,
             ...(enforcePublicOnly ? { publicOnly: true } : {}),
+            ...(enforceHttpsOnly ? { httpsOnly: true } : {}),
+            ...(allowedHosts === null ? {} : { allowedHosts }),
         });
         args.connections.add(connection);
         return connection;

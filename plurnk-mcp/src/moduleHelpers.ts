@@ -7,12 +7,15 @@ import type {
     McpServerDefinition,
 } from "@plurnk/plurnk-contracts";
 import type { ModuleSetupSeam } from "@plurnk/plurnk-modules";
-import { ConfigurationError, isPublicUrl } from "@plurnk/plurnk-meta";
+import { ConfigurationError, isPublicUrl, matchesHostPatterns } from "@plurnk/plurnk-meta";
 import type ServerConnection from "./client.ts";
 import type * as ClientRuntimeModule from "./client-runtime.ts";
 import {
     configuredDefinitions,
     connectTimeoutMs,
+    httpsOnly,
+    maxResponseBytes,
+    mcpHosts,
     mcpPolicy,
     serviceDefinitions,
     workspaceTransports,
@@ -47,6 +50,7 @@ export const discoverRegistryCandidates = async (
             ...(query.cursor !== undefined ? { cursor: query.cursor } : {}),
             limit: effectiveLimit,
             timeoutMs: connectTimeoutMs(env),
+            maxBytes: maxResponseBytes(env),
         });
     } catch (cause) {
         throw actionError("discover-failed", 502, cause instanceof RegistryError ? cause.message : `The MCP Registry search${term ? ` for '${term}'` : ""} failed.`, {
@@ -54,15 +58,26 @@ export const discoverRegistryCandidates = async (
         }, cause);
     }
     let allowed: readonly string[];
+    let requireHttps = false;
+    let allowedHosts: readonly string[] | null = null;
     try {
         allowed = workspaceTransports(env);
+        requireHttps = httpsOnly(env);
+        allowedHosts = mcpHosts(env);
     } catch (cause) {
         if (!(cause instanceof ConfigurationError)) throw cause;
         allowed = [];
     }
     const candidates = page.servers
         .flatMap(registryEntries)
-        .filter((found) => allowed.includes(found.entry.type))
+        .filter((found) => {
+            if (!allowed.includes(found.entry.type)) return false;
+            if (found.entry.type === "streamable-http") {
+                if (requireHttps && !found.entry.url.startsWith("https://")) return false;
+                if (!matchesHostPatterns(found.entry.url, allowedHosts)) return false;
+            }
+            return true;
+        })
         .map((found): FunctionalityCandidate => ({
             alias: found.alias,
             summary: found.summary,
@@ -110,7 +125,7 @@ export const assertWorkspaceDefinitionPolicy = async (
             },
         );
     }
-    if (definition.type === "streamable-http" && policy.publicOnly) {
+    if (definition.type === "streamable-http") {
         const urls: string[] = [definition.url];
         const auth = definition.authorization;
         if (auth?.type === "oauth" || auth?.type === "client-credentials") {
@@ -119,8 +134,42 @@ export const assertWorkspaceDefinitionPolicy = async (
         if (auth?.type === "oauth" && "clientMetadataUrl" in auth && auth.clientMetadataUrl !== undefined) {
             urls.push(auth.clientMetadataUrl);
         }
+        const permittedProtocols = policy.httpsOnly === true ? ["https:"] : ["http:", "https:"];
         for (const candidateUrl of urls) {
-            if (!(await isPublicUrl(candidateUrl))) {
+            if (policy.httpsOnly === true) {
+                let protocol = "";
+                try {
+                    protocol = new URL(candidateUrl).protocol;
+                } catch {
+                    protocol = "";
+                }
+                if (protocol !== "https:") {
+                    throw actionError(
+                        "mcp-url-forbidden",
+                        403,
+                        `MCP server '${alias}' uses plain HTTP forbidden by operator policy.`,
+                        {
+                            server: alias,
+                            url: candidateUrl,
+                            recovery: "Use an https:// URL.",
+                            retryable: false,
+                        },
+                    );
+                }
+            }
+            if (policy.hosts !== undefined && policy.hosts !== null && !matchesHostPatterns(candidateUrl, policy.hosts)) {
+                throw actionError(
+                    "mcp-host-forbidden",
+                    403,
+                    `MCP server '${alias}' targets a host outside the operator's MCP host policy.`,
+                    {
+                        server: alias,
+                        url: candidateUrl,
+                        retryable: false,
+                    },
+                );
+            }
+            if (policy.publicOnly && !(await isPublicUrl(candidateUrl, { protocols: permittedProtocols }))) {
                 throw actionError(
                     "mcp-url-forbidden",
                     403,
@@ -128,7 +177,7 @@ export const assertWorkspaceDefinitionPolicy = async (
                     {
                         server: alias,
                         url: candidateUrl,
-                        recovery: "Use a public http(s):// URL.",
+                        recovery: policy.httpsOnly === true ? "Use a public https:// URL." : "Use a public http(s):// URL.",
                         retryable: false,
                     },
                 );

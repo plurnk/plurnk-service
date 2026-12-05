@@ -24,9 +24,20 @@ import type {
     SchemeResult,
 } from "@plurnk/plurnk-schemes";
 import { NetworkAddress, Results } from "@plurnk/plurnk-schemes";
-import { isPublicUrl, syncAmbientHttp } from "@plurnk/plurnk-meta";
+import {
+    GuardBlockedError,
+    isPublicUrl,
+    outboundWebSocket,
+} from "@plurnk/plurnk-meta";
 import { HostPolicy } from "./Guard.ts";
-import { httpPublicOnly, httpSchemesEnabled } from "./HttpShared.ts";
+import {
+    httpHttpsOnly,
+    httpMaxConcurrent,
+    httpMaxResponseBytes,
+    httpPublicOnly,
+    httpSchemesEnabled,
+    requirePositiveIntegerEnv,
+} from "./HttpShared.ts";
 
 // The inbound-frame channel - every message the origin pushes streams here.
 const MESSAGES = "messages";
@@ -39,6 +50,7 @@ interface SocketEvent {
     readonly code?: number;
     readonly reason?: string;
     readonly message?: string;
+    readonly error?: unknown;
 }
 interface Socket {
     readonly readyState: number;
@@ -70,14 +82,13 @@ type OpenSocket = { ok: true; address: NetworkAddress; socket: Socket } | { ok: 
 const SOCKET_OPEN = 1;
 const SOCKET_CLOSE_NORMAL = 1000;
 const SOCKET_CLOSE_UNSUPPORTED_DATA = 4003;
+const SOCKET_CLOSE_MESSAGE_TOO_BIG = 4009;
 const SOCKET_CLOSE_INTERNAL_ERROR = 4011;
 
 // Default: the runtime's global WebSocket (tests always inject, so this path is
 // runtime-only). Fail-hard if the runtime lacks it.
-const connectGlobal: SocketFactory = (url) => {
-    syncAmbientHttp();
-    return new WebSocket(url);
-};
+const connectGlobal: SocketFactory = (url) =>
+    outboundWebSocket(url, { publicOnly: httpPublicOnly() });
 
 export default class Ws implements SchemeHandler {
     static manifest: SchemeManifest = {
@@ -137,6 +148,20 @@ export default class Ws implements SchemeHandler {
         if (existing !== undefined) {
             return existing.opened ? { status: 200, connectionState: existing.state } : existing.acquisition;
         }
+        const maxConcurrent = httpMaxConcurrent();
+        if (maxConcurrent > 0 && this.#sockets.size >= maxConcurrent) {
+            return Ws.#bad(
+                429,
+                "concurrency-limit",
+                `Maximum concurrent WebSocket connections (${maxConcurrent}) reached.`,
+                {
+                    target: url,
+                    maximumConcurrent: maxConcurrent,
+                    stage: "connection",
+                    retryable: true,
+                },
+            );
+        }
         const done = Promise.withResolvers<void>();
         const shared = Promise.withResolvers<RepresentationPreparationResult>();
         const owner: SocketOwner = {
@@ -185,12 +210,29 @@ export default class Ws implements SchemeHandler {
                 }
                 owner.socket = socket;
                 owner.state = "connecting";
+                const handshakeTimeoutMs = requirePositiveIntegerEnv("PLURNK_SCHEMES_HTTP_FETCH_TIMEOUT_MS");
+                const handshakeSignal = AbortSignal.timeout(handshakeTimeoutMs);
 
                 const acquisition = Promise.withResolvers<PassthroughResult>();
                 let messages = 0;
                 let settlement: Promise<void> | null = null;
                 let frameFailure: { result: PassthroughResult & ChannelProducerResult; summary: string } | null = null;
                 const pending = new Set<Promise<void>>();
+                const onHandshakeTimeout = (): void => {
+                    if (owner.state !== "connecting" || settled) return;
+                    const detail = `The WebSocket connection to ${url} timed out after ${handshakeTimeoutMs}ms.`;
+                    const result = Ws.#bad(502, "connection-timeout", detail, {
+                        target: url,
+                        timeoutMs: handshakeTimeoutMs,
+                        stage: "connection",
+                        retryable: true,
+                    });
+                    void settle(result, detail, {
+                        code: SOCKET_CLOSE_INTERNAL_ERROR,
+                        reason: "handshake timeout",
+                    }).catch(reportCleanupFailure);
+                };
+                handshakeSignal.addEventListener("abort", onHandshakeTimeout, { once: true });
                 const settle = (
                     terminal: PassthroughResult & ChannelProducerResult,
                     summary: string | (() => string),
@@ -200,6 +242,7 @@ export default class Ws implements SchemeHandler {
                     if (settled) return settlement ?? Promise.resolve();
                     settled = true;
                     owner.state = "settling";
+                    handshakeSignal.removeEventListener("abort", onHandshakeTimeout);
                     subscription.removeEventListener("abort", onAbort);
                     settlement = (async () => {
                         const errors: unknown[] = [];
@@ -272,6 +315,7 @@ export default class Ws implements SchemeHandler {
                 let persistenceTail: Promise<void> = Promise.resolve();
                 socket.addEventListener("open", () => {
                     if (owner.state !== "connecting") return;
+                    handshakeSignal.removeEventListener("abort", onHandshakeTimeout);
                     nativeOpened = true;
                     activation = track((async () => {
                         try {
@@ -338,6 +382,30 @@ export default class Ws implements SchemeHandler {
                             ).catch(reportCleanupFailure);
                             return;
                         }
+                        const maxFrameBytes = httpMaxResponseBytes();
+                        const observedBytes = Buffer.byteLength(data, "utf8");
+                        if (maxFrameBytes > 0 && observedBytes > maxFrameBytes) {
+                            const detail = `The received WebSocket frame (${observedBytes} bytes) exceeded the ${maxFrameBytes}-byte limit.`;
+                            const result = Ws.#bad(
+                                413,
+                                "frame-too-large",
+                                detail,
+                                {
+                                    target: url,
+                                    maximumBytes: maxFrameBytes,
+                                    observedBytes,
+                                    stage: "materialization",
+                                    retryable: false,
+                                },
+                            );
+                            frameFailure = { result, summary: detail };
+                            void settle(
+                                result,
+                                detail,
+                                { code: SOCKET_CLOSE_MESSAGE_TOO_BIG, reason: "message too big" },
+                            ).catch(reportCleanupFailure);
+                            return;
+                        }
                         try {
                             await subscription.notifyChunk(MESSAGES, data, "text/plain");
                             messages += 1;
@@ -367,6 +435,17 @@ export default class Ws implements SchemeHandler {
                     void track(persistence);
                 });
                 socket.addEventListener("error", (event) => {
+                    const errCause = event.error instanceof Error ? (event.error.cause ?? event.error) : event.error;
+                    if (errCause instanceof GuardBlockedError) {
+                        const detail = `${new URL(url).hostname} resolves to a non-public address outside operator policy.`;
+                        const result = Ws.#bad(403, "url-not-public", detail, {
+                            target: url,
+                            stage: "connection",
+                            retryable: false,
+                        });
+                        void settle(result, detail).catch(reportCleanupFailure);
+                        return;
+                    }
                     console.error("WebSocket transport failed", { url, message: event.message });
                     const detail = `The WebSocket connection to ${url} failed.`;
                     const result = Ws.#bad(502, "connection-failed", detail, {
@@ -659,6 +738,14 @@ export default class Ws implements SchemeHandler {
             return Ws.#bad(400, "bad-target", "WebSocket operations require a ws(s):// URL target.", {
                 stage: "target-validation",
                 recovery: "Provide a ws(s):// URL target.",
+                retryable: false,
+            });
+        }
+        if (httpHttpsOnly() && address.scheme !== "wss") {
+            return Ws.#bad(403, "scheme-not-permitted", "Plain ws:// is disabled by operator policy; use a wss:// URL.", {
+                target: address.url,
+                stage: "target-validation",
+                recovery: "Use a wss:// URL.",
                 retryable: false,
             });
         }

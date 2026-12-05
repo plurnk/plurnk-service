@@ -9,7 +9,7 @@ import {
     type McpWorkspaceTransport,
     type Notice,
 } from "@plurnk/plurnk-contracts";
-import { ConfigurationError, Knob, ResourceEnvironment } from "@plurnk/plurnk-meta";
+import { ConfigurationError, Knob, ResourceEnvironment, parseHostPatterns } from "@plurnk/plurnk-meta";
 import { readDefinition } from "./definition.ts";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -25,6 +25,9 @@ const CONTROLS = [
     "ALLOW_ORIGIN",
     "WORKSPACE_TRANSPORTS",
     "PUBLIC_ONLY",
+    "HTTPS_ONLY",
+    "MAX_RESPONSE_BYTES",
+    "HOSTS",
 ];
 export const SERVER_NAME = /^[a-z][a-z0-9_-]*$/;
 const ENV_REFERENCE = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}/gu;
@@ -268,14 +271,37 @@ export const workspaceTransports = (environ: NodeJS.ProcessEnv = process.env): r
     return [...seen];
 };
 
-// {§mcp-configuration} — public-address SSRF guard for non-operator HTTP MCP endpoints and OAuth hops.
+// {§mcp-configuration} — public-address SSRF, TLS, host allowlist, and response-size guards.
 export const publicOnly = (environ: NodeJS.ProcessEnv = process.env): boolean =>
     Knob.flag("PLURNK_MCP_PUBLIC_ONLY", environ);
 
-export const mcpPolicy = (environ: NodeJS.ProcessEnv = process.env): ApplicationMcpPolicy => ({
-    workspaceTransports: workspaceTransports(environ),
-    publicOnly: publicOnly(environ),
-});
+export const httpsOnly = (environ: NodeJS.ProcessEnv = process.env): boolean =>
+    Knob.flag("PLURNK_MCP_HTTPS_ONLY", environ);
+
+export const maxResponseBytes = (environ: NodeJS.ProcessEnv = process.env): number => {
+    const value = Knob.integer("PLURNK_MCP_MAX_RESPONSE_BYTES", -1, environ);
+    if (value === 0) {
+        throw new ConfigurationError(
+            "PLURNK_MCP_MAX_RESPONSE_BYTES",
+            "PLURNK_MCP_MAX_RESPONSE_BYTES must be -1 (unbounded) or a positive integer; got 0.",
+        );
+    }
+    return value;
+};
+
+export const mcpHosts = (environ: NodeJS.ProcessEnv = process.env): readonly string[] | null =>
+    parseHostPatterns(environ.PLURNK_MCP_HOSTS, "PLURNK_MCP_HOSTS");
+
+export const mcpPolicy = (environ: NodeJS.ProcessEnv = process.env): ApplicationMcpPolicy => {
+    const requireHttps = httpsOnly(environ);
+    const hosts = mcpHosts(environ);
+    return {
+        workspaceTransports: workspaceTransports(environ),
+        publicOnly: publicOnly(environ),
+        ...(requireHttps ? { httpsOnly: true } : {}),
+        ...(hosts === null ? {} : { hosts }),
+    };
+};
 
 export const validateConfiguration = (environ: NodeJS.ProcessEnv = process.env): void => {
     serviceDefinitions(environ);
@@ -286,4 +312,7 @@ export const validateConfiguration = (environ: NodeJS.ProcessEnv = process.env):
     allowOrigin(environ);
     workspaceTransports(environ);
     publicOnly(environ);
+    httpsOnly(environ);
+    maxResponseBytes(environ);
+    mcpHosts(environ);
 };

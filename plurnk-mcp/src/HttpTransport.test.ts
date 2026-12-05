@@ -37,6 +37,7 @@ import { readRequestBody, serveHttpExchange, type ActiveHttpExchange } from "./s
 const floor = {
     PLURNK_MCP_CONNECT_TIMEOUT_MS: "30000",
     PLURNK_MCP_REQUEST_TIMEOUT_MS: "30000", PLURNK_MCP_RETRY_FLOOR_MS: "250", PLURNK_MCP_RETRY_CEILING_MS: "5000",
+    PLURNK_MCP_MAX_RESPONSE_BYTES: "67108864",
 };
 
 test("{§mcp-setup} closing a connection interrupts unfinished negotiation", { timeout: 5_000 }, async (t) => {

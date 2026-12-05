@@ -1,47 +1,39 @@
 // {§http-host-policy} — WebFetcher's initial byte target and every
-// redirect hop must resolve only to ordinary globally reachable unicast
-// addresses. Redirects are followed manually so checking and Fetch-standard
-// request transitions share one automatic-acquisition seam.
+// redirect hop must satisfy scheme policy (`HTTPS_ONLY`), operator host
+// policy (`HOSTS`), and (when enabled) public-address SSRF checks with
+// dial-time DNS lookup pinning.
 
 import {
     GuardBlockedError,
     Knob,
     isPublicAddress,
     isPublicUrl,
+    matchesHostPatterns,
     outboundFetch,
+    parseHostPatterns,
 } from "@plurnk/plurnk-meta";
 
 export { GuardBlockedError };
 
+export class HttpsOnlyBlockedError extends GuardBlockedError {
+    constructor(url: string) {
+        super(url);
+        this.name = "HttpsOnlyBlockedError";
+    }
+}
+
 // {§http-host-policy} — the operator may confine every web acquisition to named hosts. Unset (or
 // empty) admits every host, as before; a JSON array admits exactly its members: `"example.com"`
-// names that host, `"*.example.com"` any subdomain of it, and `[]` names none. It is operator
-// policy beside {§http-host-policy}, never a model-facing teaching; an isolated benchmark sets [].
+// names that host, `"*.example.com"` any subdomain of it, and `[]` names none.
 const HOSTS_ENV = "PLURNK_SCHEMES_HTTP_HOSTS";
 
 export class HostPolicy {
-    // null: no policy (every host); otherwise the admitted patterns.
-    static patterns(): readonly string[] | null {
-        const raw = process.env[HOSTS_ENV];
-        if (raw === undefined || raw.trim() === "") return null;
-        let parsed: unknown;
-        try { parsed = JSON.parse(raw); }
-        catch (cause) { throw new Error(`${HOSTS_ENV} must be a JSON array of host names`, { cause }); }
-        if (!Array.isArray(parsed) || !parsed.every((host) => typeof host === "string" && host.length > 0)) {
-            throw new Error(`${HOSTS_ENV} must be a JSON array of host names`);
-        }
-        return parsed.map((host: string) => host.toLowerCase());
+    static patterns(env: NodeJS.ProcessEnv = process.env): readonly string[] | null {
+        return parseHostPatterns(env[HOSTS_ENV], HOSTS_ENV);
     }
 
-    static permits(raw: string): boolean {
-        const patterns = HostPolicy.patterns();
-        if (patterns === null) return true;
-        let host: string;
-        try { host = new URL(raw).hostname.toLowerCase().replace(/^\[|\]$/g, ""); }
-        catch { return false; }
-        return patterns.some((pattern) => pattern.startsWith("*.")
-            ? host.endsWith(pattern.slice(1))
-            : host === pattern);
+    static permits(raw: string, env: NodeJS.ProcessEnv = process.env): boolean {
+        return matchesHostPatterns(raw, HostPolicy.patterns(env));
     }
 }
 
@@ -56,6 +48,10 @@ const withoutHeaders = (
     .filter(([name]) => !names.has(name.toLowerCase()))
     .map(([name, value]) => [name, value]);
 
+export interface GuardFetchOptions {
+    readonly publicOnly?: boolean;
+}
+
 export default class Guard {
     static isPublicAddress(ip: string): boolean {
         return isPublicAddress(ip);
@@ -65,29 +61,45 @@ export default class Guard {
         return isPublicUrl(raw);
     }
 
-    // Automatic and public-only fetch: re-check every hop, follow up to PLURNK_SCHEMES_HTTP_REDIRECTS
+    // Automatic and policy-enforced fetch: re-check every hop, follow up to PLURNK_SCHEMES_HTTP_REDIRECTS
     // manually (floor-set knob — unset crashes). Method, body, body headers, and
-    // cross-origin Authorization follow WHATWG HTTP-redirect fetch. Throws
-    // GuardBlockedError on a non-public hop; hands back the final response
-    // (including a terminal redirect when hops run out) otherwise.
+    // cross-origin Authorization follow WHATWG HTTP-redirect fetch.
     static async fetch(
         raw: string,
         init: { method: string; body: string | undefined; headers: ReadonlyArray<readonly [string, string]> },
         signal: AbortSignal,
+        options?: GuardFetchOptions,
     ): Promise<Response> {
         let target = raw;
         let method = init.method;
         let body = init.body;
         let headers = init.headers.map(([name, value]): [string, string] => [name, value]);
         let hops = Knob.integer("PLURNK_SCHEMES_HTTP_REDIRECTS", 0);
+        const publicOnly = options?.publicOnly ?? true;
+        const httpsOnly = Knob.flag("PLURNK_SCHEMES_HTTP_HTTPS_ONLY");
         while (true) {
             let current: URL;
             try { current = new URL(target); } catch { throw new GuardBlockedError(target); }
-            // {§http-host-policy} — every hop, not just the first, stays inside the operator's hosts.
-            if (!["http:", "https:"].includes(current.protocol) || !HostPolicy.permits(current.href) || !(await Guard.isPublicUrl(current.href))) {
+            if (!["http:", "https:"].includes(current.protocol)) {
                 throw new GuardBlockedError(current.href);
             }
-            const response = await outboundFetch(current.href, { method, body, headers, signal, redirect: "manual" });
+            if (httpsOnly && current.protocol !== "https:") {
+                throw new HttpsOnlyBlockedError(current.href);
+            }
+            if (!HostPolicy.permits(current.href)) {
+                throw new GuardBlockedError(current.href);
+            }
+            if (publicOnly && !(await Guard.isPublicUrl(current.href))) {
+                throw new GuardBlockedError(current.href);
+            }
+            const response = await outboundFetch(current.href, {
+                method,
+                body,
+                headers,
+                signal,
+                redirect: "manual",
+                ...(publicOnly ? { publicOnly: true } : {}),
+            });
             if (!REDIRECT_STATUSES.has(response.status)) return response;
             const location = response.headers.get("location");
             if (location === null || hops <= 0) return response;

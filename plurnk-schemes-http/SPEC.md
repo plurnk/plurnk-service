@@ -74,7 +74,7 @@ flowchart TD
 | Selected origin-backed channel received HTTP `4xx`/`5xx` | Origin status with durable `http-response-status` Problem |
 | Final status outside `200..599` | `502 invalid-response-status` with `originStatus` |
 | Absent local HTML projection | `422 no-readable-projection` on `#readable` |
-| Binary input exceeds byte bound | `413 projection-input-limit` |
+| Binary input or finite response exceeds byte bound | `413 projection-input-limit` / `413 response-too-large` |
 | `KILL` of live acquisition / client-cancelled finite acquisition | `200` (owner settles `499`) / `499 cancelled` |
 | `SSE` after acquisition: normal / cancelled / parser or transfer failure | `102` initial; settles channel result, `499`, or `502` |
 | Multi-statement HTTP edit batch / invalid target, line edit, or userinfo | `409 non-atomic-edit-batch` / `400` |
@@ -89,7 +89,10 @@ flowchart TD
 |---|---|
 | Configuration floor | `plurnk-schemes-http/.env.defaults` assembled via {§operator-config-precedence}; missing or invalid required values fail at readiness or owning read. |
 | `PLURNK_SCHEMES_HTTP_ENABLED` | `1` (default) registers `http`, `https`, `ws`, and `wss`; `0` disables `http`, `https`, `ws`, and `wss` scheme registration (`Http.enabled` and `Ws.enabled` return `false`, {§scheme-discovery}). Any invalid flag value raises `ConfigurationError` ({§env-knob}). |
-| `PLURNK_SCHEMES_HTTP_PUBLIC_ONLY` | `0` (default) preserves direct loopback/private/link-local `http(s)://` and `ws(s)://` targets; `1` enforces the shared public-address SSRF guard ({§ambient-http-transport}) across direct `HTTP` GET/POST/PUT/DELETE (including every redirect hop via `Guard.fetch`) and `WebSocket` connections, failing non-public targets with `403 url-not-public` before any outbound I/O. |
+| `PLURNK_SCHEMES_HTTP_PUBLIC_ONLY` | `0` (default) preserves direct loopback/private/link-local `http(s)://` and `ws(s)://` targets; `1` enforces the shared public-address SSRF guard and dial-time DNS lookup pinning ({§ambient-http-transport}) across direct `HTTP` GET/POST/PUT/DELETE (including every redirect hop via `Guard.fetch`) and `WebSocket` connections, failing non-public targets with `403 url-not-public` before any outbound TCP connect. |
+| `PLURNK_SCHEMES_HTTP_HTTPS_ONLY` | `0` (default) permits `http:`, `https:`, `ws:`, and `wss:`; `1` requires TLS (`https:` and `wss:`) on initial targets and every redirect hop, failing non-TLS targets and downgraded redirects with `403 scheme-not-permitted`. |
+| `PLURNK_SCHEMES_HTTP_MAX_RESPONSE_BYTES` | `67108864` (default, `-1` unbounded or positive integer; `0` invalid): bounds decoded finite HTTP response bytes (`413 response-too-large`) and inbound WebSocket text frame UTF-8 bytes (`413 frame-too-large`, closing with WebSocket code `4009`). |
+| `PLURNK_SCHEMES_HTTP_MAX_CONCURRENT` | `32` (default, `-1` unbounded or positive integer; `0` invalid): bounds concurrent finite outbound HTTP acquisitions (FIFO-queued under `PLURNK_SCHEMES_HTTP_FETCH_TIMEOUT_MS`) and concurrent open/connecting WebSocket owners (`429 concurrency-limit`). |
 | `PLURNK_SCHEMES_HTTP_HOSTS` | Unset or empty admits all hosts. A JSON array admits exact hostnames (`"example.com"`), wildcard subdomains (`"*.example.com"`), or none (`[]`). Disallowed direct `HTTP`/`WS` targets and redirect hops fail `403 host-not-permitted` before I/O; disallowed automatic acquisitions return `null`. |
 | `Guard.fetch` (automatic acquisition) | Used by `WebFetcher` for automatic byte acquisition (and by direct `HTTP` requests when `PLURNK_SCHEMES_HTTP_PUBLIC_ONLY=1`): delegates static range and DNS checks to {§ambient-http-transport} (`isPublicAddress`, `isPublicUrl`, `GuardBlockedError`), requiring credential-free `http(s):` targets whose resolved DNS addresses are all globally reachable unicast, re-checked on every redirect hop (`301`/`302` rewrite `POST` $\to$ `GET`; `303` rewrites non-`GET`/`HEAD` $\to$ `GET`; `307`/`308` preserve method/body; cross-origin hops strip `Authorization`). When `PLURNK_SCHEMES_HTTP_PUBLIC_ONLY=0`, direct `HTTP` and `WebSocket` operations do not run `Guard.fetch` and permit loopback/private/link-local targets. |
 
