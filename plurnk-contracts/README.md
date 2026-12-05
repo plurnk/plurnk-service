@@ -22,11 +22,24 @@ Requires Node.js 26 or newer.
 | Wire `mcp` tool & statement AST | `SPEC.md` ({§mcp-expressions}); implemented by `@plurnk/plurnk-parser` |
 | Shared wire shapes              | `schema/*.json`                                      |
 | JavaScript and TypeScript API   | `@plurnk/plurnk-contracts`                           |
+| Browser / Node OAuth 2.1 PKCE   | `@plurnk/plurnk-contracts/oauth` ({§client-oauth-pkce}) |
+| Application module port         | `@plurnk/plurnk-contracts/port` ({§whitespace-contract}) |
 | Published JSON Schemas          | `@plurnk/plurnk-contracts/schema/*.json`             |
 
 JSON Schema owns shared wire shapes, generated TypeScript projects those
 shapes, and `@plurnk/plurnk-parser` owns `mcp` tool-call lowering, statement
 parsing, and canonical serialization. See SPEC {§contract-representations}.
+
+## Client primitives
+
+Runtime-neutral client primitives (DOM + Node >= 26, zero Node globals) ship at the package root and `/oauth`:
+
+| Export | Contract |
+| --- | --- |
+| `NotificationsClient`, `parseSseByteStream`, `buildNotificationsUrl` | Streaming `GET /notifications[/<workspace>[/<session>]]` SSE client (`Last-Event-ID` resume, `401` `onUnauthorized` recovery, `?passive=1`, and `service/hibernating` state, {§application-session-observation}). |
+| `createWatchState`, `reduceWatchNotification`, `projectWatchOverview` | Deterministic `WatchStore` reducer maintaining workspace/session overview state from `DaemonNotification` envelopes. |
+| `BrowserOAuthClient`, `generatePkcePair`, `discoverProtectedResourceMetadata`, `discoverAuthorizationServerMetadata` | Zero-dependency `@plurnk/plurnk-contracts/oauth` PKCE `S256` discovery, callback exchange, bounded `timeoutMs` HTTP/Web-Lock single-flight `refresh_token` rotation across tabs, and `returnTo` normalization ({§client-oauth-pkce}). |
+| `validateWorkspaceName`, `assertWorkspaceName`, `parseElicitationSchema`, `buildPromptBlocks` | Canonical workspace identifier validation, MCP/ACPv2 form-elicitation JSON Schema field extraction, and inline `$<skill>` prompt-block splitting ({§client-composer-sigils}). |
 
 ## Parser
 

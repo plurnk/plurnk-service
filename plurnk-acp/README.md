@@ -49,9 +49,16 @@ Each attached session observes its bound session and, by default, its delegated 
 
 ## Integration
 
-A browser or runtime-neutral client imports state and action-outcome types from
-`@plurnk/plurnk-acp/client`, which requires no Node globals ({§acp-daemon-client}); the package root
-is the server module ({§acp-daemon-client}).
+`@plurnk/plurnk-acp/client` exports the runtime-neutral ACP v2 daemon client SDK and types (requiring
+no Node globals, type-checked against DOM libraries under `tsconfig.browser.json`, {§acp-daemon-client});
+the package root and `@plurnk/plurnk-acp/module` export the server module ({§acp-daemon-client}):
+
+| Export (`@plurnk/plurnk-acp/client`) | Purpose |
+| --- | --- |
+| `PlurnkAcpClient` | Streamable HTTP and WebSocket (`?passive=1`) `/acp` client with `MemoryAcpCookieStore` affinity, dynamic bearer/header resolution and `401` `onUnauthorized` refresh, typed `action(kind, params, target?)`, `ensureSession`, `_plurnk_cursor` delta replay on reconnect, and `_plurnk_telemetry.hibernating` tracking. |
+| `PermissionGateController`, `ElicitationGateController` | Deduplicated client gate handles for `session/request_permission` and `elicitation/create` (`form` / `url`), auto-settling on `$/cancel_request`, `elicitation/complete`, and disconnect ({§acp-proposal-resolve}). |
+| `MemoryAcpCookieStore`, `normalizeAcpUrl`, `toAcpWebSocketUrl`, `classifyPreFlightDisconnect` | Endpoint normalization (`?passive=1`, `ws:` / `wss:`), session-cookie affinity, and pre-flight disconnect / `401` classification. |
+| `PlurnkActionMap`, `PlurnkActionName`, `PlurnkActionParams`, `PlurnkActionResult` | Typed parameter and outcome contracts for every `_plurnk/action` verb alongside `_meta.plurnk` projection types. |
 
 ## Development
 
