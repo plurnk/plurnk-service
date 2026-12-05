@@ -7,6 +7,8 @@ import {
     formatFamilyResult,
     formatScheduleInspect,
     formatServiceUpdateReport,
+    formatStorageReclaimReport,
+    formatStorageStatusReport,
     isRecord,
     parseFamilyCommand,
     tokenizeSlashArgs,
@@ -43,19 +45,11 @@ export const runSlashCommand = async (
         return typeof res === "string" ? res : JSON.stringify(res);
     }
     if (cmd === "storage") {
-        const formatBytes = (bytes: number): string => {
-            if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GiB`;
-            if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
-            if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
-            return `${bytes} B`;
-        };
         const sub = rest.trim().toLowerCase();
         if (sub === "reclaim") {
             const res = await invoke({ ...envelope, kind: "service.storage.reclaim", params: {} });
             if (isRecord(res) && typeof res.reclaimedBytes === "number" && typeof res.bytesAfter === "number") {
-                const statusObj = isRecord(res.status) ? res.status : null;
-                const state = typeof statusObj?.state === "string" ? statusObj.state : "unknown";
-                return `Reclaimed ${formatBytes(res.reclaimedBytes)} (${formatBytes(res.bytesAfter)} used, state: ${state}).`;
+                return formatStorageReclaimReport(res);
             }
             return JSON.stringify(res);
         }
@@ -66,24 +60,11 @@ export const runSlashCommand = async (
                 params: { workspaceId: bound.workspaceId, refresh: true },
             });
             if (isRecord(res) && typeof res.usedBytes === "number" && typeof res.state === "string") {
-                const quotaStr = typeof res.quotaBytes === "number"
-                    ? `${formatBytes(res.usedBytes)} / ${formatBytes(res.quotaBytes)}${typeof res.percent === "number" ? ` (${res.percent}%)` : ""}`
-                    : `${formatBytes(res.usedBytes)} (unlimited)`;
-                const breakdown = isRecord(res.breakdown) ? res.breakdown : null;
-                const parts: string[] = [`Storage: ${quotaStr} [${res.state}]`];
-                if (breakdown !== null) {
-                    const filesB = typeof breakdown.filesBytes === "number" ? breakdown.filesBytes : 0;
-                    const extendedB = typeof breakdown.extendedBytes === "number" ? breakdown.extendedBytes : 0;
-                    const sessionsB = typeof breakdown.sessionsBytes === "number" ? breakdown.sessionsBytes : 0;
-                    const otherB = typeof breakdown.otherBytes === "number" ? breakdown.otherBytes : 0;
-                    parts.push(
-                        `Files ${formatBytes(filesB)} · Extended ${formatBytes(extendedB)} · Sessions ${formatBytes(sessionsB)} · Other ${formatBytes(otherB)}`,
-                    );
-                }
-                if (typeof res.reclaimableBytes === "number" && res.reclaimableBytes > 0) {
-                    parts.push(`Reclaimable: ${formatBytes(res.reclaimableBytes)} (run /storage reclaim)`);
-                }
-                return parts.join("\n");
+                return formatStorageStatusReport(res, {
+                    reclaimCommand: "/storage reclaim",
+                    includeWorkspace: false,
+                    includeLargest: false,
+                });
             }
             return JSON.stringify(res);
         }

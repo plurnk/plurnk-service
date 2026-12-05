@@ -5,6 +5,7 @@ import {
     Problems,
     Validator,
     errnoCode,
+    formatBytes,
     type ProblemDetails,
     type ServiceStorageReclaimResult,
     type ServiceStorageStatus,
@@ -104,13 +105,6 @@ interface SessionRow {
     readonly total_bytes: number;
     readonly exclusive_bytes: number;
 }
-
-const formatBytesHuman = (bytes: number): string => {
-    if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GiB`;
-    if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
-    if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
-    return `${bytes} B`;
-};
 
 const safeLstat = async (target: string): Promise<Stats | null> => {
     try {
@@ -371,7 +365,7 @@ const storageQuotaExceededProblem = (args: {
     const scopeLabel = args.workspaceName !== undefined
         ? `Workspace '${args.workspaceName}' storage usage`
         : "Storage usage";
-    const detail = `${scopeLabel} (${formatBytesHuman(args.usedBytes)}) meets or exceeds the ${formatBytesHuman(args.quotaBytes)} quota.`;
+    const detail = `${scopeLabel} (${formatBytes(args.usedBytes)}) meets or exceeds the ${formatBytes(args.quotaBytes)} quota.`;
     return Problems.create(
         "storage",
         "quota-exceeded",

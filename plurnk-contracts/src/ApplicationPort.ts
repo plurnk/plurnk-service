@@ -508,3 +508,9 @@ export interface ApplicationPort extends HttpHost {
         readonly signal?: AbortSignal;
     }): Promise<WorkspaceFileWriteResult>;
 }
+
+export {
+    createUnixSocketFetch,
+    parseUnixSocketUrl,
+    type ParsedUnixSocketUrl,
+} from "./UnixSocketFetch.ts";

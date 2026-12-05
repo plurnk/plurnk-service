@@ -263,5 +263,26 @@ export {
     type SseFrame,
 } from "./NotificationsClient.ts";
 export { MCP_WIRE_TOOL, type McpWireToolDefinition } from "./McpWireTool.ts";
+export {
+    formatBytes,
+    formatStorageBreakdownLine,
+    formatStorageReclaimReport,
+    formatStorageStatusReport,
+    formatStorageUsageLine,
+    isStorageQuotaState,
+    parseStorageSummary,
+    type FormatStorageStatusOptions,
+    type StorageSummary,
+} from "./StorageFormat.ts";
+export { buildMcpResourceUri, resourcePath } from "./McpResourceUri.ts";
+export {
+    classifyMimetype,
+    classifyWithHandler,
+    extensionForMimetype,
+    isBinaryMimetype,
+    mimetypeForExtension,
+    stripMimetypeParameters,
+    type MimeClassification,
+} from "./MimetypeTaxonomy.ts";
 export type * from "./types.ts";
 export type { ErrorSource, Severity } from "./PlurnkParseError.ts";

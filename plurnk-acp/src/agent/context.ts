@@ -3,7 +3,7 @@
 
 import type { McpOverAcpHttpBridge } from "@agentclientprotocol/sdk/experimental/mcp-http";
 import type { McpOverAcpCaller, SessionUpdate } from "@agentclientprotocol/sdk/experimental/v2/unstable";
-import { isRecord } from "@plurnk/plurnk-contracts";
+import { extensionForMimetype, isRecord } from "@plurnk/plurnk-contracts";
 import type { ApplicationPort } from "@plurnk/plurnk-contracts/port";
 import type { PlurnkActionCallbacks } from "../actions.ts";
 import type { ResolvedModuleOptions } from "../config.ts";
@@ -68,40 +68,6 @@ export const uriLeaf = (uri: string): string | null => {
     return leaf.length > 0 && !leaf.includes("/") && leaf !== "." && leaf !== ".." ? leaf : null;
 };
 
-const KNOWN_MEDIA_EXTENSIONS: Readonly<Record<string, string>> = {
-    "image/jpeg": ".jpg",
-    "image/jpg": ".jpg",
-    "image/svg+xml": ".svg",
-    "image/vnd.microsoft.icon": ".ico",
-    "image/x-icon": ".ico",
-    "audio/mpeg": ".mp3",
-    "audio/mp3": ".mp3",
-    "audio/mp4": ".m4a",
-    "audio/x-m4a": ".m4a",
-    "audio/ogg": ".ogg",
-    "audio/opus": ".opus",
-    "audio/wav": ".wav",
-    "audio/wave": ".wav",
-    "audio/x-wav": ".wav",
-    "audio/webm": ".webm",
-    "audio/aac": ".aac",
-    "audio/flac": ".flac",
-    "audio/x-flac": ".flac",
-};
-
-const mediaExtensionForMimeType = (mimeType: string): string => {
-    const essence = mimeType.split(";", 1)[0]?.trim().toLowerCase() ?? "";
-    const known = KNOWN_MEDIA_EXTENSIONS[essence];
-    if (known !== undefined) return known;
-    const slash = essence.indexOf("/");
-    if (slash < 0) return "";
-    let subtype = essence.slice(slash + 1);
-    if (subtype.startsWith("x-")) subtype = subtype.slice(2);
-    const plus = subtype.indexOf("+");
-    if (plus > 0) subtype = subtype.slice(0, plus);
-    return /^[a-z0-9]{1,8}$/u.test(subtype) ? `.${subtype}` : "";
-};
-
 export const resolveMediaAttachmentIdentity = (
     rawBlock: unknown,
     blockType: "image" | "audio",
@@ -119,7 +85,7 @@ export const resolveMediaAttachmentIdentity = (
     const metaName = typeof plurnk?.name === "string" && plurnk.name.trim().length > 0 ? uriLeaf(plurnk.name.trim()) : null;
     const baseName = metaName ?? (rawUri !== undefined ? uriLeaf(rawUri) : null) ?? blockType;
     const hasExtension = /\.[A-Za-z0-9]{1,10}$/u.test(baseName);
-    const name = hasExtension ? baseName : `${baseName}${mediaExtensionForMimeType(mimeType)}`;
+    const name = hasExtension ? baseName : `${baseName}${extensionForMimetype(mimeType)}`;
     return rawUri !== undefined ? { name, target: rawUri } : { name };
 };
 
