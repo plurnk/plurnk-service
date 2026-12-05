@@ -439,6 +439,9 @@ const createHarness = async (t: TestContext, options: FakeHarnessOptions = {}) =
 
     t.after(async () => {
         await mod.close();
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        server.closeIdleConnections();
+        server.closeAllConnections();
         await new Promise<void>((resolve) => server.close(() => resolve()));
     });
 
@@ -1994,4 +1997,21 @@ test("{§mcp-http-server} server module quiescence reports mcp:connected during 
         await new Promise<void>((resolve) => setTimeout(resolve, 10));
     }
     assert.deepEqual(h.mod.quiescence(), { blockers: [] });
+});
+
+test("{§mcp-http-server} McpServerModule.close() flushes graceful subscriptions/listen completion before ending exchanges", { timeout: 5_000 }, async (t) => {
+    const h = await createHarness(t);
+    const client = new Client(
+        { name: "graceful-close-probe", version: "1.0.0" },
+        { versionNegotiation: { mode: "auto" } },
+    );
+    await client.connect(new StreamableHTTPClientTransport(new URL(`${h.baseUrl}/mcp`)));
+    const sub = await client.listen({ toolsListChanged: true });
+    t.after(async () => {
+        await sub.close();
+        await client.close();
+    });
+
+    await h.mod.close();
+    assert.equal(await sub.closed, "graceful");
 });

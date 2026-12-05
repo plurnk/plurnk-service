@@ -145,14 +145,15 @@ export default class McpServerModule implements DaemonModule<never> {
         const closingSessions = [...this.#legacySessions.values()];
         this.#legacySessions.clear();
         await Promise.allSettled(closingSessions.map((session) => session.close()));
+        if (runtime !== null) {
+            await runtime.mcpHandler.close();
+            await new Promise<void>((resolve) => setImmediate(resolve));
+        }
         for (const exchange of [...this.#activeExchanges]) {
             exchange.controller.abort(new Error("Service shutting down"));
             if (!exchange.res.writableEnded && !exchange.res.destroyed) {
                 exchange.res.end();
             }
-        }
-        if (runtime !== null) {
-            await runtime.mcpHandler.close();
         }
         this.#eventBus.clear();
         await this.#inFlight.drain();

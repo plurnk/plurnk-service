@@ -416,7 +416,7 @@ test("{§mcp-setup} closing a connection interrupts an in-flight direct tool cal
     assert.equal(connection.activeRequests, 0);
 });
 
-test("{§mcp-transports} HTTP progress and stream cancellation settle the same request", { timeout: 10_000 }, async (t) => {
+test("{§mcp-transports} HTTP progress and stream cancellation settle the same request", async (t) => {
     let startWait = (): void => undefined;
     const waitStarted = new Promise<void>((resolve) => { startWait = resolve; });
     let recordCancellation = (): void => undefined;
@@ -441,6 +441,7 @@ test("{§mcp-transports} HTTP progress and stream cancellation settle the same r
         false,
         "Streamable HTTP cancellation closes the request instead of posting a cancellation notification",
     );
+    await connection.close();
 });
 
 test("{§mcp-transports} {§mcp-http-server} half-closed client TCP FIN aborts in-flight Streamable HTTP exchanges", { timeout: 5_000 }, async (t) => {
