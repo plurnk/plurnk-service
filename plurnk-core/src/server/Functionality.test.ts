@@ -1347,4 +1347,89 @@ test("{§functionality-model-projection} {§parse-recovery} FunctionalityManager
         });
     }
 });
+
+test("{§functionality-adapter} {§mcp-secrets} actionAddProperties and commitService admit client-only sidecar fields before preparation while excluding them from model schemas", async () => {
+    let provider!: WorkspaceCapabilityProvider;
+    let wsState: unknown = null;
+    let svcState: unknown = null;
+    const events: string[] = [];
+    const registeredActions = new Map<string, ModuleActionRegistration>();
+    const sidecarCoordinator = new Functionality({
+        signal: new AbortController().signal,
+        registerModuleAction: (reg) => { registeredActions.set(reg.name, reg); },
+        registerWorkspaceCapabilityProvider: (_owner, value) => { provider = value; },
+        readWorkspaceModuleState: async () => wsState,
+        replaceWorkspaceCapabilities: async (replacement, options) => {
+            wsState = replacement.state;
+            options?.publish?.();
+        },
+        readServiceModuleState: async () => svcState,
+        replaceServiceModuleState: async (_owner, state) => { svcState = state; },
+        activeWorkspaceIds: () => [1],
+        readSessionModuleState: async () => null,
+        replaceSessionModuleState: async () => {},
+        withWorkspaceGate: (_workspaceId, _owner, _mode, run) => run(),
+        atWorkspaceBoundary: (_workspaceId, run) => run(),
+        retainWorkspace: () => () => {},
+        preparationChanged: () => {},
+    });
+    sidecarCoordinator.register({
+        family: "mcp",
+        namespaceOwner: "mcp",
+        scopes: ["service", "workspace"],
+        summary: "Fixture MCP",
+        definitionSchema: {
+            type: "object",
+            additionalProperties: false,
+            required: ["url"],
+            properties: { url: { type: "string" } },
+        },
+        actionAddProperties: {
+            secrets: { type: "object", minProperties: 1, additionalProperties: { type: "string" } },
+        },
+        available: async () => [],
+        admit: async (input) => {
+            const rec = input as { alias: string; url: string; secrets?: Record<string, string> };
+            return rec.secrets === undefined
+                ? { alias: rec.alias, definition: { url: rec.url } }
+                : { alias: rec.alias, definition: { url: rec.url }, preparation: { secrets: rec.secrets } };
+        },
+        commitService: async (admissions) => {
+            events.push(`commitService:${admissions.map((a) => a.alias).join(",")}`);
+        },
+        prepare: async ({ enabled, admissions }) => {
+            events.push(`prepare:${[...enabled.keys()].join(",")}:adm=${admissions.length}`);
+            return {
+                documents: [],
+                outcomes: new Map([...enabled.keys()].map((alias) => [alias, { state: "active" as const }])),
+                snapshot: {},
+                publish: () => undefined,
+                commit: async () => {},
+                abort: async () => {},
+            };
+        },
+        teardown: async () => {},
+    });
+
+    await provider.activate({ workspaceId: 1, retain: () => () => {} });
+    events.length = 0;
+
+    // Model-projected schema omits `secrets` and `caller === "operation"` rejects `secrets`.
+    const modelAddProps = (sidecarCoordinator.familyEntries(1)[0]?.inputSchemas.add as { properties?: Record<string, unknown> })?.properties ?? {};
+    assert.equal("secrets" in modelAddProps, false);
+    await assert.rejects(
+        () => sidecarCoordinator.invoke("mcp", "add", { alias: "gh", url: "https://mcp.example", secrets: { TOKEN: "x" } }, { workspaceId: 1 }, "operation"),
+        (err: unknown) => err instanceof OperationFailureError && err.result.status === 400,
+    );
+
+    // Client `service.mcp.add` accepts `secrets` and runs `commitService` BEFORE refreshing warm workspace 1.
+    assert.equal(registeredActions.has("service.mcp.add"), true);
+    await sidecarCoordinator.invoke("mcp", "add", { alias: "svc-gh", url: "https://mcp.example", secrets: { TOKEN: "svc" } }, { scope: "service" }, "action");
+    assert.deepEqual(events, ["commitService:svc-gh", "prepare:svc-gh:adm=0"]);
+
+    // Client `workspace.mcp.add` accepts `secrets` and passes `admissions` into `prepare`.
+    events.length = 0;
+    await sidecarCoordinator.invoke("mcp", "add", { alias: "ws-gh", url: "https://mcp.example", secrets: { TOKEN: "ws" } }, { workspaceId: 1, scope: "workspace" }, "action");
+    assert.deepEqual(events, ["prepare:svc-gh,ws-gh:adm=1"]);
+});
 });

@@ -63,7 +63,12 @@ interface Adapter {
         | readonly { alias?: string; summary?: string; definition: object; provenance: object }[]
         | { readonly candidates: readonly { alias?: string; summary?: string; definition: object; provenance: object }[]; readonly total?: number; readonly nextCursor?: string }
     >;
-    admit(input: unknown, identity: { workspaceId: number } | { scope: "service" }): Promise<{ alias: string; definition: object }>;
+    admit(
+        input: unknown,
+        identity: { workspaceId: number } | { scope: "service" },
+        caller?: "action" | "operation",
+    ): Promise<{ alias: string; definition: object; preparation?: unknown }>;
+    commitService?(admissions: readonly { alias: string; definition: object; preparation?: unknown }[]): Promise<void>;
     assertOperationAllowed?(
         verb: "add" | "replace" | "enable" | "disable" | "remove",
         alias: string,
@@ -113,7 +118,7 @@ interface ModuleHarness {
     readonly hooks: { between: () => Promise<void> };
     readonly adapter: () => Adapter;
     readonly identity: (workspaceId: number) => { workspaceId: number };
-    readonly lane: (workspaceId: number, enabled: Map<string, object>, options?: { failure?: "publish-unavailable" | "reject"; force?: string; signal?: AbortSignal; origins?: ReadonlyMap<string, "host" | "service" | "workspace"> }) => Promise<Prepared>;
+    readonly lane: (workspaceId: number, enabled: Map<string, object>, options?: { failure?: "publish-unavailable" | "reject"; force?: string; signal?: AbortSignal; origins?: ReadonlyMap<string, "host" | "service" | "workspace">; admissions?: readonly { alias: string; definition: object; preparation?: unknown }[] }) => Promise<Prepared>;
     readonly teardown: (workspaceId: number) => Promise<void>;
     readonly action: (workspaceId: number, name: string, params: Readonly<Record<string, unknown>>) => Promise<unknown>;
     readonly serviceAction: (name: string, params: Readonly<Record<string, unknown>>) => Promise<unknown>;
@@ -152,7 +157,7 @@ export const harness = (
     // Runs between a candidate's publish and its commit: the instant the coordinator's registry commit has
     // adopted the candidate but its settlement has not run.
     const hooks = { between: async (): Promise<void> => {} };
-    const lane = async (workspaceId: number, enabled: Map<string, object>, options: { failure?: "publish-unavailable" | "reject"; force?: string; signal?: AbortSignal; origins?: ReadonlyMap<string, "host" | "service" | "workspace"> } = {}): Promise<Prepared> => {
+    const lane = async (workspaceId: number, enabled: Map<string, object>, options: { failure?: "publish-unavailable" | "reject"; force?: string; signal?: AbortSignal; origins?: ReadonlyMap<string, "host" | "service" | "workspace">; admissions?: readonly { alias: string; definition: object; preparation?: unknown }[] } = {}): Promise<Prepared> => {
         if (adapter === undefined) throw new Error("adapter not registered");
         const current = snapshots.get(workspaceId);
         const origins = options.origins ?? current?.origins;
@@ -164,7 +169,7 @@ export const harness = (
                 return [alias, origin === undefined ? { definition } : { definition, origin }];
             })),
             previous: current?.prepared?.snapshot ?? null,
-            failure: options.failure ?? "publish-unavailable", ...(options.force ? { force: options.force } : {}), admissions: [], retain,
+            failure: options.failure ?? "publish-unavailable", ...(options.force ? { force: options.force } : {}), admissions: options.admissions ?? [], retain,
             progress: () => undefined,
         });
         prepared.publish();

@@ -10,6 +10,8 @@ import { readDefinition } from "./definition.ts";
 import {
     Validator,
     type Notice,
+    type FunctionalityAdmission,
+    type FunctionalityCaller,
     type FunctionalityCandidate,
     type FunctionalityDefinitionSource,
     type FunctionalityDiscoverPage,
@@ -212,6 +214,15 @@ export default class Module implements DaemonModule<SetupSeam> {
                 ? {}
                 : { serviceStateDirectory: (owner) => seam.serviceStateDirectory!(owner) }),
         });
+        const secretsMapSchema: JsonSchema = {
+            type: "object",
+            minProperties: 1,
+            additionalProperties: { type: "string" },
+        };
+        const secretKeysArraySchema: JsonSchema = {
+            type: "array",
+            items: NONEMPTY_STRING,
+        };
         const registry = this.#registry;
         this.#handle = seam.registerFunctionalityAdapter<McpServerDefinition, Snapshot>({
             family: FAMILY,
@@ -220,6 +231,7 @@ export default class Module implements DaemonModule<SetupSeam> {
             summary: "List or manage MCP servers.",
             aliasPattern: SERVER_NAME,
             definitionSchema: MCP_DEFINITION,
+            actionAddProperties: { secrets: secretsMapSchema },
             example: { alias: "example-server", type: "stdio", command: "npx", args: ["-y", "example-mcp-server@1.0.0"] },
             docsDir: fileURLToPath(new URL("..", import.meta.url)),
             scheme: new McpFamilyResources(() => this.#handleOrThrow()),
@@ -233,10 +245,11 @@ export default class Module implements DaemonModule<SetupSeam> {
             }),
             available: (identity) => this.#available(identity),
             configurationNotices: ({ workspaceId }) => this.#configurationNotices.get(workspaceId) ?? [],
-            admit: (input, identity) => this.#admit(input, identity),
+            admit: (input, identity, caller) => this.#admit(input, identity, caller),
             assertOperationAllowed: (verb, alias, current, identity) =>
                 this.#assertOperationAllowed(verb, alias, current, identity),
             prepare: (preparation) => this.#prepare(preparation),
+            commitService: (admissions) => this.#commitService(admissions),
             teardown: (snapshot, identity) => this.#teardown(snapshot, identity),
             forget: (source, identity) => this.#forget(source, identity),
             refreshIfChanged: (identity) => this.#refreshIfChanged(identity),
@@ -315,15 +328,6 @@ export default class Module implements DaemonModule<SetupSeam> {
             outputSchema: OPEN_OBJECT,
             handler: (params, context) => this.#skillsAction(workspaceIdentityOf(context).workspaceId, params),
         });
-        const secretsMapSchema: JsonSchema = {
-            type: "object",
-            minProperties: 1,
-            additionalProperties: { type: "string" },
-        };
-        const secretKeysArraySchema: JsonSchema = {
-            type: "array",
-            items: NONEMPTY_STRING,
-        };
         seam.registerModuleAction({
             name: "service.mcp.secrets.list",
             scope: "daemon",
@@ -857,8 +861,37 @@ export default class Module implements DaemonModule<SetupSeam> {
         }
     }
 
+    static #readAdmissionSecrets(preparation: unknown): Readonly<Record<string, string>> | undefined {
+        const rec = objectOf(preparation);
+        if (rec === null) return undefined;
+        const secretsRec = objectOf(rec.secrets);
+        if (secretsRec === null) return undefined;
+        const out: Record<string, string> = {};
+        for (const [key, value] of Object.entries(secretsRec)) {
+            if (typeof value === "string") out[key] = value;
+        }
+        return Object.keys(out).length > 0 ? out : undefined;
+    }
+
+    async #commitService(admissions: readonly FunctionalityAdmission<McpServerDefinition>[]): Promise<void> {
+        for (const admission of admissions) {
+            const patch = Module.#readAdmissionSecrets(admission.preparation);
+            if (patch === undefined) continue;
+            await this.#secretStore.set("service", admission.alias, patch, null);
+            for (const [workspaceId, snapshot] of this.#attachments) {
+                const current = snapshot.get(admission.alias);
+                if (current === undefined || current.origin === "workspace") continue;
+                this.#dirty.set(this.#pendingKey(workspaceId, admission.alias), Symbol());
+            }
+        }
+    }
+
     // {§mcp-secrets} Resolve per-server secrets with workspace > service (non-workspace operator/service only) precedence.
-    async #secretsFor(workspaceId: number, binding: McpBinding): Promise<Readonly<Record<string, string>>> {
+    async #secretsFor(
+        workspaceId: number,
+        binding: McpBinding,
+        stagedWorkspaceSecrets?: Readonly<Record<string, string>>,
+    ): Promise<Readonly<Record<string, string>>> {
         const { alias, definition } = binding;
         if (binding.origin === "host" && !this.#operatorDefinitions.has(workspaceId)) {
             await this.#available({ workspaceId, scope: "workspace" });
@@ -871,16 +904,32 @@ export default class Module implements DaemonModule<SetupSeam> {
             ? await this.#secretStore.loadForDefinition("service", alias, definition)
             : {};
         const workspaceSecrets = await this.#secretStore.loadForDefinition(workspaceId, alias, definition);
-        return { ...serviceSecrets, ...workspaceSecrets };
+        return stagedWorkspaceSecrets === undefined
+            ? { ...serviceSecrets, ...workspaceSecrets }
+            : { ...serviceSecrets, ...workspaceSecrets, ...stagedWorkspaceSecrets };
     }
 
-    // {§mcp-server-definition} Live additions use the same schema as configured definitions.
-    async #admit(input: unknown, identity?: FunctionalityIdentity): Promise<FunctionalityDefinitionSource<McpServerDefinition>> {
+    // {§mcp-server-definition} {§mcp-secrets} Live additions use the same schema as configured definitions;
+    // client-originated `add`/`replace` may attach `secrets` staged into initial preparation before commit.
+    async #admit(
+        input: unknown,
+        identity?: FunctionalityIdentity,
+        caller?: FunctionalityCaller,
+    ): Promise<FunctionalityAdmission<McpServerDefinition>> {
         const params = objectOf(input) ?? {};
         if (typeof params.alias !== "string" || params.alias.length === 0) {
             throw actionError("alias-required", 400, "MCP server definition needs an alias.", { retryable: false });
         }
-        const { alias, scope: _scope, ...rawDefinition } = params;
+        const { alias, scope: _scope, secrets: rawSecrets, ...rawDefinition } = params;
+        if (rawSecrets !== undefined && caller === "operation") {
+            throw actionError(
+                "mcp-client-protected",
+                403,
+                `MCP server '${alias}' secrets are client-only; model addition with 'secrets' was refused.`,
+                { server: alias, retryable: false },
+            );
+        }
+        const secretsPatch = rawSecrets === undefined ? undefined : Module.#readSecretsPatch({ secrets: rawSecrets });
         let definition: McpServerDefinition;
         try {
             definition = readDefinition(rawDefinition, alias);
@@ -895,7 +944,9 @@ export default class Module implements DaemonModule<SetupSeam> {
             ]);
             assertWorkspaceDefinitionScope(alias, definition, workspaceName, environment(this.#operatorEnvironment(this.#env)));
         }
-        return { alias, definition };
+        return secretsPatch === undefined
+            ? { alias, definition }
+            : { alias, definition, preparation: { secrets: secretsPatch } };
     }
 
     #assertOpen(): void {
@@ -945,6 +996,7 @@ export default class Module implements DaemonModule<SetupSeam> {
         connection?: ServerConnection,
         oauthRedirectUrl?: string,
         signal?: AbortSignal,
+        stagedWorkspaceSecrets?: Readonly<Record<string, string>>,
     ): Promise<Attachment> {
         const { alias, definition } = binding;
         signal?.throwIfAborted();
@@ -985,7 +1037,7 @@ export default class Module implements DaemonModule<SetupSeam> {
             // credentials via `operatorEnvironment(this.#env)`. Per-server encrypted MCP secrets overlay both
             // `<alias>`'s stdio launch environment and `${NAME}` expansion with workspace > service precedence
             // (service secrets never enter workspace-masked or `.agents/mcp.json` definitions).
-            const serverSecrets = await this.#secretsFor(workspaceId, binding);
+            const serverSecrets = await this.#secretsFor(workspaceId, binding, stagedWorkspaceSecrets);
             const secretDigest = computeSecretDigest(serverSecrets);
             signal?.throwIfAborted();
             this.#assertOpen();
@@ -1174,10 +1226,15 @@ export default class Module implements DaemonModule<SetupSeam> {
         this.#identities.set(workspaceId, { workspaceId });
         this.#retainWorkspace.set(workspaceId, preparation.retain);
         const previous = preparation.previous ?? new Map<string, Attachment>();
+        const stagedSecretsByAlias = new Map<string, Readonly<Record<string, string>>>();
+        for (const admission of preparation.admissions) {
+            const patch = Module.#readAdmissionSecrets(admission.preparation);
+            if (patch !== undefined) stagedSecretsByAlias.set(admission.alias, patch);
+        }
         const nextSecretDigests = new Map<string, string>();
         for (const [name, value] of enabled) {
             const binding = bindingOf(name, value);
-            const secrets = await this.#secretsFor(workspaceId, binding).catch(() => ({}));
+            const secrets = await this.#secretsFor(workspaceId, binding, stagedSecretsByAlias.get(name)).catch(() => ({}));
             nextSecretDigests.set(name, computeSecretDigest(secrets));
         }
         for (const [name, attachment] of previous) {
@@ -1247,7 +1304,14 @@ export default class Module implements DaemonModule<SetupSeam> {
                         // spawned, so neither abort nor commit has anything of this alias to close
                         // (#429).
                         try {
-                            return await this.#prepareAttachment(workspaceId, plan.binding, plan.heldConnection, undefined, signal);
+                            return await this.#prepareAttachment(
+                                workspaceId,
+                                plan.binding,
+                                plan.heldConnection,
+                                undefined,
+                                signal,
+                                stagedSecretsByAlias.get(plan.name),
+                            );
                         } catch (cause) {
                             if (signal.aborted) throw cause;
                             this.#assertOpen();
@@ -1256,7 +1320,14 @@ export default class Module implements DaemonModule<SetupSeam> {
                         }
                     }
                     try {
-                        return await this.#prepareAttachment(workspaceId, plan.binding, plan.authorized ? plan.pending!.connection : undefined, undefined, signal);
+                        return await this.#prepareAttachment(
+                            workspaceId,
+                            plan.binding,
+                            plan.authorized ? plan.pending!.connection : undefined,
+                            undefined,
+                            signal,
+                            stagedSecretsByAlias.get(plan.name),
+                        );
                     } catch (cause) {
                         if (signal.aborted) throw cause;
                         this.#assertOpen();
@@ -1386,6 +1457,9 @@ export default class Module implements DaemonModule<SetupSeam> {
                 };
             },
             commit: async () => {
+                for (const [alias, patch] of stagedSecretsByAlias) {
+                    await this.#secretStore.set(workspaceId, alias, patch, null);
+                }
                 const wantsResidentLease = [...next.values()].some(
                     (attachment) => attachment.kind === "active" && attachment.resident === true,
                 );

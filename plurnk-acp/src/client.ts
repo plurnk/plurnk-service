@@ -276,6 +276,7 @@ export type McpServerActionInput =
           readonly url: string;
           readonly headers?: Readonly<Record<string, string>>;
           readonly authorization?: Readonly<Record<string, unknown>>;
+          readonly secrets?: Readonly<Record<string, string>>;
       }
     | {
           readonly alias: string;
@@ -284,6 +285,7 @@ export type McpServerActionInput =
           readonly args?: readonly string[];
           readonly cwd?: string;
           readonly env?: Readonly<Record<string, string>>;
+          readonly secrets?: Readonly<Record<string, string>>;
       };
 
 export interface PersonaActionInput {

@@ -628,6 +628,86 @@ test("{§mcp-secrets} {§mcp-module} {§mcp-configuration} per-server encrypted 
         await h.adapter().forget?.({ alias: "weather-tracker", definition: weatherHttp }, { scope: "service" } as never);
         const afterForget = await h.serviceAction("service.mcp.secrets.list", {}) as { byServer: Record<string, string[]> };
         assert.equal(afterForget.byServer["weather-tracker"], undefined);
+
+        // 7. Client-originated `admit` stages `secrets` into initial `prepare` so `${SECRET}`-parameterized
+        // workspace and service MCP servers connect `active` on the first attempt without cold failure,
+        // roll back cleanly on failed `add`, and refuse model-originated `secrets` (#1661).
+        await rejectsManagementProblem(
+            async () => h.adapter().admit(
+                { alias: "model-sneak", ...httpServer("model-sneak", served.url), secrets: { SNEAK_KEY: "val" } },
+                { workspaceId: 1 },
+                "operation",
+            ),
+            "mcp-client-protected",
+            403,
+        );
+
+        const rejectedAdmissionRaw = await h.adapter().admit(
+            {
+                alias: "atomic-bad",
+                type: "streamable-http",
+                url: "http://127.0.0.1:1/mcp",
+                headers: { "x-atomic": "${ATOMIC_KEY}" },
+                secrets: { ATOMIC_KEY: "never-saved" },
+            },
+            { workspaceId: 1 },
+            "action",
+        );
+        const rejectedAdmission = Array.isArray(rejectedAdmissionRaw) ? rejectedAdmissionRaw[0] : rejectedAdmissionRaw;
+        await assert.rejects(() =>
+            h.lane(
+                1,
+                new Map([["atomic-bad", rejectedAdmission.definition]]),
+                { failure: "reject", origins: new Map([["atomic-bad", "workspace"]]), admissions: [rejectedAdmission] },
+            ),
+        );
+        const wsListAfterReject = await h.action(1, "workspace.mcp.secrets.list", { alias: "atomic-bad" }) as { keys: string[] };
+        assert.deepEqual(wsListAfterReject.keys, [], "failed add leaves zero orphan workspace secret files");
+
+        served.requests.length = 0;
+        const atomicWsRaw = await h.adapter().admit(
+            {
+                alias: "atomic-ws",
+                ...httpServer("atomic-ws", served.url),
+                headers: { "x-atomic": "${ATOMIC_WS_KEY}" },
+                secrets: { ATOMIC_WS_KEY: "first-try-ws-secret" },
+            },
+            { workspaceId: 1 },
+            "action",
+        );
+        const atomicWs = Array.isArray(atomicWsRaw) ? atomicWsRaw[0] : atomicWsRaw;
+        assert.equal("secrets" in atomicWs.definition, false, "secrets never enter persisted McpServerDefinition");
+        const atomicPrep = await h.lane(
+            1,
+            new Map([["atomic-ws", atomicWs.definition]]),
+            { failure: "reject", origins: new Map([["atomic-ws", "workspace"]]), admissions: [atomicWs] },
+        );
+        assert.equal(atomicPrep.outcomes.get("atomic-ws")?.state, "active");
+        assert.ok(served.requests.some((req) => req.headers.get("x-atomic") === "first-try-ws-secret"));
+        const wsListAfterCommit = await h.action(1, "workspace.mcp.secrets.list", { alias: "atomic-ws" }) as { keys: string[] };
+        assert.deepEqual(wsListAfterCommit.keys, ["ATOMIC_WS_KEY"]);
+
+        served.requests.length = 0;
+        const atomicSvcRaw = await h.adapter().admit(
+            {
+                alias: "atomic-svc",
+                ...httpServer("atomic-svc", served.url),
+                headers: { "x-svc-atomic": "${ATOMIC_SVC_KEY}" },
+                secrets: { ATOMIC_SVC_KEY: "first-try-svc-secret" },
+            },
+            { scope: "service" },
+            "action",
+        );
+        const atomicSvc = Array.isArray(atomicSvcRaw) ? atomicSvcRaw[0] : atomicSvcRaw;
+        h.serviceDefinitions.set("atomic-svc", { origin: "service", definition: atomicSvc.definition });
+        await h.adapter().commitService?.([atomicSvc]);
+        const svcPrep = await h.lane(
+            1,
+            new Map([["atomic-svc", atomicSvc.definition]]),
+            { failure: "reject", origins: new Map([["atomic-svc", "service"]]) },
+        );
+        assert.equal(svcPrep.outcomes.get("atomic-svc")?.state, "active");
+        assert.ok(served.requests.some((req) => req.headers.get("x-svc-atomic") === "first-try-svc-secret"));
     } finally {
         if (h.snapshots.has(1)) await h.teardown(1);
         await h.module.stop();
