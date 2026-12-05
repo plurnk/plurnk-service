@@ -436,6 +436,7 @@ export class PlurnkAcpClient {
 
     readonly #boundSessions = new Map<string, TrackedSessionRecord>();
     readonly #observedCursors = new Map<string, string>();
+    readonly #sessionAliases = new Map<string, string>();
     readonly #permissionGates = new Map<string, PermissionGateController>();
     readonly #elicitationGates = new Map<string, ElicitationGateController>();
 
@@ -508,7 +509,13 @@ export class PlurnkAcpClient {
     }
 
     latestCursorId(sessionId: string): string | null {
-        return this.#boundSessions.get(sessionId)?.latestCursorId ?? this.#observedCursors.get(sessionId) ?? null;
+        const resolved = this.#resolveTrackedSessionId(sessionId);
+        return (
+            this.#boundSessions.get(resolved)?.latestCursorId
+            ?? this.#observedCursors.get(resolved)
+            ?? this.#observedCursors.get(sessionId)
+            ?? null
+        );
     }
 
     onSessionUpdate(listener: (notification: UpdateSessionNotification) => void | Promise<void>): () => void {
@@ -631,13 +638,23 @@ export class PlurnkAcpClient {
         let updateChain = Promise.resolve();
         app.onNotification(methods.client.session.update, (ctx) => {
             const { sessionId, update } = ctx.params;
+            const resolvedSessionId = this.#resolveTrackedSessionId(sessionId);
             const candidateCursor = extractAfterCursorFromUpdate(update);
             if (candidateCursor !== null) {
                 const nextObserved = pickNewerAfterCursor(this.#observedCursors.get(sessionId), candidateCursor);
                 if (nextObserved !== null) {
                     this.#observedCursors.set(sessionId, nextObserved);
                 }
-                const tracked = this.#boundSessions.get(sessionId);
+                if (resolvedSessionId !== sessionId) {
+                    const nextCanonicalObserved = pickNewerAfterCursor(
+                        this.#observedCursors.get(resolvedSessionId),
+                        candidateCursor,
+                    );
+                    if (nextCanonicalObserved !== null) {
+                        this.#observedCursors.set(resolvedSessionId, nextCanonicalObserved);
+                    }
+                }
+                const tracked = this.#boundSessions.get(resolvedSessionId);
                 if (tracked !== undefined) {
                     tracked.latestCursorId = pickNewerAfterCursor(tracked.latestCursorId, candidateCursor);
                 }
@@ -818,6 +835,7 @@ export class PlurnkAcpClient {
         this.#explicitlyClosed = true;
         this.#boundSessions.clear();
         this.#observedCursors.clear();
+        this.#sessionAliases.clear();
         for (const gate of [...this.#permissionGates.values()]) {
             gate.abortOnDisconnect();
         }
@@ -832,8 +850,11 @@ export class PlurnkAcpClient {
     }
 
     async #reconnectTrackedSessions(conn: ClientConnection, excludeSessionId?: string): Promise<void> {
+        const resolvedExclude = excludeSessionId !== undefined
+            ? this.#resolveTrackedSessionId(excludeSessionId)
+            : undefined;
         for (const [sessionId, entry] of this.#boundSessions) {
-            if (sessionId === excludeSessionId) continue;
+            if (sessionId === resolvedExclude || sessionId === excludeSessionId) continue;
             const metaPlurnk = { ...entry.plurnkMeta };
             delete metaPlurnk.reference;
             delete metaPlurnk.create;
@@ -927,9 +948,36 @@ export class PlurnkAcpClient {
         }
     }
 
-    #trackBoundSession(sessionId: string, cwd: string, rawMeta: unknown): void {
+    #resolveTrackedSessionId(sessionId: string): string {
+        return this.#sessionAliases.get(sessionId) ?? sessionId;
+    }
+
+    #dropTrackedSession(sessionId: string): string {
+        const canonicalId = this.#resolveTrackedSessionId(sessionId);
+        this.#boundSessions.delete(canonicalId);
+        this.#boundSessions.delete(sessionId);
+        this.#observedCursors.delete(canonicalId);
+        this.#observedCursors.delete(sessionId);
+        this.#sessionAliases.delete(sessionId);
+        for (const [alias, target] of this.#sessionAliases) {
+            if (target === canonicalId) {
+                this.#sessionAliases.delete(alias);
+            }
+        }
+        return canonicalId;
+    }
+
+    #trackBoundSession(sessionId: string, cwd: string, rawMeta: unknown, requestedSessionId?: string): void {
         const existing = this.#boundSessions.get(sessionId);
+        const priorAliasRecord = requestedSessionId !== undefined && requestedSessionId !== sessionId
+            ? this.#boundSessions.get(requestedSessionId)
+            : undefined;
+        if (requestedSessionId !== undefined && requestedSessionId !== sessionId) {
+            this.#sessionAliases.set(requestedSessionId, sessionId);
+            this.#boundSessions.delete(requestedSessionId);
+        }
         const nextPlurnk: Record<string, unknown> = {
+            ...priorAliasRecord?.plurnkMeta,
             ...existing?.plurnkMeta,
         };
         if (isRecord(rawMeta) && isRecord(rawMeta.plurnk)) {
@@ -949,11 +997,22 @@ export class PlurnkAcpClient {
                 }
             }
         }
+        const observedForSession = pickNewerAfterCursor(
+            this.#observedCursors.get(sessionId),
+            requestedSessionId !== undefined ? this.#observedCursors.get(requestedSessionId) : undefined,
+        );
+        if (observedForSession !== null) {
+            this.#observedCursors.set(sessionId, observedForSession);
+        }
+        const mergedCursor = pickNewerAfterCursor(
+            pickNewerAfterCursor(existing?.latestCursorId, priorAliasRecord?.latestCursorId),
+            observedForSession,
+        );
         this.#boundSessions.set(sessionId, {
             sessionId,
             cwd,
             plurnkMeta: nextPlurnk,
-            latestCursorId: pickNewerAfterCursor(existing?.latestCursorId, this.#observedCursors.get(sessionId)),
+            latestCursorId: mergedCursor,
         });
     }
 
@@ -980,12 +1039,13 @@ export class PlurnkAcpClient {
     }
 
     async resumeSession(params: ResumeSessionRequest): Promise<ResumeSessionResponse> {
+        const excludeId = this.#resolveTrackedSessionId(params.sessionId);
         const res = await this.#withAutoReconnect(
             (conn) => conn.agent.request(methods.agent.session.resume, params),
-            { excludeSessionId: params.sessionId },
+            { excludeSessionId: excludeId },
         );
         const canonicalSessionId = resolveCanonicalBoundSessionId(res._meta, params.sessionId);
-        this.#trackBoundSession(canonicalSessionId, params.cwd, params._meta);
+        this.#trackBoundSession(canonicalSessionId, params.cwd, params._meta, params.sessionId);
         return res;
     }
 
@@ -1061,11 +1121,10 @@ export class PlurnkAcpClient {
     }
 
     async closeSession(params: CloseSessionRequest): Promise<CloseSessionResponse> {
-        this.#boundSessions.delete(params.sessionId);
-        this.#observedCursors.delete(params.sessionId);
+        const canonicalId = this.#dropTrackedSession(params.sessionId);
         return await this.#withAutoReconnect(
             (conn) => conn.agent.request(methods.agent.session.close, params),
-            { excludeSessionId: params.sessionId },
+            { excludeSessionId: canonicalId },
         );
     }
 
@@ -1076,11 +1135,10 @@ export class PlurnkAcpClient {
     }
 
     async archiveSession(params: ArchiveSessionRequest): Promise<ArchiveSessionResponse> {
-        this.#boundSessions.delete(params.sessionId);
-        this.#observedCursors.delete(params.sessionId);
+        const canonicalId = this.#dropTrackedSession(params.sessionId);
         return await this.#withAutoReconnect(
             (conn) => conn.agent.request(methods.agent.session.archive, params),
-            { excludeSessionId: params.sessionId },
+            { excludeSessionId: canonicalId },
         );
     }
 
@@ -1091,11 +1149,10 @@ export class PlurnkAcpClient {
     }
 
     async deleteSession(params: DeleteSessionRequest): Promise<DeleteSessionResponse> {
-        this.#boundSessions.delete(params.sessionId);
-        this.#observedCursors.delete(params.sessionId);
+        const canonicalId = this.#dropTrackedSession(params.sessionId);
         return await this.#withAutoReconnect(
             (conn) => conn.agent.request(methods.agent.session.delete, params),
-            { excludeSessionId: params.sessionId },
+            { excludeSessionId: canonicalId },
         );
     }
 
