@@ -1,5 +1,39 @@
 # @plurnk/plurnk-acp
 
+## 5.2.0
+
+### Minor Changes
+
+- 7c06ba3: Send `_plurnk/action` target routing hints on the top-level action envelope in
+  `PlurnkAcpClient.action()` while stripping non-schema target keys on
+  workspace/session module actions, expose client connection/handler lifecycle
+  seams and optional server peer metadata on `@plurnk/plurnk-acp`, bound
+  `BrowserOAuthClient` HTTP and Web Lock waits under `timeoutMs` with isolated
+  caller `AbortSignal` handling, and support dotted skill names in
+  `buildPromptBlocks()` (#1663).
+
+### Patch Changes
+
+- f0d328b: Preserve `PlurnkAcpClient` cursor tracking (`latestCursorId` and reconnect
+  `_plurnk_cursor` delta replay) when `resumeSession` or `ensureSession` attaches
+  using an unqualified `sessionId` (#1658).
+- 8c3ed2e: Align operator and integrator documentation across `INSTALL.md` and package
+  READMEs with the runtime-neutral `v11` ACP/Watch/OAuth client SDKs,
+  `service.<family>` Functionality overlays, per-server encrypted MCP secrets, and
+  live encrypted `plurnk-service config set <KEY>` secret storage (#1660).
+- 58f5507: Decompose >1,500-LOC orchestrator modules (`plurnk-mcp` `Module.ts`,
+  `plurnk-acp` `actions.ts`, and `plurnk-core` `Daemon.ts`, `service.ts`,
+  `Dispatcher.ts`, and `Exec.ts`) into cycle-free domain collaborators (#1662).
+- 84d7397: Support optional client-only `secrets` on `service.mcp.{add,replace}` and
+  `workspace.mcp.{add,replace}` staged into initial connection preparation before
+  committing to `SecretStore`, eliminating cold-preparation `502` failures when
+  adding `${SECRET}`-parameterized MCP servers while keeping `secrets` excluded
+  from `McpServerDefinition`, SQLite, and model-originated `plurnk.mcp`
+  operations (#1661).
+- Updated dependencies [7c06ba3]
+- Updated dependencies [8c3ed2e]
+  - @plurnk/plurnk-contracts@12.1.0
+
 ## 5.1.0
 
 ### Minor Changes

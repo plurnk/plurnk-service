@@ -1,5 +1,27 @@
 # @plurnk/plurnk-providers
 
+## 7.2.0
+
+### Minor Changes
+
+- a538bed: Add native `google-vertex` Gemini catalog and streaming transport support,
+  normalize wire-reported `usage.cost`, `usage.estimated_cost`, and BYOK charges
+  on `openai-compatible` and `llama-server` gateways, and preserve additive cache
+  hits and omitted-zero cache/reasoning token details across Anthropic Messages,
+  Bedrock Converse, OpenAI Responses, Google/Vertex, and `llama-server` (#1654).
+
+### Patch Changes
+
+- 8c3ed2e: Align operator and integrator documentation across `INSTALL.md` and package
+  READMEs with the runtime-neutral `v11` ACP/Watch/OAuth client SDKs,
+  `service.<family>` Functionality overlays, per-server encrypted MCP secrets, and
+  live encrypted `plurnk-service config set <KEY>` secret storage (#1660).
+- Updated dependencies [7c06ba3]
+- Updated dependencies [8c3ed2e]
+- Updated dependencies [a538bed]
+  - @plurnk/plurnk-contracts@12.1.0
+  - @plurnk/plurnk-models@4.2.0
+
 ## 7.1.2
 
 ### Patch Changes

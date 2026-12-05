@@ -1,6 +1,6 @@
 {
     "name": "@plurnk/plurnk-auth",
-    "version": "2.2.1",
+    "version": "2.2.2",
     "description": "OIDC / OAuth 2.1 resource server module for the Plurnk daemon.",
     "keywords": [
         "plurnk",
@@ -24,9 +24,9 @@
     "author": "@wikitopian",
     "type": "module",
     "dependencies": {
-        "@plurnk/plurnk-contracts": "^12.0.0",
+        "@plurnk/plurnk-contracts": "^12.1.0",
         "@plurnk/plurnk-meta": "^4.2.0",
-        "jose": "^6.2.19"
+        "jose": "^6.3.0"
     },
     "peerDependencies": {
         "@plurnk/plurnk-modules": "^5.0.0"

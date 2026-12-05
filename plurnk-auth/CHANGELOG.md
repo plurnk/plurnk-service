@@ -1,5 +1,14 @@
 # @plurnk/plurnk-auth
 
+## 2.2.2
+
+### Patch Changes
+
+- Bump `jose` to `^6.3.0` (#1665).
+- Updated dependencies [7c06ba3]
+- Updated dependencies [8c3ed2e]
+  - @plurnk/plurnk-contracts@12.1.0
+
 ## 2.2.1
 
 ### Patch Changes
