@@ -2,17 +2,15 @@
 
 // oxlint-disable-next-line import/no-unassigned-import -- {§startup-admission}: it must evaluate before every later import
 import "./core/runtime-guard.ts";
-import { parseArgs, parseEnv } from "node:util";
-import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, statSync } from "node:fs";
+import { parseArgs } from "node:util";
+import { existsSync, mkdirSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isIPv6 } from "node:net";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
-import SqlRite, { SqlRiteSync } from "@possumtech/sqlrite";
+import SqlRite from "@possumtech/sqlrite";
 import { errnoCode } from "@plurnk/plurnk-contracts";
-import ConfigPolicy from "./core/ConfigPolicy.ts";
 import type { Db } from "./core/Db.ts";
 import { sqlFunctionPaths } from "./core/sql-functions.ts";
 import { sqliteSynchronous, sqliteWorker } from "./core/sqlite-synchronous.ts";
@@ -24,7 +22,6 @@ import EnvCatalog from "./core/env-catalog.ts";
 import HostPaths from "./core/HostPaths.ts";
 import OperatorConfig from "./core/OperatorConfig.ts";
 import OperatorEnvCascade, { type CascadeReloadResult, type CliFlagOverride, type ServiceConfigOverride } from "./core/OperatorEnvCascade.ts";
-import ServiceSecretStore from "./core/ServiceSecretStore.ts";
 import Meta, { ConfigurationError } from "@plurnk/plurnk-meta";
 import { formatModelReadinessCauses, parseAliasesFromEnv, resolveActiveRoute, resolveChildRoute, routeReadiness } from "@plurnk/plurnk-providers";
 import type { ProviderSpec } from "@plurnk/plurnk-providers";
@@ -32,10 +29,44 @@ import ConfigurationDiagnostics from "./server/ConfigurationDiagnostics.ts";
 import { workspacePaths } from "./server/AgentRoots.ts";
 import { formatBuildInfo, getBuildInfo } from "./build-info.ts";
 import ServiceTeardown from "./core/ServiceTeardown.ts";
-import Paths from "./Paths.ts";
 import { loadCatalogCache } from "@plurnk/plurnk-models";
 import ServiceUpdater from "./core/ServiceUpdater.ts";
-import ExecEnv from "./schemes/exec-env.ts";
+import {
+    loadPersistedServiceEntriesSync,
+    resolveEffectiveEntries,
+    runConfigCheck,
+    runConfigEdit,
+    runConfigSet,
+    runConfigStatus,
+    runConfigUnset,
+    runRequiemCli,
+    runShareCli,
+    type ResolvedCliConfigEntry,
+} from "./server/ServiceCliCommands.ts";
+import {
+    detectCredentialDrift,
+    fileMtimeMs,
+    formatLaunchdLine,
+    formatRestartRequired,
+    formatSystemdLines,
+    inspectLaunchdAgent,
+    inspectSystemdUnits,
+    probeLaunchdAgent,
+    probeSystemdUnit,
+    staleOperatorFiles,
+    startupSecurityWarnings,
+    type LaunchdAgentInspection,
+    type LaunchdAgentProbeResult,
+    type SystemdUnitInspection,
+    type SystemdUnitProbeResult,
+} from "./server/ServiceSupervision.ts";
+
+export type {
+    LaunchdAgentInspection,
+    LaunchdAgentProbeResult,
+    SystemdUnitInspection,
+    SystemdUnitProbeResult,
+};
 
 // How often `stop` looks for the signalled process to be gone.
 const STOP_POLL_MS = 100;
@@ -62,35 +93,6 @@ const RELOADABLE_DIAGNOSTIC_OWNERS = new Set([
     "storage",
     "workspace-config",
 ]);
-
-export interface SystemdUnitProbeResult {
-    readonly activeState?: string;
-    readonly subState?: string;
-    readonly mainPid?: number;
-}
-
-export interface SystemdUnitInspection {
-    readonly scope: "user" | "system";
-    readonly path: string;
-    readonly installed: boolean;
-    readonly activeState?: string;
-    readonly subState?: string;
-    readonly mainPid?: number;
-    readonly ownsDaemon: boolean;
-}
-
-export interface LaunchdAgentProbeResult {
-    readonly state?: string;
-    readonly pid?: number;
-}
-
-export interface LaunchdAgentInspection {
-    readonly path: string;
-    readonly installed: boolean;
-    readonly state?: string;
-    readonly pid?: number;
-    readonly ownsDaemon: boolean;
-}
 
 // The `plurnk-service` executable: launches the daemon (start) or applies the schema baseline.
 // Not the user-facing client — that is the separate `plurnk` project.
@@ -352,49 +354,8 @@ export default class Service {
         return { route, routeText };
     }
 
-    // Read persisted service-tier overrides (SQLite service_config + encrypted ServiceSecretStore)
-    // read-only without acquiring DaemonLock, for CLI inspection commands (`config`, `config show`, `config check`).
     static #loadPersistedServiceEntriesSync(dbPath: string): Map<string, ServiceConfigOverride> {
-        const merged = new Map<string, ServiceConfigOverride>();
-        if (existsSync(dbPath)) {
-            let reader: SqlRiteSync | null = null;
-            try {
-                reader = new SqlRiteSync({
-                    path: dbPath,
-                    readOnly: true,
-                    dir: [resolve(Service.#codeDir, "core")],
-                });
-                const rows = reader.service_config_list.all<{ key: string; value: string }>({});
-                for (const row of rows) {
-                    if (typeof row.key === "string" && typeof row.value === "string" && !ConfigPolicy.isHostOnly(row.key)) {
-                        merged.set(row.key, { value: row.value, secret: false });
-                    }
-                }
-            } catch {
-                // Unmigrated or newly created database with no service_config table yet.
-            } finally {
-                reader?.close();
-            }
-        }
-        try {
-            const secretStore = new ServiceSecretStore(Service.#hostPaths);
-            for (const [key, value] of secretStore.loadSync()) {
-                if (!ConfigPolicy.isHostOnly(key)) {
-                    merged.set(key, { value, secret: true });
-                }
-            }
-        } catch {
-            // Unreadable secret store surfaces on daemon start / config set.
-        }
-        return merged;
-    }
-
-    static async #readStdinValue(): Promise<string> {
-        const chunks: Buffer[] = [];
-        for await (const chunk of process.stdin) {
-            chunks.push(typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk);
-        }
-        return Buffer.concat(chunks).toString("utf8").replace(/\r?\n$/u, "");
+        return loadPersistedServiceEntriesSync(Service.#codeDir, Service.#hostPaths, dbPath);
     }
 
     static async #signalRunningDaemonReload(dbPath: string): Promise<boolean> {
@@ -414,56 +375,27 @@ export default class Service {
         return true;
     }
 
-    static async #configSet(key: string, rawValue: string | undefined): Promise<void> {
-        const hostEnv = Service.#cascade?.hostEnv() ?? process.env;
-        const { secret } = ConfigPolicy.assertEditable(key, "service", hostEnv, { enforceAllowlist: false });
-        const value = ConfigPolicy.validateValue(key, rawValue === undefined ? await Service.#readStdinValue() : rawValue);
-        const dbPath = Service.#databasePath();
-        const secretStore = new ServiceSecretStore(Service.#hostPaths);
-        if (secret) {
-            await secretStore.set(key, value);
-            if (existsSync(dbPath)) {
-                const db = await Service.#openDb(dbPath, false);
-                try {
-                    await db.service_config_delete.run({ key });
-                } finally {
-                    await db.close();
-                }
-            }
-        } else {
-            const db = await Service.#openDb(dbPath, false);
-            try {
-                await db.service_config_put.run({ key, value });
-            } finally {
-                await db.close();
-            }
-            await secretStore.delete(key);
-        }
-        const reloaded = await Service.#signalRunningDaemonReload(dbPath);
-        const redacted = OperatorConfig.redactValue(key, value, hostEnv);
-        process.stdout.write(`${key}=${redacted} (${secret ? "service secret" : "service"}${reloaded ? ", reloaded running daemon" : ""})\n`);
+    static #configSet(key: string, rawValue: string | undefined): Promise<void> {
+        return runConfigSet({
+            key,
+            rawValue,
+            cascade: Service.#cascade,
+            hostPaths: Service.#hostPaths,
+            dbPath: Service.#databasePath(),
+            openDb: (dbPath, exclusive) => Service.#openDb(dbPath, exclusive),
+            signalReload: (dbPath) => Service.#signalRunningDaemonReload(dbPath),
+        });
     }
 
-    static async #configUnset(key: string): Promise<void> {
-        const hostEnv = Service.#cascade?.hostEnv() ?? process.env;
-        ConfigPolicy.assertEditable(key, "service", hostEnv, { enforceAllowlist: false });
-        const dbPath = Service.#databasePath();
-        const secretStore = new ServiceSecretStore(Service.#hostPaths);
-        let removed = (await secretStore.delete(key)).removed;
-        if (existsSync(dbPath)) {
-            const db = await Service.#openDb(dbPath, false);
-            try {
-                const existing = await db.service_config_get.get<{ key: string }>({ key });
-                if (existing !== undefined) {
-                    await db.service_config_delete.run({ key });
-                    removed = true;
-                }
-            } finally {
-                await db.close();
-            }
-        }
-        const reloaded = await Service.#signalRunningDaemonReload(dbPath);
-        process.stdout.write(`${removed ? "unset" : "not set"}: ${key}${reloaded ? " (reloaded running daemon)" : ""}\n`);
+    static #configUnset(key: string): Promise<void> {
+        return runConfigUnset({
+            key,
+            cascade: Service.#cascade,
+            hostPaths: Service.#hostPaths,
+            dbPath: Service.#databasePath(),
+            openDb: (dbPath, exclusive) => Service.#openDb(dbPath, exclusive),
+            signalReload: (dbPath) => Service.#signalRunningDaemonReload(dbPath),
+        });
     }
 
     // {§startup-admission} — client admission does not construct providers.
@@ -832,51 +764,15 @@ export default class Service {
         files: ReadonlyArray<{ readonly path: string; readonly content: string }>,
         env: NodeJS.ProcessEnv = process.env,
     ): ConfigurationError[] {
-        const errors: ConfigurationError[] = [];
-        const seen = new Set<string>();
-        for (const { path, content } of files) {
-            const parsed = parseEnv(content);
-            for (const [key, fileValue] of Object.entries(parsed)) {
-                if (fileValue === undefined || fileValue.length === 0) continue;
-                if (!Service.isSecretKey(key, env)) continue;
-                const shellValue = initialEnv[key];
-                if (shellValue === undefined || shellValue.length === 0 || shellValue === fileValue) continue;
-                const id = `${key}\0${path}`;
-                if (seen.has(id)) continue;
-                seen.add(id);
-                errors.push(new ConfigurationError(
-                    key,
-                    `Credential drift for \`${key}\`: process environment and ${path} have different values (process environment wins in this cascade; keep each credential in one authoritative store).`,
-                ));
-            }
-        }
-        return errors;
+        return detectCredentialDrift(initialEnv, files, env);
     }
 
-    static #fileMtimeMs(path: string): number | null {
-        try {
-            return existsSync(path) ? statSync(path).mtimeMs : null;
-        } catch {
-            return null;
-        }
-    }
-
-    // {§installation} {§operator-config-precedence}: operator files hot-reload in a running daemon,
-    // advancing `reloadedAt`; files newer than `reloadedAt ?? startedAt` have not yet been reloaded,
-    // and bind-time key changes or boot-override drift require a daemon restart.
     static staleOperatorFiles(
         daemonStatus: DaemonStatus | null,
         files: readonly string[],
-        mtimeMs: (path: string) => number | null = Service.#fileMtimeMs,
+        mtimeMs: (path: string) => number | null = fileMtimeMs,
     ): string[] {
-        const baseline = daemonStatus?.reloadedAt ?? daemonStatus?.startedAt;
-        if (baseline === undefined) return [];
-        const out: string[] = [];
-        for (const file of new Set(files)) {
-            const mtime = mtimeMs(file);
-            if (mtime !== null && mtime > baseline) out.push(file);
-        }
-        return out;
+        return staleOperatorFiles(daemonStatus, files, mtimeMs);
     }
 
     static formatRestartRequired(
@@ -884,58 +780,15 @@ export default class Service {
         staleFiles: readonly string[],
         overridesDiffer = false,
     ): string | null {
-        if (daemonStatus === null) return null;
-        if (daemonStatus.restartRequired !== undefined && daemonStatus.restartRequired.length > 0) {
-            return `restart required: ${daemonStatus.restartRequired.join(" ")}`;
-        }
-        if (staleFiles.length > 0) {
-            return `restart required: ${staleFiles.join(", ")} modified after daemon (pid ${daemonStatus.pid}) started; restart the daemon for changes to take effect`;
-        }
-        if (overridesDiffer) {
-            return `restart required: current configuration differs from running daemon (pid ${daemonStatus.pid}); restart the daemon for changes to take effect`;
-        }
-        return null;
+        return formatRestartRequired(daemonStatus, staleFiles, overridesDiffer);
     }
 
-    static #probeSystemdUnit(scope: "user" | "system"): SystemdUnitProbeResult | null {
-        try {
-            const args = [
-                ...(scope === "user" ? ["--user"] : []),
-                "show",
-                "--property=ActiveState,SubState,MainPID",
-                "--",
-                "plurnk.service",
-            ];
-            const out = execFileSync("systemctl", args, {
-                encoding: "utf8",
-                stdio: ["ignore", "pipe", "ignore"],
-            });
-            const props = new Map<string, string>();
-            for (const line of out.split("\n")) {
-                const eq = line.indexOf("=");
-                if (eq > 0) props.set(line.slice(0, eq).trim(), line.slice(eq + 1).trim());
-            }
-            const activeState = props.get("ActiveState");
-            const subState = props.get("SubState");
-            const rawPid = Number(props.get("MainPID") ?? "0");
-            const mainPid = Number.isSafeInteger(rawPid) && rawPid > 0 ? rawPid : undefined;
-            return {
-                ...(activeState ? { activeState } : {}),
-                ...(subState ? { subState } : {}),
-                ...(mainPid !== undefined ? { mainPid } : {}),
-            };
-        } catch {
-            return null;
-        }
-    }
-
-    // {§installation}: report installed user and system systemd units and whether either unit's MainPID owns the daemon.
     static inspectSystemdUnits({
         userUnitPath = Service.#hostPaths.userSystemdUnitFile,
         systemUnitPath = Service.#hostPaths.systemSystemdUnitFile,
         daemonPid = null,
         exists = existsSync,
-        probe = Service.#probeSystemdUnit,
+        probe = probeSystemdUnit,
     }: {
         readonly userUnitPath?: string;
         readonly systemUnitPath?: string;
@@ -943,114 +796,35 @@ export default class Service {
         readonly exists?: (path: string) => boolean;
         readonly probe?: (scope: "user" | "system") => SystemdUnitProbeResult | null;
     } = {}): SystemdUnitInspection[] {
-        const units: SystemdUnitInspection[] = [];
-        for (const [scope, path] of [
-            ["user", userUnitPath],
-            ["system", systemUnitPath],
-        ] as const) {
-            if (!exists(path)) {
-                units.push({ scope, path, installed: false, ownsDaemon: false });
-                continue;
-            }
-            const probed = probe(scope);
-            const mainPid = probed?.mainPid !== undefined && probed.mainPid > 0 ? probed.mainPid : undefined;
-            const ownsDaemon = daemonPid != null && daemonPid > 0 && mainPid === daemonPid;
-            units.push({
-                scope,
-                path,
-                installed: true,
-                ...(probed?.activeState ? { activeState: probed.activeState } : {}),
-                ...(probed?.subState ? { subState: probed.subState } : {}),
-                ...(mainPid !== undefined ? { mainPid } : {}),
-                ownsDaemon,
-            });
-        }
-        return units;
+        return inspectSystemdUnits({ userUnitPath, systemUnitPath, daemonPid, exists, probe });
     }
 
     static formatSystemdLines(
         units: readonly SystemdUnitInspection[],
         daemonPid: number | null = null,
     ): string[] {
-        const installed = units.filter((u) => u.installed);
-        if (installed.length === 0) return ["systemd: no unit installed"];
-        return installed.map((unit) => {
-            const state = unit.activeState
-                ? unit.subState ? `${unit.activeState} (${unit.subState})` : unit.activeState
-                : "installed";
-            const details = [state];
-            if (unit.mainPid !== undefined) details.push(`main pid ${unit.mainPid}`);
-            if (unit.ownsDaemon) {
-                details.push("owns daemon");
-            } else if ((daemonPid != null && daemonPid > 0) || installed.length > 1) {
-                details.push("does not own daemon");
-            }
-            return `systemd ${unit.scope} unit: ${unit.path} (${details.join(", ")})`;
-        });
+        return formatSystemdLines(units, daemonPid);
     }
 
-    static #probeLaunchdAgent(): LaunchdAgentProbeResult | null {
-        const uid = process.getuid?.();
-        if (uid === undefined) return null;
-        try {
-            const out = execFileSync("launchctl", ["print", `gui/${String(uid)}/plurnk`], {
-                encoding: "utf8",
-                stdio: ["ignore", "pipe", "ignore"],
-            });
-            const stateMatch = /^\s*state\s*=\s*([^\r\n]+)/mu.exec(out);
-            const pidMatch = /^\s*pid\s*=\s*(\d+)/mu.exec(out);
-            const state = stateMatch?.[1]?.trim();
-            const rawPid = pidMatch?.[1] !== undefined ? Number(pidMatch[1]) : 0;
-            const pid = Number.isSafeInteger(rawPid) && rawPid > 0 ? rawPid : undefined;
-            return {
-                ...(state ? { state } : {}),
-                ...(pid !== undefined ? { pid } : {}),
-            };
-        } catch {
-            return null;
-        }
-    }
-
-    // {§installation}: report installed macOS launchd user LaunchAgent and whether its PID owns the daemon.
     static inspectLaunchdAgent({
         agentPath = Service.#hostPaths.userLaunchdAgentFile,
         daemonPid = null,
         exists = existsSync,
-        probe = Service.#probeLaunchdAgent,
+        probe = probeLaunchdAgent,
     }: {
         readonly agentPath?: string;
         readonly daemonPid?: number | null;
         readonly exists?: (path: string) => boolean;
         readonly probe?: () => LaunchdAgentProbeResult | null;
     } = {}): LaunchdAgentInspection {
-        if (!exists(agentPath)) {
-            return { path: agentPath, installed: false, ownsDaemon: false };
-        }
-        const probed = probe();
-        const pid = probed?.pid !== undefined && probed.pid > 0 ? probed.pid : undefined;
-        const ownsDaemon = daemonPid != null && daemonPid > 0 && pid === daemonPid;
-        return {
-            path: agentPath,
-            installed: true,
-            ...(probed?.state ? { state: probed.state } : {}),
-            ...(pid !== undefined ? { pid } : {}),
-            ownsDaemon,
-        };
+        return inspectLaunchdAgent({ agentPath, daemonPid, exists, probe });
     }
 
     static formatLaunchdLine(
         agent: LaunchdAgentInspection,
         daemonPid: number | null = null,
     ): string {
-        if (!agent.installed) return "launchd: no user agent installed";
-        const details = [agent.state ?? "installed"];
-        if (agent.pid !== undefined) details.push(`pid ${String(agent.pid)}`);
-        if (agent.ownsDaemon) {
-            details.push("owns daemon");
-        } else if (daemonPid != null && daemonPid > 0) {
-            details.push("does not own daemon");
-        }
-        return `launchd user agent: ${agent.path} (${details.join(", ")})`;
+        return formatLaunchdLine(agent, daemonPid);
     }
 
     static #operatorFiles(): string[] {
@@ -1062,196 +836,44 @@ export default class Service {
         ];
     }
 
-    static #resolvedEntries(): Array<{
-        readonly key: string;
-        readonly value: string;
-        readonly source: string;
-        readonly overridden: boolean;
-    }> {
-        const entries: Array<{
-            readonly key: string;
-            readonly value: string;
-            readonly source: string;
-            readonly overridden: boolean;
-        }> = [];
-        const sources = Service.#cascade?.sources;
-        for (const key of Object.keys(process.env).toSorted()) {
-            const rawValue = process.env[key];
-            if (rawValue === undefined) continue;
-            const source = sources?.get(key) ?? "process environment";
-            const def = Service.#defaultsMap.get(key);
-            const fromLayer = source !== "process environment" && !source.startsWith("defaults (");
-            const isProviderKey = !key.startsWith("PLURNK_") && ExecEnv.ownSecretTest(process.env)(key);
-            if (def === undefined && !Service.#declares(key) && !fromLayer && !key.startsWith("OTEL_") && !isProviderKey) {
-                continue;
-            }
-            const overridden = def === undefined || rawValue !== def.value || !source.startsWith("defaults (");
-            const value = Service.redactValue(key, rawValue);
-            entries.push({ key, value, source, overridden });
-        }
-        return entries;
-    }
-
-    static async #liveDaemonStatus(dbPath: string): Promise<DaemonStatus | null> {
-        const initial = await DaemonLock.status(dbPath);
-        if (
-            initial !== null
-            && initial.healthUrl !== undefined
-            && Service.staleOperatorFiles(initial, Service.#operatorFiles()).length > 0
-        ) {
-            await fetch(initial.healthUrl).catch(() => {});
-            return (await DaemonLock.status(dbPath)) ?? initial;
-        }
-        return initial;
-    }
-
-    static async #configStatus(showAll = false, json = false): Promise<void> {
-        const diagnostics = Service.#configuration;
-        const aliases = await diagnostics.capture("model-aliases", () => parseAliasesFromEnv());
-        const active = await diagnostics.capture("model", () => resolveActiveRoute());
-        const child = await diagnostics.capture("model-child", () => resolveChildRoute());
-        if (active !== null) await diagnostics.capture("model", () => Service.assertRouteReady(active, process.env, "PLURNK_MODEL"));
-        if (child !== null) await diagnostics.capture("model-child", () => Service.assertRouteReady(child, process.env, "PLURNK_MODEL_CHILD"));
-        const dbPath = Service.#databasePath();
-        const daemonStatus = await Service.#liveDaemonStatus(dbPath);
-        const systemdUnits = Service.inspectSystemdUnits({ daemonPid: daemonStatus?.pid ?? null });
-        const launchdAgent = Service.inspectLaunchdAgent({ daemonPid: daemonStatus?.pid ?? null });
-        const entries = Service.#resolvedEntries();
-        const overridden = entries.filter((e) => e.overridden);
-        const currentOverridesMap = Object.fromEntries(overridden.map((e) => [e.key, { value: e.value, source: e.source }]));
-        const daemonOverridesDiffer = daemonStatus?.overrides !== undefined
-            && JSON.stringify(daemonStatus.overrides) !== JSON.stringify(currentOverridesMap);
-        const staleFiles = Service.staleOperatorFiles(daemonStatus, Service.#operatorFiles());
-        const restartRequired = Service.formatRestartRequired(daemonStatus, staleFiles, daemonOverridesDiffer);
-        const modelText = active === null && process.env.PLURNK_MODEL ? "invalid configuration" : Service.#formatModelRoute(active);
-        if (json) {
-            process.stdout.write(`${JSON.stringify({
-                configFile: Service.#hostPaths.configFile,
-                localConfigFile: Service.#hostPaths.localConfigFile,
-                database: dbPath,
-                daemon: daemonStatus,
-                restartRequired: restartRequired !== null,
-                staleConfigFiles: staleFiles,
-                systemd: systemdUnits,
-                launchd: launchdAgent,
-                model: modelText,
-                declaredAliases: aliases === null ? null : aliases.map(({ alias }) => alias),
-                templates: {
-                    installGuide: Paths.installGuide,
-                    systemdUnit: Paths.systemdUnit,
-                    systemdSocket: Paths.systemdSocket,
-                    launchdAgent: Paths.launchdAgent,
-                    nginxConfig: Paths.nginxConfig,
-                },
-                entries: showAll ? entries : overridden,
-            }, null, 2)}\n`);
-        } else if (showAll) {
-            const lines = entries.map((e) => `${e.key}=${e.value}  # ${e.source}`);
-            process.stdout.write(`${lines.join("\n")}\n`);
-        } else {
-            const explicitFiles = Service.#envFileArgs().map(({ path }) => resolve(Service.#hostPaths.expandUserPath(path)));
-            const configFile = Service.#configFileArg();
-            const daemonLine = daemonStatus === null
-                ? `daemon: not running (${dbPath})`
-                : `daemon: running (pid ${daemonStatus.pid}${daemonStatus.acpUrl ? `, acp=${daemonStatus.acpUrl}` : ""}${daemonStatus.healthUrl ? `, health=${daemonStatus.healthUrl}` : ""}${daemonStatus.auth === undefined ? "" : `, auth=${daemonStatus.auth ? "on" : "off"}`}${daemonStatus.route ? `, model=${daemonStatus.route}` : ""})`;
-            const daemonOverrideEntries = daemonStatus?.overrides === undefined ? [] : Object.entries(daemonStatus.overrides);
-            const lines = [
-                `config: ${Service.#hostPaths.configFile} (${existsSync(Service.#hostPaths.configFile) ? "present" : "absent"})`,
-                daemonLine,
-                ...(restartRequired === null ? [] : [restartRequired]),
-                ...(process.platform === "darwin"
-                    ? [Service.formatLaunchdLine(launchdAgent, daemonStatus?.pid ?? null)]
-                    : Service.formatSystemdLines(systemdUnits, daemonStatus?.pid ?? null)),
-                "sources (low -> high):",
-                "  package .env.defaults floor",
-                `  ${Service.#hostPaths.configFile}${existsSync(Service.#hostPaths.configFile) ? "" : " (absent)"}`,
-                ...(existsSync(Service.#hostPaths.localConfigFile) ? [`  ${Service.#hostPaths.localConfigFile}`] : []),
-                ...(configFile === null ? [] : [`  ${resolve(configFile)}${existsSync(configFile) ? "" : " (absent)"}`]),
-                ...explicitFiles.map((path) => `  ${path}${existsSync(path) ? "" : " (absent)"}`),
-                "  process environment",
-                "  CLI flags",
-                "  service tier (plurnk.db + encrypted secrets)",
-                `model: ${modelText}`,
-                `declared aliases: ${aliases === null ? "unavailable" : aliases.length === 0 ? "none" : aliases.map(({ alias }) => alias).join(", ")}`,
-                `database: ${dbPath}`,
-                ...(overridden.length === 0
-                    ? ["overrides: none"]
-                    : [
-                        "overrides:",
-                        ...overridden.map((e) => `  ${e.key}=${e.value}  # ${e.source}`),
-                    ]),
-                ...(daemonOverridesDiffer
-                    ? [
-                        daemonOverrideEntries.length === 0
-                            ? "daemon overrides (at boot): none"
-                            : "daemon overrides (at boot):",
-                        ...daemonOverrideEntries.map(([k, v]) => `  ${k}=${v.value}  # ${v.source}`),
-                    ]
-                    : []),
-                "templates:",
-                `  install guide: ${Paths.installGuide}`,
-                `  systemd unit template (user scope): ${Paths.systemdUnit} (skill://plurnk/configuration/plurnk.service)`,
-                `  systemd socket template (user scope): ${Paths.systemdSocket} (skill://plurnk/configuration/plurnk.socket)`,
-                `  launchd agent template (user scope): ${Paths.launchdAgent} (skill://plurnk/configuration/plurnk.plist)`,
-                `  nginx reverse proxy: ${Paths.nginxConfig} (skill://plurnk/configuration/plurnk.nginx.conf)`,
-                "effective: plurnk-service config show",
-                "defaults: plurnk-service config defaults",
-                "validation: plurnk-service config check",
-            ];
-            process.stdout.write(`${lines.join("\n")}\n`);
-        }
-        for (const notice of diagnostics.notices()) process.stderr.write(`${notice.message}\n`);
-    }
-
-    static async #configCheck(): Promise<void> {
-        if (Service.#hostPaths.invalidXdg.length > 0) {
-            throw new Error(
-                `relative XDG variable(s) are invalid and ignored: ${Service.#hostPaths.invalidXdg.join(", ")}`,
-            );
-        }
-        const unavailable = Service.#configuration.notices().filter(({ level }) => level === "warn" || level === "error");
-        if (unavailable.length > 0) throw new Error(unavailable.map(({ message }) => message).join("\n"));
-        const { aliases, active } = Service.#modelConfiguration();
-        await Service.#validateConfiguration();
-        const daemonStatus = await Service.#liveDaemonStatus(Service.#databasePath());
-        const staleFiles = Service.staleOperatorFiles(daemonStatus, Service.#operatorFiles());
-        const restartRequired = Service.formatRestartRequired(daemonStatus, staleFiles);
-        for (const notice of Service.#configuration.notices()) process.stderr.write(`${notice.message}\n`);
-        if (restartRequired !== null) process.stderr.write(`${restartRequired}\n`);
-        process.stdout.write([
-            "configuration valid",
-            `config: ${Service.#hostPaths.configFile}`,
-            `model: ${Service.#formatModelRoute(active)}`,
-            `declared aliases: ${aliases.length === 0 ? "none" : aliases.map(({ alias }) => alias).join(", ")}`,
-            `database: ${Service.#databasePath()}`,
-            "provider requests: none",
-            "",
-        ].join("\n"));
-    }
-
-    static async #configEdit(): Promise<void> {
-        const editor = process.env.VISUAL || process.env.EDITOR;
-        if (editor === undefined || editor.length === 0) {
-            throw new Error(
-                `VISUAL and EDITOR are unset; edit ${Service.#hostPaths.configFile}, `
-                + "then run plurnk-service config check",
-            );
-        }
-        await new Promise<void>((resolvePromise, rejectPromise) => {
-            // VISUAL/EDITOR conventionally permits a shell command with flags.
-            // Keep the user-owned command semantics, but pass the config path as
-            // a quoted positional so whitespace and shell characters stay data.
-            const child = spawn(
-                "/bin/sh",
-                ["-c", `${editor} "$1"`, "plurnk-service config edit", Service.#hostPaths.configFile],
-                { stdio: "inherit" },
-            );
-            child.once("error", rejectPromise);
-            child.once("exit", (code, signal) => {
-                if (code === 0) resolvePromise();
-                else rejectPromise(new Error(`${editor} exited ${code ?? `on ${signal ?? "unknown signal"}`}`));
-            });
+    static #resolvedEntries(): ResolvedCliConfigEntry[] {
+        return resolveEffectiveEntries({
+            cascade: Service.#cascade,
+            defaultsMap: Service.#defaultsMap,
+            declares: Service.#declares,
         });
+    }
+
+    static #configStatus(showAll = false, json = false): Promise<void> {
+        return runConfigStatus({
+            showAll,
+            json,
+            diagnostics: Service.#configuration,
+            hostPaths: Service.#hostPaths,
+            dbPath: Service.#databasePath(),
+            operatorFiles: Service.#operatorFiles(),
+            explicitFiles: Service.#envFileArgs().map(({ path }) => resolve(Service.#hostPaths.expandUserPath(path))),
+            configFile: Service.#configFileArg(),
+            entries: Service.#resolvedEntries(),
+            assertRouteReady: (route, env, key) => Service.assertRouteReady(route, env, key),
+            formatModelRoute: (route) => Service.#formatModelRoute(route),
+        });
+    }
+
+    static #configCheck(): Promise<void> {
+        return runConfigCheck({
+            diagnostics: Service.#configuration,
+            hostPaths: Service.#hostPaths,
+            dbPath: Service.#databasePath(),
+            operatorFiles: Service.#operatorFiles(),
+            modelConfiguration: () => Service.#modelConfiguration(),
+            validateConfiguration: () => Service.#validateConfiguration(),
+            formatModelRoute: (route) => Service.#formatModelRoute(route),
+        });
+    }
+
+    static #configEdit(): Promise<void> {
+        return runConfigEdit(Service.#hostPaths.configFile);
     }
 
     static startupSecurityWarnings(options: {
@@ -1260,25 +882,7 @@ export default class Service {
         readonly port: number;
         readonly issuer: string | undefined;
     }): readonly string[] {
-        const normalizedHost = options.host.toLowerCase();
-        const loopback = normalizedHost === "127.0.0.1"
-            || normalizedHost === "::1"
-            || normalizedHost === "[::1]"
-            || normalizedHost === "localhost";
-        if (loopback) return [];
-        const hostBracketed = isIPv6(options.host) ? `[${options.host}]` : options.host;
-        if (!options.authenticated) {
-            return [
-                `plurnk-service: warning: listening unauthenticated on non-loopback ${hostBracketed}:${options.port}; configure PLURNK_AUTH_ISSUER or front remote access with an authenticating TLS proxy`,
-            ];
-        }
-        const httpsIssuer = (options.issuer ?? "").trim().toLowerCase().startsWith("https://");
-        if (!httpsIssuer) {
-            return [
-                `plurnk-service: warning: listening on non-loopback ${hostBracketed}:${options.port} without HTTPS PLURNK_AUTH_ISSUER; front remote access with TLS`,
-            ];
-        }
-        return [];
+        return startupSecurityWarnings(options);
     }
 
     static async main(): Promise<void> {
@@ -1453,35 +1057,15 @@ export default class Service {
             if (positionals.length > 3) Service.#die(64, `unexpected arguments: ${positionals.slice(3).join(" ")}`);
             const workspace = values.workspace;
             if (workspace !== undefined && (typeof workspace !== "string" || !/^[1-9]\d*$/u.test(workspace))) Service.#die(64, "--workspace takes a workspace id");
-            handler = async () => {
-                const dbPath = typeof positionals[1] === "string" ? positionals[1] : Service.#hostPaths.configuredDatabasePath();
-                const folder = typeof positionals[2] === "string" ? positionals[2] : Service.#hostPaths.shareFolder();
-                const provider = values.requiem === true
-                    ? await (await import("./core/ProviderInstantiate.ts")).default.loadActiveProvider()
-                    : undefined;
-                if (provider === null) throw new Error("no active provider - set PLURNK_MODEL; a requiem needs a witness to testify");
-                const [{ Share }, { default: EvidenceReader }] = await Promise.all([
-                    import("@plurnk/plurnk-digest"),
-                    import("@plurnk/plurnk-service/evidence"),
-                ]);
-                const shared = await Share.write({ openEvidence: EvidenceReader.open,
-                    dbPath, folder, requiem: provider,
-                    ...(typeof workspace === "string" ? { workspaceId: Number(workspace) } : {}),
-                });
-                process.stdout.write(`${shared.folder}\n`);
-                process.stderr.write("share: this holds what the models saw and wrote, unredacted; review it before sending.\n");
-            };
+            handler = () => runShareCli({
+                dbPath: typeof positionals[1] === "string" ? positionals[1] : Service.#hostPaths.configuredDatabasePath(),
+                folder: typeof positionals[2] === "string" ? positionals[2] : Service.#hostPaths.shareFolder(),
+                workspace: typeof workspace === "string" ? workspace : undefined,
+                requiem: values.requiem === true,
+            });
         } else if (command === "requiem") {
             if (positionals.length !== 3) Service.#die(64, `requiem takes <file.db> <folder>\n\n${usage}`);
-            handler = async () => {
-                const [{ Digest }, { default: EvidenceReader }, { default: ProviderInstantiate }] = await Promise.all([
-                    import("@plurnk/plurnk-digest"),
-                    import("@plurnk/plurnk-service/evidence"),
-                    import("./core/ProviderInstantiate.ts"),
-                ]);
-                const { path, reportPath, sessions } = await Digest.requiem({ openEvidence: EvidenceReader.open, dbPath: positionals[1], digestDir: positionals[2], provider: await ProviderInstantiate.loadActiveProvider() });
-                process.stdout.write(`requiem: interviewed ${sessions} session(s) -> ${path}, ${reportPath}\n`);
-            };
+            handler = () => runRequiemCli(positionals[1], positionals[2]);
         }
         if (handler === null) Service.#die(64, `unknown command: ${positionals.join(" ")}\n\n${usage}`);
 

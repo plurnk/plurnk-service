@@ -1,9 +1,9 @@
-import { PlurnkParser, parsePath, targetMembers } from "@plurnk/plurnk-parser";
+import { parsePath } from "@plurnk/plurnk-parser";
 import { ConfigurationError } from "@plurnk/plurnk-meta";
 import AmbientMembers from "./AmbientMembers.ts";
 import { TurnDisposition, PathSyntax, Validator, isExecution, isRecord } from "@plurnk/plurnk-contracts";
 import Turn from "./Turn.ts";
-import type { BareStatement, DispositionStatement, DoneStatement, EditStatement, FailStatement, FindStatement, KillStatement, MatcherBody, ParsedPath, PlurnkStatement, ReadStatement, ResourceSelection, SendStatement, TextLineMarker } from "@plurnk/plurnk-contracts";
+import type { BareStatement, DispositionStatement, DoneStatement, EditStatement, FailStatement, FindStatement, KillStatement, ParsedPath, PlurnkStatement, ReadStatement, SendStatement } from "@plurnk/plurnk-contracts";
 import type { Mimetypes } from "@plurnk/plurnk-mimetypes/runtime";
 import type { Db } from "./Db.ts";
 import type SchemeRegistry from "./SchemeRegistry.ts";
@@ -14,7 +14,6 @@ import type ClientInteractions from "./ClientInteractions.ts";
 import type { AppliedProposalResolution, ProposalSettlement } from "./ProposalLifecycle.ts";
 import { foldAuthorityIntoPath, renderAddress, renderTarget, schemeNameOf } from "./plurnk-uri.ts";
 import SessionName from "./SessionName.ts";
-import SessionControlAddress from "./SessionControlAddress.ts";
 import Namespace from "./namespace.ts";
 import FileAddress from "./FileAddress.ts";
 import type { WriterTier, PlurnkSchemeContext } from "./scheme-types.ts";
@@ -25,7 +24,7 @@ import type LoopLifecycle from "./LoopLifecycle.ts";
 import Results, { OperationFailureError } from "./results.ts";
 import EffectPolicy from "../schemes/EffectPolicy.ts";
 import type { ExecSource } from "./CoreSchemeServices.ts";
-import { InvalidOperationResultError, MessageAttachments, type SchemeCtx, type SchemeHandler, type SchemeResult, type StoredEntryData } from "@plurnk/plurnk-schemes";
+import { InvalidOperationResultError, type SchemeCtx, type SchemeHandler, type SchemeResult, type StoredEntryData } from "@plurnk/plurnk-schemes";
 import type { LogCurationOutcome, LogCurationPlan } from "../schemes/Log.ts";
 import ResourceMutations from "./ResourceMutations.ts";
 import ResourceSelector from "./ResourceSelector.ts";
@@ -38,17 +37,16 @@ import type EntryAddressBinding from "./EntryAddressBinding.ts";
 import type { EntryAddressResolution as PreparedRepresentation } from "./EntryAddressBinding.ts";
 import SessionControlHandler from "./SessionControlHandler.ts";
 import KillHandler from "./KillHandler.ts";
-import TurnDispositionHandler, { type CompletionEvidence, type PacketBoundaries } from "./TurnDispositionHandler.ts";
+import TurnDispositionHandler, { type CompletionEvidence } from "./TurnDispositionHandler.ts";
 import LogWriter from "./LogWriter.ts";
-import LogBody from "./LogBody.ts";
-import LogEntryProjection from "./LogEntryProjection.ts";
 import DataStatementRunner from "./DataStatementRunner.ts";
 import ResourceBindings from "./ResourceBindings.ts";
 import type EditSequence from "./EditSequence.ts";
 import EntryRepresentation from "./EntryRepresentation.ts";
 import DispatchAdmission, { type StorageAdmissionCheck } from "./DispatchAdmission.ts";
 import TurnSourceWriter from "./TurnSourceWriter.ts";
-import { LineAnchors } from "../content/index.ts";
+import { pendingCompletionEvidence, respondToMessage } from "./MessageResponseAndPending.ts";
+import { normalizeModelStatements } from "./StatementNormalization.ts";
 
 
 export type DispatchContext = {
@@ -363,94 +361,9 @@ export default class Dispatcher {
         return edit;
     }
 
-    static #candidateAnchorMarker(matcher: MatcherBody | null): TextLineMarker | null {
-        if (matcher === null || matcher.dialect !== "glob" || !matcher.raw.includes("@")) return null;
-        const parsed = PlurnkParser.lowerToolCall("plurnk", "read", { path: "x", range: matcher.raw });
-        if (parsed.items.length !== 1 || parsed.items[0].kind !== "statement" || parsed.items[0].statement.op !== "read") {
-            return null;
-        }
-        const marker = parsed.items[0].statement.lineMarker;
-        return marker !== null && LineAnchors.hasAnchor(marker) ? marker : null;
-    }
-
-    static #hasCandidateAnchorPattern(statements: readonly PlurnkStatement[]): boolean {
-        return statements.some((statement) => {
-            if (isExecution(statement)) return false;
-            if (statement.op === "read" || statement.op === "edit" || statement.op === "kill") {
-                return statement.lineMarker === null && Dispatcher.#candidateAnchorMarker(statement.matcher) !== null;
-            }
-            if (statement.op === "copy" || statement.op === "move") {
-                return (statement.source.lineMarker === null && Dispatcher.#candidateAnchorMarker(statement.source.matcher) !== null)
-                    || (statement.destination.lineMarker === null && Dispatcher.#candidateAnchorMarker(statement.destination.matcher) !== null);
-            }
-            return false;
-        });
-    }
-
-    async #hasPublishedAnchor(workspaceId: number, candidate: TextLineMarker): Promise<boolean> {
-        const anchors = new Set(candidate.marks.flatMap((mark) => typeof mark === "string" ? [mark.slice(0, 6)] : []));
-        if (anchors.size === 0) return false;
-        for (const anchor of anchors) {
-            if (!LineAnchors.isAnchor(anchor)) return false;
-            const rows = await this.#db.engine_workspace_published_anchor_receipts.all<{ op: string; rx: string }>({
-                workspace_id: workspaceId,
-                anchor,
-            });
-            const anchoredLine = new RegExp(`(?:^|\\n) *[1-9]\\d*<${anchor}>`, "u");
-            const matched = rows.some(({ op, rx }) => {
-                try {
-                    const parsed: unknown = JSON.parse(rx);
-                    if (!isRecord(parsed)) return false;
-                    if (op === "read") {
-                        return Array.isArray(parsed.lineAnchors) && parsed.lineAnchors.includes(anchor);
-                    }
-                    const body = LogBody.resolve({
-                        op,
-                        attrs: null,
-                        tx: null,
-                        rx: parsed,
-                        mimetypeTx: "application/json",
-                        mimetypeRx: "application/json",
-                    });
-                    return anchoredLine.test(body.content);
-                } catch {
-                    return false;
-                }
-            });
-            if (!matched) return false;
-        }
-        return true;
-    }
-
-    static #isSelfSessionSendCandidate(statement: PlurnkStatement): statement is SendStatement {
-        if (isExecution(statement) || statement.op !== "send") return false;
-        if (statement.headers !== null) return false;
-        if (typeof statement.reply === "boolean" || typeof statement.wake === "boolean") return false;
-        if (
-            statement.actor !== undefined
-            && statement.actor !== null
-            && (typeof statement.actor !== "string" || statement.actor.length > 0)
-        ) {
-            return false;
-        }
-        const hasPayload = (statement.body !== null && statement.body.raw.trim().length > 0)
-            || (statement.attachments !== null && statement.attachments.length > 0);
-        if (!hasPayload) return false;
-        return SessionControlAddress.resolve(statement.target, "send").ok;
-    }
-
-    static #isNonReceiptCompanion(statement: PlurnkStatement): boolean {
-        if (isExecution(statement)) return false;
-        if (statement.op === "note") return true;
-        return statement.op === "kill" && schemeNameOf(statement.target) === "log";
-    }
-
-    // {§op-methods-op-dispatch} {§parse-recovery} — when a model supplies an `@hash` line anchor inside `pattern`
-    // with no `range` and every `@hash` matches a line anchor published in the workspace, normalize the
-    // statement to `range` (`lineMarker`), and when a model targets its own `session://<self>` address on a
-    // payload-bearing `send`, normalize to canonical targetless `done` (or targetless `send` when sibling
-    // operations or live obligations remain) so execution, `ops://`, and `assistant` replay manifest canonical calls.
-    async normalizeAnchorPatterns(
+    // {§op-methods-op-dispatch} {§parse-recovery} — normalize published `@hash` anchors in `pattern` to `range`
+    // and self-session payload-bearing `send` to canonical targetless `done` (or targetless `send`).
+    normalizeAnchorPatterns(
         statements: readonly PlurnkStatement[],
         context: {
             readonly workspaceId: number;
@@ -459,99 +372,7 @@ export default class Dispatcher {
             readonly origin: WriterTier;
         },
     ): Promise<readonly PlurnkStatement[]> {
-        if (context.origin !== "model") {
-            return statements;
-        }
-        const hasAnchorCandidate = Dispatcher.#hasCandidateAnchorPattern(statements);
-        const hasSelfSendCandidate =
-            context.sessionId !== undefined
-            && context.loopId !== undefined
-            && statements.some(Dispatcher.#isSelfSessionSendCandidate);
-        if (!hasAnchorCandidate && !hasSelfSendCandidate) {
-            return statements;
-        }
-        let changed = false;
-        let working: readonly PlurnkStatement[] = statements;
-        if (hasSelfSendCandidate && context.sessionId !== undefined && context.loopId !== undefined) {
-            let sessionName: string | null = null;
-            try {
-                sessionName = await SessionName.forId(this.#db, context.sessionId);
-            } catch {
-                sessionName = null;
-            }
-            if (sessionName !== null) {
-                const matchingIndices = new Set<number>();
-                for (const [idx, stmt] of working.entries()) {
-                    if (!Dispatcher.#isSelfSessionSendCandidate(stmt)) continue;
-                    const resolved = SessionControlAddress.resolve(stmt.target, "send");
-                    if (resolved.ok && resolved.authority === sessionName) {
-                        matchingIndices.add(idx);
-                    }
-                }
-                if (matchingIndices.size > 0) {
-                    const [openRows, held] = await Promise.all([
-                        this.#db.engine_open_messages.all<{ key_path: string }>({ loop_id: context.loopId }),
-                        this.#db.loop_live_obligations.get<{ streams: 0 | 1; sessions: 0 | 1; messages: 0 | 1 }>({
-                            loop_id: context.loopId,
-                        }),
-                    ]);
-                    const noHeldObligations =
-                        held !== undefined && held.streams === 0 && held.sessions === 0 && held.messages === 0;
-                    changed = true;
-                    working = working.map((stmt, idx): PlurnkStatement => {
-                        if (!matchingIndices.has(idx) || isExecution(stmt) || stmt.op !== "send") return stmt;
-                        const hasSiblingWorkOp = working.some(
-                            (other, otherIdx) => otherIdx !== idx && !Dispatcher.#isNonReceiptCompanion(other),
-                        );
-                        if (openRows.length >= 1 && !hasSiblingWorkOp && noHeldObligations) {
-                            const doneStmt: DoneStatement = {
-                                op: "done",
-                                aside: stmt.aside,
-                                target: null,
-                                lineMarker: null,
-                                attachments: stmt.attachments,
-                                body: stmt.body,
-                                position: stmt.position,
-                            };
-                            return doneStmt;
-                        }
-                        return { ...stmt, target: null };
-                    });
-                }
-            }
-        }
-        if (!hasAnchorCandidate) {
-            return changed ? working : statements;
-        }
-        const normalizeEndpoint = async (selection: ResourceSelection): Promise<ResourceSelection> => {
-            if (selection.lineMarker !== null) return selection;
-            const candidate = Dispatcher.#candidateAnchorMarker(selection.matcher);
-            if (candidate === null || !(await this.#hasPublishedAnchor(context.workspaceId, candidate))) {
-                return selection;
-            }
-            changed = true;
-            return { ...selection, lineMarker: candidate, matcher: null };
-        };
-        const out: PlurnkStatement[] = [];
-        for (const statement of working) {
-            if (!isExecution(statement) && (statement.op === "read" || statement.op === "edit" || statement.op === "kill") && statement.lineMarker === null) {
-                const candidate = Dispatcher.#candidateAnchorMarker(statement.matcher);
-                if (candidate !== null && await this.#hasPublishedAnchor(context.workspaceId, candidate)) {
-                    changed = true;
-                    out.push({ ...statement, lineMarker: candidate, matcher: null });
-                    continue;
-                }
-            } else if (!isExecution(statement) && (statement.op === "copy" || statement.op === "move")) {
-                const source = await normalizeEndpoint(statement.source);
-                const destination = await normalizeEndpoint(statement.destination);
-                if (source !== statement.source || destination !== statement.destination) {
-                    out.push({ ...statement, source, destination });
-                    continue;
-                }
-            }
-            out.push(statement);
-        }
-        return changed ? out : statements;
+        return normalizeModelStatements(this.#db, statements, context);
     }
 
     async dispatch(context: DispatchContext): Promise<DispatchExecution> {
@@ -1234,129 +1055,8 @@ export default class Dispatcher {
 
 
     // {§message-completion}: message content is literal; only its header selects a destination.
-    async #respond(statement: SendStatement | DoneStatement | FailStatement, schemeCtx: PlurnkSchemeContext, loopId: number): Promise<DispatchResult> {
-        if (statement.op === "send" && typeof statement.actor === "string" && statement.actor.length > 0) {
-            if (schemeCtx.writer === "model") {
-                return Dispatcher.#failure(
-                    "actor-not-allowed",
-                    403,
-                    "Model sessions speak only as their own session; actor is not permitted.",
-                    {},
-                    { operation: "send", retryable: false },
-                );
-            }
-            return Dispatcher.#failure(
-                "actor-unsupported",
-                400,
-                "send with actor requires a pathless session://<name> target.",
-                {},
-                { operation: "send", retryable: false },
-            );
-        }
-        if (statement.op === "send" && (typeof statement.reply === "boolean" || typeof statement.wake === "boolean")) {
-            return Dispatcher.#failure(
-                "reply-options-unsupported",
-                400,
-                "send with reply or wake requires a pathless session://<name> target.",
-                {},
-                { operation: "send", retryable: false },
-            );
-        }
-        if (statement.op === "send" && statement.headers !== null) {
-            return Dispatcher.#failure(
-                "headers-unsupported", 400, "send without an http(s):// target does not accept headers.", {},
-                { operation: "send", retryable: false },
-            );
-        }
-        const completion = statement.op === "done" ? 200 : statement.op === "fail" ? 499 : null;
-        const target = statement.target;
-        let repliedTo: string[];
-        let speechOnly = false;
-        if (target === null) {
-            const openRows = await this.#db.engine_open_messages.all<{ key_path: string }>({ loop_id: loopId });
-            if (openRows.length > 1) {
-                const addresses = openRows.map((row) => row.key_path);
-                return Dispatcher.#failure(
-                    "send-target-required",
-                    400,
-                    `${statement.op} has no target and ${addresses.length} messages are open (${addresses.join(", ")}).`,
-                    {},
-                    {
-                        recovery: `Name the target message: mcp({ server: "plurnk", tool: "${statement.op}", arguments: { target: "${addresses[0]}", text: "..." } }).`,
-                        retryable: true,
-                    },
-                );
-            }
-            const open = openRows[0];
-            // {§message-completion} — with none open, an untargeted reply addresses the loop's most recent published
-            // message unless multiple distinct sender principals require an explicit target.
-            if (open !== undefined) {
-                repliedTo = [open.key_path];
-            } else {
-                const publishedRows = await this.#db.message_latest_published.all<{
-                    key_path: string;
-                    source: string | null;
-                    completion_status: number | null;
-                }>({ loop_id: loopId });
-                const hasPayload = (statement.body !== null && statement.body.raw.trim().length > 0)
-                    || (statement.attachments !== null && statement.attachments.length > 0);
-                if (publishedRows.length === 0) {
-                    if (!hasPayload && statement.op === "done") {
-                        repliedTo = [];
-                        speechOnly = true;
-                    } else {
-                        return Dispatcher.#failure(
-                            "send-target-required", 400, `${statement.op} has no recipient and its loop has no published message.`, {},
-                            { recovery: "Name a recipient address.", retryable: false },
-                        );
-                    }
-                } else {
-                    const senderPrincipal = (source: string | null): string =>
-                        source === null ? "" : source.replace(/\/messages\/[^/?#]+$/u, "");
-                    const principals = new Set(publishedRows.map((row) => senderPrincipal(row.source)));
-                    if (publishedRows.length > 1 && principals.size > 1) {
-                        if (!hasPayload) {
-                            repliedTo = [];
-                            speechOnly = true;
-                        } else {
-                            const addresses = publishedRows.toReversed().map((row) => row.key_path);
-                            return Dispatcher.#failure(
-                                "send-target-required",
-                                400,
-                                `${statement.op} has no target and its loop has ${addresses.length} published messages from multiple senders (${addresses.join(", ")}).`,
-                                {},
-                                {
-                                    recovery: `Name the target message: mcp({ server: "plurnk", tool: "${statement.op}", arguments: { target: "${publishedRows[0].key_path}", text: "..." } }).`,
-                                    retryable: true,
-                                },
-                            );
-                        }
-                    } else {
-                        const latest = publishedRows[0];
-                        repliedTo = [latest.key_path];
-                        speechOnly = !(statement.op === "done" && latest.completion_status === 499);
-                    }
-                }
-            }
-        } else {
-            const members = targetMembers(target);
-            const resolvedKeys: string[] = [];
-            for (const member of members) {
-                const message = await this.#db.message_source_by_address.get<{ key_path: string }>({
-                    workspace_id: schemeCtx.workspaceId, path: member.raw,
-                });
-                if (message === undefined) return Dispatcher.#failure(
-                    "message-not-found", 404, `No accepted message exists at ${member.raw}.`, {}, { retryable: false },
-                );
-                resolvedKeys.push(message.key_path);
-            }
-            repliedTo = [...new Set(resolvedKeys)];
-        }
-        const captured = await MessageAttachments.capture(statement.attachments, schemeCtx.resources!, "message:reply");
-        if ("failure" in captured) return captured.failure;
-        return { status: 200, repliedTo,
-            ...(completion === null || speechOnly ? {} : { completion }),
-            ...(captured.attachments.length === 0 ? {} : { attachments: MessageAttachments.receipts(captured.attachments) }) };
+    #respond(statement: SendStatement | DoneStatement | FailStatement, schemeCtx: PlurnkSchemeContext, loopId: number): Promise<DispatchResult> {
+        return respondToMessage(this.#db, Dispatcher.#failure, statement, schemeCtx, loopId);
     }
 
     async settleProgram(
@@ -1373,51 +1073,8 @@ export default class Dispatcher {
     }
 
     // {§loop-completion}: judge observation boundaries after the whole program settles.
-    async #pendingSet(sessionId: number, turnId: number, loopId: number): Promise<CompletionEvidence> {
-        const pending: CompletionEvidence["pending"] = [];
-        // {§loop-completion} — all held work shares one durable projection.
-        const held = await this.#db.loop_live_obligations.get<{ streams: 0 | 1; sessions: 0 | 1; messages: 0 | 1 }>({ loop_id: loopId });
-        if (held === undefined) throw new Error(`loop ${loopId} does not exist`);
-        if (held.streams === 1) pending.push("streams");
-        if (held.sessions === 1) pending.push("sessions");
-        if (held.messages === 1) pending.push("messages");
-        const boundaries = await this.#nextPacketBoundaries(sessionId, turnId);
-        const nonKillOps = boundaries.operations.filter(({ op }) => op !== "kill");
-        const turnStreams = new Set(
-            nonKillOps.map(({ stream }) => stream).filter((stream): stream is string => typeof stream === "string"),
-        );
-        const priorStreamCompletions = boundaries.streamTerminations.filter(
-            ({ uri }) => uri === undefined || !turnStreams.has(uri),
-        ).length;
-        const unreadReceipts = nonKillOps.length + priorStreamCompletions + boundaries.childTerminationCount;
-        const receipts = [...new Set(nonKillOps.map((row) => LogEntryProjection.leaf(row)))];
-        if (boundaries.streamTerminations.length > 0) receipts.push("stream completion");
-        if (receipts.length > 0) pending.push("receipts");
-        // A failed stream result is still owed to the model before ordinary completion.
-        if (boundaries.streamTerminations.some(({ closeStatus }) => closeStatus >= 400)) pending.push("failed-stream-results");
-        if (boundaries.childTerminations) pending.push("session-results");
-        return { pending, receipts, unreadReceipts };
-    }
-
-    // {§loop-completion}: completion and an empty wait use the same execution evidence.
-    async #nextPacketBoundaries(sessionId: number, turnId: number): Promise<PacketBoundaries> {
-        const [turnBoundaries, streamTerminations, childTerminationCount] = await Promise.all([
-            this.#db.engine_turn_packet_boundaries.all<{ op: string; tx: string | null; stream: string | null }>({ turn_id: turnId }),
-            this.#db.engine_session_undelivered_stream_terms
-                .all<{ subscriptionId: number; closeStatus: number; scheme: string; authority: string; pathname: string }>({ session_id: sessionId }),
-            this.#db.engine_session_undelivered_child_count
-                .get<{ count: number }>({ session_id: sessionId }),
-        ]);
-        const childCount = childTerminationCount?.count ?? 0;
-        return {
-            operations: turnBoundaries,
-            streamTerminations: streamTerminations.map(({ closeStatus, scheme, authority, pathname }) => ({
-                closeStatus,
-                uri: renderAddress({ scheme, authority, pathname }),
-            })),
-            childTerminations: childCount > 0,
-            childTerminationCount: childCount,
-        };
+    #pendingSet(sessionId: number, turnId: number, loopId: number): Promise<CompletionEvidence> {
+        return pendingCompletionEvidence(this.#db, sessionId, turnId, loopId);
     }
 
     // {§loop-completion}: fresh failures precede automatic parking and completion.

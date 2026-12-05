@@ -1,7 +1,7 @@
 import { parsePath } from "@plurnk/plurnk-parser";
 import { PathSyntax, errnoCode, isExecutionOp, isRecord } from "@plurnk/plurnk-contracts";
 import { type ExecStatement, type FindStatement, type KillStatement } from "@plurnk/plurnk-contracts";
-import type { ChannelState, ExecResult as ExecutorResult, Executor, Effect, RuntimeInvocationDecl } from "@plurnk/plurnk-execs";
+import type { ChannelState, ExecResult as ExecutorResult, Executor, Effect } from "@plurnk/plurnk-execs";
 import {
     InvalidOperationResultError,
     type ProposalApplyRequest,
@@ -22,21 +22,33 @@ import LiveSubscription from "../core/LiveSubscription.ts";
 import EnvFunctionality, { type EnvRecord } from "../server/EnvFunctionality.ts";
 import ExecAbort from "./exec-abort.ts";
 import { entryCoordinateOf, renderAddress } from "../core/plurnk-uri.ts";
-import { readFile, stat, unlink } from "node:fs/promises";
+import { readFile, unlink } from "node:fs/promises";
 import { extname, isAbsolute, resolve } from "node:path";
 import { CoreSchemeAdapterBase } from "../core/CoreSchemeServices.ts";
-import type ExecutorRegistry from "../core/ExecutorRegistry.ts";
 import type { RegistryEntry } from "../core/ExecutorRegistry.ts";
 import type { CoreSchemeCallContext } from "../core/CoreSchemeServices.ts";
-import ErrorDetail from "../core/ErrorDetail.ts";
 import Results, { type SchemeResult, type SchemeResultBase } from "../core/results.ts";
-import ToolResources from "../core/ToolResources.ts";
 import { setTimeout as delay } from "node:timers/promises";
 import ExecScheduler, { readExecConcurrency } from "./ExecScheduler.ts";
 import type HostPaths from "../core/HostPaths.ts";
 import ExecScratch from "./ExecScratch.ts";
 import { execRouteOf } from "./exec-runtime.ts";
 import ExecEntrySink, { type WebFetch } from "./exec-entry-sink.ts";
+import {
+    admitRuntime,
+    admitTool,
+    checkInvocationShape,
+    inspectScriptTarget,
+    namedToolFallThrough,
+    prepareInvocation,
+    refuseExec,
+    routeExecTarget,
+} from "./ExecAdmission.ts";
+import {
+    formatExecCloseSummary,
+    rehydrateExecQuestionInteractions,
+    type ActiveExecAbortEntry,
+} from "./ExecQuestionRehydration.ts";
 
 type ExecResult = SchemeResultBase & { body?: string; attrs?: object };
 // What an accepted execution proposal's application reports: started, queued, or the refusal.
@@ -57,26 +69,6 @@ interface ExecAttrs {
 // Executors are discovered + probed at boot into ExecutorRegistry and reach
 // the scheme through ctx.executors ({§exec-target-routing}). Each runtime tag
 // resolves to its sibling executor; the scheme itself stays runtime-agnostic.
-
-// Extract the local arm of {§exec-target-routing}; non-file schemes are
-// classified separately by resourceSourceOf.
-const localPathFromTarget = (target: ExecStatement["target"]): string | null => {
-    if (target === null) return null;
-    if (target.kind === "local") return target.raw;
-    if (target.kind === "url" && (target.scheme === null || target.scheme === "file")) {
-        return target.pathname;
-    }
-    return null;
-};
-
-// A non-file scheme target is distinct from the local path handled above. The
-// consumer resolves its content at apply time; executors stay scheme-blind
-// ({§executor-role}).
-const resourceSourceOf = (target: ExecStatement["target"]): string | null => {
-    if (target === null || target.kind !== "url") return null;
-    if (target.scheme === null || target.scheme === "file") return null;
-    return target.raw;
-};
 
 export type { WebFetch } from "./exec-entry-sink.ts";
 export type ExecEnvSink = (args: {
@@ -159,7 +151,7 @@ export default class Exec extends CoreSchemeAdapterBase implements Pick<SchemeHa
         return this.#scratch ??= new ExecScratch(process.env, hostPaths);
     }
 
-    #activeAborts = new Map<number, { workspaceId: number; sessionId: number; turnId: number; pathname: string; runtime: string; effect: Effect; isQuestion?: boolean; controller: AbortController; settled: boolean; backgrounded: boolean }>();
+    #activeAborts = new Map<number, ActiveExecAbortEntry>();
     #activeSpawns = new Map<number, Promise<SchemeResult>>();
     #questionStartups = new Set<Promise<void>>();
     #turnInlineSettled = new Map<string, number>();
@@ -363,20 +355,25 @@ export default class Exec extends CoreSchemeAdapterBase implements Pick<SchemeHa
         // {§op-shapes}: the expression names the executor; the path is its program.
         const route = execRouteOf(statement);
         const runtime = route.runtime;
-        const resolved = Exec.#admitRuntime(executors, core.workspaceId, runtime);
+        const resolved = admitRuntime(executors, core.workspaceId, runtime);
         if ("status" in resolved) return resolved;
 
         this.#prepareExecution();
 
-        const invocation = Exec.#admitTool(executors, core.workspaceId, resolved, runtime, route.target === null ? null : route.target.raw);
+        const invocation = admitTool(executors, core.workspaceId, resolved, runtime, route.target === null ? null : route.target.raw);
         if ("status" in invocation) return invocation;
         const hasBody = body.length > 0;
         const execTarget = route.target;
         const hasTarget = execTarget !== null;
-        const shape = Exec.#checkInvocationShape(invocation, runtime, execTarget?.raw, hasBody, hasTarget);
+        const shape = checkInvocationShape(invocation, runtime, execTarget?.raw, hasBody, hasTarget);
         if (shape !== null) return shape;
 
-        const routed = await this.#routeTarget(core, { runtime, invocation, execTarget, hasBody });
+        const routed = await routeExecTarget(
+            core,
+            (hostPaths) => this.#sourceScratch(hostPaths),
+            Exec.manifest.name,
+            { runtime, invocation, execTarget, hasBody },
+        );
         if ("status" in routed) return routed;
         const { defaultCwd, resourceSource } = routed;
         let { target } = routed;
@@ -385,12 +382,12 @@ export default class Exec extends CoreSchemeAdapterBase implements Pick<SchemeHa
             : defaultCwd;
 
         // {§exec}: the scope slot is text coordinates, and an execution has none.
-        if (statement.lineMarker !== null) return Exec.#refuse(runtime, "scope-unsupported", "An execution takes no scope.", undefined);
+        if (statement.lineMarker !== null) return refuseExec(runtime, "scope-unsupported", "An execution takes no scope.", undefined);
         const statementEnv = statement.env !== undefined && Object.keys(statement.env).length > 0
             ? statement.env
             : undefined;
         // {§executor-contract} Options belong to the invoked executor for every source kind.
-        const prepared = await Exec.#prepareInvocation(resolved.executor, {
+        const prepared = await prepareInvocation(resolved.executor, {
             runtime,
             body,
             target: resourceSource ?? target,
@@ -401,12 +398,12 @@ export default class Exec extends CoreSchemeAdapterBase implements Pick<SchemeHa
         ({ cwd } = prepared);
         // A `script` target must be an existing file; other kinds pass through as declared.
         if (target !== null && invocation.target?.kind === "script") {
-            const inspected = await Exec.#inspectScriptTarget(core, { runtime, target, cwd, defaultCwd, hasBody });
+            const inspected = await inspectScriptTarget(core, { runtime, target, cwd, defaultCwd, hasBody });
             if ("status" in inspected) return inspected;
             ({ target, cwd } = inspected);
         }
         if (!hasBody && target === null && resourceSource === null) {
-            return Exec.#refuse(
+            return refuseExec(
                 runtime,
                 "input-required",
                 `Executable tool '${runtime}' has no executable body or realized target.`,
@@ -431,319 +428,6 @@ export default class Exec extends CoreSchemeAdapterBase implements Pick<SchemeHa
         const previewInput = body !== "" ? body : execTarget?.raw ?? "";
         const preview = runtime !== "" ? `[${runtime}] ${previewInput}` : `$ ${previewInput}`;
         return { status: 202, body: preview, attrs };  // host runtime proposes with 202 — {§exec-stream}
-    }
-
-    // {§operation-results} A refusal of the expression as written: 400, the runtime named, and the working form when there is one.
-    static #refuse(
-        runtime: string,
-        code: string,
-        detail: string,
-        recovery: string | undefined,
-        extensions: Readonly<Record<string, unknown>> = {},
-    ): ExecResult {
-        return Results.failure(
-            "scheme:exec",
-            code,
-            400,
-            detail,
-            {},
-            { runtime, ...(recovery === undefined ? {} : { recovery }), retryable: false, ...extensions },
-        );
-    }
-
-    // The executor the expression names, or the refusal: unregistered, unavailable, or unconfigured.
-    static #admitRuntime(executors: ExecutorRegistry, workspaceId: number, runtime: string): RegistryEntry | ExecResult {
-        // {§exec-target-routing} — a non-empty tag selects exactly one registered executable
-        // tool. Unknown tags are not reinterpreted as shell command words: that would make the
-        // executed command differ from the authored body.
-        const resolved = executors.entry(runtime, workspaceId);
-        if (resolved === undefined) {
-            return Results.failure(
-                "scheme:exec",
-                "executor-not-registered",
-                400,
-                `No executor or MCP service named \`${runtime}\` is registered for this session.`,
-                {},
-                {
-                    requestedRuntime: runtime,
-                    executors: executors.availableRuntimes(workspaceId),
-                    retryable: false,
-                },
-            );
-        }
-        if (!resolved.available) {
-            if (resolved.configurationError !== undefined) return Results.configurationFailure(resolved.configurationError);
-            const why = resolved.detail === undefined ? "" : `: ${ErrorDetail.preview(resolved.detail)}`;
-            return Results.failure(
-                "scheme:exec",
-                "runtime-unavailable",
-                501,
-                `Executable tool '${runtime}' is unavailable${why}.`,
-                {},
-                {
-                    requestedRuntime: runtime,
-                    retryable: false,
-                },
-            );
-        }
-        return resolved;
-    }
-
-    // The invocation contract the expression runs under: a family runtime's registered tool, named exactly, or
-    // the executor's own declaration.
-    static #admitTool(executors: ExecutorRegistry, workspaceId: number, resolved: RegistryEntry, runtime: string, exactTarget: string | null): RuntimeInvocationDecl | ExecResult {
-        const registry = executors.toolRegistry(runtime, workspaceId);
-        const registeredTool = registry?.tools.find((tool) => tool.target === exactTarget);
-        if (registry !== null && registeredTool === undefined) {
-            const availableTargets = registry.tools.map((tool) => tool.target);
-            // {§executor-discovery} No target: every enabled target's expression. An unknown one: the document listing them.
-            const recovery = availableTargets.length === 0 ? {}
-                : exactTarget === null ? { recovery: registry.tools.map((tool) => ToolResources.expression(runtime, tool.invocation, tool.target)).join("\n\n") }
-                    : { recovery: `Select a target from ${ToolResources.schemeOf(resolved.resourcesPath)}://${ToolResources.documentPath(runtime, resolved.resourcesPath)}.` };
-            return Results.failure(
-                "scheme:exec",
-                exactTarget === null ? "target-required" : "target-not-registered",
-                exactTarget === null ? 400 : 404,
-                exactTarget === null
-                    ? `Runtime '${runtime}' requires one registered tool target.`
-                    : `Runtime '${runtime}' has no registered target '${exactTarget}'.`,
-                {},
-                {
-                    runtime,
-                    availableTargetCount: availableTargets.length,
-                    ...recovery,
-                    retryable: false,
-                },
-            );
-        }
-        return registeredTool?.invocation ?? resolved.invocation;
-    }
-
-    // The expression's body and target against the invocation's declaration, refused by name. {§executor-discovery} An
-    // absent input is answered with the invocation's own expression.
-    static #checkInvocationShape(invocation: RuntimeInvocationDecl, runtime: string, exactTarget: string | undefined, hasBody: boolean, hasTarget: boolean): ExecResult | null {
-        const workingExpression = (): string => ToolResources.expression(runtime, invocation, exactTarget);
-        if (invocation.body.required && !hasBody) {
-            return Exec.#refuse(
-                runtime,
-                "body-required",
-                `Executable tool '${runtime}' requires a ${invocation.body.role} body.`,
-                workingExpression(),
-            );
-        }
-        if (invocation.target === undefined && hasTarget) {
-            return Exec.#refuse(
-                runtime,
-                "target-not-supported",
-                `Executable tool '${runtime}' does not accept a target.`,
-                `Remove the target and provide the ${invocation.body.role} in the body.`,
-            );
-        }
-        if (invocation.target?.required === true && !hasTarget) {
-            return Exec.#refuse(
-                runtime,
-                "target-required",
-                `Executable tool '${runtime}' requires a ${invocation.target.role} target.`,
-                workingExpression(),
-            );
-        }
-        if (!hasBody && !hasTarget) {
-            return Exec.#refuse(
-                runtime,
-                "input-required",
-                `Executable tool '${runtime}' requires a body or target.`,
-                workingExpression(),
-            );
-        }
-        if (invocation.exclusive === true && hasBody && hasTarget) {
-            return Exec.#refuse(
-                runtime,
-                "input-conflict",
-                `Executable tool '${runtime}' accepts its ${invocation.body.role} body and ${invocation.target?.role ?? "target"} target only as alternatives.`,
-                "Provide either the body or target, not both.",
-            );
-        }
-        return null;
-    }
-
-    // {§exec-target-routing} The working directory the run can always name, and the target as the executor
-    // will receive it: a literal, a local path, or a non-file resource realized at apply time.
-    async #routeTarget(core: PlurnkSchemeContext, args: {
-        runtime: string; invocation: RuntimeInvocationDecl; execTarget: ExecStatement["target"]; hasBody: boolean;
-    }): Promise<{ defaultCwd: string; target: string | null; resourceSource: string | null } | ExecResult> {
-        const { runtime, invocation, execTarget, hasBody } = args;
-        const workspaceRow = await core.db.envelope_get_workspace.get<{ project_root: string | null }>({ id: core.workspaceId });
-        const projectRoot = workspaceRow?.project_root ?? null;
-        // The working directory is always concrete — the project root, or the shell's own
-        // cwd when the workspace has none — so every receipt can name it ({§exec-target-routing}).
-        const defaultCwd = projectRoot ?? process.cwd();
-        let target: string | null = null;
-        let resourceSource: string | null = null;
-        const targetDecl = invocation.target;
-        if (execTarget !== null && targetDecl !== undefined) {
-            if (targetDecl.kind === "literal") {
-                target = execTarget.raw;
-            } else {
-                const localTarget = localPathFromTarget(execTarget);
-                if (localTarget !== null) {
-                    target = localTarget;
-                } else if (targetDecl.kind === "resource" || targetDecl.kind === "script") {
-                    resourceSource = resourceSourceOf(execTarget);
-                    if (resourceSource === null) {
-                        throw new Error(`'${runtime}' resource target could not be classified`);
-                    }
-                } else {
-                    return Exec.#refuse(
-                        runtime,
-                        "target-kind-invalid",
-                        `Executable tool '${runtime}' accepts only a local or file:// ${targetDecl.role} target.`,
-                        `Use a local or file:// ${targetDecl.role} target.`,
-                        { target: execTarget.raw, targetKind: targetDecl.kind },
-                    );
-                }
-            }
-        }
-
-        // {§exec-target-routing} — a non-stream label target under `exec:///<runtime>/<label>` or
-        // `<runtime>:///<label>` is the writer's name for the run, not a program: with a body present,
-        // the body runs as if targetless. Never taught.
-        if (
-            resourceSource !== null
-            && hasBody
-            && execTarget?.kind === "url"
-            && (
-                (execTarget.scheme === runtime && !/^\/[0-9a-f]{8}(?:[/#]|$)/u.test(execTarget.pathname ?? ""))
-                || (
-                    execTarget.scheme === Exec.manifest.name
-                    && (execTarget.pathname ?? "").startsWith(`/${runtime}/`)
-                    && !new RegExp(`^/${RegExp.escape(runtime)}/[0-9a-f]{8}(?:[/#]|$)`, "u").test(execTarget.pathname ?? "")
-                )
-            )
-        ) {
-            resourceSource = null;
-        }
-
-        // {§exec-target-routing} — the generated reference under plurnk:/// or mcp:/// describes a
-        // runtime; it is never a program. Realizing it as a temporary script fails where the runtime
-        // cannot see the host's temporary directory, and runs markdown where it can.
-        if (resourceSource !== null && execTarget?.kind === "url"
-            && (execTarget.scheme === "plurnk" || execTarget.scheme === "mcp")) {
-            return Exec.#refuse(
-                runtime,
-                "target-is-documentation",
-                `\`${execTarget.raw}\` is reference documentation the harness generated, not a program; ${runtime} cannot run it.`,
-                undefined,
-                { target: execTarget.raw },
-            );
-        }
-
-        // {§exec-target-routing} — a standalone source is realized under the scratch directory,
-        // where its executor must be able to read it; a directory the daemon cannot create or
-        // write refuses here, never mid-run.
-        if (resourceSource !== null && execTarget !== null) {
-            const scratch = this.#sourceScratch(core.hostPaths);
-            const unavailable = await scratch.unavailable();
-            if (unavailable !== null) {
-                return Exec.#refuse(
-                    runtime,
-                    "scratch-unavailable",
-                    `The execution scratch directory \`${scratch.directory}\` named by ${ExecScratch.KNOB} cannot be created or written (${unavailable}), so the ${runtime} source \`${execTarget.raw}\` cannot be realized.`,
-                    `The operator points ${ExecScratch.KNOB} at a writable absolute directory the ${runtime} executor can also read; meanwhile, target a program file the executor can reach, or pass inline source via \`mcp({ server: "plurnk", tool: "${runtime}", aside: "...", arguments: { text: "..." } })\`.`,
-                    { target: execTarget.raw, scratch: scratch.directory, configuration: ExecScratch.KNOB },
-                );
-            }
-        }
-        return { defaultCwd, target, resourceSource };
-    }
-
-    // {§executor-contract} The executor's preparation of its own options: the working directory it chose.
-    static async #prepareInvocation(executor: Executor, args: {
-        runtime: string; body: string; target: string | null; cwd: string | null; env?: Readonly<Record<string, string>>;
-    }): Promise<{ cwd: string | null } | ExecResult> {
-        const { runtime, body, target, cwd, env } = args;
-        if (executor.prepare !== undefined) {
-            const prepared = Results.assert(await executor.prepare({
-                runtime,
-                body,
-                target,
-                cwd,
-                ...(env === undefined ? {} : { env }),
-            }));
-            if (prepared.status >= 400) return prepared;
-            if (prepared.status !== 200 || (prepared.cwd !== null && (typeof prepared.cwd !== "string" || !isAbsolute(prepared.cwd)))) {
-                throw new InvalidOperationResultError(`Executable tool '${runtime}' returned invalid invocation preparation.`);
-            }
-            return { cwd: prepared.cwd };
-        }
-        return { cwd };
-    }
-
-    // A script target as it exists: a file runs, a directory with a body is where the body runs
-    // ({§exec-target-routing}), and a missing one is refused as what it is ({§diagnostic-observation}).
-    static async #inspectScriptTarget(core: PlurnkSchemeContext, args: {
-        runtime: string; target: string; cwd: string | null; defaultCwd: string; hasBody: boolean;
-    }): Promise<{ target: string | null; cwd: string | null } | ExecResult> {
-        const { runtime, defaultCwd, hasBody } = args;
-        let { cwd } = args;
-        let target: string | null = args.target;
-        const inspected = isAbsolute(target) ? target : resolve(cwd ?? process.cwd(), target);
-        let kind: "file" | "directory" | "missing" = "missing";
-        if (!/[\r\n\0]/u.test(target)) {
-            try {
-                kind = (await stat(inspected)).isDirectory() ? "directory" : "file";
-            } catch (cause) {
-                const code = errnoCode(cause);
-                if (code !== "ENOENT" && code !== "ENAMETOOLONG") {
-                    console.error(`Execution target classification failed for '${inspected}':`, cause);
-                    return Results.failure(
-                        "scheme:exec",
-                        "target-classification-failed",
-                        500,
-                        `${runtime} target '${target}' could not be inspected: ${ErrorDetail.preview(cause)}`,
-                        {},
-                        { target, stage: "target-classification" },
-                    );
-                }
-            }
-        }
-        // {§exec-target-routing} — a directory with a body is where the inline program runs; without
-        // a body it is refused as not a program.
-        if (kind === "directory" && hasBody && cwd === defaultCwd) {
-            cwd = inspected;
-            target = null;
-        } else if (kind === "directory") {
-            return Exec.#refuse(
-                runtime,
-                "target-not-a-program",
-                `${runtime} target '${target}' is a directory, not a program.`,
-                undefined,
-                { target },
-            );
-        }
-        if (kind === "missing") {
-            // The target is not a script here, but it may be a registered tool of another executor or an
-            // executor itself: that is what exists, said as found (#388, {§diagnostic-observation}).
-            const executors = core.executors;
-            const ownerRuntimes = executors === undefined
-                ? []
-                : executors.availableRuntimes(core.workspaceId)
-                    .filter((tag) => executors.toolRegistry(tag, core.workspaceId)?.tools.some((tool) => tool.target === target) === true);
-            const runtimeTarget = executors !== undefined && target !== null && target !== runtime
-                && executors.availableRuntimes(core.workspaceId).includes(target);
-            const recovery = ownerRuntimes.length > 0
-                ? `The tool \`${target}\` is registered under executor \`${ownerRuntimes[0]}\`.`
-                : runtimeTarget
-                    ? `\`${target}\` is its own executor.`
-                    : "The target must name an existing program resource.";
-            return Exec.#refuse(
-                runtime,
-                "target-not-found",
-                `The ${runtime} program does not resolve as a script or a registered tool for this executor.`,
-                recovery,
-                { target, ...(ownerRuntimes.length === 0 ? {} : { toolRuntimes: ownerRuntimes }) },
-            );
-        }
-        return { target, cwd };
     }
 
     async applyResolution(
@@ -1043,34 +727,7 @@ export default class Exec extends CoreSchemeAdapterBase implements Pick<SchemeHa
     // exit 127. The receipt states that fact at the failure site, with the tool's own document,
     // so the model recovers in one turn instead of by rereading docs.
     #namedToolFallThrough(result: SchemeResult, runtime: string, body: string, ctx: PlurnkSchemeContext): SchemeResult {
-        const core = this.coreContext(ctx);
-        const executors = core.executors;
-        if (executors === undefined) return result;
-        const program = body.trim().split(/\s+/u, 1)[0] ?? "";
-        if (program.length === 0) return result;
-        const owners = executors.availableRuntimes(core.workspaceId)
-            .filter((tag) => tag !== runtime
-                && executors.toolRegistry(tag, core.workspaceId)?.tools.some((tool) => tool.target === program) === true);
-        if (owners.length === 0) return result;
-        const owner = owners[0];
-        // The tool's own document, where its family publishes it ({§tools-resource-materialization}).
-        const scheme = ToolResources.schemeOf(executors.entry(owner, core.workspaceId)?.resourcesPath);
-        const contract = `${scheme}:///${owner}/${ToolResources.targetSegment(program)}.json`;
-        return Results.failure(
-            "scheme:exec",
-            "program-is-a-tool",
-            404,
-            `'${runtime}' exited with code 127; \`${program}\` is a registered tool of \`${owner}\`.`,
-            { exitCode: 127 },
-            {
-                runtime,
-                stage: "execution",
-                recovery: `\`${program}\`'s contract: ${contract}.`,
-                toolRuntimes: owners,
-                tool: program,
-                retryable: false,
-            },
-        );
+        return namedToolFallThrough(result, runtime, body, this.coreContext(ctx));
     }
 
     async #runExecutor(opts: {
@@ -1309,10 +966,7 @@ export default class Exec extends CoreSchemeAdapterBase implements Pick<SchemeHa
 
     // {§exec-stream} — the stream's address, how its settled result ended, and each declared channel's size.
     static #closeSummary(address: string, result: SchemeResult, channels: ReadonlyArray<readonly [string, number]>): string {
-        const ended = Results.isFailed(result) ? result.problem.title.toLowerCase()
-            : typeof result.exitCode === "number" ? `completed (exit ${result.exitCode})` : "completed";
-        const sizes = channels.map(([channel, size]) => `${channel}=${size} bytes`).join(", ");
-        return `${address} ${ended}${sizes === "" ? "" : `; ${sizes}`}`;
+        return formatExecCloseSummary(address, result, channels);
     }
 
     // {§question-tool} {§session-causal-admission} Rebind surviving `plurnk.question` stream subscriptions
@@ -1327,115 +981,17 @@ export default class Exec extends CoreSchemeAdapterBase implements Pick<SchemeHa
         readonly streamEventNotify?: StreamEventNotify;
         readonly wakeSessionNotify?: WakeSessionNotify;
     }): void {
-        const { db, rows, rehydrateInteraction, streamEventNotify, wakeSessionNotify } = args;
-        for (const row of rows) {
-            const coordMatch = row.source === null ? null : /^log:\/\/\/(\d+)\/(\d+)\/(\d+)\//u.exec(row.source);
-            const coordinate: StreamCoordinate | undefined = coordMatch === null
-                ? undefined
-                : {
-                    loop_seq: Number(coordMatch[1]),
-                    turn_seq: Number(coordMatch[2]),
-                    sequence: Number(coordMatch[3]),
-                };
-            const controller = new AbortController();
-            this.#activeAborts.set(row.subscriptionId, {
-                workspaceId: row.workspaceId,
-                sessionId: row.sessionId,
-                turnId: row.turnId,
-                pathname: row.pathname,
-                runtime: "plurnk",
-                effect: "read",
-                isQuestion: true,
-                controller,
-                settled: true,
-                backgrounded: true,
-            });
-            const lifecycle = new LiveSubscription({
-                db,
-                registry: this.liveSubscriptions(),
-                identity: {
-                    workspaceId: row.workspaceId,
-                    sessionId: row.sessionId,
-                    entryId: row.entryId,
-                    target: `${Exec.manifest.name}://${row.pathname}`,
-                    subscriptionId: row.subscriptionId,
-                    scheme: Exec.manifest.name,
-                    ...coordinate,
-                },
-                handle: { cancel: () => controller.abort(ExecAbort.teardownReason()) },
-                reaperLoopId: row.loopId,
-                release: () => {
-                    this.#activeAborts.delete(row.subscriptionId);
-                    this.#activeSpawns.delete(row.subscriptionId);
-                },
-                notify: streamEventNotify,
-                wake: wakeSessionNotify,
-            });
-            const waitPromise = rehydrateInteraction(row, controller.signal);
-            const tail = (async (): Promise<SchemeResult> => {
-                try {
-                    const resolution = await waitPromise;
-                    const text = `${JSON.stringify(resolution, null, 2)}\n`;
-                    await ChannelWrite.appendToChannel(db, {
-                        producerSessionId: row.sessionId,
-                        entryId: row.entryId,
-                        channel: "results",
-                        chunk: text,
-                        mimetype: "application/json",
-                        notify: streamEventNotify,
-                        coordinate,
-                    });
-                    await ChannelWrite.setChannelState(db, {
-                        producerSessionId: row.sessionId,
-                        entryId: row.entryId,
-                        channel: "results",
-                        state: "closed",
-                        notify: streamEventNotify,
-                        coordinate,
-                    });
-                    const size = (await db.channel_meta.get<{ contentLength: number }>({
-                        entry_id: row.entryId,
-                        channel: "results",
-                    }))?.contentLength ?? text.length;
-                    const result: SchemeResult = { status: 200, attrs: { action: resolution.action } };
-                    await lifecycle.close(
-                        result,
-                        Exec.#closeSummary(`${Exec.manifest.name}://${row.pathname}`, result, [["results", size]]),
-                    );
-                    return result;
-                } catch (cause) {
-                    if (cause instanceof GracefulGateSuspendError) {
-                        lifecycle.detach();
-                        return { status: 202 };
-                    }
-                    await ChannelWrite.setChannelState(db, {
-                        producerSessionId: row.sessionId,
-                        entryId: row.entryId,
-                        channel: "results",
-                        state: "errored",
-                        notify: streamEventNotify,
-                        coordinate,
-                    });
-                    const result: SchemeResult = Results.failure(
-                        "scheme:exec",
-                        "execution-cancelled",
-                        499,
-                        "Execution of 'plurnk' was cancelled by the service.",
-                        {},
-                        { runtime: "plurnk", stage: "execution", retryable: false },
-                    );
-                    await lifecycle.close(
-                        result,
-                        Exec.#closeSummary(`${Exec.manifest.name}://${row.pathname}`, result, [["results", 0]]),
-                    );
-                    return result;
-                }
-            })();
-            this.#activeSpawns.set(row.subscriptionId, tail);
-            void tail.catch((cause: unknown) => {
-                console.error("Rehydrated question execution failed to settle:", cause);
-            });
-        }
+        rehydrateExecQuestionInteractions({
+            schemeName: Exec.manifest.name,
+            db: args.db,
+            rows: args.rows,
+            liveSubscriptions: this.liveSubscriptions(),
+            activeAborts: this.#activeAborts,
+            activeSpawns: this.#activeSpawns,
+            rehydrateInteraction: args.rehydrateInteraction,
+            ...(args.streamEventNotify === undefined ? {} : { streamEventNotify: args.streamEventNotify }),
+            ...(args.wakeSessionNotify === undefined ? {} : { wakeSessionNotify: args.wakeSessionNotify }),
+        });
     }
 
     async find(statement: FindStatement, ctx: CoreSchemeCallContext): Promise<FindResult> {

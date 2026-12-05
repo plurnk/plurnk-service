@@ -1,0 +1,297 @@
+// {§service-quiescence} {§operator-config-workspace-settings} {§mcp-server-definition}
+// Daemon configuration validation, policy projection, display capabilities, and quiescence snapshot.
+import {
+    MCP_WORKSPACE_TRANSPORTS,
+    SKILL_WORKSPACE_SOURCES,
+    Validator,
+    isRecord,
+    type ApplicationDaemonPolicy,
+    type ApplicationMcpPolicy,
+    type ApplicationSkillsPolicy,
+    type ClientDisplayCapabilities,
+    type McpWorkspaceTransport,
+    type ServiceQuiescence,
+    type SkillWorkspaceSource,
+} from "@plurnk/plurnk-contracts";
+import { ConfigurationError, Knob } from "@plurnk/plurnk-meta";
+import type { Mimetypes } from "@plurnk/plurnk-mimetypes/runtime";
+import { validateAttributionHeadersFromEnv } from "@plurnk/plurnk-providers";
+import ConfigPolicy from "../core/ConfigPolicy.ts";
+import type { Db } from "../core/Db.ts";
+import type Engine from "../core/Engine.ts";
+import ExecutorRegistry from "../core/ExecutorRegistry.ts";
+import FileCreationPolicy from "../core/file-creation-policy.ts";
+import type HostPaths from "../core/HostPaths.ts";
+import ProjectRootPolicy from "../core/ProjectRootPolicy.ts";
+import ProposalPolicies from "../core/ProposalPolicies.ts";
+import type SchemeRegistry from "../core/SchemeRegistry.ts";
+import ServiceUpdater from "../core/ServiceUpdater.ts";
+import TurnDispositionHandler from "../core/TurnDispositionHandler.ts";
+import EffectPolicy from "../schemes/EffectPolicy.ts";
+import Exec from "../schemes/Exec.ts";
+import { agentRootScopes } from "./AgentRoots.ts";
+import type ClientOperations from "./ClientOperations.ts";
+import type ConfigService from "./ConfigService.ts";
+import type ConfigurationDiagnostics from "./ConfigurationDiagnostics.ts";
+import type DaemonModules from "./DaemonModules.ts";
+import type DrainSupervisor from "./DrainSupervisor.ts";
+import type Functionality from "./Functionality.ts";
+import { modelScope, serviceMembers } from "./MembersFunctionality.ts";
+import NotificationsEndpoint from "./NotificationsEndpoint.ts";
+import Retention, { retentionPolicy } from "./Retention.ts";
+import StorageAccounting from "./StorageAccounting.ts";
+import WorkspaceFiles from "./WorkspaceFiles.ts";
+import type WorkspaceResidency from "./WorkspaceResidency.ts";
+
+export const idleExitSeconds = (): number => Knob.integer("PLURNK_SERVICE_IDLE_EXIT_SEC", 0);
+
+export const passiveIdleExitSeconds = (): number => Knob.integer("PLURNK_SERVICE_PASSIVE_IDLE_EXIT_SEC", 0);
+
+export const idleScheduleMode = (): "hold" | "delegate" =>
+    Knob.choice("PLURNK_SERVICE_IDLE_SCHEDULE_MODE", ["hold", "delegate"] as const);
+
+export const idleScheduleHorizonSeconds = (): number =>
+    Knob.integer("PLURNK_SERVICE_IDLE_SCHEDULE_HORIZON_SEC", 0);
+
+export const validateIdleConfiguration = (): void => {
+    idleExitSeconds();
+    passiveIdleExitSeconds();
+    idleScheduleMode();
+    idleScheduleHorizonSeconds();
+};
+
+export const validateDaemonConfiguration = (): void => {
+    ConfigPolicy.validateAllowlist(process.env);
+    ProjectRootPolicy.parse();
+    FileCreationPolicy.serviceScope();
+    EffectPolicy.validateConfiguration();
+    ProposalPolicies.read();
+    TurnDispositionHandler.configuredWaitSeconds();
+    retentionPolicy();
+    StorageAccounting.validateConfiguration();
+    WorkspaceFiles.validateConfiguration();
+    Exec.validateConfiguration();
+    ExecutorRegistry.validateConfiguration();
+    ServiceUpdater.validateConfiguration();
+    NotificationsEndpoint.heartbeatMs();
+    NotificationsEndpoint.bufferSize();
+    validateIdleConfiguration();
+    validateAttributionHeadersFromEnv(process.env);
+};
+
+export const validateWorkspaceConfiguration = (): void => {
+    agentRootScopes();
+    serviceMembers();
+    modelScope();
+};
+
+export const captureReloadableConfiguration = (
+    configuration: ConfigurationDiagnostics,
+    hostPaths: HostPaths,
+): void => {
+    configuration.captureSync("client-config", () => ConfigPolicy.validateAllowlist(process.env));
+    configuration.captureSync("project-root-confinement", () => ProjectRootPolicy.parse(process.env, hostPaths.home));
+    configuration.captureSync("file-creation", () => FileCreationPolicy.serviceScope());
+    configuration.captureSync("effect-policy", () => EffectPolicy.validateConfiguration());
+    configuration.captureSync("proposal-policy", () => ProposalPolicies.read());
+    configuration.captureSync("wait", () => TurnDispositionHandler.configuredWaitSeconds());
+    configuration.captureSync("retention", () => retentionPolicy());
+    configuration.captureSync("storage", () => StorageAccounting.validateConfiguration());
+    configuration.captureSync("workspace-files", () => WorkspaceFiles.validateConfiguration());
+    configuration.captureSync("execution", () => Exec.validateConfiguration(hostPaths));
+    configuration.captureSync("updater", () => ServiceUpdater.validateConfiguration());
+    configuration.captureSync("notifications", () => {
+        NotificationsEndpoint.heartbeatMs();
+        NotificationsEndpoint.bufferSize();
+        NotificationsEndpoint.sessionsLimit();
+        NotificationsEndpoint.excerptChars();
+    });
+    configuration.captureSync("idle-hibernation", () => validateIdleConfiguration());
+    configuration.captureSync("workspace-config", () => {
+        agentRootScopes();
+        serviceMembers();
+        modelScope();
+    });
+    configuration.captureSync("provider-attribution", () => validateAttributionHeadersFromEnv(process.env));
+};
+
+export const captureStartupConfiguration = async (
+    db: Db,
+    configuration: ConfigurationDiagnostics,
+    hostPaths: HostPaths,
+): Promise<Retention | null> => {
+    await configuration.capture("project-root-confinement", () => ProjectRootPolicy.parse(process.env, hostPaths.home));
+    await configuration.capture("file-creation", () => FileCreationPolicy.serviceScope());
+    await configuration.capture("effect-policy", () => EffectPolicy.validateConfiguration());
+    await configuration.capture("proposal-policy", () => ProposalPolicies.read());
+    await configuration.capture("wait", () => TurnDispositionHandler.configuredWaitSeconds());
+    await configuration.capture("execution", () => Exec.validateConfiguration(hostPaths));
+    await configuration.capture("notifications", () => {
+        NotificationsEndpoint.heartbeatMs();
+        NotificationsEndpoint.bufferSize();
+        NotificationsEndpoint.sessionsLimit();
+        NotificationsEndpoint.excerptChars();
+    });
+    await configuration.capture("idle-hibernation", () => validateIdleConfiguration());
+    await configuration.capture("provider-attribution", () => validateAttributionHeadersFromEnv(process.env));
+    await configuration.capture("storage", () => StorageAccounting.validateConfiguration());
+    await configuration.capture("workspace-files", () => WorkspaceFiles.validateConfiguration());
+    return await configuration.capture("retention", () => new Retention(db, retentionPolicy()));
+};
+
+export const listDaemonClientDisplayCapabilities = async (
+    schemes: SchemeRegistry,
+    mimetypes: Mimetypes,
+): Promise<ClientDisplayCapabilities> => {
+    const schemeItems: ClientDisplayCapabilities = schemes
+        .list()
+        .filter((scheme) => scheme !== "exec")
+        .map((scheme) => {
+            const glyph = schemes.manifestFor(scheme)?.glyph;
+            return {
+                kind: "scheme" as const,
+                scheme,
+                display: glyph === undefined ? {} : { glyph },
+            };
+        });
+    const mimetypeItems: ClientDisplayCapabilities = (await mimetypes.displayMetadata()).map(
+        ({ mimetype, glyph }) => ({
+            kind: "mimetype" as const,
+            mimetype,
+            display: glyph.length === 0 ? {} : { glyph },
+        }),
+    );
+    return Validator.assertClientDisplayCapabilities([...schemeItems, ...mimetypeItems]);
+};
+
+export const computeDaemonPolicy = (
+    hostPaths: HostPaths,
+    functionality: Functionality,
+    configService: ConfigService,
+): ApplicationDaemonPolicy => {
+    let projectRoot: ApplicationDaemonPolicy["projectRoot"] = "none";
+    try {
+        projectRoot = ProjectRootPolicy.parse(process.env, hostPaths.home).mode;
+    } catch (cause) {
+        if (!(cause instanceof ConfigurationError)) throw cause;
+    }
+    const rawMcp = functionality.policy("mcp");
+    let mcp: ApplicationMcpPolicy | undefined;
+    if (
+        isRecord(rawMcp)
+        && Array.isArray(rawMcp.workspaceTransports)
+        && rawMcp.workspaceTransports.every((item): item is McpWorkspaceTransport =>
+            typeof item === "string" && (MCP_WORKSPACE_TRANSPORTS as readonly string[]).includes(item))
+        && typeof rawMcp.publicOnly === "boolean"
+    ) {
+        mcp = {
+            workspaceTransports: [...rawMcp.workspaceTransports],
+            publicOnly: rawMcp.publicOnly,
+        };
+    }
+    const rawSkills = functionality.policy("skills");
+    let skills: ApplicationSkillsPolicy | undefined;
+    if (
+        isRecord(rawSkills)
+        && Array.isArray(rawSkills.workspaceSources)
+        && rawSkills.workspaceSources.every((item): item is SkillWorkspaceSource =>
+            typeof item === "string" && (SKILL_WORKSPACE_SOURCES as readonly string[]).includes(item))
+        && typeof rawSkills.publicOnly === "boolean"
+    ) {
+        skills = {
+            workspaceSources: [...rawSkills.workspaceSources],
+            publicOnly: rawSkills.publicOnly,
+        };
+    }
+    return {
+        projectRoot,
+        families: functionality.families(),
+        familyScopes: functionality.familyScopes(),
+        config: configService.policy(),
+        ...(mcp === undefined ? {} : { mcp }),
+        ...(skills === undefined ? {} : { skills }),
+    };
+};
+
+export const computeDaemonQuiescence = async (deps: {
+    readonly db: Db;
+    readonly engine: Engine;
+    readonly clientOperations: ClientOperations;
+    readonly drains: DrainSupervisor;
+    readonly schemes: SchemeRegistry;
+    readonly residency: WorkspaceResidency;
+    readonly functionality: Functionality;
+    readonly modules: DaemonModules;
+    readonly lastActivityMs: number;
+    readonly idleSinceMs: number | null;
+    readonly setActivityTiming: (lastActivityMs: number, idleSinceMs: number | null) => void;
+}): Promise<ServiceQuiescence> => {
+    const now = Date.now();
+    const blockers = new Set<string>();
+    const paused = deps.engine.indefiniteReviewWaitState();
+    const activeLoopRows = await deps.db.quiescence_active_loop_ids.all<{ id: number }>({});
+    const hasRunningDbLoop = activeLoopRows.some(({ id }) => !paused.loopIds.has(id));
+    if (
+        deps.clientOperations.hasActiveOperations()
+        || deps.drains.hasActiveWork(paused.sessionIds)
+        || hasRunningDbLoop
+    ) {
+        blockers.add("loop:running");
+    }
+    const exec = deps.schemes.get("exec");
+    if (exec instanceof Exec && exec.hasActiveNonQuestionSpawns()) {
+        blockers.add("exec:running");
+    }
+    if (deps.engine.hasActiveDerivations()) {
+        blockers.add("workspace:deriving");
+    }
+    if (deps.residency.hasActiveTransitions() || deps.functionality.hasActivePreparations()) {
+        blockers.add("workspace:preparing");
+    }
+    if (deps.engine.hasEphemeralClientInteractions()) {
+        blockers.add("interaction:ephemeral");
+    }
+    const moduleQuiescence = await deps.modules.quiescence();
+    for (const blocker of moduleQuiescence.blockers) {
+        blockers.add(blocker);
+    }
+    const { nextWakeAt } = moduleQuiescence;
+    if (nextWakeAt !== null) {
+        let mode: "hold" | "delegate" = "hold";
+        let horizonSeconds = 60;
+        try {
+            mode = idleScheduleMode();
+        } catch {
+            mode = "hold";
+        }
+        try {
+            horizonSeconds = idleScheduleHorizonSeconds();
+        } catch {
+            horizonSeconds = 60;
+        }
+        const remainingMs = Date.parse(nextWakeAt) - now;
+        if (!Number.isNaN(remainingMs) && remainingMs <= horizonSeconds * 1000) {
+            blockers.add("schedule:imminent");
+        } else if (mode === "hold") {
+            blockers.add("schedule:armed");
+        }
+    }
+    const sortedBlockers = [...blockers].toSorted();
+    if (sortedBlockers.length > 0) {
+        deps.setActivityTiming(Math.max(deps.lastActivityMs, now), null);
+        return Validator.assertServiceQuiescence({
+            idle: false,
+            idleSince: null,
+            blockers: sortedBlockers,
+            nextWakeAt,
+        });
+    }
+    const resolvedIdleSince = deps.idleSinceMs ?? Math.min(now, deps.lastActivityMs);
+    deps.setActivityTiming(deps.lastActivityMs, resolvedIdleSince);
+    return Validator.assertServiceQuiescence({
+        idle: true,
+        idleSince: new Date(resolvedIdleSince).toISOString(),
+        blockers: [],
+        nextWakeAt,
+    });
+};

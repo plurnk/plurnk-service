@@ -1,0 +1,835 @@
+// {§acp-action-binding} {§acp-daemon-client} Built-in `_plurnk/action` domain handlers and target resolution.
+
+import { RequestError, type SessionUpdate } from "@agentclientprotocol/sdk/experimental/v2/unstable";
+import {
+    Problems,
+    Validator,
+    actorsMatch,
+    excerptOf,
+    formatExteriorActorInput,
+    isDefaultExteriorActor,
+    isRecord,
+    isSafeInteger,
+    lifecycleOfLoopStatus,
+    parseExteriorActor,
+    type PlurnkStatement,
+} from "@plurnk/plurnk-contracts";
+import type { ApplicationPort } from "@plurnk/plurnk-contracts/port";
+import { PlurnkParser } from "@plurnk/plurnk-parser";
+import type { PlurnkActionCallbacks } from "../actions.ts";
+import SessionTranslator from "../SessionTranslator.ts";
+import { resolveModuleOptions } from "../config.ts";
+import { readAllLogEntries } from "../log-entry-projection.ts";
+import {
+    formatSessionId,
+    parseSessionId,
+    resolveWorkspace,
+    throwSessionNotFound,
+    type AcpPeer,
+} from "../sessions.ts";
+import { buildDiscovery } from "./schemas.ts";
+
+export const resolveActionTarget = async (
+    seam: ApplicationPort,
+    rawParams: Record<string, unknown>,
+    params: Record<string, unknown>,
+    createWorkspace = true,
+): Promise<{
+    readonly workspaceId: number;
+    readonly sessionName: string;
+    readonly sessionId: number;
+    readonly hasSession: boolean;
+}> => {
+    const sessionHint = typeof rawParams.sessionId === "string"
+        ? rawParams.sessionId
+        : typeof params.sessionId === "string"
+          ? params.sessionId
+          : undefined;
+    const parsedSession = sessionHint !== undefined ? parseSessionId(sessionHint) : null;
+    const explicitWsId = typeof rawParams.workspaceId === "number"
+        ? rawParams.workspaceId
+        : typeof params.workspaceId === "number"
+          ? params.workspaceId
+          : parsedSession?.workspaceId;
+    const workspaceHint = typeof rawParams.workspace === "string"
+        ? rawParams.workspace
+        : typeof params.workspace === "string"
+          ? params.workspace
+          : parsedSession?.workspaceName;
+    const cwdHint = typeof rawParams.cwd === "string"
+        ? rawParams.cwd
+        : typeof params.cwd === "string"
+          ? params.cwd
+          : undefined;
+    const explicitProjectRoot = rawParams.projectRoot === null || typeof rawParams.projectRoot === "string"
+        ? rawParams.projectRoot
+        : params.projectRoot === null || typeof params.projectRoot === "string"
+          ? params.projectRoot
+          : undefined;
+    const ws = await resolveWorkspace(
+        seam,
+        cwdHint,
+        explicitWsId,
+        workspaceHint,
+        createWorkspace,
+        explicitProjectRoot,
+    );
+    const explicitSessionName = typeof rawParams.session === "string"
+        ? rawParams.session
+        : typeof params.session === "string"
+          ? params.session
+          : parsedSession?.sessionName;
+    let session = explicitSessionName !== undefined
+        ? await seam.readSession({ workspaceId: ws.workspaceId, identity: { name: explicitSessionName } })
+        : null;
+    if (session === null && sessionHint !== undefined && parsedSession === null) {
+        const ref = await seam.readSessionReference({ namespace: "acp", reference: sessionHint });
+        if (ref !== null && ref.workspaceId === ws.workspaceId) {
+            session = await seam.readSession({ workspaceId: ws.workspaceId, identity: { id: ref.sessionId } });
+        } else {
+            session = await seam.readSession({ workspaceId: ws.workspaceId, identity: { name: sessionHint } });
+        }
+    }
+    if (session === null && explicitSessionName === undefined) {
+        session = await seam.readSession({ workspaceId: ws.workspaceId, identity: { name: "session1" } });
+    }
+    const sessionName = session?.name ?? explicitSessionName ?? sessionHint ?? "session1";
+    return {
+        workspaceId: ws.workspaceId,
+        sessionName,
+        sessionId: session?.id ?? 1,
+        hasSession: session !== null,
+    };
+};
+
+export const dispatchBuiltinAction = async (args: {
+    readonly seam: ApplicationPort;
+    readonly origin: string;
+    readonly kind: string;
+    readonly rawParams: Record<string, unknown>;
+    readonly params: Record<string, unknown>;
+    readonly sessionHint: string | undefined;
+    readonly peer: AcpPeer | undefined;
+    readonly notifyPeerSession: (peer: AcpPeer, sessionId: string, update: SessionUpdate) => void;
+    readonly callbacks: PlurnkActionCallbacks | undefined;
+    readonly callerActor: string;
+    readonly verifiedSubject: string | null;
+    readonly verifiedHandle: string | undefined;
+    readonly verifiedName: string | undefined;
+    readonly delegationEnabled: boolean;
+}): Promise<{ readonly handled: true; readonly result: unknown } | { readonly handled: false }> => {
+    const {
+        seam,
+        origin,
+        kind,
+        rawParams,
+        params,
+        sessionHint,
+        peer,
+        notifyPeerSession,
+        callbacks,
+        callerActor,
+        verifiedSubject,
+        verifiedHandle,
+        verifiedName,
+        delegationEnabled,
+    } = args;
+
+    if (kind === "ping") {
+        return { handled: true, result: {} };
+    }
+
+    if (kind === "discover") {
+        const noticeSessionId = sessionHint ?? [...(peer?.sessions.values() ?? [])][0]?.acpSessionId;
+        if (peer !== undefined && peer.client !== null && noticeSessionId !== undefined) {
+            const tempTranslator = new SessionTranslator({
+                acpSessionId: noticeSessionId,
+                workspaceId: 1,
+                sessionId: 1,
+                origin,
+            });
+            for (const notice of seam.configurationNotices()) {
+                for (const { update } of tempTranslator.notice(notice)) {
+                    notifyPeerSession(peer, noticeSessionId, update);
+                }
+            }
+        }
+        return { handled: true, result: await buildDiscovery(seam) };
+    }
+
+    if (kind === "workspace.create") {
+        let config: Record<string, string> | undefined;
+        if (isRecord(params.config)) {
+            config = {};
+            for (const [key, value] of Object.entries(params.config)) {
+                if (typeof value === "string") config[key] = value;
+            }
+        }
+        return {
+            handled: true,
+            result: await seam.createWorkspace({
+                ...(typeof params.name === "string" ? { name: params.name } : {}),
+                ...(typeof params.projectRoot === "string" || params.projectRoot === null ? { projectRoot: params.projectRoot } : {}),
+                ...(config !== undefined ? { config } : {}),
+                ...(typeof params.client === "string" ? { client: params.client } : {}),
+            }),
+        };
+    }
+
+    if (kind === "workspace.attach") {
+        const wsId = typeof params.id === "number"
+            ? params.id
+            : typeof params.workspaceId === "number"
+              ? params.workspaceId
+              : undefined;
+        return {
+            handled: true,
+            result: await seam.attachWorkspace(
+                wsId !== undefined
+                    ? { workspaceId: wsId }
+                    : typeof params.name === "string"
+                      ? { name: params.name }
+                      : { projectRoot: typeof params.projectRoot === "string" ? params.projectRoot : "" },
+            ),
+        };
+    }
+
+    if (kind === "models.list") {
+        const availability =
+            params.availability === "configured" || params.availability === "all"
+                ? params.availability
+                : params.all === true
+                  ? ("all" as const)
+                  : undefined;
+        const sort =
+            params.sort === "selector"
+            || params.sort === "cost-asc"
+            || params.sort === "cost-desc"
+            || params.sort === "context-desc"
+                ? params.sort
+                : undefined;
+        return {
+            handled: true,
+            result: seam.listModels({
+                ...(typeof params.search === "string" ? { search: params.search } : {}),
+                ...(typeof params.provider === "string" ? { provider: params.provider } : {}),
+                ...(availability !== undefined ? { availability } : {}),
+                ...(typeof params.minInputPer1M === "number" ? { minInputPer1M: params.minInputPer1M } : {}),
+                ...(typeof params.maxInputPer1M === "number" ? { maxInputPer1M: params.maxInputPer1M } : {}),
+                ...(sort !== undefined ? { sort } : {}),
+                ...(typeof params.offset === "number" ? { offset: params.offset } : {}),
+                ...(typeof params.limit === "number" ? { limit: params.limit } : {}),
+            }),
+        };
+    }
+
+    if (kind === "models.providers") {
+        if (typeof seam.listModelProviders !== "function") {
+            throw RequestError.internalError({ detail: "models.providers is not supported by this daemon." });
+        }
+        return { handled: true, result: await seam.listModelProviders() };
+    }
+
+    if (kind === "service.quiescence") {
+        if (typeof seam.quiescence !== "function") {
+            throw RequestError.internalError({ detail: "service.quiescence is not supported by this daemon." });
+        }
+        const invoke = () => seam.quiescence!();
+        return {
+            handled: true,
+            result: callbacks?.withQuiescenceProbe !== undefined
+                ? await callbacks.withQuiescenceProbe(invoke)
+                : await invoke(),
+        };
+    }
+
+    if (kind === "service.storage.status") {
+        if (typeof seam.storageStatus !== "function") {
+            throw RequestError.internalError({ detail: "service.storage.status is not supported by this daemon." });
+        }
+        let workspaceId: number | undefined;
+        if (typeof params.workspaceId === "number") {
+            workspaceId = params.workspaceId;
+        } else if (typeof params.workspace === "string" && params.workspace.trim().length > 0) {
+            const resolved = await resolveWorkspace(seam, undefined, undefined, params.workspace, false);
+            workspaceId = resolved.workspaceId;
+        }
+        return {
+            handled: true,
+            result: await seam.storageStatus({
+                ...(workspaceId === undefined ? {} : { workspaceId }),
+                ...(typeof params.refresh === "boolean" ? { refresh: params.refresh } : {}),
+            }),
+        };
+    }
+
+    if (kind === "service.storage.reclaim") {
+        if (typeof seam.reclaimStorage !== "function") {
+            throw RequestError.internalError({ detail: "service.storage.reclaim is not supported by this daemon." });
+        }
+        return { handled: true, result: await seam.reclaimStorage() };
+    }
+
+    if (kind === "service.update") {
+        if (typeof seam.updateService !== "function") {
+            throw RequestError.internalError({ detail: "service.update is not supported by this daemon." });
+        }
+        try {
+            return { handled: true, result: await seam.updateService() };
+        } catch (err) {
+            const detail = err instanceof Error ? err.message : String(err);
+            throw RequestError.invalidParams({ detail });
+        }
+    }
+
+    if (kind === "workspace.list") {
+        const archived =
+            typeof params.archived === "boolean"
+                ? params.archived
+                : params.includeArchived === true
+                  ? undefined
+                  : false;
+        const workspaces = await seam.listWorkspaces({
+            ...(archived !== undefined ? { archived } : {}),
+        });
+        return { handled: true, result: { workspaces } };
+    }
+
+    if (kind === "workspace.sessions") {
+        const target = await resolveActionTarget(seam, rawParams, params, false);
+        const archived =
+            typeof params.archived === "boolean"
+                ? params.archived
+                : params.includeArchived === true
+                  ? undefined
+                  : false;
+        const sessions = await seam.listSessions(target.workspaceId, {
+            ...(archived !== undefined ? { archived } : {}),
+        });
+        return { handled: true, result: { sessions } };
+    }
+
+    if (kind === "workspace.rename") {
+        const fromHint = typeof params.from === "string" ? params.from : undefined;
+        const target = await resolveActionTarget(
+            seam,
+            fromHint ? { ...rawParams, workspace: fromHint } : rawParams,
+            params,
+            false,
+        );
+        const nextName = typeof params.name === "string" ? params.name : typeof params.to === "string" ? params.to : "";
+        const renamed = await seam.renameWorkspace(target.workspaceId, nextName);
+        callbacks?.onWorkspaceRenamed?.(renamed.id, renamed.name);
+        return { handled: true, result: renamed };
+    }
+
+    if (kind === "workspace.archive") {
+        const target = await resolveActionTarget(seam, rawParams, params, false);
+        const archived = typeof params.archived === "boolean" ? params.archived : true;
+        return {
+            handled: true,
+            result: await seam.setWorkspaceArchived({
+                workspaceId: target.workspaceId,
+                archived,
+            }),
+        };
+    }
+
+    if (kind === "workspace.delete") {
+        if (typeof seam.deleteWorkspace !== "function") {
+            throw RequestError.internalError({ detail: "workspace.delete is not supported by this daemon." });
+        }
+        const target = await resolveActionTarget(seam, rawParams, params, false);
+        return {
+            handled: true,
+            result: await seam.deleteWorkspace({
+                workspaceId: target.workspaceId,
+                ...(typeof params.deleteFiles === "boolean" ? { deleteFiles: params.deleteFiles } : {}),
+            }),
+        };
+    }
+
+    if (kind === "workspace.share") {
+        const target = await resolveActionTarget(seam, rawParams, params, false);
+        return {
+            handled: true,
+            result: await seam.shareWorkspace({
+                workspaceId: target.workspaceId,
+                folder: typeof params.folder === "string" ? params.folder : "",
+            }),
+        };
+    }
+
+    if (kind === "workspace.files.list") {
+        if (typeof seam.listWorkspaceFiles !== "function") {
+            throw RequestError.internalError({ detail: "workspace.files.list is not supported by this daemon." });
+        }
+        const target = await resolveActionTarget(seam, rawParams, params, false);
+        return {
+            handled: true,
+            result: await seam.listWorkspaceFiles({
+                workspaceId: target.workspaceId,
+                ...(typeof params.prefix === "string" ? { prefix: params.prefix } : {}),
+                ...(typeof params.query === "string" ? { query: params.query } : {}),
+                ...(typeof params.offset === "number" ? { offset: params.offset } : {}),
+                ...(typeof params.limit === "number" ? { limit: params.limit } : {}),
+            }),
+        };
+    }
+
+    if (kind === "workspace.files.read") {
+        if (typeof seam.readWorkspaceFile !== "function") {
+            throw RequestError.internalError({ detail: "workspace.files.read is not supported by this daemon." });
+        }
+        const target = await resolveActionTarget(seam, rawParams, params, false);
+        return {
+            handled: true,
+            result: await seam.readWorkspaceFile({
+                workspaceId: target.workspaceId,
+                path: typeof params.path === "string" ? params.path : "",
+            }),
+        };
+    }
+
+    if (kind === "workspace.files.write") {
+        if (typeof seam.writeWorkspaceFile !== "function") {
+            throw RequestError.internalError({ detail: "workspace.files.write is not supported by this daemon." });
+        }
+        const target = await resolveActionTarget(seam, rawParams, params, false);
+        const expectedRevision = isRecord(params.expectedRevision)
+            ? Validator.assertWorkspaceFileRevision(params.expectedRevision)
+            : undefined;
+        return {
+            handled: true,
+            result: await seam.writeWorkspaceFile({
+                workspaceId: target.workspaceId,
+                path: typeof params.path === "string" ? params.path : "",
+                content: typeof params.content === "string" ? params.content : "",
+                ...(expectedRevision === undefined ? {} : { expectedRevision }),
+                ...(typeof params.createOnly === "boolean" ? { createOnly: params.createOnly } : {}),
+            }),
+        };
+    }
+
+    if (kind === "workspace.files.move") {
+        if (typeof seam.moveWorkspaceFile !== "function") {
+            throw RequestError.internalError({ detail: "workspace.files.move is not supported by this daemon." });
+        }
+        const target = await resolveActionTarget(seam, rawParams, params, false);
+        const expectedRevision = isRecord(params.expectedRevision)
+            ? Validator.assertWorkspaceFileRevision(params.expectedRevision)
+            : undefined;
+        return {
+            handled: true,
+            result: await seam.moveWorkspaceFile({
+                workspaceId: target.workspaceId,
+                from: typeof params.from === "string" ? params.from : "",
+                to: typeof params.to === "string" ? params.to : "",
+                ...(expectedRevision === undefined ? {} : { expectedRevision }),
+            }),
+        };
+    }
+
+    if (kind === "workspace.files.delete") {
+        if (typeof seam.deleteWorkspaceFile !== "function") {
+            throw RequestError.internalError({ detail: "workspace.files.delete is not supported by this daemon." });
+        }
+        const target = await resolveActionTarget(seam, rawParams, params, false);
+        const expectedRevision = isRecord(params.expectedRevision)
+            ? Validator.assertWorkspaceFileRevision(params.expectedRevision)
+            : undefined;
+        return {
+            handled: true,
+            result: await seam.deleteWorkspaceFile({
+                workspaceId: target.workspaceId,
+                path: typeof params.path === "string" ? params.path : "",
+                ...(expectedRevision === undefined ? {} : { expectedRevision }),
+            }),
+        };
+    }
+
+    if (kind === "workspace.files.untrack") {
+        if (typeof seam.untrackWorkspaceFile !== "function") {
+            throw RequestError.internalError({ detail: "workspace.files.untrack is not supported by this daemon." });
+        }
+        const target = await resolveActionTarget(seam, rawParams, params, false);
+        return {
+            handled: true,
+            result: await seam.untrackWorkspaceFile({
+                workspaceId: target.workspaceId,
+                path: typeof params.path === "string" ? params.path : "",
+            }),
+        };
+    }
+
+    if (kind === "session.rollback") {
+        const target = await resolveActionTarget(seam, rawParams, params, false);
+        return {
+            handled: true,
+            result: await seam.rollback({
+                workspaceId: target.workspaceId,
+                sessionId: target.sessionId,
+                actor: callerActor,
+                to: typeof params.to === "string" ? params.to : "",
+            }),
+        };
+    }
+
+    if (kind === "workspace.prompts") {
+        const target = await resolveActionTarget(seam, rawParams, params, false);
+        const prompts = await seam.listPrompts(
+            target.workspaceId,
+            typeof params.limit === "number" ? params.limit : undefined,
+            typeof params.sessionId === "number" ? params.sessionId : undefined,
+        );
+        return { handled: true, result: { prompts } };
+    }
+
+    if (kind === "session.loops") {
+        const target = await resolveActionTarget(seam, rawParams, params, false);
+        const rawLoops = await seam.listSessionLoops({ workspaceId: target.workspaceId, sessionId: target.sessionId });
+        const excerptChars = callbacks?.excerptChars ?? resolveModuleOptions().excerptChars;
+        const items = rawLoops.map((loop) => {
+            const { excerpt: opening, continued } = excerptOf(loop.prompt ?? "", excerptChars);
+            return {
+                id: loop.id,
+                sequence: loop.sequence,
+                status: loop.status,
+                lifecycle: lifecycleOfLoopStatus(loop.status),
+                source: loop.promptSource,
+                opening,
+                continued,
+                claimedAt: loop.claimedAt,
+                terminatedAt: loop.terminatedAt,
+            };
+        });
+        if (typeof params.loopSeq === "number" && isSafeInteger(params.loopSeq) && params.loopSeq > 0) {
+            const [entries, streams] = await Promise.all([
+                readAllLogEntries(seam, {
+                    workspaceId: target.workspaceId,
+                    sessionId: target.sessionId,
+                    loopSeq: params.loopSeq,
+                }),
+                seam.readStreams({
+                    workspaceId: target.workspaceId,
+                    sessionId: target.sessionId,
+                }),
+            ]);
+            const sorted = entries.toSorted((a, b) => a.id - b.id);
+            const translator = new SessionTranslator({
+                acpSessionId: formatSessionId(target.workspaceId, target.sessionName),
+                workspaceId: target.workspaceId,
+                sessionId: target.sessionId,
+                sessionName: target.sessionName,
+                origin,
+            });
+            const replayed = SessionTranslator.replay(translator, sorted, [], {
+                exactLoopSeq: params.loopSeq,
+                openStreamTargets: new Set(streams.map((s) => s.target)),
+            });
+            return { handled: true, result: { items, updates: replayed.map((r) => r.update) } };
+        }
+        return { handled: true, result: { items } };
+    }
+
+    if (kind === "log.read") {
+        const target = await resolveActionTarget(seam, rawParams, params, false);
+        const entries = await seam.readLog({
+            workspaceId: target.workspaceId,
+            sessionId: target.sessionId,
+            ...(typeof params.loopId === "number" ? { loopId: params.loopId } : {}),
+            ...(typeof params.turnId === "number" ? { turnId: params.turnId } : {}),
+            ...(typeof params.sinceId === "number" ? { sinceId: params.sinceId } : {}),
+            ...(typeof params.beforeId === "number" ? { beforeId: params.beforeId } : {}),
+            ...(typeof params.limit === "number" ? { limit: params.limit } : {}),
+            ...(typeof params.loopSeq === "number" ? { loopSeq: params.loopSeq } : {}),
+            ...(typeof params.beforeLoopSeq === "number" ? { beforeLoopSeq: params.beforeLoopSeq } : {}),
+            ...(typeof params.afterLoopSeq === "number" ? { afterLoopSeq: params.afterLoopSeq } : {}),
+            ...(typeof params.lastLoops === "number" ? { lastLoops: params.lastLoops } : {}),
+            ...(typeof params.turnSeq === "number" ? { turnSeq: params.turnSeq } : {}),
+            ...(typeof params.sequence === "number" ? { sequence: params.sequence } : {}),
+        });
+        return { handled: true, result: { entries } };
+    }
+
+    if (kind === "entry.read") {
+        const target = await resolveActionTarget(seam, rawParams, params, false);
+        await seam.activateWorkspace?.({ workspaceId: target.workspaceId });
+        return {
+            handled: true,
+            result: await seam.readEntry({
+                workspaceId: target.workspaceId,
+                ...(target.hasSession ? { sessionId: target.sessionId } : {}),
+                target: typeof params.target === "string" ? params.target : "",
+                ...(typeof params.channel === "string" ? { channel: params.channel } : {}),
+                ...(typeof params.offset === "number" ? { offset: params.offset } : {}),
+            }),
+        };
+    }
+
+    if (kind === "entry.write") {
+        if (typeof seam.writeEntry !== "function") {
+            throw RequestError.internalError({ detail: "entry.write is not supported by this daemon." });
+        }
+        const target = await resolveActionTarget(seam, rawParams, params, false);
+        await seam.activateWorkspace?.({ workspaceId: target.workspaceId });
+        return {
+            handled: true,
+            result: await seam.writeEntry({
+                workspaceId: target.workspaceId,
+                ...(target.hasSession ? { sessionId: target.sessionId } : {}),
+                actor: callerActor,
+                target: typeof params.target === "string" ? params.target : "",
+                content: typeof params.content === "string" ? params.content : "",
+                ...(params.mode === "replace" || params.mode === "append" ? { mode: params.mode } : {}),
+            }),
+        };
+    }
+
+    if (kind === "entry.find") {
+        if (typeof seam.findEntries !== "function") {
+            throw RequestError.internalError({ detail: "entry.find is not supported by this daemon." });
+        }
+        const target = await resolveActionTarget(seam, rawParams, params, false);
+        await seam.activateWorkspace?.({ workspaceId: target.workspaceId });
+        return {
+            handled: true,
+            result: await seam.findEntries({
+                workspaceId: target.workspaceId,
+                ...(target.hasSession ? { sessionId: target.sessionId } : {}),
+                path: typeof params.path === "string" ? params.path : "",
+                ...(typeof params.pattern === "string" ? { pattern: params.pattern } : {}),
+                ...(typeof params.limit === "number" ? { limit: params.limit } : {}),
+            }),
+        };
+    }
+
+    if (kind === "stream.append") {
+        if (typeof seam.appendPassiveStream !== "function") {
+            throw RequestError.internalError({ detail: "stream.append is not supported by this daemon." });
+        }
+        const explicitSession =
+            (typeof rawParams.sessionId === "string" && rawParams.sessionId.trim().length > 0)
+            || (typeof params.sessionId === "string" && params.sessionId.trim().length > 0)
+            || (typeof rawParams.session === "string" && rawParams.session.trim().length > 0)
+            || (typeof params.session === "string" && params.session.trim().length > 0);
+        const target = await resolveActionTarget(seam, rawParams, params, false);
+        if (explicitSession && !target.hasSession) {
+            throwSessionNotFound(target.sessionName);
+        }
+        return {
+            handled: true,
+            result: await seam.appendPassiveStream({
+                workspaceId: target.workspaceId,
+                ...(explicitSession ? { sessionId: target.sessionId } : {}),
+                target: typeof params.target === "string" ? params.target : "",
+                content: typeof params.content === "string" ? params.content : "",
+                ...(typeof params.mimetype === "string" ? { mimetype: params.mimetype } : {}),
+                ...(params.mode === "append" || params.mode === "replace" ? { mode: params.mode } : {}),
+            }),
+        };
+    }
+
+    if (kind === "stream.close") {
+        if (typeof seam.closePassiveStream !== "function") {
+            throw RequestError.internalError({ detail: "stream.close is not supported by this daemon." });
+        }
+        const target = await resolveActionTarget(seam, rawParams, params, false);
+        return {
+            handled: true,
+            result: await seam.closePassiveStream({
+                workspaceId: target.workspaceId,
+                target: typeof params.target === "string" ? params.target : "",
+            }),
+        };
+    }
+
+    if (
+        kind === "session.reference.bind"
+        || kind === "session.reference.read"
+        || kind === "session.reference.ensure"
+        || kind === "session.reference.unbind"
+    ) {
+        const namespace = typeof params.namespace === "string" ? params.namespace.trim() : "acp";
+        const reference = typeof params.reference === "string" ? params.reference.trim() : "";
+        if (namespace.length === 0 || reference.length === 0) {
+            throw RequestError.invalidParams({ detail: "namespace and reference must be non-empty strings." });
+        }
+        const projectRefBinding = async (binding: { readonly workspaceId: number; readonly sessionId: number }) => {
+            const attached = await seam.attachWorkspace({ workspaceId: binding.workspaceId });
+            const session = await seam.readSession({
+                workspaceId: binding.workspaceId,
+                identity: { id: binding.sessionId },
+            });
+            if (session === null) {
+                return throwSessionNotFound(`${binding.workspaceId}#${binding.sessionId}`);
+            }
+            return {
+                namespace,
+                reference,
+                workspaceId: attached.workspaceId,
+                workspaceName: attached.workspaceName,
+                sessionId: session.id,
+                sessionName: session.name,
+                canonicalSessionId: formatSessionId(attached.workspaceId, session.name),
+            };
+        };
+
+        if (kind === "session.reference.read") {
+            const found = await seam.readSessionReference({ namespace, reference });
+            return { handled: true, result: found === null ? null : await projectRefBinding(found) };
+        }
+        if (kind === "session.reference.ensure") {
+            const allocated = await seam.ensureSessionReference({ namespace, reference });
+            return { handled: true, result: await projectRefBinding(allocated) };
+        }
+        if (kind === "session.reference.unbind") {
+            if (typeof seam.unbindSessionReference !== "function") {
+                throw RequestError.internalError({ detail: "session.reference.unbind is not supported by this daemon." });
+            }
+            const unbound = await seam.unbindSessionReference({ namespace, reference });
+            return { handled: true, result: { namespace, reference, unbound } };
+        }
+        if (typeof seam.bindSessionReference !== "function") {
+            throw RequestError.internalError({ detail: "session.reference.bind is not supported by this daemon." });
+        }
+        const target = await resolveActionTarget(seam, rawParams, params, false);
+        if (!target.hasSession) {
+            return throwSessionNotFound(target.sessionName);
+        }
+        const bound = await seam.bindSessionReference({
+            workspaceId: target.workspaceId,
+            sessionId: target.sessionId,
+            namespace,
+            reference,
+        });
+        return { handled: true, result: await projectRefBinding(bound) };
+    }
+
+    if (kind === "op.exec") {
+        const target = await resolveActionTarget(seam, rawParams, params, true);
+        await seam.activateWorkspace?.({ workspaceId: target.workspaceId });
+        const text = typeof params.text === "string" ? params.text : "";
+        const executors = seam.executorTags?.(target.workspaceId) ?? ["sh", "js"];
+        const parsed = PlurnkParser.parseStatements(text, { executors });
+        const parseErrors = parsed.items.filter(
+            (i): i is Extract<typeof i, { kind: "error" }> => i.kind === "error" && i.error.severity === "error",
+        );
+        const statements = parsed.items
+            .filter((i): i is Extract<typeof i, { kind: "statement" }> => i.kind === "statement")
+            .map((i) => i.statement);
+        if (parseErrors.length > 0 || statements.length === 0) {
+            const detail = parseErrors[0]?.error.message ?? PlurnkParser.NO_VALID_EXPRESSION;
+            return {
+                handled: true,
+                result: {
+                    results: [
+                        Validator.assertOperationResult({
+                            status: 400,
+                            problem: {
+                                type: "https://problems.plurnk.xyz/acp/parse-failed",
+                                title: "Statement parse failed",
+                                status: 400,
+                                detail,
+                            },
+                        }),
+                    ],
+                },
+            };
+        }
+        const authActive = seam.credentials?.face() !== null;
+        const enrichedStatements: PlurnkStatement[] = [];
+        for (const stmt of statements) {
+            if (stmt.op === "send" && stmt.actor !== undefined && stmt.actor !== null) {
+                const parsedActor = parseExteriorActor(stmt.actor, "acp");
+                if (parsedActor === null) {
+                    const formatted = formatExteriorActorInput(stmt.actor);
+                    return {
+                        handled: true,
+                        result: {
+                            results: [
+                                Validator.assertOperationResult({
+                                    status: 400,
+                                    problem: Problems.create(
+                                        "acp",
+                                        "actor-invalid",
+                                        400,
+                                        `Invalid exterior actor '${formatted}'.`,
+                                    ),
+                                }),
+                            ],
+                        },
+                    };
+                }
+                const subjectMatches = verifiedSubject !== null && actorsMatch(stmt.actor, verifiedSubject);
+                const delegatedAllowed = delegationEnabled && !isDefaultExteriorActor(parsedActor.id);
+                if (authActive && !subjectMatches && !delegatedAllowed) {
+                    return {
+                        handled: true,
+                        result: {
+                            results: [
+                                Validator.assertOperationResult({
+                                    status: 403,
+                                    problem: Problems.create(
+                                        "acp",
+                                        "actor-not-authorized",
+                                        403,
+                                        `Actor '${parsedActor.id}' does not match authenticated subject '${verifiedSubject ?? ""}'.`,
+                                    ),
+                                }),
+                            ],
+                        },
+                    };
+                }
+                if (
+                    typeof stmt.actor === "string" &&
+                    subjectMatches &&
+                    !isDefaultExteriorActor(parsedActor.id) &&
+                    (verifiedHandle !== undefined || verifiedName !== undefined)
+                ) {
+                    enrichedStatements.push({
+                        ...stmt,
+                        actor: {
+                            id: parsedActor.id,
+                            handle: verifiedHandle ?? parsedActor.handle,
+                            ...(verifiedName !== undefined ? { name: verifiedName } : {}),
+                        },
+                    });
+                    continue;
+                }
+            } else if (
+                stmt.op === "send" &&
+                (stmt.actor === undefined || stmt.actor === null) &&
+                stmt.target?.kind === "url" &&
+                stmt.target.scheme === "session" &&
+                (stmt.target.pathname === null || stmt.target.pathname === "" || stmt.target.pathname === "/") &&
+                verifiedSubject !== null &&
+                (verifiedHandle !== undefined || verifiedName !== undefined)
+            ) {
+                const parsedSub = parseExteriorActor(verifiedSubject, "acp");
+                if (parsedSub !== null && !isDefaultExteriorActor(parsedSub.id)) {
+                    enrichedStatements.push({
+                        ...stmt,
+                        actor: {
+                            id: parsedSub.id,
+                            handle: verifiedHandle ?? parsedSub.handle,
+                            ...(verifiedName !== undefined ? { name: verifiedName } : {}),
+                        },
+                    });
+                    continue;
+                }
+            }
+            enrichedStatements.push(stmt);
+        }
+        await seam.ensureRuntimeSession(target.workspaceId);
+        const results = await seam.dispatchClientAction({
+            workspaceId: target.workspaceId,
+            actor: callerActor,
+            ...(target.hasSession ? { contextSessionId: target.sessionId } : {}),
+            statements: enrichedStatements,
+        });
+        return { handled: true, result: { results } };
+    }
+
+    return { handled: false };
+};

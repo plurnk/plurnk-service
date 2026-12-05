@@ -1,0 +1,295 @@
+// {§mcp-module} {§mcp-configuration} {§mcp-skills} {§client-collection-browsing}
+// Registry candidate discovery, workspace definition confinement policy, resident startup, and SEP-2640 skills.
+import type {
+    FunctionalityCandidate,
+    FunctionalityDiscoverPage,
+    FunctionalityDiscoverQuery,
+    McpServerDefinition,
+} from "@plurnk/plurnk-contracts";
+import type { ModuleSetupSeam } from "@plurnk/plurnk-modules";
+import { ConfigurationError, isPublicUrl } from "@plurnk/plurnk-meta";
+import type ServerConnection from "./client.ts";
+import type * as ClientRuntimeModule from "./client-runtime.ts";
+import {
+    configuredDefinitions,
+    connectTimeoutMs,
+    mcpPolicy,
+    serviceDefinitions,
+    workspaceTransports,
+} from "./config.ts";
+import { readDefinition } from "./definition.ts";
+import {
+    rawSessionBinding,
+    rawWorkspaceBinding,
+    type OpenWorkCoordinator,
+    type StartSeam,
+} from "./openWork.ts";
+import { RegistryError, registryEntries, searchRegistry, type RegistrySearchPage } from "./registry.ts";
+import { actionError, requiredString } from "./attachment.ts";
+
+export interface Registry {
+    readonly url: string;
+    readonly limit: number;
+}
+
+export const discoverRegistryCandidates = async (
+    env: NodeJS.ProcessEnv,
+    query: FunctionalityDiscoverQuery,
+    { url, limit }: Registry,
+): Promise<FunctionalityDiscoverPage> => {
+    const term = query.query?.trim();
+    const effectiveLimit = query.limit !== undefined ? Math.min(Math.max(1, query.limit), 100) : limit;
+    let page: RegistrySearchPage;
+    try {
+        page = await searchRegistry({
+            url,
+            ...(term !== undefined && term.length > 0 ? { query: term } : {}),
+            ...(query.cursor !== undefined ? { cursor: query.cursor } : {}),
+            limit: effectiveLimit,
+            timeoutMs: connectTimeoutMs(env),
+        });
+    } catch (cause) {
+        throw actionError("discover-failed", 502, cause instanceof RegistryError ? cause.message : `The MCP Registry search${term ? ` for '${term}'` : ""} failed.`, {
+            ...(term !== undefined && term.length > 0 ? { query: term } : {}), retryable: true,
+        }, cause);
+    }
+    let allowed: readonly string[];
+    try {
+        allowed = workspaceTransports(env);
+    } catch (cause) {
+        if (!(cause instanceof ConfigurationError)) throw cause;
+        allowed = [];
+    }
+    const candidates = page.servers
+        .flatMap(registryEntries)
+        .filter((found) => allowed.includes(found.entry.type))
+        .map((found): FunctionalityCandidate => ({
+            alias: found.alias,
+            summary: found.summary,
+            definition: readDefinition(structuredClone(found.entry), found.alias),
+            provenance: { kind: "registry", source: url, reference: found.reference },
+        }));
+    return {
+        candidates,
+        ...(page.nextCursor !== undefined ? { nextCursor: page.nextCursor } : {}),
+    };
+};
+
+export const assertWorkspaceDefinitionPolicy = async (
+    env: NodeJS.ProcessEnv,
+    alias: string,
+    definition: McpServerDefinition,
+): Promise<void> => {
+    let policy: ReturnType<typeof mcpPolicy>;
+    try {
+        policy = mcpPolicy(env);
+    } catch (cause) {
+        if (!(cause instanceof ConfigurationError)) throw cause;
+        throw actionError(
+            "configuration-invalid",
+            503,
+            `MCP confinement policy is invalid: ${cause.message}`,
+            { key: cause.key, retryable: false },
+            cause,
+        );
+    }
+    const allowed = policy.workspaceTransports;
+    if (!allowed.includes(definition.type)) {
+        throw actionError(
+            "mcp-transport-forbidden",
+            403,
+            `MCP transport '${definition.type}' is disabled for workspace definitions by operator policy.`,
+            {
+                server: alias,
+                type: definition.type,
+                allowedTransports: [...allowed],
+                recovery: allowed.length === 0
+                    ? "Ask the operator to configure this MCP server."
+                    : `Use an admitted transport (${allowed.join(", ")}).`,
+                retryable: false,
+            },
+        );
+    }
+    if (definition.type === "streamable-http" && policy.publicOnly) {
+        const urls: string[] = [definition.url];
+        const auth = definition.authorization;
+        if (auth?.type === "oauth" || auth?.type === "client-credentials") {
+            if (auth.issuer !== undefined) urls.push(auth.issuer);
+        }
+        if (auth?.type === "oauth" && "clientMetadataUrl" in auth && auth.clientMetadataUrl !== undefined) {
+            urls.push(auth.clientMetadataUrl);
+        }
+        for (const candidateUrl of urls) {
+            if (!(await isPublicUrl(candidateUrl))) {
+                throw actionError(
+                    "mcp-url-forbidden",
+                    403,
+                    `MCP server '${alias}' targets a non-public URL forbidden by operator policy.`,
+                    {
+                        server: alias,
+                        url: candidateUrl,
+                        recovery: "Use a public http(s):// URL.",
+                        retryable: false,
+                    },
+                );
+            }
+        }
+    }
+};
+
+export const startResidentWorkspaces = async ({
+    env,
+    seam,
+    openWork,
+    workspacePaths,
+}: {
+    readonly env: NodeJS.ProcessEnv;
+    readonly seam: StartSeam;
+    readonly openWork: OpenWorkCoordinator;
+    readonly workspacePaths: ModuleSetupSeam["workspacePaths"];
+}): Promise<void> => {
+    let envDefs: ReturnType<typeof serviceDefinitions>;
+    try {
+        envDefs = serviceDefinitions(env).filter((entry) => entry.enabled);
+    } catch {
+        return;
+    }
+    let workspaces = await seam.listWorkspaces({ archived: false });
+    const needsBootstrapWorkspace = envDefs.some((entry) => {
+        try {
+            return rawWorkspaceBinding(entry.alias, entry.definition, env) !== undefined
+                || rawSessionBinding(entry.alias, entry.definition, env) !== undefined;
+        } catch {
+            return false;
+        }
+    });
+    if (workspaces.length === 0 && needsBootstrapWorkspace) {
+        await openWork.ensureWorkspace("default");
+        workspaces = await seam.listWorkspaces({ archived: false });
+    }
+    let operatorDefs = envDefs;
+    if (workspaces.length > 0) {
+        try {
+            const firstId = workspaces[0].id;
+            const { configurationRoots } = await workspacePaths(firstId);
+            const nonProjectDirs = configurationRoots
+                .filter(({ scope }) => scope !== "project")
+                .map(({ directory }) => directory);
+            operatorDefs = (await configuredDefinitions(nonProjectDirs, env, () => {}))
+                .filter((entry) => entry.enabled);
+        } catch {
+            // Invalid optional configuration is reported lazily during workspace sync ({§configuration-repair-path}).
+        }
+    }
+    const activateIds = new Set<number>();
+    for (const entry of operatorDefs) {
+        let rawWs: string | readonly string[] | undefined;
+        let rawSess: string | undefined;
+        try {
+            rawWs = rawWorkspaceBinding(entry.alias, entry.definition, env);
+            rawSess = rawSessionBinding(entry.alias, entry.definition, env);
+        } catch {
+            continue;
+        }
+        if (rawWs === undefined && rawSess === undefined) continue;
+        const targetWorkspaces: Array<{ readonly id: number; readonly name: string }> = [];
+        if (rawWs === undefined || rawWs === "*" || (Array.isArray(rawWs) && rawWs.includes("*"))) {
+            if (workspaces.length === 0) {
+                const created = await openWork.ensureWorkspace("default");
+                workspaces = await seam.listWorkspaces({ archived: false });
+                targetWorkspaces.push(created);
+            } else {
+                for (const ws of workspaces) targetWorkspaces.push({ id: ws.id, name: ws.name });
+            }
+        } else {
+            const names = typeof rawWs === "string" ? [rawWs] : [...rawWs];
+            for (const name of names) {
+                targetWorkspaces.push(await openWork.ensureWorkspace(name));
+            }
+        }
+        for (const ws of targetWorkspaces) {
+            if (rawSess !== undefined && rawSess.length > 0 && !rawSess.includes("${")) {
+                await openWork.ensureSession(ws.id, rawSess);
+            }
+            activateIds.add(ws.id);
+        }
+    }
+    for (const workspaceId of activateIds) {
+        await seam.activateWorkspace({ workspaceId });
+    }
+};
+
+export const executeSkillsAction = async ({
+    workspaceId,
+    params,
+    withServerConnection,
+    loadClientRuntime,
+}: {
+    readonly workspaceId: number;
+    readonly params: Readonly<Record<string, unknown>>;
+    readonly withServerConnection: <T>(workspaceId: number, server: string, fn: (connection: ServerConnection) => Promise<T>) => Promise<T>;
+    readonly loadClientRuntime: () => Promise<typeof ClientRuntimeModule>;
+}): Promise<unknown> => {
+    const server = requiredString(params, "server");
+    const skillName = typeof params.skill === "string" && params.skill.length > 0 ? params.skill : undefined;
+    const includeFiles = params.includeFiles === true;
+    const verify = params.verify === true;
+    return await withServerConnection(workspaceId, server, async (connection) => {
+        const rt = await loadClientRuntime();
+        try {
+            const skills = await connection.skills();
+            if (skillName === undefined) {
+                const out = [];
+                for (const s of skills) {
+                    const main = verify ? await connection.readSkill(s) : undefined;
+                    out.push({
+                        name: s.frontmatter.name,
+                        description: s.frontmatter.description,
+                        uri: s.uri,
+                        commit: rt.computeSkillCommit(s, main?.bytes),
+                        dynamic: s.resources === "dynamic",
+                    });
+                }
+                return { skills: out };
+            }
+            const matched = skills.find((s) => s.frontmatter.name === skillName);
+            if (matched === undefined) return { found: false };
+            if (includeFiles) {
+                const verified = await rt.fetchVerifiedSkillFiles(connection, matched);
+                return {
+                    found: true,
+                    skill: {
+                        name: matched.frontmatter.name,
+                        description: matched.frontmatter.description,
+                        uri: matched.uri,
+                        commit: verified.commit,
+                        dynamic: matched.resources === "dynamic",
+                        files: verified.files,
+                    },
+                };
+            }
+            const main = await connection.readSkill(matched);
+            return {
+                found: true,
+                skill: {
+                    name: matched.frontmatter.name,
+                    description: matched.frontmatter.description,
+                    uri: matched.uri,
+                    commit: rt.computeSkillCommit(matched, main.bytes),
+                    dynamic: matched.resources === "dynamic",
+                },
+            };
+        } catch (cause) {
+            if (cause instanceof rt.SkillVerificationError) {
+                throw actionError(
+                    "skill-verification-failed",
+                    502,
+                    cause.message,
+                    { server, ...(skillName === undefined ? {} : { skill: skillName }), retryable: false },
+                    cause,
+                );
+            }
+            throw cause;
+        }
+    });
+};
