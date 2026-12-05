@@ -7,7 +7,7 @@ import type {
     UrlPath,
 } from "@plurnk/plurnk-schemes";
 import { MimetypeClassifier, NetworkAddress, Results } from "@plurnk/plurnk-schemes";
-import { outboundFetch } from "@plurnk/plurnk-meta";
+import { ResponseTooLargeError, limitResponseBytes, outboundFetch } from "@plurnk/plurnk-meta";
 import Guard, { GuardBlockedError, HostPolicy } from "./Guard.ts";
 import {
     BODY,
@@ -16,10 +16,16 @@ import {
     httpAddress,
     httpBad,
     httpCancelled,
+    httpGuardFailure,
+    httpHttpsOnly,
     httpMaterializationFailure,
+    httpMaxResponseBytes,
+    httpOutboundGate,
     httpPassthrough,
     httpPublicOnly,
+    httpResponseTooLarge,
     parseRequestHeaders,
+    requirePositiveIntegerEnv,
     responseHeader,
     responseMimetype,
     seedEntry,
@@ -89,18 +95,29 @@ export default class HttpRequester {
         const onAbort = () => local.abort();
         subscription.addEventListener("abort", onAbort, { once: true });
         let pendingJson: { content: string; mimetype: string } | undefined;
+        let releaseSlot: (() => void) | null = null;
         const publicOnly = httpPublicOnly();
+        const httpsOnly = httpHttpsOnly();
+        const fetchTimeoutMs = requirePositiveIntegerEnv("PLURNK_SCHEMES_HTTP_FETCH_TIMEOUT_MS");
+        const timeoutSignal = AbortSignal.timeout(fetchTimeoutMs);
+        const requestSignal = AbortSignal.any([local.signal, timeoutSignal]);
         const effectiveHeaders = headers.some(([k]) => k.toLowerCase() === "user-agent")
             ? headers
             : [["User-Agent", webUserAgent()] as [string, string], ...headers];
         try {
-            const response = publicOnly
-                ? await Guard.fetch(url, { method, body, headers: effectiveHeaders }, local.signal)
+            releaseSlot = await httpOutboundGate.acquire(requestSignal);
+            let response = publicOnly || httpsOnly
+                ? await Guard.fetch(
+                    url,
+                    { method, body, headers: effectiveHeaders },
+                    requestSignal,
+                    { publicOnly },
+                )
                 : await outboundFetch(url, {
                     method,
                     body,
                     headers: effectiveHeaders,
-                    signal: local.signal,
+                    signal: requestSignal,
                     redirect: "follow",
                 });
             // {§http-host-policy} — a followed redirect may not leave the operator's hosts.
@@ -114,6 +131,7 @@ export default class HttpRequester {
                 await subscription.close(denied, denied.problem?.detail);
                 return denied;
             }
+            response = limitResponseBytes(response, httpMaxResponseBytes(), url);
 
             const responseMime = responseMimetype(response.headers.get("content-type"));
 
@@ -195,20 +213,12 @@ export default class HttpRequester {
                 return result;
             }
             if (err instanceof GuardBlockedError) {
-                const blockedHost = (() => {
-                    try { return new URL(err.url).hostname; } catch { return err.url; }
-                })();
-                const result = !HostPolicy.permits(err.url)
-                    ? httpBad(403, "http", "host-not-permitted", `${blockedHost} is outside the operator's web host policy.`, {
-                        target: url,
-                        stage: "acquisition",
-                        retryable: false,
-                    })
-                    : httpBad(403, "http", "url-not-public", `${blockedHost} resolves to a non-public address outside operator policy.`, {
-                        target: url,
-                        stage: "acquisition",
-                        retryable: false,
-                    });
+                const result = httpGuardFailure(url, err);
+                await subscription.close(result, result.problem?.detail);
+                return result;
+            }
+            if (err instanceof ResponseTooLargeError) {
+                const result = httpResponseTooLarge(url, method, err);
                 await subscription.close(result, result.problem?.detail);
                 return result;
             }
@@ -235,6 +245,7 @@ export default class HttpRequester {
             await subscription.close(result, reason);
             return result;
         } finally {
+            releaseSlot?.();
             release();
             subscription.removeEventListener("abort", onAbort);
         }

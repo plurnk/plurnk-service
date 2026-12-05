@@ -3,7 +3,15 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { GuardBlockedError, isPublicAddress, isPublicUrl } from "./index.ts";
+import {
+    ConfigurationError,
+    GuardBlockedError,
+    createPublicLookup,
+    isPublicAddress,
+    isPublicUrl,
+    matchesHostPatterns,
+    parseHostPatterns,
+} from "./index.ts";
 
 test("{§ambient-http-transport} isPublicAddress rejects non-global IPv4/IPv6 ranges and admits global addresses", () => {
     for (const blocked of [
@@ -93,4 +101,68 @@ test("{§ambient-http-transport} GuardBlockedError sanitizes embedded credential
     assert.equal(error.url, "https://127.0.0.1:8080/internal");
     assert.equal(error.message.includes("alice"), false);
     assert.equal(error.message.includes("top-secret"), false);
+});
+
+test("{§ambient-http-transport} createPublicLookup rejects localhost, non-public literals, and mixed/private DNS resolutions while admitting public records", async () => {
+    const lookup = createPublicLookup((hostname, _opts, cb) => {
+        if (hostname === "public.example.test") {
+            cb(null, [{ address: "93.184.216.34", family: 4 }]);
+            return;
+        }
+        if (hostname === "mixed.example.test") {
+            cb(null, [
+                { address: "93.184.216.34", family: 4 },
+                { address: "127.0.0.1", family: 4 },
+            ]);
+            return;
+        }
+        cb(new Error("ENOTFOUND"), []);
+    });
+
+    const invokeSingle = (host: string) => new Promise<{ address: string; family: number }>((resolve, reject) => {
+        lookup(host, { family: 0 }, (err, address, family) => {
+            if (err) reject(err);
+            else resolve({ address: typeof address === "string" ? address : "", family: family ?? 0 });
+        });
+    });
+    const invokeAll = (host: string) => new Promise<Array<{ address: string; family: number }>>((resolve, reject) => {
+        lookup(host, { all: true }, (err, addresses) => {
+            if (err) reject(err);
+            else resolve(addresses as unknown as Array<{ address: string; family: number }>);
+        });
+    });
+
+    assert.deepEqual(await invokeSingle("public.example.test"), { address: "93.184.216.34", family: 4 });
+    assert.deepEqual(await invokeAll("public.example.test"), [{ address: "93.184.216.34", family: 4 }]);
+    assert.deepEqual(await invokeSingle("8.8.8.8"), { address: "8.8.8.8", family: 4 });
+
+    for (const blocked of ["localhost", "api.localhost", "127.0.0.1", "169.254.169.254", "mixed.example.test"]) {
+        await assert.rejects(invokeSingle(blocked), GuardBlockedError);
+        await assert.rejects(invokeAll(blocked), GuardBlockedError);
+    }
+});
+
+test("{§ambient-http-transport} parseHostPatterns and matchesHostPatterns enforce exact, wildcard, empty-array, and malformed-JSON host policies", () => {
+    assert.equal(parseHostPatterns(undefined, "TEST_HOSTS"), null);
+    assert.equal(parseHostPatterns("   ", "TEST_HOSTS"), null);
+    assert.equal(matchesHostPatterns("https://anything.example/", null), true);
+
+    const none = parseHostPatterns("[]", "TEST_HOSTS");
+    assert.deepEqual(none, []);
+    assert.equal(matchesHostPatterns("https://anything.example/", none), false);
+
+    const patterns = parseHostPatterns('["api.example.com", "*.docs.example.org"]', "TEST_HOSTS");
+    assert.equal(matchesHostPatterns("https://api.example.com/v1", patterns), true);
+    assert.equal(matchesHostPatterns("https://API.EXAMPLE.COM/v1", patterns), true);
+    assert.equal(matchesHostPatterns("https://sub.api.example.com/v1", patterns), false);
+    assert.equal(matchesHostPatterns("https://a.docs.example.org/page", patterns), true);
+    assert.equal(matchesHostPatterns("https://docs.example.org/page", patterns), false);
+    assert.equal(matchesHostPatterns("not a url", patterns), false);
+
+    for (const bad of ["not-json", '{"a":1}', '[""]', "[123]"]) {
+        assert.throws(
+            () => parseHostPatterns(bad, "TEST_HOSTS"),
+            (err: unknown) => err instanceof ConfigurationError && err.key === "TEST_HOSTS",
+        );
+    }
 });

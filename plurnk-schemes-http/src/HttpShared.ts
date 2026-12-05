@@ -1,5 +1,11 @@
 import { createParser, type ParseError } from "eventsource-parser";
-import { ErrorDetail, Knob } from "@plurnk/plurnk-meta";
+import {
+    ConfigurationError,
+    ErrorDetail,
+    Knob,
+    ResponseTooLargeError,
+    type GuardBlockedError,
+} from "@plurnk/plurnk-meta";
 import {
     NetworkAddress,
     ProjectionInputLimitError,
@@ -13,7 +19,7 @@ import {
     type WebMaterializationError,
 } from "@plurnk/plurnk-schemes";
 import { MIMEType } from "node:util";
-import { HostPolicy } from "./Guard.ts";
+import { HostPolicy, HttpsOnlyBlockedError } from "./Guard.ts";
 
 export const BODY = "body";
 export const HEADER = "header";
@@ -43,13 +49,84 @@ export const requireNonNegativeIntegerEnv = (key: string): number => Knob.intege
 
 export const requirePositiveIntegerEnv = (key: string): number => Knob.integer(key, 1);
 
+export const requireUnboundedOrPositiveIntegerEnv = (
+    key: string,
+    env: NodeJS.ProcessEnv = process.env,
+): number => {
+    const value = Knob.integer(key, -1, env);
+    if (value === 0) {
+        throw new ConfigurationError(key, `${key} must be -1 (unbounded) or a positive integer; got 0.`);
+    }
+    return value;
+};
+
 export const httpSchemesEnabled = (env: NodeJS.ProcessEnv = process.env): boolean =>
     Knob.flag("PLURNK_SCHEMES_HTTP_ENABLED", env);
 
 export const httpPublicOnly = (env: NodeJS.ProcessEnv = process.env): boolean =>
     Knob.flag("PLURNK_SCHEMES_HTTP_PUBLIC_ONLY", env);
 
+export const httpHttpsOnly = (env: NodeJS.ProcessEnv = process.env): boolean =>
+    Knob.flag("PLURNK_SCHEMES_HTTP_HTTPS_ONLY", env);
+
+export const httpMaxResponseBytes = (env: NodeJS.ProcessEnv = process.env): number =>
+    requireUnboundedOrPositiveIntegerEnv("PLURNK_SCHEMES_HTTP_MAX_RESPONSE_BYTES", env);
+
+export const httpMaxConcurrent = (env: NodeJS.ProcessEnv = process.env): number =>
+    requireUnboundedOrPositiveIntegerEnv("PLURNK_SCHEMES_HTTP_MAX_CONCURRENT", env);
+
 export const webUserAgent = (): string => requireTextEnv("PLURNK_SCHEMES_HTTP_USER_AGENT");
+
+// Abort-aware FIFO concurrency gate shared across finite outbound HTTP acquisitions.
+export class OutboundConcurrencyGate {
+    #active = 0;
+    readonly #waiters: Array<{ grant: () => void; cancel: (reason: unknown) => void }> = [];
+
+    async acquire(signal?: AbortSignal): Promise<() => void> {
+        signal?.throwIfAborted();
+        const limit = httpMaxConcurrent();
+        if (limit < 0 || this.#active < limit) {
+            this.#active += 1;
+            return this.#makeRelease();
+        }
+        await new Promise<void>((resolve, reject) => {
+            const waiter = {
+                grant: () => {
+                    signal?.removeEventListener("abort", onAbort);
+                    resolve();
+                },
+                cancel: (reason: unknown) => {
+                    reject(reason);
+                },
+            };
+            const onAbort = (): void => {
+                const idx = this.#waiters.indexOf(waiter);
+                if (idx !== -1) this.#waiters.splice(idx, 1);
+                waiter.cancel(signal?.reason ?? new DOMException("Aborted", "AbortError"));
+            };
+            signal?.addEventListener("abort", onAbort, { once: true });
+            this.#waiters.push(waiter);
+        });
+        return this.#makeRelease();
+    }
+
+    #makeRelease(): () => void {
+        let released = false;
+        return () => {
+            if (released) return;
+            released = true;
+            const limit = httpMaxConcurrent();
+            if (this.#waiters.length > 0 && (limit < 0 || this.#active <= limit)) {
+                const next = this.#waiters.shift();
+                next?.grant();
+                return;
+            }
+            this.#active = Math.max(0, this.#active - 1);
+        };
+    }
+}
+
+export const httpOutboundGate = new OutboundConcurrencyGate();
 
 export type CacheVariant = "default" | "bypass";
 
@@ -147,6 +224,9 @@ export const httpMaterializationFailure = (
     method: string,
     error: WebMaterializationError,
 ): PassthroughResult & ChannelProducerResult => {
+    if (error.cause instanceof ResponseTooLargeError) {
+        return httpResponseTooLarge(url, method, error.cause);
+    }
     if (error.stage === "projection" && error.cause instanceof ProjectionInputLimitError) {
         return httpBad(
             413,
@@ -180,6 +260,62 @@ export const httpMaterializationFailure = (
     );
 };
 
+export const httpResponseTooLarge = (
+    url: string,
+    method: string,
+    error: ResponseTooLargeError,
+): PassthroughResult & ChannelProducerResult =>
+    httpBad(
+        413,
+        "http",
+        "response-too-large",
+        `HTTP ${method} ${url} exceeded the ${error.maximumBytes}-byte response limit.`,
+        {
+            target: url,
+            method,
+            maximumBytes: error.maximumBytes,
+            observedBytes: error.observedBytes,
+            stage: "acquisition",
+            retryable: false,
+        },
+    );
+
+export const httpGuardFailure = (
+    url: string,
+    error: GuardBlockedError,
+): PassthroughResult & ChannelProducerResult => {
+    if (error instanceof HttpsOnlyBlockedError) {
+        return httpBad(
+            403,
+            "http",
+            "scheme-not-permitted",
+            `Plain HTTP target ${error.url} is disabled by operator policy; use an https:// URL.`,
+            {
+                target: url,
+                blockedUrl: error.url,
+                stage: "acquisition",
+                recovery: "Use an https:// URL.",
+                retryable: false,
+            },
+        );
+    }
+    const blockedHost = (() => {
+        try { return new URL(error.url).hostname; } catch { return error.url; }
+    })();
+    if (!HostPolicy.permits(error.url)) {
+        return httpBad(403, "http", "host-not-permitted", `${blockedHost} is outside the operator's web host policy.`, {
+            target: url,
+            stage: "acquisition",
+            retryable: false,
+        });
+    }
+    return httpBad(403, "http", "url-not-public", `${blockedHost} resolves to a non-public address outside operator policy.`, {
+        target: url,
+        stage: "acquisition",
+        retryable: false,
+    });
+};
+
 export const httpAddress = (target: UrlPath): NetworkAddress | PassthroughResult => {
     let address: NetworkAddress;
     try {
@@ -195,6 +331,14 @@ export const httpAddress = (target: UrlPath): NetworkAddress | PassthroughResult
         return httpBad(400, "http", "bad-target", "HTTP operations require an http(s):// URL target.", {
             stage: "target-validation",
             recovery: "Provide an http(s):// URL target.",
+            retryable: false,
+        });
+    }
+    if (httpHttpsOnly() && address.scheme !== "https") {
+        return httpBad(403, "http", "scheme-not-permitted", "Plain HTTP is disabled by operator policy; use an https:// URL.", {
+            target: address.url,
+            stage: "target-validation",
+            recovery: "Use an https:// URL.",
             retryable: false,
         });
     }

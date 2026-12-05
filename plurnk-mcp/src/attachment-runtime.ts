@@ -3,7 +3,7 @@
 import { SdkHttpError, UnauthorizedError } from "@modelcontextprotocol/client";
 import type { McpAuthorization, McpServerDefinition } from "@plurnk/plurnk-contracts";
 import type { RuntimeRegistration } from "@plurnk/plurnk-execs";
-import { GuardBlockedError } from "@plurnk/plurnk-meta";
+import { GuardBlockedError, ResponseTooLargeError } from "@plurnk/plurnk-meta";
 import {
     OWNER,
     actionError,
@@ -14,6 +14,7 @@ import {
 import {
     causeOf,
     isClientCredentialsRejection,
+    McpPolicyBlockedError,
     McpRedirectError,
 } from "./client.ts";
 import { UnavailableServerExecutor, runtimeDecl, runtimeServerSummary } from "./McpExecutor.ts";
@@ -48,6 +49,39 @@ export const preparationError = (
             [cause, closeCause],
             `MCP server '${alias}' preparation and cleanup failed.`,
         );
+    const policyBlocked = causeOf(cause, McpPolicyBlockedError);
+    if (policyBlocked !== undefined) {
+        return actionError(
+            policyBlocked.code,
+            403,
+            policyBlocked.code === "mcp-host-forbidden"
+                ? `MCP server '${alias}' targets a host outside the operator's MCP host policy.`
+                : `MCP server '${alias}' uses plain HTTP forbidden by operator policy.`,
+            {
+                server: alias,
+                url: policyBlocked.url,
+                ...(policyBlocked.recovery === undefined ? {} : { recovery: policyBlocked.recovery }),
+                retryable: false,
+            },
+            completeCause,
+        );
+    }
+    const tooLarge = causeOf(cause, ResponseTooLargeError);
+    if (tooLarge !== undefined) {
+        return actionError(
+            "response-too-large",
+            413,
+            `MCP server '${alias}' response exceeded the ${tooLarge.maximumBytes}-byte limit.`,
+            {
+                server: alias,
+                url: tooLarge.url,
+                maximumBytes: tooLarge.maximumBytes,
+                observedBytes: tooLarge.observedBytes,
+                retryable: false,
+            },
+            completeCause,
+        );
+    }
     // {§mcp-configuration} — public-address SSRF block on a workspace HTTP endpoint or OAuth hop.
     const blocked = causeOf(cause, GuardBlockedError);
     if (blocked !== undefined) {

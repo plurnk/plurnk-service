@@ -187,6 +187,10 @@ export const computeDaemonPolicy = (
         mcp = {
             workspaceTransports: [...rawMcp.workspaceTransports],
             publicOnly: rawMcp.publicOnly,
+            ...(rawMcp.httpsOnly === true ? { httpsOnly: true } : {}),
+            ...(Array.isArray(rawMcp.hosts) && rawMcp.hosts.every((h): h is string => typeof h === "string")
+                ? { hosts: [...rawMcp.hosts] }
+                : {}),
         };
     }
     const rawSkills = functionality.policy("skills");

@@ -15,7 +15,7 @@ import {
     WebMaterializationError,
 } from "@plurnk/plurnk-schemes";
 import { formatJsonDocument } from "@plurnk/plurnk-contracts";
-import { outboundFetch } from "@plurnk/plurnk-meta";
+import { ResponseTooLargeError, limitResponseBytes, outboundFetch } from "@plurnk/plurnk-meta";
 import Guard, { GuardBlockedError, HostPolicy } from "./Guard.ts";
 import {
     CACHE_VARIANT_HEADER,
@@ -23,6 +23,10 @@ import {
     cacheVariantEvidence,
     classifyCacheVariant,
     errorDetail,
+    httpHttpsOnly,
+    httpMaxConcurrent,
+    httpMaxResponseBytes,
+    httpOutboundGate,
     httpPublicOnly,
     httpSchemesEnabled,
     requirePositiveIntegerEnv,
@@ -77,6 +81,10 @@ export default class WebFetcher implements WebMaterializer {
     static validateConfiguration(): void {
         httpSchemesEnabled();
         httpPublicOnly();
+        httpHttpsOnly();
+        httpMaxResponseBytes();
+        httpMaxConcurrent();
+        HostPolicy.patterns();
         requirePositiveIntegerEnv("PLURNK_SCHEMES_HTTP_FETCH_TIMEOUT_MS");
     }
 
@@ -437,19 +445,32 @@ export default class WebFetcher implements WebMaterializer {
         const timeout = AbortSignal.timeout(fetchTimeout);
         const signal = opts?.signal === undefined ? timeout : AbortSignal.any([opts.signal, timeout]);
         const guarded = opts?.guarded !== false;
-        const request = async (requestUrl: string, headers: ReadonlyArray<readonly [string, string]>): Promise<Response> => guarded
-            ? Guard.fetch(requestUrl, { method: "GET", body: undefined, headers }, signal)
-            : outboundFetch(requestUrl, {
-                method: "GET",
-                headers: headers.map(([name, value]): [string, string] => [name, value]),
-                signal,
-                redirect: "follow",
-            });
+        const httpsOnly = httpHttpsOnly();
+        const request = async (requestUrl: string, headers: ReadonlyArray<readonly [string, string]>): Promise<Response> =>
+            guarded || httpsOnly
+                ? Guard.fetch(requestUrl, { method: "GET", body: undefined, headers }, signal, { publicOnly: guarded })
+                : outboundFetch(requestUrl, {
+                    method: "GET",
+                    headers: headers.map(([name, value]): [string, string] => [name, value]),
+                    signal,
+                    redirect: "follow",
+                });
+
+        let releaseSlot: (() => void) | null = null;
+        try {
+            releaseSlot = await httpOutboundGate.acquire(signal);
+        } catch (cause) {
+            if (opts?.signal?.aborted === true) throw opts.signal.reason;
+            return opts?.preserveUnavailable === true
+                ? WebFetcher.unavailable(url, cause)
+                : null;
+        }
 
         let response: Response;
         try {
             response = await request(target, transportHeaders);
         } catch (cause) {
+            releaseSlot();
             if (opts?.signal?.aborted === true) throw opts.signal.reason;
             if (cause instanceof GuardBlockedError) {
                 if (opts?.throwOnGuardBlocked === true) throw cause;
@@ -462,14 +483,19 @@ export default class WebFetcher implements WebMaterializer {
 
         if (response.url !== "" && !HostPolicy.permits(response.url)) {
             await response.body?.cancel();
+            releaseSlot();
             return null;
         }
         if (opts?.acceptHttpErrors !== true && !response.ok) {
             await response.body?.cancel();
+            releaseSlot();
             return null;
         }
-        const responseHeaders = [...response.headers];
         const mimetype = responseMimetype(response.headers.get("content-type"));
+        if (mimetype !== "text/event-stream") {
+            response = limitResponseBytes(response, httpMaxResponseBytes(), url);
+        }
+        const responseHeaders = [...response.headers];
         const header = WebFetcher.#header(response, requestHeaders, url);
         const common = {
             url,
@@ -482,7 +508,12 @@ export default class WebFetcher implements WebMaterializer {
             requestHeaders,
         };
         const unavailableAfterResponse = (cause: unknown): WebFetchResult | null => {
+            releaseSlot?.();
             if (opts?.signal?.aborted === true) throw opts.signal.reason;
+            if (cause instanceof ResponseTooLargeError) {
+                if (opts?.acceptHttpErrors === true) throw cause;
+                return null;
+            }
             if (opts?.preserveUnavailable !== true) return null;
             const unavailable = WebFetcher.unavailable(url, cause);
             const detail = unavailable.originFailure?.detail ?? `HTTP GET ${url} failed.`;
@@ -504,20 +535,49 @@ export default class WebFetcher implements WebMaterializer {
             } catch (cause) {
                 return unavailableAfterResponse(cause);
             }
+            releaseSlot();
         }
 
         if (MimetypeClassifier.isHtml(mimetype)) {
             return { ...common, body: pageBody! };
         }
         if (mimetype === "text/markdown") return { ...common, body: pageBody! };
-        if (response.body === null) return { ...common, body: "" };
+        if (response.body === null) {
+            releaseSlot();
+            return { ...common, body: "" };
+        }
+        if (mimetype === "text/event-stream") {
+            releaseSlot();
+        }
         const responseBody = response.body;
+        const releaseOnFinish = releaseSlot;
+        const guardedChunks = async function* (): AsyncGenerator<Uint8Array, void, undefined> {
+            try {
+                for await (const chunk of responseBody as AsyncIterable<Uint8Array>) {
+                    yield chunk;
+                }
+            } finally {
+                releaseOnFinish();
+            }
+        };
         return {
             ...common,
             body: {
-                chunks: responseBody as AsyncIterable<Uint8Array>,
-                text: () => response.text(),
-                cancel: () => responseBody.cancel(),
+                chunks: guardedChunks(),
+                text: async () => {
+                    try {
+                        return await response.text();
+                    } finally {
+                        releaseOnFinish();
+                    }
+                },
+                cancel: async () => {
+                    try {
+                        await responseBody.cancel();
+                    } finally {
+                        releaseOnFinish();
+                    }
+                },
             },
         };
     }

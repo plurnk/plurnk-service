@@ -4,7 +4,7 @@
 // no value) has no entry. Nothing here installs, launches, or connects.
 import { isRecord } from "@plurnk/plurnk-contracts";
 import type { McpServerDefinition } from "@plurnk/plurnk-contracts";
-import { outboundFetch } from "@plurnk/plurnk-meta";
+import { limitResponseBytes, outboundFetch } from "@plurnk/plurnk-meta";
 
 type McpServerEntry = McpServerDefinition;
 
@@ -178,12 +178,13 @@ export interface RegistrySearchPage {
 
 // One page of the latest version of every server (filtered by `query` when supplied), preserving upstream `metadata.nextCursor`.
 export const searchRegistry = async (
-    { url, query, cursor, limit, timeoutMs }: {
+    { url, query, cursor, limit, timeoutMs, maxBytes = -1 }: {
         readonly url: string;
         readonly query?: string;
         readonly cursor?: string;
         readonly limit: number;
         readonly timeoutMs: number;
+        readonly maxBytes?: number;
     },
 ): Promise<RegistrySearchPage> => {
     const endpoint = new URL("v0.1/servers", url.endsWith("/") ? url : `${url}/`);
@@ -198,6 +199,7 @@ export const searchRegistry = async (
     let response: Response;
     try {
         response = await outboundFetch(endpoint, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(timeoutMs) });
+        response = limitResponseBytes(response, maxBytes, endpoint.href);
     } catch (cause) {
         throw new RegistryError(`The MCP Registry at ${endpoint.origin} could not be reached.`, null, { cause });
     }

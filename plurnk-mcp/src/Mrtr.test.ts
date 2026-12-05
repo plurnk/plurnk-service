@@ -305,6 +305,7 @@ test("{§mcp-host-composition}: answered input clears its deadline without cance
 const taskEnv = {
     PLURNK_MCP_CONNECT_TIMEOUT_MS: "30000",
     PLURNK_MCP_REQUEST_TIMEOUT_MS: "3000", PLURNK_MCP_RETRY_FLOOR_MS: "250", PLURNK_MCP_RETRY_CEILING_MS: "5000",
+    PLURNK_MCP_MAX_RESPONSE_BYTES: "67108864",
 };
 
 const taskStdioFixture = fileURLToPath(new URL("../test/fixtures/task-server.mjs", import.meta.url));

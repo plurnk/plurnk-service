@@ -88,8 +88,25 @@ const REFERENCE_TEACHING = Object.freeze({
 // {§teaching-corpus} — the authored package membership is one exported fact;
 // consumers decide when and where each required source is projected.
 export { observed, observedSync } from "./observe.ts";
-export { outboundFetch, syncAmbientHttp } from "./outbound-http.ts";
-export { GuardBlockedError, isPublicAddress, isPublicUrl, type PublicUrlOptions } from "./public-url.ts";
+export {
+    ResponseTooLargeError,
+    limitResponseBytes,
+    outboundFetch,
+    outboundWebSocket,
+    shouldUseAmbientProxy,
+    syncAmbientHttp,
+    type OutboundRequestInit,
+} from "./outbound-http.ts";
+export {
+    GuardBlockedError,
+    createPublicLookup,
+    isPublicAddress,
+    isPublicUrl,
+    matchesHostPatterns,
+    parseHostPatterns,
+    type DnsAllResolver,
+    type PublicUrlOptions,
+} from "./public-url.ts";
 export { isLexicallyWithinDirectory, isWithinDirectory, resolvePhysical } from "./path-containment.ts";
 
 export const TEACHING_CORPUS = Object.freeze({

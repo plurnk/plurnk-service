@@ -18,7 +18,8 @@ import {
     sourceMimetype,
     validators,
 } from "./HttpCache.ts";
-import { GuardBlockedError, HostPolicy } from "./Guard.ts";
+import { ResponseTooLargeError } from "@plurnk/plurnk-meta";
+import { GuardBlockedError } from "./Guard.ts";
 import {
     BODY,
     HEADER,
@@ -26,9 +27,12 @@ import {
     httpAddress,
     httpBad,
     httpCancelled,
+    httpGuardFailure,
+    httpHttpsOnly,
     httpMaterializationFailure,
     httpPassthrough,
     httpPublicOnly,
+    httpResponseTooLarge,
     parseRequestHeaders,
     requireFlagEnv,
     seedEntry,
@@ -98,6 +102,7 @@ export default class HttpGet {
         const release = this.#live.track(liveKey, local);
         const signal = LiveAcquisitions.composed(ctx.signal, local.signal);
         const publicOnly = httpPublicOnly();
+        const throwOnGuardBlocked = publicOnly || httpHttpsOnly();
         try {
             let fetched = await this.#webFetcher.fetch(url, {
                 signal,
@@ -106,7 +111,7 @@ export default class HttpGet {
                     ? { conditionalHeaders: conditional }
                     : {}),
                 guarded: publicOnly,
-                ...(publicOnly ? { throwOnGuardBlocked: true } : {}),
+                ...(throwOnGuardBlocked ? { throwOnGuardBlocked: true } : {}),
                 acceptHttpErrors: true,
                 preserveUnavailable: true,
             });
@@ -164,7 +169,7 @@ export default class HttpGet {
                     signal,
                     headers: requestHeaders,
                     guarded: publicOnly,
-                    ...(publicOnly ? { throwOnGuardBlocked: true } : {}),
+                    ...(throwOnGuardBlocked ? { throwOnGuardBlocked: true } : {}),
                     acceptHttpErrors: true,
                     preserveUnavailable: true,
                 });
@@ -213,21 +218,10 @@ export default class HttpGet {
             return { status: 200 };
         } catch (error) {
             if (error instanceof GuardBlockedError) {
-                const blockedHost = (() => {
-                    try { return new URL(error.url).hostname; } catch { return error.url; }
-                })();
-                if (!HostPolicy.permits(error.url)) {
-                    return httpBad(403, "http", "host-not-permitted", `${blockedHost} is outside the operator's web host policy.`, {
-                        target: url,
-                        stage: "acquisition",
-                        retryable: false,
-                    });
-                }
-                return httpBad(403, "http", "url-not-public", `${blockedHost} resolves to a non-public address outside operator policy.`, {
-                    target: url,
-                    stage: "acquisition",
-                    retryable: false,
-                });
+                return httpGuardFailure(url, error);
+            }
+            if (error instanceof ResponseTooLargeError) {
+                return httpResponseTooLarge(url, "GET", error);
             }
             const cause = error instanceof WebMaterializationError ? error.cause : error;
             if (signal.aborted && cause === signal.reason) return httpCancelled(url, "GET");

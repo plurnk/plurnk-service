@@ -46,13 +46,21 @@ import {
     Validator,
     type McpServerDefinition,
 } from "@plurnk/plurnk-contracts";
-import { GuardBlockedError, isPublicUrl, outboundFetch } from "@plurnk/plurnk-meta";
+import {
+    GuardBlockedError,
+    ResponseTooLargeError,
+    isPublicUrl,
+    limitResponseBytes,
+    matchesHostPatterns,
+    outboundFetch,
+} from "@plurnk/plurnk-meta";
 import packageJson from "../package.json" with { type: "json" };
 import { ErrorDetail } from "@plurnk/plurnk-execs";
 import PreparationDiagnostics, { type PreparationDiagnostic } from "./PreparationDiagnostics.ts";
 import {
     connectTimeoutMs,
     expandReferences,
+    maxResponseBytes,
     requestTimeoutMs,
     retryPacing,
 } from "./config.ts";
@@ -139,8 +147,10 @@ export interface ServerConnectionOptions {
     readonly expansionEnv?: NodeJS.ProcessEnv;
     // {§mcp-configuration} Host-owned cwd when the definition does not select one.
     readonly cwd?: string;
-    // {§mcp-configuration} Enforce public-address SSRF checks on every outbound HTTP and OAuth hop.
+    // {§mcp-configuration} Enforce public-address SSRF, TLS, and host-allowlist checks on every outbound HTTP and OAuth hop.
     readonly publicOnly?: boolean;
+    readonly httpsOnly?: boolean;
+    readonly allowedHosts?: readonly string[] | null;
     readonly resident?: boolean;
     readonly interact?: ClientInteractionHandler;
     readonly sample?: SamplingHandler;
@@ -292,11 +302,31 @@ const resolveDefinition = (
     };
 };
 
+// {§mcp-configuration} — an outbound HTTP or OAuth hop violated operator TLS or host policy.
+export class McpPolicyBlockedError extends Error {
+    readonly code: "mcp-url-forbidden" | "mcp-host-forbidden";
+    readonly url: string;
+    readonly recovery?: string;
+
+    constructor(
+        code: "mcp-url-forbidden" | "mcp-host-forbidden",
+        url: string,
+        detail: string,
+        recovery?: string,
+    ) {
+        super(detail);
+        this.name = "McpPolicyBlockedError";
+        this.code = code;
+        this.url = url;
+        this.recovery = recovery;
+    }
+}
+
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 // The SDK re-wraps a transport failure without keeping it as a cause, so each HTTP transport's refused
-// redirect or SSRF block is kept beside it for the connection failure to carry.
+// redirect, policy block, or oversize error is kept beside it for the connection failure to carry.
 const refusedRedirects = new WeakMap<StreamableHTTPClientTransport, McpRedirectError>();
-const refusedPublicUrls = new WeakMap<StreamableHTTPClientTransport, GuardBlockedError>();
+const refusedPublicUrls = new WeakMap<StreamableHTTPClientTransport, Error>();
 const transportRefusal = (transport: StreamableHTTPClientTransport): Error | undefined => {
     const blocked: Error | undefined = refusedPublicUrls.get(transport);
     return blocked ?? refusedRedirects.get(transport);
@@ -307,16 +337,54 @@ const authorizationFetches = new WeakMap<StreamableHTTPClientTransport, FetchLik
 const openTransport = (
     definition: ResolvedDefinition,
     environment: NodeJS.ProcessEnv = getDefaultEnvironment(),
-    enforcePublicOnly = false,
+    policy: {
+        readonly enforcePublicOnly?: boolean;
+        readonly enforceHttpsOnly?: boolean;
+        readonly allowedHosts?: readonly string[] | null;
+        readonly maxBytes?: number;
+    } = {},
 ): StdioClientTransport | StreamableHTTPClientTransport => {
     if (definition.type === "streamable-http") {
         const requestInit = definition.headers === undefined ? undefined : { headers: definition.headers };
+        const enforcePublicOnly = policy.enforcePublicOnly === true;
+        const enforceHttpsOnly = policy.enforceHttpsOnly === true;
+        const allowedHosts = policy.allowedHosts ?? null;
+        const maxBytes = policy.maxBytes ?? -1;
+        const permittedProtocols = enforceHttpsOnly ? ["https:"] : ["http:", "https:"];
         const transportFetch: FetchLike = async (url, init) => {
             refusedRedirects.delete(transport);
+            const targetHref = String(url);
+            if (enforceHttpsOnly) {
+                let protocol = "";
+                try {
+                    protocol = new URL(targetHref).protocol;
+                } catch {
+                    protocol = "";
+                }
+                if (protocol !== "https:") {
+                    const blocked = new McpPolicyBlockedError(
+                        "mcp-url-forbidden",
+                        targetHref,
+                        "Plain HTTP is forbidden by operator MCP policy.",
+                        "Use an https:// URL.",
+                    );
+                    if (!refusedPublicUrls.has(transport)) refusedPublicUrls.set(transport, blocked);
+                    throw blocked;
+                }
+            }
+            if (allowedHosts !== null && !matchesHostPatterns(targetHref, allowedHosts)) {
+                const blocked = new McpPolicyBlockedError(
+                    "mcp-host-forbidden",
+                    targetHref,
+                    "Target host is outside the operator's MCP host policy.",
+                );
+                if (!refusedPublicUrls.has(transport)) refusedPublicUrls.set(transport, blocked);
+                throw blocked;
+            }
             // {§mcp-configuration} — enforce the shared public-address SSRF guard before every MCP and OAuth hop.
             // Kept sticky across SDK fallback probes until the enclosing operation completes.
-            if (enforcePublicOnly && !(await isPublicUrl(String(url)))) {
-                const blocked = new GuardBlockedError(String(url));
+            if (enforcePublicOnly && !(await isPublicUrl(targetHref, { protocols: permittedProtocols }))) {
+                const blocked = new GuardBlockedError(targetHref);
                 if (!refusedPublicUrls.has(transport)) refusedPublicUrls.set(transport, blocked);
                 throw blocked;
             }
@@ -343,15 +411,27 @@ const openTransport = (
             }
             // {§mcp-transports} — configured headers never reach another origin: no
             // redirect is followed, and a redirected endpoint fails naming where it pointed.
-            const response = await outboundFetch(url, { ...sent, redirect: "manual" });
+            let response: Response;
+            try {
+                response = await outboundFetch(url, {
+                    ...sent,
+                    redirect: "manual",
+                    ...(enforcePublicOnly ? { publicOnly: true } : {}),
+                });
+            } catch (err) {
+                if (err instanceof GuardBlockedError && !refusedPublicUrls.has(transport)) {
+                    refusedPublicUrls.set(transport, err);
+                }
+                throw err;
+            }
             if (REDIRECT_STATUSES.has(response.status)) {
                 const location = response.headers.get("location");
                 await response.body?.cancel();
-                const refused = new McpRedirectError(String(url), location === null ? null : new URL(location, String(url)).href);
+                const refused = new McpRedirectError(targetHref, location === null ? null : new URL(location, targetHref).href);
                 refusedRedirects.set(transport, refused);
                 throw refused;
             }
-            return response;
+            return limitResponseBytes(response, maxBytes, targetHref);
         };
         const transport: StreamableHTTPClientTransport = new StreamableHTTPClientTransport(
             new URL(definition.url),
@@ -610,7 +690,9 @@ const openClient = async (
                 `MCP ${MCP_PROTOCOL_VERSION} connection and cleanup failed.`,
             );
         }
-        if (cause instanceof GuardBlockedError) throw cause;
+        if (cause instanceof GuardBlockedError || cause instanceof McpPolicyBlockedError || cause instanceof ResponseTooLargeError) {
+            throw cause;
+        }
         throw new Error(`MCP ${MCP_PROTOCOL_VERSION} connection failed.`, { cause });
     }
     // {§mcp-authority} — negotiate-and-degrade. The pinned revision is the host's
@@ -729,7 +811,12 @@ export default class ServerConnection {
         const pending = (async () => {
             const definition = this.#resolved;
             if (this.#closed) throw new Error(`MCP server '${this.#alias}' connection is closed.`);
-            transport = openTransport(definition, this.#options.environment, this.#options.publicOnly === true);
+            transport = openTransport(definition, this.#options.environment, {
+                enforcePublicOnly: this.#options.publicOnly === true,
+                enforceHttpsOnly: this.#options.httpsOnly === true,
+                allowedHosts: this.#options.allowedHosts ?? null,
+                ...(definition.type === "streamable-http" ? { maxBytes: maxResponseBytes(this.#environ) } : {}),
+            });
             if (transport instanceof StdioClientTransport && transport.stderr !== null) {
                 transport.stderr.on("data", (chunk: Buffer) => this.#diagnostics.write(chunk));
                 transport.stderr.pipe(process.stderr, { end: false });

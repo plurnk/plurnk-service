@@ -10,7 +10,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import tls from "node:tls";
 import { promisify } from "node:util";
-import { outboundFetch, syncAmbientHttp } from "./outbound-http.ts";
+import {
+    ResponseTooLargeError,
+    limitResponseBytes,
+    outboundFetch,
+    shouldUseAmbientProxy,
+    syncAmbientHttp,
+} from "./outbound-http.ts";
+import { GuardBlockedError, createPublicLookup } from "./public-url.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -137,6 +144,64 @@ test("{§ambient-http-transport}: HTTP_PROXY, HTTPS_PROXY, NO_PROXY and NODE_EXT
             await new Promise<void>((resolve) => proxy.close(() => resolve()));
             await new Promise<void>((resolve) => httpsOrigin.close(() => resolve()));
             rmSync(dir, { recursive: true, force: true });
+        }
+    });
+});
+
+test("{§ambient-http-transport}: dial-time createPublicLookup blocks DNS-rebinding TOCTOU before TCP connect and limitResponseBytes caps oversized streams", async () => {
+    await withCleanProxyEnv(async () => {
+        let localServerHits = 0;
+        const secretOrigin = http.createServer((_req, res) => {
+            localServerHits += 1;
+            res.writeHead(200, { "content-type": "text/plain" });
+            res.end("loopback-secret");
+        });
+        await new Promise<void>((resolve) => secretOrigin.listen(0, "127.0.0.1", resolve));
+        const port = (secretOrigin.address() as net.AddressInfo).port;
+
+        try {
+            // Simulate DNS rebinding: pre-check saw a public IP, but socket dial resolves to 127.0.0.1.
+            const rebindLookup = createPublicLookup((_hostname, _opts, cb) => {
+                cb(null, [{ address: "127.0.0.1", family: 4 }]);
+            });
+            await assert.rejects(
+                outboundFetch(`http://rebind.example.test:${port}/steal`, { lookup: rebindLookup }),
+                GuardBlockedError,
+            );
+            assert.equal(localServerHits, 0, "dial-time lookup blocked TCP connection before reaching loopback");
+
+            // shouldUseAmbientProxy mirrors HTTP_PROXY / HTTPS_PROXY / NO_PROXY selection.
+            assert.equal(shouldUseAmbientProxy("https://example.com/a", {}), false);
+            assert.equal(
+                shouldUseAmbientProxy("https://example.com/a", { HTTPS_PROXY: "http://127.0.0.1:3128" }),
+                true,
+            );
+            assert.equal(
+                shouldUseAmbientProxy("https://sub.example.com/a", {
+                    HTTPS_PROXY: "http://127.0.0.1:3128",
+                    NO_PROXY: ".example.com",
+                }),
+                false,
+            );
+
+            // limitResponseBytes admits bounded bodies, preserves response.url, and aborts oversized streams.
+            const smallSource = new Response("hello world", { status: 200, headers: { "content-type": "text/plain" } });
+            Object.defineProperty(smallSource, "url", { value: "https://example.com/ok" });
+            const smallWrapped = limitResponseBytes(smallSource, 16, "https://example.com/fallback");
+            assert.equal(smallWrapped.url, "https://example.com/ok");
+            assert.equal(await smallWrapped.text(), "hello world");
+
+            const bigChunks = new ReadableStream<Uint8Array>({
+                start(controller) {
+                    controller.enqueue(new TextEncoder().encode("0123456789"));
+                    controller.enqueue(new TextEncoder().encode("abcdef"));
+                    controller.close();
+                },
+            });
+            const bigWrapped = limitResponseBytes(new Response(bigChunks), 12, "https://example.com/big");
+            await assert.rejects(bigWrapped.text(), ResponseTooLargeError);
+        } finally {
+            await new Promise<void>((resolve) => secretOrigin.close(() => resolve()));
         }
     });
 });
