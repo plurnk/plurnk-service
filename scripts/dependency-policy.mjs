@@ -169,12 +169,85 @@ const readShippedWorkspaceSources = async (dir) => {
     return sources;
 };
 
-// {§release-candidate-graph} — Watched protocol dependencies (@agentclientprotocol/*, @modelcontextprotocol/*)
+// {§release-candidate-graph} — Watched protocol dependencies (@agentclientprotocol/*, @earendil-works/*, @modelcontextprotocol/*)
 // must be recorded in deps-waivers.json with their pin requirement (exact or caret), resolved lockfile version,
-// verifiedLatest, verifiedAt, budgetDays, and rationale (#1359).
+// verifiedLatest, verifiedAt, budgetDays, and rationale (#1359, #1659).
 const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u;
+const CARET_SEMVER_RE = /^\^\d+\.\d+\.\d+$/u;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/u;
 const WATCHED_DEP_SECTIONS = ["dependencies", "devDependencies", "optionalDependencies"];
+const STANDALONE_SURFACE_MODULES = new Set(["@plurnk/plurnk-web", "@plurnk/plurnk-xr"]);
+
+const hasValidWaiver = (waivers, ownerVeto, name) => {
+    if (ownerVeto.has(name)) return false;
+    const w = waivers?.[name];
+    return (
+        w !== null && typeof w === "object" && !Array.isArray(w) &&
+        typeof w.reason === "string" && w.reason.trim().length > 0 &&
+        typeof w.issue === "string" && w.issue.trim().length > 0 &&
+        typeof w.lane === "string" && w.lane.trim().length > 0
+    );
+};
+
+// {§package-release-contract}, {§release-candidate-graph} — Product-image vs library range grammar (#1659).
+export const versionRangePolicyViolations = ({ rootManifest, workspaceManifests, policy }) => {
+    const violations = [];
+    const watchedNames = new Set((Array.isArray(policy?.watched) ? policy.watched : []).map((w) => w?.name).filter(Boolean));
+    const waivers = policy?.waivers ?? {};
+    const ownerVeto = new Set(Array.isArray(policy?.ownerVeto) ? policy.ownerVeto : []);
+
+    for (const section of WATCHED_DEP_SECTIONS) {
+        for (const [name, rawSpec] of Object.entries(rootManifest?.[section] ?? {})) {
+            const spec = String(rawSpec);
+            if (!SEMVER_RE.test(spec) && !CARET_SEMVER_RE.test(spec)) {
+                violations.push(`package.json: ${section}.${name} must use exact 'x.y.z' or caret '^x.y.z' (found '${spec}')`);
+            }
+        }
+    }
+
+    for (const { file, manifest } of workspaceManifests) {
+        const isProductHost = manifest.name === MODULE_HOST;
+        const isMimetypesFramework = manifest.name === "@plurnk/plurnk-mimetypes";
+
+        for (const section of ["dependencies", "optionalDependencies", "devDependencies", "peerDependencies"]) {
+            for (const [name, rawSpec] of Object.entries(manifest[section] ?? {})) {
+                const spec = String(rawSpec);
+                if (name.startsWith("@plurnk/")) {
+                    if (isProductHost && (section === "dependencies" || section === "optionalDependencies")) {
+                        if (STANDALONE_SURFACE_MODULES.has(name)) {
+                            if (!CARET_SEMVER_RE.test(spec)) {
+                                violations.push(`${file}: ${section}.${name} is a standalone optional HTTP surface module and must use '^x.y.z' ({§package-release-contract}), found '${spec}'`);
+                            }
+                        } else if (!SEMVER_RE.test(spec)) {
+                            violations.push(`${file}: ${section}.${name} on ${MODULE_HOST} must be pinned exact 'x.y.z' ({§package-release-contract}), found '${spec}'`);
+                        }
+                    } else if (isMimetypesFramework && section === "devDependencies" && name.startsWith("@plurnk/plurnk-mimetypes-grammar-")) {
+                        if (!SEMVER_RE.test(spec)) {
+                            violations.push(`${file}: ${section}.${name} must be pinned exact 'x.y.z' ({§mimetype-grammar-packages}), found '${spec}'`);
+                        }
+                    } else if (!CARET_SEMVER_RE.test(spec)) {
+                        violations.push(`${file}: ${section}.${name} must use single-major caret range '^x.y.z' ({§package-release-contract}), found '${spec}'`);
+                    }
+                    continue;
+                }
+
+                if (section === "peerDependencies") {
+                    if (!CARET_SEMVER_RE.test(spec)) {
+                        violations.push(`${file}: peerDependencies.${name} must use single-major caret range '^x.y.z', found '${spec}'`);
+                    }
+                    continue;
+                }
+
+                if (watchedNames.has(name)) continue;
+                if (!CARET_SEMVER_RE.test(spec) && !hasValidWaiver(waivers, ownerVeto, name)) {
+                    violations.push(`${file}: ${section}.${name} must use caret range '^x.y.z' unless watched or waived in deps-waivers.json ({§release-candidate-graph}), found '${spec}'`);
+                }
+            }
+        }
+    }
+
+    return violations;
+};
 export const watchedDependencyViolations = ({ policy, workspaceManifests, lockfile }) => {
     const violations = [];
     const watched = Array.isArray(policy?.watched) ? policy.watched : [];
@@ -319,10 +392,16 @@ if (import.meta.main) {
         fs.readFile("deps-waivers.json", "utf8"),
         fs.readFile("package-lock.json", "utf8"),
     ]);
+    const parsedPolicy = JSON.parse(policyRaw);
     violations.push(...watchedDependencyViolations({
-        policy: JSON.parse(policyRaw),
+        policy: parsedPolicy,
         workspaceManifests,
         lockfile: JSON.parse(lockfileRaw),
+    }));
+    violations.push(...versionRangePolicyViolations({
+        rootManifest: root,
+        workspaceManifests,
+        policy: parsedPolicy,
     }));
     violations.push(...packageGraphViolations(workspaceManifests));
     const workspaceSources = await Promise.all(workspaceManifests.map(async (entry) => ({

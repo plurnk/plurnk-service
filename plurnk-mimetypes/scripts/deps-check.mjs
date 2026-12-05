@@ -60,7 +60,7 @@ const isWaived = (name) => {
 
 const FIELDS = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"];
 const DIRECT_FIELDS = ["dependencies", "devDependencies", "optionalDependencies"];
-const SIBLING_REPOS = new Set(["plurnk", "plurnk-web", "plurnk-bench"]);
+const SIBLING_REPOS = new Set(["plurnk", "plurnk-web", "plurnk-xr", "plurnk-bench"]);
 
 const monorepoRootManifest = JSON.parse(readFileSync(path.join(monorepoRoot, "package.json"), "utf8"));
 const monorepoWorkspaceDirs = new Set(monorepoRootManifest.workspaces ?? []);
@@ -200,11 +200,27 @@ if (runPins) {
 
     console.log("FLOORS — manifest floors trailing npm-latest\n");
     const floorStale = [];
-    for (const { slug, pj, standalone } of pkgs) {
+    for (const { dir, slug, pj, standalone } of pkgs) {
+        const localPolicyPath = path.join(dir, "deps-waivers.json");
+        const localPolicy = standalone && existsSync(localPolicyPath)
+            ? JSON.parse(readFileSync(localPolicyPath, "utf8"))
+            : policyData;
+        const localWaivers = localPolicy.waivers ?? {};
+        const localVeto = new Set(localPolicy.ownerVeto ?? []);
+        const isLocallyWaived = (name) => {
+            if (isWaived(name)) return true;
+            if (localVeto.has(name)) return false;
+            const w = localWaivers[name];
+            return Boolean(w && w.reason && /^https?:\/\/.+\/issues\/\d+$/.test(w.issue ?? "") && w.lane);
+        };
         for (const field of DIRECT_FIELDS) {
             for (const [name, range] of Object.entries(pj[field] || {})) {
                 if (!standalone && monorepoWorkspaceNames.has(name)) continue;
-                if (!SIMPLE_RANGE.test(range) || isWaived(name)) continue;
+                if (isLocallyWaived(name) || isExact(range)) continue;
+                if (!SIMPLE_RANGE.test(range)) {
+                    floorStale.push({ slug, field, name, range, latest: `invalid-range (expected ^x.y.z)` });
+                    continue;
+                }
                 const latest = npmLatest(name);
                 if (latest && cmp(range, latest) < 0) floorStale.push({ slug, field, name, range, latest });
             }
@@ -222,9 +238,21 @@ if (runPins) {
         const lockPath = path.join(dir, "package-lock.json");
         if (!existsSync(lockPath)) continue;
         const lock = JSON.parse(readFileSync(lockPath, "utf8"));
+        const localPolicyPath = path.join(dir, "deps-waivers.json");
+        const localPolicy = existsSync(localPolicyPath)
+            ? JSON.parse(readFileSync(localPolicyPath, "utf8"))
+            : {};
+        const localWaivers = localPolicy.waivers ?? {};
+        const localVeto = new Set(localPolicy.ownerVeto ?? []);
+        const isLocallyWaived = (name) => {
+            if (isWaived(name)) return true;
+            if (localVeto.has(name)) return false;
+            const w = localWaivers[name];
+            return Boolean(w && w.reason && /^https?:\/\/.+\/issues\/\d+$/.test(w.issue ?? "") && w.lane);
+        };
         for (const field of ["dependencies", "devDependencies"]) {
             for (const name of Object.keys(pj[field] || {})) {
-                if (isWaived(name)) continue;
+                if (isLocallyWaived(name)) continue;
                 const latest = npmLatest(name);
                 const locked = lock.packages?.[`node_modules/${name}`]?.version;
                 if (latest && locked && locked !== latest) {
@@ -238,22 +266,27 @@ if (runPins) {
     issues += lockStale.length;
     console.log("");
 
-    console.log("PEERS — extension peer ranges vs the core tip\n");
+    console.log("PEERS — extension peer ranges vs the core tip and single-major @plurnk/* rule\n");
     const CORE = "@plurnk/plurnk-mimetypes";
     const localCore = pkgs.find((p) => p.pj.name === CORE)?.pj.version;
     const npmCore = npmLatest(CORE);
     const coreTip = localCore && npmCore ? (cmp(localCore, npmCore) >= 0 ? localCore : npmCore) : (localCore ?? npmCore);
     const peerStale = [];
-    if (coreTip) {
-        for (const { slug, pj } of pkgs) {
+    for (const { slug, pj } of pkgs) {
+        for (const [peerName, range] of Object.entries(pj.peerDependencies ?? {})) {
+            if (peerName.startsWith("@plurnk/") && !/^\^\d+\.\d+\.\d+$/.test(range)) {
+                peerStale.push({ slug, msg: `peer "${peerName}: ${range}" must be single-major ^x.y.z` });
+            }
+        }
+        if (coreTip) {
             const range = pj.peerDependencies?.[CORE];
             if (!range) continue;
             const ok = satisfies(coreTip, range);
-            if (ok === false) peerStale.push({ slug, range });
+            if (ok === false) peerStale.push({ slug, msg: `peer "${range}" rejects core ${coreTip}` });
         }
     }
-    if (!peerStale.length) console.log(`  none — every peer range admits core ${coreTip}.`);
-    for (const s of peerStale) console.log(`  STALE  ${s.slug}  peer "${s.range}" rejects core ${coreTip}`);
+    if (!peerStale.length) console.log(`  none — every peer range is single-major ^x.y.z and admits core ${coreTip}.`);
+    for (const s of peerStale) console.log(`  STALE  ${s.slug}  ${s.msg}`);
     issues += peerStale.length;
     console.log("");
 
