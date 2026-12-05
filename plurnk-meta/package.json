@@ -15,7 +15,7 @@
     },
     "dependencies": {
         "@opentelemetry/api": "^1.10.0",
-        "undici": "^7.30.3"
+        "undici": "^8.14.1"
     },
     "files": [
         ".env.defaults",

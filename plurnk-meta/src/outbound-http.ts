@@ -185,10 +185,8 @@ export const outboundWebSocket = (
     syncAmbientHttp();
     const href = typeof url === "string" ? url : url.href;
     if (options?.publicOnly === true && !shouldUseAmbientProxy(href)) {
-        const constructed: unknown = Reflect.construct(globalThis.WebSocket, [
-            url,
-            { dispatcher: getPublicOnlyAgent() },
-        ]);
+        const args: readonly unknown[] = [url, { dispatcher: getPublicOnlyAgent() }];
+        const constructed: unknown = Reflect.construct(globalThis.WebSocket, args);
         if (!(constructed instanceof globalThis.WebSocket)) {
             throw new TypeError("WebSocket construction failed.");
         }
