@@ -227,3 +227,5 @@ MCP servers are complete connection definitions ({§operation-results}, {§opera
     | `log/entry` (`subscribeToRuntimeStream`) | `(workspaceId, entry.sessionId)` | `resource_updated` (`plurnk:///recent.json`, `plurnk:///status.json`); on `statusRx < 400` workspace/project mutations (`edit`, `copy`, `move`, `kill`), also `resource_updated` (`workspace:///<path>`) and `resources_list_changed` |
     | `session/policy`, `session/titled`, `loop/started`, `loop/parked`, `loop/proposal`, `loop/interaction`, `loop/gate-settled`, `loop/terminated` | `(workspaceId, sessionId)` | `resource_updated` (`plurnk:///status.json`) |
     | `session/created`, `session/archived`, `session/deleted` | `workspaceId` | `resources_list_changed` |
+
+  - **Exchange cancellation & graceful shutdown (`close()`):** Client request aborts, socket closes/errors, and half-closed client TCP `FIN` (`socket.end`) abort the active exchange signal (`mcp_client_cancelled`). On `McpServerModule.close()`, legacy `Mcp-Session-Id` sessions and `mcpHandler.close()` flush graceful `subscriptions/listen` completion frames before remaining exchanges are aborted and drained.

@@ -1,4 +1,4 @@
-import { once } from "node:events";
+import { addAbortListener, once } from "node:events";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { TestContext } from "node:test";
@@ -17,13 +17,30 @@ const requestBody = async (request: IncomingMessage): Promise<Buffer> => {
     return Buffer.concat(chunks);
 };
 
-const writeResponse = async (response: Response, target: ServerResponse): Promise<void> => {
+const writeResponse = async (
+    response: Response,
+    target: ServerResponse,
+    signal: AbortSignal,
+): Promise<void> => {
+    if (target.headersSent || target.writableEnded || target.destroyed) return;
+    const isEventStream = (response.headers.get("content-type") ?? "")
+        .toLowerCase()
+        .includes("text/event-stream");
+    if (isEventStream) {
+        target.socket?.setTimeout(0);
+    }
     target.writeHead(response.status, Object.fromEntries(response.headers));
+    if (isEventStream) {
+        target.flushHeaders();
+    }
     if (response.body === null) {
         target.end();
         return;
     }
     const reader = response.body.getReader();
+    const abortSub = addAbortListener(signal, () => {
+        void reader.cancel().catch(() => undefined);
+    });
     let completed = false;
     try {
         while (true) {
@@ -33,13 +50,16 @@ const writeResponse = async (response: Response, target: ServerResponse): Promis
                 break;
             }
             if (target.destroyed || target.writableEnded) break;
-            target.write(Buffer.from(value));
+            if (!target.write(Buffer.from(value))) {
+                await once(target, "drain", { signal });
+            }
         }
     } finally {
+        abortSub[Symbol.dispose]();
         if (completed) reader.releaseLock();
         else await reader.cancel().catch(() => undefined);
+        if (!target.destroyed && !target.writableEnded) target.end();
     }
-    if (!target.destroyed && !target.writableEnded) target.end();
 };
 
 export const serveMcpHttp = async (
@@ -48,6 +68,7 @@ export const serveMcpHttp = async (
     route: (request: Request) => Response | null | Promise<Response | null> = () => null,
 ): Promise<{ url: string; requests: ReceivedRequest[] }> => {
     const requests: ReceivedRequest[] = [];
+    const activeExchanges = new Set<Promise<void>>();
     const server = createServer((incoming, outgoing) => {
         const socket = incoming.socket;
         const controller = new AbortController();
@@ -64,7 +85,7 @@ export const serveMcpHttp = async (
         socket.once("end", abort);
         socket.once("close", abort);
         socket.once("error", abort);
-        void (async () => {
+        const task = (async () => {
             try {
                 const body = await requestBody(incoming);
                 if (socket.destroyed || socket.readableEnded) {
@@ -87,7 +108,7 @@ export const serveMcpHttp = async (
                 }
                 requests.push({ headers: request.headers, body: parsed });
                 const routed = await route(request);
-                await writeResponse(routed ?? await handler.fetch(request), outgoing);
+                await writeResponse(routed ?? await handler.fetch(request), outgoing, controller.signal);
             } finally {
                 incoming.off("aborted", abort);
                 outgoing.off("close", onOutgoingClose);
@@ -98,6 +119,10 @@ export const serveMcpHttp = async (
         })().catch((cause: unknown) => {
             outgoing.destroy(cause instanceof Error ? cause : new Error(String(cause)));
         });
+        activeExchanges.add(task);
+        void task.finally(() => {
+            activeExchanges.delete(task);
+        });
     });
     server.on("connection", (socket) => {
         socket.setKeepAlive(true, 1_000);
@@ -107,6 +132,9 @@ export const serveMcpHttp = async (
     const { port } = server.address() as AddressInfo;
     t.after(async () => {
         await handler.close();
+        await Promise.allSettled(activeExchanges);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        server.closeIdleConnections();
         server.closeAllConnections();
         await new Promise<void>((resolve, reject) => {
             server.close((error) => {
