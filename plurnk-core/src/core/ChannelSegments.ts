@@ -384,6 +384,7 @@ export default class ChannelSegments {
             readonly nowMs: number;
             readonly weigh?: (text: string) => number;
             readonly onlySettled?: boolean;
+            readonly workspaceId?: number;
         },
     ): Promise<{ evictedSegments: number; evictedBytes: number }> {
         const { maxBytes, maxAgeMs, nowMs, weigh = contentWeight, onlySettled = true } = args;
@@ -404,7 +405,7 @@ export default class ChannelSegments {
             created_at: string;
             content: string;
             max_seq: number;
-        }>({ only_settled: onlySettled ? 1 : 0 });
+        }>({ only_settled: onlySettled ? 1 : 0, workspace_id: args.workspaceId ?? null });
 
         const byChannel = new Map<string, typeof rows>();
         for (const row of rows) {

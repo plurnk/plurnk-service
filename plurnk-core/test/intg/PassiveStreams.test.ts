@@ -706,10 +706,12 @@ describe("{§stream} Passive streams & segmented forever streams", () => {
             daemon = new Daemon({ db, dbPath, hostPaths });
             await daemon.start();
             const ws = await daemon.createWorkspace({ name: "quota-passive" });
+            const neighbor = await daemon.createWorkspace({ name: "neighbor-untouched" });
 
-            // Write 12 segments (~15 KiB) into a passive stream
+            // Write 12 segments (~15 KiB) into passive streams in BOTH workspaces
             const chunk = `${"x".repeat(1100)}\n`;
             let seededEntryId = 0;
+            let neighborEntryId = 0;
             for (let i = 0; i < 12; i += 1) {
                 const seeded = await daemon.appendPassiveStream({
                     workspaceId: ws.workspaceId,
@@ -717,12 +719,27 @@ describe("{§stream} Passive streams & segmented forever streams", () => {
                     content: chunk,
                 });
                 seededEntryId = seeded.entryId;
+                const other = await daemon.appendPassiveStream({
+                    workspaceId: neighbor.workspaceId,
+                    target: "telegram:///chats/neighbor/feed.log",
+                    content: chunk,
+                });
+                neighborEntryId = other.entryId;
             }
 
-            // Now clamp workspace quota tightly to 1 byte so subsequent append triggers emergency reclaim
-            // (which trims all sealed head segments down to the single tail segment) and then refuses 507!
+            // Clamp workspace quota to 1 byte (leaving daemon ceiling uncapped)
             setEnv("PLURNK_SERVICE_WORKSPACE_QUOTA_BYTES", "1");
 
+            // Read-only status probes and non-emergency status checks NEVER trim stream segments (#1667)
+            await daemon.storageStatus({ workspaceId: ws.workspaceId, refresh: true, readOnly: true });
+            await daemon.storageStatus({ workspaceId: ws.workspaceId, refresh: true });
+            const beforeWriteSegments = await db.test_passive_channel_segments.all<{ seq: number }>({
+                entry_id: seededEntryId,
+                name: "body",
+            });
+            assert.equal(beforeWriteSegments.length, 12, "status() must never trim stream segments");
+
+            // Subsequent write on `quota-passive` triggers workspace-scoped emergency reclaim and refuses 507
             const problem = await expectProblem(
                 daemon.appendPassiveStream({
                     workspaceId: ws.workspaceId,
@@ -740,9 +757,19 @@ describe("{§stream} Passive streams & segmented forever streams", () => {
             assert.equal(
                 remainingSegments.length,
                 1,
-                "emergency quota reclamation aggressively evicted all sealed stream head segments",
+                "emergency quota reclamation aggressively evicted sealed head segments in breached workspace",
             );
             assert.ok((remainingSegments[0]?.first_line ?? 1) > 1);
+
+            const neighborSegments = await db.test_passive_channel_segments.all<{ seq: number }>({
+                entry_id: neighborEntryId,
+                name: "body",
+            });
+            assert.equal(
+                neighborSegments.length,
+                12,
+                "workspace-scoped emergency reclamation must never evict stream segments in unrelated workspaces (#1667)",
+            );
 
             // `closePassiveStream` remains 507-exempt even when workspace is over quota
             const closed = await daemon.closePassiveStream({

@@ -57,9 +57,11 @@ SELECT ec.entry_id, ec.name, ec.first_line, ec.lines, ec.retained_bytes, ec.weig
        s.seq, s.start_line, s.lines AS seg_lines, s.bytes AS seg_bytes, s.created_at, s.content,
        (SELECT MAX(tail.seq) FROM entry_channel_segments tail WHERE tail.entry_id = ec.entry_id AND tail.name = ec.name) AS max_seq
 FROM entry_channel_rows ec
+JOIN entries e ON e.id = ec.entry_id
 JOIN entry_channel_segments s ON s.entry_id = ec.entry_id AND s.name = ec.name
 WHERE ec.segmented = 1
   AND ($only_settled = 0 OR ec.state != 'active')
+  AND ($workspace_id IS NULL OR e.workspace_id = $workspace_id)
 ORDER BY s.created_at ASC, ec.entry_id ASC, ec.name ASC, s.seq ASC;
 
 -- PREP: retention_collect_packet_items

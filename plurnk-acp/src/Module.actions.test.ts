@@ -1517,7 +1517,11 @@ describe("{§acp-action-binding} plurnk-acp actions & options", { concurrency: t
                 measuredAt: "2026-12-01T00:00:00.000Z",
             };
             const deletedWorkspaces: Array<{ workspaceId: number; deleteFiles?: boolean }> = [];
-            h.port.storageStatus = async () => storageStatusPayload;
+            const storageStatusCalls: Array<{ workspaceId?: number; refresh?: boolean; readOnly?: boolean }> = [];
+            h.port.storageStatus = async (args) => {
+                storageStatusCalls.push(args ?? {});
+                return storageStatusPayload;
+            };
             h.port.reclaimStorage = async () => ({
                 bytesBefore: 8_500_000,
                 bytesAfter: 7_900_000,
@@ -1562,6 +1566,7 @@ describe("{§acp-action-binding} plurnk-acp actions & options", { concurrency: t
                     params: { workspaceId: 1, refresh: true },
                 });
                 assert.deepEqual(statusRes, storageStatusPayload);
+                assert.deepEqual(storageStatusCalls[0], { workspaceId: 1, refresh: true, readOnly: true });
 
                 const reclaimRes = await ctx.request<{ reclaimedBytes: number }>("_plurnk/action", {
                     kind: "service.storage.reclaim",

@@ -160,7 +160,7 @@ export default class Engine {
         workspaceTurnStarting?: WorkspaceTurnStarting;
         weigh?: (text: string) => number;
         hostPaths?: HostPaths;
-        storageStatus?: (args?: { readonly workspaceId?: number; readonly refresh?: boolean; readonly autoReclaimOnPressure?: boolean }) => Promise<ServiceStorageStatus>;
+        storageStatus?: (args?: { readonly workspaceId?: number; readonly refresh?: boolean; readonly autoReclaimOnPressure?: boolean; readonly readOnly?: boolean }) => Promise<ServiceStorageStatus>;
         storageInvalidateFs?: (projectRoot?: string | null) => void;
         checkStorageAdmission?: StorageAdmissionCheck;
         noteStorageDeletion?: (args: { readonly workspaceId: number }) => Promise<void>;

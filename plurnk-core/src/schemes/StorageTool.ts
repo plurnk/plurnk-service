@@ -33,7 +33,7 @@ import { OperationFailureError } from "../core/results.ts";
 export interface StorageToolPort {
     readonly db: Db;
     readonly hostPaths?: HostPaths;
-    readonly storageStatus: (args?: { readonly workspaceId?: number; readonly refresh?: boolean }) => Promise<ServiceStorageStatus>;
+    readonly storageStatus: (args?: { readonly workspaceId?: number; readonly refresh?: boolean; readonly readOnly?: boolean }) => Promise<ServiceStorageStatus>;
     readonly deleteSession: (args: { readonly workspaceId: number; readonly sessionId: number }) => Promise<ApplicationSessionDeletion>;
     readonly invalidateWorkspaceFs: (projectRoot?: string | null) => void;
     readonly collectAfterDeletion: (workspaceId?: number) => Promise<{ readonly reclaimedBytes: number; readonly status: ServiceStorageStatus }>;
@@ -247,7 +247,7 @@ export default class StorageTool extends BaseExecutor {
         try {
             switch (parsed.action) {
                 case "status": {
-                    const status = await this.#port.storageStatus({ workspaceId: this.#workspaceId, refresh: true });
+                    const status = await this.#port.storageStatus({ workspaceId: this.#workspaceId, refresh: true, readOnly: true });
                     // {§workspace-horizon}: preserve host/service posture while confining workspaces and largest to this workspace.
                     return emit({
                         ...status,

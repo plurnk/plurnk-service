@@ -83,6 +83,7 @@ export default class Retention {
             readonly forceVacuum?: boolean;
             readonly waitForIdle?: boolean;
             readonly aggressiveStreamTrim?: boolean;
+            readonly workspaceId?: number;
             readonly onCollected?: () => void;
         } = {},
     ): Promise<{ retiredPackets: number; retiredResponses: number; evictedStreamSegments: number; collectedItems: number; collectedDerivations: number; collectedContents: number; reclaimedPages: number }> {
@@ -93,6 +94,7 @@ export default class Retention {
             maxBytes: options.aggressiveStreamTrim === true ? 0 : retainStreamBytes,
             maxAgeMs: retainStreamMs,
             nowMs: now,
+            ...(options.workspaceId === undefined ? {} : { workspaceId: options.workspaceId }),
         });
         const collected = await this.collectAndReclaim(options);
         return {
