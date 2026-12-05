@@ -1,4 +1,5 @@
 import {
+    extractMessageId,
     lifecycleOfLoopStatus,
     normalizeExteriorActorProfiles,
     selectSessionLoop,
@@ -115,6 +116,7 @@ interface StoredLogEntryRow {
     readonly session_name: string;
     readonly loop_id: number;
     readonly loop_seq: number;
+    readonly loop_prompt_source?: string | null;
     readonly turn_id: number;
     readonly turn_seq: number;
     readonly sequence: number;
@@ -629,6 +631,7 @@ export default class Plurnk extends CoreSchemeAdapterBase {
             ? parsedReplied.filter((item): item is string => typeof item === "string" && item.length > 0)
             : [];
         const repliedActors = normalizeExteriorActorProfiles(Plurnk.#parseJsonOrNull(row.replied_to_actors ?? null));
+        const originMessageId = extractMessageId(row.loop_prompt_source ?? null, row.session_name);
         const coordinate = typeof row.op === "string" && row.op.length > 0
             ? `log:///${row.loop_seq}/${row.turn_seq}/${row.sequence}/${row.op.toLowerCase()}`
             : null;
@@ -672,6 +675,7 @@ export default class Plurnk extends CoreSchemeAdapterBase {
             ...(row.answering === null ? {} : { answering: row.answering }),
             ...(repliedSources.length > 0 ? { repliedToSources: repliedSources } : {}),
             ...(repliedActors.length > 0 ? { repliedToActors: repliedActors } : {}),
+            ...(originMessageId !== null ? { originMessageId } : {}),
             coordinate,
         };
     }

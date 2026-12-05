@@ -37,7 +37,13 @@ export default class Problems {
         try {
             if (result !== undefined) return Validator.assertOperationResult(result).problem ?? null;
             const problem = (error as { problem?: unknown }).problem;
-            return problem === undefined ? null : Validator.assertProblemDetails(problem);
+            if (problem !== undefined) return Validator.assertProblemDetails(problem);
+            const data = (error as { data?: unknown }).data;
+            if (isRecord(data)) {
+                const candidate = data.problem !== undefined ? data.problem : data;
+                return Validator.assertProblemDetails(candidate);
+            }
+            return null;
         } catch (cause) {
             // {§diagnostic-observation}: recognition rejects malformed carriers; the
             // caller still owns the original exception and its complete cause.

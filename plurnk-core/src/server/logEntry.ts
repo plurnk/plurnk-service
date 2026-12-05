@@ -2,7 +2,7 @@
 // (signal, lineMarker, tx, rx, attrs) so the client receives
 // structured values, not opaque strings.
 
-import { normalizeExteriorActorProfiles, type LogEntryWire } from "@plurnk/plurnk-contracts";
+import { extractMessageId, normalizeExteriorActorProfiles, type LogEntryWire } from "@plurnk/plurnk-contracts";
 import type { Db } from "../core/Db.ts";
 
 // One `log_entries` row as `log_entry_by_id` and `log_entries_recent` select it: the columns the wire carries, the
@@ -14,6 +14,7 @@ export interface LogEntryRow {
     readonly session_name: string;
     readonly loop_id: number;
     readonly loop_seq: number;
+    readonly loop_prompt_source?: string | null;
     readonly turn_id: number;
     readonly turn_seq: number;
     readonly sequence: number;
@@ -113,6 +114,10 @@ export default class LogEntry {
             ...(() => {
                 const actors = normalizeExteriorActorProfiles(LogEntry.#parseJsonOrNull(row.replied_to_actors ?? null));
                 return actors.length > 0 ? { repliedToActors: actors } : {};
+            })(),
+            ...(() => {
+                const originMessageId = extractMessageId(row.loop_prompt_source ?? null, row.session_name);
+                return originMessageId !== null ? { originMessageId } : {};
             })(),
         };
     }

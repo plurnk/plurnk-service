@@ -1737,8 +1737,16 @@ describe("{§acp-action-binding} plurnk-acp actions & options", { concurrency: t
                         kind: "service.storage.status",
                         params: { workspaceId: 1 },
                     });
+                    await passiveCtx.request("_plurnk/action", {
+                        kind: "session.reference.read",
+                        params: { namespace: "telegram", reference: "chat:99" },
+                    });
                     assert.equal(activateWorkspaceCalls, 0, "stream.append/close never cold-activate workspace residency");
-                    assert.equal(noteActivityCalls, 0, "passive WebSocket stream.append/close/storage.status never call noteActivity");
+                    assert.equal(
+                        noteActivityCalls,
+                        0,
+                        "passive WebSocket stream.append/close/storage.status/session.reference.read never call noteActivity",
+                    );
                 });
 
                 // 3. Passive `stream/event` emits `_plurnk_telemetry` without calling `readEntry`

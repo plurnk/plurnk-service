@@ -9,6 +9,7 @@ import {
 import type { WebSocketConstructor } from "@agentclientprotocol/sdk/experimental/ws-client";
 import {
     NotificationsClient,
+    Problems,
     type DaemonNotification,
     type ServiceHibernatingNotification,
 } from "@plurnk/plurnk-contracts";
@@ -86,6 +87,7 @@ test(
             await waitFor(() => watchClient?.state === "connected" && watchClient.watchState.hydrated);
 
             const agentReplies: string[] = [];
+            const agentReplyMeta: Array<{ workspaceId?: number; originMessageId?: string }> = [];
             let replayCompleteCount = 0;
             const permissionGates: PermissionGateController[] = [];
             const disconnects: Array<ServiceHibernatingNotification | null> = [];
@@ -99,6 +101,11 @@ test(
                 onSessionUpdate: ({ update }) => {
                     if (SessionUpdate.isAgentMessageChunk(update) && ContentBlock.isText(update.content)) {
                         agentReplies.push(update.content.text);
+                        const meta = (update._meta as { plurnk?: { workspaceId?: number; originMessageId?: string } } | undefined)?.plurnk;
+                        agentReplyMeta.push({
+                            workspaceId: meta?.workspaceId,
+                            originMessageId: meta?.originMessageId,
+                        });
                     }
                     if (SessionUpdate.isReplayComplete(update)) {
                         replayCompleteCount += 1;
@@ -136,6 +143,16 @@ test(
             });
             assert.equal(refBinding?.canonicalSessionId, "1#main");
 
+            // Problems.fromError unwraps structured ProblemDetails from ACP JSON-RPC RequestError.data (#1669)
+            let missingWsProblem = null;
+            try {
+                await acpClient.action("workspace.sessions", {}, { workspaceId: 9999 });
+            } catch (err) {
+                missingWsProblem = Problems.fromError(err);
+            }
+            assert.equal(missingWsProblem?.status, 404);
+            assert.ok(missingWsProblem?.type.endsWith("/workspace-not-found"));
+
             // Turn 1: prompt with causal messageId -> reply + cursor_update + Watch session/replied
             await acpClient.prompt({
                 sessionId,
@@ -143,6 +160,7 @@ test(
                 _meta: { plurnk: { messageId: "tg-msg-1" } },
             });
             await waitFor(() => agentReplies.join("").includes("Turn 1 reply."));
+            assert.deepEqual(agentReplyMeta[0], { workspaceId: 1, originMessageId: "tg-msg-1" });
             await waitFor(() =>
                 watchEvents.some(
                     (e) =>
@@ -194,6 +212,7 @@ test(
 
             await turn2PromptPromise;
             await waitFor(() => agentReplies.join("").includes("Turn 2 approved reply."));
+            assert.deepEqual(agentReplyMeta[1], { workspaceId: 1, originMessageId: "tg-msg-2" });
             await waitFor(() =>
                 watchEvents.some(
                     (e) =>

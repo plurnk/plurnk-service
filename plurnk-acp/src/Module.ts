@@ -63,6 +63,7 @@ const isPassiveQuiescentRpc = (method: string, params: unknown): boolean =>
         && isRecord(params)
         && (params.kind === "service.quiescence"
             || params.kind === "service.storage.status"
+            || params.kind === "session.reference.read"
             || params.kind === "stream.append"
             || params.kind === "stream.close"));
 

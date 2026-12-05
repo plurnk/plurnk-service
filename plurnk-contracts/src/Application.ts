@@ -326,6 +326,8 @@ export type LogEntryWire = LogAddressColumns & {
     repliedToSources?: readonly string[];
     // {§message-completion} {§client-session-status} On a reply (`send`, `done`, `fail`) or bodied `wait`, the originating exterior actor profiles.
     repliedToActors?: readonly ExteriorActorProfile[];
+    // {§message-completion} Causal client `messageId` extracted from the enclosing loop's opening `prompt_source` when present.
+    originMessageId?: string;
 };
 /** {§methods} A prompt's admission: its acknowledgement, the loop it landed on and how it landed. */
 export type ApplicationLoopAdmission = OperationResult & {

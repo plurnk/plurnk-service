@@ -325,6 +325,7 @@ export default class SessionTranslator {
         const strippedAttrs = stripBodyAttrs(attrs);
         const opMeta = {
             id: entry.id,
+            workspaceId: this.#workspaceId,
             sessionId: entry.sessionId,
             sessionName,
             coordinate,
@@ -348,6 +349,9 @@ export default class SessionTranslator {
             ...(replyActors.length > 0 ? { actors: replyActors } : {}),
             ...(repliedToMessageIds !== undefined && repliedToMessageIds.length > 0
                 ? { inReplyTo: repliedToMessageIds[0], repliedToMessageIds }
+                : {}),
+            ...(typeof entry.originMessageId === "string" && entry.originMessageId.length > 0
+                ? { originMessageId: entry.originMessageId }
                 : {}),
             ...(Object.keys(strippedAttrs).length > 0 ? { attrs: strippedAttrs } : {}),
             ...(isRecord(enrichedReceipt) ? { receipt: enrichedReceipt } : {}),
