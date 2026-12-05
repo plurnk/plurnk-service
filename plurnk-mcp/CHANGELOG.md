@@ -1,5 +1,33 @@
 # @plurnk/plurnk-mcp
 
+## 5.4.0
+
+### Minor Changes
+
+- 84d7397: Support optional client-only `secrets` on `service.mcp.{add,replace}` and
+  `workspace.mcp.{add,replace}` staged into initial connection preparation before
+  committing to `SecretStore`, eliminating cold-preparation `502` failures when
+  adding `${SECRET}`-parameterized MCP servers while keeping `secrets` excluded
+  from `McpServerDefinition`, SQLite, and model-originated `plurnk.mcp`
+  operations (#1661).
+
+### Patch Changes
+
+- 8c3ed2e: Align operator and integrator documentation across `INSTALL.md` and package
+  READMEs with the runtime-neutral `v11` ACP/Watch/OAuth client SDKs,
+  `service.<family>` Functionality overlays, per-server encrypted MCP secrets, and
+  live encrypted `plurnk-service config set <KEY>` secret storage (#1660).
+- 58f5507: Decompose >1,500-LOC orchestrator modules (`plurnk-mcp` `Module.ts`,
+  `plurnk-acp` `actions.ts`, and `plurnk-core` `Daemon.ts`, `service.ts`,
+  `Dispatcher.ts`, and `Exec.ts`) into cycle-free domain collaborators (#1662).
+- b6d5ab6: Abort in-flight Streamable HTTP `/mcp` exchanges when a client closes its TCP
+  write side (`FIN` under Node `http.Server` `allowHalfOpen`) before response
+  headers are sent, and flush graceful `subscriptions/listen` completion frames
+  on `McpServerModule.close()` before terminating remaining exchanges (#1657).
+- Updated dependencies [7c06ba3]
+- Updated dependencies [8c3ed2e]
+  - @plurnk/plurnk-contracts@12.1.0
+
 ## 5.3.0
 
 ### Minor Changes

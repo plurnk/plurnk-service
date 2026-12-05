@@ -1,5 +1,61 @@
 # @plurnk/plurnk-service
 
+## 11.1.0
+
+### Minor Changes
+
+- a538bed: Add native `google-vertex` Gemini catalog and streaming transport support,
+  normalize wire-reported `usage.cost`, `usage.estimated_cost`, and BYOK charges
+  on `openai-compatible` and `llama-server` gateways, and preserve additive cache
+  hits and omitted-zero cache/reasoning token details across Anthropic Messages,
+  Bedrock Converse, OpenAI Responses, Google/Vertex, and `llama-server` (#1654).
+
+### Patch Changes
+
+- 7c06ba3: Send `_plurnk/action` target routing hints on the top-level action envelope in
+  `PlurnkAcpClient.action()` while stripping non-schema target keys on
+  workspace/session module actions, expose client connection/handler lifecycle
+  seams and optional server peer metadata on `@plurnk/plurnk-acp`, bound
+  `BrowserOAuthClient` HTTP and Web Lock waits under `timeoutMs` with isolated
+  caller `AbortSignal` handling, and support dotted skill names in
+  `buildPromptBlocks()` (#1663).
+- f0d328b: Preserve `PlurnkAcpClient` cursor tracking (`latestCursorId` and reconnect
+  `_plurnk_cursor` delta replay) when `resumeSession` or `ensureSession` attaches
+  using an unqualified `sessionId` (#1658).
+- 8c3ed2e: Align operator and integrator documentation across `INSTALL.md` and package
+  READMEs with the runtime-neutral `v11` ACP/Watch/OAuth client SDKs,
+  `service.<family>` Functionality overlays, per-server encrypted MCP secrets, and
+  live encrypted `plurnk-service config set <KEY>` secret storage (#1660).
+- Bump `jose` to `^6.3.0` (#1665).
+- 58f5507: Decompose >1,500-LOC orchestrator modules (`plurnk-mcp` `Module.ts`,
+  `plurnk-acp` `actions.ts`, and `plurnk-core` `Daemon.ts`, `service.ts`,
+  `Dispatcher.ts`, and `Exec.ts`) into cycle-free domain collaborators (#1662).
+- b6d5ab6: Abort in-flight Streamable HTTP `/mcp` exchanges when a client closes its TCP
+  write side (`FIN` under Node `http.Server` `allowHalfOpen`) before response
+  headers are sent, and flush graceful `subscriptions/listen` completion frames
+  on `McpServerModule.close()` before terminating remaining exchanges (#1657).
+- 84d7397: Support optional client-only `secrets` on `service.mcp.{add,replace}` and
+  `workspace.mcp.{add,replace}` staged into initial connection preparation before
+  committing to `SecretStore`, eliminating cold-preparation `502` failures when
+  adding `${SECRET}`-parameterized MCP servers while keeping `secrets` excluded
+  from `McpServerDefinition`, SQLite, and model-originated `plurnk.mcp`
+  operations (#1661).
+- Updated dependencies [7c06ba3]
+- Updated dependencies [f0d328b]
+- Updated dependencies [8c3ed2e]
+- Updated dependencies
+- Updated dependencies [58f5507]
+- Updated dependencies [b6d5ab6]
+- Updated dependencies [84d7397]
+- Updated dependencies [a538bed]
+  - @plurnk/plurnk-acp@5.2.0
+  - @plurnk/plurnk-contracts@12.1.0
+  - @plurnk/plurnk-mcp@5.4.0
+  - @plurnk/plurnk-providers@7.2.0
+  - @plurnk/plurnk-auth@2.2.2
+  - @plurnk/plurnk-modules@5.2.2
+  - @plurnk/plurnk-models@4.2.0
+
 ## 11.0.0
 
 ### Major Changes

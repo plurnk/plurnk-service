@@ -1,5 +1,24 @@
 # @plurnk/plurnk-contracts
 
+## 12.1.0
+
+### Minor Changes
+
+- 7c06ba3: Send `_plurnk/action` target routing hints on the top-level action envelope in
+  `PlurnkAcpClient.action()` while stripping non-schema target keys on
+  workspace/session module actions, expose client connection/handler lifecycle
+  seams and optional server peer metadata on `@plurnk/plurnk-acp`, bound
+  `BrowserOAuthClient` HTTP and Web Lock waits under `timeoutMs` with isolated
+  caller `AbortSignal` handling, and support dotted skill names in
+  `buildPromptBlocks()` (#1663).
+
+### Patch Changes
+
+- 8c3ed2e: Align operator and integrator documentation across `INSTALL.md` and package
+  READMEs with the runtime-neutral `v11` ACP/Watch/OAuth client SDKs,
+  `service.<family>` Functionality overlays, per-server encrypted MCP secrets, and
+  live encrypted `plurnk-service config set <KEY>` secret storage (#1660).
+
 ## 12.0.0
 
 ### Major Changes

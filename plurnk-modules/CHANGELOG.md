@@ -1,5 +1,19 @@
 # @plurnk/plurnk-modules
 
+## 5.2.2
+
+### Patch Changes
+
+- 84d7397: Support optional client-only `secrets` on `service.mcp.{add,replace}` and
+  `workspace.mcp.{add,replace}` staged into initial connection preparation before
+  committing to `SecretStore`, eliminating cold-preparation `502` failures when
+  adding `${SECRET}`-parameterized MCP servers while keeping `secrets` excluded
+  from `McpServerDefinition`, SQLite, and model-originated `plurnk.mcp`
+  operations (#1661).
+- Updated dependencies [7c06ba3]
+- Updated dependencies [8c3ed2e]
+  - @plurnk/plurnk-contracts@12.1.0
+
 ## 5.2.1
 
 ### Patch Changes
