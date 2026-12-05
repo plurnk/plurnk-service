@@ -16,7 +16,7 @@ plurnk-service reload   # validate and hot-reload ~/.config/plurnk/.env in place
 plurnk-service stop     # stop the running daemon and wait for exit
 ```
 
-First start seeds `~/.config/plurnk/.env` and `AGENTS.md` once; `plurnk` autostarts this daemon when none listens (`PLURNK_CLIENT_AUTOSTART=0` disables). No model ships active — [configure a model route](https://github.com/plurnk/plurnk-service/blob/main/plurnk-providers/README.md#configure-a-model) or select a catalog model via `/model` once a provider API key is exported.
+First start seeds `~/.config/plurnk/.env` and `AGENTS.md` once; `plurnk` autostarts this daemon when none listens (`PLURNK_CLIENT_AUTOSTART=0` disables). No model ships active — store a provider API key live via `plurnk-service config set <KEY>` (encrypted in `~/.local/state/plurnk/config-secrets.enc`) or **Plurnk Web** `/settings/models`, or [configure a model route](https://github.com/plurnk/plurnk-service/blob/main/plurnk-providers/README.md#configure-a-model) and select a catalog model via `/model` with no daemon restart.
 
 ### Background supervision (`systemd --user`, macOS `launchd`, & `nginx`)
 
@@ -47,23 +47,26 @@ Other agents' files (`CLAUDE.md`, `.cursor*`, `.windsurf*`, `SOUL.md`) are not r
 
 | Subcommand | Behavior |
 | --- | --- |
-| `config` | Daemon status, systemd unit scope, paths, precedence, non-default overrides, and stale-file restart notice. |
+| `config [--json]` | Daemon status, systemd/launchd supervision, paths, precedence, non-default overrides, and stale-file restart notice. |
 | `config show [--json]` | Every resolved key, redacted effective value, and winning source layer. |
+| `config set <KEY> [<VALUE>]` | Store a service-tier setting (reads `<VALUE>` from stdin when omitted; provider API keys and secrets persist AES-256-GCM encrypted in `$XDG_STATE_HOME/plurnk/config-secrets.enc` outside `plurnk.db` and apply live without restart). |
+| `config unset <KEY>` | Remove a service-tier setting or encrypted secret, restoring the host baseline. |
 | `config defaults` | Complete commented `.env.defaults` catalog across all installed `@plurnk/*` packages. |
-| `config edit` | Open `$XDG_CONFIG_HOME/plurnk/.env` in `$EDITOR`. |
+| `config edit` | Open `$XDG_CONFIG_HOME/plurnk/.env` in `$VISUAL` or `$EDITOR`. |
 | `config check` | Strictly validate settings, configured route credentials, env/dotenv credential conflicts, and undeclared `PLURNK_*` keys offline. |
 
 ## Precedence
 
 Highest priority first (working-directory `.env` is never read into daemon config; pass project env via `/env import .env`):
 
-1. Service CLI flags (`PLURNK_SERVICE_MAX_TURNS` → `--service-max-turns`; booleans `1`/`0`)
-2. Initial shell environment
-3. `--env-file` / `--env-file-if-exists` (repeatable; later wins)
-4. `--config=<path>`
-5. `$XDG_CONFIG_HOME/plurnk/.env.local`
-6. `$XDG_CONFIG_HOME/plurnk/.env`
-7. Installed `@plurnk/*` packages' `.env.defaults` floor
+1. Service-tier overrides (`plurnk-service config set` / `service.config.set` and encrypted `$XDG_STATE_HOME/plurnk/config-secrets.enc`, bounded by host confinement ceilings and excluding bind-time/auth keys)
+2. Service CLI flags (`PLURNK_SERVICE_MAX_TURNS` → `--service-max-turns`; booleans `1`/`0`)
+3. Initial shell environment
+4. `--env-file` / `--env-file-if-exists` (repeatable; later wins)
+5. `--config=<path>`
+6. `$XDG_CONFIG_HOME/plurnk/.env.local`
+7. `$XDG_CONFIG_HOME/plurnk/.env`
+8. Installed `@plurnk/*` packages' `.env.defaults` floor
 
 Host TLS CAs (`NODE_USE_SYSTEM_CA=0` opts out), `NODE_EXTRA_CA_CERTS`, and `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY` apply across providers, HTTP schemes, remote MCP, and OTLP.
 
@@ -104,6 +107,6 @@ Relative to `$(npm root -g)/@plurnk/plurnk-service`:
 | --- | --- |
 | Daemon defaults & extensions | Environment cascade ([provider tuning](https://github.com/plurnk/plurnk-service/blob/main/plurnk-providers/README.md#configure-a-model); model reference at `skill://plurnk/configuration/models.md`). |
 | Session model, effort, child model | Persisted per session via client controls (`/model`, `/effort`, `/child`). |
-| Workspace Functionality (`mcp`, `skills`, `personas`, `schedule`, `members`, `env`) | Shared actions: `list`, `discover`, `add`, `replace`, `enable`, `disable`, `remove`. Whole definitions replace lower layers: workspace overrides > `PLURNK_<FAMILY>_<alias>` env > project `.agents/` > `$XDG_CONFIG_HOME/plurnk/` > `$XDG_CONFIG_HOME/agents/` > global `~/.agents/` (`mcp:///plurnk/skills.json`, `mcp:///plurnk/members.json`). |
+| Functionality (`mcp`, `skills`, `personas`, `schedule`, `members`, `env`) | Shared actions: `list`, `discover`, `add`, `replace`, `enable`, `disable`, `remove` across `service.<family>` (client-only daemon-wide overlay inherited by workspaces), `workspace.<family>`, and `session.env`. Whole definitions replace lower layers: `session` (`env`) > `workspace` > `service` > `PLURNK_<FAMILY>_<alias>` env > project `.agents/` > `$XDG_CONFIG_HOME/plurnk/` > `$XDG_CONFIG_HOME/agents/` > global `~/.agents/`. Outbound MCP supports daemon- and workspace-scoped OAuth (`{service,workspace}.mcp.oauth.{begin,complete}`) and per-server encrypted secrets (`{service,workspace}.mcp.secrets.{list,set,unset}` plus atomic `secrets` on `{service,workspace}.mcp.{add,replace}`). |
 | Proposals & permissions | `PLURNK_SERVICE_PROPOSALS` (with optional per-workspace override and standing `allow_always` / `reject_always` permission rules) and `PLURNK_SERVICE_EFFECT_{HOST,READ,PURE}` (`review`, `accept`, or `reject`) govern proposal review, automatic acceptance, and policy veto. |
 | Extensions & integrations | ACP v2 `/acp` clients, `/notifications` SSE consumers, and first-party `@plurnk/*` extensions and modules compose statically ([ARCHITECTURE.md § Extensibility](https://github.com/plurnk/plurnk-service/blob/main/ARCHITECTURE.md#extensibility), `skill://plurnk/configuration/extensibility.md`). |

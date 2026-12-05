@@ -17,7 +17,7 @@ Root entry composes the Node runtime, extension discovery, and `.env.defaults`; 
 
 ## Configure a model
 
-Keep route selectors in `~/.config/plurnk/.env` and credentials in the shell / `~/.config/environment.d/*.conf`:
+Keep route selectors in `~/.config/plurnk/.env` (or `plurnk-service config set` / `/settings/models`) and store provider API keys via `plurnk-service config set <KEY>` (encrypted in `$XDG_STATE_HOME/plurnk/config-secrets.enc`), `/settings/models`, or the login shell / `~/.config/environment.d/*.conf` (never plaintext in `.env`):
 
 ```dotenv
 # ~/.config/plurnk/.env
@@ -26,9 +26,9 @@ PLURNK_MODEL=deepseek/deepseek-v4-flash
 ```
 
 ```sh
-# Login shell or user service environment (never in .env)
-export DEEPSEEK_API_KEY="..."
-export DEEPINFRA_API_KEY="..."
+# Encrypted service secret store (applies live without daemon restart) or login shell
+plurnk-service config set DEEPSEEK_API_KEY
+plurnk-service config set DEEPINFRA_API_KEY
 ```
 
 | Form | Meaning |
