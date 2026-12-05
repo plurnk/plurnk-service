@@ -8,6 +8,29 @@ Issue numbers (`#N`) reference our private development forge rather than public
 GitHub issues — our apologies for the opaque provenance; open public bug reports
 and questions on [GitHub issues](https://github.com/plurnk/plurnk-service/issues).
 
+## 11.1.0 — 2026-12-05
+
+Features:
+
+- providers: add gateway usage.cost, zero-detail accounting, and google-vertex (#1654)
+
+Fixes:
+
+- mcp: stage client secrets before initial server preparation (#1661)
+- acp: route action targets on envelope and bound OAuth deadlines (#1663)
+- mcp: flush graceful subscriptions/listen completion on server close (#1657)
+- acp: preserve PlurnkAcpClient cursor tracking on unqualified sessionId (#1658)
+- mcp: abort Streamable HTTP exchange on half-closed client FIN (#1657)
+
+Refactors:
+
+- core: decompose >1,500-LOC orchestrators along domain seams (#1662)
+
+Documentation:
+
+- readme: align v11 client SDK, service overlays, and config secrets (#1660)
+- changelog: record v11.0.0 platform release (#1656)
+
 ## 11.0.0 — 2026-12-04
 
 Features:
