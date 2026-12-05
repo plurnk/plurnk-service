@@ -59,13 +59,17 @@ try {
     await writeFile(join(tempDir, "consume.js"), `
 import * as Contracts from "@plurnk/plurnk-contracts";
 import { BrowserOAuthClient, OIDC_GRANT_STORAGE_KEY } from "@plurnk/plurnk-contracts/oauth";
-import { createUnixSocketFetch } from "@plurnk/plurnk-contracts/port";
+import { createUnixSocketFetch, extractTarGzStream, packTarGzDirectory } from "@plurnk/plurnk-contracts/port";
 
 if (typeof BrowserOAuthClient !== "function" || OIDC_GRANT_STORAGE_KEY !== "plurnk_oidc_grant") {
     throw new Error("oauth subpath export is broken");
 }
-if (typeof createUnixSocketFetch !== "function") {
-    throw new Error("port subpath createUnixSocketFetch export is broken");
+if (
+    typeof createUnixSocketFetch !== "function"
+    || typeof packTarGzDirectory !== "function"
+    || typeof extractTarGzStream !== "function"
+) {
+    throw new Error("port subpath exports are broken");
 }
 
 const expectedRootValues = ${JSON.stringify(expectedRootValues)};

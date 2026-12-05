@@ -109,6 +109,19 @@ export interface WorkspaceFileDownload {
     readonly openStream: () => Readable;
 }
 
+/** {§share} Supported archive formats for authenticated HTTP `GET /share` exports. */
+export type ShareExportFormat = "sqlite" | "digest-tar";
+
+/** {§share} Streamed export descriptor returned by `ApplicationPort.openShareExport`. */
+export interface ShareExportDownload {
+    readonly format: ShareExportFormat;
+    readonly filename: string;
+    readonly contentType: string;
+    readonly sizeBytes: number;
+    readonly openStream: () => Readable;
+    readonly close: () => Promise<void>;
+}
+
 /** {§application-session-observation} The transport-neutral application contract consumed by exterior adapters. */
 export interface ApplicationPort extends HttpHost {
     readonly serviceVersion?: string;
@@ -507,6 +520,13 @@ export interface ApplicationPort extends HttpHost {
         readonly createOnly?: boolean;
         readonly signal?: AbortSignal;
     }): Promise<WorkspaceFileWriteResult>;
+    /** {§share} Prepare a consistent WAL-safe whole-database or workspace export archive for streaming download. */
+    openShareExport?(args: {
+        readonly format: ShareExportFormat;
+        readonly workspaceId?: number;
+        readonly workspaceName?: string;
+        readonly signal?: AbortSignal;
+    }): Promise<ShareExportDownload>;
 }
 
 export {
@@ -514,3 +534,7 @@ export {
     parseUnixSocketUrl,
     type ParsedUnixSocketUrl,
 } from "./UnixSocketFetch.ts";
+export {
+    extractTarGzStream,
+    packTarGzDirectory,
+} from "./TarArchive.ts";

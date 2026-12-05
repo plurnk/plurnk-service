@@ -1,5 +1,10 @@
 // {§module-seam-slices} {§provider-request-authority} {§share}
 // Daemon seam collaborators: committed log/reply broadcast, provider metadata collection, workspace paths, and session policy broadcast.
+import { createReadStream } from "node:fs";
+import { mkdtemp, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { extname, join } from "node:path";
+import { Worker } from "node:worker_threads";
 import {
     excerptOf,
     extractMessageId,
@@ -7,6 +12,7 @@ import {
     type ApplicationDaemonPolicy,
     type Notice,
 } from "@plurnk/plurnk-contracts";
+import type { ShareExportDownload, ShareExportFormat } from "@plurnk/plurnk-contracts/port";
 import { RuntimeDeclaration, type RuntimeRegistration } from "@plurnk/plurnk-execs";
 import { ConfigurationError } from "@plurnk/plurnk-meta";
 import type {
@@ -18,8 +24,11 @@ import { MODULE_METADATA_MAX_KEYS, isValidModuleMetadataKey } from "@plurnk/plur
 import type { Db } from "../core/Db.ts";
 import type Engine from "../core/Engine.ts";
 import type { RegistryEntry } from "../core/ExecutorRegistry.ts";
+import FileCreationPolicy from "../core/file-creation-policy.ts";
 import type HostPaths from "../core/HostPaths.ts";
-import ProjectRootPolicy from "../core/ProjectRootPolicy.ts";
+import ProjectRootPolicy, { type ParsedProjectRootPolicy } from "../core/ProjectRootPolicy.ts";
+import Results, { OperationFailureError } from "../core/results.ts";
+import WorkspaceConfig from "../core/WorkspaceConfig.ts";
 import { workspacePaths } from "./AgentRoots.ts";
 import ClientInput from "./client-input.ts";
 import type DrainSupervisor from "./DrainSupervisor.ts";
@@ -29,6 +38,7 @@ import type { HostSetupSeam } from "./ModuleHost.ts";
 import type NotificationHub from "./NotificationHub.ts";
 import NotificationsEndpoint from "./NotificationsEndpoint.ts";
 import type SessionModels from "./SessionModels.ts";
+import type StorageAccounting from "./StorageAccounting.ts";
 import type WorkspacePlaces from "./WorkspacePlaces.ts";
 
 export const emitCommittedLogEntry = async (
@@ -208,23 +218,197 @@ export const readSessionEnvironmentSnapshot = async (
     return (ambient) => EnvFunctionality.compose(shared(ambient).env, state).env;
 };
 
+const sanitizeFilenameSlug = (raw: string): string => {
+    const cleaned = raw.replace(/[^A-Za-z0-9._-]+/gu, "-").replace(/^-+|-+$/gu, "");
+    return cleaned.length > 0 ? cleaned.slice(0, 64) : "workspace";
+};
+
+const shareTimestampSlug = (now = new Date()): string =>
+    now.toISOString().replace(/[-:]/gu, "").replace(/\.\d+Z$/u, "Z");
+
 export const shareDaemonWorkspace = async (
-    dbPath: string | undefined,
+    deps: {
+        readonly db: Db;
+        readonly dbPath: string | undefined;
+        readonly storageAccounting: StorageAccounting;
+    },
     { workspaceId, folder }: { readonly workspaceId: number; readonly folder: string },
 ): Promise<{ readonly folder: string }> => {
     const checkedWorkspaceId = ClientInput.assertId("workspace.share", "workspaceId", workspaceId);
     const checkedFolder = ClientInput.assertShareFolder("workspace.share", folder);
-    if (dbPath === undefined) throw new Error("this daemon was started without its database path");
+    if (deps.dbPath === undefined) throw new Error("this daemon was started without its database path");
+
+    let policy: ParsedProjectRootPolicy;
+    try {
+        policy = ProjectRootPolicy.parse();
+    } catch (cause) {
+        if (cause instanceof ConfigurationError) {
+            throw new OperationFailureError(Results.configurationFailure(cause), { cause });
+        }
+        throw cause;
+    }
+
+    const wsEnv = await WorkspaceConfig.resolve(deps.db, checkedWorkspaceId);
+    const effectiveCreateScope = ProjectRootPolicy.clampScope(FileCreationPolicy.serviceScope(wsEnv), wsEnv);
+    if (policy.mode === "none" || effectiveCreateScope === "none") {
+        throw new OperationFailureError(
+            Results.failure(
+                "daemon:share",
+                "share-folder-forbidden",
+                403,
+                "Server-side share folder writes are disabled by operator policy.",
+                {},
+                {
+                    recovery: "Download the export from GET /share.",
+                    retryable: false,
+                },
+            ),
+        );
+    }
+    if (policy.mode === "confined" && !(await ProjectRootPolicy.isWithinDirectory(policy.base, checkedFolder))) {
+        throw new OperationFailureError(
+            Results.failure(
+                "daemon:share",
+                "share-folder-confined",
+                403,
+                "The requested share folder is outside the operator-permitted directory.",
+                {},
+                {
+                    folder: checkedFolder,
+                    recovery: "Download the export from GET /share or choose a folder inside the operator-permitted directory.",
+                    retryable: false,
+                },
+            ),
+        );
+    }
+
+    await deps.storageAccounting.assertWriteAdmitted({
+        workspaceId: checkedWorkspaceId,
+        operation: "workspace.share",
+    });
+
     const [{ Share }, { default: EvidenceReader }] = await Promise.all([
         import("@plurnk/plurnk-digest"),
         import("@plurnk/plurnk-service/evidence"),
     ]);
     return await Share.write({
         openEvidence: EvidenceReader.open,
-        dbPath,
+        dbPath: deps.dbPath,
         folder: checkedFolder,
         workspaceId: checkedWorkspaceId,
     });
+};
+
+export const openDaemonShareExport = async (
+    dbPath: string | undefined,
+    args: {
+        readonly format: ShareExportFormat;
+        readonly workspaceId?: number;
+        readonly workspaceName?: string;
+        readonly signal?: AbortSignal;
+    },
+): Promise<ShareExportDownload> => {
+    if (dbPath === undefined) {
+        throw new OperationFailureError(
+            Results.failure(
+                "daemon:share",
+                "share-unavailable",
+                501,
+                "This daemon was started without an on-disk database file.",
+                {},
+                { retryable: false },
+            ),
+        );
+    }
+    if (args.format === "sqlite" && args.workspaceId !== undefined) {
+        throw new OperationFailureError(
+            Results.failure(
+                "daemon:share",
+                "query-invalid",
+                400,
+                "format='sqlite' exports the whole database and cannot be combined with workspaceId.",
+                {},
+                { retryable: false },
+            ),
+        );
+    }
+
+    const scratchDir = await mkdtemp(join(tmpdir(), "plurnk-share-export-"));
+    let cleaned = false;
+    const cleanup = async (): Promise<void> => {
+        if (cleaned) return;
+        cleaned = true;
+        await rm(scratchDir, { recursive: true, force: true });
+    };
+
+    try {
+        if (args.signal?.aborted) {
+            throw new DOMException("The share export was aborted.", "AbortError");
+        }
+        const artifactPath = join(
+            scratchDir,
+            args.format === "sqlite" ? "snapshot.db" : "digest.tar.gz",
+        );
+        const workerUrl = new URL(`./share-worker${extname(import.meta.filename)}`, import.meta.url);
+        await new Promise<void>((resolveWorker, rejectWorker) => {
+            const worker = new Worker(workerUrl, {
+                workerData: {
+                    dbPath,
+                    artifactPath,
+                    scratchDir,
+                    format: args.format,
+                    ...(args.workspaceId === undefined ? {} : { workspaceId: args.workspaceId }),
+                },
+            });
+            let settled = false;
+            const onAbort = (): void => {
+                if (settled) return;
+                settled = true;
+                void worker.terminate().finally(() => {
+                    rejectWorker(new DOMException("The share export was aborted.", "AbortError"));
+                });
+            };
+            args.signal?.addEventListener("abort", onAbort, { once: true });
+
+            worker.once("error", (err) => {
+                if (settled) return;
+                settled = true;
+                args.signal?.removeEventListener("abort", onAbort);
+                rejectWorker(err);
+            });
+            worker.once("exit", (code) => {
+                if (settled) return;
+                settled = true;
+                args.signal?.removeEventListener("abort", onAbort);
+                if (code === 0) {
+                    resolveWorker();
+                } else {
+                    rejectWorker(new Error(`Share export worker exited with code ${code}.`));
+                }
+            });
+        });
+
+        const st = await stat(artifactPath);
+        const stamp = shareTimestampSlug();
+        const filename = args.format === "sqlite"
+            ? `plurnk-${stamp}.db`
+            : args.workspaceName !== undefined
+                ? `plurnk-share-${sanitizeFilenameSlug(args.workspaceName)}-${stamp}.tar.gz`
+                : `plurnk-share-${stamp}.tar.gz`;
+        const contentType = args.format === "sqlite" ? "application/vnd.sqlite3" : "application/gzip";
+
+        return {
+            format: args.format,
+            filename,
+            contentType,
+            sizeBytes: st.size,
+            openStream: () => createReadStream(artifactPath),
+            close: cleanup,
+        };
+    } catch (cause) {
+        await cleanup();
+        throw cause;
+    }
 };
 
 export const announceSessionPolicy = async (
