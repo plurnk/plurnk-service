@@ -58,7 +58,14 @@ import type {
     WorkspaceFileUntrackResult,
     WorkspaceFileWriteResult,
 } from "@plurnk/plurnk-contracts";
-import type { ApplicationPort, HttpRouteHandler, HttpUpgradeHandler, WorkspaceFileDownload } from "@plurnk/plurnk-contracts/port";
+import type {
+    ApplicationPort,
+    HttpRouteHandler,
+    HttpUpgradeHandler,
+    ShareExportDownload,
+    ShareExportFormat,
+    WorkspaceFileDownload,
+} from "@plurnk/plurnk-contracts/port";
 import type { RuntimeRegistration } from "@plurnk/plurnk-execs";
 import { Mimetypes } from "@plurnk/plurnk-mimetypes/runtime";
 import { loadCatalogCache } from "@plurnk/plurnk-models";
@@ -140,6 +147,7 @@ import {
     emitCommittedLogEntry,
     normalizeRuntimeRegistration,
     notifyFunctionalityAuthorizationCompleted,
+    openDaemonShareExport,
     readDaemonServiceModuleState,
     readSessionEnvironmentSnapshot,
     replaceDaemonServiceModuleState,
@@ -167,6 +175,7 @@ import PlurnkSkill from "./PlurnkSkill.ts";
 import QuiescenceEndpoint from "./QuiescenceEndpoint.ts";
 import type Retention from "./Retention.ts";
 import SessionModels, { type EffortSource } from "./SessionModels.ts";
+import ShareEndpoint from "./ShareEndpoint.ts";
 import StorageAccounting from "./StorageAccounting.ts";
 import StorageEndpoint from "./StorageEndpoint.ts";
 import WorkspacePlaces from "./WorkspacePlaces.ts";
@@ -343,6 +352,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
             this.#modules.register(new NotificationsEndpoint(), "@plurnk/plurnk-service");
             this.#modules.register(new QuiescenceEndpoint(), "@plurnk/plurnk-service");
             this.#modules.register(new StorageEndpoint(), "@plurnk/plurnk-service");
+            this.#modules.register(new ShareEndpoint(), "@plurnk/plurnk-service");
         }
         this.#notifications.subscribeToEvents((_workspaceId, event) => {
             if (event === "service/hibernating") return;
@@ -946,7 +956,24 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
 
     // {§share}
     shareWorkspace(args: { readonly workspaceId: number; readonly folder: string }): Promise<{ readonly folder: string }> {
-        return shareDaemonWorkspace(this.#dbPath, args);
+        this.#syncEnvironment();
+        return shareDaemonWorkspace(
+            {
+                db: this.#db,
+                dbPath: this.#dbPath,
+                storageAccounting: this.#storageAccounting,
+            },
+            args,
+        );
+    }
+
+    openShareExport(args: {
+        readonly format: ShareExportFormat;
+        readonly workspaceId?: number;
+        readonly workspaceName?: string;
+        readonly signal?: AbortSignal;
+    }): Promise<ShareExportDownload> {
+        return openDaemonShareExport(this.#dbPath, args);
     }
 
     // {§startup-admission}

@@ -1,0 +1,386 @@
+// {§http-host} {§share} — authenticated read-only HTTP GET /share endpoint streaming consistent
+// WAL-safe SQLite snapshots (`format=sqlite`) or `.tar.gz` forensic digests (`format=digest-tar`),
+// keeping `idleSince` intact when idle while blocking premature hibernation during active exports.
+
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { pipeline } from "node:stream/promises";
+import {
+    Problems,
+    admitBearerRequest,
+    admitBrowserOrigin,
+    buildCorsHeaders,
+    type ProblemDetails,
+} from "@plurnk/plurnk-contracts";
+import {
+    InFlightTracker,
+    writeHttpProblem,
+    type ApplicationPort,
+    type ShareExportFormat,
+} from "@plurnk/plurnk-contracts/port";
+import type { DaemonModule, ModuleQuiescence } from "@plurnk/plurnk-modules";
+import NotificationsEndpoint from "./NotificationsEndpoint.ts";
+
+const shareProblem = (
+    slug: string,
+    status: number,
+    detail: string,
+    fields: Readonly<Record<string, unknown>> = {},
+): ProblemDetails =>
+    Problems.create("daemon:share", slug, status, detail, {
+        code: `daemon/share/${slug}`,
+        ...fields,
+    });
+
+const ALLOWED_QUERY_KEYS = new Set(["format", "workspace", "workspaceId", "access_token"]);
+
+export default class ShareEndpoint implements DaemonModule {
+    readonly mounts: readonly string[] = Object.freeze(["/share"]);
+    #seam!: ApplicationPort;
+    #stopping = false;
+    #exportBusy = false;
+    #activeExports = 0;
+    readonly #inFlight = new InFlightTracker();
+
+    start(seam: ApplicationPort): void {
+        this.#seam = seam;
+        this.#stopping = false;
+        seam.registerHttpRoute("/share", (req, res) => this.#inFlight.track(this.#route(req, res)));
+    }
+
+    stop(): void {
+        this.#stopping = true;
+    }
+
+    async close(): Promise<void> {
+        this.#stopping = true;
+        await this.#inFlight.drain();
+    }
+
+    quiescence(): ModuleQuiescence {
+        return {
+            blockers: this.#activeExports > 0 ? ["http:share"] : [],
+        };
+    }
+
+    async #route(req: IncomingMessage, res: ServerResponse): Promise<void> {
+        let allowOrigin = "";
+        try {
+            allowOrigin = NotificationsEndpoint.allowOrigin().trim();
+        } catch {
+            allowOrigin = "";
+        }
+        const corsHeaders = buildCorsHeaders(allowOrigin, {
+            methods: "GET, HEAD, OPTIONS",
+            allowHeaders: "Authorization",
+        });
+        for (const [key, value] of Object.entries(corsHeaders)) {
+            res.setHeader(key, value);
+        }
+        if (req.method === "OPTIONS") {
+            res.writeHead(204);
+            res.end();
+            return;
+        }
+        if (this.#stopping) {
+            writeHttpProblem(
+                res,
+                shareProblem("service-stopping", 503, "The PLURNK service is shutting down.", {
+                    stage: "shutdown",
+                    retryable: true,
+                }),
+            );
+            return;
+        }
+        let url: URL;
+        try {
+            url = new URL(req.url ?? "/share", "http://listener");
+        } catch {
+            writeHttpProblem(
+                res,
+                shareProblem("request-target-invalid", 400, "The HTTP request target is invalid.", {
+                    path: req.url ?? null,
+                    stage: "routing",
+                    retryable: false,
+                }),
+            );
+            return;
+        }
+        if (url.pathname !== "/share") {
+            writeHttpProblem(
+                res,
+                shareProblem("route-not-found", 404, "The requested HTTP route does not exist.", {
+                    method: req.method ?? null,
+                    stage: "routing",
+                    retryable: false,
+                }),
+            );
+            return;
+        }
+        const method = req.method ?? "GET";
+        if (method !== "GET" && method !== "HEAD") {
+            writeHttpProblem(
+                res,
+                shareProblem("method-not-allowed", 405, "The /share endpoint supports only GET and HEAD.", {
+                    method,
+                    stage: "routing",
+                    retryable: false,
+                }),
+                { allow: "GET, HEAD" },
+            );
+            return;
+        }
+
+        const browserOrigin = admitBrowserOrigin(req, {
+            allowOrigin,
+            listener: this.#seam.httpAddress(),
+            domain: "daemon:share",
+            codePrefix: "daemon/share",
+        });
+        if (!browserOrigin.ok) {
+            writeHttpProblem(res, browserOrigin.problem);
+            return;
+        }
+        const admitted = await admitBearerRequest(this.#seam.credentials, req, {
+            allowQueryToken: true,
+            domain: "daemon:share",
+            codePrefix: "daemon/share",
+        });
+        if (!admitted.ok) {
+            writeHttpProblem(res, admitted.problem, { "www-authenticate": admitted.challenge });
+            return;
+        }
+
+        for (const key of url.searchParams.keys()) {
+            if (!ALLOWED_QUERY_KEYS.has(key)) {
+                writeHttpProblem(
+                    res,
+                    shareProblem("query-invalid", 400, `Unsupported query parameter '${key}' on /share.`, {
+                        parameter: key,
+                        stage: "query",
+                        retryable: false,
+                    }),
+                );
+                return;
+            }
+        }
+
+        const formatValues = url.searchParams.getAll("format");
+        const workspaceValues = url.searchParams.getAll("workspace");
+        const workspaceIdValues = url.searchParams.getAll("workspaceId");
+        if (
+            formatValues.length > 1
+            || workspaceValues.length > 1
+            || workspaceIdValues.length > 1
+            || (workspaceValues.length > 0 && workspaceIdValues.length > 0)
+        ) {
+            writeHttpProblem(
+                res,
+                shareProblem("query-invalid", 400, "Conflicting or repeated query parameters on /share.", {
+                    stage: "query",
+                    retryable: false,
+                }),
+            );
+            return;
+        }
+
+        let workspaceId: number | undefined;
+        let workspaceName: string | undefined;
+        if (workspaceIdValues.length === 1) {
+            const rawId = workspaceIdValues[0] ?? "";
+            if (!/^[1-9]\d*$/u.test(rawId)) {
+                writeHttpProblem(
+                    res,
+                    shareProblem("query-invalid", 400, "Query parameter 'workspaceId' must be a positive integer.", {
+                        parameter: "workspaceId",
+                        stage: "query",
+                        retryable: false,
+                    }),
+                );
+                return;
+            }
+            const parsedId = Number(rawId);
+            const allWorkspaces = await this.#seam.listWorkspaces({ archived: undefined });
+            const matched = allWorkspaces.find((ws) => ws.id === parsedId);
+            if (matched === undefined) {
+                writeHttpProblem(
+                    res,
+                    shareProblem("workspace-not-found", 404, `Workspace ${parsedId} does not exist.`, {
+                        workspaceId: parsedId,
+                        stage: "query",
+                        retryable: false,
+                    }),
+                );
+                return;
+            }
+            workspaceId = matched.id;
+            workspaceName = matched.name;
+        } else if (workspaceValues.length === 1) {
+            const rawName = (workspaceValues[0] ?? "").trim();
+            if (rawName.length === 0) {
+                writeHttpProblem(
+                    res,
+                    shareProblem("query-invalid", 400, "Query parameter 'workspace' must not be empty.", {
+                        parameter: "workspace",
+                        stage: "query",
+                        retryable: false,
+                    }),
+                );
+                return;
+            }
+            const allWorkspaces = await this.#seam.listWorkspaces({ archived: undefined });
+            const matched = allWorkspaces.find((ws) => ws.name === rawName);
+            if (matched === undefined) {
+                writeHttpProblem(
+                    res,
+                    shareProblem("workspace-not-found", 404, `Workspace '${rawName}' does not exist.`, {
+                        workspace: rawName,
+                        stage: "query",
+                        retryable: false,
+                    }),
+                );
+                return;
+            }
+            workspaceId = matched.id;
+            workspaceName = matched.name;
+        }
+
+        let format: ShareExportFormat;
+        if (formatValues.length === 0) {
+            format = workspaceId === undefined ? "sqlite" : "digest-tar";
+        } else {
+            const rawFormat = (formatValues[0] ?? "").trim();
+            if (rawFormat !== "sqlite" && rawFormat !== "digest-tar") {
+                writeHttpProblem(
+                    res,
+                    shareProblem(
+                        "query-invalid",
+                        400,
+                        "Query parameter 'format' must be 'sqlite' or 'digest-tar'.",
+                        {
+                            parameter: "format",
+                            stage: "query",
+                            retryable: false,
+                        },
+                    ),
+                );
+                return;
+            }
+            format = rawFormat;
+        }
+
+        if (format === "sqlite" && workspaceId !== undefined) {
+            writeHttpProblem(
+                res,
+                shareProblem(
+                    "query-invalid",
+                    400,
+                    "Query parameter 'format=sqlite' exports the whole database and cannot be combined with 'workspace' or 'workspaceId'; use 'format=digest-tar' for workspace exports.",
+                    {
+                        parameter: "format",
+                        stage: "query",
+                        retryable: false,
+                    },
+                ),
+            );
+            return;
+        }
+
+        if (typeof this.#seam.openShareExport !== "function") {
+            writeHttpProblem(
+                res,
+                shareProblem("share-unavailable", 501, "This daemon does not expose share exports.", {
+                    stage: "share",
+                    retryable: false,
+                }),
+            );
+            return;
+        }
+
+        if (this.#exportBusy) {
+            writeHttpProblem(
+                res,
+                shareProblem("share-busy", 503, "Another share export is already in progress.", {
+                    stage: "share",
+                    retryable: true,
+                }),
+                { "retry-after": "5" },
+            );
+            return;
+        }
+
+        this.#exportBusy = true;
+        this.#activeExports += 1;
+        const abortController = new AbortController();
+        const onClientClose = (): void => {
+            if (!res.writableFinished) {
+                abortController.abort();
+            }
+        };
+        res.once("close", onClientClose);
+
+        let leaseHeld = true;
+        const releaseLease = (): void => {
+            if (!leaseHeld) return;
+            leaseHeld = false;
+            this.#exportBusy = false;
+            this.#activeExports -= 1;
+        };
+
+        let exportDownload: Awaited<ReturnType<NonNullable<ApplicationPort["openShareExport"]>>> | undefined;
+        try {
+            exportDownload = await this.#seam.openShareExport({
+                format,
+                ...(workspaceId === undefined ? {} : { workspaceId }),
+                ...(workspaceName === undefined ? {} : { workspaceName }),
+                signal: abortController.signal,
+            });
+            if (abortController.signal.aborted || res.destroyed) {
+                return;
+            }
+            const headers = {
+                "content-type": exportDownload.contentType,
+                "content-length": String(exportDownload.sizeBytes),
+                "content-disposition": `attachment; filename="${exportDownload.filename.replace(/["\\]/gu, "_")}"`,
+                "cache-control": "no-store",
+                "referrer-policy": "no-referrer",
+                "x-content-type-options": "nosniff",
+                "x-plurnk-share-data": "unredacted",
+            };
+            if (method === "HEAD") {
+                const toClose = exportDownload;
+                exportDownload = undefined;
+                await toClose.close().catch(() => undefined);
+                releaseLease();
+                res.writeHead(200, headers);
+                res.end();
+                return;
+            }
+            res.writeHead(200, headers);
+            const stream = exportDownload.openStream();
+            const abortStream = (): void => {
+                stream.destroy();
+            };
+            abortController.signal.addEventListener("abort", abortStream, { once: true });
+            try {
+                await pipeline(stream, res);
+            } finally {
+                abortController.signal.removeEventListener("abort", abortStream);
+                releaseLease();
+            }
+        } catch (cause) {
+            releaseLease();
+            if (!res.headersSent && !res.destroyed && !abortController.signal.aborted) {
+                const problem = Problems.fromError(cause)
+                    ?? shareProblem("export-failed", 500, cause instanceof Error ? cause.message : String(cause), {
+                        stage: "share",
+                        retryable: false,
+                    });
+                writeHttpProblem(res, problem);
+            }
+        } finally {
+            res.removeListener("close", onClientClose);
+            releaseLease();
+            await exportDownload?.close().catch(() => undefined);
+        }
+    }
+}

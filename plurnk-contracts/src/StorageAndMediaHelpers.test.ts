@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { mkdtempSync, rmSync } from "node:fs";
+import { createReadStream, mkdtempSync, rmSync } from "node:fs";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createGzip } from "node:zlib";
+import { Readable } from "node:stream";
 import test from "node:test";
 import {
     buildMcpResourceUri,
@@ -18,7 +21,12 @@ import {
     resourcePath,
     stripMimetypeParameters,
 } from "./index.ts";
-import { createUnixSocketFetch, parseUnixSocketUrl } from "./ApplicationPort.ts";
+import {
+    createUnixSocketFetch,
+    extractTarGzStream,
+    packTarGzDirectory,
+    parseUnixSocketUrl,
+} from "./ApplicationPort.ts";
 
 test("{§client-diagnostics} formatBytes, parseStorageSummary, formatStorageStatusReport, and formatStorageReclaimReport format IEC storage telemetry", () => {
     assert.equal(formatBytes(-5), "0 B");
@@ -186,5 +194,50 @@ test("{§http-admission} createUnixSocketFetch streams SSE/chunked bodies, handl
     } finally {
         await new Promise<void>((resolve) => server.close(() => resolve()));
         rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test("{§http-admission} packTarGzDirectory and extractTarGzStream round-trip nested UTF-8/PAX paths and reject directory traversal", async () => {
+    const sandbox = mkdtempSync(join(tmpdir(), "plurnk-tar-"));
+    const srcDir = join(sandbox, "src");
+    const archivePath = join(sandbox, "digest.tar.gz");
+    const outDir = join(sandbox, "out");
+    try {
+        const deepDir = join(srcDir, "sessions", "01-cafe-☕-" + "x".repeat(120));
+        await mkdir(deepDir, { recursive: true });
+        await writeFile(join(srcDir, "README.md"), "# Digest\nHello world\n", "utf8");
+        await writeFile(join(srcDir, "empty.txt"), "", "utf8");
+        const multiBlock = "line-content-0123456789\n".repeat(150);
+        await writeFile(join(deepDir, "packet.md"), multiBlock, "utf8");
+
+        await packTarGzDirectory(srcDir, archivePath);
+        const extracted = await extractTarGzStream(createReadStream(archivePath), outDir);
+        assert.equal(extracted.files, 3);
+        assert.equal(await readFile(join(outDir, "README.md"), "utf8"), "# Digest\nHello world\n");
+        assert.equal(await readFile(join(outDir, "empty.txt"), "utf8"), "");
+        assert.equal(
+            await readFile(join(outDir, "sessions", "01-cafe-☕-" + "x".repeat(120), "packet.md"), "utf8"),
+            multiBlock,
+        );
+
+        // Craft a malicious ../escape.txt USTAR header and verify extractTarGzStream rejects it
+        const badHeader = Buffer.alloc(512, 0);
+        badHeader.write("../escape.txt", 0, 13, "utf8");
+        badHeader.write("0000644\0", 100, 8, "ascii");
+        badHeader.write("0000000\0", 108, 8, "ascii");
+        badHeader.write("0000000\0", 116, 8, "ascii");
+        badHeader.write("00000000001\0", 124, 12, "ascii");
+        badHeader.write("00000000000\0", 136, 12, "ascii");
+        badHeader.write("0", 156, 1, "ascii");
+        badHeader.write("ustar\0", 257, 6, "ascii");
+        badHeader.write("00", 263, 2, "ascii");
+        badHeader.fill(0x20, 148, 156);
+        let sum = 0;
+        for (let i = 0; i < 512; i += 1) sum += badHeader[i];
+        badHeader.write(sum.toString(8).padStart(6, "0") + "\0 ", 148, 8, "ascii");
+        const badStream = Readable.from([Buffer.concat([badHeader, Buffer.alloc(1536, 0)])]).pipe(createGzip());
+        await assert.rejects(extractTarGzStream(badStream, join(sandbox, "safe")), /escapes target directory/u);
+    } finally {
+        rmSync(sandbox, { recursive: true, force: true });
     }
 });

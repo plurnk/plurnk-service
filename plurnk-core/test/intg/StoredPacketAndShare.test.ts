@@ -6,6 +6,8 @@ import SchemeRegistry from "../../src/core/SchemeRegistry.ts";
 import Turn from "../../src/core/Turn.ts";
 import StoredPacket from "../../src/core/StoredPacket.ts";
 import Daemon from "../../src/server/Daemon.ts";
+import HttpListener from "../../src/server/HttpListener.ts";
+import { extractTarGzStream } from "@plurnk/plurnk-contracts/port";
 import { mkdtemp, readFile, rm, access, mkdir, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { ModelProvider, Mock } from "@plurnk/plurnk-providers";
@@ -650,6 +652,147 @@ test("{§share}: workspace.share writes the workspace's share from the daemon's 
     const problem = (refused.result as { status: number; problem: { detail: string } });
     assert.equal(problem.status, 400);
     assert.equal(problem.problem.detail, "workspace.share requires an absolute folder.");
+});
+
+test("{§share} {§http-host} {§storage-quota}: GET /share streams sqlite and digest-tar exports (even under 507 quota), enforces auth and query invariants, and workspace.share enforces confinement and 507 admission", { timeout: 30_000 }, async (t) => {
+    const root = await mkdtemp(join(tmpdir(), "plurnk-http-share-"));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const dbPath = join(root, "plurnk.db");
+    const permittedBase = join(root, "permitted");
+    await mkdir(permittedBase, { recursive: true });
+
+    const saved = new Map<string, string | undefined>();
+    const setEnv = (k: string, v: string | undefined): void => {
+        if (!saved.has(k)) saved.set(k, process.env[k]);
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+    };
+    t.after(() => {
+        for (const [k, v] of saved) {
+            if (v === undefined) delete process.env[k];
+            else process.env[k] = v;
+        }
+    });
+
+    const db = await openMigrated(dbPath);
+    const listener = await HttpListener.bind({ host: "127.0.0.1", port: 0 });
+    const daemon = new Daemon({
+        db,
+        dbPath,
+        http: listener,
+        provider: new Mock({ contextWindow: 8192, responses: [] }),
+    });
+    daemon.credentials.publish({
+        issuer: () => "https://auth.example.test",
+        verify: async (token) => {
+            if (token === "valid-share-token") return { subject: "operator-1" };
+            throw new Error("invalid token");
+        },
+    });
+    t.after(async () => {
+        await daemon.stop();
+        await listener.close();
+        await db.close();
+    });
+    await daemon.start();
+
+    const wsAlpha = await daemon.createWorkspace({ name: "alpha-share" });
+    await daemon.createWorkspace({ name: "beta-other" });
+
+    const addr = listener.httpAddress();
+    const baseUrl = `http://${addr.host}:${addr.port}`;
+
+    // 1. Auth enforcement: 401 without token, 200 with Authorization header or ?access_token=
+    const unauth = await fetch(`${baseUrl}/share`);
+    assert.equal(unauth.status, 401);
+
+    const badMethod = await fetch(`${baseUrl}/share`, {
+        method: "POST",
+        headers: { Authorization: "Bearer valid-share-token" },
+    });
+    assert.equal(badMethod.status, 405);
+
+    // 2. Reject format=sqlite combined with workspaceId / workspace
+    const badCombo = await fetch(`${baseUrl}/share?workspaceId=${wsAlpha.workspaceId}&format=sqlite`, {
+        headers: { Authorization: "Bearer valid-share-token" },
+    });
+    assert.equal(badCombo.status, 400);
+    const badComboBody = (await badCombo.json()) as { type: string };
+    assert.match(badComboBody.type, /query-invalid$/u);
+
+    // 3. Whole-DB sqlite export (`GET /share` default) + HEAD /share
+    const headSqlite = await fetch(`${baseUrl}/share?access_token=valid-share-token`, { method: "HEAD" });
+    assert.equal(headSqlite.status, 200);
+    assert.equal(headSqlite.headers.get("content-type"), "application/vnd.sqlite3");
+    assert.equal(headSqlite.headers.get("x-plurnk-share-data"), "unredacted");
+    assert.ok(Number(headSqlite.headers.get("content-length") ?? "0") > 0);
+
+    const sqliteRes = await fetch(`${baseUrl}/share`, {
+        headers: { Authorization: "Bearer valid-share-token" },
+    });
+    assert.equal(sqliteRes.status, 200);
+    assert.match(sqliteRes.headers.get("content-disposition") ?? "", /^attachment; filename="plurnk-.*\.db"$/u);
+    const sqliteCopyPath = join(root, "downloaded.db");
+    await writeFile(sqliteCopyPath, Buffer.from(await sqliteRes.arrayBuffer()));
+    const verifyDigestDir = join(root, "from-downloaded-db");
+    await Share.write({
+        openEvidence: EvidenceReader.open,
+        dbPath: sqliteCopyPath,
+        folder: verifyDigestDir,
+    });
+    const wholeDigest = JSON.parse(await readFile(join(verifyDigestDir, "digest.json"), "utf8")) as {
+        workspaces: Array<{ name: string }>;
+    };
+    assert.deepEqual(
+        wholeDigest.workspaces.map((w) => w.name).toSorted(),
+        ["alpha-share", "beta-other"],
+    );
+
+    // 4. Workspace-scoped digest-tar export (`?workspace=alpha-share` defaults to digest-tar), even when 507 quota is exceeded!
+    setEnv("PLURNK_SERVICE_STORAGE_QUOTA_SCOPE", "state");
+    setEnv("PLURNK_SERVICE_STORAGE_QUOTA_BYTES", "1");
+
+    const wsTarRes = await fetch(`${baseUrl}/share?workspace=alpha-share&access_token=valid-share-token`);
+    assert.equal(wsTarRes.status, 200);
+    assert.equal(wsTarRes.headers.get("content-type"), "application/gzip");
+    assert.match(
+        wsTarRes.headers.get("content-disposition") ?? "",
+        /^attachment; filename="plurnk-share-alpha-share-.*\.tar\.gz"$/u,
+    );
+    const extractedWsDir = join(root, "extracted-alpha");
+    await extractTarGzStream(wsTarRes.body!, extractedWsDir);
+    const scopedDigest = JSON.parse(await readFile(join(extractedWsDir, "digest.json"), "utf8")) as {
+        workspaces: Array<{ name: string }>;
+    };
+    assert.deepEqual(scopedDigest.workspaces.map((w) => w.name), ["alpha-share"]);
+
+    // 5. Server-side workspace.share enforces 507 quota admission and ProjectRootPolicy confinement
+    await assert.rejects(
+        daemon.shareWorkspace({ workspaceId: wsAlpha.workspaceId, folder: join(permittedBase, "blocked-by-quota") }),
+        (err: { result?: { status?: number } }) => err?.result?.status === 507,
+    );
+
+    setEnv("PLURNK_SERVICE_STORAGE_QUOTA_BYTES", "-1");
+    setEnv("PLURNK_SERVICE_PROJECT_ROOT_BASE", permittedBase);
+
+    await assert.rejects(
+        daemon.shareWorkspace({ workspaceId: wsAlpha.workspaceId, folder: join(root, "outside-permitted") }),
+        (err: { result?: { status?: number; problem?: { type?: string } } }) =>
+            err?.result?.status === 403 && Boolean(err?.result?.problem?.type?.endsWith("/share-folder-confined")),
+    );
+
+    const insideAllowed = await daemon.shareWorkspace({
+        workspaceId: wsAlpha.workspaceId,
+        folder: join(permittedBase, "allowed-share"),
+    });
+    assert.ok(existsSync(join(insideAllowed.folder, "digest.json")));
+
+    setEnv("PLURNK_SERVICE_PROJECT_ROOT_BASE", "none");
+    await assert.rejects(
+        daemon.shareWorkspace({ workspaceId: wsAlpha.workspaceId, folder: join(permittedBase, "headless-forbidden") }),
+        (err: { result?: { status?: number; problem?: { type?: string } } }) =>
+            err?.result?.status === 403 && Boolean(err?.result?.problem?.type?.endsWith("/share-folder-forbidden")),
+    );
 });
 });
 

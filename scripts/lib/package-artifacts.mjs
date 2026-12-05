@@ -17,6 +17,7 @@ const projections = new Map([
     ["plurnk-core", {
         required: [
             "dist/core/content_weight.js",
+            "dist/server/share-worker.js",
             // {§startup-admission} — the candidate driver loads the pinned runtime's launcher by exact path.
             "dist/launch/Launch.js",
             "dist/evidence/EvidenceReader.js",
