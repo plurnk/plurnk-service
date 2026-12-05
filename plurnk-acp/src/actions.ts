@@ -1579,15 +1579,44 @@ export const handlePlurnkAction = async (
         );
     }
 
+    const actionParams = (() => {
+        if (registered.scope === "daemon" || !isRecord(registered.inputSchema)) {
+            return params;
+        }
+        const schemaDeclares = (prop: string): boolean => {
+            if (isRecord(registered.inputSchema.properties) && Object.hasOwn(registered.inputSchema.properties, prop)) {
+                return true;
+            }
+            for (const branchKey of ["oneOf", "anyOf"] as const) {
+                const branches = registered.inputSchema[branchKey];
+                if (!Array.isArray(branches)) continue;
+                for (const branch of branches) {
+                    if (isRecord(branch) && isRecord(branch.properties) && Object.hasOwn(branch.properties, prop)) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        };
+        const cleaned: Record<string, unknown> = {};
+        for (const [key, value] of Object.entries(params)) {
+            if (Object.hasOwn(TARGET_PROPS, key) && !schemaDeclares(key)) {
+                continue;
+            }
+            cleaned[key] = value;
+        }
+        return cleaned;
+    })();
+
     if (isRecord(registered.inputSchema)) {
-        const validation = Validator.validateJsonSchemaInstance(registered.inputSchema, params);
+        const validation = Validator.validateJsonSchemaInstance(registered.inputSchema, actionParams);
         if (!validation.valid) {
             throw new RequestError(-32602, formatParameterRejection(kind, validation.errors));
         }
     }
 
     if (registered.scope === "daemon") {
-        const actionResult = await seam.invokeModuleAction(kind, params, { scope: "daemon" });
+        const actionResult = await seam.invokeModuleAction(kind, actionParams, { scope: "daemon" });
         if (peer !== undefined && peer.client !== null) {
             const elicitationSessionId = sessionHint ?? [...peer.sessions.values()][0]?.acpSessionId;
             if (
@@ -1657,12 +1686,12 @@ export const handlePlurnkAction = async (
     const prevCommandsGen = callbacks?.getCommandsGeneration?.(target.workspaceId);
     const actionResult =
         registered.scope === "session"
-            ? await seam.invokeModuleAction(kind, params, {
+            ? await seam.invokeModuleAction(kind, actionParams, {
                   scope: "session",
                   workspaceId: target.workspaceId,
                   sessionId: target.sessionId,
               })
-            : await seam.invokeModuleAction(kind, params, {
+            : await seam.invokeModuleAction(kind, actionParams, {
                   scope: "workspace",
                   workspaceId: target.workspaceId,
               });

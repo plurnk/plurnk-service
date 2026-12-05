@@ -70,6 +70,14 @@
         "@plurnk/plurnk-modules": "^5.0.0",
         "@plurnk/plurnk-schemes": "^4.0.0"
     },
+    "peerDependenciesMeta": {
+        "@plurnk/plurnk-modules": {
+            "optional": true
+        },
+        "@plurnk/plurnk-schemes": {
+            "optional": true
+        }
+    },
     "publishConfig": {
         "access": "public"
     },
