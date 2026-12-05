@@ -15,6 +15,7 @@ import MutationEffects from "./MutationEffects.ts";
 import PatternEdits from "../content/pattern-edits.ts";
 import PatternSelection from "./PatternSelection.ts";
 import type ResourceSelector from "./ResourceSelector.ts";
+import { unregisteredSchemeRecovery } from "./unregistered-scheme.ts";
 
 // {§op-methods-op-dispatch}: one resolved EDIT target owns one effect and one proposal.
 export default class EditMutations {
@@ -299,9 +300,13 @@ export default class EditMutations {
         const handler = this.#schemes.get(schemeName, ctx.workspaceId);
         const manifest = this.#schemes.manifestAt(schemeName, statement.target, ctx.workspaceId);
         if (handler === undefined || manifest === undefined) {
-            return MutationEffects.failure("operation-not-implemented", 501,
-                `Scheme '${schemeName}' does not implement edit.`, {},
-                { scheme: schemeName, operation: "edit", retryable: false });
+            return MutationEffects.failure("scheme-not-found", 501,
+                `Scheme '${schemeName}' is not registered.`, {},
+                {
+                    scheme: schemeName,
+                    recovery: unregisteredSchemeRecovery(this.#schemes.list(ctx.workspaceId)),
+                    retryable: false,
+                });
         }
         if (statement.headers !== null && schemeName !== "http" && schemeName !== "https" && schemeName !== "ws" && schemeName !== "wss") {
             return MutationEffects.failure("headers-unsupported", 400,

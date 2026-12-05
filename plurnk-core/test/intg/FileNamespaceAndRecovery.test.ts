@@ -926,13 +926,27 @@ test("{§log-history-projection} a log miss beside real rows names them", async 
     assert.equal((await dispatch("await plurnk.read({\"path\":\"log:///1/1/99/note\"});")).problem.recovery, "Turn 1/1's note rows are `log:///1/1/16/note`, `log:///1/1/17/note`.");
 });
 
-test("{§operation-results} {§diagnostic-observation} an unregistered scheme names what is registered, whatever its authority", async (t) => {
+test("{§operation-results} {§diagnostic-observation} an unregistered scheme names what is registered across every verb", async (t) => {
     const { dispatch } = await runtime(t);
-    const executorAuthority = await dispatch("await plurnk.read({\"path\":\"tool://sh/run\"});");
-    assert.equal(executorAuthority.status, 501);
-    assert.equal(executorAuthority.problem.detail, "Scheme 'tool' is not registered.");
-    const listed = await dispatch("await plurnk.read({\"path\":\"nosuch://x/y\"});");
-    for (const refused of [executorAuthority, listed]) assert.match(refused.problem.recovery ?? "", /^Registered schemes: .*\bfile\b.*\blog\b.*\.$/u);
+    assert.equal((await dispatch("await plurnk.edit({\"path\":\"workspace:///seed.txt\",\"content\":\"seed\"});")).status, 201);
+    const cases: ReadonlyArray<{ readonly label: string; readonly stmt: string; readonly scheme: string }> = [
+        { label: "read executor authority", stmt: "await plurnk.read({\"path\":\"tool://sh/run\"});", scheme: "tool" },
+        { label: "read", stmt: "await plurnk.read({\"path\":\"nosuch://x/y\"});", scheme: "nosuch" },
+        { label: "find", stmt: "await plurnk.find({\"path\":\"nosuch://x/*\"});", scheme: "nosuch" },
+        { label: "edit", stmt: "await plurnk.edit({\"path\":\"project://greet.sh\",\"content\":\"#!/bin/sh\\n\"});", scheme: "project" },
+        { label: "copy source", stmt: "await plurnk.copy({\"from\":\"nosuch://x/y\",\"to\":\"workspace:///out.txt\"});", scheme: "nosuch" },
+        { label: "copy destination", stmt: "await plurnk.copy({\"from\":\"workspace:///seed.txt\",\"to\":\"nosuch://x/y\"});", scheme: "nosuch" },
+        { label: "move source", stmt: "await plurnk.move({\"from\":\"nosuch://x/y\",\"to\":\"workspace:///out.txt\"});", scheme: "nosuch" },
+        { label: "move destination", stmt: "await plurnk.move({\"from\":\"workspace:///seed.txt\",\"to\":\"nosuch://x/y\"});", scheme: "nosuch" },
+        { label: "kill", stmt: "await plurnk.kill({\"path\":\"nosuch://x/y\"});", scheme: "nosuch" },
+    ];
+    for (const { label, stmt, scheme } of cases) {
+        const refused = await dispatch(stmt);
+        assert.equal(refused.status, 501, label);
+        assert.equal(refused.problem.type, "https://problems.plurnk.xyz/engine/dispatcher/scheme-not-found", label);
+        assert.equal(refused.problem.detail, `Scheme '${scheme}' is not registered.`, label);
+        assert.match(refused.problem.recovery ?? "", /^Registered schemes: .*\bfile\b.*\blog\b.*\.$/u, label);
+    }
 });
 
 test("{§find-result-projection} {§diagnostic-observation} a full-text query FTS5 refuses carries FTS5's message and the dialect's form", async (t) => {
