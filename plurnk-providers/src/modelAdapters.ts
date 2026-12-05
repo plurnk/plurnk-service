@@ -191,6 +191,36 @@ const bedrockReadinessCauses = (
         ])];
 };
 
+const vertexReadinessCauses = (
+    provider: string,
+    env: NodeJS.ProcessEnv,
+): ModelReadinessCause[] => {
+    const configured = env[`PLURNK_PROVIDERS_PROVIDER_${envPrefix(provider)}_API_KEY_ENV`];
+    if (configured !== undefined && configured.length > 0) {
+        const keyName = singleCredentialName(provider, configured);
+        return isSet(env, keyName) ? [] : [missingCause("credential", [[keyName]])];
+    }
+    if (isSet(env, "GOOGLE_CLOUD_API_KEY")) return [];
+    const adc = isSet(env, "GOOGLE_APPLICATION_CREDENTIALS");
+    const project = isSet(env, "GOOGLE_VERTEX_PROJECT") || isSet(env, "GOOGLE_CLOUD_PROJECT") || isSet(env, "GCLOUD_PROJECT");
+    const location = isSet(env, "GOOGLE_VERTEX_LOCATION") || isSet(env, "GOOGLE_CLOUD_LOCATION");
+    if (adc) {
+        const causes: ModelReadinessCause[] = [];
+        if (!project) {
+            causes.push(missingCause("configuration", [["GOOGLE_VERTEX_PROJECT"], ["GOOGLE_CLOUD_PROJECT"], ["GCLOUD_PROJECT"]]));
+        }
+        if (!location) {
+            causes.push(missingCause("configuration", [["GOOGLE_VERTEX_LOCATION"], ["GOOGLE_CLOUD_LOCATION"]]));
+        }
+        return causes;
+    }
+    return [missingCause("credential", [
+        ["GOOGLE_CLOUD_API_KEY"],
+        ["GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_VERTEX_PROJECT", "GOOGLE_VERTEX_LOCATION"],
+        ["GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION"],
+    ])];
+};
+
 export const providerCredentialSpecs = (
     provider: string,
     env: NodeJS.ProcessEnv = process.env,
@@ -204,6 +234,15 @@ export const providerCredentialSpecs = (
     if (catalog.adapter === "amazon-bedrock") {
         return {
             credentialKeys: ["AWS_BEARER_TOKEN_BEDROCK", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_REGION"],
+            baseUrlKey,
+        };
+    }
+    if (catalog.adapter === "google-vertex") {
+        const configured = env[`PLURNK_PROVIDERS_PROVIDER_${prefix}_API_KEY_ENV`];
+        return {
+            credentialKeys: configured !== undefined && configured.length > 0
+                ? [singleCredentialName(provider, configured)]
+                : ["GOOGLE_CLOUD_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_VERTEX_PROJECT", "GOOGLE_VERTEX_LOCATION"],
             baseUrlKey,
         };
     }
@@ -232,6 +271,8 @@ export const providerReadiness = (
 
     if (catalog.adapter === "amazon-bedrock") {
         causes.push(...bedrockReadinessCauses(env, rawUrl !== undefined));
+    } else if (catalog.adapter === "google-vertex") {
+        causes.push(...vertexReadinessCauses(provider, env));
     } else {
         const candidates = credentialCandidates(provider, env, catalog);
         const credentialRequired = !isCompatibleAdapter(catalog.adapter) || candidates.length > 0;
@@ -615,6 +656,30 @@ const modelFromAdapter = (
                 requestControls: { namespace: "google", serviceTier: true, logprobs: false },
                 catalog,
             };
+        case "google-vertex": {
+            const configured = env[`PLURNK_PROVIDERS_PROVIDER_${envPrefix(provider)}_API_KEY_ENV`];
+            const apiKey = configured !== undefined && configured.length > 0
+                ? requireApiKey(provider, env, catalog)
+                : (isSet(env, "GOOGLE_CLOUD_API_KEY") ? env.GOOGLE_CLOUD_API_KEY : undefined);
+            return {
+                providerModel: {
+                    id: model,
+                    name: model,
+                    api: "google-vertex",
+                    provider: "google-vertex",
+                    baseUrl: (url ?? "https://{location}-aiplatform.googleapis.com").replace(/\/+$/, ""),
+                    reasoning: true,
+                    input: ["text", "image"],
+                    cost: ZERO_COST,
+                    contextWindow: 128_000,
+                    maxTokens: 16_384,
+                    ...(apiKey === undefined ? {} : { apiKey }),
+                    env: { ...env },
+                },
+                requestControls: { namespace: "google", serviceTier: true, logprobs: false },
+                catalog,
+            };
+        }
         case "anthropic":
             return {
                 providerModel: {
@@ -670,6 +735,7 @@ const modelFromAdapter = (
                         ? {}
                         : { Authorization: `Bearer ${key}` },
                 },
+                ...(normalizeCost === undefined ? {} : { normalizeCost }),
                 catalog,
             };
         }

@@ -17,4 +17,4 @@
 | `lookupProvider(provider)` | Returns `ProviderInfo` (`{ id, name, adapter, env, api? }`) or `null` (`ollama` is the built-in local rail; `ollama-cloud` is the cataloged cloud provider). |
 | `listProviders()` / `listCatalogProviders()` | Returns sorted `ProviderInfo` records for all cataloged providers, or only providers with at least one model row. |
 | `queryCatalog(query)` | Indexed SQLite filtering, case-insensitive substring search across selector/provider name/model name, binary selector ordering, and `LIMIT`/`OFFSET` pagination without materializing the full catalog in heap. |
-| `providerCredentialEnvNames()` | Returns secret credential environment variable names across cataloged providers, excluding non-secret coordinate variables (`AWS_REGION`, `AWS_DEFAULT_REGION`, `CLOUDFLARE_ACCOUNT_ID`). |
+| `providerCredentialEnvNames()` | Returns secret credential environment variable names across cataloged providers, excluding non-secret coordinate variables (`AWS_REGION`, `AWS_DEFAULT_REGION`, `CLOUDFLARE_ACCOUNT_ID`, `GOOGLE_VERTEX_PROJECT`, `GOOGLE_VERTEX_LOCATION`). |

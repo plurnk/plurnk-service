@@ -52,10 +52,12 @@ test("{§model-catalog-projection} lookup: route-specific reasoning controls sur
 test("{§model-catalog-projection} the segment IS the Models.dev id", () => {
     const snap = catalogSnapshot();
     const first = (id: string) => Object.keys(snap[id])[0];
-    for (const id of ["togetherai", "fireworks-ai", "cloudflare-workers-ai", "moonshotai", "alibaba", "zai", "tencent-tokenhub", "amazon-bedrock"]) {
+    for (const id of ["togetherai", "fireworks-ai", "cloudflare-workers-ai", "moonshotai", "alibaba", "zai", "tencent-tokenhub", "amazon-bedrock", "google-vertex"]) {
         assert.ok(id in snap, `${id} missing from snapshot`);
         assert.equal(lookup(id, first(id))?.contextWindow, snap[id][first(id)].contextWindow, id);
     }
+    assert.equal(lookupProvider("google-vertex")?.adapter, "google-vertex");
+    assert.ok(Object.keys(snap["google-vertex"]).every((modelId) => !modelId.startsWith("claude-")), "google-vertex excludes non-Gemini Model Garden overrides");
     // `ollama` names the built-in local rail, which has no catalog id; the cloud catalog is ollama-cloud.
     assert.equal(lookupProvider("ollama"), null);
     assert.notEqual(lookupProvider("ollama-cloud"), null);
@@ -101,8 +103,11 @@ test("{§model-catalog-projection} provider credential names exclude non-secret 
     const names = providerCredentialEnvNames();
     assert.ok(names.includes("OPENAI_API_KEY"));
     assert.ok(names.includes("AWS_SECRET_ACCESS_KEY"));
+    assert.ok(names.includes("GOOGLE_APPLICATION_CREDENTIALS"));
     assert.equal(names.includes("AWS_REGION"), false);
     assert.equal(names.includes("CLOUDFLARE_ACCOUNT_ID"), false);
+    assert.equal(names.includes("GOOGLE_VERTEX_PROJECT"), false);
+    assert.equal(names.includes("GOOGLE_VERTEX_LOCATION"), false);
 });
 
 test("{§model-catalog-projection} catalogSnapshot: every vendored provider has models with usable context", () => {

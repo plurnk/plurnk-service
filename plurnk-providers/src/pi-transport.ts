@@ -5,6 +5,7 @@ import type { AssistantMessage, AssistantMessageEventStream, Model } from "@eare
 import type { stream as AnthropicStream } from "@earendil-works/pi-ai/api/anthropic-messages";
 import type { stream as BedrockStream } from "@earendil-works/pi-ai/api/bedrock-converse-stream";
 import type { stream as GoogleStream } from "@earendil-works/pi-ai/api/google-generative-ai";
+import type { stream as GoogleVertexStream } from "@earendil-works/pi-ai/api/google-vertex";
 import type { stream as OpenAICompletionsStream } from "@earendil-works/pi-ai/api/openai-completions";
 import type { stream as OpenAIResponsesStream } from "@earendil-works/pi-ai/api/openai-responses";
 import { estimateMessageTokens } from "@earendil-works/pi-ai/utils/estimate";
@@ -42,6 +43,7 @@ export { formatCacheAffinityValue, toOpenAIChatMessages, type PiTransportStreamR
 let anthropicStreamPromise: Promise<typeof AnthropicStream> | undefined;
 let bedrockStreamPromise: Promise<typeof BedrockStream> | undefined;
 let googleStreamPromise: Promise<typeof GoogleStream> | undefined;
+let googleVertexStreamPromise: Promise<typeof GoogleVertexStream> | undefined;
 let openAICompletionsStreamPromise: Promise<typeof OpenAICompletionsStream> | undefined;
 let openAIResponsesStreamPromise: Promise<typeof OpenAIResponsesStream> | undefined;
 
@@ -62,6 +64,12 @@ const loadGoogleStream = (): Promise<typeof GoogleStream> => {
         .then((mod) => mod.stream)
         .catch((cause) => { googleStreamPromise = undefined; throw cause; });
     return googleStreamPromise;
+};
+const loadGoogleVertexStream = (): Promise<typeof GoogleVertexStream> => {
+    googleVertexStreamPromise ??= import("@earendil-works/pi-ai/api/google-vertex")
+        .then((mod) => mod.stream)
+        .catch((cause) => { googleVertexStreamPromise = undefined; throw cause; });
+    return googleVertexStreamPromise;
 };
 const loadOpenAICompletionsStream = (): Promise<typeof OpenAICompletionsStream> => {
     openAICompletionsStreamPromise ??= import("@earendil-works/pi-ai/api/openai-completions")
@@ -316,6 +324,46 @@ export const executePiTransportStream = async (opts: PiTransportOptions): Promis
         capture,
     });
 
+    const resolveGoogleThinking = () => {
+        const googleLevels = ["HIGH", "MEDIUM", "LOW", "MINIMAL"] as const;
+        const baseLevel: typeof googleLevels[number] = reasoning === "minimal"
+            ? "MINIMAL"
+            : reasoning === "low"
+                ? "LOW"
+                : reasoning === "medium"
+                    ? "MEDIUM"
+                    : "HIGH";
+        const steppedIndex = Math.min(
+            googleLevels.length - 1,
+            googleLevels.indexOf(baseLevel) + reasoningStepDown,
+        );
+        const googleLevel = googleLevels[steppedIndex];
+        const rawBudget = nativeReasoningBudget ?? capacity.reasoningBudget;
+        const reservedVisible = capacity.outputFloor !== null
+            && maxTokens !== undefined
+            && maxTokens > capacity.outputFloor
+            ? capacity.outputFloor
+            : 1;
+        const maxThinkingBudget = maxTokens !== undefined
+            ? Math.max(1, maxTokens - reservedVisible)
+            : null;
+        const boundedBudget = rawBudget === null
+            ? null
+            : maxThinkingBudget === null
+                ? rawBudget
+                : Math.min(rawBudget, maxThinkingBudget);
+        const steppedBudget = boundedBudget === null
+            ? null
+            : Math.max(1, Math.floor(boundedBudget / 2 ** reasoningStepDown));
+        return reasoning === "none"
+            ? { enabled: false }
+            : steppedBudget !== null
+                ? { enabled: true, budgetTokens: steppedBudget }
+                : reasoning !== "provider-default"
+                    ? { enabled: true, level: googleLevel }
+                    : undefined;
+    };
+
     let googleFetchRouteId: string | undefined;
     const startStream = async (): Promise<AssistantMessageEventStream> => {
         switch (effectiveModel.api) {
@@ -419,43 +467,7 @@ export const executePiTransportStream = async (opts: PiTransportOptions): Promis
                     globalThis.fetch = googleScopedFetch;
                 }
                 activeGoogleFetchRoutes.set(googleFetchRouteId, customFetch);
-                const googleLevels = ["HIGH", "MEDIUM", "LOW", "MINIMAL"] as const;
-                const baseLevel: typeof googleLevels[number] = reasoning === "minimal"
-                    ? "MINIMAL"
-                    : reasoning === "low"
-                        ? "LOW"
-                        : reasoning === "medium"
-                            ? "MEDIUM"
-                            : "HIGH";
-                const steppedIndex = Math.min(
-                    googleLevels.length - 1,
-                    googleLevels.indexOf(baseLevel) + reasoningStepDown,
-                );
-                const googleLevel = googleLevels[steppedIndex];
-                const rawBudget = nativeReasoningBudget ?? capacity.reasoningBudget;
-                const reservedVisible = capacity.outputFloor !== null
-                    && maxTokens !== undefined
-                    && maxTokens > capacity.outputFloor
-                    ? capacity.outputFloor
-                    : 1;
-                const maxThinkingBudget = maxTokens !== undefined
-                    ? Math.max(1, maxTokens - reservedVisible)
-                    : null;
-                const boundedBudget = rawBudget === null
-                    ? null
-                    : maxThinkingBudget === null
-                        ? rawBudget
-                        : Math.min(rawBudget, maxThinkingBudget);
-                const steppedBudget = boundedBudget === null
-                    ? null
-                    : Math.max(1, Math.floor(boundedBudget / 2 ** reasoningStepDown));
-                const googleThinking = reasoning === "none"
-                    ? { enabled: false }
-                    : steppedBudget !== null
-                        ? { enabled: true, budgetTokens: steppedBudget }
-                        : reasoning !== "provider-default"
-                            ? { enabled: true, level: googleLevel }
-                            : undefined;
+                const googleThinking = resolveGoogleThinking();
                 return streamGoogleGenerativeAi(buildPiModel("google-generative-ai"), context, {
                     ...commonOptions,
                     headers: {
@@ -463,6 +475,28 @@ export const executePiTransportStream = async (opts: PiTransportOptions): Promis
                         [GOOGLE_FETCH_ROUTE_HEADER]: googleFetchRouteId,
                     },
                     ...(effectiveModel.apiKey === undefined ? {} : { apiKey: effectiveModel.apiKey }),
+                    ...(googleThinking === undefined ? {} : { thinking: googleThinking }),
+                    onPayload,
+                });
+            }
+            case "google-vertex": {
+                const streamGoogleVertex = await loadGoogleVertexStream();
+                syncAmbientHttp();
+                const googleThinking = resolveGoogleThinking();
+                const vertexEnv = effectiveModel.env === undefined
+                    ? undefined
+                    : Object.fromEntries(
+                        Object.entries(effectiveModel.env).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
+                    );
+                const project = vertexEnv?.GOOGLE_VERTEX_PROJECT ?? vertexEnv?.GOOGLE_CLOUD_PROJECT ?? vertexEnv?.GCLOUD_PROJECT;
+                const location = vertexEnv?.GOOGLE_VERTEX_LOCATION ?? vertexEnv?.GOOGLE_CLOUD_LOCATION;
+                return streamGoogleVertex(buildPiModel("google-vertex"), context, {
+                    ...commonOptions,
+                    fetch: customFetch,
+                    ...(effectiveModel.apiKey === undefined ? {} : { apiKey: effectiveModel.apiKey }),
+                    ...(project === undefined || project.length === 0 ? {} : { project }),
+                    ...(location === undefined || location.length === 0 ? {} : { location }),
+                    ...(vertexEnv === undefined ? {} : { env: vertexEnv }),
                     ...(googleThinking === undefined ? {} : { thinking: googleThinking }),
                     onPayload,
                 });
