@@ -5,6 +5,7 @@ import { addDecimals, estimateProviderCost, providerCostUsd, resolveProviderCost
 import { aggregateProviderAccounting, providerCostNormalizer } from "./accounting.ts";
 import { calculateCostUsdDecimal, normalizeUsage, UsageDetailError } from "./usage.ts";
 import { createProviderModel } from "./modelAdapters.ts";
+import { collectChunkForensics, toUsageFromPiMessage } from "./stream-forensics.ts";
 import { ProviderError } from "./errors.ts";
 import { type ProviderUsage } from "./types.ts";
 
@@ -670,5 +671,196 @@ test("{§provider-monetary-evidence} real router SDK streamed accounting", async
         });
         assert.equal(probe.calls(), 1);
     });
+});
+
+test("{§provider-monetary-evidence} openai-compatible and llama-server gateways normalize wire cost, estimated_cost, and BYOK charges", () => {
+    for (const adapter of ["openai-compatible", "llama-server"] as const) {
+        const normalizer = providerCostNormalizer(adapter);
+        assert.ok(normalizer !== undefined);
+        assert.deepEqual(normalizer({ usage: { prompt_tokens: 10, completion_tokens: 5, cost: 0.0042 }, response: {} }), {
+            kind: "charged",
+            amount: { amount: "0.0042", currency: "USD" },
+            source: "OpenAI-compatible response usage.cost",
+        });
+        assert.deepEqual(normalizer({ usage: { prompt_tokens: 10, completion_tokens: 5, estimated_cost: 1.5e-5 }, response: {} }), {
+            kind: "estimated",
+            amount: { amount: "0.000015", currency: "USD" },
+            source: "OpenAI-compatible response usage.estimated_cost",
+        });
+        assert.deepEqual(normalizer({
+            usage: { is_byok: true, cost: 0.0001, cost_details: { upstream_inference_cost: 0.0009 } },
+            response: {},
+        }), {
+            kind: "charged",
+            amount: { amount: "0.001", currency: "USD" },
+            source: "OpenRouter response usage.cost + usage.cost_details.upstream_inference_cost (BYOK)",
+        });
+        assert.equal(normalizer({ usage: { prompt_tokens: 10, completion_tokens: 5 }, response: {} }), undefined);
+        assert.equal(normalizer({ usage: { prompt_tokens: 10, completion_tokens: 5, cost: null }, response: {} }), undefined);
+        assert.throws(
+            () => normalizer({ usage: { cost: "0.01" }, response: {} }),
+            /OpenAI-compatible usage\.cost must be numeric/,
+        );
+        assert.throws(
+            () => normalizer({ usage: { estimated_cost: "0.01" }, response: {} }),
+            /OpenAI-compatible usage\.estimated_cost must be numeric/,
+        );
+    }
+});
+
+test("{§provider-monetary-evidence} stream forensics preserve additive cache hits and omitted-zero details across Anthropic, Bedrock, OpenAI Responses, and llama-server", () => {
+    const distinctRates = { input: 3, output: 15, reasoning: 30, cacheRead: 0.3, cacheWrite: 3.75 };
+    const zeroCost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 };
+
+    // 1. Anthropic 0-cache, 0-thinking turn (omitted cache_read_input_tokens / cache_creation_input_tokens / thinking_tokens)
+    const anthZeroForensics = collectChunkForensics([
+        { type: "message_start", message: { id: "msg_z", model: "claude-sonnet-4-5", usage: { input_tokens: 120, output_tokens: 1 } } },
+        { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 30 } },
+    ]);
+    const anthZeroUsage = toUsageFromPiMessage({
+        role: "assistant",
+        api: "anthropic-messages",
+        provider: "anthropic",
+        model: "claude-sonnet-4-5",
+        content: [{ type: "text", text: "ok" }],
+        usage: { input: 120, output: 30, cacheRead: 0, cacheWrite: 0, totalTokens: 150, cost: zeroCost },
+        stopReason: "stop",
+        timestamp: 0,
+    }, anthZeroForensics.rawUsage);
+    assert.deepEqual(anthZeroUsage, {
+        inputTokens: 120,
+        outputTokens: 30,
+        totalTokens: 150,
+        inputTokenDetails: { noCacheTokens: 120, cacheReadTokens: 0, cacheWriteTokens: 0 },
+        outputTokenDetails: { textTokens: 30, reasoningTokens: 0 },
+    });
+    assert.equal(calculateCostUsdDecimal(anthZeroUsage, distinctRates), "0.00081");
+
+    // 2. Anthropic additive cache-hit + cache-write + thinking_tokens turn
+    const anthHitForensics = collectChunkForensics([
+        {
+            type: "message_start",
+            message: {
+                id: "msg_h",
+                model: "claude-sonnet-4-5",
+                usage: { input_tokens: 100, cache_read_input_tokens: 500, cache_creation_input_tokens: 200, output_tokens: 1 },
+            },
+        },
+        {
+            type: "message_delta",
+            delta: { stop_reason: "end_turn" },
+            usage: { output_tokens: 50, output_tokens_details: { thinking_tokens: 20 } },
+        },
+    ]);
+    const anthHitUsage = toUsageFromPiMessage({
+        role: "assistant",
+        api: "anthropic-messages",
+        provider: "anthropic",
+        model: "claude-sonnet-4-5",
+        content: [{ type: "thinking", thinking: "hmm" }, { type: "text", text: "ok" }],
+        usage: { input: 100, output: 50, cacheRead: 500, cacheWrite: 200, reasoning: 20, totalTokens: 850, cost: zeroCost },
+        stopReason: "stop",
+        timestamp: 0,
+    }, anthHitForensics.rawUsage);
+    assert.deepEqual(anthHitUsage, {
+        inputTokens: 800,
+        outputTokens: 50,
+        totalTokens: 850,
+        inputTokenDetails: { noCacheTokens: 100, cacheReadTokens: 500, cacheWriteTokens: 200 },
+        outputTokenDetails: { textTokens: 30, reasoningTokens: 20 },
+    });
+    assert.equal(calculateCostUsdDecimal(anthHitUsage, distinctRates), "0.00225");
+
+    // 3. Bedrock ConverseStream additive cache-hit turn (where upstream totalTokens excluded cached tokens)
+    const bedrockForensics = collectChunkForensics([
+        {
+            metadata: {
+                usage: {
+                    inputTokens: 100,
+                    outputTokens: 40,
+                    totalTokens: 140,
+                    cacheReadInputTokens: 400,
+                    cacheWriteInputTokens: 100,
+                },
+            },
+        },
+    ]);
+    const bedrockUsage = toUsageFromPiMessage({
+        role: "assistant",
+        api: "bedrock-converse-stream",
+        provider: "amazon-bedrock",
+        model: "anthropic.claude-sonnet-4-5-v1:0",
+        content: [{ type: "text", text: "ok" }],
+        usage: { input: 100, output: 40, cacheRead: 400, cacheWrite: 100, totalTokens: 140, cost: zeroCost },
+        stopReason: "stop",
+        timestamp: 0,
+    }, bedrockForensics.rawUsage);
+    assert.deepEqual(bedrockUsage, {
+        inputTokens: 600,
+        outputTokens: 40,
+        totalTokens: 640,
+        inputTokenDetails: { noCacheTokens: 100, cacheReadTokens: 400, cacheWriteTokens: 100 },
+        outputTokenDetails: { textTokens: 40, reasoningTokens: 0 },
+    });
+    assert.equal(calculateCostUsdDecimal(bedrockUsage, distinctRates), "0.001395");
+
+    // 4. OpenAI Responses response.completed with 0 cached_tokens and 0 reasoning_tokens
+    const responsesForensics = collectChunkForensics([
+        {
+            type: "response.completed",
+            sequence_number: 4,
+            response: {
+                id: "resp_1",
+                model: "grok-4",
+                usage: {
+                    input_tokens: 200,
+                    input_tokens_details: { cached_tokens: 0 },
+                    output_tokens: 50,
+                    output_tokens_details: { reasoning_tokens: 0 },
+                    total_tokens: 250,
+                },
+            },
+        },
+    ]);
+    assert.equal(responsesForensics.id, "resp_1");
+    assert.deepEqual(responsesForensics.metadata, {});
+    const responsesUsage = toUsageFromPiMessage({
+        role: "assistant",
+        api: "openai-responses",
+        provider: "xai",
+        model: "grok-4",
+        content: [{ type: "text", text: "ok" }],
+        usage: { input: 200, output: 50, cacheRead: 0, cacheWrite: 0, reasoning: 0, totalTokens: 250, cost: zeroCost },
+        stopReason: "stop",
+        timestamp: 0,
+    }, responsesForensics.rawUsage);
+    assert.deepEqual(responsesUsage, {
+        inputTokens: 200,
+        outputTokens: 50,
+        totalTokens: 250,
+        inputTokenDetails: { noCacheTokens: 200, cacheReadTokens: 0, cacheWriteTokens: 0 },
+        outputTokenDetails: { textTokens: 50, reasoningTokens: 0 },
+    });
+    assert.equal(calculateCostUsdDecimal(responsesUsage, distinctRates), "0.00135");
+
+    // 5. llama-server metadata.timings omitting cache_n alongside standard usage
+    const llamaForensics = collectChunkForensics([
+        {
+            id: "cmpl_llama",
+            model: "qwen.gguf",
+            choices: [{ index: 0, delta: { content: "ok" }, finish_reason: "stop" }],
+            usage: { prompt_tokens: 80, completion_tokens: 20, total_tokens: 100 },
+            timings: { prompt_n: 80, predicted_n: 20 },
+        },
+    ]);
+    const llamaUsage = normalizeUsage(llamaForensics.rawUsage);
+    assert.deepEqual(llamaUsage, {
+        inputTokens: 80,
+        outputTokens: 20,
+        totalTokens: 100,
+        inputTokenDetails: { noCacheTokens: 80, cacheReadTokens: 0, cacheWriteTokens: 0 },
+        outputTokenDetails: { textTokens: 20, reasoningTokens: 0 },
+    });
+    assert.equal(calculateCostUsdDecimal(llamaUsage, distinctRates), "0.00054");
 });
 }

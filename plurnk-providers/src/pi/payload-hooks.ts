@@ -239,7 +239,7 @@ export const createPiPayloadHook = (cfg: PayloadHookConfig) => async (payload: u
             mergeConsecutiveUserMessages(params.messages, (text) => ({ type: "text", text }));
         }
         applyAnthropicPayloadAdjustments(params, messages, cacheBreakpoints, userCachePrefixes, resolvedControls.serviceTier);
-    } else if (effectiveModel.api === "google-generative-ai") {
+    } else if (effectiveModel.api === "google-generative-ai" || effectiveModel.api === "google-vertex") {
         const config: Record<string, unknown> = isRecord(params.config) ? { ...params.config } : {};
         if (callKind === "bare") {
             delete config.tools;

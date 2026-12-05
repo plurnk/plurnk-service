@@ -1,6 +1,7 @@
 import { EFFORTS, isRecord, type Effort } from "@plurnk/plurnk-contracts";
 import { outboundFetch } from "@plurnk/plurnk-meta";
 import ModelProvider, { type ReasoningStyle } from "./ModelProvider.ts";
+import { providerCostNormalizer } from "./accounting.ts";
 import { estimateProviderCost } from "./cost.ts";
 import {
     contextWindowFromEnv,
@@ -218,6 +219,7 @@ export const compatibleProviderFromEnv = async (
         reasoningBudget: effort.budget,
         supportedEfforts,
         ...(estimateCost === undefined ? {} : { estimateCost }),
+        normalizeCost: providerCostNormalizer(adapter ?? "openai-compatible"),
         fetchTimeoutMs: timeout,
         operationTimeoutMs: parseTimeoutMs(env.PLURNK_PROVIDERS_OPERATION_TIMEOUT_MS, "PLURNK_PROVIDERS_OPERATION_TIMEOUT_MS", provider),
         effort,

@@ -86,6 +86,96 @@ test("{§provider-configuration}: Bedrock reports its actual alternative authent
     });
 });
 
+test("{§provider-configuration} {§provider-sdk-boundary}: Google Vertex readiness, Express API key streaming, and compatible gateway cost accounting", async (t) => {
+    assert.deepEqual(providerReadiness("google-vertex", {}), {
+        ready: false,
+        causes: [{
+            kind: "credential",
+            alternatives: [
+                ["GOOGLE_CLOUD_API_KEY"],
+                ["GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_VERTEX_PROJECT", "GOOGLE_VERTEX_LOCATION"],
+                ["GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION"],
+            ],
+        }],
+    });
+    assert.deepEqual(providerReadiness("google-vertex", { GOOGLE_CLOUD_API_KEY: "vertex-express-key" }), {
+        ready: true,
+        causes: [],
+    });
+    assert.deepEqual(providerReadiness("google-vertex", { GOOGLE_APPLICATION_CREDENTIALS: "/etc/gcp/sa.json" }), {
+        ready: false,
+        causes: [
+            { kind: "configuration", alternatives: [["GOOGLE_VERTEX_PROJECT"], ["GOOGLE_CLOUD_PROJECT"], ["GCLOUD_PROJECT"]] },
+            { kind: "configuration", alternatives: [["GOOGLE_VERTEX_LOCATION"], ["GOOGLE_CLOUD_LOCATION"]] },
+        ],
+    });
+    assert.deepEqual(providerReadiness("google-vertex", {
+        GOOGLE_APPLICATION_CREDENTIALS: "/etc/gcp/sa.json",
+        GOOGLE_VERTEX_PROJECT: "demo-proj",
+        GOOGLE_VERTEX_LOCATION: "us-central1",
+    }), { ready: true, causes: [] });
+    assert.deepEqual(providerCredentialSpecs("google-vertex", {}), {
+        credentialKeys: ["GOOGLE_CLOUD_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_VERTEX_PROJECT", "GOOGLE_VERTEX_LOCATION"],
+        baseUrlKey: "PLURNK_PROVIDERS_PROVIDER_GOOGLE_VERTEX_BASE_URL",
+    });
+
+    const seenUrls: string[] = [];
+    t.mock.method(globalThis, "fetch", async (input: string | URL | Request) => {
+        const url = requestUrl(input);
+        seenUrls.push(url);
+        if (url.includes("aiplatform.googleapis.com")) {
+            return new Response(`data: ${JSON.stringify({
+                responseId: "vertex-resp-1",
+                modelVersion: "gemini-3-flash-preview",
+                candidates: [{ content: { role: "model", parts: [{ text: "vertex-ok" }] }, finishReason: "STOP" }],
+                usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 20, totalTokenCount: 120 },
+            })}\n\n`, { headers: { "content-type": "text/event-stream" } });
+        }
+        if (url.endsWith("/models")) {
+            return new Response(JSON.stringify({ data: [{ id: "gw-model", context_length: 64_000 }] }), {
+                headers: { "content-type": "application/json" },
+            });
+        }
+        return new Response([
+            `data: ${JSON.stringify({
+                id: "gw-1",
+                object: "chat.completion.chunk",
+                created: 1,
+                model: "gw-model",
+                choices: [{ index: 0, delta: { content: "gateway-ok" }, finish_reason: "stop" }],
+                usage: { prompt_tokens: 40, completion_tokens: 10, total_tokens: 50, cost: 0.00125 },
+            })}`,
+            "data: [DONE]",
+            "",
+        ].join("\n\n"), { headers: { "content-type": "text/event-stream" } });
+    });
+
+    const vertex = catalogProviderFromEnv("google-vertex", withProviderDefaults({
+        GOOGLE_CLOUD_API_KEY: "vertex-express-key",
+    }), "gemini-3-flash-preview");
+    assert.ok(vertex !== null);
+    const vertexRes = await vertex.generate({ sessionId: "vertex-session", messages: [{ role: "user", content: "hi" }] });
+    assert.equal(vertexRes.assistant.content, "vertex-ok");
+    assert.ok(seenUrls.some((url) => url.includes("aiplatform.googleapis.com")));
+    assert.equal(vertexRes.accounting[0]?.cost.kind, "estimated");
+
+    const gateway = await loadActiveProvider(withProviderDefaults({
+        PLURNK_MODEL: "gw",
+        PLURNK_MODEL_gw: "litellm/gw-model",
+        PLURNK_PROVIDERS_PROVIDER_LITELLM_ADAPTER: "openai-compatible",
+        PLURNK_PROVIDERS_PROVIDER_LITELLM_BASE_URL: "https://gateway.example.test/v1",
+        PLURNK_PROVIDERS_PROVIDER_LITELLM_API_KEY_ENV: "LITELLM_API_KEY",
+        LITELLM_API_KEY: "gw-secret",
+    }));
+    const gwRes = await gateway.generate({ sessionId: "gw-session", messages: [{ role: "user", content: "hi" }] });
+    assert.equal(gwRes.assistant.content, "gateway-ok");
+    assert.deepEqual(gwRes.accounting[0]?.cost, {
+        kind: "charged",
+        amount: { amount: "0.00125", currency: "USD" },
+        source: "OpenAI-compatible response usage.cost",
+    });
+});
+
 test("{§provider-configuration}: operator-declared unauthenticated compatible endpoints are ready without an invented credential", () => {
     assert.deepEqual(providerReadiness("acme", {
         PLURNK_PROVIDERS_PROVIDER_ACME_ADAPTER: "openai-compatible",

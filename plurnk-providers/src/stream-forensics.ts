@@ -218,7 +218,7 @@ export const extractFromAssistantMessage = (message: AssistantMessage | undefine
                 && !RAW_OPENAI_REASONING_FIELD_SIGNATURES.has(block.thinkingSignature);
             if (block.redacted === true
                 || hasReplaySignature
-                || (message.api === "google-generative-ai" && block.thinking.trim().length > 0)) {
+                || ((message.api === "google-generative-ai" || message.api === "google-vertex") && block.thinking.trim().length > 0)) {
                 thinking.push({
                     thinking: block.thinking,
                     ...(hasReplaySignature ? { thinkingSignature: block.thinkingSignature } : {}),
@@ -266,6 +266,13 @@ const STANDARD_CHUNK_KEYS: ReadonlySet<string> = new Set([
     "service_tier",
     "type",
     "index",
+    "output_index",
+    "content_index",
+    "item_id",
+    "item",
+    "part",
+    "sequence_number",
+    "response",
     "delta",
     "message",
     "content_block",
@@ -332,6 +339,7 @@ export const collectChunkForensics = (rawChunks: readonly unknown[]): ChunkForen
     let charge: unknown;
     let rawFinishReason: string | undefined;
     let reasoningDeltaChunks = 0;
+    let sawAnthropicUsage = false;
     const logprobs: TokenLogprob[] = [];
     const metadata: Record<string, unknown> = {};
     const channels: Record<string, string> = {};
@@ -340,9 +348,11 @@ export const collectChunkForensics = (rawChunks: readonly unknown[]): ChunkForen
         if (typeof chunk.id === "string" && chunk.id.length > 0) id = chunk.id;
         else if (typeof chunk.responseId === "string" && chunk.responseId.length > 0) id = chunk.responseId;
         else if (isRecord(chunk.message) && typeof chunk.message.id === "string") id = chunk.message.id;
+        else if (isRecord(chunk.response) && typeof chunk.response.id === "string" && chunk.response.id.length > 0) id = chunk.response.id;
         if (typeof chunk.model === "string" && chunk.model.length > 0) model = chunk.model;
         else if (typeof chunk.modelVersion === "string" && chunk.modelVersion.length > 0) model = chunk.modelVersion;
         else if (isRecord(chunk.message) && typeof chunk.message.model === "string") model = chunk.message.model;
+        else if (isRecord(chunk.response) && typeof chunk.response.model === "string" && chunk.response.model.length > 0) model = chunk.response.model;
         for (const [key, value] of Object.entries(chunk)) {
             if (!STANDARD_CHUNK_KEYS.has(key) && value !== undefined) {
                 metadata[key] = value;
@@ -352,10 +362,35 @@ export const collectChunkForensics = (rawChunks: readonly unknown[]): ChunkForen
             charge = chunk.charge;
         }
         if (isRecord(chunk.usage)) {
+            if (chunk.type === "message_delta") sawAnthropicUsage = true;
             rawUsage = Object.assign(rawUsage ?? {}, chunk.usage);
         }
         if (isRecord(chunk.message) && isRecord(chunk.message.usage)) {
+            if (chunk.type === "message_start") sawAnthropicUsage = true;
             rawUsage = Object.assign(rawUsage ?? {}, chunk.message.usage);
+        }
+        if (isRecord(chunk.response) && isRecord(chunk.response.usage)) {
+            rawUsage = Object.assign(rawUsage ?? {}, chunk.response.usage);
+        }
+        if (isRecord(chunk.metadata) && isRecord(chunk.metadata.usage)) {
+            const bu = chunk.metadata.usage;
+            const uncached = isSafeInteger(bu.inputTokens) && bu.inputTokens >= 0 ? bu.inputTokens : undefined;
+            const output = isSafeInteger(bu.outputTokens) && bu.outputTokens >= 0 ? bu.outputTokens : undefined;
+            const cacheRead = isSafeInteger(bu.cacheReadInputTokens) && bu.cacheReadInputTokens >= 0 ? bu.cacheReadInputTokens : 0;
+            const cacheWrite = isSafeInteger(bu.cacheWriteInputTokens) && bu.cacheWriteInputTokens >= 0 ? bu.cacheWriteInputTokens : 0;
+            const totalInput = uncached === undefined ? undefined : uncached + cacheRead + cacheWrite;
+            rawUsage = Object.assign(rawUsage ?? {}, {
+                ...(totalInput === undefined
+                    ? {}
+                    : {
+                        input_tokens: totalInput,
+                        prompt_cache_miss_tokens: uncached,
+                        cache_read_input_tokens: cacheRead,
+                        cache_creation_input_tokens: cacheWrite,
+                    }),
+                ...(output === undefined ? {} : { output_tokens: output }),
+                ...(totalInput !== undefined && output !== undefined ? { total_tokens: totalInput + output } : {}),
+            });
         }
         if (isRecord(chunk.usageMetadata)) {
             const um = chunk.usageMetadata;
@@ -422,15 +457,34 @@ export const collectChunkForensics = (rawChunks: readonly unknown[]): ChunkForen
             }
         }
     }
+    if (sawAnthropicUsage && rawUsage !== undefined) {
+        const uncached = isSafeInteger(rawUsage.input_tokens) && rawUsage.input_tokens >= 0 ? rawUsage.input_tokens : undefined;
+        const cacheRead = isSafeInteger(rawUsage.cache_read_input_tokens) && rawUsage.cache_read_input_tokens >= 0 ? rawUsage.cache_read_input_tokens : 0;
+        const cacheWrite = isSafeInteger(rawUsage.cache_creation_input_tokens) && rawUsage.cache_creation_input_tokens >= 0 ? rawUsage.cache_creation_input_tokens : 0;
+        if (uncached !== undefined) {
+            rawUsage.input_tokens = uncached + cacheRead + cacheWrite;
+            rawUsage.prompt_cache_miss_tokens = uncached;
+            rawUsage.cache_read_input_tokens = cacheRead;
+            rawUsage.cache_creation_input_tokens = cacheWrite;
+        }
+        if (isRecord(rawUsage.output_tokens_details)
+            && isSafeInteger(rawUsage.output_tokens_details.thinking_tokens)
+            && rawUsage.output_tokens_details.thinking_tokens >= 0) {
+            rawUsage.output_tokens_details = {
+                ...rawUsage.output_tokens_details,
+                reasoning_tokens: rawUsage.output_tokens_details.thinking_tokens,
+            };
+        }
+    }
     if (isRecord(metadata.timings)) {
         const timings = metadata.timings;
         const cacheN = isSafeInteger(timings.cache_n) && timings.cache_n >= 0 ? timings.cache_n : undefined;
+        const cached = cacheN ?? 0;
         if (
             rawUsage === undefined
             && isSafeInteger(timings.prompt_n) && timings.prompt_n >= 0
             && isSafeInteger(timings.predicted_n) && timings.predicted_n >= 0
         ) {
-            const cached = cacheN ?? 0;
             const promptTokens = cached + timings.prompt_n;
             const completionTokens = timings.predicted_n;
             rawUsage = {
@@ -445,18 +499,21 @@ export const collectChunkForensics = (rawChunks: readonly unknown[]): ChunkForen
         }
         if (rawUsage !== undefined) {
             if (isRecord(rawUsage.prompt_tokens_details)) {
-                if (rawUsage.prompt_tokens_details.cache_write_tokens === undefined) {
+                if (rawUsage.prompt_tokens_details.cache_write_tokens === undefined
+                    || rawUsage.prompt_tokens_details.cached_tokens === undefined) {
                     rawUsage.prompt_tokens_details = {
                         ...rawUsage.prompt_tokens_details,
-                        ...(rawUsage.prompt_tokens_details.cached_tokens === undefined && cacheN !== undefined
-                            ? { cached_tokens: cacheN }
+                        ...(rawUsage.prompt_tokens_details.cached_tokens === undefined
+                            ? { cached_tokens: cached }
                             : {}),
-                        cache_write_tokens: 0,
+                        ...(rawUsage.prompt_tokens_details.cache_write_tokens === undefined
+                            ? { cache_write_tokens: 0 }
+                            : {}),
                     };
                 }
-            } else if (rawUsage.input_tokens_details === undefined && rawUsage.cached_tokens === undefined && cacheN !== undefined) {
+            } else if (rawUsage.input_tokens_details === undefined && rawUsage.cached_tokens === undefined) {
                 rawUsage.prompt_tokens_details = {
-                    cached_tokens: cacheN,
+                    cached_tokens: cached,
                     cache_write_tokens: 0,
                 };
             }
@@ -491,6 +548,12 @@ export const toUsageFromPiMessage = (
     message: AssistantMessage | undefined,
     rawUsage: Record<string, unknown> | undefined,
 ): ProviderUsage | undefined => {
+    const structuredThinkingApi = message !== undefined && (
+        message.api === "anthropic-messages"
+        || message.api === "bedrock-converse-stream"
+        || message.api === "google-generative-ai"
+        || message.api === "google-vertex"
+    );
     const sdkUsage = (() => {
         if (message === undefined) return undefined;
         const { input, output, cacheRead, cacheWrite, totalTokens } = message.usage;
@@ -499,29 +562,47 @@ export const toUsageFromPiMessage = (
             return undefined;
         }
         const totalInput = input + cacheRead + cacheWrite;
+        const knownReasoning = typeof reasoning === "number" && reasoning >= 0
+            ? reasoning
+            : structuredThinkingApi && message.content.every((block) => block.type !== "thinking")
+                ? 0
+                : undefined;
         return {
             inputTokens: totalInput,
             outputTokens: output,
-            totalTokens: totalTokens || totalInput + output,
+            totalTokens: totalInput + output > 0 ? totalInput + output : totalTokens,
             inputTokenDetails: {
                 noCacheTokens: input,
                 cacheReadTokens: cacheRead,
                 cacheWriteTokens: cacheWrite,
             },
-            ...(typeof reasoning === "number" && reasoning > 0
-                ? {
+            ...(knownReasoning === undefined
+                ? {}
+                : {
                     outputTokenDetails: {
-                        textTokens: Math.max(0, output - reasoning),
-                        reasoningTokens: reasoning,
+                        textTokens: Math.max(0, output - knownReasoning),
+                        reasoningTokens: knownReasoning,
                     },
-                }
-                : {}),
+                }),
         };
     })();
     if (rawUsage !== undefined) {
         try {
             const normalized = normalizeUsage(rawUsage, sdkUsage);
-            if (normalized !== undefined) return normalized;
+            if (normalized !== undefined) {
+                if (!structuredThinkingApi || sdkUsage === undefined) return normalized;
+                return {
+                    ...normalized,
+                    ...(normalized.inputTokenDetails === undefined && normalized.inputTokens === sdkUsage.inputTokens
+                        ? { inputTokenDetails: sdkUsage.inputTokenDetails }
+                        : {}),
+                    ...(normalized.outputTokenDetails === undefined
+                        && sdkUsage.outputTokenDetails !== undefined
+                        && normalized.outputTokens === sdkUsage.outputTokens
+                        ? { outputTokenDetails: sdkUsage.outputTokenDetails }
+                        : {}),
+                };
+            }
         } catch (error) {
             if (error instanceof UsageDetailError) return error.usage;
             throw error;

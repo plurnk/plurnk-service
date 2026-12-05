@@ -157,6 +157,7 @@ test("{§provider-sdk-boundary} dispatching an openai-completions call loads onl
         || specifier === "@earendil-works/pi-ai/api/anthropic-messages"
         || specifier === "@earendil-works/pi-ai/api/bedrock-converse-stream"
         || specifier === "@earendil-works/pi-ai/api/google-generative-ai"
+        || specifier === "@earendil-works/pi-ai/api/google-vertex"
         || specifier === "@earendil-works/pi-ai/api/openai-responses"
         || specifier === "@anthropic-ai/sdk"
         || specifier === "@google/genai"

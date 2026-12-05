@@ -21,6 +21,7 @@ export const PROVIDER_MODEL_APIS = [
     "openai-responses",
     "anthropic-messages",
     "google-generative-ai",
+    "google-vertex",
     "bedrock-converse-stream",
 ] as const;
 

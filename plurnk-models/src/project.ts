@@ -10,6 +10,7 @@ export const PROVIDER_ADAPTERS = [
     "cerebras",
     "deepinfra",
     "google",
+    "google-vertex",
     "groq",
     "mistral",
     "openai",
@@ -30,6 +31,7 @@ const MODELS_DEV_ADAPTER_BY_NPM: Readonly<Record<string, ProviderAdapter>> = {
     "@ai-sdk/cerebras": "cerebras",
     "@ai-sdk/deepinfra": "deepinfra",
     "@ai-sdk/google": "google",
+    "@ai-sdk/google-vertex": "google-vertex",
     "@ai-sdk/groq": "groq",
     "@ai-sdk/mistral": "mistral",
     "@ai-sdk/openai": "openai",
@@ -186,6 +188,9 @@ export const projectCatalog = (db: unknown): {
         const out: Record<string, ModelInfo> = {};
         const models = isRecord(entry.models) ? entry.models : {};
         for (const [modelId, m] of Object.entries(models)) {
+            if (adapter === "google-vertex" && isRecord(m) && isRecord(m.provider) && typeof m.provider.npm === "string" && m.provider.npm !== entry.npm) {
+                continue;
+            }
             const info = prune(id, modelId, m);
             if (info !== null) out[modelId] = info;
         }
