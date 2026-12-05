@@ -191,6 +191,17 @@ test("{§ambient-http-transport}: dial-time createPublicLookup blocks DNS-rebind
             assert.equal(smallWrapped.url, "https://example.com/ok");
             assert.equal(await smallWrapped.text(), "hello world");
 
+            // Non-standard upstream statuses (e.g. 600, 999) and 204 preserve metadata without Response constructor RangeError.
+            const raw600 = new Response("origin 600", { headers: { "content-type": "text/plain" } });
+            Object.defineProperties(raw600, {
+                status: { value: 600, configurable: true },
+                ok: { value: false, configurable: true },
+            });
+            const wrapped600 = limitResponseBytes(raw600, 32, "http://example.com/600");
+            assert.equal(wrapped600.status, 600);
+            assert.equal(wrapped600.ok, false);
+            assert.equal(await wrapped600.text(), "origin 600");
+
             const bigChunks = new ReadableStream<Uint8Array>({
                 start(controller) {
                     controller.enqueue(new TextEncoder().encode("0123456789"));

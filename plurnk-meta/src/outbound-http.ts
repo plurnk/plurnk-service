@@ -231,16 +231,15 @@ export const limitResponseBytes = (
     });
     const boundedBody = response.body.pipeThrough(limiter);
     const wrapped = new Response(boundedBody, {
-        status: response.status,
-        statusText: response.statusText,
         headers: response.headers,
     });
-    if (response.url !== "") {
-        Object.defineProperty(wrapped, "url", {
-            value: response.url,
-            configurable: true,
-            enumerable: true,
-        });
-    }
+    Object.defineProperties(wrapped, {
+        status: { value: response.status, configurable: true, enumerable: true },
+        statusText: { value: response.statusText, configurable: true, enumerable: true },
+        ok: { value: response.ok, configurable: true, enumerable: true },
+        redirected: { value: response.redirected, configurable: true, enumerable: true },
+        type: { value: response.type, configurable: true, enumerable: true },
+        url: { value: response.url, configurable: true, enumerable: true },
+    });
     return wrapped;
 };
