@@ -312,7 +312,7 @@ for (const child of [false, true]) test(`{§message-arrival} ${child ? "child" :
     } finally { await db.close(); }
 });
 
-test("{§message-arrival} another session's addressed answer reaches both the sender and the assigned session", async () => {
+test("{§message-arrival} {§message-completion} another session cannot answer or settle an Open Message owned by a peer's mailbox", async () => {
     const db = await openMigrated();
     try {
         const workspaceId = await insertWorkspace(db, "third-session-reply");
@@ -321,7 +321,7 @@ test("{§message-arrival} another session's addressed answer reaches both the se
         const responderId = await insertSession(db, workspaceId, null, "charlie");
         const senderLoop = await insertLoop(db, senderId, 1, "Collect the answer.");
         const ownerLoop = await insertLoop(db, ownerId, 1);
-        const responderLoop = await insertLoop(db, responderId, 1);
+        const responderLoop = await insertLoop(db, responderId, 1, "Attempt cross-session reply.");
         const engine = new Engine({ db, schemes: new SchemeRegistry() });
         await engine.injectIntoLoop(ownerLoop, "A shared assignment.", [], "session://alice", {}, undefined, await sendingOperation(db, senderLoop));
         const messages = await db.message_source_resources.all<{ path: string; body: string }>({ workspace_id: workspaceId, scheme: "message", target: null });
@@ -332,19 +332,20 @@ test("{§message-arrival} another session's addressed answer reaches both the se
         });
         await run(senderId, senderLoop, "await plurnk.note({\"text\":\"Waiting for the answer.\"});");
         await run(ownerId, ownerLoop, "await plurnk.note({\"text\":\"Reviewing the assignment.\"});");
-        assert.equal((await run(responderId, responderLoop, `await plurnk.done({"target":"${path}","text":"Charlie's answer."});`)).status, 200, "the responder has no remaining obligations");
-        const history = await db.message_history.all<{ direction: string; body: string }>({ workspace_id: workspaceId, session_id: ownerId, loop_id: ownerLoop });
-        assert.deepEqual(history.filter(({ direction }) => direction === "outbound").map(({ body }) => body), ["Charlie's answer."]);
-        const completed = await run(ownerId, ownerLoop, "");
+        const forged = await run(responderId, responderLoop, `await plurnk.done({"target":"${path}","text":"Charlie's forged answer."});`);
+        assert.equal(forged.status, 102, "cross-session target is refused without settling either session");
+        assert.deepEqual(forged.outcomes.map(({ op, status }) => [op, status]), [["done", 403]]);
+        assert.equal((await db.message_unanswered_count.get<{ count: number }>({ loop_id: ownerLoop }))!.count, 1, "Bob's mailbox obligation remains open");
+        const completed = await run(ownerId, ownerLoop, `await plurnk.done({"target":"${path}","text":"Bob's sovereign answer."});`);
         assert.equal(completed.status, 200);
-        const result = await db.lifecycle_loop_status.get<{ terminal_result: string }>({ loop_id: ownerLoop });
-        assert.equal(JSON.parse(result!.terminal_result).content, undefined, "the answer remains a message, not an execution outcome");
-        const observed = await run(senderId, senderLoop, "await plurnk.send({\"text\":\"Answer collected.\"});");
-        for (const turn of [completed, observed]) {
-            const packet = JSON.parse((await db.test_get_packet.get<{ packet: string }>({ id: turn.turnId }))!.packet);
-            const replies = logEntries(packet).filter(({ body }) => String(body).includes("Charlie's answer."));
-            assert.equal(replies.length, 1);
-        }
+        const history = await db.message_history.all<{ direction: string; body: string }>({ workspace_id: workspaceId, session_id: ownerId, loop_id: ownerLoop });
+        assert.deepEqual(history.filter(({ direction }) => direction === "outbound").map(({ body }) => body), ["Bob's sovereign answer."]);
+        const observed = await run(senderId, senderLoop, "await plurnk.done({\"text\":\"Answer collected.\"});");
+        assert.equal(observed.status, 200);
+        const packet = JSON.parse((await db.test_get_packet.get<{ packet: string }>({ id: observed.turnId }))!.packet);
+        const replies = logEntries(packet).filter(({ body }) => String(body).includes("Bob's sovereign answer."));
+        assert.equal(replies.length, 1);
+        assert.equal(logEntries(packet).filter(({ body }) => String(body).includes("Charlie's forged answer.")).length, 0);
     } finally { await db.close(); }
 });
 });

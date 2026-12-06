@@ -15,7 +15,7 @@ import { mkdtemp, readFile, rm, mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Mock, chatMessageText, type ChatMessage, type MockResponse, type ProviderGenerateArgs } from "@plurnk/plurnk-providers";
 import { PlurnkParser } from "@plurnk/plurnk-parser";
-import { insertLoop, insertSession, insertWorkspace, openMigrated, seedEntryWithChannel, insertTurn, insertPacketTurn } from "./_db.ts";
+import { insertLoop, insertSession, insertWorkspace, openMigrated, seedEntryWithChannel, insertTurn, insertPacketTurn, sendingOperation } from "./_db.ts";
 import { packetSection, logEntries } from "./_packet.ts";
 import { tmpdir } from "node:os";
 import { Validator } from "@plurnk/plurnk-contracts";
@@ -1580,6 +1580,84 @@ test("{§emission-history} {§tokenomics}: Engine replays persisted provider tho
     assert.ok(sig.length > 20000);
     assert.ok((packet.curationWeight ?? 0) < 4000, "20KB+ base64 thoughtSignature is excluded from curatable log weight");
     assert.equal(packet.weight, PacketWire.packetToWireMessages(packet).reduce((sum, { content }) => sum + contentWeight(content), 0));
+});
+
+test("{§child-orientation}: Open Work projects homogeneous inbound messages and deduplicated child + correspondent sessions", async (t) => {
+    const db = await openMigrated();
+    t.after(() => db.close());
+    const workspaceId = await insertWorkspace(db, `open-work-homogeneity-${crypto.randomUUID()}`);
+    const mainId = await insertSession(db, workspaceId, null, "main");
+    const mainLoop = await insertLoop(db, mainId, 1, "Coordinate sessions.");
+    await db.test_set_loop_status.run({ id: mainLoop, status: 102, terminal_result: null });
+    const engine = new Engine({ db, schemes: new SchemeRegistry() });
+    const provider = new Mock({ contextWindow: 100_000, responses: [] });
+    const builder = new PacketBuilder({ db, schemes: new SchemeRegistry(), executors: () => undefined });
+    const readWork = async (turnSeq: number) => {
+        const packet = await builder.buildRequestPacket({
+            workspaceId, sessionId: mainId, loopId: mainLoop, currentTurnSeq: turnSeq, provider, initialMessages: [], gitStatus: null,
+        });
+        return JSON.parse(packetSection(packet, "work")) as {
+            sessions?: Array<{ path: string; status: number }>;
+            streams?: Array<{ path: string }>;
+            messages?: Array<{ path: string; source?: string }>;
+        };
+    };
+
+    // Publish main's initial prompt first so it renders in Open Work.messages.
+    await engine.runTurn({
+        workspaceId, sessionId: mainId, loopId: mainLoop, messages: [],
+        provider: new Mock({ contextWindow: 100_000, responses: [mcpMockTurn('await plurnk.note({"text":"Ready."});')] }),
+    });
+
+    // Cell A: live supervised child only (parked 202).
+    const childId = await insertSession(db, workspaceId, mainId, "worker");
+    const childLoop1 = await insertLoop(db, childId, 1, "Initial child task.");
+    await db.test_set_loop_status.run({ id: childLoop1, status: 202, terminal_result: null });
+    const cellA = await readWork(2);
+    assert.deepEqual(cellA.sessions, [{ path: "session://worker", status: 202 }]);
+    assert.deepEqual(cellA.messages, [{ path: "message://main/00", origin: "user" }]);
+
+    // Cell B: live peer correspondent holding an unanswered outbound send from main, plus simultaneous inbound send from peer.
+    const peerId = await insertSession(db, workspaceId, null, "peer");
+    const peerLoop = await insertLoop(db, peerId, 1);
+    await db.test_set_loop_status.run({ id: peerLoop, status: 102, terminal_result: null });
+    await engine.injectIntoLoop(peerLoop, "Question for peer.", [], "session://main", {}, undefined, await sendingOperation(db, mainLoop));
+    await engine.injectIntoLoop(mainLoop, "Question from peer.", [], "session://peer", {}, undefined, await sendingOperation(db, peerLoop));
+    await engine.runTurn({
+        workspaceId, sessionId: mainId, loopId: mainLoop, messages: [],
+        provider: new Mock({ contextWindow: 100_000, responses: [mcpMockTurn('await plurnk.note({"text":"Observed peer arrival."});')] }),
+    });
+
+    // Cell C: unanswered follow-up send to the same supervised child on an active 102 loop deduplicates with status precedence 102 > 202.
+    const childLoop2 = await insertLoop(db, childId, 2);
+    await db.test_set_loop_status.run({ id: childLoop2, status: 102, terminal_result: null });
+    await engine.injectIntoLoop(childLoop2, "Follow-up to worker.", [], "session://main", {}, undefined, await sendingOperation(db, mainLoop));
+
+    const cellBC = await readWork(4);
+    assert.deepEqual(cellBC.sessions, [
+        { path: "session://peer", status: 102 },
+        { path: "session://worker", status: 102 },
+    ], "child and peer correspondent both appear in sessions, deduplicated with 102 > 202 precedence");
+    assert.deepEqual(cellBC.messages, [
+        { path: "message://main/00", origin: "user" },
+        { path: "message://main/01", source: "session://peer" },
+    ], "Open Work.messages holds strictly inbound obligations owed by main and excludes message://peer/* and message://worker/*");
+
+    // Once peer completes main's outbound request while remaining live (102 via an unread find receipt), session://peer leaves main's Open Work.sessions.
+    const peerMessages = await db.message_source_resources.all<{ path: string; body: string }>({
+        workspace_id: workspaceId, scheme: "message", target: null,
+    });
+    const peerMsgPath = peerMessages.find(({ body }) => body === "Question for peer.")!.path;
+    const peerTurn = await engine.runTurn({
+        workspaceId, sessionId: peerId, loopId: peerLoop, messages: [],
+        provider: new Mock({
+            contextWindow: 100_000,
+            responses: [mcpMockTurn(`await plurnk.done({"target":"${peerMsgPath}","text":"Answered."});\n\nawait plurnk.find({"path":"workspace:///*"});`)],
+        }),
+    });
+    assert.equal(peerTurn.status, 102, "peer remains live at 102 observing its find receipt");
+    const afterPeerReply = await readWork(5);
+    assert.deepEqual(afterPeerReply.sessions, [{ path: "session://worker", status: 102 }], "completed peer correspondent leaves Open Work.sessions even while still running");
 });
 });
 

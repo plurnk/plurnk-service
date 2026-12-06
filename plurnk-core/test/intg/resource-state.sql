@@ -31,3 +31,12 @@ SELECT COUNT(*) AS n FROM entries WHERE scheme != 'file' AND synced_sig IS NOT N
 
 -- PREP: ws_entry_count
 SELECT COUNT(*) AS n FROM entries;
+
+-- PREP: ws_cross_session_completions
+-- {§message-completion}: every non-null completion response belongs to the message's recipient session.
+SELECT COUNT(*) AS n
+FROM message_completions c
+JOIN log_entry_rows le ON le.id = c.response_id
+JOIN loop_messages m ON m.id = c.message_id
+JOIN loops l ON l.id = m.loop_id
+WHERE le.origin != 'client' AND le.session_id != l.session_id;

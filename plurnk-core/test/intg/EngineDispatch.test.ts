@@ -19,7 +19,7 @@ import { mkdtemp, writeFile, rm, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Mock } from "@plurnk/plurnk-providers";
-import { fixtureExecutors } from "./_mock.ts";
+import { fixtureExecutors, mcpMockTurn } from "./_mock.ts";
 import { PlurnkParser, parsePath } from "@plurnk/plurnk-parser";
 import { type Db } from "../../src/core/Db.ts";
 import { type PlurnkSchemeContext } from "../../src/core/scheme-types.ts";
@@ -1005,6 +1005,13 @@ test("{§scheme-surface} Engine.dispatch: a model reply needs no external capabi
     const { db, engine, env } = await setup();
     try {
         await engine.injectIntoLoop(env.loopId, "Reply.", [], undefined, {}, "message://request/reply");
+        await engine.runTurn({
+            workspaceId: env.workspaceId,
+            sessionId: env.sessionId,
+            loopId: env.loopId,
+            messages: [],
+            provider: new Mock({ contextWindow: 100000, responses: [mcpMockTurn('await plurnk.note({"text":"Seen."});')] }),
+        });
         const result = await engine.dispatch({
             statement: sendStmt(parsePath("message://request/reply")),
             workspaceId: env.workspaceId, sessionId: env.sessionId, loopId: env.loopId, turnId: env.turnId,

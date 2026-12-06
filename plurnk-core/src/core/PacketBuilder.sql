@@ -1,17 +1,25 @@
 -- PacketBuilder: the request packet's sections, read from the durable log and session tree.
 
--- PREP: engine_sent_messages_open
--- {§child-orientation} {§loop-completion}: the messages this session sent to other sessions that await
--- completion, as `{status, path}` pointers beside its live children: the recipient loop's status, 100 queued,
--- 102 processing, 202 parked. A completed message, or one whose recipient loop ended, is no longer held.
-SELECT m.path, l.status
+-- PREP: engine_correspondent_sessions_live
+-- {§child-orientation} {§loop-completion}: live correspondent sessions holding an unanswered message
+-- sent by this session (`session://<name>` with recipient loop status 100 | 102 | 202), unioned and
+-- deduplicated with live children under `Open Work.sessions` so `Open Work.messages` stays strictly inbound.
+SELECT r.name,
+       CASE
+           WHEN SUM(CASE WHEN l.status = 102 THEN 1 ELSE 0 END) > 0 THEN 102
+           WHEN SUM(CASE WHEN l.status = 202 THEN 1 ELSE 0 END) > 0 THEN 202
+           ELSE 100
+       END AS status
 FROM message_sources m
 JOIN message_senders s ON s.message_id = m.id
 JOIN loops l ON l.id = m.loop_id
+JOIN sessions r ON r.id = m.session_id
 WHERE s.sender_session_id = $session_id
+  AND r.id != $session_id
   AND l.status IN (100, 102, 202)
   AND NOT EXISTS (SELECT 1 FROM message_completions c WHERE c.message_id = m.id)
-ORDER BY m.id ASC;
+GROUP BY r.id, r.name
+ORDER BY r.name;
 
 -- PREP: engine_child_sessions_live
 -- The session's LIVE child sessions — any loop non-terminal (100 pending / 102 processing / 202 parked).

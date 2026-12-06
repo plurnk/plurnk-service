@@ -913,6 +913,7 @@ const V10_0_0: BaselineChapter = Object.freeze({ version: 31, label: "10.0.0 ser
 const V11_0_0_FORK_DONOR: BaselineChapter = Object.freeze({ version: 32, label: "11.0.0 fork donor and cursor", shape: "f31c33c900b5bd88937f251c8eb34eda1aa3b663a8eed65f87c85a9c4ab9fb19" });
 const V11_0_0_ACTIVE_LOOPS: BaselineChapter = Object.freeze({ version: 33, label: "11.0.0 active loop status index", shape: "e01c99baac789e2110c3d59d08150ae602660aa9c1e0c22c272e33a828364c6a" });
 const V11_0_0_PASSIVE_STREAMS: BaselineChapter = Object.freeze({ version: 34, label: "11.0.0 passive streams and segmented channels", shape: "5a171254b70d7741017d9d8567bf5d7244bd4c4eb6c18a399e9686e8bc03bbdd" });
+const V11_2_1_MAILBOX_SOVEREIGNTY: BaselineChapter = Object.freeze({ version: 35, label: "11.2.1 mailbox sovereignty and sender loop obligations", shape: "2188fa029fcf0670a8c3120a41399c8715ab7ccfaec6776d31b8259c1ceea76d" });
 
 const REPO_ROOT = resolve(dirname(MIGRATIONS_DIR), "..");
 
@@ -1056,14 +1057,14 @@ test("{§db-migrations}: a database from before the 8.0.0 support floor or from 
             new RegExp(`database schema \\(version ${version}\\) precedes the 8\\.0\\.0 support floor \\(schema version 25\\); point PLURNK_SERVICE_DB_PATH at a new file or move the database`),
         );
     }
-    for (const futureVersion of [35, 99]) {
-        const newerPath = await baseline(t, V11_0_0_PASSIVE_STREAMS);
+    for (const futureVersion of [36, 99]) {
+        const newerPath = await baseline(t, V11_2_1_MAILBOX_SOVEREIGNTY);
         const raw = new DatabaseSync(newerPath);
         try { raw.exec(`PRAGMA user_version = ${futureVersion};`); }
         finally { raw.close(); }
         await assert.rejects(
             () => openMigrated(newerPath),
-            new RegExp(`database schema \\(version ${futureVersion}\\) is newer than this build \\(schema version 34\\); run the @plurnk/plurnk-service release that wrote it or point PLURNK_SERVICE_DB_PATH at another file`),
+            new RegExp(`database schema \\(version ${futureVersion}\\) is newer than this build \\(schema version 35\\); run the @plurnk/plurnk-service release that wrote it or point PLURNK_SERVICE_DB_PATH at another file`),
         );
     }
 });
@@ -1071,7 +1072,7 @@ test("{§db-migrations}: a database from before the 8.0.0 support floor or from 
 test("{§db-migrations}: versions are consecutive from the 8.0.0 baseline and a fresh database lands on the last", async () => {
     const versions = SqlRiteCore.loadChunks({ dir: MIGRATIONS_DIR }).MIGRATE.map(({ version }) => version);
     assert.deepEqual(versions, versions.map((_, index) => index + V8_0_0_BASELINE.version), "versions are numbered consecutively from the 8.0.0 baseline with no gaps");
-    assert.equal(versions.at(-1), V11_0_0_PASSIVE_STREAMS.version, "the latest chapter version is present");
+    assert.equal(versions.at(-1), V11_2_1_MAILBOX_SOVEREIGNTY.version, "the latest chapter version is present");
     const db = await openMigrated();
     try {
         const row = await db.test_schema_version.get<{ v: number }>({});
@@ -1128,7 +1129,7 @@ test("{§db-migrations} {§execution-output-identity}: tagged 8.0.0 (v25) keeps 
 
     const after = new DatabaseSync(path);
     try {
-        assert.equal((after.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, V11_0_0_PASSIVE_STREAMS.version);
+        assert.equal((after.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, V11_2_1_MAILBOX_SOVEREIGNTY.version);
         assert.deepEqual(after.prepare("PRAGMA foreign_key_check").all(), []);
         assert.ok(after.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'workspaces_project_root'").get(), "workspaces_project_root index added");
         assert.deepEqual(
@@ -1165,7 +1166,7 @@ for (const release of [V7_0_0, V6_1_0, V6_0_0, V5_3_0, V5_2_0, V5_0_0, V4_3_3, V
     });
 }
 
-for (const chapter of [V8_0_0_BASELINE, V9_0_0_EXEC_STREAMS, V9_0_0_PROPOSAL_POLICY, V9_0_0_SCHEDULE_RULES, V9_0_0_CHILD_MODEL, V9_0_0, V10_0_0, V11_0_0_FORK_DONOR, V11_0_0_ACTIVE_LOOPS, V11_0_0_PASSIVE_STREAMS]) {
+for (const chapter of [V8_0_0_BASELINE, V9_0_0_EXEC_STREAMS, V9_0_0_PROPOSAL_POLICY, V9_0_0_SCHEDULE_RULES, V9_0_0_CHILD_MODEL, V9_0_0, V10_0_0, V11_0_0_FORK_DONOR, V11_0_0_ACTIVE_LOOPS, V11_0_0_PASSIVE_STREAMS, V11_2_1_MAILBOX_SOVEREIGNTY]) {
     test(`{§db-migrations}: versions 25-${chapter.version} keep the ${chapter.label} shape`, async (t) => {
         assert.equal(shape(await baseline(t, chapter)), chapter.shape, `a baseline migration changed shape; add the next MIGRATE version instead of editing versions 25-${chapter.version}`);
     });
@@ -1191,7 +1192,7 @@ test("{§db-migrations} {§schedule-rule}: chapter 028 migrates persisted rule:n
 
     const after = new DatabaseSync(path);
     try {
-        assert.equal((after.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, V11_0_0_PASSIVE_STREAMS.version);
+        assert.equal((after.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, V11_2_1_MAILBOX_SOVEREIGNTY.version);
         const row = after.prepare("SELECT state FROM workspace_module_state WHERE workspace_id = 1 AND namespace_owner = '@plurnk/plurnk-schedule'").get() as { state: string };
         const parsed = JSON.parse(row.state) as {
             version: number;
@@ -1229,7 +1230,7 @@ test("{§db-migrations} {§session-model-selection}: chapter 029 renames child-m
 
     const after = new DatabaseSync(path);
     try {
-        assert.equal((after.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, V11_0_0_PASSIVE_STREAMS.version);
+        assert.equal((after.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, V11_2_1_MAILBOX_SOVEREIGNTY.version);
         assert.deepEqual(after.prepare("PRAGMA foreign_key_check").all(), []);
         assert.deepEqual(
             { ...(after.prepare("SELECT child_model_route_id FROM sessions WHERE id = 1").get() as Record<string, unknown>) },
@@ -1265,7 +1266,7 @@ test("{§db-migrations} {§persona-discovery}: chapter 030 migrates persisted wo
 
     const after = new DatabaseSync(path);
     try {
-        assert.equal((after.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, V11_0_0_PASSIVE_STREAMS.version);
+        assert.equal((after.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, V11_2_1_MAILBOX_SOVEREIGNTY.version);
         const row = after.prepare("SELECT state FROM workspace_module_state WHERE workspace_id = 1 AND namespace_owner = '@plurnk/plurnk-personas'").get() as { state: string } | undefined;
         assert.ok(row !== undefined);
         assert.match(row.state, /"professor"/u);
@@ -1304,7 +1305,7 @@ test("{§db-migrations} {§operator-config-workspace-settings} {§functionality-
 
     const after = new DatabaseSync(path);
     try {
-        assert.equal((after.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, V11_0_0_PASSIVE_STREAMS.version);
+        assert.equal((after.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, V11_2_1_MAILBOX_SOVEREIGNTY.version);
         assert.deepEqual(after.prepare("PRAGMA foreign_key_check").all(), []);
         const cfgRows = after.prepare("SELECT key, value FROM workspace_config WHERE workspace_id = 1 ORDER BY key").all() as Array<{ key: string; value: string }>;
         assert.deepEqual(cfgRows.map((r) => ({ ...r })), [
@@ -1358,7 +1359,7 @@ test("{§db-migrations} {§machine-processes}: chapter 032 upgrades v31 database
     try {
         await SqlRiteCore.registerFunctions(raw, sqlFunctionPaths);
         raw.exec("PRAGMA foreign_keys = ON;");
-        assert.equal((raw.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, V11_0_0_PASSIVE_STREAMS.version);
+        assert.equal((raw.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, V11_2_1_MAILBOX_SOVEREIGNTY.version);
         assert.throws(
             () => raw.exec("INSERT INTO sessions (workspace_id, name, origin, fork_source_session_id) VALUES (1, 'bad-nonfork', 'model', 2);"),
             /fork source must be a model session in the same workspace and fork cut requires a fork session/,
@@ -1416,7 +1417,7 @@ test("{§db-migrations} {§service-quiescence}: chapter 033 upgrades v32 databas
     }
     const raw = new DatabaseSync(path);
     try {
-        assert.equal((raw.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, V11_0_0_PASSIVE_STREAMS.version);
+        assert.equal((raw.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, V11_2_1_MAILBOX_SOVEREIGNTY.version);
         assert.ok(raw.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'loops_active_status'").get());
     } finally {
         raw.close();
@@ -1537,7 +1538,7 @@ test("{§db-migrations} {§stream}: chapter 034 upgrades initialized v10.0.1 (v3
 
     const after = new DatabaseSync(path);
     try {
-        assert.equal((after.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, V11_0_0_PASSIVE_STREAMS.version);
+        assert.equal((after.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, V11_2_1_MAILBOX_SOVEREIGNTY.version);
         assert.deepEqual(after.prepare("PRAGMA foreign_key_check").all(), []);
         const segments = after.prepare("SELECT entry_id, name, seq, start_line, lines, content FROM entry_channel_segments").all();
         assert.deepEqual(segments.map((row) => ({ ...row })), [
@@ -1548,6 +1549,78 @@ test("{§db-migrations} {§stream}: chapter 034 upgrades initialized v10.0.1 (v3
             { entry_id: 10, name: "stdout", content: "line-1\nline-2\n", state: "active" },
             { entry_id: 11, name: "body", content: "static-body", state: "static" },
         ]);
+    } finally {
+        after.close();
+    }
+});
+
+test("{§db-migrations} {§message-completion} {§loop-completion}: chapter 035 normalizes historical cross-session message_completions.response_id, enforces recipient-session response guards, and projects sender_loop_id", async (t) => {
+    const path = await baseline(t, V11_0_0_PASSIVE_STREAMS);
+    const before = new DatabaseSync(path);
+    try {
+        before.exec(`
+            PRAGMA foreign_keys = ON;
+            INSERT INTO workspaces (id, name) VALUES (1, 'ws-035');
+            INSERT INTO session_owners (workspace_id, address, tools, interactive) VALUES (1, '_plurnk', '[]', 0);
+            INSERT INTO sessions (id, workspace_id, name, origin) VALUES
+                (1, 1, 'main', 'model'),
+                (2, 1, 'peer', 'model');
+            INSERT INTO loops (id, session_id, sequence, status, prompt, max_turns, terminal_result) VALUES
+                (1, 1, 1, 102, 'Main loop', -1, NULL),
+                (2, 2, 1, 102, 'Peer loop', -1, NULL);
+            INSERT INTO turns (id, loop_id, sequence, producer, kind, status) VALUES
+                (1, 1, 1, 'model', 'inference', 200),
+                (2, 2, 1, 'model', 'inference', 200);
+            INSERT INTO contents (id, hash, content) VALUES
+                (1, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '{"op":"done"}'),
+                (2, 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', '{"status":200}');
+            INSERT INTO log_entry_rows (
+                id, session_id, loop_id, turn_id, sequence, origin, op,
+                tx_content_id, mimetype_tx, rx_content_id, mimetype_rx, status_rx, weight, state, attrs, initial_folded
+            ) VALUES
+                (11, 1, 1, 1, 1, 'model', 'done', 1, 'application/json', 2, 'application/json', 200, 1, 'resolved', '{}', '[]'),
+                (22, 2, 2, 2, 1, 'model', 'done', 1, 'application/json', 2, 'application/json', 200, 1, 'resolved', '{}', '[]');
+            INSERT INTO loop_messages (id, loop_id, ordinal, message_key, body, opened_turn_id) VALUES
+                (101, 1, 1, '00', 'Initial', NULL),
+                (102, 1, 2, '01', 'From peer', 2);
+            INSERT INTO message_completions (message_id, response_id, status) VALUES
+                (101, 11, 200),
+                (102, 22, 200);
+            UPDATE loops SET status = 200, terminal_result = '{"status":200}' WHERE id IN (1, 2);
+        `);
+    } finally {
+        before.close();
+    }
+
+    const upgraded = await openMigrated(path);
+    await upgraded.close();
+
+    const after = new DatabaseSync(path);
+    try {
+        await SqlRiteCore.registerFunctions(after, sqlFunctionPaths);
+        after.exec("PRAGMA foreign_keys = ON;");
+        assert.equal((after.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, V11_2_1_MAILBOX_SOVEREIGNTY.version);
+        assert.deepEqual(after.prepare("PRAGMA foreign_key_check").all(), []);
+        const completions = after.prepare("SELECT message_id, response_id, status FROM message_completions ORDER BY message_id").all();
+        assert.deepEqual(completions.map((row) => ({ ...row })), [
+            { message_id: 101, response_id: 11, status: 200 },
+            { message_id: 102, response_id: null, status: 200 },
+        ]);
+        const senders = after.prepare("SELECT message_id, sender_session_id, sender_loop_id FROM message_senders").all();
+        assert.deepEqual(senders.map((row) => ({ ...row })), [
+            { message_id: 102, sender_session_id: 2, sender_loop_id: 2 },
+        ]);
+        after.exec("INSERT INTO loops (id, session_id, sequence, status, prompt, max_turns) VALUES (3, 1, 2, 102, 'Open loop', -1);");
+        after.exec("INSERT INTO loop_messages (id, loop_id, ordinal, message_key, body) VALUES (103, 3, 1, '02', 'Open msg');");
+        assert.throws(
+            () => after.exec("INSERT INTO message_completions (message_id, response_id, status) VALUES (103, 22, 200);"),
+            /message completion response must belong to the message recipient session/,
+        );
+        after.exec("INSERT INTO message_completions (message_id, response_id, status) VALUES (103, NULL, 200);");
+        assert.throws(
+            () => after.exec("UPDATE message_completions SET response_id = 22 WHERE message_id = 103;"),
+            /message completion response must belong to the message recipient session/,
+        );
     } finally {
         after.close();
     }

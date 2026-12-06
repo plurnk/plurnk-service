@@ -45,7 +45,7 @@ import type EditSequence from "./EditSequence.ts";
 import EntryRepresentation from "./EntryRepresentation.ts";
 import DispatchAdmission, { type StorageAdmissionCheck } from "./DispatchAdmission.ts";
 import TurnSourceWriter from "./TurnSourceWriter.ts";
-import { pendingCompletionEvidence, respondToMessage } from "./MessageResponseAndPending.ts";
+import { detectWaitDeadlock, pendingCompletionEvidence, respondToMessage } from "./MessageResponseAndPending.ts";
 import { normalizeModelStatements } from "./StatementNormalization.ts";
 
 
@@ -281,6 +281,7 @@ export default class Dispatcher {
             pendingSet: this.#pendingSet.bind(this),
             hasLiveWork: this.hasLiveWork.bind(this),
             hasPendingCompletions: this.hasPendingCompletions.bind(this),
+            detectWaitDeadlock: (sessionId, loopId) => detectWaitDeadlock(this.#db, sessionId, loopId),
         });
         this.#logWriter = new LogWriter({ db: this.#db, weighContent: this.#weighContent, extractTarget: this.#extractTarget.bind(this), canonColumns: this.#canonColumns.bind(this), signalToJson: this.#signalToJson.bind(this), isProposal: Dispatcher.#isProposal });
         this.#turnSources = new TurnSourceWriter({

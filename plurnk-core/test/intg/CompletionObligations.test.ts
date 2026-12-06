@@ -9,9 +9,9 @@ import StrikeRail from "../../src/core/StrikeRail.ts";
 import Results from "../../src/core/results.ts";
 import DispatchAsPlurnk from "../../src/server/dispatch-as-plurnk.ts";
 import { type ParsedPath, isExecutionOp } from "@plurnk/plurnk-contracts";
-import { Mock } from "@plurnk/plurnk-providers";
+import { Mock, type ProviderGenerateArgs } from "@plurnk/plurnk-providers";
 import { DEFAULT_MIMETYPES } from "./_scheme.ts";
-import { insertLoop, insertSession, insertTurn, insertWorkspace, openMigrated, seedEntryWithChannel } from "./_db.ts";
+import { insertLoop, insertSession, insertTurn, insertWorkspace, openMigrated, seedEntryWithChannel, sendingOperation } from "./_db.ts";
 import { lastReply } from "./_packet.ts";
 import { completeStmt, noteStmt, sendStmt, urlPath, execStmt, killStmt, dispositionStmt, readStmt } from "./_dsl.ts";
 import { connect, rpcCall, withDaemon, runLoopToTerminal, subscribeNotifications, waitForDb, waitFor } from "./_rpc.ts";
@@ -21,6 +21,7 @@ import { hostname } from "node:os";
 import { viableWindow } from "./_provider.ts";
 import { type Db } from "../../src/core/Db.ts";
 import { PlurnkParser } from "@plurnk/plurnk-parser";
+import ResourceState from "./resource-state.ts";
 
 describe("completion-defers-to-results", () => {
 const response = (...program: string[]) => mcpMockTurn(program.join("\n\n"));
@@ -1272,5 +1273,206 @@ test("{§session-wait-timing} {§loop-completion} WAIT with a closed stream or c
             await db.close();
         }
     }
+});
+
+test("{§loop-completion} {§message-completion}: bilateral request lifetime settles unawaited outbound sends on caller exit without deadlocking 3-hop fork trees", async () => {
+    const cursors = new Map<string, number>();
+    class SessionRoutingMock extends Mock {
+        override async generate(args: ProviderGenerateArgs) {
+            const text = args.messages.map((m) => typeof m.content === "string" ? m.content : JSON.stringify(m.content)).join("\n");
+            const session = /"path":\s*"message:\/\/audit-branch\//u.test(text)
+                ? "audit-branch"
+                : /"path":\s*"message:\/\/audit-base\//u.test(text)
+                    ? "audit-base"
+                    : "main";
+            const idx = cursors.get(session) ?? 0;
+            cursors.set(session, idx + 1);
+            let script: string;
+            if (session === "audit-branch") {
+                script = idx === 0
+                    ? 'await plurnk.send({"target":"session://main","text":"Branch findings delivered as cast."});'
+                    : 'await plurnk.done({"text":"Branch work concluded."});';
+            } else if (session === "audit-base") {
+                script = idx === 0
+                    ? 'await plurnk.fork({"target":"session://audit-branch","text":"Send your branch findings to main and conclude."});\n\nawait plurnk.wait({});'
+                    : text.includes("ops://audit-branch/2")
+                        ? 'await plurnk.done({"text":"Base synthesis complete."});'
+                        : 'await plurnk.wait({});';
+            } else {
+                script = idx === 0
+                    ? 'await plurnk.work({"target":"session://audit-base","text":"Audit the module and fork a branch."});\n\nawait plurnk.wait({});'
+                    : text.includes("Branch findings delivered as cast.") && text.includes("ops://audit-base/1")
+                        ? 'await plurnk.done({"text":"Unified synthesis complete."});'
+                        : 'await plurnk.note({"text":"Received branch cast; awaiting base completion."});\n\nawait plurnk.wait({});';
+            }
+            const turnProvider = new Mock({ contextWindow: 100_000, responses: [mcpMockTurn(script)] });
+            return turnProvider.generate(args);
+        }
+    }
+    const provider = new SessionRoutingMock({ contextWindow: 100_000, responses: [] });
+
+    await withDaemon(provider, async (db, daemon) => {
+        const { workspaceId } = await daemon.createWorkspace({ name: "personas-fork-bilateral" });
+        const { sessionId: mainSessionId } = await daemon.createSession({ workspaceId, name: "main" });
+        const started = await daemon.runLoop({ workspaceId, sessionId: mainSessionId, prompt: "Coordinate a two-perspective audit.", maxTurns: 8 });
+        const mainLoops = await waitForDb(
+            () => daemon.listSessionLoops({ workspaceId, sessionId: mainSessionId }),
+            (loops) => loops.some(({ id, status }) => id === started.loopId && status !== 100 && status !== 102 && status !== 202),
+        );
+        assert.equal(mainLoops[0]?.status, 200, "entire 3-session tree concludes 200 without 202 deadlock or multiple-sender-targets refusal");
+
+        const sessions = await daemon.listSessions(workspaceId);
+        for (const name of ["main", "audit-base", "audit-branch"]) {
+            const s = sessions.find((row) => row.name === name);
+            assert.ok(s !== undefined, `${name} exists`);
+            const loops = await daemon.listSessionLoops({ workspaceId, sessionId: s.id });
+            const activeLoop = loops.at(-1);
+            assert.ok(activeLoop !== undefined);
+            assert.equal(activeLoop.status, 200, `${name} loop settled 200`);
+            const ops = await db.test_log_entries_by_loop.all<{ origin: string; op: string; status_rx: number }>({ loop_id: activeLoop.id });
+            assert.deepEqual(
+                ops.filter((r) => r.origin === "model" && r.status_rx >= 400),
+                [],
+                `${name} incurred zero >= 400 model refusals`,
+            );
+        }
+
+        assert.equal((await db.message_unanswered_count.get<{ count: number }>({ loop_id: mainLoops[0].id }))?.count, 0);
+        assert.deepEqual(await ResourceState.check(db), []);
+    });
+});
+
+test("{§loop-completion} {§message-completion}: caller failure settles unawaited outbound sends as 499 while supervised children still hold post-done exit at 202", async (t) => {
+    const db = await openMigrated();
+    t.after(() => db.close());
+    const workspaceId = await insertWorkspace(db, `caller-exit-matrix-${crypto.randomUUID()}`);
+    const callerId = await insertSession(db, workspaceId, null, "caller");
+    const peerId = await insertSession(db, workspaceId, null, "peer");
+    const callerLoop = await insertLoop(db, callerId, 1, "Send and fail.");
+    const peerLoop = await insertLoop(db, peerId, 1, "Peer inbox.");
+    const engine = new Engine({ db, schemes: new SchemeRegistry() });
+
+    // 1. Caller opens a request to peer and then concludes 499 via fail without wait() -> outbound request settles 499.
+    await engine.injectIntoLoop(peerLoop, "Abandoned request.", [], "session://caller", {}, undefined, await sendingOperation(db, callerLoop));
+    const failedTurn = await engine.runTurn({
+        workspaceId, sessionId: callerId, loopId: callerLoop, messages: [],
+        provider: new Mock({
+            contextWindow: 100_000,
+            responses: [mcpMockTurn('await plurnk.fail({"text":"Aborting caller."});')],
+        }),
+    });
+    assert.equal(failedTurn.status, 499, "caller concludes 499 immediately without waiting on peer");
+    const peerMsgs = await db.message_open.all<{ path: string }>({ workspace_id: workspaceId, session_id: peerId });
+    assert.equal(peerMsgs.length, 1, "only peer's own initial prompt remains open; caller's unawaited request settled 499 on caller exit");
+    const settledFromCaller = await db.test_message_completions_from.all<{ status: number; response_id: number | null }>({
+        workspace_id: workspaceId, source: "session://caller",
+    });
+    assert.deepEqual(settledFromCaller.map((r) => [r.status, r.response_id]), [[499, null]]);
+
+    // 2. Supervised child still holds parent at 202 when parent emits done without wait().
+    const supId = await insertSession(db, workspaceId, null, "supervisor");
+    const supLoop = await insertLoop(db, supId, 1, "Spawn and conclude.");
+    const childId = await insertSession(db, workspaceId, supId, "supervised-child");
+    await insertLoop(db, childId, 1, "Long child work.");
+    const parkedTurn = await engine.runTurn({
+        workspaceId, sessionId: supId, loopId: supLoop, messages: [],
+        provider: new Mock({
+            contextWindow: 100_000,
+            responses: [mcpMockTurn('await plurnk.done({"text":"Ready once child finishes."});')],
+        }),
+    });
+    assert.equal(parkedTurn.status, 202, "supervised child still holds post-done exit at 202");
+    assert.deepEqual(await ResourceState.check(db), []);
+});
+
+test("{§loop-completion}: WAIT cycle detection refuses closed 202 obligation knots with 409 deadlock-detected while allowing WAIT when an actor has an independent progress source", async (t) => {
+    const db = await openMigrated();
+    t.after(() => db.close());
+    const workspaceId = await insertWorkspace(db, `wait-cycle-matrix-${crypto.randomUUID()}`);
+    const engine = new Engine({ db, schemes: new SchemeRegistry(), mimetypes: DEFAULT_MIMETYPES });
+
+    // Part A: 3-node mixed supervision + send cycle (main -> base -> branch -> main).
+    const mainId = await insertSession(db, workspaceId, null, "main");
+    const baseId = await insertSession(db, workspaceId, mainId, "base");
+    const branchId = await insertSession(db, workspaceId, baseId, "branch");
+    const mainLoop = await insertLoop(db, mainId, 1, "Coordinate.");
+    const baseLoop = await insertLoop(db, baseId, 1, "Supervise branch.");
+    const branchLoop = await insertLoop(db, branchId, 1, "Ask main.");
+
+    // Park base on branch (202), and branch sends to main and parks on wait (202).
+    assert.equal((await engine.runTurn({
+        workspaceId, sessionId: baseId, loopId: baseLoop, messages: [],
+        provider: new Mock({ contextWindow: 100_000, responses: [mcpMockTurn('await plurnk.wait({});')] }),
+    })).status, 202);
+    await engine.injectIntoLoop(mainLoop, "Need approval.", [], "session://branch", {}, undefined, await sendingOperation(db, branchLoop));
+    assert.equal((await engine.runTurn({
+        workspaceId, sessionId: branchId, loopId: branchLoop, messages: [],
+        provider: new Mock({ contextWindow: 100_000, responses: [mcpMockTurn('await plurnk.wait({});')] }),
+    })).status, 202);
+
+    // Main wakes at 102 with branch's arrived message published, and attempts WAIT without answering message://main/01.
+    const deadlocked = await engine.runTurn({
+        workspaceId, sessionId: mainId, loopId: mainLoop, messages: [],
+        provider: new Mock({ contextWindow: 100_000, responses: [mcpMockTurn('await plurnk.wait({});')] }),
+    });
+    assert.equal(deadlocked.status, 102, "deadlocked WAIT refuses parking and keeps the turn continuing at 102");
+    assert.deepEqual(deadlocked.outcomes, [{
+        op: "wait",
+        status: 409,
+        problemType: "https://problems.plurnk.xyz/engine/dispatcher/deadlock-detected",
+    }]);
+    const waitRows = await db.test_disposition_rows_for_session.all<{ status_rx: number; rx: string }>({ session_id: mainId });
+    const refused = JSON.parse(waitRows.find((r) => r.status_rx === 409)!.rx).problem;
+    assert.match(refused.detail, /session:\/\/main -> session:\/\/base -> session:\/\/branch -> session:\/\/main/u);
+    assert.equal(
+        refused.recovery,
+        'mcp({ server: "plurnk", tool: "send", arguments: { target: "message://main/01", text: "..." } })',
+    );
+
+    // Part B: Negative control — if branch has an open attached stream (independent progress source), main's WAIT parks 202 cleanly!
+    const streamEntry = await seedEntryWithChannel(db, {
+        workspaceId, scheme: "exec", pathname: "/sh/deadbeef", channel: "stdout", content: "", state: "active", output: true,
+    });
+    const subId = await ChannelWrite.openSubscription(db, {
+        sessionId: branchId, entryId: streamEntry, scheme: "exec", handle: "sh-deadbeef",
+    });
+    const allowedByStream = await engine.runTurn({
+        workspaceId, sessionId: mainId, loopId: mainLoop, messages: [],
+        provider: new Mock({ contextWindow: 100_000, responses: [mcpMockTurn('await plurnk.wait({});')] }),
+    });
+    assert.equal(allowedByStream.status, 202, "open stream on reachable session is an independent progress source, so WAIT parks 202");
+
+    // Close the stream, and verify 2-node peer cycle + runnable-arrival negative control too.
+    await db.test_close_subscription.run({ id: subId });
+    const peerA = await insertSession(db, workspaceId, null, "alice");
+    const peerB = await insertSession(db, workspaceId, null, "bob");
+    const loopA = await insertLoop(db, peerA, 1, "Ping Bob.");
+    const loopB = await insertLoop(db, peerB, 1, "Ping Alice.");
+
+    // Negative control 2: while Bob is 100/102 (running/ready), Alice's send + wait parks 202 cleanly.
+    await engine.injectIntoLoop(loopB, "Hello Bob.", [], "session://alice", {}, undefined, await sendingOperation(db, loopA));
+    assert.equal((await engine.runTurn({
+        workspaceId, sessionId: peerA, loopId: loopA, messages: [],
+        provider: new Mock({ contextWindow: 100_000, responses: [mcpMockTurn('await plurnk.wait({});')] }),
+    })).status, 202);
+
+    // Bob sends back to Alice (giving Alice an unpublished waking arrival -> independent progress source), so Bob parks 202.
+    await engine.injectIntoLoop(loopA, "Hello back.", [], "session://bob", {}, undefined, await sendingOperation(db, loopB));
+    assert.equal((await engine.runTurn({
+        workspaceId, sessionId: peerB, loopId: loopB, messages: [],
+        provider: new Mock({ contextWindow: 100_000, responses: [mcpMockTurn('await plurnk.wait({});')] }),
+    })).status, 202, "Bob's send woke Alice with an unpublished arrival, so Alice is runnable and Bob parks 202");
+
+    const aliceDeadlock = await engine.runTurn({
+        workspaceId, sessionId: peerA, loopId: loopA, messages: [],
+        provider: new Mock({ contextWindow: 100_000, responses: [mcpMockTurn('await plurnk.wait({});')] }),
+    });
+    assert.equal(aliceDeadlock.status, 102, "once Alice consumes the arrival without answering Bob, parking Alice would close the 2-node 202 cycle");
+    assert.deepEqual(aliceDeadlock.outcomes, [{
+        op: "wait",
+        status: 409,
+        problemType: "https://problems.plurnk.xyz/engine/dispatcher/deadlock-detected",
+    }]);
+    assert.deepEqual(await ResourceState.check(db), []);
 });
 });

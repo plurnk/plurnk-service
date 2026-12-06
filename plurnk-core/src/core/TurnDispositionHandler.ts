@@ -20,6 +20,11 @@ export interface CompletionEvidence {
     unreadReceipts: number;
 }
 
+export interface WaitDeadlockEvidence {
+    readonly cycle: readonly string[];
+    readonly openMessage?: string;
+}
+
 type TurnContext = { sessionId: number; loopId: number; turnId: number; origin: WriterTier };
 
 export default class TurnDispositionHandler {
@@ -33,14 +38,16 @@ export default class TurnDispositionHandler {
     readonly #pendingSet: (sessionId: number, turnId: number, loopId: number) => Promise<CompletionEvidence>;
     readonly #hasLiveWork: (loopId: number) => Promise<boolean>;
     readonly #hasPendingCompletions: (sessionId: number) => Promise<boolean>;
+    readonly #detectWaitDeadlock: ((sessionId: number, loopId: number) => Promise<WaitDeadlockEvidence | null>) | undefined;
 
-    constructor({ db, lifecycle, unobservedFailureCount, pendingSet, hasLiveWork, hasPendingCompletions }: {
+    constructor({ db, lifecycle, unobservedFailureCount, pendingSet, hasLiveWork, hasPendingCompletions, detectWaitDeadlock }: {
         db: Db;
         lifecycle: LoopLifecycle;
         unobservedFailureCount: (turnId: number) => Promise<number>;
         pendingSet: (sessionId: number, turnId: number, loopId: number) => Promise<CompletionEvidence>;
         hasLiveWork: (loopId: number) => Promise<boolean>;
         hasPendingCompletions: (sessionId: number) => Promise<boolean>;
+        detectWaitDeadlock?: (sessionId: number, loopId: number) => Promise<WaitDeadlockEvidence | null>;
     }) {
         this.#db = db;
         this.#lifecycle = lifecycle;
@@ -48,13 +55,35 @@ export default class TurnDispositionHandler {
         this.#pendingSet = pendingSet;
         this.#hasLiveWork = hasLiveWork;
         this.#hasPendingCompletions = hasPendingCompletions;
+        this.#detectWaitDeadlock = detectWaitDeadlock;
     }
 
     async handle(ctx: TurnContext, statement: DispositionStatement): Promise<DispatchResult> {
         // {§loop-completion}: record intent now; settle the complete program before parking.
         if (await this.#hasLiveWork(ctx.loopId)) {
             const seconds = statement.seconds ?? TurnDispositionHandler.configuredWaitSeconds();
-            return { status: seconds === 0 ? 102 : 202, attrs: { waiting: seconds } };
+            if (seconds === 0) return { status: 102, attrs: { waiting: 0 } };
+            if (ctx.origin === "model" && this.#detectWaitDeadlock !== undefined) {
+                const deadlock = await this.#detectWaitDeadlock(ctx.sessionId, ctx.loopId);
+                if (deadlock !== null) {
+                    const recovery = deadlock.openMessage === undefined
+                        ? undefined
+                        : `mcp({ server: "plurnk", tool: "send", arguments: { target: "${deadlock.openMessage}", text: "..." } })`;
+                    return Results.failure(
+                        "engine:dispatcher",
+                        "deadlock-detected",
+                        409,
+                        `wait would close an obligation cycle with no active work (${deadlock.cycle.join(" -> ")}); every session in the cycle is parked waiting on another.`,
+                        {},
+                        {
+                            cycle: deadlock.cycle,
+                            ...(recovery === undefined ? {} : { recovery }),
+                            retryable: true,
+                        },
+                    );
+                }
+            }
+            return { status: 202, attrs: { waiting: seconds } };
         }
         // {§session-wait-timing}: closed streams or concluded children/replies waiting to materialize
         // at the next turn boundary continue immediately rather than reporting an idle wait (#1584).
@@ -106,8 +135,10 @@ export default class TurnDispositionHandler {
         const recovery = await this.#unobservedFailureCount(turnId) > 0;
         if ((recovery || !completionAllowed) && !wait) return { status: 102 };
         const { pending, unreadReceipts } = await this.#pendingSet(sessionId, turnId, loopId);
-        // {§loop-completion} — the three held kinds; everything else pending is a result owed next packet.
+        // {§loop-completion} — supervised children and streams always join on exit; outbound sent messages
+        // hold an authored WAIT (and keep unresolved turns open) while unawaited terminal exit relinquishes them.
         const held = (kind: string): boolean => kind === "streams" || kind === "sessions" || kind === "messages";
+        const supervised = (kind: string): boolean => kind === "streams" || kind === "sessions";
         const live = pending.some(held);
         if (live && wait) {
             // The obligation itself is the waker: a concluding stream or child, or a completed message, requeues this loop.
@@ -127,7 +158,7 @@ export default class TurnDispositionHandler {
                 detail: `All Open Work resolved; ${count} unread log ${count === 1 ? "receipt" : "receipts"} delivered above. Respond with no tool calls (or only a note) to conclude.`,
             };
         }
-        if (live) return { status: 202 };
+        if (pending.some(supervised)) return { status: 202 };
         return { status: 200 };
     }
 }

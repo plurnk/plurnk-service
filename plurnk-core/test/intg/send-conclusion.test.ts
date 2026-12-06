@@ -5,6 +5,8 @@ import ChannelWrite from "../../src/core/ChannelWrite.ts";
 import LoopLifecycle from "../../src/core/LoopLifecycle.ts";
 import SchemeRegistry from "../../src/core/SchemeRegistry.ts";
 import StrikeRail from "../../src/core/StrikeRail.ts";
+import Turn from "../../src/core/Turn.ts";
+import ResourceState from "./resource-state.ts";
 import { type Notice } from "@plurnk/plurnk-contracts";
 import { parsePath, PlurnkParser } from "@plurnk/plurnk-parser";
 import { Mock, type MockResponse } from "@plurnk/plurnk-providers";
@@ -14,7 +16,7 @@ import { packetSection, lastReply, logEntries } from "./_packet.ts";
 import { mcpMockTurn, mcpToolCalls, parseDsl } from "./_mock.ts";
 import { statement } from "./reasoning-fixture.ts";
 import { clientRead } from "./_client-read.ts";
-import { completeStmt, noteStmt, sendStmt, urlPath } from "./_dsl.ts";
+import { completeStmt, doneStmt, failStmt, noteStmt, sendStmt, urlPath } from "./_dsl.ts";
 
 describe("send-conclusion", () => {
 const said = (dsl: string, reasoning: string | null = null, content?: string): MockResponse =>
@@ -671,13 +673,23 @@ const setup = async () => {
 
 for (const stmt of [sendStmt(parsePath("message://request/reply"), "An answer."), noteStmt("A determination.")]) {
     test(`{§op-shapes} dispatching ${stmt.op} alone does not settle the enclosing program`, async () => {
-        const { db, env, engine, lifecycle } = await setup();
+        const db = await openMigrated();
         try {
-            await engine.injectIntoLoop(env.loopId, "Reply.", [], undefined, {}, "message://request/reply");
-            const result = await engine.dispatch({ ...env, statement: stmt, sequence: 1, origin: "model" });
+            const workspaceId = await insertWorkspace(db, `ws-${crypto.randomUUID()}`);
+            const sessionId = await insertSession(db, workspaceId, null, "request");
+            const loopId = await insertLoop(db, sessionId, 1);
+            const engine = new Engine({ db, schemes: new SchemeRegistry() });
+            const lifecycle = new LoopLifecycle(db);
+            await engine.injectIntoLoop(loopId, "Reply.", [], undefined, {}, "message://request/reply");
+            await engine.runTurn({
+                workspaceId, sessionId, loopId, messages: [],
+                provider: new Mock({ contextWindow: 100000, responses: [mcpMockTurn("await plurnk.note({\"text\":\"Seen.\"});")] }),
+            });
+            const { id: turnId } = await Turn.open(db, { loopId, producer: "model", kind: "inference" });
+            const result = await engine.dispatch({ workspaceId, sessionId, loopId, turnId, statement: stmt, sequence: 1, origin: "model" });
             assert.equal(result.status, 200);
-            assert.equal(await lifecycle.status(env.loopId), 102);
-            const log = await db.test_first_log_entry_for_turn.get<{ status_rx: number }>({ turn_id: env.turnId });
+            assert.equal(await lifecycle.status(loopId), 102);
+            const log = await db.test_first_log_entry_for_turn.get<{ status_rx: number }>({ turn_id: turnId });
             assert.equal(log?.status_rx, 200);
         } finally { await db.close(); }
     });
@@ -1523,5 +1535,99 @@ test("{§outside-text} {§operation-results}: a continuing turn performing only 
         && n.level === "info"
         && n.message === 'Only `note` performed; Open Messages remain unresolved (`mcp({ server: "plurnk", tool: "done", aside: "...", arguments: { text: "..." } })` resolves an Open Message).'));
 });
+
+for (const verb of ["send", "done", "fail"] as const) {
+    for (const callerRole of ["sender-forging-recipient", "third-party-session"] as const) {
+        test(`{§message-completion}: mailbox sovereignty refuses cross-session ${verb} (${callerRole}) with 403 message-not-owned`, async (t) => {
+            const db = await openMigrated();
+            t.after(() => db.close());
+            const workspaceId = await insertWorkspace(db, `sovereignty-${verb}-${callerRole}-${crypto.randomUUID()}`);
+            const mainId = await insertSession(db, workspaceId, null, "main");
+            const senderId = await insertSession(db, workspaceId, mainId, "branch");
+            const thirdId = await insertSession(db, workspaceId, null, "bystander");
+            const mainLoop = await insertLoop(db, mainId, 1, "Coordinate audit.");
+            const senderLoop = await insertLoop(db, senderId, 1, "Run branch audit.");
+            const thirdLoop = await insertLoop(db, thirdId, 1, "Observe.");
+            const engine = new Engine({ db, schemes: new SchemeRegistry() });
+
+            await engine.injectIntoLoop(mainLoop, "Findings from branch.", [], "session://branch", {}, undefined, await sendingOperation(db, senderLoop));
+            await engine.runTurn({
+                workspaceId, sessionId: mainId, loopId: mainLoop, messages: [],
+                provider: new Mock({ contextWindow: 100_000, responses: [mcpMockTurn('await plurnk.note({"text":"Seen branch report."});')] }),
+            });
+            const msgs = await db.message_source_resources.all<{ path: string; body: string }>({
+                workspace_id: workspaceId, scheme: "message", target: null,
+            });
+            const mainMsgPath = msgs.find(({ body }) => body === "Findings from branch.")!.path;
+            assert.equal(mainMsgPath, "message://main/01");
+
+            const actorId = callerRole === "sender-forging-recipient" ? senderId : thirdId;
+            const actorLoop = callerRole === "sender-forging-recipient" ? senderLoop : thirdLoop;
+            const actorName = callerRole === "sender-forging-recipient" ? "branch" : "bystander";
+
+            // Case 1: caller still holds its own Open Message -> recovery names caller's own message://<self>/00.
+            const first = await engine.runTurn({
+                workspaceId, sessionId: actorId, loopId: actorLoop, messages: [],
+                provider: new Mock({ contextWindow: 100_000, responses: [mcpMockTurn(`await plurnk.${verb}({"target":"${mainMsgPath}","text":"Forged."});`)] }),
+            });
+            assert.equal(first.status, 102);
+            assert.deepEqual(first.outcomes, [{
+                op: verb,
+                status: 403,
+                problemType: "https://problems.plurnk.xyz/engine/dispatcher/message-not-owned",
+            }]);
+            const row1 = (await db.test_log_entries_by_turn.all<{ op: string; status_rx: number; rx: string }>({ turn_id: first.turnId }))
+                .find((r) => r.op === verb && r.status_rx === 403);
+            assert.ok(row1);
+            const problem1 = JSON.parse(row1.rx).problem;
+            assert.equal(problem1.detail, `${mainMsgPath} belongs to session://main; ${verb} addresses only this session's messages.`);
+            assert.equal(
+                problem1.recovery,
+                `mcp({ server: "plurnk", tool: "${verb}", arguments: { target: "message://${actorName}/00", text: "..." } })`,
+            );
+            assert.equal((await db.message_unanswered_count.get<{ count: number }>({ loop_id: mainLoop }))?.count, 2, "zero completions forged on main");
+
+            // Case 2: once caller completes its own Open Message, a subsequent cross-session target omits recovery.
+            const second = await engine.runTurn({
+                workspaceId, sessionId: actorId, loopId: actorLoop, messages: [],
+                provider: new Mock({
+                    contextWindow: 100_000,
+                    responses: [mcpMockTurn(`await plurnk.done({"target":"message://${actorName}/00","text":"Own reply."});\n\nawait plurnk.${verb}({"target":"${mainMsgPath}","text":"Forged again."});`)],
+                }),
+            });
+            assert.equal(second.status, 102);
+            const row2 = (await db.test_log_entries_by_turn.all<{ op: string; status_rx: number; rx: string }>({ turn_id: second.turnId }))
+                .find((r) => r.op === verb && r.status_rx === 403);
+            assert.ok(row2);
+            assert.equal(JSON.parse(row2.rx).problem.recovery, undefined);
+            assert.deepEqual(await ResourceState.check(db), []);
+        });
+    }
+
+    test(`{§message-completion}: explicit ${verb} targeting an unpublished arrival in the owner's mailbox fails 409 message-not-published`, async (t) => {
+        const db = await openMigrated();
+        t.after(() => db.close());
+        const workspaceId = await insertWorkspace(db, `unpublished-${verb}-${crypto.randomUUID()}`);
+        const sessionId = await insertSession(db, workspaceId, null, "alice");
+        const loopId = await insertLoop(db, sessionId, 1, "Initial prompt.");
+        const engine = new Engine({ db, schemes: new SchemeRegistry() });
+        await engine.runTurn({
+            workspaceId, sessionId, loopId, messages: [],
+            provider: new Mock({ contextWindow: 100_000, responses: [mcpMockTurn('await plurnk.note({"text":"Ready."});')] }),
+        });
+        await engine.injectIntoLoop(loopId, "Late arrival.", [], undefined, {}, "message://alice/late");
+        const { id: turnId } = await Turn.open(db, { loopId, producer: "model", kind: "inference" });
+        const stmt = verb === "send"
+            ? sendStmt(parsePath("message://alice/01"), "Premature reply.")
+            : verb === "done"
+                ? doneStmt("Premature conclusion.", parsePath("message://alice/01"))
+                : failStmt("Premature conclusion.", parsePath("message://alice/01"));
+        const res = await engine.dispatch({ workspaceId, sessionId, loopId, turnId, statement: stmt, sequence: 1, origin: "model" });
+        assert.equal(res.status, 409);
+        assert.equal(res.problem?.type, "https://problems.plurnk.xyz/engine/dispatcher/message-not-published");
+        assert.equal((await db.message_unanswered_count.get<{ count: number }>({ loop_id: loopId }))?.count, 2);
+        assert.deepEqual(await ResourceState.check(db), []);
+    });
+}
 });
 

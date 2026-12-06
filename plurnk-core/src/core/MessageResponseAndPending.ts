@@ -7,7 +7,7 @@ import type { Db } from "./Db.ts";
 import LogEntryProjection from "./LogEntryProjection.ts";
 import { renderAddress } from "./plurnk-uri.ts";
 import type { PlurnkSchemeContext } from "./scheme-types.ts";
-import type { CompletionEvidence, PacketBoundaries } from "./TurnDispositionHandler.ts";
+import type { CompletionEvidence, PacketBoundaries, WaitDeadlockEvidence } from "./TurnDispositionHandler.ts";
 
 export type DispatcherFailureFactory = (
     code: string,
@@ -135,7 +135,11 @@ export const respondToMessage = async (
         const members = targetMembers(target);
         const resolvedKeys: string[] = [];
         for (const member of members) {
-            const message = await db.message_source_by_address.get<{ key_path: string }>({
+            const message = await db.message_source_by_address.get<{
+                key_path: string;
+                session_id: number;
+                log_entry_id: number | null;
+            }>({
                 workspace_id: schemeCtx.workspaceId,
                 path: member.raw,
             });
@@ -146,6 +150,34 @@ export const respondToMessage = async (
                     `No accepted message exists at ${member.raw}.`,
                     {},
                     { retryable: false },
+                );
+            }
+            if (schemeCtx.writer !== "client" && message.session_id !== schemeCtx.sessionId) {
+                const owner = await db.session_get.get<{ name: string }>({ id: message.session_id });
+                const ownerRef = owner !== undefined ? `session://${owner.name}` : `session #${message.session_id}`;
+                const openRows = await db.engine_open_messages.all<{ key_path: string }>({ loop_id: loopId });
+                const recovery = openRows.length > 0
+                    ? `mcp({ server: "plurnk", tool: "${statement.op}", arguments: { target: "${openRows[0].key_path}", text: "..." } })`
+                    : undefined;
+                return failure(
+                    "message-not-owned",
+                    403,
+                    `${member.raw} belongs to ${ownerRef}; ${statement.op} addresses only this session's messages.`,
+                    {},
+                    {
+                        operation: statement.op,
+                        ...(recovery === undefined ? {} : { recovery }),
+                        retryable: false,
+                    },
+                );
+            }
+            if (schemeCtx.writer !== "client" && message.log_entry_id === null) {
+                return failure(
+                    "message-not-published",
+                    409,
+                    `${member.raw} is queued in this session's inbox and has not been published in a turn packet yet.`,
+                    {},
+                    { operation: statement.op, retryable: true },
                 );
             }
             resolvedKeys.push(message.key_path);
@@ -213,4 +245,111 @@ export const pendingCompletionEvidence = async (
     if (boundaries.streamTerminations.some(({ closeStatus }) => closeStatus >= 400)) pending.push("failed-stream-results");
     if (boundaries.childTerminations) pending.push("session-results");
     return { pending, receipts, unreadReceipts };
+};
+
+export const detectWaitDeadlock = async (
+    db: Db,
+    sessionId: number,
+    loopId: number,
+): Promise<WaitDeadlockEvidence | null> => {
+    const [sessions, edges] = await Promise.all([
+        db.lifecycle_wait_graph_sessions.all<{ id: number; name: string; can_progress: 0 | 1 }>({
+            session_id: sessionId,
+            loop_id: loopId,
+        }),
+        db.lifecycle_wait_graph_edges.all<{ from_id: number; to_id: number }>({
+            session_id: sessionId,
+        }),
+    ]);
+    const byId = new Map(sessions.map((row) => [row.id, row]));
+    const self = byId.get(sessionId);
+    if (self === undefined || self.can_progress === 1) return null;
+
+    const adj = new Map<number, number[]>();
+    for (const { from_id, to_id } of edges) {
+        if (!byId.has(from_id) || !byId.has(to_id)) continue;
+        const list = adj.get(from_id) ?? [];
+        list.push(to_id);
+        adj.set(from_id, list);
+    }
+    for (const list of adj.values()) {
+        list.sort((a, b) => {
+            const na = byId.get(a)!.name;
+            const nb = byId.get(b)!.name;
+            return na < nb ? -1 : na > nb ? 1 : 0;
+        });
+    }
+
+    // {§loop-completion} Chandy–Misra–Haas OR-model knot check: every reachable session must hold
+    // zero independent progress sources and at least one outgoing session wait-for edge.
+    const reachable = new Set<number>([sessionId]);
+    const queue: number[] = [sessionId];
+    while (queue.length > 0) {
+        const current = queue.shift()!;
+        const info = byId.get(current);
+        if (info === undefined || info.can_progress === 1) return null;
+        const next = adj.get(current) ?? [];
+        if (next.length === 0) return null;
+        for (const target of next) {
+            if (!reachable.has(target)) {
+                reachable.add(target);
+                queue.push(target);
+            }
+        }
+    }
+
+    const uriOf = (id: number): string => `session://${byId.get(id)!.name}`;
+    const parent = new Map<number, number>();
+    const bfs: number[] = [];
+    for (const first of adj.get(sessionId) ?? []) {
+        if (first === sessionId) {
+            const openRows = await db.engine_open_messages.all<{ key_path: string }>({ loop_id: loopId });
+            return {
+                cycle: [uriOf(sessionId), uriOf(sessionId)],
+                ...(openRows[0] === undefined ? {} : { openMessage: openRows[0].key_path }),
+            };
+        }
+        parent.set(first, sessionId);
+        bfs.push(first);
+    }
+    let cycleIds: number[] | null = null;
+    outer: while (bfs.length > 0) {
+        const u = bfs.shift()!;
+        for (const v of adj.get(u) ?? []) {
+            if (v === sessionId) {
+                const rev = [sessionId, u];
+                let cur = u;
+                while (parent.get(cur) !== sessionId) {
+                    cur = parent.get(cur)!;
+                    rev.push(cur);
+                }
+                rev.push(sessionId);
+                cycleIds = rev.toReversed();
+                break outer;
+            }
+            if (!parent.has(v)) {
+                parent.set(v, u);
+                bfs.push(v);
+            }
+        }
+    }
+    if (cycleIds === null) {
+        const indexByNode = new Map<number, number>();
+        const walk: number[] = [];
+        let cur = sessionId;
+        while (!indexByNode.has(cur)) {
+            indexByNode.set(cur, walk.length);
+            walk.push(cur);
+            cur = (adj.get(cur) ?? [])[0]!;
+        }
+        cycleIds = [...walk.slice(indexByNode.get(cur)), cur];
+    }
+    const cycleUris = cycleIds.map(uriOf);
+    const cycleUriSet = new Set(cycleUris);
+    const openRows = await db.engine_open_messages.all<{ key_path: string; source: string | null }>({ loop_id: loopId });
+    const cycleOpen = openRows.find((row) => row.source !== null && cycleUriSet.has(row.source)) ?? openRows[0];
+    return {
+        cycle: cycleUris,
+        ...(cycleOpen === undefined ? {} : { openMessage: cycleOpen.key_path }),
+    };
 };
