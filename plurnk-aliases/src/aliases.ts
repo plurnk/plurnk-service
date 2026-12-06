@@ -220,7 +220,7 @@ const configuredRoute = (env: NodeJS.ProcessEnv, key: "PLURNK_MODEL" | "PLURNK_M
     if (route === null) {
         throw new ConfigurationError(
             key,
-            `${key} '${selected}' is neither a declared alias nor a valid provider/model route or comma-separated route chain.`,
+            `${key} '${selected}' is neither a declared alias nor a provider/model route or comma-separated route chain.`,
         );
     }
     return route;

@@ -122,7 +122,7 @@ test("{§alias-parse} resolveActiveRoute: an explicit unknown selector fails har
         PLURNK_MODEL: "missing",
         PLURNK_MODEL_gemma: "openai/macher.gguf",
     } as NodeJS.ProcessEnv;
-    assert.throws(() => resolveActiveRoute(env), /neither a declared alias nor a valid provider\/model route/u);
+    assert.throws(() => resolveActiveRoute(env), /neither a declared alias nor a provider\/model route/u);
 });
 
 test("{§alias-parse} resolveActiveRoute: matches alias case-insensitively and retains its tuning scope", () => {
