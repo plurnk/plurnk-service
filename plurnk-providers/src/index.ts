@@ -48,10 +48,15 @@ export { assessRequestCapacity, effectiveInputCapacity, effectiveInputWall, effe
 // daemon-private construction identity that may retain an endpoint override.
 export type { ModelRoute, ProviderAlias, ProviderSpec } from "@plurnk/plurnk-aliases";
 export {
+    candidatesOfSpec,
     parseAliasesFromEnv,
     resolveActiveRoute,
+    resolveActiveRouteChain,
     resolveChildRoute,
+    resolveChildRouteChain,
     resolveModelSelector,
+    resolveModelSelectorChain,
+    selectorNeedsAliases,
 } from "@plurnk/plurnk-aliases";
 
 export {

@@ -13,7 +13,7 @@ import { isRecord } from "@plurnk/plurnk-contracts";
 import type { ProviderExtension, Provider } from "./types.ts";
 import { catalogProviderFromEnv, providerFromModelAdapter } from "./catalogProvider.ts";
 import { discover, type DiscoverOptions, type Discovery } from "./discover.ts";
-import { resolveActiveRoute } from "@plurnk/plurnk-aliases";
+import { candidatesOfSpec, resolveActiveRoute } from "@plurnk/plurnk-aliases";
 import { scopeEnvToAlias, contextWindowFromEnv } from "./env.ts";
 import { ollamaProviderFromEnv } from "./ollama.ts";
 import { compatibleProviderFromEnv } from "./compatibleProvider.ts";
@@ -120,13 +120,14 @@ export const loadActiveProvider = async (
     if (route === null) {
         throw new Error("no active provider: set PLURNK_MODEL to a declared alias or provider/model route");
     }
+    const primary = candidatesOfSpec(route)[0];
     return instantiateProvider(
-        route.provider,
+        primary.provider,
         env,
-        route.model,
+        primary.model,
         importImpl,
         discoverFn,
-        route.baseUrl,
-        route.alias,
+        primary.baseUrl,
+        primary.alias,
     );
 };
