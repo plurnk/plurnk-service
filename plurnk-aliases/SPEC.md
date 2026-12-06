@@ -8,10 +8,10 @@ Model aliases and active selectors are declared in the environment (`Record<stri
 
 | Variable | Form | Contract |
 |---|---|---|
-| `PLURNK_MODEL_<alias>` | `<provider>/<model>` | Declares a reusable route under `<alias>`. `<provider>` is any non-empty segment before the first `/`; `<model>` is the non-empty remainder after the first `/` and may contain `/` (`openrouter/openai/gpt-5`). |
-| `PLURNK_BASEURL_<alias>` | Absolute HTTP(S) URL | Optional per-alias endpoint override paired with `PLURNK_MODEL_<alias>`. |
-| `PLURNK_MODEL` | `<alias>` or `<provider>/<model>` | Selects the active root route. Empty or whitespace-only values mean unset. |
-| `PLURNK_CHILD_MODEL` | Reserved | Rejected by `parseAliasesFromEnv` so child routing flows through explicit invocation or parent inheritance. |
+| `PLURNK_MODEL_<alias>` | `<selector>[,<selector>...]` | Declares a reusable route or ordered failover chain under `<alias>`. Each `<selector>` is either a direct `<provider>/<model>` route (`<provider>` before the first `/`, `<model>` remainder which may itself contain `/` such as `openrouter/openai/gpt-5`) or another declared `<alias>`. Referenced alias chains flatten in order, deduplicate leaf routes while retaining each leaf alias's own endpoint and tuning scope, and reject cycles or unknown aliases. |
+| `PLURNK_BASEURL_<alias>` | Absolute HTTP(S) URL | Optional per-alias endpoint override paired with a direct `<provider>/<model>` `PLURNK_MODEL_<alias>` declaration. |
+| `PLURNK_MODEL` | `<selector>[,<selector>...]` | Selects the active root route or ordered failover chain. Empty values mean unset. |
+| `PLURNK_MODEL_CHILD` | `<selector>[,<selector>...]` | Optional default child route or ordered failover chain; omitted means inherit from parent. |
 
 Alias names match `/^[a-zA-Z0-9_-]+$/` and normalize to lowercase.
 
@@ -19,9 +19,10 @@ Alias names match `/^[a-zA-Z0-9_-]+$/` and normalize to lowercase.
 
 | Entry point | Input | Resolution |
 |---|---|---|
-| `parseAliasesFromEnv(env)` | Environment map | Validates all `PLURNK_MODEL_*` and `PLURNK_BASEURL_*` keys, rejecting case-folding collisions (`PLURNK_MODEL_fast` and `PLURNK_MODEL_FAST`), malformed routes, reserved `PLURNK_CHILD_MODEL`, and dangling `PLURNK_BASEURL_<alias>` overrides with no matching `PLURNK_MODEL_<alias>`. |
-| `resolveModelSelector(selector, aliases)` | Trimmed selector string | Resolves an exact `<provider>/<model>` route when the selector contains `/`, or looks up the lowercased alias in `aliases`. Throws a named error listing declared aliases when an alias is unknown. |
-| `resolveActiveRoute(env)` | Environment map | Parses `aliases` and resolves `PLURNK_MODEL`, returning `{ route, spec, aliases }` or `null` when `PLURNK_MODEL` is unset. |
-| `resolveChildRoute(childSelector, parentSpec, aliases)` | Optional child selector + parent `ProviderSpec` | Resolves `childSelector` against `aliases` when present, or inherits `parentSpec` when omitted. |
+| `parseAliasesFromEnv(env)` | Environment map | Validates all `PLURNK_MODEL_*` and `PLURNK_BASEURL_*` keys, rejecting case-folding collisions (`PLURNK_MODEL_fast` and `PLURNK_MODEL_FAST`), empty comma segments, malformed routes, undeclared alias references, alias cycles, composite-alias `PLURNK_BASEURL_<alias>` attachments, and dangling `PLURNK_BASEURL_<alias>` overrides with no matching `PLURNK_MODEL_<alias>`. |
+| `resolveModelSelector(selector, aliases)` | Selector string | Resolves an exact `<provider>/<model>` route, a declared alias, or a comma-separated ordered chain (`candidates` attached when multi-route), returning `null` when malformed or unknown. |
+| `resolveModelSelectorChain(selector, aliases)` | Selector string | Resolves `selector` into the flattened, deduplicated ordered leaf `readonly ProviderSpec[]` chain (`null` when malformed or unknown). |
+| `resolveActiveRoute(env)` / `resolveActiveRouteChain(env)` | Environment map | Resolves `PLURNK_MODEL` into its `ProviderSpec` (and ordered leaf chain), or `null` when `PLURNK_MODEL` is unset. |
+| `resolveChildRoute(env)` / `resolveChildRouteChain(env)` | Environment map | Resolves `PLURNK_MODEL_CHILD` into its `ProviderSpec` (and ordered leaf chain), or `null` when omitted. |
 
-`ModelRoute` (`{ alias?, provider, model }`) is the wire-safe projection; `ProviderSpec` (`ModelRoute & { baseUrl? }`) is the daemon-internal construction identity.
+`ModelRoute` (`{ alias?, provider, model }`) is the wire-safe projection; `ProviderSpec` (`ModelRoute & { baseUrl?, candidates? }`) is the daemon-internal construction identity.
