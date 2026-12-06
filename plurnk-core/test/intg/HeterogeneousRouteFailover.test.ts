@@ -405,7 +405,7 @@ test("{§engine-rails} {§alias-parse} deterministic rejections never fail over,
         const visionRun = await daemon.runLoop({
             workspaceId,
             sessionId,
-            prompt: "Inspect this PNG attachment.",
+            prompt: `Inspect this PNG attachment.\n${"context ".repeat(1500)}`,
             openPaths: ["pixel.png"],
         });
         await waitForDb(() => lifecycle.status(visionRun.loopId), (s) => s === 200 || s >= 400);
