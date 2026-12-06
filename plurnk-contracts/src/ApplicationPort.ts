@@ -11,6 +11,7 @@ import type {
     ServiceQuiescence,
     ServiceStorageReclaimResult,
     ServiceStorageStatus,
+    ServiceUsageStatus,
     WorkspaceFileDeleteResult,
     WorkspaceFileMoveResult,
     WorkspaceFileReadResult,
@@ -138,6 +139,8 @@ export interface ApplicationPort extends HttpHost {
     storageStatus?(args?: { readonly workspaceId?: number; readonly refresh?: boolean; readonly readOnly?: boolean }): Promise<ServiceStorageStatus>;
     /** {§storage-quota} Run retention retirement, unreferenced content GC, incremental vacuum, and WAL truncation. */
     reclaimStorage?(): Promise<ServiceStorageReclaimResult>;
+    /** {§provider-request-accounting} {§application-session-observation} Daemon or workspace token usage, spend, daily window series, and per-route model breakdown. */
+    usageStatus?(args?: { readonly workspaceId?: number; readonly days?: number; readonly timeZone?: string }): Promise<ServiceUsageStatus>;
     registerSessionOwner(workspaceId: number, owner: SessionOwner): Promise<void>;
     claimSessionOwner(args: { readonly workspaceId: number; readonly sessionId: number; readonly owner: string }): Promise<SessionOwner>;
     configurationNotices(workspaceId?: number): readonly Notice[];

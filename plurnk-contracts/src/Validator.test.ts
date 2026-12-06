@@ -1538,6 +1538,100 @@ test("{§application-session-observation} ServiceStorageStatus and ServiceStorag
     assert.throws(() => Validator.assertServiceStorageReclaimResult({ ...reclaim, reclaimedBytes: -1 }), TypeError);
 });
 
+test("{§application-session-observation} {§provider-request-accounting} ServiceUsageStatus validates usage rollups, chronological days, and unique model buckets", () => {
+    assert.notEqual(Validator.schemaByRef("https://schemas.plurnk.xyz/v0/ServiceUsageStatus.json"), null);
+    const zeroUsage = {
+        inputTokens: 0,
+        outputTokens: 0,
+        totalTokens: 0,
+        inputTokenDetails: { noCacheTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 },
+        outputTokenDetails: { textTokens: 0, reasoningTokens: 0 },
+    };
+    const status = {
+        workspace: { id: 2, name: "research" },
+        windowDays: 2,
+        timeZone: "America/New_York",
+        from: "2026-12-05",
+        through: "2026-12-06",
+        measuredAt: "2026-12-06T19:00:00.000Z",
+        lifetime: {
+            requests: 5,
+            prompts: 2,
+            sessions: 1,
+            activeDays: 2,
+            usage: null,
+            knownUsage: { inputTokens: 1200, outputTokens: 300, totalTokens: 1500 },
+            costUsd: null,
+            knownCostUsd: "0.0125",
+        },
+        window: {
+            requests: 5,
+            prompts: 2,
+            sessions: 1,
+            activeDays: 2,
+            usage: null,
+            knownUsage: { inputTokens: 1200, outputTokens: 300, totalTokens: 1500 },
+            costUsd: null,
+            knownCostUsd: "0.0125",
+        },
+        days: [
+            {
+                date: "2026-12-05",
+                requests: 0,
+                prompts: 0,
+                sessions: 0,
+                usage: zeroUsage,
+                knownUsage: zeroUsage,
+                costUsd: "0",
+                knownCostUsd: "0",
+            },
+            {
+                date: "2026-12-06",
+                requests: 5,
+                prompts: 2,
+                sessions: 1,
+                usage: null,
+                knownUsage: { inputTokens: 1200, outputTokens: 300, totalTokens: 1500 },
+                costUsd: null,
+                knownCostUsd: "0.0125",
+            },
+        ],
+        models: [
+            {
+                provider: "deepseek",
+                model: "deepseek-reasoner",
+                requests: 5,
+                prompts: 2,
+                todayTokens: 1500,
+                usage: null,
+                knownUsage: { inputTokens: 1200, outputTokens: 300, totalTokens: 1500 },
+                costUsd: null,
+                knownCostUsd: "0.0125",
+            },
+        ],
+    };
+    assert.equal(Validator.validateServiceUsageStatus(status).valid, true);
+    assert.equal(Validator.assertServiceUsageStatus(status), status);
+    assert.throws(() => Validator.assertServiceUsageStatus({ ...status, measuredAt: "not-a-date" }), TypeError);
+    assert.throws(() => Validator.assertServiceUsageStatus({ ...status, windowDays: 3 }), TypeError);
+    assert.throws(() => Validator.assertServiceUsageStatus({ ...status, from: "2026-12-04" }), TypeError);
+    assert.throws(
+        () => Validator.assertServiceUsageStatus({
+            ...status,
+            from: "2026-12-06",
+            days: [status.days[1], status.days[0]],
+        }),
+        TypeError,
+    );
+    assert.throws(
+        () => Validator.assertServiceUsageStatus({
+            ...status,
+            models: [status.models[0], status.models[0]],
+        }),
+        TypeError,
+    );
+});
+
 test("{§workspace-files} WorkspaceFile* and workspace/file-changed schemas validate canonical payloads and reject malformed ones", () => {
     const rev = { hash: "a".repeat(64), fingerprint: "1:2:3:4:5:6:7:8:1" };
     assert.equal(Validator.assertWorkspaceFileRevision(rev), rev);
