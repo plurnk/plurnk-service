@@ -34,6 +34,8 @@ export default class ProposalPolicies {
             readonly sessionPolicy?: ProposalPolicy | null;
             readonly loopPolicy?: ProposalPolicy | null;
             readonly standing?: StandingPermission;
+            readonly hostBurstTripped?: boolean;
+            readonly effectPolicyAccept?: boolean;
         },
     ): ProposalDisposition {
         // {§proposal-disposition} Unexpected maintenance effects never acquire authority.
@@ -44,11 +46,21 @@ export default class ProposalPolicies {
                 turn.sessionPolicy ??
                 turn.workspacePolicy ??
                 ProposalPolicies.read();
-            if (policy !== "review") return { decision: policy, ...(policy === "reject" ? { outcome: "policy_veto" } : {}) };
+            if (policy === "reject") return { decision: "reject", outcome: "policy_veto" };
+            if (!turn.clientOperation && turn.standing === "reject_always") {
+                return { decision: "reject", outcome: "reject_always" };
+            }
+            if (!turn.clientOperation && turn.hostBurstTripped === true) {
+                return tools.includes("request_approval")
+                    ? { decision: "review" }
+                    : { decision: "reject", outcome: "host_effect_burst_exceeded" };
+            }
+            if (policy === "accept" || (!turn.clientOperation && turn.effectPolicyAccept === true)) {
+                return { decision: "accept" };
+            }
             // {§proposal-disposition} A person's client operation is that person's decision already.
             if (turn.clientOperation) return { decision: "accept", outcome: "client_operation" };
             if (turn.standing === "allow_always") return { decision: "accept", outcome: "allow_always" };
-            if (turn.standing === "reject_always") return { decision: "reject", outcome: "reject_always" };
             return tools.includes("request_approval")
                 ? { decision: "review" }
                 : { decision: "reject", outcome: "no_review_channel" };

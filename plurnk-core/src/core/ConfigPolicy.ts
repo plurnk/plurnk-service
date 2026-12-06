@@ -92,6 +92,9 @@ const WORKSPACE_KEYS = new Set<string>([
     "PLURNK_SERVICE_MAX_COMMANDS",
     "PLURNK_SERVICE_MAX_TURNS",
     "PLURNK_SERVICE_WORKSPACE_QUOTA_BYTES",
+    "PLURNK_SERVICE_HOST_EFFECT_BURST_MAX",
+    "PLURNK_SERVICE_HOST_EFFECT_BURST_WINDOW_SEC",
+    "PLURNK_SERVICE_HOST_EFFECT_BURST_RESET_SEC",
     "PLURNK_SERVICE_GIT_ALLOWED",
     "PLURNK_SERVICE_GIT_AUTO",
     "PLURNK_SERVICE_FILE_CREATE_SCOPE",
@@ -119,6 +122,7 @@ const CEILING_KEYS = new Set<string>([
     "PLURNK_SERVICE_MAX_COMMANDS",
     "PLURNK_SERVICE_MAX_TURNS",
     "PLURNK_SERVICE_WORKSPACE_QUOTA_BYTES",
+    "PLURNK_SERVICE_HOST_EFFECT_BURST_MAX",
 ]);
 
 const BOOLEAN_FLAG_KEYS = new Set<string>([
@@ -159,6 +163,8 @@ const INTEGER_MIN_ONE_KEYS = new Set<string>([
     "PLURNK_SERVICE_MAX_CYCLE_PERIOD",
     "PLURNK_SERVICE_EMISSION_ATTEMPTS",
     "PLURNK_SERVICE_EXEC_HOLD_MS",
+    "PLURNK_SERVICE_HOST_EFFECT_BURST_WINDOW_SEC",
+    "PLURNK_SERVICE_HOST_EFFECT_BURST_RESET_SEC",
     "PLURNK_SERVICE_STREAM_SEGMENT_BYTES",
 ]);
 
@@ -563,6 +569,16 @@ export default class ConfigPolicy {
             }
             return String(parsed);
         }
+        if (key === "PLURNK_SERVICE_HOST_EFFECT_BURST_MAX") {
+            const parsed = parseStrictInteger(value);
+            if (parsed === null || (parsed !== -1 && parsed < 1)) {
+                throw failConfig(400, "config-value-invalid", `${key} must be -1 or a positive integer; got ${JSON.stringify(value)}.`, {
+                    key,
+                    recovery: "Use -1 to disable or a positive integer burst limit.",
+                });
+            }
+            return String(parsed);
+        }
         if (key === "PLURNK_SERVICE_BUDGET_PRESSURE" || key === "PLURNK_SERVICE_STORAGE_PRESSURE") {
             if (!/^(?:100|[1-9]?\d)%$/u.test(value)) {
                 throw failConfig(
@@ -593,7 +609,8 @@ export default class ConfigPolicy {
                     : outerValue;
             case "PLURNK_SERVICE_MAX_COMMANDS":
             case "PLURNK_SERVICE_MAX_TURNS":
-            case "PLURNK_SERVICE_WORKSPACE_QUOTA_BYTES": {
+            case "PLURNK_SERVICE_WORKSPACE_QUOTA_BYTES":
+            case "PLURNK_SERVICE_HOST_EFFECT_BURST_MAX": {
                 const outer = parseStrictInteger(outerValue);
                 const inner = parseStrictInteger(innerValue);
                 if (outer === null) return innerValue;

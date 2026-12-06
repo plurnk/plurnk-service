@@ -13,6 +13,7 @@ const isStandingPermission = (value: unknown): value is StandingPermission =>
 export type WorkspaceOpenContext = {
     client: string | null; // {§emission-admission} — workspace-stable frontend id; null = unset
     permissions: Readonly<Record<string, StandingPermission>>;
+    hostBurstTrippedUntil: string | null; // {§proposal-disposition} — temporary burst lockout expiry; null = clear
 };
 
 export default class WorkspaceSettings {
@@ -38,9 +39,17 @@ export default class WorkspaceSettings {
                 permissions[key] = value;
             }
         }
+        let hostBurstTrippedUntil: string | null = null;
+        if (bag.hostBurstTrippedUntil !== undefined && bag.hostBurstTrippedUntil !== null) {
+            if (typeof bag.hostBurstTrippedUntil !== "string" || Number.isNaN(Date.parse(bag.hostBurstTrippedUntil))) {
+                throw new Error(`Workspace ${workspaceId} has invalid persisted hostBurstTrippedUntil.`);
+            }
+            hostBurstTrippedUntil = bag.hostBurstTrippedUntil;
+        }
         return {
             client,
             permissions: Object.freeze(permissions),
+            hostBurstTrippedUntil,
         };
     }
 

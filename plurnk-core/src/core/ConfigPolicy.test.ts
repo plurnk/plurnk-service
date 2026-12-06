@@ -304,6 +304,15 @@ test("{§operator-config-precedence} validateValue enforces typed constraints at
     failsInvalid("PLURNK_SERVICE_WORKSPACE_QUOTA_BYTES", "0");
     failsInvalid("PLURNK_SERVICE_WORKSPACE_QUOTA_BYTES", "-2");
 
+    assert.equal(ConfigPolicy.validateValue("PLURNK_SERVICE_HOST_EFFECT_BURST_MAX", "-1"), "-1");
+    assert.equal(ConfigPolicy.validateValue("PLURNK_SERVICE_HOST_EFFECT_BURST_MAX", "5"), "5");
+    failsInvalid("PLURNK_SERVICE_HOST_EFFECT_BURST_MAX", "0");
+    failsInvalid("PLURNK_SERVICE_HOST_EFFECT_BURST_MAX", "-2");
+    assert.equal(ConfigPolicy.validateValue("PLURNK_SERVICE_HOST_EFFECT_BURST_WINDOW_SEC", "60"), "60");
+    failsInvalid("PLURNK_SERVICE_HOST_EFFECT_BURST_WINDOW_SEC", "0");
+    assert.equal(ConfigPolicy.validateValue("PLURNK_SERVICE_HOST_EFFECT_BURST_RESET_SEC", "86400"), "86400");
+    failsInvalid("PLURNK_SERVICE_HOST_EFFECT_BURST_RESET_SEC", "0");
+
     failsInvalid("PLURNK_MODEL", 42);
     failsInvalid("PLURNK_MODEL", "bad\0value");
     failsInvalid("PLURNK_MODEL", "bad\uD800surrogate");
@@ -329,12 +338,12 @@ test("{§operator-config-workspace-settings} composeCeiling strictly narrows cei
     }
 
     // Integer caps: -1 is unlimited, finite min wins.
-    for (const key of ["PLURNK_SERVICE_MAX_COMMANDS", "PLURNK_SERVICE_MAX_TURNS", "PLURNK_SERVICE_WORKSPACE_QUOTA_BYTES"]) {
+    for (const key of ["PLURNK_SERVICE_MAX_COMMANDS", "PLURNK_SERVICE_MAX_TURNS", "PLURNK_SERVICE_WORKSPACE_QUOTA_BYTES", "PLURNK_SERVICE_HOST_EFFECT_BURST_MAX"]) {
         assert.equal(ConfigPolicy.composeCeiling(key, "-1", "10"), "10");
         assert.equal(ConfigPolicy.composeCeiling(key, "10", "-1"), "10");
         assert.equal(ConfigPolicy.composeCeiling(key, "10", "5"), "5");
         assert.equal(ConfigPolicy.composeCeiling(key, "5", "10"), "5");
-        if (key !== "PLURNK_SERVICE_WORKSPACE_QUOTA_BYTES") {
+        if (key !== "PLURNK_SERVICE_WORKSPACE_QUOTA_BYTES" && key !== "PLURNK_SERVICE_HOST_EFFECT_BURST_MAX") {
             assert.equal(ConfigPolicy.composeCeiling(key, "5", "0"), "0");
         }
         assert.equal(ConfigPolicy.composeCeiling(key, "-1", "-1"), "-1");
