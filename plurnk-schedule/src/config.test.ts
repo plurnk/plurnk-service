@@ -1,17 +1,38 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { previewOccurrences, serviceDefinitions, validateConfiguration } from "./config.ts";
+import {
+    maxSchedulesPerWorkspace,
+    maxSchedulesTotal,
+    minIntervalSeconds,
+    previewOccurrences,
+    schedulePolicy,
+    serviceDefinitions,
+    validateConfiguration,
+} from "./config.ts";
 
 const HEARTBEAT = '{"rule":"FREQ=HOURLY","target":"session://bot","prompt":"Check in."}';
+const FLOOR = {
+    TZ: "UTC",
+    PLURNK_SCHEDULE_ENABLED: "1",
+    PLURNK_SCHEDULE_PREVIEW_OCCURRENCES: "3",
+    PLURNK_SCHEDULE_MIN_INTERVAL_SEC: "0",
+    PLURNK_SCHEDULE_MAX_PER_WORKSPACE: "0",
+    PLURNK_SCHEDULE_MAX_TOTAL: "0",
+};
 
 test("{§operator-config-precedence} schedule validation normalizes rules at the supplied instant without arming them", () => {
-    const env = { TZ: "UTC", PLURNK_SCHEDULE_ENABLED: "1", PLURNK_SCHEDULE_PREVIEW_OCCURRENCES: "3", PLURNK_SCHEDULE_heartbeat: HEARTBEAT };
+    const env = { ...FLOOR, PLURNK_SCHEDULE_heartbeat: HEARTBEAT };
     const checked = validateConfiguration(env, Date.UTC(2026, 0, 1));
     assert.equal(checked.get("heartbeat")?.definition.rule, "DTSTART;TZID=UTC:20260101T000001\nRRULE:FREQ=HOURLY");
     assert.equal(checked.get("heartbeat")?.enabled, true);
     assert.deepEqual(checked.get("heartbeat")?.provenance, { kind: "environment", source: "PLURNK_SCHEDULE_heartbeat" });
     for (const [key, value] of Object.entries({
-        TZ: "Not/A_Zone", PLURNK_SCHEDULE_PREVIEW_OCCURRENCES: "0", PLURNK_SCHEDULE_future_ENABLED: "bad",
+        TZ: "Not/A_Zone",
+        PLURNK_SCHEDULE_PREVIEW_OCCURRENCES: "0",
+        PLURNK_SCHEDULE_MIN_INTERVAL_SEC: "-1",
+        PLURNK_SCHEDULE_MAX_PER_WORKSPACE: "-1",
+        PLURNK_SCHEDULE_MAX_TOTAL: "abc",
+        PLURNK_SCHEDULE_future_ENABLED: "bad",
         PLURNK_SCHEDULE_heartbeat: '{"rule":"FREQ=NEVER","target":"session://bot","prompt":"hello"}',
     })) {
         assert.throws(() => validateConfiguration({ ...env, [key]: value, PLURNK_SCHEDULE_heartbeat_ENABLED: "0" }, 0), (error: Error) => error.message.includes(key));
@@ -57,10 +78,27 @@ test("{§schedule-residency} malformed service configuration fails at once, nami
     assert.throws(() => serviceDefinitions({ ...env, PLURNK_SCHEDULE_heartbeat: '{"rule":"FREQ=HOURLY"}', PLURNK_SCHEDULE_heartbeat_ENABLED: "0" }), /PLURNK_SCHEDULE_heartbeat must be a schedule definition/u);
 });
 
-test("{§schedule-rule} preview count uses the assembled environment and shared integer validation", () => {
+test("{§schedule-rule} preview count and {§schedule-residency} confinement controls use the assembled environment and shared integer validation", () => {
     assert.equal(previewOccurrences({ PLURNK_SCHEDULE_PREVIEW_OCCURRENCES: "3" }), 3);
     assert.throws(() => previewOccurrences({}), /PLURNK_SCHEDULE_PREVIEW_OCCURRENCES is missing from the assembled environment floor/u);
     for (const value of ["", "0", "2.5", "9007199254740992"]) {
         assert.throws(() => previewOccurrences({ PLURNK_SCHEDULE_PREVIEW_OCCURRENCES: value }), /PLURNK_SCHEDULE_PREVIEW_OCCURRENCES must be a safe integer of at least 1/u);
+    }
+
+    assert.deepEqual(schedulePolicy(FLOOR), { minIntervalSeconds: 0, maxPerWorkspace: 0, maxTotal: 0 });
+    assert.deepEqual(schedulePolicy({
+        ...FLOOR,
+        PLURNK_SCHEDULE_MIN_INTERVAL_SEC: "300",
+        PLURNK_SCHEDULE_MAX_PER_WORKSPACE: "5",
+        PLURNK_SCHEDULE_MAX_TOTAL: "25",
+    }), { minIntervalSeconds: 300, maxPerWorkspace: 5, maxTotal: 25 });
+    assert.deepEqual([...serviceDefinitions(FLOOR)], [], "confinement controls are never treated as schedule definitions");
+    assert.throws(() => minIntervalSeconds({}), /PLURNK_SCHEDULE_MIN_INTERVAL_SEC is missing/u);
+    assert.throws(() => maxSchedulesPerWorkspace({}), /PLURNK_SCHEDULE_MAX_PER_WORKSPACE is missing/u);
+    assert.throws(() => maxSchedulesTotal({}), /PLURNK_SCHEDULE_MAX_TOTAL is missing/u);
+    for (const value of ["", "-1", "1.5", "NaN"]) {
+        assert.throws(() => minIntervalSeconds({ PLURNK_SCHEDULE_MIN_INTERVAL_SEC: value }), /must be a safe integer of at least 0/u);
+        assert.throws(() => maxSchedulesPerWorkspace({ PLURNK_SCHEDULE_MAX_PER_WORKSPACE: value }), /must be a safe integer of at least 0/u);
+        assert.throws(() => maxSchedulesTotal({ PLURNK_SCHEDULE_MAX_TOTAL: value }), /must be a safe integer of at least 0/u);
     }
 });

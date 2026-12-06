@@ -9,13 +9,11 @@ import type { ApplicationPort } from "@plurnk/plurnk-contracts/port";
 import { ConfigurationError } from "@plurnk/plurnk-meta";
 import type { DaemonModule, FunctionalitySeam, ModuleQuiescence } from "@plurnk/plurnk-modules";
 import type { RuntimeSchemeFacet } from "@plurnk/plurnk-schemes";
-import { isUntimedRule, readDefinition } from "./definition.ts";
 import ScheduleFunctionality, {
     type EnvironmentSeam,
     type ScheduleFunctionalityOptions,
 } from "./Functionality.ts";
-import { defaultCatchup, parseRule } from "./rules.ts";
-import type { ScheduleStatus, ScheduledRule } from "./Scheduler.ts";
+import type { ScheduleStatus } from "./Scheduler.ts";
 import { isoString, zoned } from "./temporal.ts";
 
 type SetupSeam = EnvironmentSeam & FunctionalitySeam<never, RuntimeSchemeFacet>;
@@ -159,18 +157,9 @@ export default class Module implements DaemonModule<SetupSeam, StartSeam> {
             this.#report(`schedules in workspace ${workspaceId} remain disarmed`, cause.message);
             return;
         }
-        const rules = new Map<string, ScheduledRule>();
-        for (const { alias, definition, state } of Validator.assertFunctionalityListResult(listing.body).definitions) {
-            if (state === "disabled") continue;
-            try {
-                const read = readDefinition(definition);
-                const parsed = isUntimedRule(read.rule) ? null : parseRule(read.rule);
-                const catchup = read.catchup ?? defaultCatchup(parsed);
-                rules.set(alias, { alias, definition: read, parsed, catchup });
-            } catch (cause) {
-                this.#report(`schedule '${alias}' in workspace ${workspaceId} is unreadable and stays disarmed`, cause);
-            }
-        }
+        const candidates = Validator.assertFunctionalityListResult(listing.body).definitions
+            .filter(({ state }) => state !== "disabled");
+        const rules = await this.#functionality.filterSyncableRules(workspaceId, candidates);
         await this.#functionality.scheduler.sync(workspaceId, rules);
     }
 

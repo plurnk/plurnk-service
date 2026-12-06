@@ -6,23 +6,27 @@ import {
     Problems,
     isExecution,
     isRecord,
+    type ApplicationSchedulePolicy,
     type EntryReadResult,
+    type FunctionalityOrigin,
     type LogEntryWire,
     type PlurnkStatement,
     type ProblemDetails,
     type ScheduleStatus,
     type ScheduledStepReceipt,
 } from "@plurnk/plurnk-contracts";
+import { ConfigurationError } from "@plurnk/plurnk-meta";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { SchemeResult } from "@plurnk/plurnk-schemes";
+import { intervalForbiddenProblem, scheduleLimitProblem } from "./config.ts";
 import {
     isScriptDefinition,
     targetSessionName,
     type ScheduleDefinition,
     type ScheduledToolCall,
 } from "./definition.ts";
-import { isOneShotRule, nextOccurrence, type ParsedRule } from "./rules.ts";
+import { isOneShotRule, minimumRecurrenceSpacingMs, nextOccurrence, type ParsedRule } from "./rules.ts";
 
 export type { ScheduleStatus, ScheduledStepReceipt };
 
@@ -31,6 +35,7 @@ export interface ScheduledRule {
     readonly definition: ScheduleDefinition;
     readonly parsed: ParsedRule | null;
     readonly catchup: boolean;
+    readonly origin?: FunctionalityOrigin;
 }
 
 export interface ScheduleLedgerEntry {
@@ -104,6 +109,8 @@ export interface SchedulerOptions {
     readonly report?: (message: string, cause: unknown) => void;
     // Called after every delivery attempt or status transition settles, so the family can republish its outcomes.
     readonly settled?: (workspaceId: number, alias: string) => void;
+    // Optional confinement policy reader enforced when reopening timed non-host schedules.
+    readonly policy?: () => ApplicationSchedulePolicy;
 }
 
 export interface ScheduleFailure {
@@ -227,6 +234,7 @@ export default class Scheduler {
     readonly #timers: SchedulerTimers;
     readonly #report: (message: string, cause: unknown) => void;
     readonly #settled: (workspaceId: number, alias: string) => void;
+    readonly #policy: (() => ApplicationSchedulePolicy) | null;
     readonly #armed = new Map<string, Armed>();
     readonly #rules = new Map<number, Map<string, ScheduledRule>>();
     readonly #ledgers = new Map<number, Map<string, ScheduleLedgerEntry>>();
@@ -248,6 +256,7 @@ export default class Scheduler {
         this.#timers = options.timers ?? SYSTEM_TIMERS;
         this.#report = options.report ?? ((message, cause) => { console.error(`${message}:`, cause); });
         this.#settled = options.settled ?? (() => {});
+        this.#policy = options.policy ?? null;
     }
 
     now(): number {
@@ -373,6 +382,33 @@ export default class Scheduler {
             .filter((armed) => armed.workspaceId === workspaceId)
             .map((armed) => armed.rule.alias)
             .toSorted();
+    }
+
+    // {§schedule-residency} — count enabled timed (`parsed !== null`) `open` non-host schedules
+    // in `workspaceId` and across all unarchived workspaces currently tracked by the scheduler.
+    activeTimedCounts(
+        workspaceId: number,
+        options: { readonly excludeAlias?: string; readonly excludeWorkspace?: boolean } = {},
+    ): { readonly workspace: number; readonly total: number } {
+        let workspace = 0;
+        let total = 0;
+        for (const [wsId, wsRules] of this.#rules) {
+            if (options.excludeWorkspace === true && wsId === workspaceId) continue;
+            const wsLedger = this.#ledgers.get(wsId);
+            for (const [alias, rule] of wsRules) {
+                if (wsId === workspaceId && alias === options.excludeAlias) continue;
+                if (rule.origin === "host" || rule.parsed === null) continue;
+                const entry = wsLedger?.get(alias);
+                const status: ScheduleStatus =
+                    entry !== undefined && entry.definitionHash === hashDefinition(rule.definition)
+                        ? entry.status
+                        : "open";
+                if (status !== "open") continue;
+                total += 1;
+                if (wsId === workspaceId) workspace += 1;
+            }
+        }
+        return { workspace, total };
     }
 
     // {§schedule-residency} — active schedule deliveries and earliest armed wake instant.
@@ -629,6 +665,35 @@ export default class Scheduler {
             }
             const ledger = this.#ledgers.get(workspaceId)!;
             const now = this.#clock();
+            if (status === "open" && rule.origin !== "host" && rule.parsed !== null && this.#policy !== null) {
+                let activePolicy: ApplicationSchedulePolicy;
+                try {
+                    activePolicy = this.#policy();
+                } catch (cause) {
+                    if (!(cause instanceof ConfigurationError)) throw cause;
+                    throw new ScheduleDeliveryError(problem(
+                        "configuration-invalid",
+                        503,
+                        `Schedule confinement policy is invalid: ${cause.message}`,
+                        { key: cause.key, retryable: false },
+                    ), cause);
+                }
+                if (activePolicy.minIntervalSeconds > 0) {
+                    const spacingMs = minimumRecurrenceSpacingMs(rule.parsed, now);
+                    if (spacingMs !== null && spacingMs < activePolicy.minIntervalSeconds * 1000) {
+                        throw new ScheduleDeliveryError(intervalForbiddenProblem(alias, spacingMs, activePolicy.minIntervalSeconds));
+                    }
+                }
+                if (activePolicy.maxPerWorkspace > 0 || activePolicy.maxTotal > 0) {
+                    const counts = this.activeTimedCounts(workspaceId, { excludeAlias: alias });
+                    if (activePolicy.maxPerWorkspace > 0 && counts.workspace + 1 > activePolicy.maxPerWorkspace) {
+                        throw new ScheduleDeliveryError(scheduleLimitProblem(alias, "workspace", activePolicy.maxPerWorkspace));
+                    }
+                    if (activePolicy.maxTotal > 0 && counts.total + 1 > activePolicy.maxTotal) {
+                        throw new ScheduleDeliveryError(scheduleLimitProblem(alias, "service"));
+                    }
+                }
+            }
             const prev = ledger.get(alias);
             const hash = hashDefinition(rule.definition);
             const entryKey = key(workspaceId, alias);

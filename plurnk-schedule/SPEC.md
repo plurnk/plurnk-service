@@ -28,7 +28,7 @@ The module holds at most one armed occurrence per enabled `open` `(workspace, al
 ## §schedule-residency 4. Residency, Environment, and Problems
 
 - **Residency & quiescence**: Cooling a workspace leaves its timers armed; archiving a workspace disarms its timers while preserving its ledger until unarchived; `disable` and `remove` disarm through the published rule set (`remove` clears the ledger entry). At daemon start the module syncs every unarchived workspace's enabled definitions. `quiescence()` ({§module-contract}) reports `"schedule:delivering"` while any occurrence, scripted step wait, or tracked `prompt` loop settlement is in flight, and reports `nextWakeAt` as the earliest armed non-delivering occurrence's RFC 3339 UTC timestamp (`null` when none is armed).
-- **Environment**: `PLURNK_SCHEDULE_<alias>` holds one complete JSON definition ({§env-knob}); `PLURNK_SCHEDULE_ENABLED=1` arms host-origin rules by default, and `<alias>_ENABLED=0` retains a rule without arming it.
+- **Environment & operator confinement**: `PLURNK_SCHEDULE_<alias>` holds one complete JSON definition ({§env-knob}); `PLURNK_SCHEDULE_ENABLED=1` arms host-origin rules by default, and `<alias>_ENABLED=0` retains a rule without arming it. Three host-only confinement knobs ({§operator-config-precedence}) bound non-`host` workspace schedules and advertise `{ minIntervalSeconds, maxPerWorkspace, maxTotal }` via `policy()` on `ApplicationDaemonPolicy.schedule`: `PLURNK_SCHEDULE_MIN_INTERVAL_SEC` (default `0` = unrestricted; non-negative integer seconds; refuses non-`host` recurring rules whose minimum spacing across consecutive future occurrences is `< PLURNK_SCHEDULE_MIN_INTERVAL_SEC` with `403 interval-forbidden`, leaving `host`-origin `PLURNK_SCHEDULE_<alias>` rules, untimed `"manual"` / `"once"` obligations, and single-occurrence one-shot timers exempt) and `PLURNK_SCHEDULE_MAX_PER_WORKSPACE` / `PLURNK_SCHEDULE_MAX_TOTAL` (default `0` = unlimited; non-negative integer; bounds enabled timed `open` non-`host` schedules per workspace and across all unarchived workspaces, refusing `add`, `replace`, `enable`, or `status: "open"` reopening above the cap with `409 schedule-limit-exceeded` without surfacing raw global operator ceilings when `MAX_TOTAL` trips).
 
 | Problem code | Status | Contract |
 | --- | --- | --- |
@@ -38,9 +38,12 @@ The module holds at most one armed occurrence per enabled `open` `(workspace, al
 | `rule-invalid` | 400 | The rule of '*alias*' is unreadable: *cause*. |
 | `zone-unknown` | 400 | Unknown time zone. |
 | `authority-invalid` | 400 | Schedule resources use an empty authority. |
+| `interval-forbidden` | 403 | Non-`host` recurring rule spacing is below `PLURNK_SCHEDULE_MIN_INTERVAL_SEC`. |
 | `not-found` | 404 | The schedule resource does not exist. |
 | `target-missing` | 404 | No session named '*name*' exists in this workspace (when session creation is unavailable). |
 | `already-done` | 409 | Completed `"once"` obligation cannot be triggered again until reopened or switched to `"manual"`. |
 | `already-running` | 409 | Schedule '*alias*' is already running in this workspace (guards re-entrant and overlapping triggers). |
+| `schedule-limit-exceeded` | 409 | Active timed non-`host` schedule count reached `PLURNK_SCHEDULE_MAX_PER_WORKSPACE` or `PLURNK_SCHEDULE_MAX_TOTAL`. |
 | `target-archived` | 409 | Session '*name*' is archived. |
 | `delivery-failed` | 502 | Delivering the scheduled item '*alias*' failed. |
+| `configuration-invalid` | 503 | Schedule confinement policy configuration is malformed. |

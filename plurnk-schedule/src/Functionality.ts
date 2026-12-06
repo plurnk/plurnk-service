@@ -4,11 +4,13 @@ import { isDeepStrictEqual } from "node:util";
 import {
     Problems,
     isRecord,
+    type ApplicationSchedulePolicy,
     type FunctionalityAdmission,
     type FunctionalityCandidate,
     type FunctionalityDiscoverQuery,
     type FunctionalityFamilyHandle,
     type FunctionalityIdentity,
+    type FunctionalityOrigin,
     type FunctionalityOutcome,
     type FunctionalityPreparation,
     type FunctionalityPrepared,
@@ -17,7 +19,14 @@ import {
     type ProblemDetails,
     type WorkspaceCapabilityIdentity,
 } from "@plurnk/plurnk-contracts";
-import { previewOccurrences, validateConfiguration } from "./config.ts";
+import { ConfigurationError } from "@plurnk/plurnk-meta";
+import {
+    intervalForbiddenProblem,
+    previewOccurrences,
+    scheduleLimitProblem,
+    schedulePolicy,
+    validateConfiguration,
+} from "./config.ts";
 import {
     DEFINITION_SCHEMA,
     DefinitionError,
@@ -31,6 +40,7 @@ import {
     defaultCatchup,
     describeRule,
     isOneShotRule,
+    minimumRecurrenceSpacingMs,
     nextOccurrence,
     normalizeRule,
     parseRule,
@@ -129,9 +139,69 @@ export default class ScheduleFunctionality implements FunctionalityAdapter<never
             ...options,
             report: this.#report,
             settled: (workspaceId) => { this.#settled(workspaceId); },
+            policy: () => schedulePolicy(this.#env),
         });
         this.scheme = new ScheduleResources(() => this.#handle);
         this.#readAt = this.#scheduler.now();
+    }
+
+    // {§schedule-residency} {§operator-config-workspace-settings} — operator-enforced workspace schedule policy.
+    policy(): ApplicationSchedulePolicy | undefined {
+        try {
+            return schedulePolicy(this.#env);
+        } catch {
+            return undefined;
+        }
+    }
+
+    #readPolicy(): ApplicationSchedulePolicy {
+        try {
+            return schedulePolicy(this.#env);
+        } catch (cause) {
+            if (!(cause instanceof ConfigurationError)) throw cause;
+            throw failure(
+                "configuration-invalid",
+                503,
+                `Schedule confinement policy is invalid: ${cause.message}`,
+                { key: cause.key, retryable: false },
+                cause,
+            );
+        }
+    }
+
+    #isHostOrigin(alias: string, definition: ScheduleDefinition, origin?: FunctionalityOrigin): boolean {
+        if (origin !== undefined) return origin === "host";
+        const entry = this.#service?.get(alias);
+        return entry !== undefined && isDeepStrictEqual(entry.definition, definition);
+    }
+
+    async #assertMutationConfinement(
+        alias: string,
+        parsed: ParsedRule,
+        workspaceId: number | undefined,
+        nowMs: number,
+    ): Promise<void> {
+        const activePolicy = this.#readPolicy();
+        if (activePolicy.minIntervalSeconds > 0) {
+            const spacingMs = minimumRecurrenceSpacingMs(parsed, nowMs);
+            if (spacingMs !== null && spacingMs < activePolicy.minIntervalSeconds * 1000) {
+                throw new ScheduleFunctionalityError(
+                    intervalForbiddenProblem(alias, spacingMs, activePolicy.minIntervalSeconds),
+                );
+            }
+        }
+        if (workspaceId !== undefined && (activePolicy.maxPerWorkspace > 0 || activePolicy.maxTotal > 0)) {
+            await this.#scheduler.ensureLedger(workspaceId);
+            const counts = this.#scheduler.activeTimedCounts(workspaceId, { excludeAlias: alias });
+            if (activePolicy.maxPerWorkspace > 0 && counts.workspace + 1 > activePolicy.maxPerWorkspace) {
+                throw new ScheduleFunctionalityError(
+                    scheduleLimitProblem(alias, "workspace", activePolicy.maxPerWorkspace),
+                );
+            }
+            if (activePolicy.maxTotal > 0 && counts.total + 1 > activePolicy.maxTotal) {
+                throw new ScheduleFunctionalityError(scheduleLimitProblem(alias, "service"));
+            }
+        }
     }
 
     attach(handle: FunctionalityFamilyHandle, environment: EnvironmentSeam): void {
@@ -222,12 +292,93 @@ export default class ScheduleFunctionality implements FunctionalityAdapter<never
             return { alias, definition, preparation: now };
         }
         const parsed = this.#read(definition.rule, zone, now);
+        await this.#assertMutationConfinement(alias, parsed, identity.workspaceId, now);
         return { alias, definition: { ...definition, rule: parsed.text }, preparation: now };
+    }
+
+    async assertOperationAllowed(
+        verb: "add" | "replace" | "enable" | "disable" | "remove",
+        alias: string,
+        current: { readonly origin: FunctionalityOrigin; readonly definition: ScheduleDefinition; readonly enabled: boolean } | undefined,
+        identity: FunctionalityIdentity,
+    ): Promise<void> {
+        if (verb !== "enable" || current === undefined || current.origin === "host") return;
+        if (isUntimedRule(current.definition.rule)) return;
+        let parsed: ParsedRule;
+        try {
+            parsed = parseRule(current.definition.rule);
+        } catch {
+            return;
+        }
+        await this.#assertMutationConfinement(alias, parsed, identity.workspaceId, this.#scheduler.now());
+    }
+
+    async filterSyncableRules(
+        workspaceId: number,
+        candidates: ReadonlyArray<{ readonly alias: string; readonly definition?: unknown; readonly origin?: FunctionalityOrigin }>,
+    ): Promise<Map<string, ScheduledRule>> {
+        await this.#scheduler.ensureLedger(workspaceId);
+        let activePolicy: ApplicationSchedulePolicy | null = null;
+        let policyError: ConfigurationError | null = null;
+        try {
+            activePolicy = schedulePolicy(this.#env);
+        } catch (cause) {
+            if (!(cause instanceof ConfigurationError)) throw cause;
+            policyError = cause;
+            this.#report(`schedules in workspace ${workspaceId} with non-host origins remain disarmed`, cause.message);
+        }
+        const now = this.#scheduler.now();
+        const otherTotal = this.#scheduler.activeTimedCounts(workspaceId, { excludeWorkspace: true }).total;
+        let workspaceOpenTimed = 0;
+        const rules = new Map<string, ScheduledRule>();
+        for (const { alias, definition: raw, origin } of candidates) {
+            let read: ScheduleDefinition;
+            let parsed: ParsedRule | null;
+            try {
+                read = readDefinition(raw);
+                parsed = isUntimedRule(read.rule) ? null : parseRule(read.rule);
+            } catch (cause) {
+                this.#report(`schedule '${alias}' in workspace ${workspaceId} is unreadable and stays disarmed`, cause);
+                continue;
+            }
+            const effectiveOrigin: FunctionalityOrigin = this.#isHostOrigin(alias, read, origin)
+                ? "host"
+                : (origin ?? "workspace");
+            if (effectiveOrigin !== "host" && parsed !== null) {
+                if (policyError !== null) continue;
+                if (activePolicy !== null && activePolicy.minIntervalSeconds > 0) {
+                    const spacingMs = minimumRecurrenceSpacingMs(parsed, now);
+                    if (spacingMs !== null && spacingMs < activePolicy.minIntervalSeconds * 1000) {
+                        const forbidden = intervalForbiddenProblem(alias, spacingMs, activePolicy.minIntervalSeconds);
+                        this.#report(`schedule '${alias}' in workspace ${workspaceId} stays disarmed: ${forbidden.detail}`, forbidden);
+                        continue;
+                    }
+                }
+                const rawLedger = this.#scheduler.ledgerEntry(workspaceId, alias);
+                const status: ScheduleStatus = rawLedger !== undefined && rawLedger.definitionHash === hashDefinition(read)
+                    ? rawLedger.status
+                    : "open";
+                if (status === "open" && activePolicy !== null && (activePolicy.maxPerWorkspace > 0 || activePolicy.maxTotal > 0)) {
+                    const exceedsWorkspace = activePolicy.maxPerWorkspace > 0 && workspaceOpenTimed + 1 > activePolicy.maxPerWorkspace;
+                    const exceedsTotal = !exceedsWorkspace && activePolicy.maxTotal > 0 && otherTotal + workspaceOpenTimed + 1 > activePolicy.maxTotal;
+                    if (exceedsWorkspace || exceedsTotal) {
+                        const exceeded = scheduleLimitProblem(alias, exceedsWorkspace ? "workspace" : "service", exceedsWorkspace ? activePolicy.maxPerWorkspace : undefined);
+                        this.#report(`schedule '${alias}' in workspace ${workspaceId} stays disarmed: ${exceeded.detail}`, exceeded);
+                        continue;
+                    }
+                    workspaceOpenTimed += 1;
+                }
+            }
+            const catchup = read.catchup ?? defaultCatchup(parsed);
+            rules.set(alias, { alias, definition: read, parsed, catchup, origin: effectiveOrigin });
+        }
+        return rules;
     }
 
     async prepare(preparation: FunctionalityPreparation<ScheduleDefinition, Snapshot>): Promise<FunctionalityPrepared<never, Snapshot>> {
         preparation.signal.throwIfAborted();
         const { workspaceId, previous } = preparation;
+        const activePolicy = this.#readPolicy();
         await this.#scheduler.ensureLedger(workspaceId);
         let admission: { alias: string; at: number } | undefined;
         const [current] = preparation.admissions;
@@ -243,10 +394,20 @@ export default class ScheduleFunctionality implements FunctionalityAdapter<never
         const defaultZone = await this.#zone({ workspaceId }).catch(() => "UTC");
         const rules = new Map<string, ScheduledRule>();
         const unavailable = new Map<string, string>();
-        const outcomes = new Map<string, FunctionalityOutcome>();
+        const stagedOutcomes = new Map<string, FunctionalityOutcome>();
         const now = this.#scheduler.now();
+        const otherTotal = this.#scheduler.activeTimedCounts(workspaceId, { excludeWorkspace: true }).total;
+        let workspaceOpenTimed = 0;
 
-        for (const [alias, { definition: raw }] of preparation.enabled) {
+        // Preserve slots held by unchanged resident schedules before newly admitted or force-enabled aliases.
+        const orderedEntries = [...preparation.enabled].toSorted(([leftAlias], [rightAlias]) => {
+            const leftResident = previous !== null && previous.rules.has(leftAlias) && preparation.force !== leftAlias ? 0 : 1;
+            const rightResident = previous !== null && previous.rules.has(rightAlias) && preparation.force !== rightAlias ? 0 : 1;
+            if (leftResident !== rightResident) return leftResident - rightResident;
+            return leftAlias.localeCompare(rightAlias);
+        });
+
+        for (const [alias, { definition: raw, origin }] of orderedEntries) {
             let definition: ScheduleDefinition;
             let parsed: ParsedRule | null = null;
             try {
@@ -261,11 +422,13 @@ export default class ScheduleFunctionality implements FunctionalityAdapter<never
                 if (preparation.failure === "reject" && fresh) throw new ScheduleFunctionalityError(unreadable, cause);
                 if (fresh) this.#report(`schedule '${alias}' unavailable in workspace ${workspaceId}`, cause);
                 unavailable.set(alias, text);
-                outcomes.set(alias, { state: "unavailable", problem: unreadable });
+                stagedOutcomes.set(alias, { state: "unavailable", problem: unreadable });
                 continue;
             }
+            const effectiveOrigin: FunctionalityOrigin = this.#isHostOrigin(alias, definition, origin)
+                ? "host"
+                : (origin ?? "workspace");
             const catchup = definition.catchup ?? defaultCatchup(parsed);
-            rules.set(alias, { alias, definition, parsed, catchup });
 
             const defHash = hashDefinition(definition);
             const rawLedger = this.#scheduler.ledgerEntry(workspaceId, alias);
@@ -274,12 +437,46 @@ export default class ScheduleFunctionality implements FunctionalityAdapter<never
                 : undefined;
 
             if (ledger?.status === "fail" && ledger.problem !== undefined) {
+                rules.set(alias, { alias, definition, parsed, catchup, origin: effectiveOrigin });
                 unavailable.set(alias, parsed?.text ?? definition.rule);
-                outcomes.set(alias, { state: "unavailable", problem: structuredClone(ledger.problem) });
+                stagedOutcomes.set(alias, { state: "unavailable", problem: structuredClone(ledger.problem) });
                 continue;
             }
 
             const status: ScheduleStatus = ledger?.status ?? "open";
+            if (effectiveOrigin !== "host" && parsed !== null) {
+                if (activePolicy.minIntervalSeconds > 0) {
+                    const spacingMs = minimumRecurrenceSpacingMs(parsed, now);
+                    if (spacingMs !== null && spacingMs < activePolicy.minIntervalSeconds * 1000) {
+                        const marker = `interval:${activePolicy.minIntervalSeconds}:${parsed.text}`;
+                        const fresh = previous?.unavailable.get(alias) !== marker || preparation.force === alias;
+                        const forbidden = intervalForbiddenProblem(alias, spacingMs, activePolicy.minIntervalSeconds);
+                        if (preparation.failure === "reject" && fresh) throw new ScheduleFunctionalityError(forbidden);
+                        if (fresh) this.#report(`schedule '${alias}' unavailable in workspace ${workspaceId}: ${forbidden.detail}`, forbidden);
+                        unavailable.set(alias, marker);
+                        stagedOutcomes.set(alias, { state: "unavailable", problem: forbidden });
+                        continue;
+                    }
+                }
+                if (status === "open" && (activePolicy.maxPerWorkspace > 0 || activePolicy.maxTotal > 0)) {
+                    const exceedsWorkspace = activePolicy.maxPerWorkspace > 0 && workspaceOpenTimed + 1 > activePolicy.maxPerWorkspace;
+                    const exceedsTotal = !exceedsWorkspace && activePolicy.maxTotal > 0 && otherTotal + workspaceOpenTimed + 1 > activePolicy.maxTotal;
+                    if (exceedsWorkspace || exceedsTotal) {
+                        const scope = exceedsWorkspace ? "workspace" : "service";
+                        const marker = `limit:${scope}:${exceedsWorkspace ? activePolicy.maxPerWorkspace : "total"}:${parsed.text}`;
+                        const fresh = previous?.unavailable.get(alias) !== marker || preparation.force === alias;
+                        const exceeded = scheduleLimitProblem(alias, scope, exceedsWorkspace ? activePolicy.maxPerWorkspace : undefined);
+                        if (preparation.failure === "reject" && fresh) throw new ScheduleFunctionalityError(exceeded);
+                        if (fresh) this.#report(`schedule '${alias}' unavailable in workspace ${workspaceId}: ${exceeded.detail}`, exceeded);
+                        unavailable.set(alias, marker);
+                        stagedOutcomes.set(alias, { state: "unavailable", problem: exceeded });
+                        continue;
+                    }
+                    workspaceOpenTimed += 1;
+                }
+            }
+
+            rules.set(alias, { alias, definition, parsed, catchup, origin: effectiveOrigin });
             const zone = parsed?.zone ?? defaultZone;
             const cursor = admission?.alias === alias
                 ? admission.at
@@ -292,7 +489,7 @@ export default class ScheduleFunctionality implements FunctionalityAdapter<never
                 ? (definition.rule === "manual" ? "manual trigger" : "unscheduled single-shot obligation")
                 : `${describeRule(parsed)}${next === null ? "; no future occurrences" : ""}`;
 
-            outcomes.set(alias, {
+            stagedOutcomes.set(alias, {
                 state: "active",
                 detail: {
                     path: `schedule:///rules/${encodeURIComponent(alias)}`,
@@ -312,6 +509,12 @@ export default class ScheduleFunctionality implements FunctionalityAdapter<never
                     ...(!isScriptDefinition(definition) && definition.persona !== undefined ? { persona: definition.persona } : {}),
                 },
             });
+        }
+
+        const outcomes = new Map<string, FunctionalityOutcome>();
+        for (const alias of preparation.enabled.keys()) {
+            const outcome = stagedOutcomes.get(alias);
+            if (outcome !== undefined) outcomes.set(alias, outcome);
         }
 
         const snapshot: Snapshot = { rules, unavailable };
