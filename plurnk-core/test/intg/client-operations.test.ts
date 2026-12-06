@@ -671,6 +671,11 @@ test("{§mcp-configuration} ACP composes configured MCP servers: execution, revi
         const { port } = http.httpAddress();
         const workspace = `mcp-composition-${crypto.randomUUID()}`;
 
+        const created = actionResult(await post(port, runInput(workspace, "create", {
+            action: { kind: "workspace.create", name: workspace, projectRoot },
+        })));
+        assert.equal(created.ok, true, JSON.stringify(created.problem));
+
         const listed = actionResult(await post(port, runInput(workspace, "list", {
             projectRoot,
             action: { kind: "workspace.mcp.list" },
