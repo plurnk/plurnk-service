@@ -738,7 +738,7 @@ for (const source of ["MRTR", "Task", "resource", "prompt"] as const) {
 // Standalone mcp.json Entry Isolation ({§mcp-configuration})
 // ─────────────────────────────────────────────────────────────────────────────
 
-test("{§mcp-configuration} unsupported entries reach the model as diagnostics without blocking valid siblings or subsequent repair", { timeout: 30_000 }, async (t) => {
+test("{§mcp-configuration} unsupported entries surface in operator configuration diagnostics without leaking to the model or blocking valid siblings", { timeout: 30_000 }, async (t) => {
     serverProposals(t, "accept");
     const { hostPaths, env } = await mcpFixture(t, {});
     const project = join(hostPaths.home, "project");
@@ -762,10 +762,12 @@ test("{§mcp-configuration} unsupported entries reach the model as diagnostics w
         await waitFor(() => ended, (ids) => ids.includes(started.loopId), { timeoutMs: 10_000 });
     };
     await turn();
-    assert.match(userText(provider.received[0]), /must be a complete MCP server definition/);
+    assert.ok(daemon.configurationNotices(workspace.workspaceId).some((notice) => /must be a complete MCP server definition/.test(notice.message ?? "")));
+    assert.doesNotMatch(userText(provider.received[0]), /must be a complete MCP server definition/);
     const listed = await daemon.invokeModuleAction("workspace.mcp.list", {}, { scope: "workspace", workspaceId: workspace.workspaceId }) as FunctionalityListResult;
     assert.equal(listed.definitions.find(({ alias }) => alias === "example")?.state, "active");
     await writeFile(file, JSON.stringify({ mcpServers: { example: entry } }));
     await turn();
+    assert.equal(daemon.configurationNotices(workspace.workspaceId).some((notice) => /must be a complete MCP server definition/.test(notice.message ?? "")), false);
     assert.doesNotMatch(userText(provider.received[1]), /must be a complete MCP server definition/);
 });
