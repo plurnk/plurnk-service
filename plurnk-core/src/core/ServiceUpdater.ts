@@ -29,7 +29,7 @@ export default class ServiceUpdater {
                     "daemon:update",
                     "update-disabled",
                     403,
-                    "service update is disabled by PLURNK_SERVICE_UPDATEABLE=0 — configure uncataloged models via provider environment knobs",
+                    "Service update is disabled by operator policy.",
                     {},
                     { retryable: false },
                 ),

@@ -482,9 +482,6 @@ export default class FunctionalityManager extends BaseExecutor {
         const verbs = FunctionalityManager.#verbsFor(entry);
         const sections: string[] = [];
         const docBody = entry.documentBody === undefined ? "" : stripLeadingHeading(entry.documentBody);
-        if (entry.configurationFailure !== null && entry.configurationFailure !== undefined) {
-            sections.push(`> [!WARNING]\n> ${entry.configurationFailure.error.message}`);
-        }
         if (verbs.includes("discover") && entry.discovery?.details !== undefined && docBody.length === 0) {
             sections.push(entry.discovery.details);
         }

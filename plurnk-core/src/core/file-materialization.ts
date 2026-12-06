@@ -107,8 +107,8 @@ export default class FileMaterialization {
                 maximumBytes: metadata.maximumBytes,
                 observedBytes: metadata.observedBytes,
                 recovery: proposed
-                    ? `Write smaller content or raise ${CONFIG_NAME} (or set -1 for unbounded).`
-                    : `Use an executor call for bounded access, hide the file, or raise ${CONFIG_NAME} (or set -1 for unbounded).`,
+                    ? "Write smaller content."
+                    : "Use an executor call for bounded access, or hide the file.",
                 retryable: false,
             },
         };

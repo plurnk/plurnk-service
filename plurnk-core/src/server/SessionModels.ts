@@ -382,12 +382,11 @@ export default class SessionModels {
                 );
             }
             console.error(`${modelRouteLabel(spec)} could not be instantiated:`, cause);
-            const reason = cause instanceof Error && cause.message.length > 0 ? ` ${cause.message}` : "";
             throw daemonFailure(
                 "daemon:provider",
                 "provider-unavailable",
                 503,
-                `${modelRouteLabel(spec)} is unavailable.${reason}`,
+                `${modelRouteLabel(spec)} is unavailable.`,
                 {
                     ...(spec.alias === undefined ? {} : { alias: spec.alias }),
                     provider: spec.provider,

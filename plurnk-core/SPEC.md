@@ -724,7 +724,7 @@ The engine routes unconditionally to `exec`, resolves `runtime` from the workspa
 | --- | --- |
 | Loop-bound stream lifetime | Every started stream is bound to its loop and reaped on loop terminal except `202` ({§notifications}), on explicit `plurnk.kill` ({§stream-control}), or on client operation cancel/shutdown ({§connection-lifecycle}), escalating polite signal to `SIGKILL` after `PLURNK_SERVICE_EXEC_KILL_GRACE_MS`. |
 | Effect admission (`EffectPolicy`) | `PLURNK_SERVICE_EFFECT_HOST`, `_READ`, and `_PURE` map each declared effect to a `ProposalPolicy` (`review`, `accept`, or `reject`; {§proposal}, {§proposal-disposition}, {§http-manifest}); `accept` settles immediately (except `origin=_plurnk` `host`), `reject` vetoes immediately (`policy_veto`), `review` enters the proposal lifecycle, and invalid values fail boot. Initiating turns apply {§session-causal-admission} to their started streams. |
-| Workspace concurrency | Bounded by `PLURNK_SERVICE_EXEC_CONCURRENCY` (empty defaults to `availableParallelism()`; `-1` unbounded; FIFO per workspace). Admitted runs create entry, channels, and subscription immediately, returning `200 { outcome: "started" }` or `202 { outcome: "queued", executionsAhead, concurrency }`. Queued `kill` cancels via {§stream-control}. |
+| Workspace concurrency | Bounded by `PLURNK_SERVICE_EXEC_CONCURRENCY` (empty defaults to `availableParallelism()`; `-1` unbounded; FIFO per workspace). Admitted runs create entry, channels, and subscription immediately, returning `200 { outcome: "started" }` or `202 { outcome: "queued", executionsAhead }`. Queued `kill` cancels via {§stream-control}. |
 | Turn-hold (`PLURNK_SERVICE_EXEC_HOLD`) | Holds cycle until stream conclusion up to `PLURNK_SERVICE_EXEC_HOLD_MS` (fail-open) for listed `<runtime>` or `<runtime>:<effect>` selectors. |
 
 ### §exec-stream Stream surfacing and page bounds
@@ -1049,7 +1049,7 @@ Named definitions replace whole from the highest-precedence source or scope with
 
 Invalid optional configuration never removes the agent's repair environment:
 
-- Optional startup integrations (observability), invalid model/child selectors, invalid effect/file-creation/approval policies, invalid retention settings, invalid executor probes, and unresolved family configurations record `engine:configuration` Notices (`configuration_unavailable` naming `key` and `owner`) while keeping the client interface, unaffected families, and repair tools operational.
+- Optional startup integrations (observability), invalid model/child selectors, invalid effect/file-creation/approval policies, invalid retention settings, invalid executor probes, and unresolved family configurations record `engine:configuration` Notices (`configuration_unavailable` naming `key` and `owner`, exposed on `configurationNotices()` for operator surfaces without injecting host configuration paths or knobs into model `## Notices` or `mcp:///plurnk/<family>.json` tool descriptions) while keeping the client interface, unaffected families, and repair tools operational.
 - Affected operations return `503 daemon:configuration/configuration-invalid` (or the family's exact configuration Problem) without guessing fallbacks.
 - Corrected sources resolve immediately on inspection and restore capabilities on the next publication.
 

@@ -296,19 +296,18 @@ test("{§proposal}: an accepted scheme's successful application status remains a
         resolution: {
             decision: "accept",
             outcome: "queued",
-            result: { executionsAhead: 2, concurrency: 2 },
+            result: { executionsAhead: 2 },
         },
         applied: {
             status: 202,
             outcome: "queued",
-            result: { executionsAhead: 2, concurrency: 2 },
+            result: { executionsAhead: 2 },
         },
     });
 
     assert.deepEqual(result, {
         status: 202,
         executionsAhead: 2,
-        concurrency: 2,
         outcome: "queued",
     });
     assert.equal(persisted?.status_rx, 202);

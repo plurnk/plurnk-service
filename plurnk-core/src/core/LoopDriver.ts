@@ -163,8 +163,6 @@ export default class LoopDriver {
                     message: `queued for model lane (${state.queuePosition}/${state.queueDepth})`,
                     queuePosition: state.queuePosition,
                     queueDepth: state.queueDepth,
-                    activeCount: state.activeCount,
-                    laneLimit: state.laneLimit,
                 });
             }
         };

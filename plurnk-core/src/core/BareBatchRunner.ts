@@ -183,7 +183,7 @@ export default class BareBatchRunner {
                     );
                     await modelCall.observeResponse(response);
                     if (recovery.failures > 0) {
-                        notice({ source: "engine:provider", kind: "provider_recovered", level: "info", message: `The isolated call answered after ${recovery.failures} re-issued call(s).` });
+                        notice({ source: "engine:provider", kind: "provider_recovered", level: "info", message: "The isolated call answered after retrying." });
                     }
                     return {
                         statement,
@@ -215,7 +215,7 @@ export default class BareBatchRunner {
                         source: "engine:provider",
                         kind: "provider_unavailable",
                         level: "warn",
-                        message: `${failure.problem?.title ?? "Provider failure"}: re-issuing the isolated call in ${Math.round(wait / 1000)}s (${Math.round(elapsed / 1000)}s of the ${Math.round(recovery.budget / 1000)}s recovery window used).`,
+                        message: `${failure.problem?.title ?? "Provider failure"}: provider unavailable; re-issuing the isolated call.`,
                     });
                     // An abort during the wait re-enters generate, which refuses on the aborted signal.
                     await delay(wait, undefined, { signal }).catch(() => undefined);

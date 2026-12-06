@@ -12,7 +12,7 @@ import type HostPaths from "../core/HostPaths.ts";
 import Results, { type SchemeResult, type SchemeResultBase } from "../core/results.ts";
 import type { PlurnkSchemeContext } from "../core/scheme-types.ts";
 import ToolResources from "../core/ToolResources.ts";
-import ExecScratch from "./ExecScratch.ts";
+import type ExecScratch from "./ExecScratch.ts";
 
 export type ExecAdmissionResult = SchemeResultBase & { body?: string; attrs?: object };
 
@@ -246,9 +246,9 @@ export const routeExecTarget = async (
             return refuseExec(
                 runtime,
                 "scratch-unavailable",
-                `The execution scratch directory \`${scratch.directory}\` named by ${ExecScratch.KNOB} cannot be created or written (${unavailable}), so the ${runtime} source \`${execTarget.raw}\` cannot be realized.`,
-                `The operator points ${ExecScratch.KNOB} at a writable absolute directory the ${runtime} executor can also read; meanwhile, target a program file the executor can reach, or pass inline source via \`mcp({ server: "plurnk", tool: "${runtime}", aside: "...", arguments: { text: "..." } })\`.`,
-                { target: execTarget.raw, scratch: scratch.directory, configuration: ExecScratch.KNOB },
+                `Execution scratch storage is unavailable on this host, so the ${runtime} source \`${execTarget.raw}\` cannot be realized.`,
+                `Target a program file the executor can reach, or pass inline source via \`mcp({ server: "plurnk", tool: "${runtime}", aside: "...", arguments: { text: "..." } })\`.`,
+                { target: execTarget.raw },
             );
         }
     }

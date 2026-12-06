@@ -287,8 +287,6 @@ describe("{§acp-event-translation} plurnk-acp streaming & projection", { concur
                         message: "queued for model lane (1/2)",
                         queuePosition: 1,
                         queueDepth: 2,
-                        activeCount: 1,
-                        laneLimit: 1,
                     },
                 });
                 h.port.emitEvent(1, "notice/event", {

@@ -54,7 +54,7 @@ export default class LogWriter {
             "engine:log",
             "result-payload-too-large",
             413,
-            `Operation payload is ${observedBytes} bytes and exceeds SQLite's maximum row size.`,
+            `Operation payload is ${observedBytes} bytes and exceeds the maximum log entry size.`,
             {},
             {
                 observedBytes,

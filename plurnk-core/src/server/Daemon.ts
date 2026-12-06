@@ -440,7 +440,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
                     this.#workspaceEnvGenerations.set(workspaceId, generation);
                 }
                 await this.#functionality.refreshChanged({ workspaceId });
-                return this.configurationNotices(workspaceId);
+                return [];
             },
             cancelSession: async (sessionId, reason) => this.#drains.cancelSessionTree(sessionId, reason),
             // {§membership-auto-add}

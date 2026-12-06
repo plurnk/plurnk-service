@@ -468,7 +468,8 @@ export const toRequestError = (err: unknown): RequestError => {
                   : -32000;
         return new RequestError(code, `${problem.detail} (${slug})`, { ...problem, problem });
     }
-    return RequestError.internalError(err instanceof Error ? { detail: err.message } : undefined);
+    console.error("ACP request failed unexpectedly:", err);
+    return RequestError.internalError({ detail: "Internal server error." });
 };
 
 export const tryListProviders = (

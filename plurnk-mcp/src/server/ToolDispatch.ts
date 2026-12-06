@@ -519,9 +519,10 @@ export const executeMcpToolCall = async (args: {
                 content: [{ type: "text", text: `${problem.detail}${recovery}` }],
             };
         }
+        console.error("MCP tool dispatch failed unexpectedly:", cause);
         return {
             isError: true,
-            content: [{ type: "text", text: cause instanceof Error ? cause.message : String(cause) }],
+            content: [{ type: "text", text: "The tool call failed unexpectedly." }],
         };
     } finally {
         signal?.removeEventListener("abort", onAbort);

@@ -258,7 +258,7 @@ export default class EntryCrud {
                     `scheme:${scheme}`,
                     "entry-content-limit",
                     413,
-                    "Entry channel content exceeds SQLite's maximum row size.",
+                    "Entry channel content exceeds the maximum entry size.",
                     { created: false, entryId: null },
                     { retryable: false },
                 );

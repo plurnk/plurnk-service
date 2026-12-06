@@ -533,7 +533,6 @@ export default class Exec extends CoreSchemeAdapterBase implements Pick<SchemeHa
                 outcome: "queued",
                 result: {
                     executionsAhead: admission.executionsAhead,
-                    concurrency: admission.concurrency,
                 },
             }
             : { status: 200, outcome: "started" };

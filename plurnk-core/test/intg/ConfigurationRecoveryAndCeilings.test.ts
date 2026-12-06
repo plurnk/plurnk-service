@@ -137,7 +137,8 @@ await plurnk.edit({"path":"workspace:///repair.txt","content":"repair remains av
         await waitFor(() => ended, (items) => items.some(({ loopId }) => loopId === started.loopId), { timeoutMs: 20_000 });
         assert.equal(ended.find(({ loopId }) => loopId === started.loopId)?.result.status, 200);
         assert.equal(provider.received.length, 3);
-        assert.ok(userText(provider.received[0]).includes(key));
+        assert.equal(userText(provider.received[0]).includes(key), false, "host configuration notices do not leak into ambient model Notices");
+        assert.ok(userText(provider.received[1]).includes(key), "invoking the broken executor surfaces its configuration Problem");
         assert.match(userText(provider.received[2]), /repair remains available/u);
         const rows = await db.test_log_entries_by_loop.all<{ op: string; rx: string; status_rx: number }>({ loop_id: started.loopId });
         const execution = rows.find((row) => row.op === "sh");
@@ -206,9 +207,10 @@ test("{§configuration-repair-path} startup diagnostics reach the model and clie
     await waitFor(() => ended, (items) => items.some(({ loopId }) => loopId === started.loopId), { timeoutMs: 20_000 });
     assert.equal(ended.find(({ loopId }) => loopId === started.loopId)?.result.status, 200);
     assert.equal(provider.received.length, 2);
-    assert.ok(userText(provider.received[0]).includes(key), "the model receives the exact startup diagnostic before choosing operations");
+    assert.ok(daemon.configurationNotices().some((notice) => notice.key === key), "operator surfaces retain startup configuration diagnostics");
+    assert.equal(userText(provider.received[0]).includes(key), false, "host startup diagnostics do not enter model Notices");
     assert.match(userText(provider.received[1]), /"family":\s*"env"/u, "ordinary inspection executes through the normal operation path");
-    assert.equal(notices.filter((notice) => notice.key === key).length, 1, "unchanged diagnostics do not recur every turn");
+    assert.equal(notices.filter((notice) => notice.key === key).length, 0, "loop turns do not broadcast host startup configuration notices");
 });
 
 for (const [family, key, value] of [
@@ -270,13 +272,13 @@ await plurnk.env();`),
         assert.equal(provider.received.length, 2, "a configuration error does not prevent inference or recovery");
         const firstPacket = userText(provider.received[0]);
         const recoveryPacket = userText(provider.received[1]);
-        assert.match(firstPacket, /configuration_unavailable/u, "the unavailable family is reported before invocation, independently of turn0 catalog limits");
-        assert.ok(firstPacket.includes(key), "the model is told which setting is invalid before it calls the family");
+        assert.doesNotMatch(firstPacket, /configuration_unavailable/u, "host configuration notices stay out of ambient model Notices");
+        assert.equal(firstPacket.includes(key), false, "host configuration keys do not enter Turn 0 Notices");
         const references = await daemon.engine.referenceEntries(workspaceId);
         const documentation = references.find(({ scheme, pathname }) => scheme === "mcp" && pathname === `/plurnk/${family}.json`);
-        assert.ok(documentation?.content.includes(key), "the manager's on-demand documentation also includes the diagnostic");
-        assert.equal(notices.filter((notice) => notice.source === "engine:configuration" && notice.key === key && notice.owner === family).length, 1,
-            "the client receives the diagnostic without repeated warnings on unchanged turns");
+        assert.equal(documentation?.content.includes(key), false, "tool reference documentation omits host configuration failure warnings");
+        assert.ok(daemon.configurationNotices(workspaceId).some((notice) => notice.source === "engine:configuration" && notice.key === key && notice.owner === family),
+            "operator configurationNotices() exposes the diagnostic");
         assert.ok(recoveryPacket.includes(key), "the model receives the configuration Problem through normal operation output");
         assert.match(recoveryPacket, /"family":\s*"env"/u, "an unrelated family remains operational");
         assert.doesNotMatch(recoveryPacket, /fixture-secret-must-not-appear/u);
@@ -312,7 +314,8 @@ test("{§session-initialization-entry} {§configuration-repair-path} Turn 0 omit
     await waitFor(() => ended, (items) => items.some(({ loopId }) => loopId === started.loopId), { timeoutMs: 20_000 });
     assert.equal(ended.find(({ loopId }) => loopId === started.loopId)?.result.status, 200);
     assert.equal(provider.received.length, 1);
-    assert.ok(userText(provider.received[0]).includes("PLURNK_SKILLS_broken"));
+    assert.ok(daemon.configurationNotices(workspaceId).some((notice) => notice.key === "PLURNK_SKILLS_broken"));
+    assert.equal(userText(provider.received[0]).includes("PLURNK_SKILLS_broken"), false);
     const rows = await db.test_log_entries_by_loop.all<{ op: string; scheme: string | null; hostname: string | null; pathname: string; status_rx: number }>({ loop_id: started.loopId });
     assert.equal(
         rows.some((row) => row.op === "read" && row.scheme === "skill" && row.hostname === "plurnk" && row.pathname === "/pattern.md"),
