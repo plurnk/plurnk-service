@@ -710,7 +710,7 @@ const baselineTriggers = async (): Promise<Array<{ name: string; when: string; w
     const chapters = (await readdir(dir)).filter((name) => name.endsWith(".sql")).toSorted();
     assert.deepEqual(
         chapters,
-        ["025_baseline.sql", "026_exec_streams.sql", "027_session_proposal_policy.sql", "028_schedule_rules.sql", "029_child_model_column.sql", "030_personas_module_owner.sql", "031_service_tier_and_workspace_config.sql", "032_fork_donor_and_cursor.sql", "033_loops_active_status.sql", "034_passive_streams.sql", "035_mailbox_sovereignty_and_obligations.sql"],
+        ["025_baseline.sql", "026_exec_streams.sql", "027_session_proposal_policy.sql", "028_schedule_rules.sql", "029_child_model_column.sql", "030_personas_module_owner.sql", "031_service_tier_and_workspace_config.sql", "032_fork_donor_and_cursor.sql", "033_loops_active_status.sql", "034_passive_streams.sql", "035_mailbox_sovereignty_and_obligations.sql", "036_retire_members_model_scope.sql"],
         "the 8.0.0 baseline and 9.x/10.x/11.x chapters are present in order",
     );
     // {§db-migrations}: a chapter that rebuilds a table redeclares that table's guards, so the

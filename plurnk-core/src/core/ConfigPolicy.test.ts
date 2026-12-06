@@ -329,7 +329,7 @@ test("{§operator-config-workspace-settings} composeCeiling strictly narrows cei
     }
 
     // Scope lattice: none < root < namespace.
-    for (const key of ["PLURNK_SERVICE_FILE_CREATE_SCOPE", "PLURNK_SERVICE_MEMBERS_MODEL_SCOPE"]) {
+    for (const key of ["PLURNK_SERVICE_FILE_CREATE_SCOPE"]) {
         assert.equal(ConfigPolicy.composeCeiling(key, "namespace", "root"), "root");
         assert.equal(ConfigPolicy.composeCeiling(key, "root", "namespace"), "root");
         assert.equal(ConfigPolicy.composeCeiling(key, "root", "none"), "none");

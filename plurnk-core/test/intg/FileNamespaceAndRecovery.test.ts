@@ -631,20 +631,36 @@ test("{§fs-namespace}: facts distinguish a wrong address, occupancy, and an emp
     } finally { await db.close(); await rm(root, { recursive: true, force: true }); }
 });
 
-test("{§fs-namespace}: directory recognition does not probe outside-root paths", async () => {
+test("{§fs-namespace}: outside-root directory recognition is symmetric when unconfined and suppressed when confined", async () => {
     const { root, db, ctx } = await setup();
     const outside = await mkdtemp(join(tmpdir(), "plurnk-outside-directory-"));
+    const priorBase = process.env.PLURNK_SERVICE_PROJECT_ROOT_BASE;
     try {
         const target = `../${outside.split("/").at(-1)}`;
+        const absTarget = resolve(root, target);
         const statement: FindStatement = {
             headers: null, op: "find", aside: null, target: filePath(target),
             lineMarker: null, matcher: null, body: null, position: { line: 1, column: 1 },
         };
-        const result = await new File().find(statement, ctx);
-        assert.equal(result.status, 404, "an unmounted outside directory is not recognized from disk");
-        assert.equal(result.problem?.type, "https://problems.plurnk.xyz/scheme/file/entry-not-found");
-        assert.equal(result.problem?.detail, `No member of this workspace is at '${resolve(root, target)}'.`, "{§fs-namespace} named by its absolute address");
-    } finally { await db.close(); await rm(root, { recursive: true, force: true }); await rm(outside, { recursive: true, force: true }); }
+        const unconfinedFind = await new File().find(statement, ctx);
+        assert.equal(unconfinedFind.status, 200, "an unconfined outside directory is recognized as a folder survey");
+        const unconfinedRead = await readFileScheme(readStmt(target), ctx);
+        assert.equal(unconfinedRead.status, 404);
+        assert.equal(unconfinedRead.problem?.type, "https://problems.plurnk.xyz/scheme/file/path-is-directory");
+        assert.equal(unconfinedRead.problem?.detail, `'${absTarget}' is a directory, not a file; read reads one file.`);
+
+        process.env.PLURNK_SERVICE_PROJECT_ROOT_BASE = dirname(root);
+        const confinedFind = await new File().find(statement, ctx);
+        assert.equal(confinedFind.status, 404, "under confined policy an outside directory is not probed on disk");
+        assert.equal(confinedFind.problem?.type, "https://problems.plurnk.xyz/scheme/file/entry-not-found");
+        assert.equal(confinedFind.problem?.detail, `No member of this workspace is at '${absTarget}'.`);
+    } finally {
+        if (priorBase === undefined) delete process.env.PLURNK_SERVICE_PROJECT_ROOT_BASE;
+        else process.env.PLURNK_SERVICE_PROJECT_ROOT_BASE = priorBase;
+        await db.close();
+        await rm(root, { recursive: true, force: true });
+        await rm(outside, { recursive: true, force: true });
+    }
 });
 
 test("{§fs-namespace}: beyond the root an existing non-member reports occupancy while an absent path reports entry-not-found (#1330)", async () => {
@@ -665,7 +681,7 @@ test("{§fs-namespace}: beyond the root an existing non-member reports occupancy
         assert.equal(notThere.problem?.type, "https://problems.plurnk.xyz/scheme/file/entry-not-found");
         const address = resolve(root, "..", absent);   // {§fs-namespace} absolute beyond the root
         assert.equal(notThere.problem?.detail, `No member of this workspace is at '${address}'.`);
-        assert.equal(notThere.problem?.recovery, `'${address}' is outside the project root: only a members definition under the operator's namespace scope admits it.`);
+        assert.equal(notThere.problem?.recovery, FILE_MISS_RECOVERY);
     } finally {
         await rm(join(root, "..", present), { force: true });
         await db.close();
@@ -797,7 +813,7 @@ test("{§fs-namespace} every file miss names its member key and carries the miss
     }
 });
 
-test("{§fs-namespace} a key beyond the root is told it is outside the root, by its absolute address, never offered FIND, EDIT or admission", async (t) => {
+test("{§fs-namespace} an absent key beyond the root is named by its absolute address and carries the standard miss recovery", async (t) => {
     const { dispatch, root } = await runtime(t);
     const address = resolve(root, "../outside/delete_tests.log");
     for (const source of ["await plurnk.read({\"path\":\"../outside/delete_tests.log\"});", "await plurnk.find({\"path\":\"../outside/delete_tests.log\"});", "await plurnk.kill({\"path\":\"../outside/delete_tests.log\"});", `await plurnk.read({"path":"${address}"});`]) {
@@ -805,21 +821,29 @@ test("{§fs-namespace} a key beyond the root is told it is outside the root, by 
         assert.equal(status, 404, source);
         assert.equal(problem.detail, `No member of this workspace is at '${address}'.`, `${source}: the address's membership, nothing about the disk`);
         assert.equal(problem.target, address, `${source}: beyond the root the address is absolute, never a climb`);
-        assert.equal(problem.recovery, `'${address}' is outside the project root: only a members definition under the operator's namespace scope admits it.`, source);
+        assert.equal(problem.recovery, FILE_MISS_RECOVERY, source);
     }
 });
 
-test("{§fs-namespace} home, literal and absolute misses retain the resolved identity and membership boundary", async (t) => {
+test("{§fs-namespace} home, literal and absolute misses retain the resolved identity and directory recognition", async (t) => {
     const { dispatch, root } = await runtime(t);
     const homeKey = relative(root, homedir());
-    for (const [spelling, key] of [["~/plurnk-missing.md", `${homeKey}/plurnk-missing.md`], ["~", homeKey], ["~/", homeKey]]) {
-        const miss = await dispatch(`await plurnk.read({"path":"${spelling}"});`);
-        // {§fs-namespace} The home directory lies beyond this root, so its address is absolute.
-        const address = key.startsWith("../") ? resolve(root, key) : key;
-        assert.equal(miss.status, 404, spelling);
-        assert.equal(miss.problem.detail, `No member of this workspace is at '${address}'.`);
-        assert.equal(miss.problem.target, address);
-        assert.equal(miss.problem.recovery, `'${address}' is outside the project root: only a members definition under the operator's namespace scope admits it.`);
+    const homeMissingKey = `${homeKey}/plurnk-missing-${crypto.randomUUID()}.md`;
+    const homeMissingSpell = `~/${homeMissingKey.split("/").at(-1)}`;
+    const homeMissingAddr = homeMissingKey.startsWith("../") ? resolve(root, homeMissingKey) : homeMissingKey;
+    const homeMiss = await dispatch(`await plurnk.read({"path":"${homeMissingSpell}"});`);
+    assert.equal(homeMiss.status, 404);
+    assert.equal(homeMiss.problem.detail, `No member of this workspace is at '${homeMissingAddr}'.`);
+    assert.equal(homeMiss.problem.target, homeMissingAddr);
+    assert.equal(homeMiss.problem.recovery, FILE_MISS_RECOVERY);
+
+    const homeAddress = homeKey.startsWith("../") ? resolve(root, homeKey) : homeKey;
+    for (const spelling of ["~", "~/"]) {
+        const dirRefusal = await dispatch(`await plurnk.read({"path":"${spelling}"});`);
+        assert.equal(dirRefusal.status, 404, spelling);
+        assert.equal(dirRefusal.problem.type, "https://problems.plurnk.xyz/scheme/file/path-is-directory");
+        assert.equal(dirRefusal.problem.detail, `'${homeAddress}' is a directory, not a file; read reads one file.`);
+        assert.equal(dirRefusal.problem.target, homeAddress);
     }
     for (const [spelling, key] of [["./~/missing.md", "~/missing.md"], ["./~", "~"], ["~someone/notes.md", "~someone/notes.md"]]) {
         const miss = await dispatch(`await plurnk.read({"path":"${spelling}"});`);
@@ -828,13 +852,13 @@ test("{§fs-namespace} home, literal and absolute misses retain the resolved ide
         assert.equal(miss.problem.target, spelling, "the literal member address can be reused");
         assert.equal(miss.problem.recovery, FILE_MISS_RECOVERY);
     }
-    // An absolute path beyond the root is spelled back as itself and carries the outside-root recovery.
+    // An absolute path beyond the root is spelled back as itself and carries the miss recovery.
     const outsideName = `plurnk-outside-${crypto.randomUUID()}.md`;
     const outsideAddress = resolve(root, "..", outsideName);
     const outside = await dispatch(`await plurnk.read({"path":"${join(root, "..", outsideName)}"});`);
     assert.equal(outside.status, 404);
     assert.equal(outside.problem.detail, `No member of this workspace is at '${outsideAddress}'.`, "the absolute address, never a climb");
-    assert.equal(outside.problem.recovery, `'${outsideAddress}' is outside the project root: only a members definition under the operator's namespace scope admits it.`);
+    assert.equal(outside.problem.recovery, FILE_MISS_RECOVERY);
     // An absolute path inside the root is its in-root key and keeps the in-root recovery.
     const inside = await dispatch(`await plurnk.read({"path":"${join(root, "missing.py")}"});`);
     assert.equal(inside.status, 404);
@@ -842,11 +866,11 @@ test("{§fs-namespace} home, literal and absolute misses retain the resolved ide
     assert.equal(inside.problem.recovery, FILE_MISS_RECOVERY, "inside the root the listing, creation and admission doors stand");
 });
 
-test("{§fs-namespace} a non-member an exclusion covers or the repository ignores is not offered an admission no model definition can make", async (t) => {
+test("{§fs-namespace} a non-member file names its ignore rule or admission command, while an exclusion omits unliftable admission", async (t) => {
     const { db, ids, root, dispatch } = await runtime(t);
     const ignored = await dispatch("await plurnk.read({\"path\":\"generated.log\"});");
     assert.equal(ignored.problem.detail, "'generated.log' exists on disk but is not a member of this workspace.");
-    assert.equal(ignored.problem.recovery, "Git ignores it (`.gitignore` line 1): a client or operator members definition can include it, a model definition cannot.");
+    assert.equal(ignored.problem.recovery, "Git ignores it (`.gitignore` line 1); admit it with `mcp({ server: \"plurnk\", tool: \"members\", arguments: { path: \"<path>\" } })`.");
     const untracked = await dispatch("await plurnk.read({\"path\":\"loose.md\"});");
     assert.equal(untracked.problem.recovery, "Admit it with `mcp({ server: \"plurnk\", tool: \"members\", arguments: { path: \"<path>\" } })`.", "an untracked file is still admitted");
     await writeFile(join(root, "secret.md"), "hidden\n");

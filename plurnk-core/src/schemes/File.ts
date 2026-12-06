@@ -105,7 +105,18 @@ export default class File extends CoreSchemeAdapterBase {
     static async #canonSpelling(raw: string, root: string | null, pattern = false): Promise<string | null> {
         const key = Namespace.canonicalizeSpelling(raw, root);
         if (root === null || key === null || key.length === 0
-            || key.endsWith("/") || key.startsWith("../") || pattern) return key;
+            || key.endsWith("/") || pattern) return key;
+        let rootMode: "unrestricted" | "confined" | "none" = "none";
+        try {
+            rootMode = ProjectRootPolicy.parse().mode;
+        } catch {
+            rootMode = "none";
+        }
+        if (rootMode !== "unrestricted") {
+            if (rootMode === "none" || File.#beyondRoot(key) || !(await ProjectRootPolicy.isWithinDirectory(root, join(root, key)))) {
+                return key;
+            }
+        }
         return (await File.#occupant(root, key))?.isDirectory() === true ? `${key}/` : key;
     }
 
@@ -222,13 +233,12 @@ export default class File extends CoreSchemeAdapterBase {
             return null;
         }
         const occupant = await File.#occupant(root, key);
-        if (!File.#beyondRoot(key) && occupant?.isDirectory() === true) {
+        if (occupant?.isDirectory() === true) {
             const { code, detail, extensions } = File.#directoryFacts(key, "read", root);
             return Results.failure("scheme:file", code, 404, detail, fields, extensions);
         }
-        const occupied = occupant !== null && (!File.#beyondRoot(key) || occupant.isFile());
-        // {§fs-namespace} — admission is the recovery for an untracked file; a file an exclusion covers or
-        // the repository ignores no model definition admits, so its refusal says who can (#1005).
+        const occupied = occupant?.isFile() === true;
+        // {§fs-namespace} — admission is the recovery for a non-member file unless an exclusion covers it (#1005).
         const exclusion = occupied ? await GitMembership.exclusionOf(core.db, core.workspaceId, key) : null;
         const ignoredBy = occupied && exclusion === null ? await GitMembership.ignoreSource(core.db, core.workspaceId, key, undefined) : null;
         const address = entryAddress("file", "", key, root);
@@ -249,7 +259,7 @@ export default class File extends CoreSchemeAdapterBase {
                         ? `A members exclusion (\`!${exclusion}\`) covers it: only the user can lift it.`
                         : ignoredBy !== null
                             // {§membership}
-                            ? `Git ignores it (\`${ignoredBy.file}\` line ${ignoredBy.line}): a client or operator members definition can include it, a model definition cannot.`
+                            ? `Git ignores it (\`${ignoredBy.file}\` line ${ignoredBy.line}); admit it with \`mcp({ server: "plurnk", tool: "members", arguments: { path: "<path>" } })\`.`
                             : "Admit it with `mcp({ server: \"plurnk\", tool: \"members\", arguments: { path: \"<path>\" } })`."
                     : fileMissRecovery(named),
                 retryable: false,
@@ -266,15 +276,17 @@ export default class File extends CoreSchemeAdapterBase {
         }
     }
 
-    // {§fs-namespace} — a directory inside the root is named as one, never as a missing or non-member
+    // {§fs-namespace} — a directory is named as one, never as a missing or non-member
     // file; a READ or KILL of it carries the listing that shows its files ({§diagnostic-observation}).
     static #directoryFacts(key: string, op: "read" | "edit" | "kill", root: string): { code: "path-is-directory"; detail: string; extensions: { target: string; recovery?: string; retryable: false } } {
         const target = entryAddress("file", "", key, root);
-        const listing = `\`mcp({ server: "plurnk", tool: "find", arguments: { path: ${JSON.stringify(`${target}/`)} } })\` lists its files.`;
+        const named = File.#beyondRoot(key) ? target : key;
+        const folderTarget = target.endsWith("/") ? target : `${target}/`;
+        const listing = `\`mcp({ server: "plurnk", tool: "find", arguments: { path: ${JSON.stringify(folderTarget)} } })\` lists its files.`;
         const { detail, recovery } = {
-            read: { detail: `'${key}' is a directory, not a file; read reads one file.`, recovery: listing },
-            edit: { detail: `'${key}' is a directory, not a file; edit writes one file.`, recovery: undefined },
-            kill: { detail: `'${key}' is a directory, not a file; kill removes one file.`, recovery: listing },
+            read: { detail: `'${named}' is a directory, not a file; read reads one file.`, recovery: listing },
+            edit: { detail: `'${named}' is a directory, not a file; edit writes one file.`, recovery: undefined },
+            kill: { detail: `'${named}' is a directory, not a file; kill removes one file.`, recovery: listing },
         }[op];
         return { code: "path-is-directory", detail, extensions: { target, ...(recovery === undefined ? {} : { recovery }), retryable: false } };
     }
@@ -402,7 +414,7 @@ export default class File extends CoreSchemeAdapterBase {
             const member = await ctx.db.crud_read_file_snapshot.get<{ id: number; synced_sig: string | null; membership_origin: string | null; attributes: string; content: string | null; source_mimetype: string | null }>({ workspace_id: ctx.workspaceId, pathname: rel });
             // {§fs-namespace} — the occupancy fact (POSIX O_EXCL precedent): something invisible
             // occupies the path; existence leaks, content stays dark. The model picks another name.
-            if (member === undefined && !isMount && (await lstat(requested)).isDirectory()) {
+            if (member === undefined && (await lstat(requested)).isDirectory()) {
                 return { ok: false, status: 403, ...File.#directoryFacts(rel, "edit", root) };
             }
             if (member === undefined) {
@@ -1027,7 +1039,15 @@ export default class File extends CoreSchemeAdapterBase {
         const rel = Namespace.canonicalize(pathname, root);
         if (rel === null) return Results.failure("scheme:file", "entry-not-found", 404, missDetail("file", pathname), {}, missExtensions("file", entryAddress("file", "", pathname, root)));
         const member = await core.db.crud_get_member_sig.get<{ id: number; synced_sig: string | null; mimetype: string | null }>({ workspace_id: core.workspaceId, scheme: "file", authority: "", pathname: rel });
-        if (member === undefined && !rel.startsWith("../") && (await File.#occupant(root, rel))?.isDirectory() === true) {
+        let rootMode: "unrestricted" | "confined" | "none" = "none";
+        try {
+            rootMode = ProjectRootPolicy.parse().mode;
+        } catch {
+            rootMode = "none";
+        }
+        const canProbeDirectory = rootMode === "unrestricted"
+            || (rootMode === "confined" && !File.#beyondRoot(rel) && await ProjectRootPolicy.isWithinDirectory(root, join(root, rel)));
+        if (member === undefined && canProbeDirectory && (await File.#occupant(root, rel))?.isDirectory() === true) {
             const { code, detail, extensions } = File.#directoryFacts(rel, "kill", root);
             return Results.failure("scheme:file", code, 404, detail, {}, extensions);
         }

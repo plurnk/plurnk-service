@@ -436,7 +436,6 @@ test("{§operator-config-precedence} config check validates capability definitio
         { PLURNK_SKILLS_disabled: "{}", PLURNK_SKILLS_disabled_ENABLED: "0" },
         { PLURNK_SKILLS_分析_ENABLED: "yes" },
         { PLURNK_SKILLS_3d_tools: '{"name":"wrong","source":"/srv/3d-tools"}' },
-        { PLURNK_SERVICE_MEMBERS_MODEL_SCOPE: "invalid" },
         { PLURNK_MEMBERS_AUTO_ADD: "yes" },
         { PLURNK_SERVICE_ROOTS: "invalid" },
         { PLURNK_SERVICE_NOTIFICATIONS_HEARTBEAT_MS: "-1" },

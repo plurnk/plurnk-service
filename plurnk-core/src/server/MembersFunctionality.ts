@@ -4,9 +4,7 @@
 // shell-path glob, `!glob` excludes, and the glob is the definition's identity
 // ({§functionality-replacement}): `add` names globs; enable, disable and remove name one. Definitions
 // are workspace desired state and the membership overlay is their projection ({§tools-resource-materialization})
-// — the one truth every session sees ({§membership}). A model's `add` is admitted against
-// the service ceiling `PLURNK_SERVICE_MEMBERS_MODEL_SCOPE` (none < root < namespace) narrowed by the
-// workspace.
+// — the one truth every session sees ({§membership}).
 import { stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import { errnoCode, PathSyntax, isRecord, type FunctionalityCandidate, type FunctionalityDiscoverPage, type FunctionalityDiscoverQuery, type FunctionalityFamilyHandle, type FunctionalityIdentity, type FunctionalityOrigin, type JsonSchema, type FunctionalityAdmission, type FunctionalityCaller, type FunctionalityOutcome, type FunctionalityPreparation, type FunctionalityPrepared, type FunctionalityServiceDefinition } from "@plurnk/plurnk-contracts";
@@ -14,13 +12,11 @@ import { FunctionalityResourceFacet, type RuntimeSchemeFacet } from "@plurnk/plu
 import type { Db } from "../core/Db.ts";
 import { ConfigurationError, Knob, ResourceEnvironment } from "@plurnk/plurnk-meta";
 import type Engine from "../core/Engine.ts";
-import FileCreationPolicy, { type FileCreateScope } from "../core/file-creation-policy.ts";
 import GitMembership, { type OverlayResolution, type OverlayRow } from "../core/git-membership.ts";
 import Namespace from "../core/namespace.ts";
 import AmbientMembers, { AUTO_ADD_KEY } from "../core/AmbientMembers.ts";
 import ProjectRootPolicy, { type ParsedProjectRootPolicy } from "../core/ProjectRootPolicy.ts";
 import Results, { OperationFailureError } from "../core/results.ts";
-import WorkspaceConfig from "../core/WorkspaceConfig.ts";
 import PathGlob from "../core/PathGlob.ts";
 import Paths from "../Paths.ts";
 import type { FunctionalityAddressing, FunctionalityAdapter, FunctionalityDiscovery } from "@plurnk/plurnk-modules";
@@ -28,7 +24,6 @@ import type { FunctionalityAddressing, FunctionalityAdapter, FunctionalityDiscov
 const MEMBERS_FAMILY = "members";
 const MEMBERS_OWNER = "@plurnk/plurnk-core/members";
 const PREFIX = "PLURNK_MEMBERS_";
-const SCOPE_KEY = "PLURNK_SERVICE_MEMBERS_MODEL_SCOPE";
 // The operator's environment alias ({§tools-resource-materialization}); a definition's own name is its glob.
 const ALIAS = /^[a-z][a-z0-9-]*$/u;
 // {§functionality-replacement} — the glob is the alias: one line, no surrounding whitespace.
@@ -140,11 +135,6 @@ export const serviceMembers = (environ: NodeJS.ProcessEnv = process.env): Functi
         };
     });
 };
-
-// {§tools-resource-materialization} — the ceiling a model's `add` is admitted against. The panel states it;
-// an unset or empty key is a broken deployment and fails by name, never a quiet `none`.
-export const modelScope = (environ: NodeJS.ProcessEnv = process.env): FileCreateScope =>
-    FileCreationPolicy.parse(environ[SCOPE_KEY], SCOPE_KEY);
 
 const outsideRoot = (pattern: string): boolean =>
     pattern.startsWith("/") || pattern === ".." || pattern.startsWith("../") || pattern.includes("/../") || pattern.endsWith("/..");
@@ -380,7 +370,7 @@ export default class MembersFunctionality implements FunctionalityAdapter<never,
         const ignored = await GitMembership.ignoredSubset(this.#db, workspaceId, fresh, undefined);
         return {
             ...candidate,
-            summary: `would include ${count(fresh.length, "file")} (${matched.length - fresh.length} already members, ${ignored.size} ignored — a model definition cannot include those)${sample(fresh, previewLimit)}`,
+            summary: `would include ${count(fresh.length, "file")} (${matched.length - fresh.length} already members, ${ignored.size} gitignored)${sample(fresh, previewLimit)}`,
             detail: {
                 kind: "preview",
                 effect: "include",
@@ -432,7 +422,7 @@ export default class MembersFunctionality implements FunctionalityAdapter<never,
                 ...candidate,
                 provenance: { kind: "ignored", source: key },
                 // {§membership}
-                summary: `not a member — git ignores it (\`${ignoredBy.file}\` line ${ignoredBy.line}); a client or operator definition can include it, a model definition cannot`,
+                summary: `not a member — git ignores it (\`${ignoredBy.file}\` line ${ignoredBy.line}); add this definition to include it`,
                 detail: { kind: "verdict", verdict: "ignored", path: key, matched: 1, fresh: 1, alreadyMembers: 0, ignored: 1, files: [key] },
             };
         }
@@ -445,7 +435,7 @@ export default class MembersFunctionality implements FunctionalityAdapter<never,
     }
 
     // {§functionality-replacement} — every glob the body names is admitted, or none is: a bare `!`
-    // or a glob past the model's scope refuses the whole add. The same glob twice is one definition.
+    // or a glob outside a confined project root refuses the whole add. The same glob twice is one definition.
     async admit(input: unknown, identity: FunctionalityIdentity, caller: FunctionalityCaller = "action"): Promise<readonly FunctionalityAdmission<MembersDefinition>[]> {
         if (!isRecord(input) || !Array.isArray(input.files) || !input.files.every((file): file is string => typeof file === "string")) {
             throw new TypeError("A members add names its files.");
@@ -458,14 +448,7 @@ export default class MembersFunctionality implements FunctionalityAdapter<never,
         if (identity.scope === "service") {
             throw refuse("scope-unsupported", 400, "Members is workspace-scoped.", { retryable: false });
         }
-        const scope = caller === "operation"
-            ? ProjectRootPolicy.clampScope(
-                modelScope(await WorkspaceConfig.resolve(this.#db, identity.workspaceId, this.#env)),
-                this.#env,
-                this.#home,
-            )
-            : null;
-        const root = scope !== null || rootPolicy.mode === "confined"
+        const root = rootPolicy.mode === "confined"
             ? await GitMembership.workspaceRoot(this.#db, identity.workspaceId)
             : null;
         if (rootPolicy.mode === "confined") {
@@ -489,15 +472,8 @@ export default class MembersFunctionality implements FunctionalityAdapter<never,
                     recovery: "Name a pattern such as `docs/**` or `!**/*.lock`.",
                 });
             }
-            const canonical = keyPattern(pattern, root);
-            if (scope === "none") {
-                throw refuse("model-scope", 403, "The model may not change membership here: the members scope is none.", {
-                    scope,
-                    glob,
-                    recovery: "Only client or operator members definitions apply when model membership changes are disabled by operator policy.",
-                });
-            }
             if (rootPolicy.mode === "confined" && root !== null) {
+                const canonical = keyPattern(pattern, root);
                 const staticPrefix = ProjectRootPolicy.staticPrefixOfGlob(canonical);
                 if (
                     outsideRoot(canonical)
@@ -508,13 +484,6 @@ export default class MembersFunctionality implements FunctionalityAdapter<never,
                         recovery: "Name a path or glob inside the workspace project root.",
                     });
                 }
-            }
-            if (scope !== null && !FileCreationPolicy.admits(scope, outsideRoot(canonical))) {
-                throw refuse("model-scope", 403, `The effective members scope '${scope}' does not admit '${glob}'.`, {
-                    scope,
-                    glob,
-                    recovery: "Name a path or glob inside the workspace project root, or admit outside-root paths via client or operator members definitions.",
-                });
             }
             admitted.set(glob, {
                 alias: glob,

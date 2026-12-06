@@ -72,13 +72,8 @@ export function entryAddress(scheme: string, authority: string, pathname: string
     return renderAddress({ scheme, authority, pathname });
 }
 
-// {§fs-namespace} — an address beyond the root (spelled absolute, {§fs-namespace}; a bare
-// `../` key where no root renders it) is past every door the miss recovery names under the default scopes; the
-// sentence holds under every members scope.
-export function fileMissRecovery(address: string): string {
-    if (address.startsWith("/") || address === ".." || address.startsWith("../")) {
-        return `'${address}' is outside the project root: only a members definition under the operator's namespace scope admits it.`;
-    }
+// {§fs-namespace} — every file miss carries the standard listing, creation, and admission recovery.
+export function fileMissRecovery(_address?: string): string {
     return FILE_MISS_RECOVERY;
 }
 

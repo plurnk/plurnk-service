@@ -81,7 +81,7 @@ const memberOf = async (db: Db, workspaceId: number, pathname: string): Promise<
 for (const decision of ["auto", "accept", "reject"] as const) test(`{§op-methods-op-dispatch} members ${decision} settles before a READ in the same model turn`, { timeout: 30_000 }, async (t) => {
     serverProposals(t, decision === "auto" ? "accept" : "review");
     const root = await gitProject();
-    await withEnv({ PLURNK_SERVICE_MEMBERS_MODEL_SCOPE: "root", PLURNK_SERVICE_GIT_AUTO: "1" }, async () => {
+    await withEnv({ PLURNK_SERVICE_GIT_AUTO: "1", PLURNK_SERVICE_EFFECT_READ: decision === "auto" ? "accept" : "review" }, async () => {
         const db = await openMigrated();
         const provider = new Mock({ contextWindow: 1_000_000, responses: [
             mcpMockTurn([
@@ -228,7 +228,6 @@ test("{§tools-resource-materialization} {§functionality-replacement} client an
     await withEnv({
         PLURNK_SERVICE_GIT_ALLOWED: "1",
         PLURNK_SERVICE_GIT_AUTO: "1",
-        PLURNK_SERVICE_MEMBERS_MODEL_SCOPE: "none",
         PLURNK_MEMBERS_docs: "docs/**",
         PLURNK_MEMBERS_ENABLED: "1",
     }, async () => {
@@ -293,7 +292,7 @@ test("{§tools-resource-materialization} {§functionality-replacement} client an
             assert.ok(plurnkDoc && membersToolDoc, "the plurnk runtime doc and members tool schema are reference entries");
             const membersSchema = JSON.parse(membersToolDoc.content) as { description?: string; properties: Record<string, unknown> };
             assert.match(String(membersSchema.description), /## When a file you need is not a member/u, "the body teaches the recovery when a file is not a member");
-            assert.match(String(membersSchema.description), /PLURNK_SERVICE_MEMBERS_MODEL_SCOPE/u, "the body names the scope ceiling");
+            assert.match(String(membersSchema.description), /PLURNK_SERVICE_PROJECT_ROOT_BASE/u, "the body names the confinement boundary");
             assert.doesNotMatch(String(membersSchema.description), /git add/u, "no recovery asks the model to change the repository");
             assert.ok(Object.hasOwn(membersSchema.properties, "path"), "the tool schema teaches the unified path input");
             assert.doesNotMatch(String(membersSchema.description), /\breplace\b/iu, "the family serves no replace, so nothing teaches one");
@@ -323,7 +322,7 @@ test("{§tools-resource-materialization} {§functionality-replacement} client an
             const preview = await discover("*.md");
             assert.equal(preview.provenance.kind, "preview");
             assert.equal(preview.alias, "*.md");
-            assert.match(String(preview.summary), /would include 2 files \(1 already members, 0 ignored/u);
+            assert.match(String(preview.summary), /would include 2 files \(1 already members, 0 gitignored/u);
             assert.deepEqual(preview.detail, {
                 kind: "preview",
                 effect: "include",
@@ -374,30 +373,22 @@ test("{§tools-resource-materialization} {§functionality-replacement} client an
             assert.equal(again.status, 200);
             assert.deepEqual(again.definitions?.map(({ alias }) => alias), ["loose.md"]);
 
-            // The model's add under the shipped ceiling (none) is refused up front, naming the user's path.
-            const { result: refused, outcome } = await modelAdd("loose2.md");
-            assert.equal(refused.status, 403, "acceptance does not hide the coordinator's refusal");
-            assert.equal(outcome.status, 403);
-            assert.equal(outcome.problem?.type, "https://problems.plurnk.xyz/members/functionality/model-scope");
-            assert.doesNotMatch(String(outcome.problem?.recovery), /\bgit\b/u, "its recovery asks nothing of the repository");
-            assert.equal(await memberOf(db, workspaceId, "loose2.md"), false, "nothing widened");
-            assert.deepEqual(await states(), ["docs/**:host:active", "loose.md:workspace:active"], "no definition was recorded");
-
-            // Under scope root the model's glob is admitted and projected as source model; a model
-            // glob over an ignored path admits nothing, and list says so. One add names several globs
-            // and the receipt lists each; one glob past the scope refuses them all.
-            process.env.PLURNK_SERVICE_MEMBERS_MODEL_SCOPE = "root";
-            const granted = await modelAdd("loose2.md", "ignored.log");
+            // Exact model paths include even gitignored files, while broad wildcard model globs mask .gitignore matches.
+            const granted = await modelAdd("loose2.md", "ignored.log", "*.log");
             assert.equal(granted.outcome.status, 201, "the model's definitions are added and enabled");
-            assert.deepEqual(granted.outcome.definitions?.map(({ alias, origin, state }) => `${alias}:${origin}:${state}`), ["loose2.md:workspace:active", "ignored.log:workspace:active"]);
+            assert.deepEqual(
+                granted.outcome.definitions?.map(({ alias, origin, state }) => `${alias}:${origin}:${state}`),
+                ["loose2.md:workspace:active", "ignored.log:workspace:active", "*.log:workspace:active"],
+            );
             await daemon.settleFunctionality(workspaceId);
-            assert.equal(await memberOf(db, workspaceId, "loose2.md"), true, "a model glob inside the root is a member under scope root");
+            assert.equal(await memberOf(db, workspaceId, "loose2.md"), true, "a model path inside the root is a member");
             assert.ok((await rows(db, workspaceId)).includes("include loose2.md model"), "a model-proposed definition projects with source model");
-            assert.equal(await memberOf(db, workspaceId, "ignored.log"), false, "a model glob never passes .gitignore");
-            assert.deepEqual((await definitions()).find((d) => d.alias === "ignored.log")?.detail, { effect: "include", pattern: "ignored.log", matched: 0, files: [], ignored: 1 });
-            const mixed = await modelAdd("docs/*.md", "../secrets/*.pem");
-            assert.equal(mixed.outcome.status, 403, "one glob past the scope refuses the whole add");
-            assert.equal((await definitions()).some((d) => d.alias === "docs/*.md"), false, "nothing of a refused add is recorded");
+            assert.equal(await memberOf(db, workspaceId, "ignored.log"), true, "an exact model path includes a gitignored file");
+            assert.deepEqual((await definitions()).find((d) => d.alias === "ignored.log")?.detail, { effect: "include", pattern: "ignored.log", matched: 1, files: ["ignored.log"], ignored: 0 });
+            await invoke("remove", { file: "ignored.log" });
+            await daemon.settleFunctionality(workspaceId);
+            assert.equal(await memberOf(db, workspaceId, "ignored.log"), false, "removing exact ignored.log leaves only wildcard *.log, which respects .gitignore");
+            assert.deepEqual((await definitions()).find((d) => d.alias === "*.log")?.detail, { effect: "include", pattern: "*.log", matched: 0, files: [], ignored: 1 });
             // The same glob from the other authority is a different definition: the 409 names the way back.
             const taken = await modelAdd("loose.md");
             assert.equal(taken.outcome.status, 409);
@@ -458,48 +449,48 @@ test("{§tools-resource-materialization} {§functionality-replacement} client an
     });
 });
 
-test("{§tools-resource-materialization} the ceiling: none refuses every model definition, root admits inside it, the workspace narrows the service", async () => {
+test("{§tools-resource-materialization} {§operator-config-workspace-settings} admission trims and deduplicates globs, refuses bare `!`, and enforces project-root confinement symmetrically across client and model callers", async () => {
     const root = await gitProject();
     const db = await openMigrated();
     const workspaceId = await insertWorkspace(db, `members-scope-${crypto.randomUUID()}`);
     await rootWorkspace(db, workspaceId, root);
     const model = await insertSession(db, workspaceId, null, "model", "model");
-    const who = { workspaceId, sessionId: model };
+    const who = { scope: "workspace" as const, workspaceId, sessionId: model };
     const engine = (): never => { throw new Error("prepare is not exercised here"); };
     const refusedAs = async (run: () => Promise<unknown>, code: string, status: number) => {
         const error = await run().then(() => null, (cause: unknown) => cause);
         assert.ok(error instanceof OperationFailureError, `expected an OperationFailureError, got ${String(error)}`);
         assert.equal(error.result.status, status);
         assert.equal(error.result.problem?.type, `https://problems.plurnk.xyz/members/functionality/${code}`);
-        return error.result.problem as { recovery?: string; scope?: string };
+        return error.result.problem as { recovery?: string };
     };
     const admission = (glob: string, kind: "client-action" | "model-proposal") => ({ alias: glob, definition: { glob, provenance: { kind } } });
     try {
-        const closed = new MembersFunctionality({ db, engine, environ: { PLURNK_SERVICE_MEMBERS_MODEL_SCOPE: "none", PLURNK_MEMBERS_ENABLED: "1" } });
-        const refused = await refusedAs(() => closed.admit({ files: ["notes.md"] }, who, "operation"), "model-scope", 403);
-        assert.doesNotMatch(String(refused.recovery), /\bgit\b/u, "the recovery asks nothing of the repository");
-        await refusedAs(() => closed.admit({ files: ["!notes.md"] }, who, "operation"), "model-scope", 403);
-        assert.deepEqual(await closed.admit({ files: ["notes.md"] }, who, "action"), [admission("notes.md", "client-action")]);
-        assert.deepEqual(await closed.admit({ files: [" !**/*.lock ", "!**/*.lock"] }, who), [admission("!**/*.lock", "client-action")], "a glob is trimmed, and named twice is one definition");
-
-        const rooted = new MembersFunctionality({ db, engine, environ: { PLURNK_SERVICE_MEMBERS_MODEL_SCOPE: "root", PLURNK_MEMBERS_ENABLED: "1" } });
-        assert.deepEqual(await rooted.admit({ files: ["notes.md", "!drafts/**"] }, who, "operation"), [admission("notes.md", "model-proposal"), admission("!drafts/**", "model-proposal")]);
-        await refusedAs(() => rooted.admit({ files: ["../secrets/*.pem"] }, who, "operation"), "model-scope", 403);
-        await refusedAs(() => rooted.admit({ files: ["notes.md", "../secrets/*.pem"] }, who, "operation"), "model-scope", 403);
-        // {§tools-resource-materialization} The scope judges the glob in key space, whatever its spelling.
-        assert.deepEqual(await rooted.admit({ files: [join(root, "notes.md")] }, who, "operation"), [admission(join(root, "notes.md"), "model-proposal")],
-            "an absolute glob inside the root is a root pattern");
-        await refusedAs(() => rooted.admit({ files: [join(dirname(root), "secrets", "*.pem")] }, who, "operation"), "model-scope", 403);
-        const bare = await refusedAs(() => rooted.admit({ files: ["!"] }, who, "operation"), "definition-invalid", 400);
+        const unrestricted = new MembersFunctionality({ db, engine, environ: { PLURNK_MEMBERS_ENABLED: "1" } });
+        assert.deepEqual(
+            await unrestricted.admit({ files: [" !**/*.lock ", "!**/*.lock"] }, who),
+            [admission("!**/*.lock", "client-action")],
+            "a glob is trimmed, and named twice is one definition",
+        );
+        assert.deepEqual(
+            await unrestricted.admit({ files: ["notes.md", "../shared/*.md"] }, who, "operation"),
+            [admission("notes.md", "model-proposal"), admission("../shared/*.md", "model-proposal")],
+        );
+        const bare = await refusedAs(() => unrestricted.admit({ files: ["!"] }, who, "operation"), "definition-invalid", 400);
         assert.match(String(bare.recovery), /docs\/\*\*/u);
 
-        // A permissive service (namespace) narrowed by the workspace to root.
-        await db.workspace_config_put.run({ workspace_id: workspaceId, key: "PLURNK_SERVICE_MEMBERS_MODEL_SCOPE", value: "root" });
-        const wide = new MembersFunctionality({ db, engine, environ: { PLURNK_SERVICE_MEMBERS_MODEL_SCOPE: "namespace", PLURNK_MEMBERS_ENABLED: "1" } });
-        assert.deepEqual(await wide.admit({ files: ["../shared/*.md"] }, who, "action"), [admission("../shared/*.md", "client-action")]);
-        assert.deepEqual(await wide.admit({ files: ["loose.md"] }, who, "operation"), [admission("loose.md", "model-proposal")]);
-        const narrowed = await refusedAs(() => wide.admit({ files: ["../shared/*.md"] }, who, "operation"), "model-scope", 403);
-        assert.equal(narrowed.scope, "root", "settings.membersModelScope narrows the service's namespace to root");
+        const forbidden = new MembersFunctionality({ db, engine, environ: { PLURNK_SERVICE_PROJECT_ROOT_BASE: "none", PLURNK_MEMBERS_ENABLED: "1" } });
+        await refusedAs(() => forbidden.admit({ files: ["notes.md"] }, who, "operation"), "project-root-forbidden", 403);
+        await refusedAs(() => forbidden.admit({ files: ["notes.md"] }, who, "action"), "project-root-forbidden", 403);
+
+        const confined = new MembersFunctionality({ db, engine, environ: { PLURNK_SERVICE_PROJECT_ROOT_BASE: dirname(root), PLURNK_MEMBERS_ENABLED: "1" } });
+        assert.deepEqual(await confined.admit({ files: ["notes.md", "!drafts/**"] }, who, "operation"), [admission("notes.md", "model-proposal"), admission("!drafts/**", "model-proposal")]);
+        assert.deepEqual(await confined.admit({ files: [join(root, "notes.md")] }, who, "operation"), [admission(join(root, "notes.md"), "model-proposal")]);
+        for (const caller of ["action", "operation"] as const) {
+            await refusedAs(() => confined.admit({ files: ["../secrets/*.pem"] }, who, caller), "members-confined", 403);
+            await refusedAs(() => confined.admit({ files: ["notes.md", "../secrets/*.pem"] }, who, caller), "members-confined", 403);
+            await refusedAs(() => confined.admit({ files: [join(dirname(root), "secrets", "*.pem")] }, who, caller), "members-confined", 403);
+        }
     } finally {
         await db.close();
         await rm(root, { recursive: true, force: true });
@@ -526,7 +517,7 @@ test("{§tools-resource-materialization} {§fs-namespace} a glob spelled absolut
         await mkdir(dir, { recursive: true });
         for (const name of ["relative.md", "absolute.md", "excluded.md"]) await writeFile(join(dir, name), `${dir}/${name}\n`);
     }
-    await withEnv({ PLURNK_SERVICE_GIT_ALLOWED: "1", PLURNK_SERVICE_GIT_AUTO: "1", PLURNK_SERVICE_MEMBERS_MODEL_SCOPE: "namespace", PLURNK_MEMBERS_ENABLED: "1" }, async () => {
+    await withEnv({ PLURNK_SERVICE_GIT_ALLOWED: "1", PLURNK_SERVICE_GIT_AUTO: "1", PLURNK_MEMBERS_ENABLED: "1" }, async () => {
         const db = await openMigrated();
         const workspaceId = await insertWorkspace(db, `members-beyond-${crypto.randomUUID()}`);
         await rootWorkspace(db, workspaceId, root);
@@ -635,7 +626,6 @@ test("{§membership} {§session-initialization-entry} {§tools-resource-material
         PLURNK_SERVICE_GIT_ALLOWED: "1",
         PLURNK_SERVICE_GIT_AUTO: "1",
         PLURNK_SERVICE_FILE_CREATE_SCOPE: "root",
-        PLURNK_SERVICE_MEMBERS_MODEL_SCOPE: "root",
         PLURNK_MEMBERS_AUTO_ADD: "1",
         PLURNK_MEMBERS_ENABLED: "1",
     }, async () => {
@@ -664,12 +654,8 @@ test("{§membership} {§session-initialization-entry} {§tools-resource-material
             assert.deepEqual([...await GitMembership.ignoredSubset(db, workspaceId, ["README.md", "sub/tracked.md", "sub/ignored.log"], undefined)], ["sub/ignored.log"]);
 
             const operate = (program: string) => modelOperation(daemon, db, { workspaceId, sessionId: model, statement: parseOne(program) });
-            const readIgnored = await operate("await plurnk.read({\"path\":\"sub/ignored.log\"});") as { status: number; problem?: { type?: string } };
-            assert.equal(readIgnored.status, 404);
-            assert.equal(readIgnored.problem?.type, "https://problems.plurnk.xyz/scheme/file/entry-not-member");
-
             const readTracked = await operate("await plurnk.read({\"path\":\"sub/tracked.md\"});") as { status: number; content?: string | null };
-            assert.equal(readTracked.status, 200, "READ inside submodule auto-admits tracked file under root scope");
+            assert.equal(readTracked.status, 200, "READ inside submodule auto-admits tracked file");
             assert.match(readTracked.content ?? "", /# submodule tracked/u);
 
             const editIgnored = await operate("await plurnk.edit({\"path\":\"sub/created.log\",\"content\":\"blocked\"});") as { status: number; problem?: { type?: string } };
@@ -684,6 +670,10 @@ test("{§membership} {§session-initialization-entry} {§tools-resource-material
             assert.equal(await memberOf(db, workspaceId, "sub/AGENTS.md"), true, "sub/** enrolls submodule tracked files");
             assert.equal(await memberOf(db, workspaceId, "sub/untracked.md"), false, "sub/** uses git ls-files rather than blindly walking untracked files");
             assert.equal(await memberOf(db, workspaceId, "sub/ignored.log"), false, "sub/** excludes submodule gitignored files");
+
+            const readIgnored = await operate("await plurnk.read({\"path\":\"sub/ignored.log\"});") as { status: number; content?: string | null };
+            assert.equal(readIgnored.status, 200, "explicit exact READ of a gitignored file inside the submodule auto-admits it");
+            assert.match(readIgnored.content ?? "", /ignored in sub/u);
         } finally {
             await daemon.stop();
             await db.close();

@@ -1,26 +1,18 @@
 # members
 
-Membership is the only door to the project's files. What you can `edit` is `(tracked ∪ include ∪ created) − exclude`. When `PLURNK_MEMBERS_AUTO_ADD` is enabled, `find` lists unignored, unexcluded untracked files inside the project root as `untracked`, and reading or matching inside one proposes its admission as a member (`member_added` notice on acceptance).
+Membership curates the workspace's active working set (`(tracked ∪ include ∪ created) − exclude`). When `PLURNK_MEMBERS_AUTO_ADD` is enabled, `find` lists untracked files as `untracked` (respecting `.gitignore` and `!glob` exclusions on broad directory scans while traversing explicitly targeted ignored or outside-root directories), and reading an existing file on disk or matching inside one admits it as a member (`member_added` notice).
 
 ## What makes a file visible
 
 | A file is a member because | How it got there |
 | --- | --- |
 | git tracks it | Committed or staged (`git ls-files`), refreshed every turn |
-| a definition includes it | An enabled `members` glob definition (e.g. `docs/**`); `!glob` exclusions win over all inclusions |
+| a definition includes it | An enabled `members` path or glob definition (e.g. `docs/**`); exact `!path` exclusions win over all inclusions, while exact path inclusions override `.gitignore` and wildcard `!glob` curation |
 | plurnk created it | An accepted `edit`, `copy`, or `move` created it (`PLURNK_SERVICE_FILE_CREATE_SCOPE`); `kill` retires the creation record |
 
-## What you may change here
+## Confinement
 
-Model additions are bounded by `PLURNK_SERVICE_MEMBERS_MODEL_SCOPE` (narrowed by workspace policy):
-
-| Scope | A model definition may include |
-| --- | --- |
-| `none` | Nothing (`403 model-scope`) |
-| `root` | Unignored paths inside the project root |
-| `namespace` | Unignored paths inside or beyond the project root (spelled absolute, e.g. `/srv/shared/notes.md`) |
-
-Client `/members add` and `PLURNK_MEMBERS_<alias>=<glob>` definitions are not bound by the model scope or `.gitignore`.
+When `PLURNK_SERVICE_PROJECT_ROOT_BASE` confines workspace project roots, `members` definitions and discovery are jailed inside the workspace project root (`403 members-confined`); when `none`, file membership is disabled (`403 project-root-forbidden`).
 
 ## When a file you need is not a member
 
@@ -31,14 +23,14 @@ Client `/members add` and `PLURNK_MEMBERS_<alias>=<glob>` definitions are not bo
 | `member` | `` member — tracked by git ``, `` member — included by `docs/**` ``, or `` member — a creation record: plurnk wrote it `` |
 | `candidate` | `` not a member — untracked; add this definition to include it `` |
 | `excluded` | `` not a member — excluded by `!glob`; only the user can lift it `` |
-| `ignored` | `` not a member — git ignores it (`.gitignore` line 4); a client or operator definition can include it, a model definition cannot `` |
+| `ignored` | `` not a member — git ignores it (`.gitignore` line 4); add this definition to include it `` |
 | `absent` | `` absent — no such file under the project root `` |
 
 | `members` arguments | Effect |
 | --- | --- |
 | `{}` | List definitions with origin (`host`, `service`, or `workspace`), enabledness, and matched file count. |
 | `{"discover": "<path-or-glob>"}` | Explain a path's membership status or preview a glob. |
-| `{"path": "build/*.json"}` | Admit one glob or an array of globs within `PLURNK_SERVICE_MEMBERS_MODEL_SCOPE`. |
+| `{"path": "build/*.json"}` | Admit one path/glob or an array of paths/globs. |
 | `{"path": "build/*.json", "enabled": false}` | Disable (`false`) or re-enable (`true`) one definition or an array of definitions. |
 | `{"path": "build/*.json", "remove": true}` | Remove one workspace definition or an array of definitions and restore inheritance. |
 

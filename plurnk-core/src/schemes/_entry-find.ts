@@ -559,8 +559,7 @@ export default class EntryFind {
         // the indexed dialects (`~`, `&`) see members only, since nothing unadmitted is indexed.
         let ambientKeys: string[] = [];
         if (address.ambient !== undefined && scheme === "file" && !multipleAuthorities
-            && !(statement.matcher !== null && (statement.matcher.dialect === "fts" || statement.matcher.dialect === "graph"))
-            && (scope?.kind === "exact" || !(scope?.candidatePrefix?.startsWith("../") ?? false))) {
+            && !(statement.matcher !== null && (statement.matcher.dialect === "fts" || statement.matcher.dialect === "graph"))) {
             const known = new Set(candidates.map((candidate) => candidate.pathname));
             try {
                 ambientKeys = (await address.ambient.candidates(scope?.candidatePrefix ?? null))

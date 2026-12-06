@@ -47,7 +47,7 @@ plurnk-service share [db] [dir] # export consistent forensic digest ({§share})
 | Boundary | Behavior |
 | --- | --- |
 | Tracked & declared members | Working set is `(git tracked ∪ members include ∪ created) − exclude` ({§membership}). `AGENTS.md` injects separately as policy. |
-| Auto-enrollment (`PLURNK_MEMBERS_AUTO_ADD=1`) | Reading or content-matching an untracked, unignored, unexcluded project file enrolls it with a `member_added` notice (`0` refuses, {§membership-auto-add}). |
+| Auto-enrollment (`PLURNK_MEMBERS_AUTO_ADD=1`) | Reading an existing file on disk or content-matching one enrolls it with a `member_added` notice (`0` refuses non-members, {§membership-auto-add}). |
 | Creation (`PLURNK_SERVICE_FILE_CREATE_SCOPE`) | Defaults to `project_root`; accepted creation is exclusive and Git-added or explicitly picked ({§fs-write-surface}). |
 | Edits & subprocesses | `edit` is proposal-gated and revision-checked ({§file-snapshot-revision}); outside-root members are read-only unless picked. Subprocess executors (`sh`, `js`, `python3`) gate on `effect: "host"` proposals rather than file membership. |
 | Full-text search | `find` `~query` runs native SQLite FTS5 with BM25 ranking over indexed readable content (no external search service). |

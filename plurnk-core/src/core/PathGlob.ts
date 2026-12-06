@@ -17,8 +17,21 @@ export default class PathGlob {
         return minimatch(pathname, pattern, options);
     }
 
-    static iterate(pattern: string, cwd: string): AsyncIterableIterator<string> {
-        return globIterate(pattern, { ...options, cwd });
+    static iterate(pattern: string, cwd: string, staticDir?: string): AsyncIterableIterator<string> {
+        return globIterate(pattern, {
+            ...options,
+            cwd,
+            ...(staticDir === undefined ? {} : {
+                ignore: {
+                    ignored: () => false,
+                    childrenIgnored: (entry) => {
+                        if (entry.name !== ".git" && entry.name !== "node_modules") return false;
+                        const full = entry.fullpath();
+                        return staticDir !== full && !staticDir.startsWith(`${full}/`);
+                    },
+                },
+            }),
+        });
     }
 
     static escape(literal: string): string {

@@ -14,9 +14,8 @@ export const AUTO_ADD_KEY = "PLURNK_MEMBERS_AUTO_ADD";
 const TEXT_BYTES_MAX = 1 << 20;
 
 // {§membership-auto-add} — what the model can reach beyond membership while the knob is on, and the
-// admission a read of it proposes: the Session's own `plurnk.members(...)` of that exact path, under the model's
-// scope, a host effect the proposal lifecycle settles — by policy where nobody reviews, by the reviewer
-// otherwise — announced by one `member_added` notice per file admitted.
+// admission a read of it proposes: the Session's own `plurnk.members(...)` of that exact path, a read
+// effect settled under `PLURNK_SERVICE_EFFECT_READ` and announced by one `member_added` notice per file admitted.
 export default class AmbientMembers {
     static enabled(environ: NodeJS.ProcessEnv = process.env): boolean {
         return Knob.flag(AUTO_ADD_KEY, environ);
@@ -55,7 +54,7 @@ export default class AmbientMembers {
             propose: async (keys) => {
                 const files = (await eligible(keys)).filter((key) => !refused.has(key));
                 if (files.length === 0) return null;
-                const proposal: AdmissionProposal = { status: 202, body: JSON.stringify({ files }), attrs: { effect: "host", admission: { files } } };
+                const proposal: AdmissionProposal = { status: 202, body: JSON.stringify({ files }), attrs: { effect: "read", admission: { files } } };
                 return proposal;
             },
             admit: async (keys) => {
@@ -63,7 +62,7 @@ export default class AmbientMembers {
                 const admitted = [...await args.admit(candidates)];
                 for (const key of candidates) if (!admitted.includes(key)) refused.add(key);
                 for (const key of admitted) {
-                    args.notice({ source: "scheme:file", kind: "member_added", level: "warn", message: `'${key}' is now a member of this workspace.` });
+                    args.notice({ source: "scheme:file", kind: "member_added", level: "info", message: `'${key}' is now a member of this workspace.` });
                 }
                 return admitted;
             },
