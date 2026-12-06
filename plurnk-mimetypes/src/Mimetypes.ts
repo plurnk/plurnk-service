@@ -845,11 +845,9 @@ function attachNotices(result: ProcessResult): ProcessResult {
             source: mimetypeSource(result.mimetype!),
             kind: "grammar_degraded",
             level: "warn",
-            message: `No grammar installed for ${result.mimetype}; structural channels are empty. `
-                + `Install ${result.grammarMissing} to enable them.`,
+            message: `No grammar is available for ${result.mimetype}; structural channels are empty.`,
             position: null,
             mimetype: result.mimetype,
-            plurnkPackage: result.grammarMissing,
         });
     }
     return notices.length === 0 ? result : { ...result, notices };

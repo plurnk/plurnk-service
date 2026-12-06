@@ -16,7 +16,7 @@ import {
     type SessionUpdate,
     type UnarchiveSessionResponse,
 } from "@agentclientprotocol/sdk/experimental/v2/unstable";
-import { isRecord, lifecycleOfLoopStatus, selectSessionLoop } from "@plurnk/plurnk-contracts";
+import { isDefaultExteriorActor, isRecord, lifecycleOfLoopStatus, selectSessionLoop } from "@plurnk/plurnk-contracts";
 import { broadcastConfigOptionsUpdate } from "../events.ts";
 import { projectInboxItems, readAllLogEntries } from "../log-entry-projection.ts";
 import { parseReplayCursorId, type ReplayCursor } from "../replay.ts";
@@ -102,9 +102,12 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
                 seam.readSessionModel({ workspaceId: bound.workspaceId, sessionId: bound.sessionId }),
                 seam.sessionAccounting({ workspaceId: bound.workspaceId, sessionId: bound.sessionId }),
             ]);
-            for (const notice of seam.configurationNotices(bound.workspaceId)) {
-                for (const { update } of bound.translator.notice(notice)) {
-                    notifyPeerSession(peer, bound.acpSessionId, update);
+            const isOperatorPeer = peer.subject === null || peer.subject === undefined || isDefaultExteriorActor(peer.subject);
+            if (isOperatorPeer) {
+                for (const notice of seam.configurationNotices(bound.workspaceId)) {
+                    for (const { update } of bound.translator.notice(notice)) {
+                        notifyPeerSession(peer, bound.acpSessionId, update);
+                    }
                 }
             }
             if (providerCatalog.problem !== null) {
@@ -331,9 +334,12 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
                 }
             }
 
-            for (const notice of seam.configurationNotices(bound.workspaceId)) {
-                for (const { update } of bound.translator.notice(notice)) {
-                    notifyPeerSession(peer, bound.acpSessionId, update);
+            const isOperatorPeer = peer.subject === null || peer.subject === undefined || isDefaultExteriorActor(peer.subject);
+            if (isOperatorPeer) {
+                for (const notice of seam.configurationNotices(bound.workspaceId)) {
+                    for (const { update } of bound.translator.notice(notice)) {
+                        notifyPeerSession(peer, bound.acpSessionId, update);
+                    }
                 }
             }
             if (providerCatalog.problem !== null) {

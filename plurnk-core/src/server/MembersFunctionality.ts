@@ -321,9 +321,7 @@ export default class MembersFunctionality implements FunctionalityAdapter<never,
         }
         const rootPolicy = this.#rootPolicy();
         if (rootPolicy.mode === "none") {
-            throw refuse("project-root-forbidden", 403, "File membership is disabled while project roots are forbidden by operator policy.", {
-                recovery: "Omit PLURNK_SERVICE_PROJECT_ROOT_BASE=none to enable project filesystem membership.",
-            });
+            throw refuse("project-root-forbidden", 403, "File membership is disabled while project roots are forbidden by operator policy.", {});
         }
         const raw = query.query!;
         const glob = raw.trim();
@@ -455,9 +453,7 @@ export default class MembersFunctionality implements FunctionalityAdapter<never,
         const { files } = input;
         const rootPolicy = this.#rootPolicy();
         if (rootPolicy.mode === "none") {
-            throw refuse("project-root-forbidden", 403, "File membership is disabled while project roots are forbidden by operator policy.", {
-                recovery: "Omit PLURNK_SERVICE_PROJECT_ROOT_BASE=none to enable project filesystem membership.",
-            });
+            throw refuse("project-root-forbidden", 403, "File membership is disabled while project roots are forbidden by operator policy.", {});
         }
         if (identity.scope === "service") {
             throw refuse("scope-unsupported", 400, "Members is workspace-scoped.", { retryable: false });
@@ -498,7 +494,7 @@ export default class MembersFunctionality implements FunctionalityAdapter<never,
                 throw refuse("model-scope", 403, "The model may not change membership here: the members scope is none.", {
                     scope,
                     glob,
-                    recovery: "Only client or operator members definitions apply when PLURNK_SERVICE_MEMBERS_MODEL_SCOPE is none.",
+                    recovery: "Only client or operator members definitions apply when model membership changes are disabled by operator policy.",
                 });
             }
             if (rootPolicy.mode === "confined" && root !== null) {

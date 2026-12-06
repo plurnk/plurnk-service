@@ -21,7 +21,8 @@ test("{§startup-admission} refuses update with 403 update-disabled when PLURNK_
                 assert.ok(err instanceof OperationFailureError);
                 assert.equal(err.result.status, 403);
                 assert.equal(err.result.problem.type, "https://problems.plurnk.xyz/daemon/update/update-disabled");
-                assert.match(err.message, /PLURNK_SERVICE_UPDATEABLE=0/);
+                assert.match(err.message, /disabled by operator policy/);
+                assert.doesNotMatch(err.message, /PLURNK_SERVICE_UPDATEABLE/);
                 return true;
             },
         );

@@ -252,9 +252,11 @@ export const handleWorkspaceFileDownloadRoute = async (
     try {
         download = await seam.openWorkspaceFileDownload({ workspaceId, path: filePath });
     } catch (cause) {
-        const problem = Problems.fromError(cause)
-            ?? httpProblem("request-failed", 500, cause instanceof Error ? cause.message : String(cause));
-        writeHttpProblem(res, problem);
+        const problem = Problems.fromError(cause);
+        if (problem === null) {
+            console.error("ACP workspace file download failed unexpectedly:", cause);
+        }
+        writeHttpProblem(res, problem ?? httpProblem("request-failed", 500, "Internal server error."));
         return;
     }
 
@@ -393,9 +395,11 @@ export const handleWorkspaceFileUploadRoute = async (
         res.end(body);
     } catch (cause) {
         if (res.writableEnded || res.destroyed) return;
-        const problem = Problems.fromError(cause)
-            ?? httpProblem("request-failed", 500, cause instanceof Error ? cause.message : String(cause));
-        writeHttpProblem(res, problem);
+        const problem = Problems.fromError(cause);
+        if (problem === null) {
+            console.error("ACP workspace file upload failed unexpectedly:", cause);
+        }
+        writeHttpProblem(res, problem ?? httpProblem("request-failed", 500, "Internal server error."));
     } finally {
         req.off("aborted", onAborted);
     }

@@ -385,7 +385,7 @@ export default class ProviderAttemptRunner {
                 source: "engine:provider",
                 kind: "provider_recovered",
                 level: "info",
-                message: `Provider recovered after ${attempts.recoveryFailures} failed call${attempts.recoveryFailures === 1 ? "" : "s"}.`,
+                message: "Provider recovered.",
             });
             attempts.recoveryFailures = 0;
             attempts.recoveryStartedAt = null;
@@ -551,7 +551,7 @@ export default class ProviderAttemptRunner {
             source: "engine:provider",
             kind: "provider_unavailable",
             level: "warn",
-            message: `${failure.problem?.title ?? "Provider failure"}: retrying in ${Math.round(wait / 1000)}s (${Math.round(elapsed / 1000)}s of the ${Math.round(attempts.recoveryBudget / 1000)}s recovery budget spent).`,
+            message: `${failure.problem?.title ?? "Provider failure"}: provider unavailable; retrying.`,
         });
         // An abort during the wait re-enters generate, which refuses on the aborted signal.
         // Release the inference lane during recovery backoff so peer sessions can use the GPU.
@@ -652,7 +652,7 @@ export default class ProviderAttemptRunner {
                 source: "engine:provider",
                 kind: "provider_unavailable",
                 level: "error",
-                message: `${recorded.result.problem?.title ?? "Provider failure"}: the ${Math.round(attempts.recoveryBudget / 1000)}s recovery budget is spent; ${recoverable ? "the loop is parked and resumes on the next prompt or wake" : "nobody attends the session's owner, so the loop ends here"}.`,
+                message: `${recorded.result.problem?.title ?? "Provider failure"}: provider unavailable; ${recoverable ? "the loop is parked and resumes on the next prompt or wake" : "nobody attends the session's owner, so the loop ends here"}.`,
             });
             return turnResult(request, 202, { providerParked: true, providerFailure: recorded.result, emissionAttempts });
         }

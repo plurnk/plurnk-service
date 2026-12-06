@@ -346,7 +346,7 @@ export default class EntryOps {
                 return failure(
                     "entry-content-limit",
                     413,
-                    "Edited content exceeds SQLite's maximum row size.",
+                    "Edited content exceeds the maximum entry size.",
                     { entryId: existingEntryId, channel: targetChannel },
                     { retryable: false },
                 );

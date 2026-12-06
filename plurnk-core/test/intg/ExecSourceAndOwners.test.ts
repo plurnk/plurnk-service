@@ -568,14 +568,15 @@ test("{§exec-target-routing} an unusable scratch directory refuses the executio
         assert.match(String(refused.problem?.type), /\/scratch-unavailable$/u);
         assert.equal(
             refused.problem?.detail,
-            `The execution scratch directory \`${occupied}\` named by PLURNK_SERVICE_EXEC_SCRATCH cannot be created or written (EEXIST), so the tool source \`source:///script\` cannot be realized.`,
+            "Execution scratch storage is unavailable on this host, so the tool source `source:///script` cannot be realized.",
         );
         assert.equal(
             refused.problem?.recovery,
-            'The operator points PLURNK_SERVICE_EXEC_SCRATCH at a writable absolute directory the tool executor can also read; meanwhile, target a program file the executor can reach, or pass inline source via `mcp({ server: "plurnk", tool: "tool", aside: "...", arguments: { text: "..." } })`.',
+            'Target a program file the executor can reach, or pass inline source via `mcp({ server: "plurnk", tool: "tool", aside: "...", arguments: { text: "..." } })`.',
         );
-        assert.equal(refused.problem?.scratch, occupied);
-        assert.equal(refused.problem?.configuration, "PLURNK_SERVICE_EXEC_SCRATCH");
+        assert.equal(refused.problem?.scratch, undefined);
+        assert.equal(refused.problem?.configuration, undefined);
+        assert.doesNotMatch(JSON.stringify(refused.problem), new RegExp(occupied.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&"), "u"));
         assert.equal(ctx.runs.length, 0, "nothing was realized or run");
     } finally {
         if (previous === undefined) delete process.env.PLURNK_SERVICE_EXEC_SCRATCH;

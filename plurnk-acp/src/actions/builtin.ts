@@ -141,7 +141,8 @@ export const dispatchBuiltinAction = async (args: {
 
     if (kind === "discover") {
         const noticeSessionId = sessionHint ?? [...(peer?.sessions.values() ?? [])][0]?.acpSessionId;
-        if (peer !== undefined && peer.client !== null && noticeSessionId !== undefined) {
+        const isOperatorPeer = verifiedSubject === null || verifiedSubject === undefined || isDefaultExteriorActor(verifiedSubject);
+        if (isOperatorPeer && peer !== undefined && peer.client !== null && noticeSessionId !== undefined) {
             const tempTranslator = new SessionTranslator({
                 acpSessionId: noticeSessionId,
                 workspaceId: 1,

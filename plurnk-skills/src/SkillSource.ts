@@ -112,7 +112,7 @@ export interface OpenedSource {
 // The reason a tool gave: its last stderr line, or that it outran its deadline.
 const reason = (cause: unknown): string => {
     const failure = isRecord(cause) ? cause : {};
-    if (failure.killed === true) return "it outran PLURNK_SKILLS_FETCH_TIMEOUT_MS";
+    if (failure.killed === true) return "the fetch timed out";
     const text = typeof failure.stderr === "string" && failure.stderr.trim().length > 0 ? failure.stderr : messageOf(cause);
     return text.split(/\r?\n/u).map((line) => line.trim()).findLast((line) => line.length > 0) ?? messageOf(cause);
 };
@@ -351,7 +351,7 @@ export default class SkillSource {
                         else await this.#tool("tar", ["-x", "-f", located.location, "-C", into], signal);
                     } catch (cause) {
                         signal?.throwIfAborted();
-                        throw actionError("source-unreadable", 422, `'${located.location}' could not be unpacked: ${reason(cause)}`, { path: located.location, retryable: false }, cause);
+                        throw actionError("source-unreadable", 422, `The skill archive could not be unpacked: ${reason(cause)}`, { retryable: false }, cause);
                     }
                     const entries = await readdir(into, { withFileTypes: true });
                     root = entries.length === 1 && entries[0].isDirectory() ? join(into, entries[0].name) : into;
