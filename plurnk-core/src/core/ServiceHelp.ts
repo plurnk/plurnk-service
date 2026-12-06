@@ -14,6 +14,7 @@ export default class ServiceHelp {
     static format(flags: FlagDescriptor[]): string {
         return `usage: plurnk-service [options] [start|stop|reload|migrate|update]
        plurnk-service [options] config [show|edit|defaults|check|set|unset] [--json]
+       plurnk-service [options] usage [--days=<n>] [--workspace=<name>] [--tz=<iana>] [--json]
        plurnk-service [options] share [<file.db>] [<folder>] [--workspace=<id>] [--requiem]
        plurnk-service [options] requiem <file.db> <folder>
 
@@ -22,7 +23,9 @@ ${EnvFlags.formatFlagsHelp(flags)}
   --env-file=<path>            layer env from <path> (repeatable; later wins; errors if missing)
   --env-file-if-exists=<path>  layer env from <path> if present (repeatable; later wins)
   --config=<path>              layer additional env from <path>
-  --json                       emit machine-readable JSON for config and config show
+  --days=<n>                   calendar window in days (1..366) for usage (default: PLURNK_SERVICE_USAGE_DAYS)
+  --tz=<iana>                  IANA time zone or UTC for usage daily bucketing (default: host local)
+  --json                       emit machine-readable JSON for config, config show, and usage
   start                        start the daemon (default when no subcommand is given)
   stop                         stop the service that holds the configured database, and wait for it to exit
   reload                       validate configuration and reload operator .env files in the running daemon
@@ -35,6 +38,7 @@ ${EnvFlags.formatFlagsHelp(flags)}
   config edit                  open the operator .env in $VISUAL or $EDITOR (creates it if absent)
   config defaults              print every installed package's annotated .env.defaults
   config check                 validate configuration without contacting a provider
+  usage                        summarize read-only token and spend accounting across workspaces and models
   share                        share a consistent copy of the database as a digest <folder>
                                (default database: the service's; default folder: a stamped child
                                of PLURNK_SERVICE_SHARE_FOLDER); --workspace=<id> limits it to one

@@ -24,6 +24,7 @@ import {
     inspectSystemdUnits,
     staleOperatorFiles,
 } from "./ServiceSupervision.ts";
+import { formatServiceUsageReport, readOfflineUsageStatus } from "./ServiceUsage.ts";
 
 export interface ResolvedCliConfigEntry {
     readonly key: string;
@@ -396,4 +397,28 @@ export const runRequiemCli = async (dbPath: string, digestDir: string): Promise<
         provider: await ProviderInstantiate.loadActiveProvider(),
     });
     process.stdout.write(`requiem: interviewed ${sessions} session(s) -> ${path}, ${reportPath}\n`);
+};
+
+export const runUsageCli = async (args: {
+    readonly dbPath: string;
+    readonly codeDir: string;
+    readonly projectRoot: string;
+    readonly workspace: string | undefined;
+    readonly days: number | undefined;
+    readonly timeZone: string | undefined;
+    readonly json: boolean;
+}): Promise<void> => {
+    const status = await readOfflineUsageStatus({
+        dbPath: args.dbPath,
+        codeDir: args.codeDir,
+        projectRoot: args.projectRoot,
+        ...(args.workspace === undefined ? {} : { workspace: args.workspace }),
+        ...(args.days === undefined ? {} : { days: args.days }),
+        ...(args.timeZone === undefined ? {} : { timeZone: args.timeZone }),
+    });
+    if (args.json) {
+        process.stdout.write(`${JSON.stringify(status, null, 2)}\n`);
+    } else {
+        process.stdout.write(`${formatServiceUsageReport(status)}\n`);
+    }
 };

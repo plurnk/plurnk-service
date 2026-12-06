@@ -49,6 +49,7 @@ import type {
     ServiceQuiescence,
     ServiceStorageReclaimResult,
     ServiceStorageStatus,
+    ServiceUsageStatus,
     SessionOwner,
     WorkspaceFileDeleteResult,
     WorkspaceFileMoveResult,
@@ -113,6 +114,7 @@ import ConfigService, { type ConfigCascadeBridge } from "./ConfigService.ts";
 import ConfigurationDiagnostics from "./ConfigurationDiagnostics.ts";
 import Credentials from "./Credentials.ts";
 import { startDaemonLifecycle, stopDaemon } from "./DaemonLifecycle.ts";
+import { readDaemonUsageStatus } from "./ServiceUsage.ts";
 import DaemonModules from "./DaemonModules.ts";
 import {
     readPendingClientInteractions,
@@ -1099,6 +1101,17 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
     reclaimStorage(): Promise<ServiceStorageReclaimResult> {
         this.#syncEnvironment();
         return this.#storageAccounting.reclaim();
+    }
+
+    usageStatus(args?: { readonly workspaceId?: number; readonly days?: number; readonly timeZone?: string }): Promise<ServiceUsageStatus> {
+        const workspaceId = args?.workspaceId === undefined
+            ? undefined
+            : ClientInput.assertId("service.usage.status", "workspaceId", args.workspaceId);
+        return readDaemonUsageStatus(this.#db, {
+            ...(workspaceId === undefined ? {} : { workspaceId }),
+            ...(args?.days === undefined ? {} : { days: args.days }),
+            ...(args?.timeZone === undefined ? {} : { timeZone: args.timeZone }),
+        });
     }
 
     listWorkspaceFiles(args: {

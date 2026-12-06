@@ -587,6 +587,18 @@ export default class ConfigPolicy {
             }
             return value;
         }
+        if (key === "PLURNK_SERVICE_USAGE_DAYS") {
+            const parsed = parseStrictInteger(value);
+            if (parsed === null || parsed < 1 || parsed > 366) {
+                throw failConfig(
+                    400,
+                    "config-value-invalid",
+                    `${key} must be an integer between 1 and 366; got ${JSON.stringify(value)}.`,
+                    { key, recovery: "Use a calendar day count between 1 and 366, such as '30'." },
+                );
+            }
+            return String(parsed);
+        }
         return value;
     }
 
