@@ -1,6 +1,15 @@
 import test from "node:test";
 import { strict as assert } from "node:assert";
-import { parseAliasesFromEnv, resolveActiveRoute, resolveChildRoute, resolveModelSelector } from "./index.ts";
+import {
+    candidatesOfSpec,
+    parseAliasesFromEnv,
+    resolveActiveRoute,
+    resolveActiveRouteChain,
+    resolveChildRoute,
+    resolveChildRouteChain,
+    resolveModelSelector,
+    resolveModelSelectorChain,
+} from "./index.ts";
 
 test("{§alias-declaration} parseAliasesFromEnv: extracts PLURNK_MODEL_<alias>=<provider>/<model>", () => {
     const env = {
@@ -23,9 +32,10 @@ test("{§alias-declaration} parseAliasesFromEnv: lowercases alias key", () => {
     assert.equal(aliases[0].alias, "gemma");
 });
 
-test("{§alias-parse} parseAliasesFromEnv: skips entries without slash", () => {
-    const env = { PLURNK_MODEL_bad: "no-slash-here" } as NodeJS.ProcessEnv;
-    assert.deepEqual(parseAliasesFromEnv(env), []);
+test("{§alias-parse} parseAliasesFromEnv: rejects undeclared bare alias references and malformed routes", () => {
+    assert.throws(() => parseAliasesFromEnv({ PLURNK_MODEL_bad: "no-slash-here" }), /references undeclared alias 'no-slash-here'/u);
+    assert.throws(() => parseAliasesFromEnv({ PLURNK_MODEL_bad: "openai/" }), /not a valid <provider>\/<model> route/u);
+    assert.throws(() => parseAliasesFromEnv({ PLURNK_MODEL_bad: "/model" }), /not a valid <provider>\/<model> route/u);
 });
 
 test("{§alias-parse} parseAliasesFromEnv: skips empty values", () => {
@@ -112,7 +122,7 @@ test("{§alias-parse} resolveActiveRoute: an explicit unknown selector fails har
         PLURNK_MODEL: "missing",
         PLURNK_MODEL_gemma: "openai/macher.gguf",
     } as NodeJS.ProcessEnv;
-    assert.throws(() => resolveActiveRoute(env), /neither a declared alias nor a provider\/model route/);
+    assert.throws(() => resolveActiveRoute(env), /neither a declared alias nor a valid provider\/model route/u);
 });
 
 test("{§alias-parse} resolveActiveRoute: matches alias case-insensitively and retains its tuning scope", () => {
@@ -142,4 +152,63 @@ test("{§alias-parse} resolveModelSelector: one vocabulary resolves aliases and 
         model: "gemini-3-pro",
     });
     assert.equal(resolveModelSelector("google/", aliases), null);
+});
+
+test("{§alias-declaration} {§alias-parse} ordered comma-separated route chains flatten, deduplicate, preserve leaf baseUrl/alias, and reject cycles and empty segments", () => {
+    const env = {
+        PLURNK_MODEL_rtx5070: "openai/qwen3-coder",
+        PLURNK_BASEURL_rtx5070: "http://127.0.0.1:11435/v1",
+        PLURNK_MODEL_deepseek: "deepseek/deepseek-reasoner",
+        PLURNK_MODEL_cloud: "deepseek, openrouter/qwen/qwen3-coder",
+        PLURNK_MODEL_auto: "rtx5070, cloud, deepseek",
+        PLURNK_MODEL: "auto",
+        PLURNK_MODEL_CHILD: "rtx5070, anthropic/claude-haiku-4-5",
+    } as NodeJS.ProcessEnv;
+
+    const aliases = parseAliasesFromEnv(env);
+    const auto = aliases.find((a) => a.alias === "auto")!;
+    assert.equal(auto.provider, "openai");
+    assert.equal(auto.model, "qwen3-coder");
+    assert.equal(auto.baseUrl, "http://127.0.0.1:11435/v1");
+    assert.deepEqual(candidatesOfSpec(auto), [
+        { alias: "rtx5070", provider: "openai", model: "qwen3-coder", baseUrl: "http://127.0.0.1:11435/v1" },
+        { alias: "deepseek", provider: "deepseek", model: "deepseek-reasoner" },
+        { provider: "openrouter", model: "qwen/qwen3-coder" },
+    ]);
+
+    assert.deepEqual(resolveActiveRouteChain(env), candidatesOfSpec(auto));
+    assert.deepEqual(resolveChildRouteChain(env), [
+        { alias: "rtx5070", provider: "openai", model: "qwen3-coder", baseUrl: "http://127.0.0.1:11435/v1" },
+        { provider: "anthropic", model: "claude-haiku-4-5" },
+    ]);
+    assert.deepEqual(resolveModelSelectorChain("rtx5070, deepseek", aliases), [
+        { alias: "rtx5070", provider: "openai", model: "qwen3-coder", baseUrl: "http://127.0.0.1:11435/v1" },
+        { alias: "deepseek", provider: "deepseek", model: "deepseek-reasoner" },
+    ]);
+
+    // Reject cycles, empty segments, and baseUrl attached to a composite alias.
+    assert.throws(
+        () => parseAliasesFromEnv({ PLURNK_MODEL_a: "b", PLURNK_MODEL_b: "a" }),
+        /Alias cycle detected in PLURNK_MODEL_b: a -> b -> a/u,
+    );
+    assert.throws(
+        () => parseAliasesFromEnv({ PLURNK_MODEL_self: "self" }),
+        /Alias cycle detected in PLURNK_MODEL_self: self -> self/u,
+    );
+    for (const raw of ["openai/a,,openai/b", ",openai/a", "openai/a,"]) {
+        assert.throws(
+            () => parseAliasesFromEnv({ PLURNK_MODEL_chain: raw }),
+            /empty route segment/u,
+        );
+        assert.equal(resolveModelSelector(raw, aliases), null);
+    }
+    assert.throws(
+        () => parseAliasesFromEnv({
+            PLURNK_MODEL_rtx: "openai/qwen",
+            PLURNK_MODEL_ds: "deepseek/v3",
+            PLURNK_MODEL_combo: "rtx,ds",
+            PLURNK_BASEURL_combo: "http://localhost:8080/v1",
+        }),
+        /PLURNK_BASEURL_combo requires PLURNK_MODEL_combo to declare a single direct/u,
+    );
 });

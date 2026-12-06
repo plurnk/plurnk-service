@@ -9,11 +9,14 @@ import { projectModelRoute, routeForSpec, specForRoute } from "./model-route.ts"
 import { EFFORTS, Validator, type Effort, type ModelCatalogPage, type ModelCatalogQuery, type ModelRoute } from "@plurnk/plurnk-contracts";
 import type { ApplicationPort } from "@plurnk/plurnk-contracts/port";
 import {
+    candidatesOfSpec,
     formatModelReadinessCauses,
     parseAliasesFromEnv,
     resolveActiveRoute,
+    resolveActiveRouteChain,
     resolveChildRoute,
     routeReadiness,
+    selectorNeedsAliases,
     UnsupportedEffortError,
 } from "@plurnk/plurnk-providers";
 import ConfigurationError from "@plurnk/plurnk-meta/configuration-error";
@@ -65,6 +68,8 @@ export default class SessionModels {
     readonly #hostEnv: (() => NodeJS.ProcessEnv) | undefined;
     // Serialize policy read-validate-write operations per session so concurrent updates commit and announce in order.
     readonly #policyLocks = new Map<number, Promise<unknown>>();
+    // Ordered candidate chain for inline multi-route session selections (`rtx5070,deepseek`).
+    readonly #sessionRouteChains = new Map<number, readonly ProviderSpec[]>();
 
     constructor({
         db,
@@ -198,11 +203,20 @@ export default class SessionModels {
             // unless an explicit effort is chosen alongside the selector.
             const effort = chosen ?? this.#configuredEffort(spec, env);
             const effortSource: EffortSource = chosen !== undefined ? "explicit" : "default";
+            const candidates = candidatesOfSpec(spec);
+            for (const fallbackSpec of candidates.slice(1)) {
+                await this.#fallbackProviderForPolicy(fallbackSpec, effort, env);
+            }
             await this.#persistPolicy(sessionId, {
                 model_route_id: await routeForSpec(this.#db, spec),
                 child_model_route_id: session.child_model_route_id,
                 effort,
                 effort_source: effortSource });
+            if (candidates.length > 1) {
+                this.#sessionRouteChains.set(sessionId, candidates);
+            } else {
+                this.#sessionRouteChains.delete(sessionId);
+            }
             return { providerSpec: spec, effort, effortSource };
         }
         if (session.model_route_id !== null) {
@@ -322,9 +336,10 @@ export default class SessionModels {
     // and durable effort cannot compose. The drain later retrieves
     // this cached handle from the loop's immutable snapshot.
     async providerForPolicy(
-        spec: ProviderSpec,
+        rawSpec: ProviderSpec,
         effort?: Effort,
     ): Promise<Provider> {
+        const spec = this.#primaryLeafSpec(rawSpec, process.env);
         try {
             const serviceKeys = this.#serviceOwnedKeys?.() ?? new Set<string>();
             const hostEnv = this.#hostEnv?.() ?? process.env;
@@ -400,7 +415,68 @@ export default class SessionModels {
 
     // {§session-model-selection}: resolve identity without provider setup.
     #resolveLoopProvider(selector: string, env: NodeJS.ProcessEnv = process.env): ProviderSpec | null {
-        return this.#configured(() => resolveLoopRoute(selector, selector.includes("/") ? [] : parseAliasesFromEnv(env)));
+        return this.#configured(() => resolveLoopRoute(selector, selectorNeedsAliases(selector) ? parseAliasesFromEnv(env) : []));
+    }
+
+    async #fallbackProviderForPolicy(
+        spec: ProviderSpec,
+        sessionEffort: Effort,
+        env: NodeJS.ProcessEnv,
+    ): Promise<Provider> {
+        try {
+            return await this.providerForPolicy(spec, sessionEffort);
+        } catch (cause) {
+            if (
+                cause instanceof OperationFailureError
+                && (cause.result.problem?.type.endsWith("/effort-unsupported") ?? false)
+            ) {
+                const fallbackEffort = this.#configuredEffort(spec, env);
+                return await this.providerForPolicy(spec, fallbackEffort);
+            }
+            throw cause;
+        }
+    }
+
+    #fallbackSpecsFor(
+        sessionId: number | undefined,
+        primarySpec: ProviderSpec,
+        env: NodeJS.ProcessEnv,
+    ): readonly ProviderSpec[] {
+        const matchesPrimary = (candidate: ProviderSpec): boolean =>
+            candidate.provider === primarySpec.provider
+            && candidate.model === primarySpec.model
+            && (candidate.baseUrl ?? undefined) === (primarySpec.baseUrl ?? undefined);
+
+        if (sessionId !== undefined) {
+            const storedChain = this.#sessionRouteChains.get(sessionId);
+            if (storedChain !== undefined && storedChain.length > 1 && matchesPrimary(storedChain[0])) {
+                return storedChain.slice(1);
+            }
+        }
+        if (primarySpec.alias !== undefined) {
+            try {
+                const declared = parseAliasesFromEnv(env).find((entry) => entry.alias === primarySpec.alias);
+                if (declared !== undefined && candidatesOfSpec(declared).length > 1 && matchesPrimary(declared)) {
+                    return candidatesOfSpec(declared).slice(1);
+                }
+            } catch {
+                // Ignore transient environment parse errors while running an already-admitted loop.
+            }
+        }
+        try {
+            const activeChain = resolveActiveRouteChain(env);
+            if (
+                activeChain !== null
+                && activeChain.length > 1
+                && (activeChain[0].alias ?? undefined) === (primarySpec.alias ?? undefined)
+                && matchesPrimary(activeChain[0])
+            ) {
+                return activeChain.slice(1);
+            }
+        } catch {
+            // Ignore transient environment parse errors while running an already-admitted loop.
+        }
+        return [];
     }
 
     #configured<T>(read: () => T): T {
@@ -411,8 +487,47 @@ export default class SessionModels {
         }
     }
 
+    #primaryLeafSpec(spec: ProviderSpec, env: NodeJS.ProcessEnv = process.env): ProviderSpec {
+        const inline = candidatesOfSpec(spec);
+        if (inline.length > 0 && inline[0] !== spec) return inline[0];
+        if (spec.alias !== undefined) {
+            try {
+                const declared = parseAliasesFromEnv(env).find((entry) => entry.alias === spec.alias);
+                if (
+                    declared !== undefined
+                    && declared.provider === spec.provider
+                    && declared.model === spec.model
+                    && (declared.baseUrl ?? undefined) === (spec.baseUrl ?? undefined)
+                ) {
+                    return candidatesOfSpec(declared)[0];
+                }
+            } catch {
+                // Fall back to persisted spec when host alias environment is temporarily unreadable.
+            }
+        }
+        return spec;
+    }
+
     #configuredEffort(spec: ProviderSpec, env: NodeJS.ProcessEnv = process.env): Effort {
-        try { return ProviderInstantiate.configuredEffort(spec, env); }
+        const resolved = spec.candidates !== undefined ? spec : (() => {
+            if (spec.alias !== undefined) {
+                try {
+                    const declared = parseAliasesFromEnv(env).find((entry) => entry.alias === spec.alias);
+                    if (
+                        declared !== undefined
+                        && declared.provider === spec.provider
+                        && declared.model === spec.model
+                        && (declared.baseUrl ?? undefined) === (spec.baseUrl ?? undefined)
+                    ) {
+                        return declared;
+                    }
+                } catch {
+                    // Use spec directly.
+                }
+            }
+            return spec;
+        })();
+        try { return ProviderInstantiate.configuredEffort(resolved, env); }
         catch (cause) {
             const invalid = new ConfigurationError("PLURNK_PROVIDERS_EFFORT", cause instanceof Error ? cause.message : String(cause), { cause });
             throw new OperationFailureError(Results.configurationFailure(invalid), { cause });
@@ -484,18 +599,27 @@ export default class SessionModels {
             effort: row.effort };
     }
 
-    // The providers a claimed loop runs on, instantiated from its durable policy: the loop's own, and its child
-    // model (under its own configured default effort) or the same provider when inheriting.
-    async providersForLoop(loopId: number, workspaceId?: number): Promise<{ provider: Provider; childProvider: Provider }> {
+    // The providers a claimed loop runs on, instantiated from its durable policy: the loop's own, any ordered
+    // heterogeneous fallback candidates, and its child model (under its own configured default effort) or the same provider when inheriting.
+    async providersForLoop(
+        loopId: number,
+        workspaceId?: number,
+        sessionId?: number,
+    ): Promise<{ provider: Provider; fallbackProviders: readonly Provider[]; childProvider: Provider }> {
         const policy = await this.loopPolicy(loopId);
+        const env = await this.#workspaceEnv(workspaceId);
         const provider = await this.providerForPolicy(policy.providerSpec, policy.effort);
+        const fallbackSpecs = this.#fallbackSpecsFor(sessionId, policy.providerSpec, env);
+        const fallbackProviders = await Promise.all(
+            fallbackSpecs.map((spec) => this.#fallbackProviderForPolicy(spec, policy.effort, env)),
+        );
         const childProvider = policy.childProviderSpec === null
             ? provider
             : await this.providerForPolicy(
                 policy.childProviderSpec,
-                this.#configuredEffort(policy.childProviderSpec, await this.#workspaceEnv(workspaceId)),
+                this.#configuredEffort(policy.childProviderSpec, env),
             );
-        return { provider, childProvider };
+        return { provider, fallbackProviders, childProvider };
     }
 
     // {§message-arrival} {§tokenomics}: read-only provider lookup for non-waking passive arrival
@@ -739,6 +863,7 @@ export default class SessionModels {
                         effort: nextEffort,
                         effort_source: row.effort_source,
                     });
+                    this.#sessionRouteChains.delete(sessionId);
                     return changed;
                 }
                 await this.#persistPolicy(sessionId, {
@@ -747,6 +872,7 @@ export default class SessionModels {
                     effort: null,
                     effort_source: "default",
                 });
+                this.#sessionRouteChains.delete(sessionId);
                 return true;
             }
             if (activeLoop !== undefined) {
@@ -769,6 +895,7 @@ export default class SessionModels {
                 effort: null,
                 effort_source: "default",
             });
+            this.#sessionRouteChains.delete(sessionId);
             return true;
         });
     }

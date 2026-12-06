@@ -58,12 +58,22 @@ export type MaterializedModelRequest = {
     readonly userCachePrefixes?: readonly (UserCachePrefix | undefined)[];
 };
 
+export type CandidatePreparation = (
+    candidate: Provider,
+) => Promise<{ readonly wire: MaterializedModelRequest; readonly capacity: ProviderRequestCapacity } | null>;
+
 // Phase 4 — the attempt loop's bookkeeping: every logical provider call's durable
-// identities, the recovery clock ({§engine-rails}) and the wire spend, shared
-// with the failure handler.
+// identities, the ordered route candidate chain, the recovery clock ({§engine-rails})
+// and the wire spend, shared with the failure handler.
 export type ProviderAttempts = {
+    readonly candidates: readonly Provider[];
+    readonly primaryWire: MaterializedModelRequest | null;
+    readonly primaryCapacity: ProviderRequestCapacity | null;
+    readonly prepareCandidate: CandidatePreparation | undefined;
+    candidateIndex: number;
+    activeProvider: Provider;
     wire: MaterializedModelRequest;
-    readonly capacity: ProviderRequestCapacity;
+    capacity: ProviderRequestCapacity;
     response: ProviderAttempt | undefined;
     split: SplitProviderResponse | undefined;
     emissionAttempts: number;
@@ -88,6 +98,7 @@ export type ProviderAttempts = {
 
 // The completed exchange the attempt loop settled on, as admission and settlement read it.
 export type ProviderEmission = {
+    readonly servedProvider: Provider;
     readonly response: ProviderAttempt;
     readonly split: SplitProviderResponse;
     readonly modelCallId: number;
@@ -231,14 +242,32 @@ export default class ProviderAttemptRunner {
 
     // Phase 4's bookkeeping: the wire request, the recovery knobs, the signal the
     // provider sees, the client id and the session's provider identity.
-    async prepareProviderAttempts({ sessionId, loopId, signal }: TurnArgs, _request: TurnRequest, wire: MaterializedModelRequest, capacity: ProviderRequestCapacity): Promise<ProviderAttempts> {
+    async prepareProviderAttempts(
+        { provider, fallbackProviders, sessionId, loopId, signal }: TurnArgs,
+        _request: TurnRequest,
+        wire: MaterializedModelRequest,
+        capacity: ProviderRequestCapacity,
+        options: {
+            readonly initialCandidateIndex?: number;
+            readonly prepareCandidate?: CandidatePreparation;
+        } = {},
+    ): Promise<ProviderAttempts> {
         // {§engine-rails} — this turn's recovery clock: the first recoverable provider
         // failure starts it; the budget and backoff are the operator's.
         const recoveryBudget = ProviderRecovery.budget();
         const recoveryBackoff = ProviderRecovery.backoff();
         const providerSignal = this.#loopSignal(loopId) ?? signal;
         const { sessionId: providerSessionId } = await this.#resolveSessionProviderIdentity(sessionId);
+        const candidates: readonly Provider[] = [provider, ...fallbackProviders];
+        const initialIndex = options.initialCandidateIndex ?? 0;
+        const activeProvider = candidates[initialIndex] ?? provider;
         return {
+            candidates,
+            primaryWire: initialIndex === 0 ? wire : null,
+            primaryCapacity: initialIndex === 0 ? capacity : null,
+            prepareCandidate: options.prepareCandidate,
+            candidateIndex: initialIndex,
+            activeProvider,
             wire,
             capacity,
             response: undefined,
@@ -249,8 +278,8 @@ export default class ProviderAttemptRunner {
             currentEmissionAttempt: 0,
             attemptId: null,
             modelCall: null,
-            recoveryStartedAt: null,
-            recoveryFailures: 0,
+            recoveryStartedAt: initialIndex > 0 ? Date.now() : null,
+            recoveryFailures: initialIndex > 0 ? 1 : 0,
             parked: false,
             attributions: [],
             recoveryBudget,
@@ -269,7 +298,6 @@ export default class ProviderAttemptRunner {
         // {§operation-results}: bracket the complete provider-attempt window with liveness notices.
         if (!signal?.aborted) this.#notices.push(workspaceId, sessionId, loopId, { source: "engine:turn", kind: "turn_awaiting_model", level: "info", message: "awaiting model response" });
         const attemptLimit = readEmissionAttempts();
-        const deterministic = args.provider.temperature === 0 || args.provider.seed !== undefined;
         for (let attempt = 1; attempt <= attemptLimit;) {
             const verdict = await this.#issueProviderCall(args, request, attempts, attempt);
             if (verdict === "admitted") break;
@@ -277,6 +305,7 @@ export default class ProviderAttemptRunner {
                 // {§emission-admission} — output-ceiling cuts (`finishReason === "length"`) and
                 // deterministic sampling (`temperature === 0` or fixed `seed`) cannot improve on an
                 // identical wire packet: surface the truncation or parser diagnostic immediately.
+                const deterministic = attempts.activeProvider.temperature === 0 || attempts.activeProvider.seed !== undefined;
                 if (deterministic || attempts.split?.callMetadata.finishReason === "length") break;
                 attempt++;
             }
@@ -309,6 +338,7 @@ export default class ProviderAttemptRunner {
             throw new Error("provider attempt loop completed without a response");
         }
         const emission: ProviderEmission = {
+            servedProvider: attempts.activeProvider,
             response: attempts.response,
             split: attempts.split,
             modelCallId: attempts.modelCall.id,
@@ -328,7 +358,8 @@ export default class ProviderAttemptRunner {
     async #issueProviderCall(
         args: TurnArgs, request: TurnRequest, attempts: ProviderAttempts, attempt: number,
     ): Promise<"admitted" | "rejected" | "reissued"> {
-        const { provider, workspaceId, sessionId, loopId } = args;
+        const { workspaceId, sessionId, loopId } = args;
+        const provider = attempts.activeProvider;
         // A recovery re-issue does not consume a grammar-emission attempt. Every
         // logical provider call still receives its own durable sequence and accounting.
         attempts.currentEmissionAttempt = attempt;
@@ -463,9 +494,11 @@ export default class ProviderAttemptRunner {
     // provider generates against the wire request, and the call's accounting is
     // asserted whether it resolved or failed.
     async #generate(
-        { provider, workspaceId, laneLease }: TurnArgs, request: TurnRequest, attempts: ProviderAttempts,
+        { provider: primaryProvider, workspaceId, laneLease }: TurnArgs, request: TurnRequest, attempts: ProviderAttempts,
         modelCall: ModelCall, reasoning: ReasoningObserver, callAttribution: ProviderCallAttribution | undefined,
     ): Promise<ProviderResponse> {
+        const provider = attempts.activeProvider;
+        const effectiveLease = provider === primaryProvider ? laneLease : undefined;
         return await observed( // {§observability-boundary}
             genAiRequestName(provider.model),
             { model: provider.model, attempt: attempts.modelCallSequence },
@@ -484,7 +517,7 @@ export default class ProviderAttemptRunner {
                         observeReasoning: reasoning.observeReasoning,
                         callKind: "emission",
                         ...(callAttribution === undefined ? {} : { attribution: callAttribution }),
-                        ...(laneLease === undefined ? {} : { laneLease }),
+                        ...(effectiveLease === undefined ? {} : { laneLease: effectiveLease }),
                         capacity: attempts.capacity,
                     }); // {§provider-surface} {§provider-surface} {§provider-surface} {§emission-admission}
                     modelCall.assertAccounting(generated.accounting);
@@ -512,16 +545,36 @@ export default class ProviderAttemptRunner {
         );
     }
 
-    // {§engine-rails} — a transient provider failure never ends the loop: record
-    // it, wait, and re-issue the same turn; once the budget is spent the failure
-    // handler parks the loop instead of failing it.
+    async #selectNextFallback(
+        attempts: ProviderAttempts,
+        fromIndex: number,
+    ): Promise<{ readonly index: number; readonly provider: Provider; readonly wire: MaterializedModelRequest; readonly capacity: ProviderRequestCapacity } | null> {
+        if (attempts.prepareCandidate === undefined) return null;
+        for (let idx = fromIndex; idx < attempts.candidates.length; idx += 1) {
+            const candidate = attempts.candidates[idx];
+            if (idx === 0 && attempts.primaryWire !== null && attempts.primaryCapacity !== null) {
+                return { index: 0, provider: candidate, wire: attempts.primaryWire, capacity: attempts.primaryCapacity };
+            }
+            const prepared = await attempts.prepareCandidate(candidate);
+            if (prepared !== null) {
+                return { index: idx, provider: candidate, wire: prepared.wire, capacity: prepared.capacity };
+            }
+        }
+        return null;
+    }
+
+    // {§engine-rails} — a transient provider failure advances immediately to the next
+    // compatible candidate in a heterogeneous route chain before entering backoff;
+    // once all candidates in the pass fail availability, it waits and re-issues up to
+    // the recovery budget, parking the loop instead of failing once the budget is spent.
     async #recoverProviderFailure(
         { workspaceId, sessionId, loopId, laneLease, onLaneWait, onLaneResumed }: TurnArgs, request: TurnRequest, attempts: ProviderAttempts,
         modelCall: ModelCall, attemptId: number, error: ProviderError,
     ): Promise<void> {
+        const nextFallback = await this.#selectNextFallback(attempts, attempts.candidateIndex + 1);
         attempts.recoveryStartedAt ??= Date.now();
         const elapsed = Date.now() - attempts.recoveryStartedAt;
-        if (elapsed >= attempts.recoveryBudget) {
+        if (nextFallback === null && elapsed >= attempts.recoveryBudget) {
             attempts.parked = true;
             throw error;
         }
@@ -546,6 +599,20 @@ export default class ProviderAttemptRunner {
             result: failure,
             attrs: { retry: true },
         });
+        if (nextFallback !== null) {
+            if (laneLease?.active) laneLease.release();
+            attempts.candidateIndex = nextFallback.index;
+            attempts.activeProvider = nextFallback.provider;
+            attempts.wire = nextFallback.wire;
+            attempts.capacity = nextFallback.capacity;
+            this.#notices.push(workspaceId, sessionId, loopId, {
+                source: "engine:provider",
+                kind: "provider_unavailable",
+                level: "warn",
+                message: `${failure.problem?.title ?? "Provider failure"}: provider unavailable; failing over to alternate model route.`,
+            });
+            return;
+        }
         const wait = ProviderRecovery.wait(attempts.recoveryBackoff, attempts.recoveryFailures);
         this.#notices.push(workspaceId, sessionId, loopId, {
             source: "engine:provider",
@@ -566,6 +633,15 @@ export default class ProviderAttemptRunner {
             onLaneResumed?.();
         } else {
             await delay(wait, undefined, { signal: attempts.signal }).catch(() => undefined);
+        }
+        if (attempts.candidates.length > 1) {
+            const restarted = await this.#selectNextFallback(attempts, 0);
+            if (restarted !== null) {
+                attempts.candidateIndex = restarted.index;
+                attempts.activeProvider = restarted.provider;
+                attempts.wire = restarted.wire;
+                attempts.capacity = restarted.capacity;
+            }
         }
         // The response is still owed for this exact input. Failure rows remain
         // durable, but recursively materializing them would mutate and cache-bust
@@ -596,7 +672,8 @@ export default class ProviderAttemptRunner {
         if (attempts.attemptId === null || attempts.modelCall === null) {
             throw new Error("provider call failed without durable model-call and attempt identities", { cause: err });
         }
-        const { provider, workspaceId, sessionId, loopId } = args;
+        const { workspaceId, sessionId, loopId } = args;
+        const provider = attempts.activeProvider;
         const { turnId } = request;
         const failure = ProviderAttemptRunner.providerFailure(err, attempts.signal);
         const capacityFailure = err instanceof ProviderError && err.kind === "capacity_exceeded";
