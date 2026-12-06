@@ -8,6 +8,26 @@ Issue numbers (`#N`) reference our private development forge rather than public
 GitHub issues — our apologies for the opaque provenance; open public bug reports
 and questions on [GitHub issues](https://github.com/plurnk/plurnk-service/issues).
 
+## 11.2.0 — 2026-12-05
+
+Features:
+
+- security: add HTTPS_ONLY, response-size, timeout, host-policy, and DNS-pinning guards (#1668)
+- share: expose authenticated GET /share export and confine workspace.share (#1666)
+- contracts: export storage formatters, mcp URI, MIME taxonomy, and AF_UNIX fetch (#1670)
+
+Fixes:
+
+- core: surface multi-message target requirement in done and fail summaries (#1672)
+- meta: preserve non-standard HTTP status codes in limitResponseBytes (#1668)
+- storage: keep status probes read-only and scope stream trim to workspace (#1667)
+- acp: unwrap RequestError.data, emit chunk originMessageId, exempt reference.read (#1669)
+- core: report scheme-not-found when edit targets an unregistered scheme (#1664)
+
+Documentation:
+
+- changelog: record v11.1.0 release and bump web/xr optional floors (#1665)
+
 ## 11.1.0 — 2026-12-05
 
 Features:
