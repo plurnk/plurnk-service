@@ -84,15 +84,16 @@ export default class LoopDriver {
     }
 
     async runLoop({
-        provider, childProvider = provider, resolveProviders, messages, workspaceId, sessionId, loopId,
+        provider, fallbackProviders = [], childProvider = provider, resolveProviders, messages, workspaceId, sessionId, loopId,
         maxTurns = Knob.integer("PLURNK_SERVICE_MAX_TURNS", -1),
         maxStrikes = Knob.integer("PLURNK_SERVICE_MAX_STRIKES", 0),
         minCycles = Knob.integer("PLURNK_SERVICE_MIN_CYCLES", 1),
         maxCyclePeriod = Knob.integer("PLURNK_SERVICE_MAX_CYCLE_PERIOD", 1),
         signal, onDispatch, onSettled }: {
         provider: Provider;
+        fallbackProviders?: readonly Provider[];
         childProvider?: Provider;
-        resolveProviders?: () => Promise<{ provider: Provider; childProvider: Provider }>;
+        resolveProviders?: () => Promise<{ provider: Provider; fallbackProviders?: readonly Provider[]; childProvider: Provider }>;
         messages: ChatMessage[];
         workspaceId: number; sessionId: number; loopId: number;
         maxTurns?: number;
@@ -269,7 +270,7 @@ export default class LoopDriver {
                 // burn PLURNK_SERVICE_LOOP_TIMEOUT_MS, never block workspace mutations, and assemble
                 // fresh packets when their physical lane is granted.
                 const activeProviders = resolveProviders === undefined
-                    ? { provider, childProvider }
+                    ? { provider, fallbackProviders, childProvider }
                     : await resolveProviders();
                 if (handoffState.current !== null && handoffState.current.gate !== activeProviders.provider.laneGate) {
                     yieldHandoff();
@@ -321,6 +322,7 @@ export default class LoopDriver {
                             async (span) => {
                                 const t = await this.#runTurn({
                                     provider: activeProviders.provider,
+                                    fallbackProviders: activeProviders.fallbackProviders,
                                     childProvider: activeProviders.childProvider,
                                     messages, workspaceId, sessionId, loopId, signal: executionSignal, onDispatch, onSettled,
                                     turnNumber: modelTurnCount + 1,

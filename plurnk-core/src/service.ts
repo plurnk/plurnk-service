@@ -23,7 +23,7 @@ import HostPaths from "./core/HostPaths.ts";
 import OperatorConfig from "./core/OperatorConfig.ts";
 import OperatorEnvCascade, { type CascadeReloadResult, type CliFlagOverride, type ServiceConfigOverride } from "./core/OperatorEnvCascade.ts";
 import Meta, { ConfigurationError } from "@plurnk/plurnk-meta";
-import { formatModelReadinessCauses, parseAliasesFromEnv, resolveActiveRoute, resolveChildRoute, routeReadiness } from "@plurnk/plurnk-providers";
+import { candidatesOfSpec, formatModelReadinessCauses, parseAliasesFromEnv, resolveActiveRoute, resolveChildRoute, routeReadiness } from "@plurnk/plurnk-providers";
 import type { ProviderSpec } from "@plurnk/plurnk-providers";
 import ConfigurationDiagnostics from "./server/ConfigurationDiagnostics.ts";
 import { workspacePaths } from "./server/AgentRoots.ts";
@@ -170,25 +170,27 @@ export default class Service {
         env: NodeJS.ProcessEnv = process.env,
         key: "PLURNK_MODEL" | "PLURNK_MODEL_CHILD" = "PLURNK_MODEL",
     ): void {
-        let readiness;
-        try {
-            readiness = routeReadiness(route, env);
-        } catch (cause) {
-            if (cause instanceof ConfigurationError) throw cause;
-            const errKey = cause instanceof Error && "key" in cause && typeof cause.key === "string"
-                ? cause.key
-                : key;
-            throw new ConfigurationError(errKey, cause instanceof Error ? cause.message : String(cause));
+        for (const candidate of candidatesOfSpec(route)) {
+            let readiness;
+            try {
+                readiness = routeReadiness(candidate, env);
+            } catch (cause) {
+                if (cause instanceof ConfigurationError) throw cause;
+                const errKey = cause instanceof Error && "key" in cause && typeof cause.key === "string"
+                    ? cause.key
+                    : key;
+                throw new ConfigurationError(errKey, cause instanceof Error ? cause.message : String(cause));
+            }
+            if (readiness === null || readiness.ready) continue;
+            const requirements = formatModelReadinessCauses(readiness);
+            const label = candidate.alias === undefined
+                ? `${candidate.provider}/${candidate.model}`
+                : `${candidate.alias} (${candidate.provider}/${candidate.model})`;
+            throw new ConfigurationError(
+                key,
+                `${key} selects ${label}, which requires ${requirements} in the daemon environment.`,
+            );
         }
-        if (readiness === null || readiness.ready) return;
-        const requirements = formatModelReadinessCauses(readiness);
-        const label = route.alias === undefined
-            ? `${route.provider}/${route.model}`
-            : `${route.alias} (${route.provider}/${route.model})`;
-        throw new ConfigurationError(
-            key,
-            `${key} selects ${label}, which requires ${requirements} in the daemon environment.`,
-        );
     }
 
     static #modelConfiguration(): {

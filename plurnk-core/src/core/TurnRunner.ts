@@ -13,7 +13,7 @@ import {
     type PlurnkStatement,
     type ReadStatement,
 } from "@plurnk/plurnk-contracts";
-import type { InferenceLaneHandoff, InferenceLaneLease, InferenceLaneQueueState, Provider, ProviderCallAttribution, ProviderCallKind, ProviderRequestCapacity } from "@plurnk/plurnk-providers";
+import { ProviderError, type InferenceLaneHandoff, type InferenceLaneLease, type InferenceLaneQueueState, type Provider, type ProviderCallAttribution, type ProviderCallKind, type ProviderRequestCapacity } from "@plurnk/plurnk-providers";
 
 // {§turn-source-resources} {§turn-source-resources}: source text and its durable turn coordinates.
 export type AdmittedTextSource = { readonly content: string; readonly sessionName: string; readonly loopSeq: number; readonly turnSeq: number };
@@ -51,6 +51,7 @@ import SessionName from "./SessionName.ts";
 import TurnOps from "./TurnOps.ts";
 import EmissionSplit, { DIRECTIVE } from "./EmissionSplit.ts";
 import InitializationTurn from "./InitializationTurn.ts";
+import ProviderRecovery from "./ProviderRecovery.ts";
 import ProviderAttemptRunner, {
     LOOP_TIMEOUT_REASON,
     turnResult,
@@ -89,8 +90,8 @@ import AdmittedTurnExecutor from "./AdmittedTurnExecutor.ts";
 // {§tokenomics} — a request through the room: the wire the provider assessed, or the overflow
 // that ends the loop.
 type AdmittedRequest =
-    | { readonly request: TurnRequest; readonly wire: MaterializedModelRequest; readonly capacity: ProviderRequestCapacity; readonly overflow: null }
-    | { readonly request: TurnRequest; readonly wire: null; readonly capacity: null; readonly overflow: WindowOverflow };
+    | { readonly request: TurnRequest; readonly wire: MaterializedModelRequest; readonly capacity: ProviderRequestCapacity; readonly initialCandidateIndex: number; readonly overflow: null }
+    | { readonly request: TurnRequest; readonly wire: null; readonly capacity: null; readonly initialCandidateIndex: 0; readonly overflow: WindowOverflow };
 
 export type EngineTurnResult = {
     createdTurnIds: number[];
@@ -180,6 +181,7 @@ type WarmWorkspace = (
 // runTurn's arguments with their defaults applied.
 export type TurnArgs = {
     readonly provider: Provider;
+    readonly fallbackProviders: readonly Provider[];
     readonly childProvider: Provider;
     readonly messages: ChatMessage[];
     readonly workspaceId: number;
@@ -421,10 +423,11 @@ export default class TurnRunner {
     // completes the turn and returns; anything else that throws fails every turn
     // this cycle opened.
     async runTurn({
-        provider, childProvider = provider, messages, workspaceId, sessionId, loopId, signal, onDispatch, onSettled,
+        provider, fallbackProviders = [], childProvider = provider, messages, workspaceId, sessionId, loopId, signal, onDispatch, onSettled,
         turnNumber = 1, invalidEmissionRecoveryEntryId, laneLease, onLaneHandoff, onLaneYield, onLaneWait, onLaneResumed,
     }: {
         provider: Provider;
+        fallbackProviders?: readonly Provider[];
         childProvider?: Provider;
         messages: ChatMessage[];
         workspaceId: number; sessionId: number; loopId: number;
@@ -444,7 +447,7 @@ export default class TurnRunner {
         onLaneResumed?: () => void;
     }): Promise<EngineTurnResult> {
         const args: TurnArgs = {
-            provider, childProvider, messages, workspaceId, sessionId, loopId, signal, onDispatch, onSettled,
+            provider, fallbackProviders, childProvider, messages, workspaceId, sessionId, loopId, signal, onDispatch, onSettled,
             turnNumber, invalidEmissionRecoveryEntryId, laneLease, onLaneHandoff, onLaneYield, onLaneWait, onLaneResumed,
         };
         const createdTurnIds: number[] = [];
@@ -493,7 +496,17 @@ export default class TurnRunner {
                 return await this.#failCuration(admitted.request, admitted.overflow);
             }
             const request = admitted.request;
-            const attempts = await this.#providerAttempts.prepareProviderAttempts(args, request, admitted.wire, admitted.capacity);
+            const attempts = await this.#providerAttempts.prepareProviderAttempts(
+                args,
+                request,
+                admitted.wire,
+                admitted.capacity,
+                {
+                    initialCandidateIndex: admitted.initialCandidateIndex,
+                    prepareCandidate: (candidate) =>
+                        this.#prepareCandidate(request.packet, request.systemCtx, candidate, this.#loopSignal(loopId) ?? signal),
+                },
+            );
             let emission: ProviderEmission;
             try {
                 emission = await this.#providerAttempts.attemptProvider(args, request, attempts);
@@ -890,25 +903,86 @@ export default class TurnRunner {
         return { ...request, notices, packet };
     }
 
+    async #prepareCandidate(
+        packet: RequestPacket,
+        systemCtx: PlurnkSchemeContext,
+        candidate: Provider,
+        signal: AbortSignal | undefined,
+    ): Promise<{ wire: MaterializedModelRequest; capacity: ProviderRequestCapacity } | null> {
+        const accepted = acceptedKinds(candidate.inputModalities);
+        if ((packet.attachments ?? []).some((attachment) => !accepted.includes(attachment.kind))) {
+            return null;
+        }
+        if (this.#packets.windowOverflow(packet, candidate) !== null) {
+            return null;
+        }
+        const wire = await this.#wireMessages(packet, systemCtx, candidate);
+        let capacity: ProviderRequestCapacity;
+        try {
+            capacity = await candidate.assessRequestCapacity(wire.messages, undefined, signal);
+        } catch (error) {
+            if (error instanceof ProviderError && ProviderRecovery.RECOVERABLE.has(error.kind)) {
+                return null;
+            }
+            throw error;
+        }
+        if (this.#packets.exactOverflow(packet, capacity) !== null) {
+            return null;
+        }
+        return { wire, capacity };
+    }
+
     // {§tokenomics} — one request through the room: over the wall by the estimate, it ends the loop;
     // over budget, it carries one row whose own weight takes the same wall ({§tokenomics});
     // then the provider assesses the exact wire request, and an exact refusal ends the loop
     // ({§tokenomics}). The daemon never hides, folds, or strips stored rows.
     async #admitPacket(args: TurnArgs, request: TurnRequest): Promise<AdmittedRequest> {
-        const { provider, loopId, signal, laneLease } = args;
+        const { provider, fallbackProviders, workspaceId, sessionId, loopId, signal, laneLease } = args;
+        const activeSignal = this.#loopSignal(loopId) ?? signal;
         let current = request;
         const estimated = this.#packets.windowOverflow(current.packet, provider);
-        if (estimated !== null) return { request: current, wire: null, capacity: null, overflow: estimated };
+        if (estimated !== null) return { request: current, wire: null, capacity: null, initialCandidateIndex: 0, overflow: estimated };
         if (this.#packets.curationOverflow(current.packet) !== null) {
             current = await this.#noteOverBudget(args, current);
             const afterNote = this.#packets.windowOverflow(current.packet, provider);
-            if (afterNote !== null) return { request: current, wire: null, capacity: null, overflow: afterNote };
+            if (afterNote !== null) return { request: current, wire: null, capacity: null, initialCandidateIndex: 0, overflow: afterNote };
         }
         const wire = await this.#wireMessages(current.packet, current.systemCtx, provider);
-        const capacity = await provider.assessRequestCapacity(wire.messages, undefined, this.#loopSignal(loopId) ?? signal, laneLease);
+        let capacity: ProviderRequestCapacity;
+        try {
+            capacity = await provider.assessRequestCapacity(wire.messages, undefined, activeSignal, laneLease);
+        } catch (error) {
+            if (
+                error instanceof ProviderError
+                && ProviderRecovery.RECOVERABLE.has(error.kind)
+                && fallbackProviders.length > 0
+                && activeSignal?.aborted !== true
+            ) {
+                for (const [idx, candidate] of fallbackProviders.entries()) {
+                    const prepared = await this.#prepareCandidate(current.packet, current.systemCtx, candidate, activeSignal);
+                    if (prepared !== null) {
+                        if (laneLease?.active) laneLease.release();
+                        this.#notices.push(workspaceId, sessionId, loopId, {
+                            source: "engine:provider",
+                            kind: "provider_unavailable",
+                            level: "warn",
+                            message: `${error.problem.title}: provider unavailable; failing over to alternate model route.`,
+                        });
+                        return {
+                            request: current,
+                            wire: prepared.wire,
+                            capacity: prepared.capacity,
+                            initialCandidateIndex: idx + 1,
+                            overflow: null,
+                        };
+                    }
+                }
+            }
+            throw error;
+        }
         const refused = this.#packets.exactOverflow(current.packet, capacity);
-        if (refused !== null) return { request: current, wire: null, capacity: null, overflow: refused };
-        return { request: current, wire, capacity, overflow: null };
+        if (refused !== null) return { request: current, wire: null, capacity: null, initialCandidateIndex: 0, overflow: refused };
+        return { request: current, wire, capacity, initialCandidateIndex: 0, overflow: null };
     }
 
     // {§tokenomics} — the packet exceeds the model's window: the turn completes on the
@@ -922,8 +996,8 @@ export default class TurnRunner {
     // Phase 5, refused — {§emission-admission}: every exhaustion publishes the
     // raw final response and its recovery fact; {§engine-rails} Contract Strikes rule
     // how many consecutive frame-contract violations the loop survives.
-    async #rejectExhaustedEmission({ provider, workspaceId, sessionId, loopId }: TurnArgs, request: TurnRequest, emission: ProviderEmission): Promise<EngineTurnResult> {
-        const { split, response } = emission;
+    async #rejectExhaustedEmission({ workspaceId, sessionId, loopId }: TurnArgs, request: TurnRequest, emission: ProviderEmission): Promise<EngineTurnResult> {
+        const { split, response, servedProvider } = emission;
         const { turnId } = request;
         const rejectedModelEntryId = await this.#dispatcher.writeEmissionAttempt({
             verbatim: split.packetAssistant.content,
@@ -936,7 +1010,7 @@ export default class TurnRunner {
         // {§emission-admission} — the informed turn carries the parser's own
         // diagnostic and position: the model sees WHY, not only that it was refused.
         const diagnostic = split.parseErrors[0];
-        const cut = outputCut(emission, provider);
+        const cut = outputCut(emission, servedProvider);
         if (cut !== null) {
             this.#notices.push(workspaceId, sessionId, loopId, {
                 source: "engine:capacity",
@@ -959,7 +1033,7 @@ export default class TurnRunner {
                     : {}),
             });
         }
-        await this.#recordInference({ workspaceId, sessionId, loopId, turnId, evidence: this.#providerAttempts.requestEvidence(provider, request.packet, split, response) });
+        await this.#recordInference({ workspaceId, sessionId, loopId, turnId, evidence: this.#providerAttempts.requestEvidence(servedProvider, request.packet, split, response) });
         await Turn.complete(this.#db, turnId, TURN_STATUS_IMPLICIT_CONTINUE);
         return turnResult(request, TURN_STATUS_IMPLICIT_CONTINUE, {
             outcomes: [{ op: null, status: 500, problemType: "https://problems.plurnk.xyz/engine/invalid-emission-exhausted" }],
@@ -999,10 +1073,10 @@ export default class TurnRunner {
         };
     }
 
-    async #recordAdmittedEmission({ provider, workspaceId, sessionId, loopId }: TurnArgs, request: TurnRequest, emission: ProviderEmission): Promise<void> {
-        const { split, response } = emission;
+    async #recordAdmittedEmission({ workspaceId, sessionId, loopId }: TurnArgs, request: TurnRequest, emission: ProviderEmission): Promise<void> {
+        const { split, response, servedProvider } = emission;
         const { packetAssistant, callMetadata } = split; // raw assistant content is opaque — split, never interpreted — {§provider-surface}
-        const cut = outputCut(emission, provider);
+        const cut = outputCut(emission, servedProvider);
         // {§outside-text} — a response cut at the output allowance with nothing admitted names the
         // cut, so the model reads the ceiling, never a parser symptom (#478).
         if (split.emptyTurn && cut !== null) {

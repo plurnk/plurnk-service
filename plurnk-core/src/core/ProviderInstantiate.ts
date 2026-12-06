@@ -6,7 +6,7 @@
 // The pure selector helpers live in
 // @plurnk/plurnk-providers as framework-grade env parsing.
 
-import { InferenceAdmission, instantiateProvider as instantiateFrameworkProvider, parseEffort, PROVIDERS_KNOBS, resolveActiveRoute, scopeEnvToAlias, UnsupportedEffortError } from "@plurnk/plurnk-providers";
+import { candidatesOfSpec, InferenceAdmission, instantiateProvider as instantiateFrameworkProvider, parseEffort, PROVIDERS_KNOBS, resolveActiveRoute, scopeEnvToAlias, UnsupportedEffortError } from "@plurnk/plurnk-providers";
 import type { Provider, ProviderSpec, Effort } from "@plurnk/plurnk-providers";
 
 export default class ProviderInstantiate {
@@ -91,10 +91,11 @@ export default class ProviderInstantiate {
     }
 
     static async instantiateProvider(
-        route: ProviderSpec,
+        rawRoute: ProviderSpec,
         env: NodeJS.ProcessEnv = process.env,
         effort?: Effort,
     ): Promise<Provider> {
+        const route = candidatesOfSpec(rawRoute)[0];
         if (env === process.env) {
             const registered = ProviderInstantiate.#registeredInstances.get(
                 ProviderInstantiate.#cacheKey(route, env, effort),
@@ -154,7 +155,12 @@ export default class ProviderInstantiate {
         route: ProviderSpec,
         env: NodeJS.ProcessEnv = process.env,
     ): Effort {
-        const value = ProviderInstantiate.#scopedEnv(route, env).PLURNK_PROVIDERS_EFFORT;
+        const leaf = candidatesOfSpec(route)[0];
+        let scoped = leaf.alias === undefined ? env : scopeEnvToAlias(env, leaf.alias);
+        if (route.alias !== undefined && route.alias !== leaf.alias) {
+            scoped = scopeEnvToAlias(scoped, route.alias);
+        }
+        const value = scoped.PLURNK_PROVIDERS_EFFORT;
         const selection = route.alias === undefined
             ? `Model route '${route.provider}/${route.model}'`
             : `Provider alias '${route.alias}'`;

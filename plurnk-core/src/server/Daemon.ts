@@ -697,13 +697,14 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         const releaseCapabilities = await this.#residency.acquire(workspaceId);
         try {
             await this.#residency.reconcile(workspaceId);
-            const { provider: loopProvider, childProvider } = await this.#sessionModels.providersForLoop(loopId, workspaceId);
+            const { provider: loopProvider, fallbackProviders, childProvider } = await this.#sessionModels.providersForLoop(loopId, workspaceId, sessionId);
             return await this.#engine.runLoop({
                 provider: loopProvider,
+                fallbackProviders,
                 childProvider,
                 resolveProviders: () => {
                     this.#syncEnvironment();
-                    return this.#sessionModels.providersForLoop(loopId, workspaceId);
+                    return this.#sessionModels.providersForLoop(loopId, workspaceId, sessionId);
                 },
                 workspaceId,
                 sessionId,
