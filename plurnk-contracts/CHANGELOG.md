@@ -1,5 +1,37 @@
 # @plurnk/plurnk-contracts
 
+## 12.2.0
+
+### Minor Changes
+
+- 4a0b9b4: Unwrap ACP JSON-RPC `RequestError.data` (`data.problem ?? data`) in
+  `Problems.fromError()`, emit causal `originMessageId` and `workspaceId` on live
+  and replayed `agent_message_chunk` `_meta.plurnk` updates, and exempt passive
+  `session.reference.read` lookups from resetting daemon `idleSince` (#1669).
+- af9c5f0: Export browser-safe IEC storage formatters (`formatBytes`, `parseStorageSummary`,
+  `formatStorageStatusReport`, `formatStorageReclaimReport`), MCP resource URI
+  helpers (`buildMcpResourceUri`, `resourcePath`), and parameter-stripping MIME
+  taxonomy / media suffix helpers (`classifyMimetype`, `extensionForMimetype`,
+  `mimetypeForExtension`) from `@plurnk/plurnk-contracts`, export streaming
+  `AF_UNIX` `createUnixSocketFetch` from `@plurnk/plurnk-contracts/port`, and
+  align default `PLURNK_SCHEMES_HTTP_USER_AGENT` to
+  `"Plurnk/1.0 (+https://plurnk.xyz)"` (#1670).
+- fafbd4d: Expose authenticated read-only `GET /share` (`?format=sqlite|digest-tar` and
+  optional `?workspaceId=<id>` / `?workspace=<name>`, rejecting `format=sqlite`
+  with workspace scope) backed by worker-thread `VACUUM INTO` / digest `.tar.gz`
+  streaming (`packTarGzDirectory` / `extractTarGzStream` in
+  `@plurnk/plurnk-contracts/port`) with single-flight concurrency, `"http:share"`
+  quiescence protection, and disconnect scratch cleanup, and confine
+  `workspace.share` folder writes under `ProjectRootPolicy`, `FileCreationPolicy`,
+  and `StorageAccounting` write admission (#1666).
+- 859fd44: Add dial-time `createPublicLookup` DNS-rebinding protection, `HTTPS_ONLY`
+  scheme guards (`PLURNK_SCHEMES_HTTP_HTTPS_ONLY`, `PLURNK_MCP_HTTPS_ONLY`),
+  streaming response and WebSocket frame bounds
+  (`PLURNK_SCHEMES_HTTP_MAX_RESPONSE_BYTES`, `PLURNK_MCP_MAX_RESPONSE_BYTES`),
+  outbound HTTP/WS timeouts and concurrency caps
+  (`PLURNK_SCHEMES_HTTP_MAX_CONCURRENT`), `PLURNK_MCP_HOSTS`, and `ConfigPolicy`
+  host-confinement floors (#1668).
+
 ## 12.1.0
 
 ### Minor Changes

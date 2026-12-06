@@ -1,5 +1,36 @@
 # @plurnk/plurnk-acp
 
+## 5.3.0
+
+### Minor Changes
+
+- 4a0b9b4: Unwrap ACP JSON-RPC `RequestError.data` (`data.problem ?? data`) in
+  `Problems.fromError()`, emit causal `originMessageId` and `workspaceId` on live
+  and replayed `agent_message_chunk` `_meta.plurnk` updates, and exempt passive
+  `session.reference.read` lookups from resetting daemon `idleSince` (#1669).
+
+### Patch Changes
+
+- af9c5f0: Export browser-safe IEC storage formatters (`formatBytes`, `parseStorageSummary`,
+  `formatStorageStatusReport`, `formatStorageReclaimReport`), MCP resource URI
+  helpers (`buildMcpResourceUri`, `resourcePath`), and parameter-stripping MIME
+  taxonomy / media suffix helpers (`classifyMimetype`, `extensionForMimetype`,
+  `mimetypeForExtension`) from `@plurnk/plurnk-contracts`, export streaming
+  `AF_UNIX` `createUnixSocketFetch` from `@plurnk/plurnk-contracts/port`, and
+  align default `PLURNK_SCHEMES_HTTP_USER_AGENT` to
+  `"Plurnk/1.0 (+https://plurnk.xyz)"` (#1670).
+- 83d8163: Ensure `service.storage.status`, `storage:///`, and `plurnk.storage` `status`
+  execute strictly read-only (`readOnly: true`), stop triggering emergency stream
+  segment trimming from `StorageAccounting.status()` on `pressure` or content
+  deletion, and scope workspace-quota emergency stream head-segment rotation to
+  the breached `workspaceId` so unrelated workspaces retain their stream history
+  (#1667).
+- Updated dependencies [4a0b9b4]
+- Updated dependencies [af9c5f0]
+- Updated dependencies [fafbd4d]
+- Updated dependencies [859fd44]
+  - @plurnk/plurnk-contracts@12.2.0
+
 ## 5.2.0
 
 ### Minor Changes

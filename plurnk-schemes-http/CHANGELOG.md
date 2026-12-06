@@ -1,5 +1,34 @@
 # @plurnk/plurnk-schemes-http
 
+## 3.2.0
+
+### Minor Changes
+
+- 859fd44: Add dial-time `createPublicLookup` DNS-rebinding protection, `HTTPS_ONLY`
+  scheme guards (`PLURNK_SCHEMES_HTTP_HTTPS_ONLY`, `PLURNK_MCP_HTTPS_ONLY`),
+  streaming response and WebSocket frame bounds
+  (`PLURNK_SCHEMES_HTTP_MAX_RESPONSE_BYTES`, `PLURNK_MCP_MAX_RESPONSE_BYTES`),
+  outbound HTTP/WS timeouts and concurrency caps
+  (`PLURNK_SCHEMES_HTTP_MAX_CONCURRENT`), `PLURNK_MCP_HOSTS`, and `ConfigPolicy`
+  host-confinement floors (#1668).
+
+### Patch Changes
+
+- af9c5f0: Export browser-safe IEC storage formatters (`formatBytes`, `parseStorageSummary`,
+  `formatStorageStatusReport`, `formatStorageReclaimReport`), MCP resource URI
+  helpers (`buildMcpResourceUri`, `resourcePath`), and parameter-stripping MIME
+  taxonomy / media suffix helpers (`classifyMimetype`, `extensionForMimetype`,
+  `mimetypeForExtension`) from `@plurnk/plurnk-contracts`, export streaming
+  `AF_UNIX` `createUnixSocketFetch` from `@plurnk/plurnk-contracts/port`, and
+  align default `PLURNK_SCHEMES_HTTP_USER_AGENT` to
+  `"Plurnk/1.0 (+https://plurnk.xyz)"` (#1670).
+- Updated dependencies [4a0b9b4]
+- Updated dependencies [af9c5f0]
+- Updated dependencies [fafbd4d]
+- Updated dependencies [859fd44]
+  - @plurnk/plurnk-contracts@12.2.0
+  - @plurnk/plurnk-meta@4.3.0
+
 ## 3.1.3
 
 ### Patch Changes
