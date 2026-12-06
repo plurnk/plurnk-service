@@ -346,7 +346,7 @@ test("{§engine-rails} provider error: a terminal kind is durable product truth,
         );
         const recovery = broadcasts.filter((b) => b.payload.notice.source === "engine:provider").map((b) => b.payload.notice);
         assert.ok(recovery.length >= 2, "every retry and the park are noticed");
-        assert.ok(recovery.slice(0, -1).every((notice) => notice.kind === "provider_unavailable" && notice.level === "warn" && /retrying in/u.test(String(notice.message))));
+        assert.ok(recovery.slice(0, -1).every((notice) => notice.kind === "provider_unavailable" && notice.level === "warn" && /provider unavailable; retrying\./u.test(String(notice.message))));
         assert.equal(recovery.at(-1)?.level, "error");
         assert.match(String(recovery.at(-1)?.message), /parked/u);
         const rows = await db.test_log_entries_by_loop.all<{ op: string; rx: string; attrs: string }>({ loop_id: loopId });

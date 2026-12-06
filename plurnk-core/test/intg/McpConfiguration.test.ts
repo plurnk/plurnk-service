@@ -129,7 +129,8 @@ test("{§mcp-configuration} malformed files leave chat usable and normal turns p
     });
     await rejectsConfiguration();
     await turn();
-    assert.ok(userText(provider.received[0]).includes(file), "the model can locate and repair the malformed file");
+    assert.ok(daemon.configurationNotices(workspaceId).some((notice) => notice.message?.includes(file)), "operator configuration diagnostics locate the malformed file");
+    assert.equal(userText(provider.received[0]).includes(file), false, "host configuration paths do not leak into ambient model Notices");
     const save = (name: string) => writeFile(file, JSON.stringify({ mcpServers: { [name]: stdioEntry("echo-server.mjs") } }));
     await save("first");
     assert.deepEqual((await list()).map(({ alias, state }) => [alias, state]), [["first", "dormant"]],
@@ -186,7 +187,8 @@ await plurnk.mcp();`),
     assert.deepEqual(finalStatuses, [200]);
     const turn0Text = userText(provider.received[0]);
     assert.match(turn0Text, /mcp:\/\/\/plurnk\.md/u, "Turn 0 mcp:///*.md survey preserves healthy in-process MCP runtimes");
-    assert.ok(turn0Text.includes(file), "Turn 0 locates the malformed MCP configuration file");
+    assert.equal(turn0Text.includes(file), false, "Turn 0 omits raw host filesystem path from ambient model Notices");
+    assert.equal(daemon.configurationNotices(workspaceId).some((notice) => notice.message?.includes(file)), false, "operator configuration diagnostics clear once repaired");
     assert.match(userText(provider.received[1]), /configuration unavailable; inspect with \{\}/u, "mcp:///plurnk.md reports the external MCP configuration problem alongside in-process runtimes before repair");
     const log = await daemon.readLog({ workspaceId, sessionId, limit: 100 });
     assert.equal(await readFile(file, "utf8"), content, JSON.stringify(log.filter(({ op }) => op === "edit")));
