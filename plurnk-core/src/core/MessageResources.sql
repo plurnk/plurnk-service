@@ -99,7 +99,7 @@ BEGIN
     INSERT INTO message_completions (message_id, response_id, status)
     SELECT m.id, NEW.id, json_extract((SELECT content FROM contents WHERE id = NEW.rx_content_id), '$.completion')
     FROM message_sources m
-    JOIN sessions w ON w.id = NEW.session_id AND w.workspace_id = m.workspace_id
+    JOIN sessions w ON w.id = NEW.session_id AND w.workspace_id = m.workspace_id AND (m.session_id = NEW.session_id OR NEW.origin = 'client')
     JOIN json_each((SELECT content FROM contents WHERE id = NEW.rx_content_id), '$.repliedTo') a ON a.value = m.key_path
     WHERE true
     ON CONFLICT(message_id) DO UPDATE SET response_id = excluded.response_id, status = excluded.status;

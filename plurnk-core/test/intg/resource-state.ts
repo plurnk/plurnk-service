@@ -31,6 +31,9 @@ export default class ResourceState {
         const sigLeak = await db.ws_sig_on_nonfile.get<{ n: number }>({});
         if ((sigLeak?.n ?? 0) > 0) violations.push({ invariant: "sig-coherence", detail: `${sigLeak?.n} non-file rows carry synced_sig` });
 
+        const crossReply = await db.ws_cross_session_completions.get<{ n: number }>({});
+        if ((crossReply?.n ?? 0) > 0) violations.push({ invariant: "{§message-completion}", detail: `${crossReply?.n} message_completions rows reference a response from another session` });
+
         return violations;
     }
 

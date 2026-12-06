@@ -28,7 +28,7 @@ Coordinate sessions (`work`, `fork`, `send`, `wait`, `kill`, `done`, `fail`), re
 
 | Tool & arguments | Behavior |
 | --- | --- |
-| `wait` `{}` (or `{"seconds": 60}`) | Park at the end of the turn while live work (a running child or open stream) is active, waking when work settles, a message arrives, or `seconds` expires (expiry resumes inspection without cancelling work; emit follow-up `read`/`send` calls on the waking turn). |
+| `wait` `{}` (or `{"seconds": 60}`) | Park at the end of the turn while live work (an open session or stream) is active, waking when work settles, a message arrives, or `seconds` expires (expiry resumes inspection without cancelling work; emit follow-up `read`/`send` calls on the waking turn). |
 | `_plurnk` `read` of `ops://child/1` | Delivered once when a child loop concludes, waking a waiting parent with the child's terminal reply or Problem (`read` with `range` inspects further slices). |
 | `read` `{"path": "session://child"}` | Collect the child's latest loop outcome (`425` while the child is still running). |
 | `kill` `{"path": "session://child"}` | Cancel the child session and its descendants (history remains readable; a later `send` starts a new loop). |

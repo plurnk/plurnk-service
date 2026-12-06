@@ -160,6 +160,11 @@ test("{§op-methods-op-dispatch} e2e: cross-turn state — turn 2 sees entry wri
             ],
         });
         const engine = new Engine({ db, schemes: new SchemeRegistry() });
+        await engine.runTurn({
+            ...env,
+            messages: [],
+            provider: new Mock({ contextWindow: 100000, responses: [mcpMockTurn('await plurnk.note({"text":"Published."});')] }),
+        });
         const turn1 = await dispatchTurn(engine, provider, db, env);
         const turn2 = await dispatchTurn(engine, provider, db, env);
         const turn3 = await dispatchTurn(engine, provider, db, env);

@@ -243,11 +243,22 @@ export default class PacketBuilder {
                 ...channels.map((c) => `${c.channel} ${c.lines} lines (+${Math.max(0, c.bytes - c.reported)} bytes)`),
             ].join("; "),
         }));
-        const childSessions = (await this.#db.engine_child_sessions_live.all<{ name: string; status: number }>({ session_id: sessionId }))
-            .map((r) => ({ status: r.status, path: `session://${r.name}` }));
-        // {§loop-completion} — the messages this session sent that await completion, the third thing it holds.
-        const sentMessages = (await this.#db.engine_sent_messages_open.all<{ path: string; status: number }>({ session_id: sessionId }))
-            .map((r) => ({ status: r.status, path: r.path }));
+        const statusRank = (s: number): number => (s === 102 ? 3 : s === 202 ? 2 : 1);
+        const sessionByName = new Map<string, number>();
+        for (const r of await this.#db.engine_child_sessions_live.all<{ name: string; status: number }>({ session_id: sessionId })) {
+            sessionByName.set(r.name, r.status);
+        }
+        // {§child-orientation} {§loop-completion} — live correspondent sessions holding an unanswered message
+        // sent by this session join `sessions` (deduplicated with live children), keeping `messages` strictly inbound.
+        for (const r of await this.#db.engine_correspondent_sessions_live.all<{ name: string; status: number }>({ session_id: sessionId })) {
+            const prev = sessionByName.get(r.name);
+            if (prev === undefined || statusRank(r.status) > statusRank(prev)) {
+                sessionByName.set(r.name, r.status);
+            }
+        }
+        const openSessions = [...sessionByName.entries()]
+            .toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+            .map(([session, status]) => ({ status, path: `session://${session}` }));
         // {§child-orientation} — a child is told whose child it is, so it can name the parent's
         // streams and space ({§session-scheme}, #394). The parent rides the `## Session` identity
         // block; a root session states `"parent": null` rather than omitting it.
@@ -386,10 +397,10 @@ export default class PacketBuilder {
                 path: `session://${sessionName}`, parent: parentPath, loop: loopSeqRow?.sequence ?? loopId, turn: currentTurnSeq,
                 owner: { address: owner.address, interactive: owner.interactive },
             }) },
-            // child-orientation: the work this session holds open — its child sessions, its open streams, the
-            // messages it owes, and the messages it awaits. Terse pointers (the path is the actionable
+            // child-orientation: the work this session holds open — its child and correspondent sessions, its
+            // open streams, and the inbound messages it owes. Terse pointers (the path is the actionable
             // address the model READs, SENDs to, or KILLs), never advice. {§child-orientation}
-            { name: "work", slot: "user", header: "Open Work", content: PacketWire.renderOpenWork(childSessions, childStreams, [...openMessages, ...sentMessages]) },
+            { name: "work", slot: "user", header: "Open Work", content: PacketWire.renderOpenWork(openSessions, childStreams, openMessages) },
             { name: "notices", slot: "user", header: "Notices", content: PacketWire.renderNotices(combinedNotices) },
         ];
         // Extension packet control ({§packet-assembly}): trusted schemes rewrite the

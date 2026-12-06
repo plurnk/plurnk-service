@@ -61,4 +61,36 @@ test("{§session-wait-timing} {§loop-completion} WAIT distinguishes live work, 
         { status: 102, detail: "Nothing is in flight. Continuing." },
         "truly idle wait reports nothing in flight",
     );
+
+    const deadlocked = (openMessage?: string) => new TurnDispositionHandler({
+        db: {} as Db,
+        lifecycle: {} as LoopLifecycle,
+        unobservedFailureCount: async () => 0,
+        pendingSet: async () => ({ pending: [], receipts: [], unreadReceipts: 0 }),
+        hasLiveWork: async () => true,
+        hasPendingCompletions: async () => false,
+        detectWaitDeadlock: async () => ({
+            cycle: ["session://main", "session://audit-base", "session://audit-branch", "session://main"],
+            openMessage,
+        }),
+    });
+
+    const withOpen = await deadlocked("message://main/01").handle(ctx, stmt(null));
+    assert.equal(withOpen.status, 409);
+    assert.equal(withOpen.problem?.type, "https://problems.plurnk.xyz/engine/dispatcher/deadlock-detected");
+    assert.match(withOpen.problem?.detail ?? "", /session:\/\/main -> session:\/\/audit-base -> session:\/\/audit-branch -> session:\/\/main/u);
+    assert.equal(
+        withOpen.problem?.recovery,
+        'mcp({ server: "plurnk", tool: "send", arguments: { target: "message://main/01", text: "..." } })',
+    );
+
+    const withoutOpen = await deadlocked(undefined).handle(ctx, stmt(30));
+    assert.equal(withoutOpen.status, 409);
+    assert.equal(withoutOpen.problem?.recovery, undefined);
+
+    assert.deepEqual(
+        await deadlocked("message://main/01").handle(ctx, stmt(0)),
+        { status: 102, attrs: { waiting: 0 } },
+        "seconds=0 never parks and therefore never triggers deadlock refusal",
+    );
 });

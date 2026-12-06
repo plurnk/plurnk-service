@@ -282,6 +282,21 @@ BEGIN
     FROM unanswered_messages m
     WHERE m.loop_id = NEW.id
     ON CONFLICT(message_id) DO NOTHING;
+
+    -- {§loop-completion}: dual of 'DOWN' — when a model caller loop concludes without waiting on its
+    -- outbound requests, relinquish their reply obligations (200 on normal conclusion, 499 otherwise)
+    -- while keeping the delivered messages in the recipients' mailboxes.
+    INSERT INTO message_completions (message_id, response_id, status)
+    SELECT m.id, NULL, CASE WHEN NEW.status = 200 THEN 200 ELSE 499 END
+    FROM unanswered_messages m
+    JOIN message_senders s ON s.message_id = m.id
+    JOIN sessions sender_w ON sender_w.id = NEW.session_id
+    JOIN sessions recipient_w ON recipient_w.id = m.session_id
+    WHERE s.sender_loop_id = NEW.id
+      AND sender_w.origin = 'model'
+      AND m.loop_id != NEW.id
+      AND NOT (m.ordinal = 1 AND recipient_w.parent_session_id IS NEW.session_id)
+    ON CONFLICT(message_id) DO NOTHING;
 END;
 
 -- INIT: sessions_cancel_live_loops
@@ -353,3 +368,61 @@ SELECT
                AND l.session_id != (SELECT session_id FROM owner)
                AND l.id > (SELECT loop_id FROM owner))
     ) AS count;
+
+-- PREP: lifecycle_wait_graph_sessions
+-- {§loop-completion}: unresolved sessions in the workspace and whether each holds an independent
+-- progress source assuming $loop_id parks at 202 (another 100/102 loop, open stream, undecided
+-- proposal, unpublished waking arrival, or unobserved completion).
+SELECT w.id,
+       w.name,
+       CASE
+           WHEN EXISTS (
+               SELECT 1 FROM loops l
+               WHERE l.session_id = w.id AND l.id != $loop_id AND l.status IN (100, 102)
+           )
+           OR EXISTS (
+               SELECT 1 FROM subscriptions s
+               WHERE s.session_id = w.id AND s.closed_at IS NULL AND s.detached = 0
+           )
+           OR EXISTS (
+               SELECT 1 FROM log_entry_rows le
+               JOIN loops l ON l.id = le.loop_id
+               WHERE le.session_id = w.id
+                 AND l.status IN (100, 102, 202)
+                 AND le.state = 'proposed'
+                 AND NOT EXISTS (SELECT 1 FROM proposal_decisions pd WHERE pd.log_entry_id = le.id)
+           )
+           OR EXISTS (
+               SELECT 1 FROM loop_messages m
+               JOIN loops l ON l.id = m.loop_id
+               WHERE l.session_id = w.id
+                 AND l.status IN (100, 102, 202)
+                 AND m.log_entry_id IS NULL
+                 AND COALESCE(json_extract(m.evidence, '$.wake'), 1) != 0
+           )
+           OR EXISTS (
+               SELECT 1 FROM unobserved_session_completions u WHERE u.session_id = w.id
+           )
+           THEN 1
+           ELSE 0
+       END AS can_progress
+FROM sessions w
+WHERE w.workspace_id = (SELECT workspace_id FROM sessions WHERE id = $session_id)
+  AND EXISTS (SELECT 1 FROM loops l WHERE l.session_id = w.id AND l.status IN (100, 102, 202));
+
+-- PREP: lifecycle_wait_graph_edges
+-- {§loop-completion}: directed wait-for edges (from_id -> to_id) among unresolved workspace sessions:
+-- supervision (parent -> live child) union unanswered obligating messages (sender -> live recipient).
+SELECT DISTINCT w.id AS from_id, c.id AS to_id
+FROM sessions w
+JOIN sessions c ON c.parent_session_id = w.id
+JOIN loops l ON l.session_id = c.id AND l.status IN (100, 102, 202)
+WHERE w.workspace_id = (SELECT workspace_id FROM sessions WHERE id = $session_id)
+UNION
+SELECT DISTINCT s.sender_session_id AS from_id, m.session_id AS to_id
+FROM message_sources m
+JOIN message_senders s ON s.message_id = m.id
+JOIN loops l ON l.id = m.loop_id AND l.status IN (100, 102, 202)
+WHERE m.workspace_id = (SELECT workspace_id FROM sessions WHERE id = $session_id)
+  AND s.sender_session_id != m.session_id
+  AND NOT EXISTS (SELECT 1 FROM message_completions c WHERE c.message_id = m.id);

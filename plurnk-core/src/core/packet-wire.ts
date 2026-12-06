@@ -206,7 +206,7 @@ export default class PacketWire {
         streams: readonly OpenWorkPointer[],
         messages: readonly OpenWorkPointer[] = [],
     ): string {
-        // {§message-arrival} {§loop-completion} — unclosed inbound requests and sent messages awaiting completion.
+        // {§message-arrival} {§loop-completion} — live child/correspondent sessions, open streams, and unclosed inbound messages.
         return `{"sessions":${PacketWire.#pointers(sessions)},\n"streams":${PacketWire.#pointers(streams)},\n"messages":${PacketWire.#pointers(messages)}}`;
     }
 

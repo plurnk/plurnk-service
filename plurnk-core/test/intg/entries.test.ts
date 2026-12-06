@@ -572,7 +572,7 @@ test("{§db-migrations}: opening a database newer than the build names both vers
         new SqlRiteSync({ path: dbPath, dir: newer }).close();
     });
     assert.equal(result.code, 1, `the launcher fails closed (stderr: ${result.stderr})`);
-    assert.match(result.stderr, /database schema \(version 99\) is newer than this build \(schema version 34\)/, "both schema versions read are named");
+    assert.match(result.stderr, /database schema \(version 99\) is newer than this build \(schema version 35\)/, "both schema versions read are named");
 });
 
 test("{§db-migrations}: opening a pre-floor database names both versions read and non-destructive remediation", async () => {
@@ -710,7 +710,7 @@ const baselineTriggers = async (): Promise<Array<{ name: string; when: string; w
     const chapters = (await readdir(dir)).filter((name) => name.endsWith(".sql")).toSorted();
     assert.deepEqual(
         chapters,
-        ["025_baseline.sql", "026_exec_streams.sql", "027_session_proposal_policy.sql", "028_schedule_rules.sql", "029_child_model_column.sql", "030_personas_module_owner.sql", "031_service_tier_and_workspace_config.sql", "032_fork_donor_and_cursor.sql", "033_loops_active_status.sql", "034_passive_streams.sql"],
+        ["025_baseline.sql", "026_exec_streams.sql", "027_session_proposal_policy.sql", "028_schedule_rules.sql", "029_child_model_column.sql", "030_personas_module_owner.sql", "031_service_tier_and_workspace_config.sql", "032_fork_donor_and_cursor.sql", "033_loops_active_status.sql", "034_passive_streams.sql", "035_mailbox_sovereignty_and_obligations.sql"],
         "the 8.0.0 baseline and 9.x/10.x/11.x chapters are present in order",
     );
     // {§db-migrations}: a chapter that rebuilds a table redeclares that table's guards, so the
