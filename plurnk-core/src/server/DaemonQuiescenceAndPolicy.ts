@@ -37,7 +37,7 @@ import type ConfigurationDiagnostics from "./ConfigurationDiagnostics.ts";
 import type DaemonModules from "./DaemonModules.ts";
 import type DrainSupervisor from "./DrainSupervisor.ts";
 import type Functionality from "./Functionality.ts";
-import { modelScope, serviceMembers } from "./MembersFunctionality.ts";
+import { serviceMembers } from "./MembersFunctionality.ts";
 import NotificationsEndpoint from "./NotificationsEndpoint.ts";
 import Retention, { retentionPolicy } from "./Retention.ts";
 import StorageAccounting from "./StorageAccounting.ts";
@@ -84,7 +84,6 @@ export const validateDaemonConfiguration = (): void => {
 export const validateWorkspaceConfiguration = (): void => {
     agentRootScopes();
     serviceMembers();
-    modelScope();
 };
 
 export const captureReloadableConfiguration = (
@@ -113,7 +112,6 @@ export const captureReloadableConfiguration = (
     configuration.captureSync("workspace-config", () => {
         agentRootScopes();
         serviceMembers();
-        modelScope();
     });
     configuration.captureSync("provider-attribution", () => validateAttributionHeadersFromEnv(process.env));
 };

@@ -483,6 +483,35 @@ describe("PlurnkParser MCP IR and statements", () => {
             arguments: { text: "Baseline verified." },
         });
 
+        const noteTopicKeys = singleStatement(PlurnkParser.lowerMcpCall({
+            name: "mcp",
+            arguments: {
+                server: "plurnk",
+                tool: "note",
+                aside: "verify issue queue",
+                arguments: { list_issues_check: "Checked Gitea issues #224-#226.", otm_schemes: ["green", "amber"] },
+            },
+        }));
+        assert.deepEqual(PlurnkParser.toMcpCall(noteTopicKeys), {
+            server: "plurnk",
+            tool: "note",
+            aside: "verify issue queue",
+            arguments: { text: 'list_issues_check: Checked Gitea issues #224-#226.\notm_schemes: ["green","amber"]' },
+        });
+
+        const noteCollision = PlurnkParser.lowerMcpCall({
+            name: "mcp",
+            arguments: {
+                server: "plurnk",
+                tool: "note",
+                arguments: { command: "ls -la" },
+            },
+        });
+        assert.equal(noteCollision.items[0]?.kind, "error");
+        if (noteCollision.items[0]?.kind === "error") {
+            assert.match(noteCollision.items[0].error.message, /Unknown option `command` on `plurnk\.note`/u);
+        }
+
         const waitMs = singleStatement(PlurnkParser.lowerMcpCall({
             name: "mcp",
             arguments: {

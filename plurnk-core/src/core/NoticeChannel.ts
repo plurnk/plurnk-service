@@ -152,7 +152,8 @@ const isPacketInfoNotice = (notice: Notice): boolean =>
     notice.kind === "results_pending"
     || notice.kind === "open_messages_unresolved"
     || notice.kind === "authorization_required"
-    || notice.kind === "authorization_completed";
+    || notice.kind === "authorization_completed"
+    || notice.kind === "member_added";
 
 const loopTelemetryOnly = (notice: Notice): boolean =>
     (notice.source === "engine:turn" && notice.level === "info" && !isPacketInfoNotice(notice))

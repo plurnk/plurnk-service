@@ -983,7 +983,7 @@ const harness = async (t: TestContext, env: Record<string, string>) => {
     const sessionId = await insertSession(db, workspaceId, null, "model", "model");
     const restore = await (async () => {
         const overrides = {
-            PLURNK_SERVICE_GIT_ALLOWED: "1", PLURNK_SERVICE_GIT_AUTO: "1", PLURNK_SERVICE_MEMBERS_MODEL_SCOPE: "namespace",
+            PLURNK_SERVICE_GIT_ALLOWED: "1", PLURNK_SERVICE_GIT_AUTO: "1",
             PLURNK_MEMBERS_ENABLED: "1", PLURNK_MEMBERS_no_two: "!loose2.md", PLURNK_MEMBERS_AUTO_ADD: "1", ...env,
         };
         const prior = new Map(Object.keys(overrides).map((key) => [key, process.env[key]]));
@@ -1004,13 +1004,25 @@ const harness = async (t: TestContext, env: Record<string, string>) => {
         await daemon.engine.resolveProposal(proposal.logEntryId, { decision }, TEST_OWNER);
         return { result: await pending, proposal };
     };
-    // A person reviews: the session is owned by an interactive client, and the server disposition is review.
-    const attend = async (): Promise<void> => { await ownSession(db, workspaceId, sessionId); serverProposals(t, "review"); };
+    // A person reviews reads too when PLURNK_SERVICE_EFFECT_READ=review: the session is owned by an interactive client.
+    const attend = async (): Promise<void> => {
+        const priorRead = process.env.PLURNK_SERVICE_EFFECT_READ;
+        process.env.PLURNK_SERVICE_EFFECT_READ = "review";
+        t.after(() => {
+            if (priorRead === undefined) delete process.env.PLURNK_SERVICE_EFFECT_READ;
+            else process.env.PLURNK_SERVICE_EFFECT_READ = priorRead;
+        });
+        await ownSession(db, workspaceId, sessionId);
+        serverProposals(t, "review");
+    };
     return { db, daemon, workspaceId, sessionId, root, notices, model, client, definitions, member, paths, review, attend };
 };
 
-test("{§membership-auto-add} READ: an untracked or outside-root file is admitted as the Session's own definition and read; ignored, excluded, missing and directory targets are not (#1330)", { timeout: 60_000 }, async (t) => {
+test("{§membership-auto-add} READ: untracked, gitignored, and outside-root files auto-admit as read effects without review modals; exact exclusions, missing files, and directories refuse (#1330, #1681)", { timeout: 60_000 }, async (t) => {
     const h = await harness(t, {});
+    // Even on an attended session under PLURNK_SERVICE_PROPOSALS=review, default PLURNK_SERVICE_EFFECT_READ=accept settles auto-add immediately.
+    await ownSession(h.db, h.workspaceId, h.sessionId);
+    serverProposals(t, "review");
     const sister = `plurnk-sister-${crypto.randomUUID()}.md`;
     await writeFile(join(h.root, "..", sister), "# sister\ngamma\n");
     t.after(async () => { await rm(join(h.root, "..", sister), { force: true }); });
@@ -1024,7 +1036,7 @@ test("{§membership-auto-add} READ: an untracked or outside-root file is admitte
     assert.equal(admitted?.state, "active");
     assert.equal(h.notices.length, 1, `one member_added notice: ${JSON.stringify(h.notices)}`);
     assert.match(h.notices[0], /'loose\.md' is now a member of this workspace\./u);
-    assert.match(h.notices[0], /"level":"warn"/u);
+    assert.match(h.notices[0], /"level":"info"/u);
     assert.doesNotMatch(h.notices[0], /"directive"/u, "the notice carries no directive");
 
     const sisterKey = `../${sister}`;
@@ -1034,8 +1046,13 @@ test("{§membership-auto-add} READ: an untracked or outside-root file is admitte
     assert.equal(await h.member(sisterKey), true);
     assert.equal(h.notices.length, 2);
 
+    const readIgnored = await h.model("await plurnk.read({\"path\":\"ignored.log\"});") as { status: number; content?: string | null };
+    assert.equal(readIgnored.status, 200, JSON.stringify(readIgnored));
+    assert.match(String(readIgnored.content), /secret/u, "explicit exact READ of a gitignored file auto-admits and reads it (#1681)");
+    assert.equal(await h.member("ignored.log"), true);
+    assert.equal(h.notices.length, 3);
+
     for (const [program, code, pathname] of [
-        ["await plurnk.read({\"path\":\"ignored.log\"});", "entry-not-member", "ignored.log"],
         ["await plurnk.read({\"path\":\"loose2.md\"});", "entry-not-member", "loose2.md"],
         ["await plurnk.read({\"path\":\"../outside.md\"});", "entry-not-found", "../outside.md"],
         ["await plurnk.read({\"path\":\"docs\"});", "path-is-directory", "docs"],
@@ -1045,7 +1062,7 @@ test("{§membership-auto-add} READ: an untracked or outside-root file is admitte
         assert.match(refused.problem?.type ?? "", new RegExp(`/${code}$`, "u"), program);
         assert.equal(await h.member(pathname), false, `${pathname} is never admitted`);
     }
-    assert.equal(h.notices.length, 2, "the refusals announce nothing");
+    assert.equal(h.notices.length, 3, "the refusals announce nothing");
 });
 
 test("{§membership-auto-add} READ by glob: the universe fans out, and each untracked file read is admitted", { timeout: 60_000 }, async (t) => {
@@ -1093,19 +1110,68 @@ test("{§membership-auto-add} FIND: a listing shows the universe without admitti
     assert.equal(h.notices.length, 2);
 });
 
-test("{§membership-auto-add} scope none: the universe is listed, nothing is admitted, and no unadmitted content shows", { timeout: 60_000 }, async (t) => {
-    const h = await harness(t, { PLURNK_SERVICE_MEMBERS_MODEL_SCOPE: "none" });
-    const read = await h.model("await plurnk.read({\"path\":\"loose.md\"});") as { status: number; problem?: { type?: string; recovery?: string } };
-    assert.equal(read.status, 404);
-    assert.match(read.problem?.type ?? "", /entry-not-member$/u);
-    assert.equal(await h.member("loose.md"), false);
-    const listed = await h.model("await plurnk.find({\"path\":\"*\"});") as { status: number; results?: unknown };
-    assert.match(h.paths(listed), /loose\.md/u, "occupancy inside the root is not secret");
-    const matched = await h.model("await plurnk.find({\"path\":\"*.md\",\"pattern\":\"loose\"});") as { status: number; results?: unknown };
-    assert.equal(matched.status, 204, "the only match was on what the scope refuses to admit, so nothing matched");
-    assert.doesNotMatch(h.paths(matched), /loose\.md/u, "a match on what the scope refuses to admit is not shown");
-    assert.equal(await h.member("loose.md"), false);
-    assert.equal(h.notices.length, 0);
+test("{§membership-auto-add} {§fs-namespace} sibling repository node_modules and wildcard exclusions: explicit READ and directory FIND traverse ignored outside-root folders while broad scans stay curated (#1681)", { timeout: 60_000 }, async (t) => {
+    const siblingDir = await mkdtemp(join(tmpdir(), "plurnk-sibling-web-"));
+    t.after(async () => { await rm(siblingDir, { recursive: true, force: true }); });
+    const siblingName = siblingDir.split("/").at(-1)!;
+    const gitSibling = (args: string[]) => execFileP("git", args, { cwd: siblingDir, env: hermeticGitEnv() });
+    await gitSibling(["init", "-q"]);
+    await writeFile(join(siblingDir, ".gitignore"), "node_modules/\n");
+    await writeFile(join(siblingDir, "index.html"), "<!doctype html>\n");
+    await gitSibling(["add", ".gitignore", "index.html"]);
+    await gitSibling(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "commit", "-q", "--no-verify", "-m", "seed web"]);
+
+    const otmSchemes = join(siblingDir, "node_modules", "on_the_money", "css", "schemes");
+    await mkdir(otmSchemes, { recursive: true });
+    await writeFile(join(siblingDir, "node_modules", "on_the_money", "package.json"), "{\"name\":\"on_the_money\",\"version\":\"1.0.0\"}\n");
+    await writeFile(join(otmSchemes, "green.css"), ":root { --otm: green; }\n");
+
+    const h = await harness(t, { PLURNK_MEMBERS_no_locks: "!**/*.lock" });
+    await ownSession(h.db, h.workspaceId, h.sessionId);
+    serverProposals(t, "review");
+    await writeFile(join(h.root, "yarn.lock"), "# lockfile\n");
+
+    // Broad root FIND omits wildcard-excluded yarn.lock and sibling repo files.
+    const rootListing = await h.model("await plurnk.find({\"path\":\"*\"});") as { status: number; results?: unknown };
+    assert.equal(rootListing.status, 200);
+    assert.doesNotMatch(h.paths(rootListing), /yarn\.lock/u, "wildcard !**/*.lock curates broad listings");
+
+    // Explicit exact READ of wildcard-excluded yarn.lock auto-admits and reads it.
+    const readLock = await h.model("await plurnk.read({\"path\":\"yarn.lock\"});") as { status: number; content?: string | null };
+    assert.equal(readLock.status, 200, JSON.stringify(readLock));
+    assert.match(String(readLock.content), /# lockfile/u);
+    assert.equal(await h.member("yarn.lock"), true);
+
+    // Explicit exact READ inside ../<sibling>/node_modules/on_the_money auto-admits immediately without review modals.
+    const pkgKey = `../${siblingName}/node_modules/on_the_money/package.json`;
+    const readPkg = await h.model(`await plurnk.read(${JSON.stringify({ path: pkgKey })});`) as { status: number; content?: string | null };
+    assert.equal(readPkg.status, 200, JSON.stringify(readPkg));
+    assert.match(String(readPkg.content), /"on_the_money"/u);
+    assert.equal(await h.member(pkgKey), true);
+
+    // Explicitly targeted FIND on ../<sibling>/node_modules/on_the_money/css/schemes (without trailing slash) lists untracked files.
+    const schemesKey = `../${siblingName}/node_modules/on_the_money/css/schemes`;
+    const foundSchemes = await h.model(`await plurnk.find(${JSON.stringify({ path: schemesKey })});`) as { status: number; results?: unknown };
+    assert.equal(foundSchemes.status, 200, JSON.stringify(foundSchemes));
+    assert.match(h.paths(foundSchemes), /green\.css/u);
+    assert.match(h.paths(foundSchemes), /"aside":"untracked"/u);
+    assert.equal(await h.member(`${schemesKey}/green.css`), false, "listing does not admit");
+
+    // Reading the discovered scheme file succeeds immediately.
+    const readScheme = await h.model(`await plurnk.read(${JSON.stringify({ path: `${schemesKey}/green.css` })});`) as { status: number; content?: string | null };
+    assert.equal(readScheme.status, 200, JSON.stringify(readScheme));
+    assert.match(String(readScheme.content), /--otm: green/u);
+    assert.equal(await h.member(`${schemesKey}/green.css`), true);
+
+    // Reading the directory itself reports path-is-directory, and a missing file reports standard FILE_MISS_RECOVERY.
+    const readDir = await h.model(`await plurnk.read(${JSON.stringify({ path: schemesKey })});`) as { status: number; problem?: { type?: string } };
+    assert.equal(readDir.status, 404);
+    assert.match(readDir.problem?.type ?? "", /\/path-is-directory$/u);
+
+    const readMissing = await h.model(`await plurnk.read(${JSON.stringify({ path: `${schemesKey}/missing.css` })});`) as { status: number; problem?: { type?: string; recovery?: string } };
+    assert.equal(readMissing.status, 404);
+    assert.match(readMissing.problem?.type ?? "", /\/entry-not-found$/u);
+    assert.doesNotMatch(String(readMissing.problem?.recovery), /namespace scope/u);
 });
 
 test("{§membership-auto-add} knob off: today's contract holds unchanged", { timeout: 60_000 }, async (t) => {

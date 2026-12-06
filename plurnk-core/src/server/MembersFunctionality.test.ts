@@ -1,7 +1,7 @@
 // {§tools-resource-materialization} {§tools-resource-materialization} {§tools-resource-materialization}
 import test from "node:test";
 import assert from "node:assert/strict";
-import { documentName, modelScope, serviceMembers } from "./MembersFunctionality.ts";
+import { documentName, serviceMembers } from "./MembersFunctionality.ts";
 
 test("{§tools-resource-materialization} a declaration is named by its glob and keyed to its environment key; per-alias switches override the family default", () => {
     const definitions = serviceMembers({
@@ -52,12 +52,4 @@ test("{§tools-resource-materialization} a definition's document is its glob as 
     assert.equal(documentName("../shared/*.md"), "..%2Fshared%2F%2A.md");
     assert.equal(documentName("notes (draft)/[a-z]?.md"), "notes%20(draft)%2F%5Ba-z%5D%3F.md");
     assert.equal(documentName("plain-file_1.txt~"), "plain-file_1.txt~");
-});
-
-test("{§tools-resource-materialization} modelScope is the panel's word in the lattice, and an unset or empty key fails by name", () => {
-    assert.throws(() => modelScope({}), /PLURNK_SERVICE_MEMBERS_MODEL_SCOPE must be one of none, root, namespace; got undefined/u);
-    assert.throws(() => modelScope({ PLURNK_SERVICE_MEMBERS_MODEL_SCOPE: "" }), /PLURNK_SERVICE_MEMBERS_MODEL_SCOPE must be one of none, root, namespace/u);
-    assert.equal(modelScope({ PLURNK_SERVICE_MEMBERS_MODEL_SCOPE: "none" }), "none");
-    assert.equal(modelScope({ PLURNK_SERVICE_MEMBERS_MODEL_SCOPE: "root" }), "root");
-    assert.throws(() => modelScope({ PLURNK_SERVICE_MEMBERS_MODEL_SCOPE: "wide" }), /PLURNK_SERVICE_MEMBERS_MODEL_SCOPE/u);
 });

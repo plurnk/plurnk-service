@@ -98,7 +98,6 @@ const WORKSPACE_KEYS = new Set<string>([
     "PLURNK_SERVICE_GIT_ALLOWED",
     "PLURNK_SERVICE_GIT_AUTO",
     "PLURNK_SERVICE_FILE_CREATE_SCOPE",
-    "PLURNK_SERVICE_MEMBERS_MODEL_SCOPE",
     "PLURNK_SERVICE_PROPOSALS",
     "PLURNK_MODEL",
     "PLURNK_MODEL_CHILD",
@@ -118,7 +117,6 @@ const CEILING_KEYS = new Set<string>([
     "PLURNK_SERVICE_GIT_ALLOWED",
     "PLURNK_MEMBERS_AUTO_ADD",
     "PLURNK_SERVICE_FILE_CREATE_SCOPE",
-    "PLURNK_SERVICE_MEMBERS_MODEL_SCOPE",
     "PLURNK_SERVICE_MAX_COMMANDS",
     "PLURNK_SERVICE_MAX_TURNS",
     "PLURNK_SERVICE_WORKSPACE_QUOTA_BYTES",
@@ -133,7 +131,6 @@ const BOOLEAN_FLAG_KEYS = new Set<string>([
 
 const SCOPE_KEYS = new Set<string>([
     "PLURNK_SERVICE_FILE_CREATE_SCOPE",
-    "PLURNK_SERVICE_MEMBERS_MODEL_SCOPE",
 ]);
 
 const INTEGER_MIN_MINUS_ONE_KEYS = new Set<string>([
@@ -603,7 +600,6 @@ export default class ConfigPolicy {
             case "PLURNK_MEMBERS_AUTO_ADD":
                 return outerValue === "0" || innerValue === "0" ? "0" : innerValue;
             case "PLURNK_SERVICE_FILE_CREATE_SCOPE":
-            case "PLURNK_SERVICE_MEMBERS_MODEL_SCOPE":
                 return isFileCreateScope(outerValue) && isFileCreateScope(innerValue)
                     ? FileCreationPolicy.effective(outerValue, innerValue)
                     : outerValue;

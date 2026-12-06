@@ -61,7 +61,6 @@ describe("ProjectRootConfinement", () => {
         await withEnv({
             [PROJECT_ROOT_BASE_KEY]: "",
             PLURNK_SERVICE_FILE_CREATE_SCOPE: "namespace",
-            PLURNK_SERVICE_MEMBERS_MODEL_SCOPE: "namespace",
         }, async () => {
             const db = await openMigrated();
             const daemon = new Daemon({ db, provider: null });
@@ -111,7 +110,6 @@ describe("ProjectRootConfinement", () => {
         await withEnv({
             [PROJECT_ROOT_BASE_KEY]: "none",
             PLURNK_SERVICE_FILE_CREATE_SCOPE: "namespace",
-            PLURNK_SERVICE_MEMBERS_MODEL_SCOPE: "namespace",
         }, async () => {
             const daemon = new Daemon({ db, provider: null });
             await daemon.start();
@@ -227,7 +225,6 @@ describe("ProjectRootConfinement", () => {
         await withEnv({
             [PROJECT_ROOT_BASE_KEY]: base,
             PLURNK_SERVICE_FILE_CREATE_SCOPE: "namespace",
-            PLURNK_SERVICE_MEMBERS_MODEL_SCOPE: "namespace",
             PLURNK_SERVICE_GIT_ALLOWED: "1",
             PLURNK_SERVICE_GIT_AUTO: "1",
         }, async () => {

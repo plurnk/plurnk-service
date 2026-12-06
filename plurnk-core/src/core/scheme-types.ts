@@ -34,7 +34,7 @@ export type {
 export type AdmissionProposal = {
     readonly status: 202;
     readonly body: string;
-    readonly attrs: { readonly effect: "host"; readonly admission: { readonly files: readonly string[] } };
+    readonly attrs: { readonly effect: "read"; readonly admission: { readonly files: readonly string[] } };
 };
 
 export interface AmbientMembers {

@@ -15,10 +15,15 @@ import {
     type WorkStatement,
 } from "@plurnk/plurnk-contracts";
 import {
+    COMMENTARY_ASIDE_KEYS,
     CONCLUSION_KEYS,
     DELEGATION_KEYS,
     FORK_DELEGATION_KEYS,
+    IGNORED_OPTION_KEYS,
+    MODEL_IGNORED_OPTION_KEYS,
+    NOTE_COLLISION_KEYS,
     NOTE_KEYS,
+    NOTE_STRUCTURED_KEYS,
     SEND_KEYS,
     SPAWN_DELEGATION_KEYS,
     WAIT_KEYS,
@@ -45,42 +50,50 @@ export const buildNote = (ctx: LoweringContext, args: readonly unknown[]): NoteS
         return ctx.emitStatement({ op: "note", aside: defaultAside, target: null, lineMarker: null, body: first, position: pos });
     }
     if (isRecord(first)) {
-        ctx.checkKeys(first, NOTE_KEYS, "plurnk.note", 'mcp({ server: "plurnk", tool: "note", arguments: { text: "..." } })', pos);
-        const rawPrimary = first.text ?? first.content ?? first.body ?? first.note ?? first.message;
-        let body: string | null = null;
-        if (rawPrimary !== undefined && rawPrimary !== null && rawPrimary !== "") {
-            body = ctx.coerceBodyString(rawPrimary);
-        } else {
-            const extraKeys = [
-                "title",
-                "discovery",
-                "discoveries",
-                "derivation",
-                "derivations",
-                "fact",
-                "facts",
-                "idea",
-                "ideas",
-                "plan",
-                "plans",
-                "decision",
-                "decisions",
-                "hypothesis",
-                "hypotheses",
-                "observation",
-                "observations",
-                "finding",
-                "findings",
-                "summary",
-            ] as const;
-            const extraParts = extraKeys
-                .filter((k) => first[k] !== undefined && first[k] !== null && first[k] !== "")
-                .map((k) => ctx.coerceBodyString(first[k]));
-            if (extraParts.length > 0) {
-                body = extraParts.join("\n");
+        const recovery = 'mcp({ server: "plurnk", tool: "note", arguments: { text: "..." } })';
+        const unwrapped: Record<string, unknown> = { ...first };
+        for (const wrapperKey of ["params", "parameters", "arguments", "input", "options", "properties"]) {
+            if (isRecord(unwrapped[wrapperKey])) {
+                const nested = unwrapped[wrapperKey];
+                delete unwrapped[wrapperKey];
+                for (const [nk, nv] of Object.entries(nested)) {
+                    if (!(nk in unwrapped)) unwrapped[nk] = nv;
+                }
             }
         }
-        return ctx.emitStatement({ op: "note", aside: ctx.resolveAside(first), target: null, lineMarker: null, body, position: pos });
+        const hasCollision = Object.entries(unwrapped).some(([k, v]) => v !== undefined && NOTE_COLLISION_KEYS.has(k));
+        if (ctx.tier !== "model" || hasCollision) {
+            ctx.checkKeys(unwrapped, NOTE_KEYS, "plurnk.note", recovery, pos);
+        }
+        const rawPrimary = unwrapped.text ?? unwrapped.content ?? unwrapped.body ?? unwrapped.note ?? unwrapped.message;
+        const bodyParts: string[] = [];
+        if (rawPrimary !== undefined && rawPrimary !== null && rawPrimary !== "") {
+            bodyParts.push(ctx.coerceBodyString(rawPrimary));
+        } else {
+            for (const k of NOTE_STRUCTURED_KEYS) {
+                if (unwrapped[k] !== undefined && unwrapped[k] !== null && unwrapped[k] !== "") {
+                    bodyParts.push(ctx.coerceBodyString(unwrapped[k]));
+                }
+            }
+        }
+        if (ctx.tier === "model") {
+            for (const [k, v] of Object.entries(unwrapped)) {
+                if (
+                    v === undefined
+                    || v === null
+                    || v === ""
+                    || NOTE_KEYS.has(k)
+                    || IGNORED_OPTION_KEYS.has(k)
+                    || MODEL_IGNORED_OPTION_KEYS.has(k)
+                    || (COMMENTARY_ASIDE_KEYS.has(k) && typeof v === "string")
+                ) {
+                    continue;
+                }
+                bodyParts.push(`${k}: ${ctx.coerceBodyString(v)}`);
+            }
+        }
+        const body = bodyParts.length > 0 ? bodyParts.join("\n") : null;
+        return ctx.emitStatement({ op: "note", aside: ctx.resolveAside(unwrapped), target: null, lineMarker: null, body, position: pos });
     }
     return ctx.emitStatement({ op: "note", aside: defaultAside, target: null, lineMarker: null, body: toStringValue(first), position: pos });
 };
