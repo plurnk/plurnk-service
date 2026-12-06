@@ -1,5 +1,24 @@
 # @plurnk/plurnk-mimetypes
 
+## 3.2.1
+
+### Patch Changes
+
+- af9c5f0: Export browser-safe IEC storage formatters (`formatBytes`, `parseStorageSummary`,
+  `formatStorageStatusReport`, `formatStorageReclaimReport`), MCP resource URI
+  helpers (`buildMcpResourceUri`, `resourcePath`), and parameter-stripping MIME
+  taxonomy / media suffix helpers (`classifyMimetype`, `extensionForMimetype`,
+  `mimetypeForExtension`) from `@plurnk/plurnk-contracts`, export streaming
+  `AF_UNIX` `createUnixSocketFetch` from `@plurnk/plurnk-contracts/port`, and
+  align default `PLURNK_SCHEMES_HTTP_USER_AGENT` to
+  `"Plurnk/1.0 (+https://plurnk.xyz)"` (#1670).
+- Updated dependencies [4a0b9b4]
+- Updated dependencies [af9c5f0]
+- Updated dependencies [fafbd4d]
+- Updated dependencies [859fd44]
+  - @plurnk/plurnk-contracts@12.2.0
+  - @plurnk/plurnk-meta@4.3.0
+
 ## 3.2.0
 
 ### Minor Changes

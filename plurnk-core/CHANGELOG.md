@@ -1,5 +1,63 @@
 # @plurnk/plurnk-service
 
+## 11.2.0
+
+### Minor Changes
+
+- 4a0b9b4: Unwrap ACP JSON-RPC `RequestError.data` (`data.problem ?? data`) in
+  `Problems.fromError()`, emit causal `originMessageId` and `workspaceId` on live
+  and replayed `agent_message_chunk` `_meta.plurnk` updates, and exempt passive
+  `session.reference.read` lookups from resetting daemon `idleSince` (#1669).
+- fafbd4d: Expose authenticated read-only `GET /share` (`?format=sqlite|digest-tar` and
+  optional `?workspaceId=<id>` / `?workspace=<name>`, rejecting `format=sqlite`
+  with workspace scope) backed by worker-thread `VACUUM INTO` / digest `.tar.gz`
+  streaming (`packTarGzDirectory` / `extractTarGzStream` in
+  `@plurnk/plurnk-contracts/port`) with single-flight concurrency, `"http:share"`
+  quiescence protection, and disconnect scratch cleanup, and confine
+  `workspace.share` folder writes under `ProjectRootPolicy`, `FileCreationPolicy`,
+  and `StorageAccounting` write admission (#1666).
+- 859fd44: Add dial-time `createPublicLookup` DNS-rebinding protection, `HTTPS_ONLY`
+  scheme guards (`PLURNK_SCHEMES_HTTP_HTTPS_ONLY`, `PLURNK_MCP_HTTPS_ONLY`),
+  streaming response and WebSocket frame bounds
+  (`PLURNK_SCHEMES_HTTP_MAX_RESPONSE_BYTES`, `PLURNK_MCP_MAX_RESPONSE_BYTES`),
+  outbound HTTP/WS timeouts and concurrency caps
+  (`PLURNK_SCHEMES_HTTP_MAX_CONCURRENT`), `PLURNK_MCP_HOSTS`, and `ConfigPolicy`
+  host-confinement floors (#1668).
+
+### Patch Changes
+
+- af9c5f0: Export browser-safe IEC storage formatters (`formatBytes`, `parseStorageSummary`,
+  `formatStorageStatusReport`, `formatStorageReclaimReport`), MCP resource URI
+  helpers (`buildMcpResourceUri`, `resourcePath`), and parameter-stripping MIME
+  taxonomy / media suffix helpers (`classifyMimetype`, `extensionForMimetype`,
+  `mimetypeForExtension`) from `@plurnk/plurnk-contracts`, export streaming
+  `AF_UNIX` `createUnixSocketFetch` from `@plurnk/plurnk-contracts/port`, and
+  align default `PLURNK_SCHEMES_HTTP_USER_AGENT` to
+  `"Plurnk/1.0 (+https://plurnk.xyz)"` (#1670).
+- bacc0b6: Surface `(pass 'target' "message://<session>/<id>" when multiple are open)` on
+  `done` and `fail` summaries in `mcp:///plurnk.md` while keeping `done.json` and
+  `fail.json` `examples` targetless for single-message sessions (#1672).
+- b6cbd5f: Report `501 scheme-not-found` with `Registered schemes: ...` recovery when `edit`
+  targets an unregistered scheme and align `copy`/`move` unregistered-scheme
+  `detail` text on `Scheme '<name>' is not registered.` (#1664).
+- 83d8163: Ensure `service.storage.status`, `storage:///`, and `plurnk.storage` `status`
+  execute strictly read-only (`readOnly: true`), stop triggering emergency stream
+  segment trimming from `StorageAccounting.status()` on `pressure` or content
+  deletion, and scope workspace-quota emergency stream head-segment rotation to
+  the breached `workspaceId` so unrelated workspaces retain their stream history
+  (#1667).
+- Updated dependencies [4a0b9b4]
+- Updated dependencies [af9c5f0]
+- Updated dependencies [fafbd4d]
+- Updated dependencies [859fd44]
+- Updated dependencies [83d8163]
+  - @plurnk/plurnk-contracts@12.2.0
+  - @plurnk/plurnk-acp@5.3.0
+  - @plurnk/plurnk-mcp@5.5.0
+  - @plurnk/plurnk-mimetypes@3.2.1
+  - @plurnk/plurnk-schemes@4.0.1
+  - @plurnk/plurnk-meta@4.3.0
+
 ## 11.1.0
 
 ### Minor Changes
