@@ -145,6 +145,22 @@ export const BUILTIN_ACTIONS: Readonly<
             $ref: "https://schemas.plurnk.xyz/v0/ServiceStorageReclaimResult.json",
         },
     },
+    "service.usage.status": {
+        scope: "daemon",
+        inputSchema: {
+            type: "object",
+            additionalProperties: false,
+            properties: {
+                workspaceId: { type: "integer", minimum: 1 },
+                workspace: { type: "string" },
+                days: { type: "integer", minimum: 1, maximum: 366 },
+                timeZone: { type: "string", minLength: 1 },
+            },
+        },
+        outputSchema: {
+            $ref: "https://schemas.plurnk.xyz/v0/ServiceUsageStatus.json",
+        },
+    },
     "workspace.create": {
         scope: "daemon",
         inputSchema: {

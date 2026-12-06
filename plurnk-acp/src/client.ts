@@ -45,6 +45,7 @@ import type {
     ServiceQuiescence,
     ServiceStorageReclaimResult,
     ServiceStorageStatus,
+    ServiceUsageStatus,
     WorkspaceFileDeleteResult,
     WorkspaceFileMoveResult,
     WorkspaceFileReadResult,
@@ -356,6 +357,15 @@ export interface PlurnkActionMap {
     readonly "service.storage.reclaim": {
         readonly params: Readonly<Record<string, never>>;
         readonly result: ServiceStorageReclaimResult;
+    };
+    readonly "service.usage.status": {
+        readonly params: {
+            readonly workspaceId?: number;
+            readonly workspace?: string;
+            readonly days?: number;
+            readonly timeZone?: string;
+        };
+        readonly result: ServiceUsageStatus;
     };
     readonly "workspace.create": {
         readonly params: {
