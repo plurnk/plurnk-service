@@ -55,6 +55,7 @@ export const registerConfigAndCancelHandlers = (app: AgentApp, rt: AgentPeerRunt
         requestHandle,
         requestName,
         requestCanDelegateActor,
+        requestPassive,
         notifyPeerSession,
         broadcastSessionUpdate,
     } = rt.host;
@@ -159,6 +160,7 @@ export const registerConfigAndCancelHandlers = (app: AgentApp, rt: AgentPeerRunt
                     requestCanDelegateActor?.() ?? peer.canDelegateActor ?? false,
                     requestHandle?.() ?? peer.handle,
                     requestName?.() ?? peer.name,
+                    requestPassive?.() === true,
                 );
             } catch (err) {
                 throw toRequestError(err);

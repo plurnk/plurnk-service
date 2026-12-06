@@ -332,6 +332,8 @@ export interface ApplicationPort extends HttpHost {
     }): Promise<RollbackReport>;
     /** {§methods-workspace-create} Activate a cold workspace's Functionality without a turn; resolves when it is active. */
     activateWorkspace(args: { readonly workspaceId: number }): Promise<void>;
+    /** {§module-workspace-residency} Whether a workspace's Functionality is currently warm in memory. */
+    isWorkspaceResident?(workspaceId: number): boolean;
     workspacePreparationStatus(workspaceId: number): readonly FunctionalityPreparationActivity[];
     workspaceDerivationStatus(workspaceId: number): {
         readonly phase: "preparing" | "indexing" | "complete" | "failed";

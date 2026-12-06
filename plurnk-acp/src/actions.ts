@@ -38,6 +38,7 @@ export const handlePlurnkAction = async (
     canDelegateActor = false,
     handle?: string,
     name?: string,
+    passive = false,
 ): Promise<unknown> => {
     if (!isRecord(rawParams) || typeof rawParams.kind !== "string") {
         throw RequestError.invalidParams({ detail: "_plurnk/action requires a string 'kind'." });
@@ -177,7 +178,19 @@ export const handlePlurnkAction = async (
         return actionResult;
     }
 
-    const target = await resolveActionTarget(seam, rawParams, params);
+    const target = await resolveActionTarget(seam, rawParams, params, false);
+    if (
+        passive &&
+        (kind === "workspace.mcp.enable" || kind === "workspace.mcp.disable") &&
+        seam.isWorkspaceResident?.(target.workspaceId) === false
+    ) {
+        return {
+            status: 200,
+            family: "mcp",
+            alias: typeof actionParams.alias === "string" ? actionParams.alias : "",
+            resident: false,
+        };
+    }
     const targetSessionId =
         sessionHint ??
         (target.hasSession

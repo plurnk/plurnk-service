@@ -993,6 +993,11 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         release();
     }
 
+    // {§module-workspace-residency}
+    isWorkspaceResident(workspaceId: number): boolean {
+        return this.#residency.isActive(ClientInput.assertId("workspace.resident", "workspaceId", workspaceId));
+    }
+
     workspacePreparationStatus(workspaceId: number): readonly FunctionalityPreparationActivity[] {
         return this.#functionality.preparationStatus(
             ClientInput.assertId("workspace preparation", "workspaceId", workspaceId),
