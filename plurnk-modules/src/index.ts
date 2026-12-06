@@ -255,6 +255,8 @@ export interface ModuleQuiescence {
 }
 
 export interface StartedModule {
+    // {§module-contract} Optional live reload hook invoked when host/service configuration reloads.
+    reload?(): void | Promise<void>;
     // {§module-contract} Optional activity-plane blockers and earliest RFC 3339 wake timestamp.
     quiescence?(): ModuleQuiescence | Promise<ModuleQuiescence>;
     // {§module-shutdown-order} Producers settle before observers are released.
