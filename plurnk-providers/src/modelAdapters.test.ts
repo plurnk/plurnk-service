@@ -1,8 +1,21 @@
 import test, { mock } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { BedrockRuntimeClient } from "@aws-sdk/client-bedrock-runtime";
 import ModelProvider, { type ModelProviderConfig } from "./ModelProvider.ts";
-import { configuredProviderInfo, createProviderModel, formatModelReadinessCauses, providerCredentialSpecs, providerReadiness, routeReadiness } from "./modelAdapters.ts";
+import {
+    API_KEY_FILE_MAX_BYTES,
+    configuredProviderInfo,
+    createProviderModel,
+    formatModelReadinessCauses,
+    providerCredentialSpecs,
+    providerReadiness,
+    resolveCompatibleEndpoint,
+    routeReadiness,
+    validateProviderDeclarationsFromEnv,
+} from "./modelAdapters.ts";
 import { withProviderDefaults } from "./defaults.ts";
 import { resetEmittedWarnings } from "./warnings.ts";
 import { catalogProviderFromEnv } from "./catalogProvider.ts";
@@ -987,3 +1000,130 @@ for (const [knob, values] of [
     });
 }
 }
+
+test("{§model-fact-resolution} API_KEY_FILE matrix: cataloged, compatible, llama-server, mutual exclusion, and file validation (#1682)", (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "plurnk-api-key-file-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+    const validKeyPath = join(dir, "bearer.key");
+    writeFileSync(validKeyPath, "sk-file-token-123\r\n", { mode: 0o600 });
+
+    // 1. Cataloged providers (OpenAI-completions + Anthropic) read trimmed key from API_KEY_FILE
+    const deepseekEnv = { PLURNK_PROVIDERS_PROVIDER_DEEPSEEK_API_KEY_FILE: validKeyPath };
+    assert.deepEqual(providerReadiness("deepseek", deepseekEnv), { ready: true, causes: [] });
+    assert.deepEqual(providerCredentialSpecs("deepseek", deepseekEnv), {
+        credentialKeys: ["PLURNK_PROVIDERS_PROVIDER_DEEPSEEK_API_KEY_FILE"],
+        baseUrlKey: "PLURNK_PROVIDERS_PROVIDER_DEEPSEEK_BASE_URL",
+    });
+    const deepseekSdk = createProviderModel("deepseek", "deepseek-v4-flash", deepseekEnv);
+    assert.deepEqual(deepseekSdk?.compatible?.headers, { Authorization: "Bearer sk-file-token-123" });
+
+    const openAiSdk = createProviderModel("openai", "gpt-5", {
+        PLURNK_PROVIDERS_PROVIDER_OPENAI_API_KEY_FILE: validKeyPath,
+    });
+    assert.equal(openAiSdk?.providerModel?.apiKey, "sk-file-token-123");
+
+    const anthropicSdk = createProviderModel("anthropic", "claude-sonnet-4-6", {
+        PLURNK_PROVIDERS_PROVIDER_ANTHROPIC_API_KEY_FILE: validKeyPath,
+    });
+    assert.equal(anthropicSdk?.providerModel?.apiKey, "sk-file-token-123");
+
+    // 2. Custom openai-compatible & llama-server declarations + uncataloged openai/*
+    for (const adapter of ["openai-compatible", "llama-server"] as const) {
+        const customEnv = {
+            PLURNK_PROVIDERS_PROVIDER_LOCALBOX_ADAPTER: adapter,
+            PLURNK_PROVIDERS_PROVIDER_LOCALBOX_BASE_URL: "http://127.0.0.1:11435/v1",
+            PLURNK_PROVIDERS_PROVIDER_LOCALBOX_API_KEY_FILE: validKeyPath,
+        };
+        assert.deepEqual(providerReadiness("localbox", customEnv), { ready: true, causes: [] });
+        const sdk = createProviderModel("localbox", "qwen3-coder", customEnv);
+        assert.deepEqual(sdk?.compatible?.headers, { Authorization: "Bearer sk-file-token-123" });
+        const endpoint = resolveCompatibleEndpoint("localbox", customEnv);
+        assert.deepEqual(endpoint.headers, { Authorization: "Bearer sk-file-token-123" });
+    }
+    const uncatalogedOpenAi = resolveCompatibleEndpoint("openai", {
+        OPENAI_BASE_URL: "http://127.0.0.1:8080/v1",
+        OPENAI_API_KEY: "sk-ignored-ambient",
+        PLURNK_PROVIDERS_PROVIDER_OPENAI_API_KEY_FILE: validKeyPath,
+    });
+    assert.deepEqual(uncatalogedOpenAi.headers, { Authorization: "Bearer sk-file-token-123" });
+
+    // 3. Mutual exclusion with API_KEY_ENV
+    assert.throws(
+        () => providerReadiness("deepseek", {
+            PLURNK_PROVIDERS_PROVIDER_DEEPSEEK_API_KEY_ENV: "DEEPSEEK_API_KEY",
+            PLURNK_PROVIDERS_PROVIDER_DEEPSEEK_API_KEY_FILE: validKeyPath,
+        }),
+        /mutually exclusive/,
+    );
+
+    // 4. Relative path rejected
+    assert.throws(
+        () => providerReadiness("deepseek", {
+            PLURNK_PROVIDERS_PROVIDER_DEEPSEEK_API_KEY_FILE: "relative/bearer.key",
+        }),
+        /must be an absolute file path/,
+    );
+
+    // 5. Missing and empty files report ready: false in providerReadiness and fail construction & offline validation
+    const missingPath = join(dir, "missing.key");
+    assert.deepEqual(
+        providerReadiness("deepseek", { PLURNK_PROVIDERS_PROVIDER_DEEPSEEK_API_KEY_FILE: missingPath }),
+        {
+            ready: false,
+            causes: [{ kind: "credential", alternatives: [["PLURNK_PROVIDERS_PROVIDER_DEEPSEEK_API_KEY_FILE"]] }],
+        },
+    );
+    assert.throws(
+        () => createProviderModel("deepseek", "deepseek-v4-flash", {
+            PLURNK_PROVIDERS_PROVIDER_DEEPSEEK_API_KEY_FILE: missingPath,
+        }),
+        /file does not exist/,
+    );
+    assert.throws(
+        () => validateProviderDeclarationsFromEnv({
+            PLURNK_PROVIDERS_PROVIDER_DEEPSEEK_API_KEY_FILE: missingPath,
+        }),
+        /file does not exist/,
+    );
+
+    const emptyPath = join(dir, "empty.key");
+    writeFileSync(emptyPath, "\r\n");
+    assert.deepEqual(
+        providerReadiness("deepseek", { PLURNK_PROVIDERS_PROVIDER_DEEPSEEK_API_KEY_FILE: emptyPath }),
+        {
+            ready: false,
+            causes: [{ kind: "credential", alternatives: [["PLURNK_PROVIDERS_PROVIDER_DEEPSEEK_API_KEY_FILE"]] }],
+        },
+    );
+    assert.throws(
+        () => validateProviderDeclarationsFromEnv({
+            PLURNK_PROVIDERS_PROVIDER_DEEPSEEK_API_KEY_FILE: emptyPath,
+        }),
+        /must be non-empty/,
+    );
+
+    // 6. Directory, oversized (> 64 KiB), and invalid UTF-8 / NUL-byte files fail fast
+    const subDir = join(dir, "adir");
+    mkdirSync(subDir);
+    assert.throws(
+        () => providerReadiness("deepseek", { PLURNK_PROVIDERS_PROVIDER_DEEPSEEK_API_KEY_FILE: subDir }),
+        /must reference a regular file/,
+    );
+
+    const oversizedPath = join(dir, "oversized.key");
+    writeFileSync(oversizedPath, "x".repeat(API_KEY_FILE_MAX_BYTES + 1));
+    assert.throws(
+        () => providerReadiness("deepseek", { PLURNK_PROVIDERS_PROVIDER_DEEPSEEK_API_KEY_FILE: oversizedPath }),
+        /exceeds the 65536-byte limit/,
+    );
+
+    const invalidUtf8Path = join(dir, "invalid-utf8.key");
+    writeFileSync(invalidUtf8Path, Buffer.from([0xff, 0xfe, 0xfd]));
+    assert.throws(
+        () => providerReadiness("deepseek", { PLURNK_PROVIDERS_PROVIDER_DEEPSEEK_API_KEY_FILE: invalidUtf8Path }),
+        /must be valid UTF-8 text/,
+    );
+
+    validateProviderDeclarationsFromEnv(deepseekEnv);
+});

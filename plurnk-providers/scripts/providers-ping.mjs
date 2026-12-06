@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 import { benchmarksRoot } from "../../scripts/lib/benchmarks-root.mjs";
+import { readFileSync } from "node:fs";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -38,6 +39,8 @@ const SENSITIVE_NAME = /(?:^|_)(?:API_KEY|TOKEN|SECRET|ACCESS_KEY|PASSWORD|CREDE
 const envPrefix = (provider) => provider.replaceAll(/[^a-zA-Z0-9]/g, "_").toUpperCase();
 
 const configuredCredentialNames = (provider, env, catalog) => {
+    const fileKey = `PLURNK_PROVIDERS_PROVIDER_${envPrefix(provider)}_API_KEY_FILE`;
+    if (typeof env[fileKey] === "string" && env[fileKey].length > 0) return [fileKey];
     const configured = env[`PLURNK_PROVIDERS_PROVIDER_${envPrefix(provider)}_API_KEY_ENV`];
     const names = configured === undefined || configured.length === 0
         ? catalog?.env ?? []
@@ -55,7 +58,15 @@ const providerDescriptor = (provider, env) => {
 
 const hasCredential = (names, env) => names.some((name) => {
     const value = env[name];
-    return value !== undefined && value.length > 0;
+    if (value === undefined || value.length === 0) return false;
+    if (name.endsWith("_API_KEY_FILE")) {
+        try {
+            return readFileSync(value.trim(), "utf8").replace(/\r?\n$/u, "").length > 0;
+        } catch {
+            return false;
+        }
+    }
+    return true;
 });
 
 const routeScore = ({ provider, model }) => {
@@ -161,14 +172,27 @@ export const sensitiveValuesFromEnv = (env) => {
     for (const provider of Object.values(providerCatalogSnapshot())) {
         for (const name of provider.env) names.add(name);
     }
+    const fileSecrets = [];
     for (const [name, value] of Object.entries(env)) {
-        if (!name.startsWith("PLURNK_PROVIDERS_PROVIDER_") || !name.endsWith("_API_KEY_ENV")) continue;
-        for (const declared of value?.split(",") ?? []) names.add(declared.trim());
+        if (name.startsWith("PLURNK_PROVIDERS_PROVIDER_") && name.endsWith("_API_KEY_ENV")) {
+            for (const declared of value?.split(",") ?? []) names.add(declared.trim());
+        } else if (name.startsWith("PLURNK_PROVIDERS_PROVIDER_") && name.endsWith("_API_KEY_FILE") && typeof value === "string" && value.trim().length > 0) {
+            names.add(name);
+            try {
+                const secret = readFileSync(value.trim(), "utf8").replace(/\r?\n$/u, "");
+                if (secret.length >= 4) fileSecrets.push(secret);
+            } catch {
+                // Unreadable or absent file has no secret value to redact.
+            }
+        }
     }
-    return [...names].flatMap((name) => {
-        const value = env[name];
-        return value === undefined || value.length < 4 ? [] : [value];
-    });
+    return [
+        ...[...names].flatMap((name) => {
+            const value = env[name];
+            return value === undefined || value.length < 4 ? [] : [value];
+        }),
+        ...fileSecrets,
+    ];
 };
 
 const safeSegment = (value) => value.replaceAll(/[^a-zA-Z0-9._-]+/g, "-") || "provider";

@@ -1,6 +1,8 @@
+import { readFileSync, statSync } from "node:fs";
+import { isAbsolute } from "node:path";
 import { isProviderCredentialName, lookupProvider, providerCatalogSnapshot, resolveModel, type ProviderInfo } from "@plurnk/plurnk-models";
 import type { ProviderSpec } from "@plurnk/plurnk-aliases";
-import { Validator, type ModelReadiness, type ModelReadinessCause } from "@plurnk/plurnk-contracts";
+import { errnoCode, Validator, type ModelReadiness, type ModelReadinessCause } from "@plurnk/plurnk-contracts";
 import { providerCostNormalizer } from "./accounting.ts";
 import { scopeEnvToAlias } from "./env.ts";
 import { providerSetting, providerEnvPrefix as envPrefix } from "./provider-env.ts";
@@ -59,18 +61,136 @@ const openRouterAttributionHeaders = (provider: string, env: NodeJS.ProcessEnv):
     };
 };
 
+export const API_KEY_FILE_MAX_BYTES = 65_536;
+
+const PROVIDER_CREDENTIAL_KEY_PATTERN = /^PLURNK_PROVIDERS_PROVIDER_([A-Z0-9_]+)_API_KEY_(?:ENV|FILE)$/u;
+
+const keyDeclarationError = (key: string, message: string): Error & { readonly key: string } =>
+    Object.assign(new Error(message), { key });
+
 // {§model-fact-resolution} — one credential declaration holds exactly one
 // name. An ordered fallback list would paper over an operator/catalog naming
 // mismatch; that mismatch belongs at its owning boundary instead.
-const singleCredentialName = (provider: string, value: string): string => {
+const singleCredentialName = (provider: string, value: string, keyName = `PLURNK_PROVIDERS_PROVIDER_${envPrefix(provider)}_API_KEY_ENV`): string => {
     const name = value.trim();
-    if (name.length === 0) throw new Error(`${provider} provider: API_KEY_ENV must name one environment variable.`);
+    if (name.length === 0) throw keyDeclarationError(keyName, `${provider} provider: API_KEY_ENV must name one environment variable.`);
     if (name.includes(",")) {
-        throw new Error(
+        throw keyDeclarationError(
+            keyName,
             `${provider} provider: API_KEY_ENV holds one exact name, never an ordered fallback; reconcile the operator environment with the Models.dev contract instead.`,
         );
     }
     return name;
+};
+
+type ConfiguredCredentialSource =
+    | { readonly kind: "none" }
+    | { readonly kind: "env"; readonly envKey: string; readonly varName: string }
+    | { readonly kind: "file"; readonly fileKey: string; readonly filePath: string };
+
+const configuredCredentialSource = (
+    provider: string,
+    env: NodeJS.ProcessEnv,
+): ConfiguredCredentialSource => {
+    const prefix = `PLURNK_PROVIDERS_PROVIDER_${envPrefix(provider)}`;
+    const envKey = `${prefix}_API_KEY_ENV`;
+    const fileKey = `${prefix}_API_KEY_FILE`;
+    const rawEnv = env[envKey];
+    const rawFile = env[fileKey];
+    const hasEnv = rawEnv !== undefined && rawEnv.length > 0;
+    const hasFile = rawFile !== undefined && rawFile.length > 0;
+    if (hasEnv && hasFile) {
+        throw keyDeclarationError(
+            fileKey,
+            `${provider} provider: ${envKey} and ${fileKey} are mutually exclusive; declare one credential source.`,
+        );
+    }
+    if (hasEnv) {
+        return { kind: "env", envKey, varName: singleCredentialName(provider, rawEnv, envKey) };
+    }
+    if (hasFile) {
+        const filePath = rawFile.trim();
+        if (filePath.length === 0 || !isAbsolute(filePath)) {
+            throw keyDeclarationError(fileKey, `${provider} provider: ${fileKey} must be an absolute file path.`);
+        }
+        return { kind: "file", fileKey, filePath };
+    }
+    return { kind: "none" };
+};
+
+const inspectApiKeyFile = (
+    provider: string,
+    fileKey: string,
+    filePath: string,
+): { readonly ok: true; readonly secret: string } | { readonly ok: false; readonly message: string } => {
+    let st;
+    try {
+        st = statSync(filePath);
+    } catch (cause) {
+        const code = errnoCode(cause);
+        return {
+            ok: false,
+            message: code === "ENOENT"
+                ? `${provider} provider: ${fileKey} file does not exist.`
+                : `${provider} provider: ${fileKey} file is not readable (${code ?? "EIO"}).`,
+        };
+    }
+    if (!st.isFile()) {
+        throw keyDeclarationError(fileKey, `${provider} provider: ${fileKey} must reference a regular file.`);
+    }
+    if (st.size > API_KEY_FILE_MAX_BYTES) {
+        throw keyDeclarationError(fileKey, `${provider} provider: ${fileKey} exceeds the ${API_KEY_FILE_MAX_BYTES}-byte limit.`);
+    }
+    let bytes: Buffer;
+    try {
+        bytes = readFileSync(filePath);
+    } catch (cause) {
+        return {
+            ok: false,
+            message: `${provider} provider: ${fileKey} file is not readable (${errnoCode(cause) ?? "EIO"}).`,
+        };
+    }
+    if (bytes.byteLength > API_KEY_FILE_MAX_BYTES) {
+        throw keyDeclarationError(fileKey, `${provider} provider: ${fileKey} exceeds the ${API_KEY_FILE_MAX_BYTES}-byte limit.`);
+    }
+    let decoded: string;
+    try {
+        decoded = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    } catch {
+        throw keyDeclarationError(fileKey, `${provider} provider: ${fileKey} must be valid UTF-8 text.`);
+    }
+    if (decoded.includes("\0")) {
+        throw keyDeclarationError(fileKey, `${provider} provider: ${fileKey} must not contain NUL bytes.`);
+    }
+    const secret = decoded.replace(/\r?\n$/u, "");
+    if (secret.length === 0) {
+        return { ok: false, message: `${provider} provider: ${fileKey} must be non-empty.` };
+    }
+    return { ok: true, secret };
+};
+
+const requireApiKeyFile = (provider: string, fileKey: string, filePath: string): string => {
+    const inspected = inspectApiKeyFile(provider, fileKey, filePath);
+    if (!inspected.ok) throw keyDeclarationError(fileKey, inspected.message);
+    return inspected.secret;
+};
+
+// {§model-fact-resolution} Offline validation of all configured provider credential-source declarations.
+export const validateProviderDeclarationsFromEnv = (env: NodeJS.ProcessEnv): void => {
+    const seen = new Set<string>();
+    for (const [key, value] of Object.entries(env)) {
+        if (value === undefined || value.length === 0) continue;
+        const match = PROVIDER_CREDENTIAL_KEY_PATTERN.exec(key);
+        if (match === null) continue;
+        const prefix = match[1];
+        if (seen.has(prefix)) continue;
+        seen.add(prefix);
+        const provider = prefix.toLowerCase();
+        const source = configuredCredentialSource(provider, env);
+        if (source.kind === "file") {
+            requireApiKeyFile(provider, source.fileKey, source.filePath);
+        }
+    }
 };
 
 export const configuredProviderInfo = (
@@ -80,10 +200,12 @@ export const configuredProviderInfo = (
     const prefix = `PLURNK_PROVIDERS_PROVIDER_${envPrefix(provider)}`;
     const adapter = env[`${prefix}_ADAPTER`];
     if (adapter === undefined || adapter.length === 0) return null;
-    const declared = env[`${prefix}_API_KEY_ENV`];
-    const keyNames = declared === undefined
-        ? []
-        : [singleCredentialName(provider, declared)];
+    const source = configuredCredentialSource(provider, env);
+    const keyNames = source.kind === "env"
+        ? [source.varName]
+        : source.kind === "file"
+            ? [source.fileKey]
+            : [];
     const api = env[`${prefix}_BASE_URL`];
     return {
         id: provider,
@@ -112,10 +234,10 @@ const configuredKeyNames = (
     env: NodeJS.ProcessEnv,
     catalog: ProviderInfo,
 ): readonly string[] => {
-    const configured = env[`PLURNK_PROVIDERS_PROVIDER_${envPrefix(provider)}_API_KEY_ENV`];
-    return configured === undefined || configured.length === 0
-        ? catalog.env
-        : [singleCredentialName(provider, configured)];
+    const source = configuredCredentialSource(provider, env);
+    if (source.kind === "env") return [source.varName];
+    if (source.kind === "file") return [source.fileKey];
+    return catalog.env;
 };
 
 const credentialCandidates = (
@@ -123,9 +245,11 @@ const credentialCandidates = (
     env: NodeJS.ProcessEnv,
     catalog: ProviderInfo,
 ): readonly string[] => {
-    const names = configuredKeyNames(provider, env, catalog);
-    const credentials = names.filter(isProviderCredentialName);
-    return credentials.length > 0 ? credentials : names;
+    const source = configuredCredentialSource(provider, env);
+    if (source.kind === "env") return [source.varName];
+    if (source.kind === "file") return [source.fileKey];
+    const credentials = catalog.env.filter(isProviderCredentialName);
+    return credentials.length > 0 ? credentials : catalog.env;
 };
 
 const configuredBaseUrl = (
@@ -161,12 +285,27 @@ const missingCause = (
 });
 
 const bedrockReadinessCauses = (
+    provider: string,
     env: NodeJS.ProcessEnv,
     hasExplicitBaseUrl: boolean,
 ): ModelReadinessCause[] => {
+    const source = configuredCredentialSource(provider, env);
+    const region = isSet(env, "AWS_REGION") || isSet(env, "AWS_DEFAULT_REGION");
+    if (source.kind === "file") {
+        const inspected = inspectApiKeyFile(provider, source.fileKey, source.filePath);
+        if (!inspected.ok) return [missingCause("credential", [[source.fileKey]])];
+        return hasExplicitBaseUrl || region
+            ? []
+            : [missingCause("configuration", [["AWS_REGION"], ["AWS_DEFAULT_REGION"]])];
+    }
+    if (source.kind === "env") {
+        if (!isSet(env, source.varName)) return [missingCause("credential", [[source.varName]])];
+        return hasExplicitBaseUrl || region
+            ? []
+            : [missingCause("configuration", [["AWS_REGION"], ["AWS_DEFAULT_REGION"]])];
+    }
     const bearer = isSet(env, "AWS_BEARER_TOKEN_BEDROCK");
     const sigv4 = isSet(env, "AWS_ACCESS_KEY_ID") && isSet(env, "AWS_SECRET_ACCESS_KEY");
-    const region = isSet(env, "AWS_REGION") || isSet(env, "AWS_DEFAULT_REGION");
     if (bearer) {
         return hasExplicitBaseUrl || region
             ? []
@@ -195,10 +334,13 @@ const vertexReadinessCauses = (
     provider: string,
     env: NodeJS.ProcessEnv,
 ): ModelReadinessCause[] => {
-    const configured = env[`PLURNK_PROVIDERS_PROVIDER_${envPrefix(provider)}_API_KEY_ENV`];
-    if (configured !== undefined && configured.length > 0) {
-        const keyName = singleCredentialName(provider, configured);
-        return isSet(env, keyName) ? [] : [missingCause("credential", [[keyName]])];
+    const source = configuredCredentialSource(provider, env);
+    if (source.kind === "file") {
+        const inspected = inspectApiKeyFile(provider, source.fileKey, source.filePath);
+        return inspected.ok ? [] : [missingCause("credential", [[source.fileKey]])];
+    }
+    if (source.kind === "env") {
+        return isSet(env, source.varName) ? [] : [missingCause("credential", [[source.varName]])];
     }
     if (isSet(env, "GOOGLE_CLOUD_API_KEY")) return [];
     const adc = isSet(env, "GOOGLE_APPLICATION_CREDENTIALS");
@@ -231,17 +373,22 @@ export const providerCredentialSpecs = (
     const baseUrlKey = provider === "openai" && env.PLURNK_PROVIDERS_PROVIDER_OPENAI_BASE_URL === undefined
         ? "OPENAI_BASE_URL"
         : `PLURNK_PROVIDERS_PROVIDER_${prefix}_BASE_URL`;
+    const source = configuredCredentialSource(provider, env);
+    if (source.kind === "file") {
+        return { credentialKeys: [source.fileKey], baseUrlKey };
+    }
     if (catalog.adapter === "amazon-bedrock") {
         return {
-            credentialKeys: ["AWS_BEARER_TOKEN_BEDROCK", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_REGION"],
+            credentialKeys: source.kind === "env"
+                ? [source.varName, "AWS_REGION"]
+                : ["AWS_BEARER_TOKEN_BEDROCK", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_REGION"],
             baseUrlKey,
         };
     }
     if (catalog.adapter === "google-vertex") {
-        const configured = env[`PLURNK_PROVIDERS_PROVIDER_${prefix}_API_KEY_ENV`];
         return {
-            credentialKeys: configured !== undefined && configured.length > 0
-                ? [singleCredentialName(provider, configured)]
+            credentialKeys: source.kind === "env"
+                ? [source.varName]
                 : ["GOOGLE_CLOUD_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_VERTEX_PROJECT", "GOOGLE_VERTEX_LOCATION"],
             baseUrlKey,
         };
@@ -254,7 +401,7 @@ export const providerCredentialSpecs = (
 };
 
 // Local evidence only: this shares the exact environment and endpoint rules
-// used by createProviderModel, but never probes a provider or validates a secret.
+// used by createProviderModel, but never probes a provider or exposes secret bytes.
 export const providerReadiness = (
     provider: string,
     env: NodeJS.ProcessEnv,
@@ -270,18 +417,26 @@ export const providerReadiness = (
         : [missingCause("configuration", [missingCoordinates])];
 
     if (catalog.adapter === "amazon-bedrock") {
-        causes.push(...bedrockReadinessCauses(env, rawUrl !== undefined));
+        causes.push(...bedrockReadinessCauses(provider, env, rawUrl !== undefined));
     } else if (catalog.adapter === "google-vertex") {
         causes.push(...vertexReadinessCauses(provider, env));
     } else {
-        const candidates = credentialCandidates(provider, env, catalog);
-        const credentialRequired = !isCompatibleAdapter(catalog.adapter) || candidates.length > 0;
-        if (credentialRequired && candidates.length === 0) {
-            causes.push(missingCause("configuration", [[
-                `PLURNK_PROVIDERS_PROVIDER_${envPrefix(provider)}_API_KEY_ENV`,
-            ]]));
-        } else if (credentialRequired && firstSet(env, candidates) === undefined) {
-            causes.push(missingCause("credential", candidates.map((name) => [name])));
+        const source = configuredCredentialSource(provider, env);
+        if (source.kind === "file") {
+            const inspected = inspectApiKeyFile(provider, source.fileKey, source.filePath);
+            if (!inspected.ok) {
+                causes.push(missingCause("credential", [[source.fileKey]]));
+            }
+        } else {
+            const candidates = credentialCandidates(provider, env, catalog);
+            const credentialRequired = !isCompatibleAdapter(catalog.adapter) || candidates.length > 0;
+            if (credentialRequired && candidates.length === 0) {
+                causes.push(missingCause("configuration", [[
+                    `PLURNK_PROVIDERS_PROVIDER_${envPrefix(provider)}_API_KEY_ENV`,
+                ]]));
+            } else if (credentialRequired && firstSet(env, candidates) === undefined) {
+                causes.push(missingCause("credential", candidates.map((name) => [name])));
+            }
         }
         if (isCompatibleAdapter(catalog.adapter) && rawUrl === undefined) {
             const prefix = envPrefix(provider);
@@ -315,6 +470,10 @@ const assertProviderReady = (
     env: NodeJS.ProcessEnv,
     baseUrlOverride?: string,
 ): void => {
+    const source = configuredCredentialSource(provider, env);
+    if (source.kind === "file") {
+        requireApiKeyFile(provider, source.fileKey, source.filePath);
+    }
     const readiness = providerReadiness(provider, env, baseUrlOverride);
     if (readiness === null || readiness.ready) return;
     throw new Error(`${provider} provider: ${formatModelReadinessCauses(readiness)} must be set`);
@@ -348,6 +507,10 @@ const requireApiKey = (
     env: NodeJS.ProcessEnv,
     catalog: ProviderInfo,
 ): string => {
+    const source = configuredCredentialSource(provider, env);
+    if (source.kind === "file") {
+        return requireApiKeyFile(provider, source.fileKey, source.filePath);
+    }
     // {§model-fact-resolution} — a catalog `env` list mixes credentials with
     // non-secret coordinates; the credential is the credential-named one.
     const candidates = credentialCandidates(provider, env, catalog);
@@ -389,13 +552,14 @@ export const resolveCompatibleEndpoint = (
             throw new Error("openai provider: OPENAI_BASE_URL or OPENAI_API_BASE must be set");
         }
         const expanded = expandEnv(rawUrl, env, "openai");
-        const declaredKeyEnv = env.PLURNK_PROVIDERS_PROVIDER_OPENAI_API_KEY_ENV;
+        const source = configuredCredentialSource("openai", env);
         let apiKey: string | undefined;
-        if (declaredKeyEnv !== undefined && declaredKeyEnv.length > 0) {
-            const keyName = singleCredentialName("openai", declaredKeyEnv);
-            apiKey = env[keyName];
+        if (source.kind === "file") {
+            apiKey = requireApiKeyFile("openai", source.fileKey, source.filePath);
+        } else if (source.kind === "env") {
+            apiKey = env[source.varName];
             if (apiKey === undefined || apiKey.length === 0) {
-                throw new Error(`openai provider: ${keyName} must be set`);
+                throw new Error(`openai provider: ${source.varName} must be set`);
             }
         } else {
             apiKey = env.OPENAI_API_KEY;
@@ -657,8 +821,8 @@ const modelFromAdapter = (
                 catalog,
             };
         case "google-vertex": {
-            const configured = env[`PLURNK_PROVIDERS_PROVIDER_${envPrefix(provider)}_API_KEY_ENV`];
-            const apiKey = configured !== undefined && configured.length > 0
+            const source = configuredCredentialSource(provider, env);
+            const apiKey = source.kind !== "none"
                 ? requireApiKey(provider, env, catalog)
                 : (isSet(env, "GOOGLE_CLOUD_API_KEY") ? env.GOOGLE_CLOUD_API_KEY : undefined);
             return {
@@ -701,6 +865,10 @@ const modelFromAdapter = (
             };
         case "amazon-bedrock": {
             const region = env.AWS_REGION ?? env.AWS_DEFAULT_REGION ?? "us-east-1";
+            const source = configuredCredentialSource(provider, env);
+            const bearerToken = source.kind !== "none"
+                ? requireApiKey(provider, env, catalog)
+                : env.AWS_BEARER_TOKEN_BEDROCK;
             return {
                 providerModel: {
                     id: model,
@@ -713,7 +881,7 @@ const modelFromAdapter = (
                     cost: ZERO_COST,
                     contextWindow: 200_000,
                     maxTokens: 16_384,
-                    ...(env.AWS_BEARER_TOKEN_BEDROCK ? { apiKey: env.AWS_BEARER_TOKEN_BEDROCK } : {}),
+                    ...(bearerToken ? { apiKey: bearerToken } : {}),
                     env: { ...env },
                 },
                 ...(model.includes("anthropic")
