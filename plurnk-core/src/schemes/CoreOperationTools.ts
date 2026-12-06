@@ -287,7 +287,7 @@ const CORE_OPERATION_SPECS: readonly CoreOperationToolSpec[] = [
     {
         op: "done",
         target: "done",
-        summary: "Deliver the final response to resolve an Open Message.",
+        summary: "Deliver the final response to resolve an Open Message (pass `target` \"message://<session>/<id>\" when multiple are open).",
         inputSchema: {
             type: "object",
             additionalProperties: false,
@@ -306,7 +306,7 @@ const CORE_OPERATION_SPECS: readonly CoreOperationToolSpec[] = [
     {
         op: "fail",
         target: "fail",
-        summary: "Resolve an Open Message as failed.",
+        summary: "Resolve an Open Message as failed (pass `target` \"message://<session>/<id>\" when multiple are open).",
         inputSchema: {
             type: "object",
             additionalProperties: false,
