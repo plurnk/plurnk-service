@@ -496,6 +496,8 @@ for (const built of [false, true]) {
             assert.equal(outcome.ok, true, JSON.stringify(outcome));
             return outcome.result;
         };
+        const created = await action("workspace.create", { name: "file-configuration", projectRoot: fx.cwd });
+        assert.ok(created !== undefined);
         const listed = await action("workspace.mcp.list") as unknown as FunctionalityListResult;
         assert.equal(listed.definitions[0]?.alias, "fixture");
         assert.equal(listed.definitions[0]?.state, "dormant");

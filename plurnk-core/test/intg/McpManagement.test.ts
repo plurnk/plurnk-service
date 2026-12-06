@@ -132,7 +132,12 @@ const setup = async (
             });
         });
     };
+    const createdWorkspaces = new Set<string>();
     const action = async (workspace: string, kind: string, params: Record<string, unknown> = {}): Promise<ActionResult> => {
+        if (!createdWorkspaces.has(workspace) && kind !== "workspace.create") {
+            createdWorkspaces.add(workspace);
+            await post(workspace, { kind: "workspace.create", name: workspace, projectRoot: null });
+        }
         const events = await post(workspace, { kind, ...params });
         // {§acp-plurnk-metadata} A JSON-RPC _plurnk/action response carries result or error.data.problem.
         const terminal = events.find((event) => "result" in event || "error" in event) as {
