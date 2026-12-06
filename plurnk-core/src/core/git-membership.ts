@@ -565,7 +565,9 @@ export default class GitMembership {
             }
         }
         const included = [...new Set([...defined, ...admitted])]; // {§membership-auto-add}
-        return { root, gitMembers, included, exactIncluded, masked, excludeGlobs, scans, refusedFilter };
+        const includedSet = new Set(included);
+        const unincludedMasked = [...new Set(masked)].filter((pathname) => !includedSet.has(pathname));
+        return { root, gitMembers, included, exactIncluded, masked: unincludedMasked, excludeGlobs, scans, refusedFilter };
     }
 
     static async #scanInstructionFiles(root: string, signal: AbortSignal | undefined): Promise<string[]> {
