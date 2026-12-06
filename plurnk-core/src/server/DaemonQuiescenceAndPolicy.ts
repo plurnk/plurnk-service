@@ -15,7 +15,7 @@ import {
 } from "@plurnk/plurnk-contracts";
 import { ConfigurationError, Knob } from "@plurnk/plurnk-meta";
 import type { Mimetypes } from "@plurnk/plurnk-mimetypes/runtime";
-import { validateAttributionHeadersFromEnv } from "@plurnk/plurnk-providers";
+import { validateAttributionHeadersFromEnv, validateProviderDeclarationsFromEnv } from "@plurnk/plurnk-providers";
 import ConfigPolicy from "../core/ConfigPolicy.ts";
 import type { Db } from "../core/Db.ts";
 import type Engine from "../core/Engine.ts";
@@ -61,6 +61,18 @@ export const validateIdleConfiguration = (): void => {
     idleScheduleHorizonSeconds();
 };
 
+const validateProviderCredentials = (env: NodeJS.ProcessEnv = process.env): void => {
+    try {
+        validateProviderDeclarationsFromEnv(env);
+    } catch (cause) {
+        if (cause instanceof ConfigurationError) throw cause;
+        const key = cause instanceof Error && "key" in cause && typeof cause.key === "string"
+            ? cause.key
+            : "PLURNK_PROVIDERS_PROVIDER";
+        throw new ConfigurationError(key, cause instanceof Error ? cause.message : String(cause));
+    }
+};
+
 export const validateDaemonConfiguration = (): void => {
     ConfigPolicy.validateAllowlist(process.env);
     ProjectRootPolicy.parse();
@@ -79,6 +91,7 @@ export const validateDaemonConfiguration = (): void => {
     NotificationsEndpoint.bufferSize();
     validateIdleConfiguration();
     validateAttributionHeadersFromEnv(process.env);
+    validateProviderCredentials(process.env);
 };
 
 export const validateWorkspaceConfiguration = (): void => {
@@ -114,6 +127,7 @@ export const captureReloadableConfiguration = (
         serviceMembers();
     });
     configuration.captureSync("provider-attribution", () => validateAttributionHeadersFromEnv(process.env));
+    configuration.captureSync("provider-credentials", () => validateProviderCredentials(process.env));
 };
 
 export const captureStartupConfiguration = async (

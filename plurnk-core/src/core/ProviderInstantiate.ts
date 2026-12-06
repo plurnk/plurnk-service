@@ -130,9 +130,11 @@ export default class ProviderInstantiate {
         const scoped = ProviderInstantiate.#scopedEnv(route, env, effort);
         const providerPrefix = route.provider.replaceAll(/[^a-zA-Z0-9]/g, "_").toUpperCase();
         const providerAttributionKey = `PLURNK_PROVIDERS_PROVIDER_${providerPrefix}_ATTRIBUTION_HEADERS`;
+        const providerKeyFileKey = `PLURNK_PROVIDERS_PROVIDER_${providerPrefix}_API_KEY_FILE`;
         const tuning = [
             ...PROVIDERS_KNOBS.map((name) => [name, scoped[name] ?? ""]),
             [providerAttributionKey, scoped[providerAttributionKey] ?? ""],
+            [providerKeyFileKey, scoped[providerKeyFileKey] ?? ""],
         ];
         return `${ProviderInstantiate.#identityKey(route)}|${JSON.stringify(tuning)}`;
     }

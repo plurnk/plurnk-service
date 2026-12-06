@@ -172,17 +172,18 @@ export default class ConfigService {
         return this.#activeServiceKeys;
     }
 
-    // Apply persisted service entries during Daemon.start().
-    async hydrate(): Promise<void> {
+    // Apply persisted service entries during Daemon.start() and reload.
+    async hydrate(options: { readonly notify?: boolean } = {}): Promise<void> {
         const entries = await this.loadServiceEntries();
         this.#activeServiceKeys.clear();
         for (const key of entries.keys()) this.#activeServiceKeys.add(key);
         if (this.#bridge !== null) {
             this.#bridge.setServiceEntries(entries);
-            await this.#onServiceConfigChanged();
+            if (options.notify !== false) await this.#onServiceConfigChanged();
             return;
         }
         this.#applyStandalone(entries);
+        if (options.notify !== false) await this.#onServiceConfigChanged();
     }
 
     // Restore process.env baseline when a standalone daemon (without an external cascade) stops.
@@ -319,13 +320,14 @@ export default class ConfigService {
         const origin = entry?.origin === "default" || entry?.origin === "host" || entry?.origin === "service"
             ? entry.origin
             : undefined;
+        const isHostPathMetadata = key.startsWith("PLURNK_PROVIDERS_PROVIDER_") && key.endsWith("_API_KEY_FILE");
         return {
             key,
             secret,
             configured,
             ...(configured && origin !== undefined ? { origin } : {}),
-            ...(configured && entry !== null ? { source: entry.source } : {}),
-            ...(configured && entry !== null ? { value: entry.value } : {}),
+            ...(configured && entry !== null && !isHostPathMetadata ? { source: entry.source } : {}),
+            ...(configured && entry !== null && !isHostPathMetadata ? { value: entry.value } : {}),
             editable,
         };
     }

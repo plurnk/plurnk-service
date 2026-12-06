@@ -46,6 +46,7 @@ export const isolateServiceEndpointCredentials = (
         ...ExecEnv.providerCredentialNames(hostEnv),
         ...ExecEnv.providerCredentialNames(env),
         ...(specs?.credentialKeys ?? []),
+        `PLURNK_PROVIDERS_PROVIDER_${providerPrefix}_API_KEY_FILE`,
     ]);
     for (const credKey of knownCreds) {
         if (!serviceOwnedKeys.has(credKey)) {

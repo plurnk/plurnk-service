@@ -89,7 +89,7 @@ export default class DaemonModules {
         }
         this.#claimMounts();
         for (const { module } of this.#modules) {
-            if (module.stop !== undefined || module.close !== undefined || module.quiescence !== undefined) {
+            if (module.reload !== undefined || module.stop !== undefined || module.close !== undefined || module.quiescence !== undefined) {
                 this.#lifetimes.push(module);
             }
             await module.setup?.(seam);
@@ -274,6 +274,19 @@ export default class DaemonModules {
             return await registration.handler(params, context);
         } finally {
             releaseCapabilities?.();
+        }
+    }
+
+    // {§module-contract} — notify started modules of an explicit configuration reload before
+    // `config/changed` is broadcast to Watch subscribers.
+    async reload(): Promise<void> {
+        const results = await Promise.allSettled(
+            this.#lifetimes.map((lifetime) => Promise.resolve().then(() => lifetime.reload?.())),
+        );
+        for (const result of results) {
+            if (result.status === "rejected") {
+                console.error("module reload failed:", result.reason instanceof Error ? result.reason.message : String(result.reason));
+            }
         }
     }
 

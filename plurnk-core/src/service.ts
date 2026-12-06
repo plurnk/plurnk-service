@@ -79,10 +79,13 @@ const RELOADABLE_DIAGNOSTIC_OWNERS = new Set([
     "model-aliases",
     "model",
     "model-child",
+    "project-root-confinement",
     "file-creation",
     "effect-policy",
     "proposal-policy",
+    "host-effect-burst",
     "wait",
+    "workspace-files",
     "execution",
     "local-probe",
     "client-config",
@@ -92,6 +95,8 @@ const RELOADABLE_DIAGNOSTIC_OWNERS = new Set([
     "retention",
     "storage",
     "workspace-config",
+    "provider-attribution",
+    "provider-credentials",
 ]);
 
 // The `plurnk-service` executable: launches the daemon (start) or applies the schema baseline.
@@ -163,7 +168,16 @@ export default class Service {
         env: NodeJS.ProcessEnv = process.env,
         key: "PLURNK_MODEL" | "PLURNK_MODEL_CHILD" = "PLURNK_MODEL",
     ): void {
-        const readiness = routeReadiness(route, env);
+        let readiness;
+        try {
+            readiness = routeReadiness(route, env);
+        } catch (cause) {
+            if (cause instanceof ConfigurationError) throw cause;
+            const errKey = cause instanceof Error && "key" in cause && typeof cause.key === "string"
+                ? cause.key
+                : key;
+            throw new ConfigurationError(errKey, cause instanceof Error ? cause.message : String(cause));
+        }
         if (readiness === null || readiness.ready) return;
         const requirements = formatModelReadinessCauses(readiness);
         const label = route.alias === undefined

@@ -1342,4 +1342,209 @@ describe("service-tier-config-and-functionality", () => {
             }
         });
     });
+
+    test("{§operator-config-precedence} {§model-fact-resolution} {§module-contract} {§notifications} *_API_KEY_FILE rotation, config check validation, DaemonModule.reload, and SIGHUP Watch broadcast (#1682)", async (t) => {
+        const scratch = await mkdtemp(join(tmpdir(), "plurnk-api-key-file-reload-"));
+        t.after(() => rm(scratch, { recursive: true, force: true }));
+        const cwd = join(scratch, "work");
+        const configDir = join(scratch, "config", "plurnk");
+        await mkdir(cwd, { recursive: true });
+        await mkdir(configDir, { recursive: true });
+
+        const keyFilePath = join(scratch, "secrets", "localbox.key");
+        await mkdir(dirname(keyFilePath), { recursive: true });
+        const dbPath = join(scratch, "data", "plurnk", "plurnk.db");
+
+        // Local mock OpenAI-compatible server capturing Authorization headers across rotations.
+        const capturedAuth: string[] = [];
+        const endpoint = createServer((req, res) => {
+            if (typeof req.headers.authorization === "string") {
+                capturedAuth.push(req.headers.authorization);
+            }
+            if (req.url?.endsWith("/models")) {
+                res.writeHead(200, { "content-type": "application/json" });
+                res.end(JSON.stringify({ data: [{ id: "local-test-model", context_length: 32768 }] }));
+                return;
+            }
+            res.writeHead(200, { "content-type": "text/event-stream" });
+            res.write(`data: ${JSON.stringify({
+                id: "cmpl-1",
+                object: "chat.completion.chunk",
+                model: "local-test-model",
+                choices: [{
+                    index: 0,
+                    delta: {
+                        role: "assistant",
+                        tool_calls: [{
+                            index: 0,
+                            id: "call_1",
+                            type: "function",
+                            function: {
+                                name: "mcp",
+                                arguments: JSON.stringify({ server: "plurnk", tool: "done", arguments: { text: "ok" } }),
+                            },
+                        }],
+                    },
+                    finish_reason: "tool_calls",
+                }],
+                usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+            })}\n\ndata: [DONE]\n\n`);
+            res.end();
+        });
+        await new Promise<void>((resolveListen) => endpoint.listen(0, "127.0.0.1", resolveListen));
+        t.after(() => new Promise<void>((resolveClose) => endpoint.close(() => resolveClose())));
+        const addr = endpoint.address();
+        assert.ok(addr !== null && typeof addr === "object");
+        const baseUrl = `http://127.0.0.1:${addr.port}/v1`;
+
+        const envContent = [
+            "PLURNK_MODEL_localbox=localbox/local-test-model",
+            "PLURNK_MODEL=localbox",
+            "PLURNK_PROVIDERS_PROVIDER_LOCALBOX_ADAPTER=openai-compatible",
+            `PLURNK_PROVIDERS_PROVIDER_LOCALBOX_BASE_URL=${baseUrl}`,
+            `PLURNK_PROVIDERS_PROVIDER_LOCALBOX_API_KEY_FILE=${keyFilePath}`,
+            "",
+        ].join("\n");
+        await writeFile(join(configDir, ".env"), envContent, "utf8");
+
+        const cliEnv: NodeJS.ProcessEnv = {
+            ...process.env,
+            HOME: scratch,
+            XDG_CONFIG_HOME: join(scratch, "config"),
+            XDG_DATA_HOME: join(scratch, "data"),
+            XDG_STATE_HOME: join(scratch, "state"),
+            PLURNK_SERVICE_DB_PATH: dbPath,
+        };
+        delete cliEnv.PLURNK_MODEL;
+
+        // 1. Offline `config check` fails when the configured API_KEY_FILE is missing, then passes once written (zero credential-drift error!).
+        const checkMissing = await runCli(["config", "check"], cliEnv, cwd);
+        assert.notEqual(checkMissing.code, 0, "missing API_KEY_FILE fails config check");
+        assert.match(checkMissing.stderr, /PLURNK_PROVIDERS_PROVIDER_LOCALBOX_API_KEY_FILE/u);
+
+        const secretV1 = "sk-rotated-key-v1-secret";
+        const secretV2 = "sk-rotated-key-v2-secret";
+        await writeFile(keyFilePath, `${secretV1}\n`, { mode: 0o600 });
+
+        const checkValid = await runCli(["config", "check"], cliEnv, cwd);
+        assert.equal(checkValid.code, 0, checkValid.stderr);
+        assert.equal(checkValid.stdout.includes(secretV1), false);
+        assert.equal(checkValid.stderr.includes(secretV1), false);
+
+        // 2. Standalone Daemon: StartedModule.reload() runs before Watch `config/changed` broadcast, and SIGHUP/reload rotates key file live.
+        await withRestoredEnv(
+            {
+                PLURNK_MODEL_localbox: "localbox/local-test-model",
+                PLURNK_MODEL: "localbox",
+                PLURNK_PROVIDERS_PROVIDER_LOCALBOX_ADAPTER: "openai-compatible",
+                PLURNK_PROVIDERS_PROVIDER_LOCALBOX_BASE_URL: baseUrl,
+                PLURNK_PROVIDERS_PROVIDER_LOCALBOX_API_KEY_FILE: keyFilePath,
+                PLURNK_PROVIDERS_PROVIDER_DEEPSEEK_API_KEY_FILE: keyFilePath,
+                PLURNK_MODEL_ds: "deepseek/deepseek-chat",
+                PLURNK_SERVICE_CLIENT_CONFIG: "PLURNK_BASEURL_*,credentials",
+            },
+            async () => {
+                const db = await openMigrated();
+                const hostPaths = new HostPaths({
+                    home: scratch,
+                    env: {
+                        XDG_CONFIG_HOME: join(scratch, "config"),
+                        XDG_DATA_HOME: join(scratch, "data"),
+                        XDG_STATE_HOME: join(scratch, "state"),
+                    },
+                });
+                const eventsOrder: string[] = [];
+                const daemon = new Daemon({
+                    db,
+                    hostPaths,
+                    provider: null,
+                    configuration: new ConfigurationDiagnostics(),
+                });
+                daemon.registerModule(
+                    {
+                        reload: async () => {
+                            eventsOrder.push("module:reload");
+                        },
+                    },
+                    "@plurnk/test-reload-witness",
+                );
+                await daemon.start();
+                const watchedEvents: Array<{ event: string; data: unknown }> = [];
+                const unsub = daemon.subscribeToEvents((_workspaceId, event, data) => {
+                    if (event === "config/changed") {
+                        eventsOrder.push("watch:config/changed");
+                        watchedEvents.push({ event, data });
+                    }
+                });
+                try {
+                    // models.providers omits host file paths and marks _API_KEY_FILE non-editable
+                    const providersCatalog = await daemon.listModelProviders();
+                    const localboxInfo = providersCatalog.providers.find((p) => p.provider === "localbox");
+                    assert.ok(localboxInfo !== undefined);
+                    assert.equal(localboxInfo.ready, true);
+                    assert.deepEqual(localboxInfo.credentialKeys, [
+                        {
+                            key: "PLURNK_PROVIDERS_PROVIDER_LOCALBOX_API_KEY_FILE",
+                            secret: false,
+                            configured: true,
+                            origin: "host",
+                            editable: false,
+                        },
+                    ]);
+                    assert.equal(JSON.stringify(providersCatalog).includes(keyFilePath), false, "host file path never leaks in models.providers");
+                    assert.equal(JSON.stringify(providersCatalog).includes(secretV1), false, "secret never leaks in models.providers");
+
+                    const { workspaceId } = await daemon.createWorkspace({ name: "rot-ws" });
+                    const sessionId = await namedModelSession(daemon, workspaceId, "rot-s1");
+
+                    await daemon.runLoop({ workspaceId, sessionId, prompt: "first" });
+                    assert.ok(capturedAuth.includes(`Bearer ${secretV1}`), `expected v1 bearer, saw ${JSON.stringify(capturedAuth)}`);
+
+                    // Rotate key file on disk and trigger reloadEnvironmentNow({ force: true }) (the SIGHUP path)
+                    capturedAuth.length = 0;
+                    await writeFile(keyFilePath, `${secretV2}\r\n`, { mode: 0o600 });
+                    await daemon.reloadEnvironmentNow({ force: true });
+
+                    assert.deepEqual(eventsOrder, ["module:reload", "watch:config/changed"]);
+                    assert.deepEqual(watchedEvents, [
+                        {
+                            event: "config/changed",
+                            data: { workspaceId: null, scope: "service", key: "*" },
+                        },
+                    ]);
+
+                    await daemon.runLoop({ workspaceId, sessionId, prompt: "second" });
+                    assert.ok(capturedAuth.includes(`Bearer ${secretV2}`), `expected rotated v2 bearer, saw ${JSON.stringify(capturedAuth)}`);
+                    assert.equal(capturedAuth.includes(`Bearer ${secretV1}`), false, "stale v1 key not reused after reload");
+
+                    // Service-tier endpoint override isolates host _API_KEY_FILE (#1639):
+                    // optional-auth compatible route withholds the host bearer token, and required-auth cataloged route fails 403 credential-scope-mismatch.
+                    capturedAuth.length = 0;
+                    await daemon.invokeModuleAction(
+                        "service.config.set",
+                        { key: "PLURNK_BASEURL_localbox", value: baseUrl },
+                        { scope: "daemon" },
+                    );
+                    await daemon.runLoop({ workspaceId, sessionId, prompt: "no-host-token" });
+                    assert.equal(capturedAuth.length, 0, "optional-auth compatible route never sends host _API_KEY_FILE to service baseUrl");
+
+                    await daemon.invokeModuleAction(
+                        "service.config.set",
+                        { key: "PLURNK_BASEURL_ds", value: baseUrl },
+                        { scope: "daemon" },
+                    );
+                    const mismatch = await problemOf(() =>
+                        daemon.runLoop({ workspaceId, sessionId, prompt: "steal", selector: "ds" }),
+                    );
+                    assert.equal(mismatch.status, 403);
+                    assert.equal(mismatch.type, "https://problems.plurnk.xyz/daemon/provider/credential-scope-mismatch");
+                    assert.equal(capturedAuth.length, 0, "required-auth cataloged route never sends host _API_KEY_FILE to service baseUrl");
+                } finally {
+                    unsub();
+                    await daemon.stop();
+                    await db.close();
+                }
+            },
+        );
+    });
 });

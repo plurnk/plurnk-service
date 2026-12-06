@@ -585,7 +585,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
                     return true;
                 },
             },
-            onServiceConfigChanged: () => this.reloadEnvironmentNow({ force: true, hydrateServiceConfig: false }),
+            onServiceConfigChanged: () => this.reloadEnvironmentNow({ force: true, hydrateServiceConfig: false, broadcastReload: false }),
             onConfigChanged: (event) => {
                 this.#notifications.broadcast(
                     event.workspaceId === null ? "all" : { workspaceId: event.workspaceId },
@@ -637,26 +637,45 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
 
     #syncEnvironment(options?: { readonly force?: boolean }): { readonly generation: number } {
         const result = this.#reloadEnvironment?.(options) ?? { generation: 0 };
-        if (result.generation > 0) ProviderInstantiate.advanceGeneration(result.generation);
+        if (result.generation > 0) {
+            ProviderInstantiate.advanceGeneration(result.generation);
+            return result;
+        }
+        if (options?.force) {
+            return { generation: ProviderInstantiate.advanceGeneration() };
+        }
         return result;
     }
 
-    async reloadEnvironmentNow(options: { readonly force?: boolean; readonly hydrateServiceConfig?: boolean } = {}): Promise<void> {
+    async reloadEnvironmentNow(options: {
+        readonly force?: boolean;
+        readonly hydrateServiceConfig?: boolean;
+        readonly broadcastReload?: boolean;
+    } = {}): Promise<void> {
         if (options.force && options.hydrateServiceConfig !== false) {
-            await this.#configService.hydrate();
-            return;
+            await this.#configService.hydrate({ notify: false });
         }
         const { generation } = this.#syncEnvironment(options);
         if (!this.#started) return;
         await this.#storageAccounting.applySqliteLimits();
         for (const workspaceId of this.#residency.activeWorkspaceIds()) {
-            if (this.#workspaceEnvGenerations.get(workspaceId) === generation) continue;
+            if (!options.force && this.#workspaceEnvGenerations.get(workspaceId) === generation) continue;
             try {
                 await this.#functionality.refreshAllIfChanged({ workspaceId }, { gate: "try" });
                 this.#workspaceEnvGenerations.set(workspaceId, generation);
             } catch (cause) {
                 if (cause instanceof OperationFailureError && cause.result.status === 409) continue;
                 throw cause;
+            }
+        }
+        if (options.force) {
+            await this.#modules.reload();
+            if (options.broadcastReload !== false) {
+                this.#notifications.broadcast("all", "config/changed", {
+                    workspaceId: null,
+                    scope: "service",
+                    key: "*",
+                });
             }
         }
     }

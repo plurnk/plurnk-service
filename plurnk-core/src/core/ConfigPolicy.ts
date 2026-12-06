@@ -234,7 +234,7 @@ export default class ConfigPolicy {
     static classifyHostOnly(key: string): HostOnlyReason | null {
         if (OperatorConfig.isBindTimeKey(key)) return { kind: "bind-time" };
         if (HOST_CONFINEMENT_EXACT.has(key)) return { kind: "confinement" };
-        if (key.startsWith("PLURNK_PROVIDERS_PROVIDER_") && key.endsWith("_API_KEY_ENV")) {
+        if (key.startsWith("PLURNK_PROVIDERS_PROVIDER_") && (key.endsWith("_API_KEY_ENV") || key.endsWith("_API_KEY_FILE"))) {
             return { kind: "confinement" };
         }
         for (const prefix of HOST_CONFINEMENT_PREFIXES) {

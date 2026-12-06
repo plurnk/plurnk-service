@@ -59,7 +59,15 @@ export {
     loadActiveProvider,
     resetDiscoveryCache,
 } from "./ProviderRegistry.ts";
-export { configuredProviderInfo, formatModelReadinessCauses, providerCredentialSpecs, providerReadiness, routeReadiness } from "./modelAdapters.ts";
+export {
+    API_KEY_FILE_MAX_BYTES,
+    configuredProviderInfo,
+    formatModelReadinessCauses,
+    providerCredentialSpecs,
+    providerReadiness,
+    routeReadiness,
+    validateProviderDeclarationsFromEnv,
+} from "./modelAdapters.ts";
 export { catalogEfforts } from "./catalogProvider.ts";
 
 // Scope-agnostic extension discovery ({§extension-discovery}).

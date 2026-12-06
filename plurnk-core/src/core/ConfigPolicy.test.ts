@@ -38,6 +38,7 @@ test("{§operator-config-precedence} hard floor refuses bind-time, host-confinem
         "PLURNK_SERVICE_CLIENT_CONFIG",
         "PLURNK_SERVICE_PROJECT_ROOT_BASE",
         "PLURNK_PROVIDERS_PROVIDER_ACME_API_KEY_ENV",
+        "PLURNK_PROVIDERS_PROVIDER_ACME_API_KEY_FILE",
         "PLURNK_SERVICE_EXEC_ENV_INHERIT",
         "PLURNK_SERVICE_EXEC_ENV_EXCLUDE",
         "PLURNK_SERVICE_EXEC_SCRATCH",
