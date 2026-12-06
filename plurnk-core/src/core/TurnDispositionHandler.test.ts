@@ -78,6 +78,7 @@ test("{§session-wait-timing} {§loop-completion} WAIT distinguishes live work, 
     const withOpen = await deadlocked("message://main/01").handle(ctx, stmt(null));
     assert.equal(withOpen.status, 409);
     assert.equal(withOpen.problem?.type, "https://problems.plurnk.xyz/engine/dispatcher/deadlock-detected");
+    assert.equal(withOpen.problem?.retryable, false);
     assert.match(withOpen.problem?.detail ?? "", /session:\/\/main -> session:\/\/audit-base -> session:\/\/audit-branch -> session:\/\/main/u);
     assert.equal(
         withOpen.problem?.recovery,

@@ -13,7 +13,7 @@ import { WIRE_FLEX_MARGIN, effectiveInputCapacity, effectiveInputWall, effective
 // backend is pointless - a sibling may still serve, so the pool overflows to it.
 // Auth/quota/content kinds are deliberately absent: a peer backend fails them
 // identically, and failing over would only multiply the damage (and the spend).
-const OVERFLOW_KINDS: ReadonlySet<ProviderErrorKind> = new Set(["network_failure", "rate_limit"]);
+const OVERFLOW_KINDS: ReadonlySet<ProviderErrorKind> = new Set(["network_failure", "server_error", "rate_limit", "deadline_exceeded"]);
 
 // Pool - fronts N INTERCHANGEABLE backends as one Provider. This is CAPACITY, not
 // blend: the mechanism (round-robin across sessions, sticky within a session for

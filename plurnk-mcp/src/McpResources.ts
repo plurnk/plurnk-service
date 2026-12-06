@@ -21,6 +21,7 @@ import { PathSyntax } from "@plurnk/plurnk-contracts";
 import { ErrorDetail } from "@plurnk/plurnk-execs";
 import type ServerConnection from "./client.ts";
 import { AuthorizationRequiredError, awaitsSignIn, type ServerCatalog } from "./client.ts";
+import { isDeterministicMcpFailure } from "./attachment.ts";
 import ResourceContent from "./ResourceContent.ts";
 import ContentProjection from "./ContentProjection.ts";
 import { resourcePath } from "./resource-uri.ts";
@@ -746,7 +747,7 @@ export default class McpResources {
                     : "MCP resource preparation failed.",
                 {
                     diagnostic: diagnostic(error),
-                    retryable: !invalidAddress,
+                    retryable: !invalidAddress && !isDeterministicMcpFailure(error),
                 },
             );
         }
@@ -775,7 +776,7 @@ export default class McpResources {
                 "MCP resource listing failed.",
                 {
                     diagnostic: diagnostic(error),
-                    retryable: true,
+                    retryable: !isDeterministicMcpFailure(error),
                 },
             );
         }

@@ -195,16 +195,24 @@ const problem = (
 ): ProblemDetails =>
     Problems.create("schedule:delivery", code, status, detail, { stage: "schedule-delivery", ...extensions });
 
-const problemOf = (alias: string, cause: unknown): ProblemDetails => Problems.fromError(cause) ?? problem(
-    "delivery-failed",
-    502,
-    `Delivering the scheduled item '${alias}' failed.`,
-    {
-        alias,
-        diagnostic: (cause instanceof Error ? cause.message : String(cause)).slice(0, DIAGNOSTIC_LIMIT),
-        retryable: true,
-    },
-);
+const isRetryableStatus = (status: number): boolean =>
+    status === 408 || status === 425 || status === 429 || (status >= 500 && status !== 501 && status !== 505 && status !== 510 && status !== 511);
+
+const problemOf = (alias: string, cause: unknown): ProblemDetails => {
+    const existing = Problems.fromError(cause);
+    if (existing !== null) return existing;
+    const status = isRecord(cause) && typeof cause.status === "number" ? cause.status : undefined;
+    return problem(
+        "delivery-failed",
+        502,
+        `Delivering the scheduled item '${alias}' failed.`,
+        {
+            alias,
+            diagnostic: (cause instanceof Error ? cause.message : String(cause)).slice(0, DIAGNOSTIC_LIMIT),
+            retryable: status === undefined ? !(cause instanceof TypeError || cause instanceof RangeError || cause instanceof SyntaxError) : isRetryableStatus(status),
+        },
+    );
+};
 
 const isTerminalObligation = (rule: ScheduledRule, nowMs: number): boolean => {
     if (rule.definition.rule === "manual") return false;
@@ -688,7 +696,7 @@ export default class Scheduler {
                     "loop-failed",
                     result.status,
                     `Scheduled session loop ${loopId} for '${alias}' failed with status ${result.status}.`,
-                    { alias, loopId, retryable: true },
+                    { alias, loopId, retryable: isRetryableStatus(result.status) },
                 );
                 ledger.set(alias, {
                     ...prev,
@@ -1045,7 +1053,7 @@ export default class Scheduler {
                 "target-missing",
                 404,
                 `No session named '${name}' exists in this workspace.`,
-                { alias: rule.alias, target: rule.definition.target, retryable: true },
+                { alias: rule.alias, target: rule.definition.target, retryable: false },
             ));
         }
 

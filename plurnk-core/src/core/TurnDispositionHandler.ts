@@ -78,7 +78,7 @@ export default class TurnDispositionHandler {
                         {
                             cycle: deadlock.cycle,
                             ...(recovery === undefined ? {} : { recovery }),
-                            retryable: true,
+                            retryable: false,
                         },
                     );
                 }

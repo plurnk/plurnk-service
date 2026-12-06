@@ -564,6 +564,31 @@ test("{§mcp-setup} withdrawing an attachment retires its pending catalog retry"
     assert.deepEqual(h.inService(1), []);
 });
 
+test("{§mcp-setup} deterministic catalog refresh failures clear pending retry timers and preserve quiescence (#1675)", async (t) => {
+    let failMethodNotFound = false;
+    let lists = 0;
+    const handler = httpHandler();
+    const served = await serveMcpHttp(t, handler, async (request) => {
+        const body = await request.clone().json();
+        if (body.method !== "tools/list") return null;
+        lists++;
+        return failMethodNotFound ? Response.json({
+            jsonrpc: "2.0",
+            id: body.id,
+            error: { code: -32601, message: "Method not found" },
+        }) : null;
+    });
+    const h = harness();
+    await h.setup();
+    t.after(() => h.module.stop());
+    const first = await h.lane(1, new Map([["fixture", httpServer("fixture", served.url)]]));
+    failMethodNotFound = true;
+    handler.notify.toolsChanged();
+    for (let attempt = 0; attempt < 300 && h.snapshots.get(1)?.prepared === first; attempt++) await delay(10);
+    assert.equal(lists, 2);
+    assert.deepEqual(h.module.quiescence(), { blockers: [] }, "deterministic -32601 catalog failure clears #dirty and #refreshTimers");
+});
+
 test("{§mcp-configuration} direct servers use workspace-owned state and retain their exact definitions", async () => {
     const h = harness();
     await h.setup();

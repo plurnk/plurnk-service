@@ -7,6 +7,7 @@ import { GuardBlockedError, ResponseTooLargeError } from "@plurnk/plurnk-meta";
 import {
     OWNER,
     actionError,
+    isDeterministicMcpFailure,
     type AuthorizationAttachment,
     type ModuleActionError,
     type UnavailableAttachment,
@@ -139,7 +140,7 @@ export const preparationError = (
         {
             server: alias,
             type: definition.type,
-            retryable: true,
+            retryable: !isDeterministicMcpFailure(cause),
             ...observation,
         },
         completeCause,

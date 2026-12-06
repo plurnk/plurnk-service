@@ -75,7 +75,7 @@ export const respondToMessage = async (
                 {},
                 {
                     recovery: `Name the target message: mcp({ server: "plurnk", tool: "${statement.op}", arguments: { target: "${addresses[0]}", text: "..." } }).`,
-                    retryable: true,
+                    retryable: false,
                 },
             );
         }
@@ -120,7 +120,7 @@ export const respondToMessage = async (
                             {},
                             {
                                 recovery: `Name the target message: mcp({ server: "plurnk", tool: "${statement.op}", arguments: { target: "${publishedRows[0].key_path}", text: "..." } }).`,
-                                retryable: true,
+                                retryable: false,
                             },
                         );
                     }

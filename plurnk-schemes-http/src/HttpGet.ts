@@ -28,7 +28,6 @@ import {
     httpBad,
     httpCancelled,
     httpGuardFailure,
-    httpHttpsOnly,
     httpMaterializationFailure,
     httpPassthrough,
     httpPublicOnly,
@@ -102,7 +101,6 @@ export default class HttpGet {
         const release = this.#live.track(liveKey, local);
         const signal = LiveAcquisitions.composed(ctx.signal, local.signal);
         const publicOnly = httpPublicOnly();
-        const throwOnGuardBlocked = publicOnly || httpHttpsOnly();
         try {
             let fetched = await this.#webFetcher.fetch(url, {
                 signal,
@@ -111,7 +109,7 @@ export default class HttpGet {
                     ? { conditionalHeaders: conditional }
                     : {}),
                 guarded: publicOnly,
-                ...(throwOnGuardBlocked ? { throwOnGuardBlocked: true } : {}),
+                throwOnGuardBlocked: true,
                 acceptHttpErrors: true,
                 preserveUnavailable: true,
             });
@@ -124,7 +122,7 @@ export default class HttpGet {
                     {
                         target: url,
                         stage: "acquisition",
-                        retryable: true,
+                        retryable: false,
                     },
                 );
             }
@@ -169,7 +167,7 @@ export default class HttpGet {
                     signal,
                     headers: requestHeaders,
                     guarded: publicOnly,
-                    ...(throwOnGuardBlocked ? { throwOnGuardBlocked: true } : {}),
+                    throwOnGuardBlocked: true,
                     acceptHttpErrors: true,
                     preserveUnavailable: true,
                 });
@@ -182,7 +180,7 @@ export default class HttpGet {
                         {
                             target: url,
                             stage: "acquisition",
-                            retryable: true,
+                            retryable: false,
                         },
                     );
                 }

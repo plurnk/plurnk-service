@@ -4,6 +4,7 @@ import type { ProviderAttempt, ProviderRequestAccounting, ProviderRequestCapacit
 
 export type ProviderErrorKind =
     | "rate_limit"
+    | "server_error"
     | "network_failure"
     | "deadline_exceeded"
     | "model_refused"
@@ -23,6 +24,7 @@ const defaultStatus = (kind: ProviderErrorKind): number => {
         case "capacity_exceeded": return 413;
         case "rate_limit": return 429;
         case "model_refused": return 422;
+        case "server_error":
         case "invalid_response":
         case "generation_failed": return 502;
         case "deadline_exceeded": return 504;
@@ -36,6 +38,7 @@ const defaultStatus = (kind: ProviderErrorKind): number => {
 // flag can never disagree with what happens next.
 export const RETRYABLE_PROVIDER_KINDS: ReadonlySet<ProviderErrorKind> = new Set<ProviderErrorKind>([
     "rate_limit",
+    "server_error",
     "network_failure",
     "deadline_exceeded",
     "resource_interrupted",
@@ -50,6 +53,7 @@ const buildProblem = (
 ): ProblemDetails => {
     const code: Record<ProviderErrorKind, string> = {
         rate_limit: "rate-limit",
+        server_error: "server-error",
         network_failure: "network-failure",
         deadline_exceeded: "deadline-exceeded",
         model_refused: "model-refused",
@@ -61,12 +65,19 @@ const buildProblem = (
         resource_interrupted: "resource-interrupted",
         generation_failed: "generation-failed",
     };
-    return Problems.create(source, code[kind], status, message, {
-        providerKind: kind,
-        stage: "provider-request",
-        retryable: RETRYABLE_PROVIDER_KINDS.has(kind),
-        ...extensions,
-    });
+    return Problems.create(
+        source,
+        code[kind],
+        status,
+        message,
+        {
+            providerKind: kind,
+            stage: "provider-request",
+            retryable: RETRYABLE_PROVIDER_KINDS.has(kind),
+            ...extensions,
+        },
+        kind === "server_error" ? { title: "Provider server error" } : {},
+    );
 };
 
 // A provider operation failed before a completed exchange existed. An

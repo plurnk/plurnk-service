@@ -274,7 +274,9 @@ export default class SkillSource {
                     : ["ls-remote", "--", remote, `refs/heads/${ref}`, `refs/tags/${ref}`, `refs/tags/${ref}^{}`]),
             ], undefined, { isolatedGit });
         } catch (cause) {
-            throw actionError("source-unreachable", 502, `git could not reach '${remote}': ${reason(cause)}`, { source: remote, retryable: true }, cause);
+            const detail = reason(cause);
+            const deterministic = /(?:Repository not found|Authentication failed|Permission denied|not found|returned error: (?:400|401|403|404|410|422|451))\b/iu.test(detail);
+            throw actionError("source-unreachable", 502, `git could not reach '${remote}': ${detail}`, { source: remote, retryable: !deterministic }, cause);
         }
         const refs = new Map(listing.split("\n").filter((line) => line.includes("\t")).map((line) => {
             const [commit, name] = line.split("\t");
@@ -325,8 +327,10 @@ export default class SkillSource {
                     } catch (cause) {
                         signal?.throwIfAborted();
                         const at = pin.ref === undefined ? "" : ` at '${pin.ref}'`;
-                        throw actionError("source-unreachable", 502, `git could not fetch '${located.location}'${at}: ${reason(cause)}`, {
-                            source: located.location, ...(pin.ref === undefined ? {} : { ref: pin.ref }), retryable: true,
+                        const detail = reason(cause);
+                        const deterministic = /(?:Repository not found|Authentication failed|Permission denied|Remote branch .* not found|not found|returned error: (?:400|401|403|404|410|422|451))\b/iu.test(detail);
+                        throw actionError("source-unreachable", 502, `git could not fetch '${located.location}'${at}: ${detail}`, {
+                            source: located.location, ...(pin.ref === undefined ? {} : { ref: pin.ref }), retryable: !deterministic,
                         }, cause);
                     }
                     if (pin.commit !== undefined && commit !== pin.commit) {

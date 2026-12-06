@@ -4,7 +4,7 @@
 // no value) has no entry. Nothing here installs, launches, or connects.
 import { isRecord } from "@plurnk/plurnk-contracts";
 import type { McpServerDefinition } from "@plurnk/plurnk-contracts";
-import { limitResponseBytes, outboundFetch } from "@plurnk/plurnk-meta";
+import { ResponseTooLargeError, limitResponseBytes, outboundFetch } from "@plurnk/plurnk-meta";
 
 type McpServerEntry = McpServerDefinition;
 
@@ -199,15 +199,25 @@ export const searchRegistry = async (
     let response: Response;
     try {
         response = await outboundFetch(endpoint, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(timeoutMs) });
-        response = limitResponseBytes(response, maxBytes, endpoint.href);
     } catch (cause) {
         throw new RegistryError(`The MCP Registry at ${endpoint.origin} could not be reached.`, null, { cause });
+    }
+    try {
+        response = limitResponseBytes(response, maxBytes, endpoint.href);
+    } catch (cause) {
+        if (cause instanceof ResponseTooLargeError) {
+            throw new RegistryError(`The MCP Registry at ${endpoint.origin} response exceeded the maximum size limit.`, 413, { cause });
+        }
+        throw cause;
     }
     if (!response.ok) throw new RegistryError(`The MCP Registry at ${endpoint.origin} answered ${response.status}.`, response.status);
     let body: unknown;
     try {
         body = await response.json();
     } catch (cause) {
+        if (cause instanceof ResponseTooLargeError) {
+            throw new RegistryError(`The MCP Registry at ${endpoint.origin} response exceeded the maximum size limit.`, 413, { cause });
+        }
         throw new RegistryError(`The MCP Registry at ${endpoint.origin} answered with malformed JSON.`, response.status, { cause });
     }
     const listed = isRecord(body) ? body.servers : undefined;
