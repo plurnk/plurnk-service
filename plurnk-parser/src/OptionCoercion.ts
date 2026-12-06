@@ -116,7 +116,7 @@ export const buildExecutorSpellings = (executors?: readonly string[]): Map<strin
     return map;
 };
 
-const IGNORED_OPTION_KEYS: ReadonlySet<string> = new Set([
+export const IGNORED_OPTION_KEYS: ReadonlySet<string> = new Set([
     "id",
     "call_id",
     "tool_call_id",
@@ -132,7 +132,7 @@ const IGNORED_OPTION_KEYS: ReadonlySet<string> = new Set([
     "patternMode",
 ]);
 
-const MODEL_IGNORED_OPTION_KEYS: ReadonlySet<string> = new Set([
+export const MODEL_IGNORED_OPTION_KEYS: ReadonlySet<string> = new Set([
     "tool",
     "function",
     "tags",
@@ -521,12 +521,41 @@ export const KILL_KEYS: ReadonlySet<string> = new Set([
     "remote", "headers", "aside",
 ]);
 
+export const NOTE_STRUCTURED_KEYS = [
+    "title",
+    "discovery",
+    "discoveries",
+    "derivation",
+    "derivations",
+    "fact",
+    "facts",
+    "idea",
+    "ideas",
+    "plan",
+    "plans",
+    "decision",
+    "decisions",
+    "hypothesis",
+    "hypotheses",
+    "observation",
+    "observations",
+    "finding",
+    "findings",
+    "summary",
+] as const;
+
 export const NOTE_KEYS: ReadonlySet<string> = new Set([
     "text", "content", "body", "note", "message",
-    "title", "discovery", "discoveries", "derivation", "derivations", "decision", "decisions",
-    "fact", "facts", "idea", "ideas", "plan", "plans",
-    "hypothesis", "hypotheses", "observation", "observations", "finding", "findings", "summary",
+    ...NOTE_STRUCTURED_KEYS,
     "path", "target", "uri", "resource", "range", "lines", "line", "scope", "aside",
+]);
+
+export const NOTE_COLLISION_KEYS: ReadonlySet<string> = new Set([
+    "command", "cmd", "script", "code", "cwd", "args", "env",
+    "edits", "oldText", "old_string", "old_text", "old", "newText", "new_string", "new_text", "replace", "replacement", "pattern", "matcher",
+    "from", "source", "src", "to", "destination", "dest",
+    "recipient", "recipients", "attachments", "headers", "actor", "reply", "wake", "prompt", "persona", "model", "effort",
+    "seconds", "duration", "timeoutMs", "timeout_ms", "ms", "remote",
 ]);
 
 export const DELEGATION_KEYS: ReadonlySet<string> = new Set([
