@@ -87,7 +87,7 @@ Plurnk leaves context curation to the session itself. Every log row carries its 
 ```json
 [
   { "server": "plurnk", "tool": "note", "arguments": { "text": "exampleModule.py: exampleFunction() returns 42 on empty input (lines 12-40); both callers in exampleTest.py rely on it." } },
-  { "server": "plurnk", "tool": "kill", "arguments": { "path": "log:///1/[1-7]/*/{read,emission}" }, "aside": "free early exploration rows" },
+  { "server": "plurnk", "tool": "kill", "arguments": { "path": "log:///1/[2-7]/*/{read,emission}" }, "aside": "free early exploration rows" },
   { "server": "plurnk", "tool": "move", "arguments": { "from": "log:///1/4/2/read", "fromRange": "12,40", "to": "workspace:///excerpt.py", "toRange": "-1" }, "aside": "archive excerpt" }
 ]
 ```
@@ -171,12 +171,12 @@ When `pytest` finishes, its output streams to `exec:///sh/ab3d5678` and surfaces
 ]
 ```
 
-Once tests pass, it records the conclusion and frees the exploratory reads:
+Once tests pass, it records the conclusion and delivers the final answer:
 
 ```json
 [
   { "server": "plurnk", "tool": "note", "arguments": { "text": "handle_request is called from router.dispatch; fixed early return at src/server.py." }, "aside": "fact" },
-  { "server": "plurnk", "tool": "kill", "arguments": { "path": "log:///1/[1-2]/*/read" }, "aside": "free exploratory reads" }
+  { "server": "plurnk", "tool": "done", "arguments": { "text": "Fixed the early return in `src/server.py` (`handle_request`); `tests/test_server.py` passes." }, "aside": "resolve request" }
 ]
 ```
 
