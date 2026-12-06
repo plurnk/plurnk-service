@@ -18,6 +18,7 @@
     "plurnk-core/src/server/StorageAccounting.ts:FS_CACHE_TTL_MS": "short-lived workspace filesystem-walk cache invalidated immediately on file and exec mutations",
     "plurnk-core/src/server/StorageAccounting.ts:TOP_PATHS_LIMIT": "bounded detail list of top paths in storage:///workspace inspection; packet gauge item cap is PLURNK_SERVICE_STORAGE_LARGEST_ITEMS",
     "plurnk-core/src/server/StorageAccounting.ts:WAL_AUTO_RECLAIM_BYTES": "SQLite WAL header-size threshold (64 KiB) below which a WAL file holds no meaningful reclaimable space",
+    "plurnk-core/src/server/ServiceUsage.ts:USAGE_WINDOW_MAX_DAYS": "Gregorian leap-year calendar bound (366 days) matching ServiceUsageStatus.json; default window is PLURNK_SERVICE_USAGE_DAYS",
     "plurnk-core/src/server/WorkspaceCapabilities.ts:COOLING_RETRY_MS": "internal retry cadence of a deferred cool-down; residency itself is PLURNK_SERVICE_WORKSPACE_WARM_MS",
     "plurnk-mcp/src/inputRequired.ts:INPUT_REQUIRED_MAX_ROUNDS": "the adapter's statement of the MCP SDK's multi-round bound; protocol resilience, not a deployment choice",
     "plurnk-mcp/src/inputRequired.ts:REQUEST_STATE_ONLY_PACING_MS": "protocol pacing between state-only rounds",

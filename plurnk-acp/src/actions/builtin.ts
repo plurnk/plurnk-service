@@ -272,6 +272,27 @@ export const dispatchBuiltinAction = async (args: {
         return { handled: true, result: await seam.reclaimStorage() };
     }
 
+    if (kind === "service.usage.status") {
+        if (typeof seam.usageStatus !== "function") {
+            throw RequestError.internalError({ detail: "service.usage.status is not supported by this daemon." });
+        }
+        let workspaceId: number | undefined;
+        if (typeof params.workspaceId === "number") {
+            workspaceId = params.workspaceId;
+        } else if (typeof params.workspace === "string" && params.workspace.trim().length > 0) {
+            const resolved = await resolveWorkspace(seam, undefined, undefined, params.workspace, false);
+            workspaceId = resolved.workspaceId;
+        }
+        return {
+            handled: true,
+            result: await seam.usageStatus({
+                ...(workspaceId === undefined ? {} : { workspaceId }),
+                ...(typeof params.days === "number" ? { days: params.days } : {}),
+                ...(typeof params.timeZone === "string" && params.timeZone.trim().length > 0 ? { timeZone: params.timeZone.trim() } : {}),
+            }),
+        };
+    }
+
     if (kind === "service.update") {
         if (typeof seam.updateService !== "function") {
             throw RequestError.internalError({ detail: "service.update is not supported by this daemon." });

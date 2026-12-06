@@ -41,6 +41,7 @@ import { serviceMembers } from "./MembersFunctionality.ts";
 import NotificationsEndpoint from "./NotificationsEndpoint.ts";
 import Retention, { retentionPolicy } from "./Retention.ts";
 import StorageAccounting from "./StorageAccounting.ts";
+import { validateUsageConfiguration } from "./ServiceUsage.ts";
 import WorkspaceFiles from "./WorkspaceFiles.ts";
 import type WorkspaceResidency from "./WorkspaceResidency.ts";
 
@@ -83,6 +84,7 @@ export const validateDaemonConfiguration = (): void => {
     TurnDispositionHandler.configuredWaitSeconds();
     retentionPolicy();
     StorageAccounting.validateConfiguration();
+    validateUsageConfiguration();
     WorkspaceFiles.validateConfiguration();
     Exec.validateConfiguration();
     ExecutorRegistry.validateConfiguration();
@@ -112,6 +114,7 @@ export const captureReloadableConfiguration = (
     configuration.captureSync("wait", () => TurnDispositionHandler.configuredWaitSeconds());
     configuration.captureSync("retention", () => retentionPolicy());
     configuration.captureSync("storage", () => StorageAccounting.validateConfiguration());
+    configuration.captureSync("usage", () => validateUsageConfiguration());
     configuration.captureSync("workspace-files", () => WorkspaceFiles.validateConfiguration());
     configuration.captureSync("execution", () => Exec.validateConfiguration(hostPaths));
     configuration.captureSync("updater", () => ServiceUpdater.validateConfiguration());

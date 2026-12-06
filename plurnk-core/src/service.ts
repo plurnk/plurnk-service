@@ -41,6 +41,7 @@ import {
     runConfigUnset,
     runRequiemCli,
     runShareCli,
+    runUsageCli,
     type ResolvedCliConfigEntry,
 } from "./server/ServiceCliCommands.ts";
 import {
@@ -94,6 +95,7 @@ const RELOADABLE_DIAGNOSTIC_OWNERS = new Set([
     "idle-hibernation",
     "retention",
     "storage",
+    "usage",
     "workspace-config",
     "provider-attribution",
     "provider-credentials",
@@ -935,6 +937,8 @@ export default class Service {
                 help: { type: "boolean", short: "h" },
                 version: { type: "boolean", short: "v" },
                 config: { type: "string" },
+                days: { type: "string" },
+                tz: { type: "string" },
                 json: { type: "boolean" },
                 workspace: { type: "string" },
                 requiem: { type: "boolean" },
@@ -1067,6 +1071,36 @@ export default class Service {
                     handler = () => Service.#configStatus(false, values.json === true);
                 }
             }
+        } else if (command === "usage") {
+            if (positionals.length > 1) Service.#die(64, `unexpected arguments: ${positionals.slice(1).join(" ")}`);
+            const rawDays = values.days;
+            let parsedDays: number | undefined;
+            if (rawDays !== undefined) {
+                if (typeof rawDays !== "string" || !/^\d+$/u.test(rawDays.trim())) {
+                    Service.#die(64, "--days takes an integer between 1 and 366");
+                }
+                parsedDays = Number.parseInt(rawDays.trim(), 10);
+                if (!Number.isSafeInteger(parsedDays) || parsedDays < 1 || parsedDays > 366) {
+                    Service.#die(64, "--days takes an integer between 1 and 366");
+                }
+            }
+            const rawTz = values.tz;
+            if (rawTz !== undefined && (typeof rawTz !== "string" || rawTz.trim().length === 0)) {
+                Service.#die(64, "--tz takes an IANA time zone or UTC");
+            }
+            const rawWorkspace = values.workspace;
+            if (rawWorkspace !== undefined && (typeof rawWorkspace !== "string" || rawWorkspace.trim().length === 0)) {
+                Service.#die(64, "--workspace takes a workspace name or id");
+            }
+            handler = () => runUsageCli({
+                dbPath: Service.#databasePath(),
+                codeDir: Service.#codeDir,
+                projectRoot: Service.#projectRoot,
+                workspace: typeof rawWorkspace === "string" ? rawWorkspace.trim() : undefined,
+                days: parsedDays,
+                timeZone: typeof rawTz === "string" ? rawTz.trim() : undefined,
+                json: values.json === true,
+            });
         } else if (command === "share") {
             if (positionals.length > 3) Service.#die(64, `unexpected arguments: ${positionals.slice(3).join(" ")}`);
             const workspace = values.workspace;

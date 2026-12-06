@@ -1522,6 +1522,64 @@ describe("{§acp-action-binding} plurnk-acp actions & options", { concurrency: t
                 storageStatusCalls.push(args ?? {});
                 return storageStatusPayload;
             };
+            const usageStatusPayload = Validator.assertServiceUsageStatus({
+                workspace: { id: 1, name: "alpha" },
+                windowDays: 1,
+                timeZone: "UTC",
+                from: "2026-12-06",
+                through: "2026-12-06",
+                measuredAt: "2026-12-06T18:00:00.000Z",
+                lifetime: {
+                    requests: 2,
+                    prompts: 1,
+                    sessions: 1,
+                    activeDays: 1,
+                    usage: { inputTokens: 100, outputTokens: 20, totalTokens: 120 },
+                    knownUsage: { inputTokens: 100, outputTokens: 20, totalTokens: 120 },
+                    costUsd: "0.0042",
+                    knownCostUsd: "0.0042",
+                },
+                window: {
+                    requests: 2,
+                    prompts: 1,
+                    sessions: 1,
+                    activeDays: 1,
+                    usage: { inputTokens: 100, outputTokens: 20, totalTokens: 120 },
+                    knownUsage: { inputTokens: 100, outputTokens: 20, totalTokens: 120 },
+                    costUsd: "0.0042",
+                    knownCostUsd: "0.0042",
+                },
+                days: [
+                    {
+                        date: "2026-12-06",
+                        requests: 2,
+                        prompts: 1,
+                        sessions: 1,
+                        usage: { inputTokens: 100, outputTokens: 20, totalTokens: 120 },
+                        knownUsage: { inputTokens: 100, outputTokens: 20, totalTokens: 120 },
+                        costUsd: "0.0042",
+                        knownCostUsd: "0.0042",
+                    },
+                ],
+                models: [
+                    {
+                        provider: "deepseek",
+                        model: "deepseek-reasoner",
+                        requests: 2,
+                        prompts: 1,
+                        todayTokens: 120,
+                        usage: { inputTokens: 100, outputTokens: 20, totalTokens: 120 },
+                        knownUsage: { inputTokens: 100, outputTokens: 20, totalTokens: 120 },
+                        costUsd: "0.0042",
+                        knownCostUsd: "0.0042",
+                    },
+                ],
+            });
+            const usageStatusCalls: Array<{ workspaceId?: number; days?: number; timeZone?: string }> = [];
+            h.port.usageStatus = async (args) => {
+                usageStatusCalls.push(args ?? {});
+                return usageStatusPayload;
+            };
             h.port.reclaimStorage = async () => ({
                 bytesBefore: 8_500_000,
                 bytesAfter: 7_900_000,
@@ -1559,6 +1617,7 @@ describe("{§acp-action-binding} plurnk-acp actions & options", { concurrency: t
                 });
                 assert.ok("service.storage.status" in discovery.actions);
                 assert.ok("service.storage.reclaim" in discovery.actions);
+                assert.ok("service.usage.status" in discovery.actions);
                 assert.ok("workspace.delete" in discovery.actions);
 
                 const statusRes = await ctx.request("_plurnk/action", {
@@ -1576,6 +1635,13 @@ describe("{§acp-action-binding} plurnk-acp actions & options", { concurrency: t
 
                 const session = await ctx.request(methods.agent.session.new, { cwd: "/workspace/alpha" });
                 assert.ok(session.availableCommands?.some((c) => c.name === "storage"));
+
+                const usageRes = await ctx.request("_plurnk/action", {
+                    kind: "service.usage.status",
+                    params: { workspace: "alpha", days: 1, timeZone: "UTC" },
+                });
+                assert.deepEqual(usageRes, usageStatusPayload);
+                assert.deepEqual(usageStatusCalls[0], { workspaceId: 1, days: 1, timeZone: "UTC" });
 
                 chunks.length = 0;
                 await ctx.request(methods.agent.session.prompt, {
@@ -1635,6 +1701,46 @@ describe("{§acp-action-binding} plurnk-acp actions & options", { concurrency: t
                 workspaces: [],
                 largest: [],
                 measuredAt: "2026-12-03T00:00:00.000Z",
+            });
+            h.port.usageStatus = async () => Validator.assertServiceUsageStatus({
+                windowDays: 1,
+                timeZone: "UTC",
+                from: "2026-12-06",
+                through: "2026-12-06",
+                measuredAt: "2026-12-06T00:00:00.000Z",
+                lifetime: {
+                    requests: 0,
+                    prompts: 0,
+                    sessions: 0,
+                    activeDays: 0,
+                    usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+                    knownUsage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+                    costUsd: "0",
+                    knownCostUsd: "0",
+                },
+                window: {
+                    requests: 0,
+                    prompts: 0,
+                    sessions: 0,
+                    activeDays: 0,
+                    usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+                    knownUsage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+                    costUsd: "0",
+                    knownCostUsd: "0",
+                },
+                days: [
+                    {
+                        date: "2026-12-06",
+                        requests: 0,
+                        prompts: 0,
+                        sessions: 0,
+                        usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+                        knownUsage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+                        costUsd: "0",
+                        knownCostUsd: "0",
+                    },
+                ],
+                models: [],
             });
             h.port.appendPassiveStream = async (args) => {
                 appends.push({ ...args });
@@ -1741,6 +1847,10 @@ describe("{§acp-action-binding} plurnk-acp actions & options", { concurrency: t
                     await passiveCtx.request("_plurnk/action", {
                         kind: "service.storage.status",
                         params: { workspaceId: 1 },
+                    });
+                    await passiveCtx.request("_plurnk/action", {
+                        kind: "service.usage.status",
+                        params: { workspaceId: 1, days: 1, timeZone: "UTC" },
                     });
                     await passiveCtx.request("_plurnk/action", {
                         kind: "session.reference.read",

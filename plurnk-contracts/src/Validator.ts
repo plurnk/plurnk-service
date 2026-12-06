@@ -21,7 +21,7 @@ import rangeExtentSchema from "../schema/RangeExtent.json" with { type: "json" }
 import proposalProjectionSchema from "../schema/ProposalProjection.json" with { type: "json" };
 import proposalDispositionSchema from "../schema/ProposalDisposition.json" with { type: "json" };
 import sessionOwnerSchema from "../schema/SessionOwner.json" with { type: "json" };
-import type { SessionOwner, RollbackReport, AcpDiscovery, ClientDisplayCapabilities, ClientEntryFindResult, ClientEntryWriteResult, ClientInteractionProjection, ClientInteractionRequest, ClientInteractionResolution, ConfigListQuery, ConfigListResult, ConfigMutationResult, DaemonNotificationEnvelope, EntryReadResult, FunctionalityDiscoverResult, FunctionalityListQuery, FunctionalityListResult, FunctionalityMutationResult, HttpModuleSurface, McpOAuth, McpServerDefinition, ModelCatalogPage, ModelCatalogQuery, ModelProvidersResult, ModelReadiness, ModelRoute, Notice, OperationResult, PassiveStreamResult, ProblemDetails, ProblemProjection, ProposalProjection, RangeExtent, Effort, ServiceQuiescence, ServiceStorageReclaimResult, ServiceStorageStatus, SkillDefinition, TextRegion, JsonSchema, ParsedPath, PlurnkStatement, WorkspaceFileDeleteResult, WorkspaceFileMoveResult, WorkspaceFileReadResult, WorkspaceFileRevision, WorkspaceFilesListResult, WorkspaceFileUntrackResult, WorkspaceFileWriteResult } from "./types.generated.ts";
+import type { SessionOwner, RollbackReport, AcpDiscovery, ClientDisplayCapabilities, ClientEntryFindResult, ClientEntryWriteResult, ClientInteractionProjection, ClientInteractionRequest, ClientInteractionResolution, ConfigListQuery, ConfigListResult, ConfigMutationResult, DaemonNotificationEnvelope, EntryReadResult, FunctionalityDiscoverResult, FunctionalityListQuery, FunctionalityListResult, FunctionalityMutationResult, HttpModuleSurface, McpOAuth, McpServerDefinition, ModelCatalogPage, ModelCatalogQuery, ModelProvidersResult, ModelReadiness, ModelRoute, Notice, OperationResult, PassiveStreamResult, ProblemDetails, ProblemProjection, ProposalProjection, RangeExtent, Effort, ServiceQuiescence, ServiceStorageReclaimResult, ServiceStorageStatus, ServiceUsageStatus, SkillDefinition, TextRegion, JsonSchema, ParsedPath, PlurnkStatement, WorkspaceFileDeleteResult, WorkspaceFileMoveResult, WorkspaceFileReadResult, WorkspaceFileRevision, WorkspaceFilesListResult, WorkspaceFileUntrackResult, WorkspaceFileWriteResult } from "./types.generated.ts";
 import workspaceFileRevisionSchema from "../schema/WorkspaceFileRevision.json" with { type: "json" };
 import workspaceFilesListResultSchema from "../schema/WorkspaceFilesListResult.json" with { type: "json" };
 import workspaceFileReadResultSchema from "../schema/WorkspaceFileReadResult.json" with { type: "json" };
@@ -34,6 +34,7 @@ import httpModuleSurfaceSchema from "../schema/HttpModuleSurface.json" with { ty
 import serviceQuiescenceSchema from "../schema/ServiceQuiescence.json" with { type: "json" };
 import serviceStorageStatusSchema from "../schema/ServiceStorageStatus.json" with { type: "json" };
 import serviceStorageReclaimResultSchema from "../schema/ServiceStorageReclaimResult.json" with { type: "json" };
+import serviceUsageStatusSchema from "../schema/ServiceUsageStatus.json" with { type: "json" };
 import mcpServerDefinitionSchema from "../schema/McpServerDefinition.json" with { type: "json" };
 import skillDefinitionSchema from "../schema/SkillDefinition.json" with { type: "json" };
 import mcpOAuthSchema from "../schema/McpOAuth.json" with { type: "json" };
@@ -91,6 +92,7 @@ export default class Validator {
         serviceQuiescenceSchema,
         serviceStorageStatusSchema,
         serviceStorageReclaimResultSchema,
+        serviceUsageStatusSchema,
         clientInteractionProjectionSchema,
         clientInteractionRequestSchema,
         clientInteractionResolutionSchema,
@@ -541,6 +543,41 @@ export default class Validator {
             "ServiceStorageReclaimResult",
             value,
         );
+    }
+
+    static validateServiceUsageStatus(value: unknown): ValidationResult {
+        return Validator.validateJsonSchemaInstance(serviceUsageStatusSchema, value);
+    }
+
+    static assertServiceUsageStatus(value: unknown): ServiceUsageStatus {
+        const status = Validator.#assert<ServiceUsageStatus>(
+            serviceUsageStatusSchema,
+            "ServiceUsageStatus",
+            value,
+        );
+        if (Number.isNaN(Date.parse(status.measuredAt))) {
+            throw new TypeError("ServiceUsageStatus measuredAt must be a valid RFC 3339 timestamp");
+        }
+        if (status.days.length !== status.windowDays) {
+            throw new TypeError("ServiceUsageStatus days length must equal windowDays");
+        }
+        if (status.days[0]?.date !== status.from || status.days[status.days.length - 1]?.date !== status.through) {
+            throw new TypeError("ServiceUsageStatus from/through must match days bounds");
+        }
+        for (let i = 1; i < status.days.length; i += 1) {
+            if (status.days[i].date <= status.days[i - 1].date) {
+                throw new TypeError("ServiceUsageStatus days must be strictly chronological");
+            }
+        }
+        const seenModels = new Set<string>();
+        for (const bucket of status.models) {
+            const key = `${bucket.provider}\u0000${bucket.model}`;
+            if (seenModels.has(key)) {
+                throw new TypeError("ServiceUsageStatus models must be unique per (provider, model)");
+            }
+            seenModels.add(key);
+        }
+        return status;
     }
 
     static validateDaemonNotification(value: unknown): ValidationResult {
