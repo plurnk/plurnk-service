@@ -431,7 +431,7 @@ export default class AdmittedTurnExecutor {
             const extensions = kind === "no_operation" ? {
                 stage: "dispatch-admission",
                 recovery: emptyTurnRecovery(unresolvedCount > 0),
-                retryable: true,
+                retryable: false,
             } : {
                 operationLimit: maxCommands,
                 omittedOperations: droppedCount,

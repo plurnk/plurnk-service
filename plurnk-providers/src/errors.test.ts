@@ -44,19 +44,83 @@ test("{§provider-failure-normalization} providerSource folds a provider name in
     assert.throws(() => providerSource(""), /must name a provider/);
 });
 
-test("{§provider-failure-normalization} classifyProviderError maps HTTP status to kind", () => {
+test("{§provider-failure-normalization} classifyProviderError maps HTTP status and body semantics to kind", () => {
     const k = (status: number) => classifyProviderError(apiError(status)).kind;
     assert.equal(k(401), "unauthorized");
     assert.equal(k(403), "unauthorized");
+    assert.equal(k(511), "unauthorized");
     assert.equal(k(402), "quota_exceeded");
     assert.equal(k(429), "rate_limit");
-    assert.equal(k(408), "network_failure");
-    assert.equal(k(409), "network_failure");
-    assert.equal(k(500), "network_failure");
-    assert.equal(k(503), "network_failure");
+    assert.equal(k(408), "deadline_exceeded");
+    assert.equal(k(409), "request_rejected");
+    assert.equal(k(501), "request_rejected");
+    assert.equal(k(505), "request_rejected");
+    assert.equal(k(510), "request_rejected");
+    assert.equal(k(500), "server_error");
+    assert.equal(k(503), "server_error");
+    assert.equal(k(0), "network_failure");
     assert.equal(k(413), "capacity_exceeded");
     assert.equal(k(400), "request_rejected");
     assert.equal(k(404), "request_rejected");
+
+    // Deterministic 500 Jinja / template / validation errors fail immediately as request_rejected (#1675)
+    const jinja500 = apiError(500, JSON.stringify({
+        error: {
+            code: 500,
+            message: "While executing CallExpression at line 100, column 24 in source:\nError: Jinja Exception: Unexpected reasoning effort medium.",
+            type: "server_error",
+        },
+    }));
+    assert.equal(jinja500.isRetryable, false, "deterministic 500 Jinja exception must not trigger transport retries");
+    assert.equal(classifyProviderError(jinja500).kind, "request_rejected");
+
+    const vllmTemplate500 = apiError(500, JSON.stringify({
+        error: { message: "jinja2.exceptions.TemplateError: Conversation roles must alternate" },
+    }));
+    assert.equal(vllmTemplate500.isRetryable, false);
+    assert.equal(classifyProviderError(vllmTemplate500).kind, "request_rejected");
+
+    const ollama500 = apiError(500, JSON.stringify({
+        error: "registry.ollama.ai/library/llama2:latest does not support tools",
+    }));
+    assert.equal(ollama500.isRetryable, false);
+    assert.equal(classifyProviderError(ollama500).kind, "request_rejected");
+
+    // 500 context-window overflow classifies as capacity_exceeded (413), not server_error
+    const llamaOverflow500 = apiError(500, JSON.stringify({
+        error: { message: "request (40000 tokens) exceeds the available context size (32768 tokens)" },
+    }));
+    assert.equal(llamaOverflow500.isRetryable, false);
+    const normalizedOverflow = toProviderError(llamaOverflow500, "provider:llama");
+    assert.equal(normalizedOverflow.kind, "capacity_exceeded");
+    assert.equal(normalizedOverflow.status, 413);
+    assert.equal(normalizedOverflow.problem.providerStatus, 500);
+
+    // 429 billing / quota exhaustion classifies as non-retryable quota_exceeded (402), not rate_limit
+    const quota429 = apiError(429, JSON.stringify({
+        error: {
+            code: "insufficient_quota",
+            type: "insufficient_quota",
+            message: "You exceeded your current quota, please check your plan and billing details.",
+        },
+    }));
+    assert.equal(quota429.isRetryable, false);
+    const normalizedQuota = toProviderError(quota429, "provider:openai");
+    assert.equal(normalizedQuota.kind, "quota_exceeded");
+    assert.equal(normalizedQuota.status, 402);
+    assert.equal(normalizedQuota.problem.providerStatus, 429);
+    assert.equal(normalizedQuota.problem.retryable, false);
+
+    // 200 SSE structured errors preserve their semantic classification instead of becoming status=0 network_failure
+    const sseOverload = apiError(200, JSON.stringify({
+        type: "error",
+        error: { type: "overloaded_error", message: "Overloaded" },
+    }));
+    assert.equal(classifyProviderError(sseOverload).kind, "server_error");
+    const ssePromptBlocked = apiError(200, JSON.stringify({
+        promptFeedback: { blockReason: "SAFETY" },
+    }));
+    assert.equal(classifyProviderError(ssePromptBlocked).kind, "model_refused");
 });
 
 test("{§provider-failure-normalization} capacity normalization prefers structured provider codes and keeps generic 400s distinct", () => {
@@ -85,17 +149,18 @@ test("{§provider-failure-normalization} a transport's no-replay directive does 
         isRetryable: false,
     });
     const error = toProviderError(final, "provider:test");
-    assert.equal(error.kind, "network_failure");
-    assert.equal(error.problem.retryable, true, "the consumer re-issues every network_failure, so the flag says so");
+    assert.equal(error.kind, "server_error");
+    assert.equal(error.problem.title, "Provider server error");
+    assert.equal(error.problem.retryable, true, "the consumer re-issues every server_error, so the flag says so");
 });
 
 test("{§provider-failure-normalization} retryable is exactly the consumer-recoverable kind set", () => {
-    const kinds = ["rate_limit", "network_failure", "deadline_exceeded", "model_refused", "request_rejected", "invalid_response", "unauthorized", "quota_exceeded", "capacity_exceeded", "resource_interrupted", "generation_failed"] as const;
+    const kinds = ["rate_limit", "server_error", "network_failure", "deadline_exceeded", "model_refused", "request_rejected", "invalid_response", "unauthorized", "quota_exceeded", "capacity_exceeded", "resource_interrupted", "generation_failed"] as const;
     assert.deepEqual(
         kinds.filter((kind) => new ProviderError("provider:test", kind, "fixture").problem.retryable === true),
-        ["rate_limit", "network_failure", "deadline_exceeded", "resource_interrupted"],
+        ["rate_limit", "server_error", "network_failure", "deadline_exceeded", "resource_interrupted"],
     );
-    assert.deepEqual([...RETRYABLE_PROVIDER_KINDS], ["rate_limit", "network_failure", "deadline_exceeded", "resource_interrupted"]);
+    assert.deepEqual([...RETRYABLE_PROVIDER_KINDS], ["rate_limit", "server_error", "network_failure", "deadline_exceeded", "resource_interrupted"]);
     assert.equal(new ProviderError("provider:test", "generation_failed", "fixture").status, 502, "{§provider-failure-normalization} a declared generation error is not re-issued");
 });
 
@@ -104,10 +169,11 @@ test("{§provider-failure-normalization} classifyProviderError: 422 responses cl
     assert.equal(classifyProviderError(apiError(422, "<html>Bad</html>")).kind, "request_rejected");
 });
 
-test("{§provider-failure-normalization} classifyProviderError treats non-HTTP errors as network_failure", () => {
+test("{§provider-failure-normalization} classifyProviderError distinguishes transport errors, timeouts, and local decode faults", () => {
     assert.equal(classifyProviderError(new TypeError("fetch failed")).kind, "network_failure");
     const timeout = Object.assign(new Error("timed out"), { name: "TimeoutError" });
-    assert.equal(classifyProviderError(timeout).kind, "network_failure");
+    assert.equal(classifyProviderError(timeout).kind, "deadline_exceeded");
+    assert.equal(classifyProviderError(new RangeError("Invalid array length")).kind, "invalid_response");
 });
 
 test("{§provider-failure-normalization} ProviderError carries a validated RFC 9457 Problem Details object", () => {
@@ -209,7 +275,7 @@ test("{§provider-failure-normalization} provider diagnostics are bounded withou
     const error = toProviderError(cause, "provider:test", 4);
     assert.equal(error.problem.detail, "abcd...");
     assert.equal(error.problem.status, 502);
-    assert.equal(error.problem.providerKind, "network_failure");
+    assert.equal(error.problem.providerKind, "server_error");
     assert.equal(error.cause, cause);
 });
 

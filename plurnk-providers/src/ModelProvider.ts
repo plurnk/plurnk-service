@@ -29,7 +29,7 @@ import type { ProviderCost } from "@plurnk/plurnk-contracts";
 import { EFFORTS, MAX_TIMER_MS, MCP_WIRE_TOOL, isRecord, isSafeInteger } from "@plurnk/plurnk-contracts";
 import type { CacheWritePolicy, EffortSetting, ReasoningResponseStyle } from "./env.ts";
 import { UnsupportedEffortError } from "./types.ts";
-import { ProviderHttpError, toProviderError, ProviderError, ProviderTimeoutError } from "./errors.ts";
+import { ProviderHttpError, ProviderRetryError, toProviderError, ProviderError, ProviderTimeoutError } from "./errors.ts";
 import type { ProviderNotice } from "./notices.ts";
 import { assertPromptTokenMeasurement, estimatePromptTokens } from "./promptTokens.ts";
 import { emitWarningOnce } from "./warnings.ts";
@@ -988,7 +988,7 @@ export default class ModelProvider implements Provider {
         const handleRetryDelay = async (
             { error, delayMs }: { readonly error: ProviderHttpError; readonly delayMs: number; readonly attempt: number },
         ): Promise<void> => {
-            if (error.statusCode === 429) {
+            if (error.statusCode === 429 && error.isRetryable) {
                 this.#inferenceAdmission?.noteRateLimit(this.#model, delayMs);
             }
             const sleepBudgeted = async (): Promise<void> => {
@@ -1029,8 +1029,9 @@ export default class ModelProvider implements Provider {
         try {
             raw = await executeWithRetry(executeRequest, this.#retryAttempts, signal, handleRetryDelay);
         } catch (err) {
-            if (err instanceof ProviderHttpError && err.statusCode === 429) {
-                this.#inferenceAdmission?.noteRateLimit(this.#model, retryDelayMs(err, 1));
+            const retryLeaf = err instanceof ProviderRetryError ? err.lastError : err;
+            if (retryLeaf instanceof ProviderHttpError && retryLeaf.statusCode === 429 && retryLeaf.isRetryable) {
+                this.#inferenceAdmission?.noteRateLimit(this.#model, retryDelayMs(retryLeaf, 1));
             }
             if (err instanceof ProviderRequestObserverError
                 || err instanceof ProviderRequestAccountingError
@@ -1164,6 +1165,26 @@ export default class ModelProvider implements Provider {
                     extensions: {
                         stage: "provider-response",
                         finishReason: "error",
+                        ...(raw.rawFinishReason === undefined ? {} : { rawFinishReason: raw.rawFinishReason }),
+                    },
+                },
+            );
+        }
+        if (raw.finishReason === "content_filter") {
+            const attempt: ProviderResponse<"content_filter"> = {
+                assistant: { ...assistant, finishReason: raw.finishReason },
+                ...evidence,
+            };
+            throw new ProviderError(
+                this.#source,
+                "model_refused",
+                `The provider refused generation${raw.rawFinishReason === undefined ? "" : ` (${raw.rawFinishReason})`}.`,
+                {
+                    attempt,
+                    accounting,
+                    extensions: {
+                        stage: "provider-response",
+                        finishReason: "content_filter",
                         ...(raw.rawFinishReason === undefined ? {} : { rawFinishReason: raw.rawFinishReason }),
                     },
                 },

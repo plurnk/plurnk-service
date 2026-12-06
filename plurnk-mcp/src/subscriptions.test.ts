@@ -121,3 +121,26 @@ test("{§mcp-subscriptions} selectResource release handles and deselectResource 
     await assert.rejects(() => subs.selectResource("fixture://a"), /MCP subscriptions are closed/u);
     assert.throws(() => subs.selectTask("task-2"), /MCP subscriptions are closed/u);
 });
+
+test("{§mcp-subscriptions} deterministic listen rejections report once without arming infinite retries (#1675)", async () => {
+    let attempts = 0;
+    const reported: Error[] = [];
+    const client = {
+        autoOpenedSubscription: undefined,
+        getDiscoverResult: () => ({ capabilities: { resources: { subscribe: true } } }),
+        listen: async () => {
+            attempts += 1;
+            throw Object.assign(new Error("Method not found"), { code: -32601 });
+        },
+    } as unknown as Client;
+    const subs = new Subscriptions(client, {
+        timeout: 5_000,
+        retry: { floorMs: 10, ceilingMs: 20 },
+        onError: (err) => reported.push(err),
+    });
+    await subs.selectResource("fixture://unsupported");
+    await new Promise<void>((resolve) => setTimeout(resolve, 60));
+    assert.equal(attempts, 1, "deterministic -32601 listen error must not retry endlessly");
+    assert.equal(reported.length, 1);
+    await subs.retire();
+});

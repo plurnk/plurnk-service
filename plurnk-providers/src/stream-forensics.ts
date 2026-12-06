@@ -126,12 +126,16 @@ const normalizeStopReason = (
                 return { finishReason: "tool_calls", rawFinishReason: raw };
             case "content_filter":
             case "refusal":
+            case "sensitive":
             case "safety":
             case "recitation":
             case "SAFETY":
             case "RECITATION":
             case "BLOCKLIST":
             case "PROHIBITED_CONTENT":
+            case "IMAGE_PROHIBITED_CONTENT":
+            case "IMAGE_RECITATION":
+            case "MODEL_ARMOR":
             case "SPII":
             case "IMAGE_SAFETY":
             case "content_filtered":

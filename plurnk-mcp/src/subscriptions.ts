@@ -5,6 +5,7 @@ import {
     type SubscriptionFilter,
 } from "@modelcontextprotocol/client";
 import { addAbortListener } from "node:events";
+import { isDeterministicMcpFailure } from "./attachment.ts";
 import { retryDelayMs, type RetryPacing } from "./config.ts";
 
 
@@ -195,7 +196,9 @@ export default class Subscriptions {
         } catch (cause) {
             if (!this.#closed && !controller.signal.aborted) {
                 this.#report(cause);
-                this.#scheduleRetry();
+                if (!isDeterministicMcpFailure(cause)) {
+                    this.#scheduleRetry();
+                }
             }
             return;
         } finally {

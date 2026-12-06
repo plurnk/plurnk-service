@@ -22,7 +22,7 @@ Every `Provider` instance exposes:
 | `generate(args)` | Requires non-empty `sessionId` (used for KV-cache affinity), optional `callKind` (`"emission"` or `"bare"`), `maxOutputTokens`, `sampling`, `observeRequest`, and `observeReasoning`. `"emission"` requests declare the universal `mcp` wire tool (`MCP_WIRE_TOOL` from `@plurnk/plurnk-contracts`, {§mcp-expressions}) and project structured `assistant` `toolCalls` and `tool` receipts across every protocol; `"bare"` calls omit all tool declarations |
 | `observeRequest` | Opens before each physical HTTP attempt and settles once with `(requestAccounting, forensicEvidence)`. When `PLURNK_PROVIDERS_RAWBODY=1`, `forensicEvidence.request` records `{ origin, method, body }` with credentials and URL path/query secrets stripped |
 | `observeReasoning` | Streams reasoning deltas live from structured reasoning events (`thinking_delta`) or leading tagged reasoning envelopes (`<think>...</think>` when `PLURNK_PROVIDERS_REASONING_RESPONSE_STYLE=think-tags` and no structured reasoning channel was emitted), and rejoins unquoted split reasoning tails when an upstream parser prematurely exits native thinking before `</think>` while preserving literal `<think>` and `</think>` tags in prose and backtick code spans |
-| `Pool` | Fronts $N \ge 1$ homogeneous backends sharing a `model` id: aggregates limits to conservative floors, pins each `sessionId` to one backend for KV-cache locality, and overflows to a healthy sibling on retryable availability failures (`network_failure`, `rate_limit`, `deadline_exceeded`) while never overflowing terminal errors or `resource_interrupted` attempts |
+| `Pool` | Fronts $N \ge 1$ homogeneous backends sharing a `model` id: aggregates limits to conservative floors, pins each `sessionId` to one backend for KV-cache locality, and overflows to a healthy sibling on retryable availability failures (`network_failure`, `server_error`, `rate_limit`, `deadline_exceeded`) while never overflowing terminal errors or `resource_interrupted` attempts |
 
 ## §provider-capacity-admission Capacity and prompt measurement
 
@@ -121,17 +121,18 @@ All transport and response failures normalize into `ProviderError` carrying an R
 
 | `ProviderErrorKind` | HTTP / trigger | Problem status | `retryable` | Extensions |
 |---|---|---|---|---|
-| `unauthorized` | 401, 403 | 401 / 403 | `false` | `cause` |
-| `quota_exceeded` | 402 or billing/quota exhaustion | 402 | `false` | `cause` |
-| `rate_limit` | 429 | 429 | `true` | `cause` |
-| `capacity_exceeded` | Preflight exact wall overflow, 413, or upstream context-length code | 413 | `false` | `cause` |
-| `request_rejected` | Other 400, 404, 405, 422 | 400..422 | `false` | `cause` |
-| `network_failure` | 408, 409, 5xx, socket/TLS/proxy error, or mid-stream disconnect | 502 / 503 | `true` | `cause`, optional `attempt` |
-| `deadline_exceeded` | `PLURNK_PROVIDERS_FETCH_TIMEOUT_MS` or `PLURNK_PROVIDERS_OPERATION_TIMEOUT_MS` | 504 | `true` | `cause`, optional `attempt` |
+| `unauthorized` | 401, 403, 511, or SSE authentication/permission error | 401 / 403 / 511 | `false` | `cause` |
+| `quota_exceeded` | 402 or billing/credit/quota exhaustion on 200 SSE / 400 / 403 / 429 | 402 | `false` | `cause`, optional `providerStatus` |
+| `rate_limit` | Transient 429 or SSE rate-limit error | 429 | `true` | `cause` |
+| `capacity_exceeded` | Preflight exact wall overflow, 413, or upstream context-length error on 200 SSE / 400 / 422 / 500 / 502 | 413 | `false` | `cause`, optional `providerStatus` |
+| `request_rejected` | Deterministic 4xx (including 409 without `x-should-retry: true`), 501 / 505 / 510, or 200 SSE / 500 / 502 template/validation/capability error | 400..510 | `false` | `cause` |
+| `server_error` | Transient 5xx (`500`, `502`–`504`, `506`–`509`, `520`–`529`) or SSE `overloaded_error` / `server_error` (`title: "Provider server error"`) | 500..599 | `true` | `cause`, optional `attempt` |
+| `network_failure` | Unsettled transport (`status === 0`), socket/TLS/proxy error, or mid-stream disconnect | 503 | `true` | `cause`, optional `attempt` |
+| `deadline_exceeded` | 408, `TimeoutError`, `PLURNK_PROVIDERS_FETCH_TIMEOUT_MS`, or `PLURNK_PROVIDERS_OPERATION_TIMEOUT_MS` | 408 / 504 | `true` | `cause`, optional `attempt` |
 | `resource_interrupted` | `finishReason === "resource_interrupted"` | 503 | `true` | `attempt` |
 | `generation_failed` | `finishReason === "error"` | 502 | `false` | `attempt` |
-| `invalid_response` | Malformed 2xx payload, missing finish reason, invalid usage, or output exceeding granted allowance | 502 | `false` | `cause`, optional `attempt` |
-| `model_refused` | Upstream safety/content refusal finish reason | 422 | `false` | `attempt` |
+| `invalid_response` | Malformed 2xx payload, missing finish reason, local decode fault, invalid usage, or output exceeding granted allowance | 502 | `false` | `cause`, optional `attempt` |
+| `model_refused` | Upstream safety/content refusal finish reason (`content_filter`) or prompt block | 422 | `false` | `cause` or `attempt` |
 
 - Outbound HTTP requests honor `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, and `NO_PROXY`.
 - Transient HTTP failures, upstream malformed-decoder aborts (`MALFORMED_RESPONSE`, `MALFORMED_FUNCTION_CALL`, `UNEXPECTED_TOOL_CALL`), and reasoning-only `MAX_TOKENS` cutoffs with empty visible content and zero tool calls retry up to `PLURNK_PROVIDERS_RETRY_ATTEMPTS` inside the provider (stepping down Google thinking posture on retry when reasoning starved visible output); if a stream fails after emitting partial visible output and a retry succeeds, a `provider_retry` notice is attached.

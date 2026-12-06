@@ -28,7 +28,7 @@ import {
     type StartSeam,
 } from "./openWork.ts";
 import { RegistryError, registryEntries, searchRegistry, type RegistrySearchPage } from "./registry.ts";
-import { actionError, requiredString } from "./attachment.ts";
+import { actionError, isDeterministicMcpFailure, requiredString } from "./attachment.ts";
 
 export interface Registry {
     readonly url: string;
@@ -53,8 +53,11 @@ export const discoverRegistryCandidates = async (
             maxBytes: maxResponseBytes(env),
         });
     } catch (cause) {
+        const retryable = cause instanceof RegistryError
+            ? cause.status === null || cause.status === 408 || cause.status === 429 || (cause.status >= 500 && cause.status !== 501 && cause.status !== 505)
+            : !isDeterministicMcpFailure(cause);
         throw actionError("discover-failed", 502, cause instanceof RegistryError ? cause.message : `The MCP Registry search${term ? ` for '${term}'` : ""} failed.`, {
-            ...(term !== undefined && term.length > 0 ? { query: term } : {}), retryable: true,
+            ...(term !== undefined && term.length > 0 ? { query: term } : {}), retryable,
         }, cause);
     }
     let allowed: readonly string[];

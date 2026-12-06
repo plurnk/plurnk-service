@@ -302,7 +302,7 @@ export default class WebFetcher implements WebMaterializer {
             invalidStatus ? 502 : status,
             invalidStatus ? "invalid-response-status" : "http-response-status",
             `HTTP GET ${fetched.url} returned ${status}${statusText === "" ? "" : ` ${statusText}`}.`,
-            status === 408 || status === 425 || status === 429 || status >= 500,
+            status === 408 || status === 425 || status === 429 || (status >= 500 && status !== 501 && status !== 505 && (status < 506 || status > 511)),
             {
                 originStatus: status,
                 ...(statusText === "" ? {} : { originStatusText: statusText }),
@@ -425,7 +425,10 @@ export default class WebFetcher implements WebMaterializer {
         opts?.signal?.throwIfAborted();
         const target = rewriteAcquisitionTarget(url);
         // {§http-host-policy} — the entry check and, after unguarded redirects, the final URL.
-        if (!HostPolicy.permits(target)) return null;
+        if (!HostPolicy.permits(target)) {
+            if (opts?.throwOnGuardBlocked === true) throw new GuardBlockedError(target);
+            return null;
+        }
         const requestHeaders = opts?.headers ?? [];
         const conditionalHeaders = opts?.conditionalHeaders ?? [];
         let transportHeaders: Array<[string, string]> = requestHeaders.map(
@@ -484,6 +487,7 @@ export default class WebFetcher implements WebMaterializer {
         if (response.url !== "" && !HostPolicy.permits(response.url)) {
             await response.body?.cancel();
             releaseSlot();
+            if (opts?.throwOnGuardBlocked === true) throw new GuardBlockedError(response.url);
             return null;
         }
         if (opts?.acceptHttpErrors !== true && !response.ok) {

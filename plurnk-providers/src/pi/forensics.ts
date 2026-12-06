@@ -192,6 +192,18 @@ export const finalizePiTransportOutcome = (args: {
             });
             throw capturedTransportError;
         }
+        if (statusCode === undefined && httpResponse !== undefined) {
+            statusCode = httpResponse.status;
+        }
+        if (httpErrorBody === undefined) {
+            for (let idx = rawChunks.length - 1; idx >= 0; idx -= 1) {
+                const chunk = rawChunks[idx];
+                if (isRecord(chunk) && (isRecord(chunk.error) || isRecord(chunk.promptFeedback))) {
+                    httpErrorBody = JSON.stringify(chunk);
+                    break;
+                }
+            }
+        }
         let parsedErrorData: unknown;
         let errorMessage = streamError ?? `HTTP ${statusCode ?? "error"}`;
         if (httpErrorBody !== undefined && httpErrorBody.length > 0) {

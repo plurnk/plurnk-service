@@ -88,6 +88,63 @@ export const actionError = (
     cause,
 );
 
+const DETERMINISTIC_MCP_ERROR_NAMES: ReadonlySet<string> = new Set([
+    "CatalogNonConvergenceError",
+    "UnauthorizedError",
+    "GuardBlockedError",
+    "ResponseTooLargeError",
+    "McpPolicyBlockedError",
+    "McpRedirectError",
+    "OAuthSetupError",
+    "SkillVerificationError",
+    "ResourceAddressError",
+]);
+
+export const isDeterministicMcpFailure = (cause: unknown): boolean => {
+    const seen = new Set<unknown>();
+    let cur: unknown = cause;
+    while (typeof cur === "object" && cur !== null && !seen.has(cur)) {
+        seen.add(cur);
+        if (cur instanceof Error && DETERMINISTIC_MCP_ERROR_NAMES.has(cur.name)) {
+            return true;
+        }
+        if (isRecord(cur)) {
+            if (isRecord(cur.problem) && cur.problem.retryable === false) {
+                return true;
+            }
+            const status = typeof cur.status === "number"
+                ? cur.status
+                : typeof cur.statusCode === "number"
+                    ? cur.statusCode
+                    : undefined;
+            if (
+                status !== undefined
+                && ((status >= 400 && status < 500 && status !== 408 && status !== 429)
+                    || status === 501
+                    || status === 505
+                    || status === 510
+                    || status === 511)
+            ) {
+                return true;
+            }
+            if (
+                typeof cur.code === "number"
+                && (cur.code === -32700
+                    || cur.code === -32600
+                    || cur.code === -32601
+                    || cur.code === -32602
+                    || cur.code === -32002)
+            ) {
+                return true;
+            }
+            cur = cur.cause;
+            continue;
+        }
+        break;
+    }
+    return false;
+};
+
 export const errorsOf = (error: unknown): unknown[] =>
     error instanceof AggregateError ? [...error.errors] : [error];
 

@@ -67,6 +67,7 @@ import {
     attachmentConnection,
     bindingOf,
     errorsOf,
+    isDeterministicMcpFailure,
     objectOf,
     sameBinding,
     statusOf,
@@ -957,6 +958,9 @@ export default class Module implements DaemonModule<SetupSeam> {
                         } catch (cause) {
                             if (signal.aborted) throw cause;
                             this.#assertOpen();
+                            if (isDeterministicMcpFailure(cause)) {
+                                refreshed.set(plan.key, plan.invalidation);
+                            }
                             console.error(`MCP server '${plan.name}' catalog refresh failed; the current catalog stays in service:`, cause);
                             return plan.existing!;
                         }
