@@ -110,9 +110,17 @@ const problemOf = async (run: () => Promise<unknown>): Promise<{ type: string; s
 
 const HEARTBEAT = { rule: "FREQ=HOURLY", target: "session://bot", prompt: "Check in." };
 const BEAT = { rule: "DTSTART;TZID=UTC:20260916T123016\nRRULE:FREQ=HOURLY;COUNT=2", target: "session://bot", prompt: "Beat." };
+const BASE_ENV = {
+    TZ: "UTC",
+    PLURNK_SCHEDULE_ENABLED: "1",
+    PLURNK_SCHEDULE_PREVIEW_OCCURRENCES: "3",
+    PLURNK_SCHEDULE_MIN_INTERVAL_SEC: "0",
+    PLURNK_SCHEDULE_MAX_PER_WORKSPACE: "0",
+    PLURNK_SCHEDULE_MAX_TOTAL: "0",
+};
 
 const family = (time: FakeTime, env: Record<string, string> = {}, reports: string[] = []): ScheduleFunctionality =>
-    new ScheduleFunctionality({ TZ: "UTC", PLURNK_SCHEDULE_ENABLED: "1", PLURNK_SCHEDULE_PREVIEW_OCCURRENCES: "3", ...env }, { clock: time.clock, timers: time.api, report: (message) => { reports.push(message); } });
+    new ScheduleFunctionality({ ...BASE_ENV, ...env }, { clock: time.clock, timers: time.api, report: (message) => { reports.push(message); } });
 
 const attached = (adapter: ScheduleFunctionality, zone = "UTC"): number[] => {
     const refreshed: number[] = [];
@@ -658,7 +666,7 @@ test("{§schedule-delivery} {§schedule-rule} scripted run arrays, manual vs onc
     const time = new FakeTime();
     let storedState: unknown = null;
     const mod = Module.init({
-        env: { TZ: "UTC", PLURNK_SCHEDULE_ENABLED: "1", PLURNK_SCHEDULE_PREVIEW_OCCURRENCES: "3" },
+        env: BASE_ENV,
         clock: time.clock,
         timers: time.api,
         report: () => {},
@@ -815,7 +823,7 @@ test("{§schedule-delivery} {§schedule-rule} scripted run arrays, manual vs onc
     const wakeTime = new FakeTime();
     wakeTime.now = Date.UTC(2026, 8, 16, 14, 0, 0);
     const restarted = Module.init({
-        env: { TZ: "UTC", PLURNK_SCHEDULE_ENABLED: "1", PLURNK_SCHEDULE_PREVIEW_OCCURRENCES: "3" },
+        env: BASE_ENV,
         clock: wakeTime.clock,
         timers: wakeTime.api,
         report: () => {},
@@ -872,7 +880,7 @@ test("{§schedule-delivery} {§schedule-rule} scripted run arrays, manual vs onc
 test("{§schedule-delivery} concurrent workspace.schedule.run refuses with 409 already-running without disturbing the in-flight run, and overlapping timers skip and re-arm", async () => {
     const time = new FakeTime();
     const mod = Module.init({
-        env: { TZ: "UTC", PLURNK_SCHEDULE_ENABLED: "1", PLURNK_SCHEDULE_PREVIEW_OCCURRENCES: "3" },
+        env: BASE_ENV,
         clock: time.clock,
         timers: time.api,
         report: () => {},
@@ -1014,7 +1022,7 @@ test("{§schedule-residency} archiving a workspace evicts its in-RAM scheduler m
     const time = new FakeTime();
     const persisted = new Map<number, unknown>();
     const mod = Module.init({
-        env: { TZ: "UTC", PLURNK_SCHEDULE_ENABLED: "1", PLURNK_SCHEDULE_PREVIEW_OCCURRENCES: "3" },
+        env: BASE_ENV,
         clock: time.clock,
         timers: time.api,
         report: () => {},
@@ -1058,7 +1066,7 @@ test("{§schedule-residency} archiving a workspace evicts its in-RAM scheduler m
 test("{§schedule-residency} module quiescence reports earliest armed nextWakeAt and schedule:delivering while in flight", async (t) => {
     const time = new FakeTime();
     const mod = Module.init({
-        env: { TZ: "UTC", PLURNK_SCHEDULE_ENABLED: "1", PLURNK_SCHEDULE_PREVIEW_OCCURRENCES: "3" },
+        env: BASE_ENV,
         clock: time.clock,
         timers: time.api,
         report: () => {},

@@ -19,6 +19,7 @@ export {
 export {
     assertZone,
     describeRule,
+    minimumRecurrenceSpacingMs,
     nextOccurrence,
     normalizeRule,
     parseRule,
@@ -39,5 +40,12 @@ export {
     type ScriptScheduleDefinition,
     type UntimedRule,
 } from "./definition.ts";
-export { serviceDefinitions, validateConfiguration } from "./config.ts";
+export {
+    maxSchedulesPerWorkspace,
+    maxSchedulesTotal,
+    minIntervalSeconds,
+    schedulePolicy,
+    serviceDefinitions,
+    validateConfiguration,
+} from "./config.ts";
 export { isoString, zoned } from "./temporal.ts";

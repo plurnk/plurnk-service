@@ -5,9 +5,11 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { Problems } from "@plurnk/plurnk-contracts";
 import { ConfigurationError } from "@plurnk/plurnk-meta";
 import { Module as McpModule } from "@plurnk/plurnk-mcp";
 import { Module as PersonasModule } from "@plurnk/plurnk-personas";
+import { Module as ScheduleModule } from "@plurnk/plurnk-schedule";
 import { Module as SkillsModule } from "@plurnk/plurnk-skills";
 import Daemon from "../../src/server/Daemon.ts";
 import ConfigPolicy from "../../src/core/ConfigPolicy.ts";
@@ -81,6 +83,7 @@ describe("ProjectRootConfinement", () => {
                 config: defaultConfigPolicy(),
                 mcp: { workspaceTransports: ["stdio", "streamable-http"], publicOnly: false },
                 skills: { workspaceSources: ["mcp", "git", "local"], publicOnly: false },
+                schedule: { minIntervalSeconds: 0, maxPerWorkspace: 0, maxTotal: 0 },
             });
             const created = await daemon.createWorkspace({ name: "ws-a", projectRoot: wsDir });
             assert.equal(created.projectRoot, wsDir);
@@ -129,6 +132,7 @@ describe("ProjectRootConfinement", () => {
                 config: defaultConfigPolicy(),
                 mcp: { workspaceTransports: ["stdio", "streamable-http"], publicOnly: false },
                 skills: { workspaceSources: ["mcp", "git", "local"], publicOnly: false },
+                schedule: { minIntervalSeconds: 0, maxPerWorkspace: 0, maxTotal: 0 },
             });
 
             const headless = await daemon.createWorkspace({ name: "headless-ok" });
@@ -246,6 +250,7 @@ describe("ProjectRootConfinement", () => {
                 config: defaultConfigPolicy(),
                 mcp: { workspaceTransports: ["stdio", "streamable-http"], publicOnly: false },
                 skills: { workspaceSources: ["mcp", "git", "local"], publicOnly: false },
+                schedule: { minIntervalSeconds: 0, maxPerWorkspace: 0, maxTotal: 0 },
             });
 
             // Allowed roots inside base (including non-existent future folder).
@@ -400,6 +405,7 @@ describe("ProjectRootConfinement", () => {
                 config: defaultConfigPolicy(),
                 mcp: { workspaceTransports: ["stdio", "streamable-http"], publicOnly: false },
                 skills: { workspaceSources: ["mcp", "git", "local"], publicOnly: false },
+                schedule: { minIntervalSeconds: 0, maxPerWorkspace: 0, maxTotal: 0 },
             });
             const notices = daemon.configurationNotices();
             assert.ok(
@@ -462,5 +468,58 @@ describe("ProjectRootConfinement", () => {
                 },
             });
         });
+    });
+
+    test("{§operator-config-workspace-settings} {§schedule-residency} daemonPolicy projects schedule confinement policy and enforces interval and count caps end-to-end", async (t) => {
+        const db = await openMigrated();
+        const daemon = new Daemon({ db, provider: null });
+        daemon.registerModule(ScheduleModule.init({
+            env: {
+                ...process.env,
+                TZ: "UTC",
+                PLURNK_SCHEDULE_ENABLED: "1",
+                PLURNK_SCHEDULE_PREVIEW_OCCURRENCES: "3",
+                PLURNK_SCHEDULE_MIN_INTERVAL_SEC: "300",
+                PLURNK_SCHEDULE_MAX_PER_WORKSPACE: "1",
+                PLURNK_SCHEDULE_MAX_TOTAL: "2",
+            },
+            timers: { set: () => Symbol("t"), clear: () => {} },
+        }), "@plurnk/plurnk-schedule");
+        await daemon.start();
+        t.after(() => daemon.stop());
+
+        assert.deepEqual(daemon.daemonPolicy().schedule, {
+            minIntervalSeconds: 300,
+            maxPerWorkspace: 1,
+            maxTotal: 2,
+        });
+
+        const matchesModuleProblem = (err: unknown, status: number, code: string): boolean => {
+            const problem = Problems.fromError(err);
+            return problem !== null && problem.status === status && problem.type.endsWith(`/${code}`);
+        };
+        const ws1 = await daemon.createWorkspace({ name: "sched-cap-a", projectRoot: null });
+        await assert.rejects(
+            () => daemon.invokeModuleAction(
+                "workspace.schedule.add",
+                { alias: "fast", rule: "* * * * *", target: "session://ops", prompt: "Fast." },
+                { scope: "workspace", workspaceId: ws1.workspaceId },
+            ),
+            (err: unknown) => matchesModuleProblem(err, 403, "interval-forbidden"),
+        );
+
+        await daemon.invokeModuleAction(
+            "workspace.schedule.add",
+            { alias: "ok-five", rule: "*/5 * * * *", target: "session://ops", prompt: "Five." },
+            { scope: "workspace", workspaceId: ws1.workspaceId },
+        );
+        await assert.rejects(
+            () => daemon.invokeModuleAction(
+                "workspace.schedule.add",
+                { alias: "second", rule: "0 * * * *", target: "session://ops", prompt: "Second." },
+                { scope: "workspace", workspaceId: ws1.workspaceId },
+            ),
+            (err: unknown) => matchesModuleProblem(err, 409, "schedule-limit-exceeded"),
+        );
     });
 });

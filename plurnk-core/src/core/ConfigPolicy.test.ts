@@ -65,6 +65,9 @@ test("{§operator-config-precedence} hard floor refuses bind-time, host-confinem
         "PLURNK_SERVICE_STORAGE_HEADROOM_BYTES",
         "PLURNK_SERVICE_FILE_UPLOAD_MAX_BYTES",
         "PLURNK_SERVICE_FILE_EDIT_MAX_BYTES",
+        "PLURNK_SCHEDULE_MIN_INTERVAL_SEC",
+        "PLURNK_SCHEDULE_MAX_PER_WORKSPACE",
+        "PLURNK_SCHEDULE_MAX_TOTAL",
     ];
     for (const key of confinement) {
         assert.deepEqual(ConfigPolicy.classifyHostOnly(key), { kind: "confinement" }, key);

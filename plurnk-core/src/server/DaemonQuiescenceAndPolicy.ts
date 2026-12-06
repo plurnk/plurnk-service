@@ -7,6 +7,7 @@ import {
     isRecord,
     type ApplicationDaemonPolicy,
     type ApplicationMcpPolicy,
+    type ApplicationSchedulePolicy,
     type ApplicationSkillsPolicy,
     type ClientDisplayCapabilities,
     type McpWorkspaceTransport,
@@ -16,6 +17,7 @@ import {
 import { ConfigurationError, Knob } from "@plurnk/plurnk-meta";
 import type { Mimetypes } from "@plurnk/plurnk-mimetypes/runtime";
 import { validateAttributionHeadersFromEnv, validateProviderDeclarationsFromEnv } from "@plurnk/plurnk-providers";
+import { validateConfiguration as validateSchedule } from "@plurnk/plurnk-schedule";
 import ConfigPolicy from "../core/ConfigPolicy.ts";
 import type { Db } from "../core/Db.ts";
 import type Engine from "../core/Engine.ts";
@@ -125,6 +127,7 @@ export const captureReloadableConfiguration = (
         NotificationsEndpoint.excerptChars();
     });
     configuration.captureSync("idle-hibernation", () => validateIdleConfiguration());
+    configuration.captureSync("schedule", () => validateSchedule());
     configuration.captureSync("workspace-config", () => {
         agentRootScopes();
         serviceMembers();
@@ -226,6 +229,20 @@ export const computeDaemonPolicy = (
             publicOnly: rawSkills.publicOnly,
         };
     }
+    const rawSchedule = functionality.policy("schedule");
+    let schedule: ApplicationSchedulePolicy | undefined;
+    if (
+        isRecord(rawSchedule)
+        && typeof rawSchedule.minIntervalSeconds === "number"
+        && typeof rawSchedule.maxPerWorkspace === "number"
+        && typeof rawSchedule.maxTotal === "number"
+    ) {
+        schedule = {
+            minIntervalSeconds: rawSchedule.minIntervalSeconds,
+            maxPerWorkspace: rawSchedule.maxPerWorkspace,
+            maxTotal: rawSchedule.maxTotal,
+        };
+    }
     return {
         projectRoot,
         families: functionality.families(),
@@ -233,6 +250,7 @@ export const computeDaemonPolicy = (
         config: configService.policy(),
         ...(mcp === undefined ? {} : { mcp }),
         ...(skills === undefined ? {} : { skills }),
+        ...(schedule === undefined ? {} : { schedule }),
     };
 };
 

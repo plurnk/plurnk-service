@@ -294,5 +294,21 @@ export const upcoming = (parsed: ParsedRule, afterMs: number, limit: number): Te
     return occurrences;
 };
 
+const OCCURRENCE_HORIZON = 64;
+
+// {§schedule-residency} — minimum spacing in milliseconds between consecutive future occurrences of a
+// recurring rule, or null when the rule is one-shot or has fewer than two future occurrences.
+export const minimumRecurrenceSpacingMs = (parsed: ParsedRule, afterMs: number): number | null => {
+    if (isOneShotRule(parsed)) return null;
+    const occurrences = upcoming(parsed, afterMs, OCCURRENCE_HORIZON);
+    if (occurrences.length < 2) return null;
+    let shortest = Number.POSITIVE_INFINITY;
+    for (let i = 1; i < occurrences.length; i += 1) {
+        const delta = occurrences[i].epochMilliseconds - occurrences[i - 1].epochMilliseconds;
+        if (delta < shortest) shortest = delta;
+    }
+    return Number.isFinite(shortest) ? shortest : null;
+};
+
 // The rule in words; the zone abbreviation is left out because the zone is named beside it.
 export const describeRule = (parsed: ParsedRule): string => toText(parsed.rule, undefined, { excludeTzAbbreviation: true });

@@ -1,11 +1,20 @@
 // {§schedule-residency}
 import { ConfigurationError, Knob, ResourceEnvironment } from "@plurnk/plurnk-meta";
-import type { FunctionalityProvenance } from "@plurnk/plurnk-contracts";
+import {
+    Problems,
+    type ApplicationSchedulePolicy,
+    type FunctionalityProvenance,
+    type ProblemDetails,
+} from "@plurnk/plurnk-contracts";
 import { readDefinition, isUntimedRule, DefinitionError, type ScheduleDefinition } from "./definition.ts";
 import { assertZone, normalizeRule } from "./rules.ts";
 
 const PREFIX = "PLURNK_SCHEDULE_";
 const PREVIEW_OCCURRENCES = `${PREFIX}PREVIEW_OCCURRENCES`;
+const MIN_INTERVAL_SEC = `${PREFIX}MIN_INTERVAL_SEC`;
+const MAX_PER_WORKSPACE = `${PREFIX}MAX_PER_WORKSPACE`;
+const MAX_TOTAL = `${PREFIX}MAX_TOTAL`;
+const CONTROLS = ["PREVIEW_OCCURRENCES", "MIN_INTERVAL_SEC", "MAX_PER_WORKSPACE", "MAX_TOTAL"] as const;
 
 const parseJson = (key: string, value: string): unknown => {
     try {
@@ -18,8 +27,79 @@ const parseJson = (key: string, value: string): unknown => {
 // {§schedule-rule} — how many upcoming occurrences a reading of rule text shows.
 export const previewOccurrences = (env: NodeJS.ProcessEnv): number => Knob.integer(PREVIEW_OCCURRENCES, 1, env);
 
+// {§schedule-residency} — minimum consecutive spacing in seconds for non-host recurring rules (0 = unrestricted).
+export const minIntervalSeconds = (env: NodeJS.ProcessEnv = process.env): number =>
+    Knob.integer(MIN_INTERVAL_SEC, 0, env);
+
+// {§schedule-residency} — maximum open timed non-host schedules per workspace (0 = unlimited).
+export const maxSchedulesPerWorkspace = (env: NodeJS.ProcessEnv = process.env): number =>
+    Knob.integer(MAX_PER_WORKSPACE, 0, env);
+
+// {§schedule-residency} — maximum open timed non-host schedules across all unarchived workspaces (0 = unlimited).
+export const maxSchedulesTotal = (env: NodeJS.ProcessEnv = process.env): number =>
+    Knob.integer(MAX_TOTAL, 0, env);
+
+// {§schedule-residency} — operator-enforced schedule confinement policy advertised to clients.
+export const schedulePolicy = (env: NodeJS.ProcessEnv = process.env): ApplicationSchedulePolicy => ({
+    minIntervalSeconds: minIntervalSeconds(env),
+    maxPerWorkspace: maxSchedulesPerWorkspace(env),
+    maxTotal: maxSchedulesTotal(env),
+});
+
+export const intervalForbiddenProblem = (
+    alias: string,
+    observedSpacingMs: number,
+    requiredSeconds: number,
+): ProblemDetails => {
+    const observedIntervalSeconds = Math.floor(observedSpacingMs / 1000);
+    return Problems.create(
+        "schedule:functionality",
+        "interval-forbidden",
+        403,
+        `Schedule '${alias}' recurs every ${observedIntervalSeconds}s, below the minimum interval of ${requiredSeconds}s.`,
+        {
+            stage: "schedule-functionality",
+            alias,
+            observedIntervalSeconds,
+            minIntervalSeconds: requiredSeconds,
+            retryable: false,
+        },
+    );
+};
+
+export const scheduleLimitProblem = (
+    alias: string,
+    scope: "workspace" | "service",
+    workspaceLimit?: number,
+): ProblemDetails => (scope === "workspace" && workspaceLimit !== undefined
+    ? Problems.create(
+        "schedule:functionality",
+        "schedule-limit-exceeded",
+        409,
+        `Workspace active timed schedule limit (${workspaceLimit}) reached; disable, complete, or remove an existing timed schedule before arming '${alias}'.`,
+        {
+            stage: "schedule-functionality",
+            alias,
+            scope: "workspace",
+            limit: workspaceLimit,
+            retryable: false,
+        },
+    )
+    : Problems.create(
+        "schedule:functionality",
+        "schedule-limit-exceeded",
+        409,
+        `Active timed schedule capacity is full; disable, complete, or remove an existing timed schedule before arming '${alias}'.`,
+        {
+            stage: "schedule-functionality",
+            alias,
+            scope: "service",
+            retryable: false,
+        },
+    ));
+
 export const serviceDefinitions = (env: NodeJS.ProcessEnv): ReadonlyMap<string, { readonly definition: ScheduleDefinition; readonly enabled: boolean; readonly provenance: FunctionalityProvenance }> => {
-    const environment = new ResourceEnvironment(PREFIX, { controls: ["PREVIEW_OCCURRENCES"], settings: [] }, env);
+    const environment = new ResourceEnvironment(PREFIX, { controls: CONTROLS, settings: [] }, env);
     const definitions = new Map<string, { definition: ScheduleDefinition; enabled: boolean; provenance: FunctionalityProvenance }>();
     for (const [alias, { key, value }] of environment.definitions) {
         let definition: ScheduleDefinition;
@@ -43,6 +123,7 @@ export const validateConfiguration = (env: NodeJS.ProcessEnv = process.env, nowM
         throw new ConfigurationError("TZ", "TZ must name a supported time zone.", { cause });
     }
     previewOccurrences(env);
+    schedulePolicy(env);
     return new Map([...serviceDefinitions(env)].map(([alias, { definition, enabled, provenance }]) => {
         if (isUntimedRule(definition.rule)) {
             return [alias, { definition, enabled, provenance }];

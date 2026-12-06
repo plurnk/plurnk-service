@@ -55,6 +55,13 @@ export interface ApplicationSkillsPolicy {
     readonly publicOnly: boolean;
 }
 
+/** {§schedule-residency} Operator-enforced workspace schedule confinement posture. */
+export interface ApplicationSchedulePolicy {
+    readonly minIntervalSeconds: number;
+    readonly maxPerWorkspace: number;
+    readonly maxTotal: number;
+}
+
 /** {§operator-config-precedence} Operator-enforced client configuration policy advertised to clients. */
 export interface ApplicationConfigPolicy {
     readonly allowlist: readonly string[];
@@ -69,6 +76,7 @@ export interface ApplicationDaemonPolicy {
     readonly config?: ApplicationConfigPolicy;
     readonly mcp?: ApplicationMcpPolicy;
     readonly skills?: ApplicationSkillsPolicy;
+    readonly schedule?: ApplicationSchedulePolicy;
 }
 
 export interface ApplicationOwnerIdentity {
