@@ -21,6 +21,7 @@ import type { Db } from "../core/Db.ts";
 import type Engine from "../core/Engine.ts";
 import ExecutorRegistry from "../core/ExecutorRegistry.ts";
 import FileCreationPolicy from "../core/file-creation-policy.ts";
+import HostEffectBurstBreaker from "../core/HostEffectBurstBreaker.ts";
 import type HostPaths from "../core/HostPaths.ts";
 import ProjectRootPolicy from "../core/ProjectRootPolicy.ts";
 import ProposalPolicies from "../core/ProposalPolicies.ts";
@@ -66,6 +67,7 @@ export const validateDaemonConfiguration = (): void => {
     FileCreationPolicy.serviceScope();
     EffectPolicy.validateConfiguration();
     ProposalPolicies.read();
+    HostEffectBurstBreaker.validateConfiguration();
     TurnDispositionHandler.configuredWaitSeconds();
     retentionPolicy();
     StorageAccounting.validateConfiguration();
@@ -94,6 +96,7 @@ export const captureReloadableConfiguration = (
     configuration.captureSync("file-creation", () => FileCreationPolicy.serviceScope());
     configuration.captureSync("effect-policy", () => EffectPolicy.validateConfiguration());
     configuration.captureSync("proposal-policy", () => ProposalPolicies.read());
+    configuration.captureSync("host-effect-burst", () => HostEffectBurstBreaker.validateConfiguration());
     configuration.captureSync("wait", () => TurnDispositionHandler.configuredWaitSeconds());
     configuration.captureSync("retention", () => retentionPolicy());
     configuration.captureSync("storage", () => StorageAccounting.validateConfiguration());
@@ -124,6 +127,7 @@ export const captureStartupConfiguration = async (
     await configuration.capture("file-creation", () => FileCreationPolicy.serviceScope());
     await configuration.capture("effect-policy", () => EffectPolicy.validateConfiguration());
     await configuration.capture("proposal-policy", () => ProposalPolicies.read());
+    await configuration.capture("host-effect-burst", () => HostEffectBurstBreaker.validateConfiguration());
     await configuration.capture("wait", () => TurnDispositionHandler.configuredWaitSeconds());
     await configuration.capture("execution", () => Exec.validateConfiguration(hostPaths));
     await configuration.capture("notifications", () => {

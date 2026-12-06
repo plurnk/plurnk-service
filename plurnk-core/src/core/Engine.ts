@@ -132,6 +132,7 @@ export default class Engine {
     evictWorkspaceCaches(workspaceId: number): void {
         this.#derivations.evict(workspaceId);
         this.#dispatcher.evictWorkspaceCache(workspaceId);
+        this.#proposals.evictWorkspaceCache(workspaceId);
     }
 
     cancelDerivations(reason?: unknown): void {

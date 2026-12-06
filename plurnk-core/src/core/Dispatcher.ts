@@ -617,7 +617,7 @@ export default class Dispatcher {
         if (result === undefined) throw new Error("Operation dispatch produced neither targets nor a result.");
         result = await this.#fitResult(context, statement, result);
         // {§configuration-repair-path}: decide admission before persisting a proposed row.
-        const admission = this.#proposalAdmission(statement, result, workspaceId, origin);
+        const admission = await this.#proposalAdmission(context, result);
         const { settlement } = admission;
         result = admission.result;
         // {§op-methods-op-dispatch} — a row on behalf of a glob names the statement it came from.
@@ -753,7 +753,8 @@ export default class Dispatcher {
     // {§configuration-repair-path} {§proposal-disposition} Whether a proposal settles itself under the effect
     // policy, decided before its row is persisted: an execution or a runtime-scheme send must declare its effect, the
     // runtime actor never grants itself authority, and a policy the configuration cannot read is the row's failure.
-    #proposalAdmission(statement: PlurnkStatement, result: DispatchResult, workspaceId: number, origin: DispatchContext["origin"]): { settlement: AppliedProposalResolution | null; result: DispatchResult } {
+    async #proposalAdmission(context: DispatchContext, result: DispatchResult): Promise<{ settlement: AppliedProposalResolution | null; result: DispatchResult }> {
+        const { statement, workspaceId, sessionId, loopId, origin } = context;
         let settlement: AppliedProposalResolution | null = null;
         if (Dispatcher.#isProposal(statement, result)) {
             const effect = isRecord(result.attrs) ? result.attrs.effect : undefined;
@@ -768,6 +769,16 @@ export default class Dispatcher {
                     const policy = EffectPolicy.decide(effect);
                     if (policy === "reject") {
                         settlement = { decision: "reject", outcome: "policy_veto" };
+                    } else if (origin === "model" && effect === "host") {
+                        const hostAdmission = await this.#proposals.admitHostEffectAutoAccept({
+                            workspaceId,
+                            sessionId,
+                            loopId,
+                            effectPolicyAccept: policy === "accept",
+                        });
+                        if (policy === "accept" && hostAdmission.settleImmediately) {
+                            settlement = { decision: "accept" };
+                        }
                     } else if (policy === "accept" && (origin !== "_plurnk" || effect !== "host")) {
                         settlement = { decision: "accept" };
                     }
@@ -812,6 +823,14 @@ export default class Dispatcher {
     async #settleProposedRow(context: DispatchContext, schemeCtx: PlurnkSchemeContext, result: DispatchResult, logEntryId: number, settlement: AppliedProposalResolution | null): Promise<DispatchExecution> {
         const { loopId } = context;
         if (settlement !== null) {
+            if (
+                settlement.decision === "accept"
+                && context.origin === "model"
+                && isRecord(result.attrs)
+                && result.attrs.effect === "host"
+            ) {
+                this.#proposals.recordAutoAcceptedHostEffect(context.workspaceId);
+            }
             await this.#proposals.recordDecision(logEntryId, settlement);
             return this.#settleAppliedProposal(context, schemeCtx, result, settlement, logEntryId);
         }

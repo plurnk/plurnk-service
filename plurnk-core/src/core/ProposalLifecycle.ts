@@ -25,6 +25,9 @@ import type { Mimetypes } from "@plurnk/plurnk-mimetypes/runtime";
 import type { EngineNotifications } from "./notifications.ts";
 import type { PlurnkSchemeContext } from "./scheme-types.ts";
 import { observedSync } from "../observe/spans.ts";
+import { ConfigurationError } from "@plurnk/plurnk-meta";
+import EffectPolicy from "../schemes/EffectPolicy.ts";
+import HostEffectBurstBreaker from "./HostEffectBurstBreaker.ts";
 import ProposalPolicies from "./ProposalPolicies.ts";
 import WorkspaceSettings, { type StandingPermission } from "./workspace-settings.ts";
 import type { DispatchResult } from "./Dispatcher.ts";
@@ -59,6 +62,9 @@ interface ProposalWaiter {
     disposition: ProposalDisposition | null;
     notifiedReview?: boolean;
     rehydrated?: boolean;
+    hostBurstTripped?: boolean;
+    effectPolicyAccept?: boolean;
+    autoAcceptedHostEffect?: boolean;
     workspaceId?: number;
     sessionId?: number;
     loopId?: number;
@@ -87,6 +93,10 @@ const HARNESS_SETTLEMENTS: Readonly<Record<string, { readonly condition: string;
     no_review_channel: {
         condition: "this session's owner does not implement proposal review",
         recovery: "Attach a review-capable owner or configure server approval.",
+    },
+    host_effect_burst_exceeded: {
+        condition: "automatic host-effect approval is suspended after a burst of host operations and this session's owner does not implement proposal review",
+        recovery: "Attach a review-capable owner to review pending host operations, or wait for the burst lockout to reset.",
     },
     timeout: {
         condition: "no answer arrived before the operator's proposal deadline",
@@ -204,6 +214,7 @@ export default class ProposalLifecycle {
     #liveSubscriptions: LiveSubscriptions;
     #interactions: ClientInteractions;
     #entryAddresses: EntryAddressBinding;
+    #hostBurst: HostEffectBurstBreaker;
     // Proposal lifecycle: pending dispatch pauses waiting for resolution.
     // Dispatch awaits the promise when a scheme returns status 202;
     // Engine.resolveProposal feeds the resolution back in. Map is per-log-
@@ -216,7 +227,7 @@ export default class ProposalLifecycle {
     #listeners: Array<(payload: ProposalPendingEvent) => void> = [];
     #settledListeners: Array<(payload: ProposalSettledEvent) => void> = [];
 
-    constructor({ db, schemes, notices, notify, weigh, mimetypes, executors, loopSignal, liveSubscriptions, interactions, entryAddresses }: {
+    constructor({ db, schemes, notices, notify, weigh, mimetypes, executors, loopSignal, liveSubscriptions, interactions, entryAddresses, now }: {
         db: Db;
         schemes: SchemeRegistry;
         notices: NoticeChannel;
@@ -228,6 +239,7 @@ export default class ProposalLifecycle {
         liveSubscriptions: LiveSubscriptions;
         interactions: ClientInteractions;
         entryAddresses: EntryAddressBinding;
+        now?: () => number;
     }) {
         this.#db = db;
         this.#schemes = schemes;
@@ -240,6 +252,11 @@ export default class ProposalLifecycle {
         this.#liveSubscriptions = liveSubscriptions;
         this.#interactions = interactions;
         this.#entryAddresses = entryAddresses;
+        this.#hostBurst = new HostEffectBurstBreaker({
+            db,
+            notices,
+            ...(now === undefined ? {} : { now }),
+        });
     }
 
     // External API to feed a resolution into a pending proposal. Called by
@@ -355,6 +372,13 @@ export default class ProposalLifecycle {
                     permissions: JSON.stringify(nextPermissions),
                 });
             }
+            if (
+                resolver !== "_plurnk"
+                && (resolution.decision === "accept" || resolution.decision === "reject")
+                && standing?.workspaceId !== undefined
+            ) {
+                await this.#hostBurst.clearWorkspaceTrip(standing.workspaceId);
+            }
             await this.#db.proposal_record_decision.run({
                 log_entry_id: logEntryId, resolver, decision: resolution.decision,
                 body: resolution.body ?? null, outcome: resolution.outcome ?? null,
@@ -375,11 +399,42 @@ export default class ProposalLifecycle {
         return [...this.#pending.keys()];
     }
 
+    async admitHostEffectAutoAccept({
+        workspaceId,
+        sessionId,
+        loopId,
+        effectPolicyAccept,
+    }: {
+        readonly workspaceId: number;
+        readonly sessionId: number;
+        readonly loopId: number;
+        readonly effectPolicyAccept: boolean;
+    }): Promise<{ readonly settleImmediately: boolean }> {
+        await this.#hostBurst.readWorkspacePolicy(workspaceId);
+        if (!effectPolicyAccept) {
+            return { settleImmediately: false };
+        }
+        if (await this.#hostBurst.hasStandingRejections(workspaceId)) {
+            return { settleImmediately: false };
+        }
+        const burst = await this.#hostBurst.evaluateAutoAccept({ workspaceId, sessionId, loopId });
+        return { settleImmediately: !burst.tripped };
+    }
+
+    recordAutoAcceptedHostEffect(workspaceId: number): void {
+        this.#hostBurst.recordAutoAcceptedExecution(workspaceId);
+    }
+
+    evictWorkspaceCache(workspaceId: number): void {
+        this.#hostBurst.evictWorkspace(workspaceId);
+    }
+
     async pending(logEntryId: number): Promise<ProposalPendingEvent | null> {
         const waiter = this.#pending.get(logEntryId);
         if (waiter === undefined) return null;
         const row = await this.#db.proposal_get_pending.get<ProposalRow>({ log_entry_id: logEntryId });
         if (row === undefined) throw new Error(`Pending proposal ${logEntryId} has no durable proposed row.`);
+        await this.#prepareHostBurstState(row, waiter);
         return this.#project(row, waiter);
     }
 
@@ -420,8 +475,12 @@ export default class ProposalLifecycle {
     }
 
     settleOwned(proposal: ProposalPendingEvent): void {
-        if (proposal.disposition.decision === "review" || !this.#pending.has(proposal.logEntryId)) return;
+        const waiter = this.#pending.get(proposal.logEntryId);
+        if (proposal.disposition.decision === "review" || waiter === undefined) return;
         const { decision, outcome } = proposal.disposition;
+        if (decision === "accept" && waiter.autoAcceptedHostEffect === true) {
+            this.#hostBurst.recordAutoAcceptedExecution(proposal.workspaceId);
+        }
         void this.resolve(proposal.logEntryId, {
             decision,
             ...(outcome === undefined ? {} : { outcome }),
@@ -620,6 +679,68 @@ export default class ProposalLifecycle {
         }
     }
 
+    async #prepareHostBurstState(row: ProposalRow, waiter: ProposalWaiter): Promise<void> {
+        if (waiter.disposition !== null || waiter.rehydrated === true) return;
+        if (row.turn_kind === "maintenance" || row.turn_producer === "client") return;
+        let attrs: Record<string, unknown>;
+        try {
+            const parsed: unknown = JSON.parse(row.attrs);
+            if (!isRecord(parsed)) return;
+            attrs = parsed;
+        } catch {
+            return;
+        }
+        if (attrs.effect !== "host") return;
+        let effectPolicyAccept = false;
+        try {
+            effectPolicyAccept = EffectPolicy.decide("host") === "accept";
+        } catch (cause) {
+            if (!(cause instanceof ConfigurationError)) throw cause;
+            throw new OperationFailureError(Results.configurationFailure(cause), { cause });
+        }
+        waiter.effectPolicyAccept = effectPolicyAccept;
+        const op = ProposalLifecycle.#op(row);
+        const target = this.#target(row, op, attrs);
+        const permissionKey = this.#permissionKeyOf(row, op, target, attrs);
+        const settings = typeof row.workspace_settings === "string" && row.workspace_settings.length > 0
+            ? WorkspaceSettings.parse(row.workspace_settings, row.workspaceId)
+            : null;
+        const standing: StandingPermission | undefined = permissionKey !== undefined
+            ? settings?.permissions[permissionKey]
+            : undefined;
+        if (standing === "reject_always") return;
+        let effectivePolicy: ProposalPolicy;
+        try {
+            effectivePolicy = row.loop_proposal_policy
+                ?? row.session_proposal_policy
+                ?? row.workspace_proposal_policy
+                ?? ProposalPolicies.read();
+        } catch (cause) {
+            if (!(cause instanceof ConfigurationError)) throw cause;
+            throw new OperationFailureError(Results.configurationFailure(cause), { cause });
+        }
+        if (effectivePolicy === "reject") return;
+        const wouldAutoAccept = effectPolicyAccept
+            || effectivePolicy === "accept"
+            || (effectivePolicy === "review" && standing === "allow_always");
+        if (!wouldAutoAccept) return;
+        try {
+            const burst = await this.#hostBurst.evaluateAutoAccept({
+                workspaceId: row.workspaceId,
+                sessionId: row.sessionId,
+                loopId: row.loopId,
+            });
+            if (burst.tripped) {
+                waiter.hostBurstTripped = true;
+            } else {
+                waiter.autoAcceptedHostEffect = true;
+            }
+        } catch (cause) {
+            if (!(cause instanceof ConfigurationError)) throw cause;
+            throw new OperationFailureError(Results.configurationFailure(cause), { cause });
+        }
+    }
+
     #project(row: ProposalRow, waiter: ProposalWaiter): ProposalPendingEvent {
         const tools: unknown = JSON.parse(row.owner_tools);
         const owner = Validator.assertSessionOwner({ address: row.owner, tools, interactive: row.owner_interactive === 1 });
@@ -651,6 +772,8 @@ export default class ProposalLifecycle {
             sessionPolicy,
             loopPolicy,
             standing,
+            ...(waiter.hostBurstTripped === true ? { hostBurstTripped: true } : {}),
+            ...(waiter.effectPolicyAccept === true ? { effectPolicyAccept: true } : {}),
         });
         const body = typeof result.body === "string" ? result.body : "";
         const subject = ProposalLifecycle.#subject(row, op, target, attrs, body);

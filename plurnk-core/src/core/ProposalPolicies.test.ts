@@ -28,6 +28,13 @@ test("{§proposal-disposition}: server disposition, workspace policy, standing p
         ["accept", [], MODEL_TURN, { decision: "accept" }],
         ["accept", ["request_approval"], MODEL_TURN, { decision: "accept" }],
         ["accept", [], CLIENT_OPERATION, { decision: "accept" }],
+        ["accept", ["request_approval"], { ...MODEL_TURN, standing: "reject_always" as const }, { decision: "reject", outcome: "reject_always" }],
+        ["accept", ["request_approval"], { ...MODEL_TURN, hostBurstTripped: true }, { decision: "review" }],
+        ["accept", [], { ...MODEL_TURN, hostBurstTripped: true }, { decision: "reject", outcome: "host_effect_burst_exceeded" }],
+        ["review", ["request_approval"], { ...MODEL_TURN, standing: "allow_always" as const, hostBurstTripped: true }, { decision: "review" }],
+        ["review", [], { ...MODEL_TURN, standing: "allow_always" as const, hostBurstTripped: true }, { decision: "reject", outcome: "host_effect_burst_exceeded" }],
+        ["review", ["request_approval"], { ...MODEL_TURN, standing: "reject_always" as const, hostBurstTripped: true }, { decision: "reject", outcome: "reject_always" }],
+        ["review", [], { ...MODEL_TURN, effectPolicyAccept: true }, { decision: "accept" }],
         ["reject", ["request_approval"], MODEL_TURN, { decision: "reject", outcome: "policy_veto" }],
         ["reject", ["request_approval"], CLIENT_OPERATION, { decision: "reject", outcome: "policy_veto" }],
     ] as const) {
