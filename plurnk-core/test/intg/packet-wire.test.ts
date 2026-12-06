@@ -350,26 +350,26 @@ test("{§emission-history}: retiring an emission removes only that turn's replay
         const firstCanonical = PlurnkParser.stringify(parseDsl(firstDsl));
         const turn2Replay = wireTurn(1, 2, firstDsl);
         const turn3Replay = wireTurn(1, 3, secondDsl);
+        const turn4Replay = wireTurn(1, 4, curate);
         const provider = new Mock({ contextWindow: 100000, responses: [
             say(firstDsl), say(secondDsl), say(curate), say("await plurnk.done({\"text\":\"Done.\"});"),
         ] });
         await new Engine({ db, schemes: new SchemeRegistry() }).runLoop({ workspaceId, sessionId, loopId, provider, messages: [], maxTurns: 5 });
         assert.equal(provider.received.length, 4);
         assert.equal(previousProgram(provider.received[2]), `${turn2Replay}\n\n${turn3Replay}`);
-        assert.equal(previousProgram(provider.received[3]), turn3Replay, "curation removes the retired turn's replay and leaves zero curation KILL replay");
+        assert.equal(previousProgram(provider.received[3]), `${turn3Replay}\n\n${turn4Replay}`, "curation removes the retired turn's replay while keeping the active 200 log:/// KILL in Turn 1/4 replay");
         const request = provider.received[3];
         const index = request.findIndex(({ role }) => role === "assistant");
         assert.match(chatMessageText(request[index]), /"id":"call_1_3_0"/u, "the surviving turn replays directly after the un-replayed turn's user rows");
         const log = observations(request);
         assert.doesNotMatch(log, /### log:\/\/\/1\/2\/\d+\/emission/u, "only the retired emission row is gone");
-        assert.doesNotMatch(log, /### log:\/\/\/1\/4\/\d+\/kill/u, "successful curation KILL adds no kill receipt row to the log");
         assert.match(log, /### log:\/\/\/1\/2\/\d+\/note · \d+\n[^\n]*\n1:First finding\./u, "the retired turn's NOTE is an ordinary row again, body and all");
         const source = await db.turn_source_read.get<{ content: string }>({ workspace_id: workspaceId, session_name: "writer", loop_seq: 1, turn_seq: 2, kind: "ops", sequence: 0 });
         assert.equal(source?.content, firstCanonical, "the immutable source is untouched");
     } finally { await db.close(); }
 }));
 
-test("{§emission-history}: mixed KILL targets execute normally; a retired NOTE and 200 log:/// KILLs leave the replay while stateful workspace KILL and authored NOTE replay, and sources stay readable", async (t) => {
+test("{§emission-history}: mixed KILL targets execute normally; a retired NOTE leaves Turn 1/2 replay while active 200 log:/// KILLs, stateful workspace KILL, and authored NOTE replay in order, and sources stay readable", async (t) => {
     const db = await openMigrated();
     t.after(() => db.close());
     const workspaceId = await insertWorkspace(db, "history-mixed-curation");
@@ -391,8 +391,8 @@ test("{§emission-history}: mixed KILL targets execute normally; a retired NOTE 
     assert.equal(previousProgram(provider.received[1]), wireTurn(1, 2, first), "before curation the turn replays EDIT and NOTE");
     assert.equal(
         previousProgram(provider.received[2]),
-        `${wireCall(1, 3, 1, "plurnk.kill({\"path\":\"workspace:///memo.md\"})")}\n\n${wireCall(1, 3, 2, summary)}`,
-        "retired operations and 200 log:/// KILLs leave the replay while stateful workspace KILL and authored NOTE keep their ordinals",
+        wireTurn(1, 3, second),
+        "retired Turn-1/2 operations leave replay while Turn-1/3 active 200 log:/// KILLs, workspace KILL, and authored NOTE replay in order",
     );
     const log = userText(provider.received[2]);
     assert.doesNotMatch(log, /Superseded memory\./u, "the curated NOTE is gone from row and replay alike");

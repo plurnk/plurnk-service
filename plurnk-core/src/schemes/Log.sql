@@ -86,6 +86,7 @@ ORDER BY l.sequence, t.sequence, le.sequence;
 SELECT
     le.id,
     (l.sequence || '/' || t.sequence || '/' || le.sequence) AS coordinate,
+    t.kind AS turn_kind,
     le.origin,
     le.op,
     le.scheme,
@@ -175,9 +176,9 @@ WHERE id = $log_entry_id AND EXISTS (
 );
 
 -- INIT: log_entries_initialize_projection
--- {§log-history-projection}: active_log_entries retains stateful mutations, resource/search
--- observations (including 204 find/read), notes, pending proposals, and data-bearing,
--- stream, child-conclusion, or partially-applied >=400 outcomes; 200 log:/// curations, stateless refusals,
+-- {§log-history-projection}: active_log_entries retains stateful mutations (including 200 log:/// curations),
+-- resource/search observations (including 204 find/read), notes, pending proposals, and data-bearing,
+-- stream, child-conclusion, or partially-applied >=400 outcomes; stateless refusals
 -- and 204/304 mutation no-ops initialize active = 0. Inherited fork rows initialize active = 1 before fork.sql copies the source projection.
 DROP TRIGGER IF EXISTS log_entries_initialize_projection;
 CREATE TRIGGER log_entries_initialize_projection
@@ -196,7 +197,6 @@ BEGIN
                       AND t.kind = 'maintenance'
                       AND NEW.source IS NULL
                 ) THEN 1
-                WHEN COALESCE(NEW.op, '') = 'kill' AND COALESCE(NEW.scheme, '') = 'log' AND NEW.status_rx = 200 THEN 0
                 WHEN NEW.status_rx = 304 THEN 0
                 WHEN NEW.status_rx = 204 AND COALESCE(NEW.op, '') NOT IN ('find', 'read') THEN 0
                 ELSE 1
@@ -289,7 +289,6 @@ BEGIN
                         AND t.kind = 'maintenance'
                         AND NEW.source IS NULL
                   ) THEN 1
-                  WHEN COALESCE(NEW.op, '') = 'kill' AND COALESCE(NEW.scheme, '') = 'log' AND NEW.status_rx = 200 THEN 0
                   WHEN NEW.status_rx = 304 THEN 0
                   WHEN NEW.status_rx = 204 AND COALESCE(NEW.op, '') NOT IN ('find', 'read') THEN 0
                   ELSE 1

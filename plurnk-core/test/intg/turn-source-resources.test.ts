@@ -277,11 +277,14 @@ test("{§turn-source-resources} {§share-packet-names}: the digest writes each r
     assert.match(original, /"text":"alpha"/u, "forensics keep the exact EDIT body");
     assert.match(original, /Wrote the first draft\./u, "forensics keep the exact NOTE body");
     const last = await wire("analyst-1-4");
-    assert.deepEqual(roles(last), ["system", "user", "assistant", "tool", "user"], "curation retires the old turn's replay; the curating turn replays only its surviving NOTE");
+    assert.deepEqual(roles(last), ["system", "user", "assistant", "tool", "tool", "user"], "curation retires the old turn's replay while the curating turn replays both its active 200 log:/// KILL and its NOTE");
     assert.equal(
         last[2].content,
-        JSON.stringify({ id: "call_1_3_1", name: "mcp", arguments: { server: "plurnk", tool: "note", aside: "", arguments: { text: "Retired the first emission." } } }),
-        "the surviving NOTE replays at its exact ordinal without replaying the 200 log:/// KILL",
+        [
+            JSON.stringify({ id: "call_1_3_0", name: "mcp", arguments: { server: "plurnk", tool: "kill", aside: "", arguments: { path: "log:///1/2/2/emission" } } }),
+            JSON.stringify({ id: "call_1_3_1", name: "mcp", arguments: { server: "plurnk", tool: "note", aside: "", arguments: { text: "Retired the first emission." } } }),
+        ].join("\n\n"),
+        "both the active 200 log:/// KILL and the NOTE replay in program order",
     );
     assert.doesNotMatch(last[1].content, /Retired the first emission\./u);
     assert.match(last[1].content, /Wrote the first draft\./u, "the retired turn is no longer replayed, so its NOTE stands as an ordinary row with its body");

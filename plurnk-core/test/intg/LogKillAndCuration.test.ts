@@ -9,6 +9,7 @@ import Daemon from "../../src/server/Daemon.ts";
 import Envelope from "../../src/server/envelope.ts";
 import PacketBuilder from "../../src/core/PacketBuilder.ts";
 import PacketWire from "../../src/core/packet-wire.ts";
+import Turn from "../../src/core/Turn.ts";
 import ExecutorRegistry from "../../src/core/ExecutorRegistry.ts";
 import { type ReadStatement, type UrlPath, type TextLineMarker, type PlurnkOp, type PlurnkStatement } from "@plurnk/plurnk-contracts";
 import { type RepresentationPreparationRequest, type SchemeCtx, type SchemeHandler, type SchemeManifest } from "@plurnk/plurnk-schemes";
@@ -662,53 +663,59 @@ test("{§message-arrival} sister sessions' initial messages have independent inb
     } finally { await db.close(); }
 });
 
-test("a scoped KILL is recorded in the DB but never renders ({§log-history-projection})", async () => {
+test("a 200 scoped log:/// KILL renders as an active receipt until itself curated ({§log-history-projection})", async () => {
     const db = await openMigrated();
     try {
         const { workspaceId, sessionId, loopId, engine, curationTurn } = await seedPromptSession(db);
-        // Seed a genuine non-arrival row (a workspace:/// note), then scoped-KILL it so the success records.
         await engine.dispatch({ statement: editStmt(urlSession("workspace:///scratch"), "note"), workspaceId, sessionId, loopId, turnId: curationTurn, sequence: 1, origin: "model" });
-        await engine.dispatch({ statement: killStmt(urlLog("log:///1/3/1/edit"), { marks: [1, -1] }), workspaceId, sessionId, loopId, turnId: curationTurn, sequence: 2, origin: "model" });
+        const scoped = await engine.dispatch({ statement: killStmt(urlLog("log:///1/3/1/edit"), { marks: [1, -1] }), workspaceId, sessionId, loopId, turnId: curationTurn, sequence: 2, origin: "model" });
+        assert.equal(scoped.status, 200);
         const dbRow = await db.test_count_op.get<{ n: number }>({ op: "kill" });
         assert.ok((dbRow?.n ?? 0) >= 1, "the scoped KILL is recorded in the DB (forensics)");
-        const rendered = await db.engine_render_log.all<{ op: string; status_rx: number }>({ session_id: sessionId });
-        assert.ok(!rendered.some((r) => r.op === "kill"), "the successful scoped KILL is absent immediately");
+        const rendered = await db.engine_render_log.all<{ op: string; status_rx: number; sequence: number; turn_seq: number }>({ session_id: sessionId });
+        assert.ok(rendered.some((r) => r.op === "kill" && r.status_rx === 200 && r.turn_seq === 3), "the successful scoped KILL renders immediately as an active receipt");
         const next = await db.engine_next_turn_sequence.get<{ next: number }>({ loop_id: loopId });
-        const laterTurn = await insertTurn(db, loopId, next!.next, 102);
+        const laterTurnSeq = next!.next;
+        const laterTurn = await insertTurn(db, loopId, laterTurnSeq, 102);
         await engine.dispatch({ statement: editStmt(urlSession("workspace:///scratch2"), "later"), workspaceId, sessionId, loopId, turnId: laterTurn, sequence: 1, origin: "model" });
-        const later = await db.engine_render_log.all<{ op: string }>({ session_id: sessionId });
-        assert.ok(!later.some((r) => r.op === "kill"), "the successful receipt remains absent on later turns");
+        const later = await db.engine_render_log.all<{ op: string; turn_seq: number }>({ session_id: sessionId });
+        assert.ok(later.some((r) => r.op === "kill" && r.turn_seq === 3), "the active kill receipt remains visible on later turns until curated");
+        const retireKill = await engine.dispatch({ statement: killStmt(urlLog("log:///1/3/2/kill")), workspaceId, sessionId, loopId, turnId: laterTurn, sequence: 2, origin: "model" });
+        assert.equal(retireKill.status, 200, "an active kill receipt is itself curatable");
+        const afterRetire = await db.engine_render_log.all<{ op: string; turn_seq: number }>({ session_id: sessionId });
+        assert.ok(!afterRetire.some((r) => r.op === "kill" && r.turn_seq === 3), "the prior kill receipt leaves the active projection when curated");
+        assert.ok(afterRetire.some((r) => r.op === "kill" && r.turn_seq === laterTurnSeq), "the newer kill receipt stays active");
         const stillRecorded = await db.test_count_op.get<{ n: number }>({ op: "kill" });
-        assert.equal(stillRecorded?.n, dbRow?.n, "history is append-only: the suppressed receipt remains in the DB");
+        assert.equal(stillRecorded?.n, (dbRow?.n ?? 0) + 1, "history is append-only: both kill receipts remain in the DB");
     } finally { await db.close(); }
 });
 
-test("a successful log-item KILL never renders; a non-log KILL renders and stays ({§log-history-projection})", async () => {
+test("successful 200 log:/// and workspace:/// KILLs both render; a 404 log:/// KILL stays inactive ({§log-history-projection})", async () => {
     const db = await openMigrated();
     try {
         const { workspaceId, sessionId, loopId, engine, curationTurn } = await seedPromptSession(db);
-        // Two seeds: a workspace:/// note (a real artifact) and a log row to curate. KILL each.
         await engine.dispatch({ statement: editStmt(urlSession("workspace:///scratch"), "note"), workspaceId, sessionId, loopId, turnId: curationTurn, sequence: 1, origin: "model" });
-        // KILL the log EDIT row just written (active-context curation).
         const logKill = await engine.dispatch({ statement: killStmt(urlLog("log:///1/3/1/edit")), workspaceId, sessionId, loopId, turnId: curationTurn, sequence: 2, origin: "model" });
-        assert.ok(logKill.status < 400, `KILL of the log item succeeds — got ${logKill.status}`);
-        // KILL the workspace:/// note (a WORKSPACE mutation, not log housekeeping).
+        assert.equal(logKill.status, 200);
         const noteKill = await engine.dispatch({ statement: killStmt(urlSession("workspace:///scratch")), workspaceId, sessionId, loopId, turnId: curationTurn, sequence: 3, origin: "model" });
-        assert.ok(noteKill.status < 400, `KILL of the note succeeds — got ${noteKill.status}`);
+        assert.equal(noteKill.status, 200);
+        const missedKill = await engine.dispatch({ statement: killStmt(urlLog("log:///9/9/9")), workspaceId, sessionId, loopId, turnId: curationTurn, sequence: 4, origin: "model" });
+        assert.equal(missedKill.status, 404);
 
         const killCount = await db.test_count_op.get<{ n: number }>({ op: "kill" });
-        assert.ok((killCount?.n ?? 0) >= 2, "both KILLs are recorded in the DB (forensics)");
+        assert.ok((killCount?.n ?? 0) >= 3, "all three KILLs are recorded in the DB (forensics)");
 
-        const rendered = await db.engine_render_log.all<{ op: string; scheme: string | null }>({ session_id: sessionId });
+        const rendered = await db.engine_render_log.all<{ op: string; scheme: string | null; status_rx: number }>({ session_id: sessionId });
         const killRows = rendered.filter((r) => r.op === "kill");
-        assert.ok(!killRows.some((r) => r.scheme === "log"), "the successful log-item KILL is absent immediately");
-        assert.ok(killRows.some((r) => r.scheme === "workspace"), "the KILL of the session:// note — a workspace mutation — renders");
+        assert.equal(killRows.filter((r) => r.scheme === "log" && r.status_rx === 200).length, 1, "the 200 log:/// KILL renders as an active receipt");
+        assert.equal(killRows.some((r) => r.status_rx === 404), false, "the 404 log:/// KILL remains inactive");
+        assert.ok(killRows.some((r) => r.scheme === "workspace"), "the workspace:/// KILL renders");
         const next = await db.engine_next_turn_sequence.get<{ next: number }>({ loop_id: loopId });
         const laterTurn = await insertTurn(db, loopId, next!.next, 102);
         await engine.dispatch({ statement: editStmt(urlSession("workspace:///scratch3"), "later"), workspaceId, sessionId, loopId, turnId: laterTurn, sequence: 1, origin: "model" });
-        const later = (await db.engine_render_log.all<{ op: string; scheme: string | null }>({ session_id: sessionId })).filter((r) => r.op === "kill");
-        assert.ok(!later.some((r) => r.scheme === "log"), "the log-item KILL receipt remains absent on later turns");
-        assert.ok(later.some((r) => r.scheme === "workspace"), "the workspace-mutation KILL stays visible");
+        const later = (await db.engine_render_log.all<{ op: string; scheme: string | null; status_rx: number }>({ session_id: sessionId })).filter((r) => r.op === "kill");
+        assert.equal(later.filter((r) => r.scheme === "log" && r.status_rx === 200).length, 1, "the 200 log:/// KILL receipt stays active on later turns");
+        assert.ok(later.some((r) => r.scheme === "workspace"), "the workspace:/// KILL stays visible");
     } finally { await db.close(); }
 });
 });
@@ -1079,13 +1086,13 @@ const logSection = (packet: string): string => {
 const rows = (log: string, op: string): Array<Record<string, unknown>> =>
     parseLogRecords(log).filter(({ logPath: path }) => typeof path === "string" && path.endsWith(`/${op}`));
 
-test("{§log-kill-scope} {§parse-recovery}: curating mcp:///plurnk.md, skill://plurnk/*.md, edits, and notes synthesizes zero NOTE rows and coerces model-tier kill note to aside", async (approvalContext) => {
+test("{§log-kill-scope} {§parse-recovery}: curating model reads, finds, edits, and notes synthesizes zero NOTE rows, renders active kill receipts, and coerces model-tier kill note to aside", async (approvalContext) => {
     serverProposals(approvalContext, "accept");
     const priorFiles = process.env.PLURNK_SERVICE_FILES_ITEMS;
     process.env.PLURNK_SERVICE_FILES_ITEMS = "-1";
     try {
         const mock = new Mock({ contextWindow: 32768, responses: [
-            mcpMockTurn("await plurnk.read({\"path\":\"mcp:///plurnk.md\",\"range\":\"1,5\"});\n\nawait plurnk.edit({\"path\":\"workspace:///note\",\"content\":\"first line\\nsecond line\"});\n\nawait plurnk.read({\"path\":\"workspace:///note\"});\n\nawait plurnk.note({\"text\":\"wrote\"});"),
+            mcpMockTurn("await plurnk.read({\"path\":\"mcp:///plurnk.md\",\"range\":\"1,5\"});\n\nawait plurnk.find({\"path\":\"skill://plurnk/*.md\"});\n\nawait plurnk.edit({\"path\":\"workspace:///note\",\"content\":\"first line\\nsecond line\"});\n\nawait plurnk.read({\"path\":\"workspace:///note\"});\n\nawait plurnk.note({\"text\":\"wrote\"});"),
             {
                 assistant: {
                     content: "",
@@ -1099,7 +1106,7 @@ test("{§log-kill-scope} {§parse-recovery}: curating mcp:///plurnk.md, skill://
                             arguments: JSON.stringify({
                                 server: "plurnk",
                                 tool: "kill",
-                                arguments: { path: "log:///1/**/{read,note}", note: "retire read and note" },
+                                arguments: { path: "log:///1/2/*/{read,note}", note: "retire read and note" },
                             }),
                         },
                         {
@@ -1110,7 +1117,7 @@ test("{§log-kill-scope} {§parse-recovery}: curating mcp:///plurnk.md, skill://
                             arguments: JSON.stringify({
                                 server: "plurnk",
                                 tool: "kill",
-                                arguments: { path: "log:///1/**/find" },
+                                arguments: { path: "log:///1/2/*/find" },
                             }),
                         },
                         {
@@ -1121,7 +1128,7 @@ test("{§log-kill-scope} {§parse-recovery}: curating mcp:///plurnk.md, skill://
                             arguments: JSON.stringify({
                                 server: "plurnk",
                                 tool: "kill",
-                                arguments: { path: "log:///1/**/edit" },
+                                arguments: { path: "log:///1/2/*/edit" },
                             }),
                         },
                         {
@@ -1151,17 +1158,32 @@ test("{§log-kill-scope} {§parse-recovery}: curating mcp:///plurnk.md, skill://
                 assert.ok(ids.length >= 5, `init + four model turns; got ${ids.length}`);
                 const afterCuration = logSection((await db.test_get_packet.get<{ packet: string }>({ id: ids[3] }))!.packet);
                 const notes = rows(afterCuration, "note");
-                assert.deepEqual(notes.map(({ body }) => body), [undefined], "only the explicit authored NOTE exists (paired in replay); zero synthesized NOTE rows");
-                assert.equal(rows(afterCuration, "kill").length, 0, "all kills succeeded, so no kill receipt renders");
-                assert.equal(rows(afterCuration, "read").length, 0);
+                assert.deepEqual(
+                    notes.map(({ logPath, body }) => ({ logPath: String(logPath).replace(/^log:\/\/\/1\/1\/\d+\/note$/u, "log:///1/1/N/note"), body })),
+                    [
+                        { logPath: "log:///1/1/N/note", body: undefined },
+                        { logPath: "log:///1/3/5/note", body: undefined },
+                    ],
+                    "Turn-1 initialization plan NOTE and the explicit authored Turn-3 NOTE remain (paired in replay); Turn-2 NOTE was retired and zero synthesized NOTE rows exist",
+                );
+                assert.deepEqual(
+                    rows(afterCuration, "kill").map(({ logPath, retired }) => ({ logPath, retired })),
+                    [
+                        { logPath: "log:///1/3/2/kill", retired: 3 },
+                        { logPath: "log:///1/3/3/kill", retired: 1 },
+                        { logPath: "log:///1/3/4/kill", retired: 1 },
+                    ],
+                    "all three 200 log:/// kills render as active receipts",
+                );
+                assert.ok(rows(afterCuration, "read").every((r) => String(r.logPath).startsWith("log:///1/1/")), "Turn-2 reads are retired while Turn-1 initialization reads remain intact");
                 const history = await db.test_log_entries_by_loop.all<{
                     op: string | null; pathname: string | null; sequence: number; turn_id: number; status_rx: number; rx: string; attrs: string | null; tx: string; origin: string;
                 }>({ loop_id: result.loopId });
                 const curation = history.filter(({ turn_id, origin }) => turn_id === ids[2] && origin === "model");
                 assert.deepEqual(curation.map(({ op, pathname, sequence, status_rx }) => ({ op, pathname, sequence, status_rx })), [
-                    { op: "kill", pathname: "/1/**/{read,note}", sequence: 2, status_rx: 200 },
-                    { op: "kill", pathname: "/1/**/find", sequence: 3, status_rx: 200 },
-                    { op: "kill", pathname: "/1/**/edit", sequence: 4, status_rx: 200 },
+                    { op: "kill", pathname: "/1/2/*/{read,note}", sequence: 2, status_rx: 200 },
+                    { op: "kill", pathname: "/1/2/*/find", sequence: 3, status_rx: 200 },
+                    { op: "kill", pathname: "/1/2/*/edit", sequence: 4, status_rx: 200 },
                     { op: "note", pathname: null, sequence: 5, status_rx: 200 },
                 ], "zero synthesized NOTE rows follow any log:/// kill");
                 const [killWithCoercedAside, , , explicitNote] = curation;
@@ -1293,15 +1315,23 @@ for (const partial of [false, true]) {
             after.filter(({ role }) => role === "assistant").map((m) => (m.toolCalls ?? []).map((c) => c.arguments)),
             [
                 [{ server: "plurnk", tool: "note", aside: "", arguments: { text: "Another finding." } }],
+                [{
+                    server: "plurnk",
+                    tool: "kill",
+                    aside: "",
+                    arguments: { path: "log:///1/2/3/note", ...(partial ? { range: "1" } : {}) },
+                }],
             ],
-            "curation retires/trims the NOTE and does not replay the 200 log:/// kill itself",
+            "curation retires/trims the NOTE from Turn 1/2 replay and keeps the 200 log:/// kill active in Turn 1/3 replay",
         );
         const user = userText(after);
+        assert.doesNotMatch(user, /"log_curated"/u, "ordinary note curation emits no transient log_curated notice");
         assert.match(
             user,
             partial
-                ? /"kind":"log_curated","source":"engine:log","message":"Your prior turn \(1\/3, omitted from tool-call history\) — 200 kill \(log:\/\/\/1\/2\/3\/note\): Trimmed 1 log entry\."/u
-                : /"kind":"log_curated","source":"engine:log","message":"Your prior turn \(1\/3, omitted from tool-call history\) — 200 kill \(log:\/\/\/1\/2\/3\/note\): Retired 1 log entry\."/u,
+                ? /### log:\/\/\/1\/3\/2\/kill[^\n]*\n\{[^}]*"trimmed":1\}/u
+                : /### log:\/\/\/1\/3\/2\/kill[^\n]*\n\{[^}]*"retired":1\}/u,
+            "the active 200 log:/// kill renders its terse summary receipt",
         );
         assert.doesNotMatch(user, /Obsolete line\./u);
         assert.match(user, /### log:\/\/\/1\/2\/4\/note · \d+/u, "the other NOTE retains its own curation handle");
@@ -1314,6 +1344,92 @@ for (const partial of [false, true]) {
         assert.equal(source!.content, PlurnkParser.stringify(parseDsl(`${first}\n\n${second}`)), "curation never rewrites source evidence");
     });
 }
+
+test("{§log-history-projection} {§operation-results}: whole kill, scoped kill, mixed-turn glob kill, and move on Turn-1 initialization entries refuse atomically with 409 initialization-not-curatable", async (t) => {
+    const db = await openMigrated();
+    t.after(() => db.close());
+    const workspaceId = await insertWorkspace(db, "init-guard-matrix");
+    const sessionId = await insertSession(db, workspaceId, null, "writer");
+    const loopId = await insertLoop(db, sessionId, 1, "guard");
+    const initTurn = await Turn.open(db, { loopId, producer: "_plurnk", kind: "initialization" });
+    const schemes = new SchemeRegistry();
+    const engine = new Engine({ db, schemes, mimetypes: DEFAULT_MIMETYPES });
+    await engine.dispatch({
+        statement: editStmt(urlPath("workspace", "/seed.txt"), "alpha\nbeta"),
+        workspaceId, sessionId, loopId, turnId: initTurn.id, sequence: 1, origin: "_plurnk",
+    });
+    await engine.dispatch({
+        statement: parseDsl('await plurnk.read({"path":"workspace:///seed.txt","range":"1,-1"})')[0],
+        workspaceId, sessionId, loopId, turnId: initTurn.id, sequence: 2, origin: "_plurnk",
+    });
+    await Turn.complete(db, initTurn.id, 200);
+
+    const modelTurn2 = await insertTurn(db, loopId, 2, 200);
+    await engine.dispatch({
+        statement: parseDsl('await plurnk.read({"path":"workspace:///seed.txt","range":"1,-1"})')[0],
+        workspaceId, sessionId, loopId, turnId: modelTurn2, sequence: 1, origin: "model",
+    });
+
+    const modelTurn3 = await insertTurn(db, loopId, 3, 102);
+    const wholeKill = await engine.dispatch({
+        statement: parseDsl('await plurnk.kill({"path":"log:///1/1/2/read"})')[0],
+        workspaceId, sessionId, loopId, turnId: modelTurn3, sequence: 1, origin: "model",
+    });
+    assert.equal(wholeKill.status, 409);
+    assert.equal(wholeKill.problem?.type, "https://problems.plurnk.xyz/scheme/log/initialization-not-curatable");
+
+    const scopedKill = await engine.dispatch({
+        statement: parseDsl('await plurnk.kill({"path":"log:///1/1/2/read","range":"1"})')[0],
+        workspaceId, sessionId, loopId, turnId: modelTurn3, sequence: 2, origin: "model",
+    });
+    assert.equal(scopedKill.status, 409);
+    assert.equal(scopedKill.problem?.type, "https://problems.plurnk.xyz/scheme/log/initialization-not-curatable");
+
+    const mixedRangeKill = await engine.dispatch({
+        statement: parseDsl('await plurnk.kill({"path":"log:///1/[1-2]/*/read"})')[0],
+        workspaceId, sessionId, loopId, turnId: modelTurn3, sequence: 3, origin: "model",
+    });
+    assert.equal(mixedRangeKill.status, 409);
+    assert.equal(mixedRangeKill.problem?.type, "https://problems.plurnk.xyz/scheme/log/initialization-not-curatable");
+    assert.equal(
+        mixedRangeKill.problem?.recovery,
+        'Start curation after turn 1/1 (e.g. `mcp({ server: "plurnk", tool: "kill", aside: "...", arguments: { path: "log:///1/2/*/read" } })`).',
+    );
+
+    const initOnlyWildcardKill = await engine.dispatch({
+        statement: parseDsl('await plurnk.kill({"path":"log:///1/**/edit"})')[0],
+        workspaceId, sessionId, loopId, turnId: modelTurn3, sequence: 4, origin: "model",
+    });
+    assert.equal(initOnlyWildcardKill.status, 409, "wildcard matching only Turn-1 initialization entries refuses with 409");
+    assert.equal(initOnlyWildcardKill.problem?.type, "https://problems.plurnk.xyz/scheme/log/initialization-not-curatable");
+
+    const moveFromInit = await engine.dispatch({
+        statement: parseDsl('await plurnk.move({"from":"log:///1/1/2/read","to":"workspace:///stolen.txt"})')[0],
+        workspaceId, sessionId, loopId, turnId: modelTurn3, sequence: 5, origin: "model",
+    });
+    assert.equal(moveFromInit.status, 409);
+    assert.equal(moveFromInit.problem?.type, "https://problems.plurnk.xyz/scheme/log/initialization-not-curatable");
+
+    const stolen = await engine.dispatch({
+        statement: parseDsl('await plurnk.read({"path":"workspace:///stolen.txt"})')[0],
+        workspaceId, sessionId, loopId, turnId: modelTurn3, sequence: 6, origin: "model",
+    });
+    assert.equal(stolen.status, 404, "atomic 409 move refusal writes zero destination entries");
+
+    const active = await db.engine_render_log.all<{ op: string; turn_seq: number; folded: string }>({ session_id: sessionId });
+    assert.equal(active.filter((r) => r.turn_seq === 1 && r.folded === "[]").length, 2, "zero Turn-1 initialization rows were retired or folded");
+    assert.equal(active.filter((r) => r.turn_seq === 2 && r.op === "read" && r.folded === "[]").length, 1, "atomic mixed-range refusal left Turn-2 read untouched");
+    assert.equal(active.some((r) => r.turn_seq === 3 && (r.op === "kill" || r.op === "move")), false, "stateless 409 curation refusals initialize active = 0");
+
+    const wildcardCuratable = await engine.dispatch({
+        statement: parseDsl('await plurnk.kill({"path":"log:///1/**/read"})')[0],
+        workspaceId, sessionId, loopId, turnId: modelTurn3, sequence: 7, origin: "model",
+    });
+    assert.equal(wildcardCuratable.status, 200, "multi-turn wildcard retires Turn-2 read while skipping Turn-1 initialization read");
+    const afterWildcard = await db.engine_render_log.all<{ op: string; turn_seq: number; folded: string }>({ session_id: sessionId });
+    assert.equal(afterWildcard.filter((r) => r.turn_seq === 1 && r.folded === "[]").length, 2, "Turn-1 initialization rows remain untouched after wildcard sweep");
+    assert.equal(afterWildcard.some((r) => r.turn_seq === 2 && r.op === "read"), false, "Turn-2 read was retired by wildcard sweep");
+});
 
 test("{§scheme-operation-dispatch} {§diagnostic-observation}: kill with remote: true on log:/// returns 400 remote-unsupported with canonical kill recovery (#1541)", async (t) => {
     const db = await openMigrated();
