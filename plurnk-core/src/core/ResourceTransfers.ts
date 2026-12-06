@@ -1,7 +1,7 @@
 import { isRecord } from "@plurnk/plurnk-contracts";
 import LineAnchors from "../content/line-anchors.ts";
-import type { CopyStatement, EditStatement, LineMarker, MoveStatement, PlurnkStatement } from "@plurnk/plurnk-contracts";
-import { InvalidOperationResultError, MimetypeClassifier, PathMimetype, Slicer, type ResolvedEditStatement, type SchemeHandler } from "@plurnk/plurnk-schemes";
+import type { CopyStatement, EditStatement, KillStatement, LineMarker, MoveStatement, PlurnkStatement } from "@plurnk/plurnk-contracts";
+import { InvalidOperationResultError, MimetypeClassifier, PathMimetype, Slicer, type ResolvedEditStatement, type SchemeCtx, type SchemeHandler, type SchemeResultBase } from "@plurnk/plurnk-schemes";
 import type SchemeRegistry from "./SchemeRegistry.ts";
 import { missDetail, missExtensions } from "./plurnk-uri.ts";
 import type LiveSubscriptions from "./LiveSubscriptions.ts";
@@ -177,7 +177,18 @@ export default class ResourceTransfers {
                 {}, { scheme: resolvedSource.scheme, operation: "move", retryable: false },
             );
         }
-        if (!ResourceTransfers.#curatedSource(resolvedSource)) {
+        if (ResourceTransfers.#curatedSource(resolvedSource)) {
+            if (!ResourceTransfers.#curates(handler)) {
+                throw new InvalidOperationResultError(`Resolved MOVE source scheme '${resolvedSource.scheme}' curates nothing.`);
+            }
+            const planned = await handler.curate(
+                { op: "kill", target: resolvedSource.target, lineMarker: resolvedSource.lineMarker, headers: resolvedSource.headers, remote: null,
+                    matcher: null, body: null, aside: statement.aside, position: statement.position },
+                new SchemeCtxImpl(ctx, resolvedSource.scheme, resolvedSource.manifest, this.#liveSubscriptions, { authority: resolvedSource.authority }),
+                null,
+            );
+            if (planned.result.status >= 400) return Results.assert(planned.result);
+        } else {
             const sourceBinding = await this.#resolveDataEntryAddress({
                 target: resolvedSource.target,
                 routedScheme: resolvedSource.scheme,
@@ -342,6 +353,12 @@ export default class ResourceTransfers {
     // is process control and is not.
     static #curatedSource(source: { readonly manifest: SchemeManifest }): boolean {
         return source.manifest.category === "logging";
+    }
+
+    static #curates(handler: SchemeHandler): handler is SchemeHandler & {
+        curate(statement: KillStatement, ctx: SchemeCtx, maxLogEntryId: number | null): Promise<{ result: SchemeResultBase; plan: unknown }>;
+    } {
+        return "curate" in handler && typeof handler.curate === "function";
     }
 
     async removeMoveSource(

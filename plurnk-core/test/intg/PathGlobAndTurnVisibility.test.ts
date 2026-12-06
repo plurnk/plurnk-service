@@ -634,15 +634,17 @@ test("{§emission-history}: curation removes memory receipts; source READ still 
     assert.equal(provider.received.length, 4);
     const editReplay = wireCall(1, 2, 0, `plurnk.edit({"path":"workspace:///memory.md","text":${JSON.stringify(body)}}) // remember`);
     const noteReplay = wireCall(1, 2, 1, "plurnk.note({\"text\":\"CURATABLE-MEMORY: retain the actual observation.\"})");
+    const killReplay = wireCall(1, 3, 0, curate);
     const readReplay = wireCall(1, 4, 0, read);
     const firstReplayed = `${editReplay}\n\n${noteReplay}`;
     assert.equal(previous(provider.received[1]), firstReplayed, "EDIT and NOTE replay whole");
     assert.doesNotMatch(userText(provider.received[1]), /REASONING-MEMORY/u);
     assert.doesNotMatch(userText(provider.received[1]), /CURATABLE-MEMORY/u, "the paired NOTE receipt does not duplicate its body");
-    assert.equal(previous(provider.received[2]), editReplay, "the curated NOTE leaves the replay and the 200 log:/// KILL adds zero replay calls");
-    assert.match(userText(provider.received[2]), /"kind":"log_curated","source":"engine:log","message":"Your prior turn \(1\/3, omitted from tool-call history\) — 200 kill \(log:\/\/\/1\/2\/\*\/note\): Retired 1 log entry\."/u);
+    assert.equal(previous(provider.received[2]), `${editReplay}\n\n${killReplay}`, "the curated NOTE leaves Turn 1/2 replay while the active 200 log:/// KILL replays in Turn 1/3");
+    assert.doesNotMatch(userText(provider.received[2]), /"log_curated"/u, "ordinary note curation emits no transient log_curated notice");
+    assert.match(userText(provider.received[2]), /### log:\/\/\/1\/3\/2\/kill[^\n]*\n\{[^}]*"retired":1\}/u, "the active kill receipt records the retirement");
     assert.doesNotMatch(userText(provider.received[2]), /CURATABLE-MEMORY/u, "the curated NOTE has no historical replay duplicate");
-    assert.equal(previous(provider.received[3]), `${editReplay}\n\n${readReplay}`, "the explicit source READ joins the surviving history while the T+1 curation notice clears");
+    assert.equal(previous(provider.received[3]), `${editReplay}\n\n${killReplay}\n\n${readReplay}`, "the explicit source READ joins the surviving history");
     assert.doesNotMatch(userText(provider.received[3]), /"log_curated"/u);
     assert.match(userText(provider.received[3]), /CURATABLE-MEMORY/u, "an explicit READ retrieves the complete program");
     assert.match(userText(provider.received[3]), /FULL-BODY line 120/u);
@@ -1299,7 +1301,7 @@ test("{§turn-record}: log KILL selects the pre-program snapshot, not rows emitt
                     `${op} was emitted by the executing program and cannot select itself`,
                 );
             }
-            assert.equal(firstModelTurn.find((row) => row.op === "kill")?.active, 0, "200 log:/// kill initializes active = 0 ({§log-history-projection})");
+            assert.equal(firstModelTurn.find((row) => row.op === "kill")?.active, 1, "200 log:/// kill initializes active = 1 ({§log-history-projection})");
             assert.ok(firstModelTurn.every(({ op }) => op !== null), "program retention is independent of the log selection snapshot");
             const programs = await db.test_turn_sources.all<{ turn_id: number; kind: string }>({ session_id: result.modelSessionId! });
             assert.ok(programs.some(({ turn_id, kind }) => turn_id === firstModelTurnId && kind === "ops"));

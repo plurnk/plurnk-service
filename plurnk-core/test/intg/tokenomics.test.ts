@@ -1353,8 +1353,11 @@ test("{§log-wire-format} scoped and whole KILL reclaim stable costs without alt
     assert.equal((await f.engine.dispatch({ ...args, sequence: 6, statement: killStmt(urlPath("log", "/1/1/2/read")) })).status, 200);
     const killed = await f.build();
     assert.equal(logEntries(killed).some(({ logPath: path }) => path === read.logPath), false);
-    const killedNotices = JSON.parse(packetSection(killed, "notices")) as Array<{ kind: string; message?: string }>;
-    assert.ok(killedNotices.some((n) => n.kind === "log_curated" && /^200 kill \(log:\/\/\/1\/1\/2\/read\): Retired 1 log entry \([^)]+\)\.$/u.test(n.message ?? "")));
+    const killReceipt = logEntries(killed).find(({ logPath: path }) => path === "log:///1/1/6/kill") as (Record<string, unknown> | undefined);
+    assert.ok(killReceipt, "whole log:/// kill renders an active receipt");
+    assert.equal(killReceipt.retired, 1);
+    assert.deepEqual(killReceipt.targets, ["workspace:///notes.txt"]);
+    assert.equal(packetSection(killed, "notices"), "", "ordinary read retirement emits no transient log_curated notice");
     await f.packets.acknowledgeNotices(killed);
     const settled = await f.build();
     assert.equal(packetSection(settled, "notices"), "");
@@ -1363,7 +1366,8 @@ test("{§log-wire-format} scoped and whole KILL reclaim stable costs without alt
         // {§packet-assembly}: each complete message is measured once.
         assert.equal(packet.weight, PacketWire.packetToWireMessages(packet).reduce((sum, message) => sum + contentWeight(message.content), 0));
     }
-    assert.equal(budgetOf(settled).budget, budgetOf(before).budget, "once one-turn curation notices acknowledge, curation budget returns to its exact baseline");
+    assert.equal(budgetOf(killed).budget, budgetOf(before).budget, "without transient notice jitter, curation budget stays exact immediately");
+    assert.equal(budgetOf(settled).budget, budgetOf(before).budget);
     assert.deepEqual(await f.db.tok_log_weight.get({ id: readId }), raw, "curation cannot alter the immutable READ result or its write-time weight");
     const source = await f.db.test_get_channel_by_pathname_scheme.get<{ content: string }>({ pathname: "/notes.txt", scheme: "workspace", name: "body" });
     assert.equal(source?.content, content, "log curation does not delete source content");
@@ -1444,7 +1448,7 @@ test("{§tokenomics} null window + no per-alias knob → NO-CAP: the turn builds
 describe("curation-floor", () => {
 const messages = [{ role: "system" as const, content: "You are an agent." }, { role: "user" as const, content: "go" }];
 
-test("{§tokenomics} empty log starts at zero tokens and killing all active log rows returns tokens and percent to zero", async () => {
+test("{§tokenomics} empty log starts at zero tokens and bulk-killing prior kills collapses curatable weight to one single receipt", async () => {
     const db = await openMigrated();
     try {
         const workspaceId = await insertWorkspace(db, `floor-zero-${crypto.randomUUID()}`);
@@ -1499,11 +1503,24 @@ test("{§tokenomics} empty log starts at zero tokens and killing all active log 
             workspaceId, sessionId, loopId, provider, currentTurnSeq: 4, initialMessages: messages, gitStatus: null,
         });
         const clearedGauge = JSON.parse(packetSection(cleared, "budget")) as { tokens: number; budget: number; percent: number };
-        assert.equal(logEntries(cleared).length, 0);
-        assert.equal(packetSection(cleared, "emission-history"), "");
-        assert.equal(cleared.curationWeight, 0, "killing every active row returns curatable weight to zero");
-        assert.equal(clearedGauge.tokens, 0);
-        assert.equal(clearedGauge.percent, 0);
+        assert.equal(logEntries(cleared).length, activeRows.length, "each individual 200 log:/// kill renders an active receipt");
+        assert.ok(logEntries(cleared).every((r) => r.logPath.endsWith("/kill")));
+        assert.equal(clearedGauge.tokens, cleared.curationWeight);
+
+        const collapseTurnId = await insertTurn(db, loopId, 4);
+        const collapsedKill = await engine.dispatch({
+            workspaceId, sessionId, loopId, turnId: collapseTurnId, sequence: 1, origin: "model",
+            statement: killStmt(urlPath("log", "/1/3/*")),
+        });
+        assert.equal(collapsedKill.status, 200);
+
+        const collapsed = await packets.buildRequestPacket({
+            workspaceId, sessionId, loopId, provider, currentTurnSeq: 5, initialMessages: messages, gitStatus: null,
+        });
+        const collapsedGauge = JSON.parse(packetSection(collapsed, "budget")) as { tokens: number; budget: number; percent: number };
+        assert.equal(logEntries(collapsed).length, 1, "bulk-killing Turn 1/3 collapses all individual kills into one active receipt");
+        assert.equal(collapsedGauge.tokens, collapsed.curationWeight);
+        assert.ok(collapsed.curationWeight! < cleared.curationWeight!, "collapsing N kills into 1 strictly reduces curatable weight");
     } finally {
         await db.close();
     }
@@ -1707,21 +1724,17 @@ test("{§tokenomics} {§log-history-projection} {§operation-results}: unanswere
             "once answered, the message arrival row becomes eligible in largest",
         );
 
-        // Turn 3 explicitly kills the arrival send row -> succeeds 200 (loop settles 200 since message is already answered) and emits 1-turn log_curated naming message://alice/00.
+        // Turn 3 explicitly kills the answered arrival send row -> succeeds 200, renders targets: ["message://alice/00"] on its active kill receipt, and emits zero Notices.
         const t3 = await engine.runTurn({ provider, workspaceId, sessionId, loopId, messages });
         assert.equal(t3.status, 200);
         const afterKill = await packets.buildRequestPacket({
             workspaceId, sessionId, loopId, provider: mockWithCapacity(100_000), currentTurnSeq: 5, initialMessages: messages, gitStatus: null,
         });
-        assert.deepEqual(
-            JSON.parse(packetSection(afterKill, "notices")),
-            [{
-                level: "info",
-                kind: "log_curated",
-                source: "engine:log",
-                message: "200 kill (log:///1/*/1/send): Retired 1 log entry (message://alice/00).",
-            }],
-        );
+        assert.equal(packetSection(afterKill, "notices"), "", "retiring an already-answered message emits no transient notice");
+        const answeredKillReceipt = logEntries(afterKill).find((r) => r.logPath.endsWith("/kill")) as (Record<string, unknown> | undefined);
+        assert.ok(answeredKillReceipt);
+        assert.equal(answeredKillReceipt.retired, 1);
+        assert.deepEqual(answeredKillReceipt.targets, ["message://alice/00"]);
 
         // Also verify explicit kill succeeds with 200 while the message is still unanswered and emits a one-turn warn recovery notice without follow-up nagging.
         const loop2 = await insertLoop(db, sessionId, 2, "Unanswered prompt to curate explicitly.");
@@ -1757,7 +1770,7 @@ test("{§tokenomics} {§log-history-projection} {§operation-results}: unanswere
     }
 });
 
-test("{§tokenomics}: _plurnk-origin mcp:// and skill:// reference seeds are excluded from largest while model reads, _plurnk non-reference rows, and explicit kill remain intact", async (t) => {
+test("{§tokenomics} {§log-history-projection} {§operation-results}: _plurnk-origin mcp:// and skill:// reference seeds are excluded from largest while model reads, _plurnk non-reference rows, and atomic 409 Turn-1 initialization protection remain intact", async (t) => {
     const priorOutlier = process.env.PLURNK_SERVICE_BUDGET_OUTLIER_TOKENS;
     process.env.PLURNK_SERVICE_BUDGET_OUTLIER_TOKENS = "150";
     t.after(() => {
@@ -1831,8 +1844,8 @@ test("{§tokenomics}: _plurnk-origin mcp:// and skill:// reference seeds are exc
             "model mcp:// read and _plurnk workspace:// read appear in largest while _plurnk mcp:///skill:// seeds do not",
         );
 
-        // Explicit kill on a Turn-1 initialization _plurnk mcp:// reference seed succeeds 200 and emits a one-turn warn recovery notice.
-        const initLoop = await insertLoop(db, sessionId, 2, "init-warn");
+        // Explicit kill on a Turn-1 initialization _plurnk turn refuses atomically with 409 initialization-not-curatable and surfaces a one-turn error notice.
+        const initLoop = await insertLoop(db, sessionId, 2, "init-guard");
         const initTurn = await Turn.open(db, {
             loopId: initLoop,
             producer: "_plurnk",
@@ -1860,25 +1873,31 @@ test("{§tokenomics}: _plurnk-origin mcp:// and skill:// reference seeds are exc
             workspaceId, sessionId, loopId: initLoop, turnId: initKillTurn, sequence: 1, origin: "model",
             statement: killStmt(urlPath("log", "/2/1/*")),
         });
-        assert.equal(killInit.status, 200);
-        const initWarnPacket = await packets.buildRequestPacket({
+        assert.equal(killInit.status, 409);
+        assert.equal(killInit.problem?.type, "https://problems.plurnk.xyz/scheme/log/initialization-not-curatable");
+        const initErrorPacket = await packets.buildRequestPacket({
             workspaceId, sessionId, loopId: initLoop, provider: mockWithCapacity(100_000), currentTurnSeq: 3, initialMessages: messages, gitStatus: null,
         });
-        assert.deepEqual(
-            JSON.parse(packetSection(initWarnPacket, "notices")),
-            [{
-                level: "warn",
-                kind: "log_curated",
-                source: "engine:log",
-                message: 'Your prior turn (2/2, omitted from tool-call history) — 200 kill (log:///2/1/*): Retired 2 log entries, including Turn-1 orientation (mcp:///plurnk.md, workspace:///*). Re-read or re-find any still needed (e.g. `mcp({ server: "plurnk", tool: "read", aside: "...", arguments: { path: "mcp:///plurnk.md", range: "1,-1" } })`).',
-            }],
-            "killing Turn-1 initialization entries emits a one-turn warn notice naming retired orientation targets and recovery",
+        assert.equal(
+            logEntries(initErrorPacket).filter((item) => item.logPath.startsWith("log:///2/1/")).length,
+            2,
+            "atomic 409 refusal leaves both Turn-1 initialization entries active",
         );
-        await packets.acknowledgeNotices(initWarnPacket);
+        assert.deepEqual(
+            JSON.parse(packetSection(initErrorPacket, "notices")),
+            [{
+                level: "error",
+                kind: "initialization-not-curatable",
+                source: "engine:log",
+                message: "409 kill (log:///2/1/*): Session initialization entries (`log:///2/1/1/read`, `log:///2/1/2/find`) cannot be curated; zero log entries were modified.",
+            }],
+            "attempting to kill Turn-1 initialization entries surfaces a one-turn error notice",
+        );
+        await packets.acknowledgeNotices(initErrorPacket);
         const initAfterAck = await packets.buildRequestPacket({
             workspaceId, sessionId, loopId: initLoop, provider: mockWithCapacity(100_000), currentTurnSeq: 4, initialMessages: messages, gitStatus: null,
         });
-        assert.equal(packetSection(initAfterAck, "notices"), "", "Turn-1 orientation warning never nags on later turns");
+        assert.equal(packetSection(initAfterAck, "notices"), "", "stateless 409 error notice vanishes after acknowledgement");
     } finally {
         await db.close();
     }

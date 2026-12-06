@@ -83,7 +83,8 @@ WHERE subscription_publications.id = json_extract(observation.value, '$.publicat
 -- PREP: engine_render_log_notices
 -- {§operation-results} {§log-history-projection}: one-turn notices for log rows since
 -- loops.notice_log_cursor: LogCoordinate pointers for stateful >=400 rows (active = 1),
--- and inline notices for stateless >=400 refusals, 204/304 mutation no-ops, and 200 log:/// curations (active = 0).
+-- inline notices for stateless >=400 refusals and 204/304 mutation no-ops (active = 0),
+-- and a one-turn warn recovery notice when a 200 log:/// kill retires an unanswered Open Message.
 SELECT
     le.id,
     p.active,
@@ -130,69 +131,10 @@ SELECT
               AND json_valid(CAST(rx_c.content AS TEXT))
               AND json_type(CAST(rx_c.content AS TEXT), '$.resource') = 'text'
               AND json_extract(CAST(rx_c.content AS TEXT), '$.resource') GLOB 'message://*/*'
-            ORDER BY ce.target_log_entry_id ASC
-        ))
-    ELSE NULL END AS retired_messages,
-    CASE WHEN le.status_rx = 200 AND COALESCE(le.op, '') = 'kill' AND COALESCE(le.scheme, '') = 'log' THEN
-        (SELECT json_group_array(resource) FROM (
-            SELECT json_extract(CAST(rx_c.content AS TEXT), '$.resource') AS resource
-            FROM log_curation_effects ce
-            JOIN log_entry_rows target ON target.id = ce.target_log_entry_id
-            JOIN contents rx_c ON rx_c.id = target.rx_content_id
-            WHERE ce.operation_log_entry_id = le.id
-              AND ce.active_after = 0
-              AND target.op = 'send'
-              AND target.mimetype_rx = 'application/json'
-              AND json_valid(CAST(rx_c.content AS TEXT))
-              AND json_type(CAST(rx_c.content AS TEXT), '$.resource') = 'text'
-              AND json_extract(CAST(rx_c.content AS TEXT), '$.resource') GLOB 'message://*/*'
               AND EXISTS (SELECT 1 FROM unanswered_messages um WHERE um.log_entry_id = target.id)
             ORDER BY ce.target_log_entry_id ASC
         ))
-    ELSE NULL END AS retired_open_messages,
-    CASE WHEN le.status_rx = 200 AND COALESCE(le.op, '') = 'kill' AND COALESCE(le.scheme, '') = 'log' THEN
-        (SELECT json_group_array(item) FROM (
-            SELECT json_object(
-                'op', target.op,
-                'scheme', target.scheme,
-                'hostname', target.hostname,
-                'pathname', target.pathname,
-                'tx', CAST(tx_c.content AS TEXT),
-                'mimetype_tx', target.mimetype_tx
-            ) AS item
-            FROM log_curation_effects ce
-            JOIN log_entry_rows target ON target.id = ce.target_log_entry_id
-            JOIN turns target_t ON target_t.id = target.turn_id
-            JOIN contents tx_c ON tx_c.id = target.tx_content_id
-            WHERE ce.operation_log_entry_id = le.id
-              AND ce.active_after = 0
-              AND target_t.sequence = 1
-              AND target_t.kind = 'initialization'
-              AND target.origin = '_plurnk'
-              AND target.op IN ('read', 'find')
-            ORDER BY ce.target_log_entry_id ASC
-        ))
-    ELSE NULL END AS retired_turn1_items,
-    CASE WHEN le.status_rx = 200 AND COALESCE(le.op, '') = 'kill' AND COALESCE(le.scheme, '') = 'log' THEN
-        (SELECT json_group_array(item) FROM (
-            SELECT json_object(
-                'op', target.op,
-                'scheme', target.scheme,
-                'hostname', target.hostname,
-                'pathname', target.pathname,
-                'tx', CAST(tx_c.content AS TEXT),
-                'mimetype_tx', target.mimetype_tx
-            ) AS item
-            FROM log_curation_effects ce
-            JOIN log_entry_rows target ON target.id = ce.target_log_entry_id
-            JOIN contents tx_c ON tx_c.id = target.tx_content_id
-            WHERE ce.operation_log_entry_id = le.id
-              AND ce.active_after = 0
-              AND target.op IN ('read', 'find', 'edit', 'copy', 'move', 'kill')
-            ORDER BY ce.target_log_entry_id ASC
-            LIMIT 4
-        ))
-    ELSE NULL END AS retired_targets
+    ELSE NULL END AS retired_open_messages
 FROM log_entries le
 JOIN log_entry_projections p ON p.log_entry_id = le.id
 JOIN turns t ON t.id = le.turn_id
@@ -211,7 +153,18 @@ WHERE le.loop_id = $loop_id
   AND (
       le.status_rx >= 400
       OR (p.active = 0 AND le.status_rx IN (204, 304))
-      OR (p.active = 0 AND le.status_rx = 200 AND COALESCE(le.op, '') = 'kill' AND COALESCE(le.scheme, '') = 'log')
+      OR (
+          le.status_rx = 200
+          AND COALESCE(le.op, '') = 'kill'
+          AND COALESCE(le.scheme, '') = 'log'
+          AND EXISTS (
+              SELECT 1
+              FROM log_curation_effects ce
+              JOIN unanswered_messages um ON um.log_entry_id = ce.target_log_entry_id
+              WHERE ce.operation_log_entry_id = le.id
+                AND ce.active_after = 0
+          )
+      )
   )
   AND NOT (
       le.status_rx >= 400
@@ -308,16 +261,10 @@ FROM active_log_entries le
 JOIN turns t ON t.id = le.turn_id
 JOIN loops l ON l.id = le.loop_id
 -- WHERE renders exactly one session's log — {§actor-boundary} {§machine-processes}
--- Proposed rows wait for resolution ({§proposal}); a log-kill that worked
--- stays out of the packet ({§log-history-projection}).
+-- Proposed rows wait for resolution ({§proposal}).
 -- Stateful >=400 outcomes remain visible ({§operation-results}).
 WHERE le.session_id = $session_id
   AND NOT (le.status_rx = 202 AND le.state = 'proposed')
-  AND NOT (
-      COALESCE(le.op, '') = 'kill'
-      AND COALESCE(le.scheme, '') = 'log'
-      AND le.status_rx = 200
-  )
   -- Successful maintenance-turn rows (doc reconciliation) never render: a
   -- receipt answers an asker and these turns have none. Rows stay durable and
   -- readable; failures remain visible ({§operation-results}).

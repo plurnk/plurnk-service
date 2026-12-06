@@ -58,7 +58,6 @@ export default class InitializationTurn {
             fit, signal, onDispatch, onSettled,
         } = args;
         const surveyStatements: Array<FindStatement | ReadStatement | ExecStatement> = [...initializationStatements];
-        // {§session-initialization-entry}: `init` lets the model curate the opening surveys as one set.
         // {§operator-config-workspace-settings} — workspace PLURNK_SERVICE_FILES_ITEMS replaces the service/host default.
         const filesItems = parseFilesItems(
             await WorkspaceConfig.readEffectiveKey(db, workspaceId, "PLURNK_SERVICE_FILES_ITEMS"),

@@ -277,21 +277,7 @@ export default class PacketBuilder {
         });
         const { operations, paired, turns, assistantReplay, programCoordinates } = OperationHistory.project(log, programs);
         for (const [coordinate, operation] of operations) paired.set(coordinate, { ...paired.get(coordinate)!, tokens: weighContent(operation) });
-        const visibleModelTurns = new Set<string>();
-        for (const [coord, calls] of turns) {
-            if (calls.length > 0) {
-                const [l, t] = coord.split("/", 3);
-                visibleModelTurns.add(`${l}/${t}`);
-            }
-        }
-        for (const row of log) {
-            const coord = String(row.coordinate);
-            if (row.origin === "model" && !programCoordinates.has(coord)) {
-                const [l, t] = coord.split("/", 3);
-                visibleModelTurns.add(`${l}/${t}`);
-            }
-        }
-        const { notices: logNotices, maxLogId } = await this.#buildLogNotices(loopId, projectRoot, paired, visibleModelTurns);
+        const { notices: logNotices, maxLogId } = await this.#buildLogNotices(loopId, projectRoot, paired);
         const combinedNotices = [...logNotices, ...notices];
         const renderedLog = PacketWire.renderLogWithAccounting(
             log,
@@ -633,17 +619,12 @@ export default class PacketBuilder {
             active: number;
             retired_count?: number;
             trimmed_count?: number;
-            retired_messages?: string | null;
             retired_open_messages?: string | null;
-            retired_turn1_items?: string | null;
-            retired_targets?: string | null;
         },
         projectRoot: string | null,
-        omittedTurnPrefix = "",
     ): Notice {
         const entry = PacketWire.entryView(row);
         const identity = PacketRowFacts.rowIdentity(entry, { projectRoot });
-        const hiddenLogKillPrefix = omittedTurnPrefix;
         const rx = isRecord(entry.rx) ? entry.rx : null;
         if (row.status_rx >= 400) {
             const rawProblem = rx !== null && isRecord(rx.problem) ? rx.problem : null;
@@ -715,122 +696,33 @@ export default class PacketBuilder {
                 source: "engine:log",
                 kind,
                 level: "error",
-                message: [ `${hiddenLogKillPrefix}${subject}`, detail, errorsHint, anchorsHint, diagnostic, recovery, streamHint].filter((part): part is string => part !== null && part.length > 0).join(" "),
+                message: [subject, detail, errorsHint, anchorsHint, diagnostic, recovery, streamHint].filter((part): part is string => part !== null && part.length > 0).join(" "),
                 ...(position === undefined ? {} : { position }),
             });
         }
         if (row.status_rx === 200) {
             const retired = isSafeInteger(row.retired_count) && row.retired_count > 0 ? row.retired_count : 0;
             const trimmed = isSafeInteger(row.trimmed_count) && row.trimmed_count > 0 ? row.trimmed_count : 0;
-            const matched = isSafeInteger(rx?.matched) && rx.matched >= 0 ? rx.matched : retired + trimmed;
-            const parseStringList = (raw: string | null | undefined): string[] => {
-                if (typeof raw !== "string" || raw.length === 0) return [];
-                const parsed: unknown = JSON.parse(raw);
-                return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === "string" && item.length > 0) : [];
-            };
-            const retiredMessages = parseStringList(row.retired_messages);
-            const retiredOpenMessages = parseStringList(row.retired_open_messages);
-            const parsedTurn1Raw: unknown = typeof row.retired_turn1_items === "string" && row.retired_turn1_items.length > 0
-                ? JSON.parse(row.retired_turn1_items)
-                : null;
-            const seenTurn1Targets = new Set<string>();
-            const retiredTurn1Items: Array<{ readonly op: "read" | "find"; readonly target: string }> = [];
-            if (Array.isArray(parsedTurn1Raw)) {
-                for (const rawItem of parsedTurn1Raw) {
-                    const itemRecord = typeof rawItem === "string" ? PacketRowFacts.safeParse(rawItem) : rawItem;
-                    if (!isRecord(itemRecord) || (itemRecord.op !== "read" && itemRecord.op !== "find")) continue;
-                    const itemIdentity = PacketRowFacts.rowIdentity({
-                        coordinate: "1/1/1",
-                        origin: "_plurnk",
-                        op: itemRecord.op,
-                        target: {
-                            scheme: typeof itemRecord.scheme === "string" ? itemRecord.scheme : null,
-                            hostname: typeof itemRecord.hostname === "string" ? itemRecord.hostname : null,
-                            pathname: typeof itemRecord.pathname === "string" ? itemRecord.pathname : null,
-                        },
-                        tx: typeof itemRecord.tx === "string" ? itemRecord.tx : null,
-                        mimetype_tx: itemRecord.mimetype_tx,
-                    }, { projectRoot });
-                    const targetText = itemIdentity.target;
-                    if (targetText === null || targetText.length === 0 || seenTurn1Targets.has(targetText)) continue;
-                    seenTurn1Targets.add(targetText);
-                    retiredTurn1Items.push({ op: itemRecord.op, target: targetText });
-                }
-            }
+            const retiredOpenMessages: string[] = typeof row.retired_open_messages === "string" && row.retired_open_messages.length > 0
+                ? (() => {
+                    const parsed: unknown = JSON.parse(row.retired_open_messages);
+                    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === "string" && item.length > 0) : [];
+                })()
+                : [];
             const subject = identity.op === null
                 ? `${row.status_rx}:`
                 : `${row.status_rx} ${identity.renderedLeaf}${identity.description === null ? "" : ` ${identity.description}`}:`;
-            if (retiredOpenMessages.length > 0 || retiredTurn1Items.length > 0) {
-                const openClause = retiredOpenMessages.length > 0
-                    ? `open ${retiredOpenMessages.length === 1 ? "message" : "messages"} ${retiredOpenMessages.join(", ")}`
-                    : null;
-                const turn1Clause = retiredTurn1Items.length > 0
-                    ? `Turn-1 orientation (${retiredTurn1Items.map(({ target }) => target).join(", ")})`
-                    : null;
-                const including = [openClause, turn1Clause].filter((part): part is string => part !== null).join(" and ");
-                const countClause = retired > 0 && trimmed === 0
-                    ? `Retired ${retired} log ${retired === 1 ? "entry" : "entries"}, including ${including}.`
-                    : `Retired ${retired} and trimmed ${trimmed} log entries, including ${including}.`;
-                const sampleRead = retiredTurn1Items.find(({ op, target }) => op === "read" && target === "mcp:///plurnk.md")?.target
-                    ?? retiredTurn1Items.find(({ op }) => op === "read")?.target
-                    ?? retiredOpenMessages[0]
-                    ?? null;
-                const sampleFind = retiredTurn1Items.find(({ op }) => op === "find")?.target ?? "*";
-                const example = sampleRead !== null
-                    ? `mcp({ server: "plurnk", tool: "read", aside: "...", arguments: { path: ${JSON.stringify(sampleRead)}, range: "1,-1" } })`
-                    : `mcp({ server: "plurnk", tool: "find", aside: "...", arguments: { path: ${JSON.stringify(sampleFind)} } })`;
-                const hasFind = retiredTurn1Items.some(({ op }) => op === "find");
-                const recoveryClause = `${hasFind ? "Re-read or re-find" : "Re-read"} any still needed (e.g. \`${example}\`).`;
-                return Validator.assertNotice({
-                    source: "engine:log",
-                    kind: "log_curated",
-                    level: "warn",
-                    message: `${hiddenLogKillPrefix}${subject} ${countClause} ${recoveryClause}`,
-                });
-            }
-            const parsedRetiredTargetsRaw: unknown = typeof row.retired_targets === "string" && row.retired_targets.length > 0
-                ? JSON.parse(row.retired_targets)
-                : null;
-            const retiredTargetLabels: string[] = [...retiredMessages];
-            const seenRetiredTargets = new Set<string>(retiredTargetLabels);
-            if (Array.isArray(parsedRetiredTargetsRaw)) {
-                for (const rawItem of parsedRetiredTargetsRaw) {
-                    const itemRecord = typeof rawItem === "string" ? PacketRowFacts.safeParse(rawItem) : rawItem;
-                    if (!isRecord(itemRecord) || typeof itemRecord.op !== "string") continue;
-                    const itemIdentity = PacketRowFacts.rowIdentity({
-                        coordinate: "1/1/1",
-                        origin: "_plurnk",
-                        op: itemRecord.op,
-                        target: {
-                            scheme: typeof itemRecord.scheme === "string" ? itemRecord.scheme : null,
-                            hostname: typeof itemRecord.hostname === "string" ? itemRecord.hostname : null,
-                            pathname: typeof itemRecord.pathname === "string" ? itemRecord.pathname : null,
-                        },
-                        tx: typeof itemRecord.tx === "string" ? itemRecord.tx : null,
-                        mimetype_tx: itemRecord.mimetype_tx,
-                    }, { projectRoot });
-                    const targetText = itemIdentity.target;
-                    if (targetText === null || targetText.length === 0 || seenRetiredTargets.has(targetText)) continue;
-                    seenRetiredTargets.add(targetText);
-                    retiredTargetLabels.push(targetText);
-                }
-            }
-            const formattedTargets = retiredTargetLabels.length > 3
-                ? `${retiredTargetLabels.slice(0, 3).join(", ")}, ...`
-                : retiredTargetLabels.join(", ");
-            const retiredSuffix = formattedTargets.length > 0 ? ` (${formattedTargets})` : "";
-            const detail = retired > 0 && trimmed === 0
-                ? `Retired ${retired} log ${retired === 1 ? "entry" : "entries"}${retiredSuffix}.`
-                : trimmed > 0 && retired === 0
-                    ? `Trimmed ${trimmed} log ${trimmed === 1 ? "entry" : "entries"}.`
-                    : retired > 0 && trimmed > 0
-                        ? `Retired ${retired} and trimmed ${trimmed} log entries${retiredSuffix}.`
-                        : `Curated ${matched} log ${matched === 1 ? "entry" : "entries"}.`;
+            const openClause = `open ${retiredOpenMessages.length === 1 ? "message" : "messages"} ${retiredOpenMessages.join(", ")}`;
+            const countClause = retired > 0 && trimmed === 0
+                ? `Retired ${retired} log ${retired === 1 ? "entry" : "entries"}, including ${openClause}.`
+                : `Retired ${retired} and trimmed ${trimmed} log entries, including ${openClause}.`;
+            const sampleRead = retiredOpenMessages[0] ?? "";
+            const example = `mcp({ server: "plurnk", tool: "read", aside: "...", arguments: { path: ${JSON.stringify(sampleRead)}, range: "1,-1" } })`;
             return Validator.assertNotice({
                 source: "engine:log",
                 kind: "log_curated",
-                level: "info",
-                message: `${hiddenLogKillPrefix}${subject} ${detail}`,
+                level: "warn",
+                message: `${subject} ${countClause} Re-read any still needed (e.g. \`${example}\`).`,
             });
         }
         const kind = row.status_rx === 204 ? "no_match" : "not_modified";
@@ -846,7 +738,7 @@ export default class PacketBuilder {
             source: "engine:log",
             kind,
             level: "warn",
-            message: `${hiddenLogKillPrefix}${subject} ${detail}`,
+            message: `${subject} ${detail}`,
         });
     }
 
@@ -854,7 +746,6 @@ export default class PacketBuilder {
         loopId: number,
         projectRoot: string | null,
         paired: ReadonlyMap<string, unknown>,
-        visibleModelTurns: ReadonlySet<string>,
     ): Promise<{ notices: Notice[]; maxLogId: number }> {
         const [rows, highWater] = await Promise.all([
             this.#db.engine_render_log_notices.all<StoredLogRow & {
@@ -862,32 +753,15 @@ export default class PacketBuilder {
                 active: number;
                 retired_count?: number;
                 trimmed_count?: number;
-                retired_messages?: string | null;
                 retired_open_messages?: string | null;
-                retired_turn1_items?: string | null;
-                retired_targets?: string | null;
             }>({ loop_id: loopId }),
             this.#db.engine_log_notice_high_water.get<{ max_id: number }>({ loop_id: loopId }),
         ]);
         const maxLogId = highWater?.max_id ?? 0;
-        const announcedOmittedTurns = new Set<string>();
         return {
             notices: rows
-                .filter((row) => !paired.has(`${row.loop_seq}/${row.turn_seq}/${row.sequence}`))
-                .map((row) => {
-                    const turnKey = `${row.loop_seq}/${row.turn_seq}`;
-                    const shouldAnnounceOmittedTurn = row.active === 0
-                        && row.origin === "model"
-                        && row.scheme === "log"
-                        && row.op === "kill"
-                        && !visibleModelTurns.has(turnKey)
-                        && !announcedOmittedTurns.has(turnKey);
-                    if (shouldAnnounceOmittedTurn) announcedOmittedTurns.add(turnKey);
-                    const prefix = shouldAnnounceOmittedTurn
-                        ? `Your prior turn (${turnKey}, omitted from tool-call history) — `
-                        : "";
-                    return PacketBuilder.#logRowToNotice(row, projectRoot, prefix);
-                }),
+                .filter((row) => row.status_rx === 200 || !paired.has(`${row.loop_seq}/${row.turn_seq}/${row.sequence}`))
+                .map((row) => PacketBuilder.#logRowToNotice(row, projectRoot)),
             maxLogId,
         };
     }

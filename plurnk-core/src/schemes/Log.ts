@@ -28,8 +28,14 @@ import { resolveSearchCandidates, type SearchCandidateSet } from "./_search-cand
 import { pathFolderSummaries, pathScope, pathScopeMatches } from "./_path-scope.ts";
 import type { CatalogChannel, CatalogDefaultChannel } from "./_entry-manifest.ts";
 import type { SchemeHandler } from "@plurnk/plurnk-schemes";
+import PacketRowFacts from "../core/packet-row-facts.ts";
 
-type OpenFoldResult = SchemeResultBase & { matched?: number };
+type OpenFoldResult = SchemeResultBase & {
+    matched?: number;
+    retired?: number;
+    trimmed?: number;
+    targets?: readonly string[];
+};
 type LogCatalogMatch = [CatalogDefaultChannel, ...CatalogChannel[]];
 type LogCoordinate = {
     loopSeq: number;
@@ -205,7 +211,7 @@ const nearMissRecovery = async (
         session_id: ctx.sessionId,
         scope_prefix: prefix,
         max_id: maxLogEntryId,
-    })).filter((row) => !(row.op === "kill" && row.scheme === "log"));
+    }));
     const listed = (rows: readonly CoordinateRow[]): string => {
         const shown = rows.slice(0, NEAR_MISS_LISTED).map((row) => `\`log:///${row.coordinate}\``).join(", ");
         return rows.length > NEAR_MISS_LISTED ? `${shown} and ${rows.length - NEAR_MISS_LISTED} more` : shown;
@@ -266,9 +272,11 @@ type LogProjection = { key: string } & ReturnType<typeof LogBody.readable>;
 type CurationTargetRow = {
     id: number;
     coordinate: string;
+    turn_kind?: string;
     origin: string;
     op: string | null;
     scheme: string | null;
+    hostname: string | null;
     pathname: string | null;
     tx: string;
     mimetype_tx: string;
@@ -918,25 +926,25 @@ export default class Log extends CoreSchemeAdapterBase implements CoreRepresenta
         if (statement.matcher !== null) {
             const matched = await this.#resolveByMatcher(statement, ctx, maxLogEntryId);
             if (matched.status === 204) return { result: { status: 204, matched: 0 }, plan: null };
-            if (matched.status !== 200) {
-                if (matched.problem !== undefined) {
-                    return {
-                        result: Results.assert({ status: matched.status, problem: matched.problem }),
-                        plan: null,
-                    };
-                }
+        if (matched.status !== 200) {
+            if (matched.problem !== undefined) {
                 return {
-                    result: Results.failure(
-                        "scheme:log",
-                        matched.status === 404 ? "entry-not-found" : "curation-failed",
-                        matched.status,
-                        "No log entry matches the requested selection.",
-                    ),
+                    result: Results.assert({ status: matched.status, problem: matched.problem }),
                     plan: null,
                 };
             }
-            return Log.#scopedPlan(statement, ctx, matched.ids, false);
+            return {
+                result: Results.failure(
+                    "scheme:log",
+                    matched.status === 404 ? "entry-not-found" : "curation-failed",
+                    matched.status,
+                    "No log entry matches the requested selection.",
+                ),
+                plan: null,
+            };
         }
+        return Log.#scopedPlan(statement, ctx, matched.ids, false, maxLogEntryId);
+    }
 
         if (statement.target === null) {
             return {
@@ -958,23 +966,187 @@ export default class Log extends CoreSchemeAdapterBase implements CoreRepresenta
         const selected = await this.#resolveIds(pathname, ctx, maxLogEntryId);
         if (selected.status === 204) return { result: { status: 204, matched: 0 }, plan: null };
         if (selected.status !== 200) return Log.#selectionFailure(selected, pathname, ctx, maxLogEntryId, "curation-failed");
-        return Log.#scopedPlan(statement, ctx, selected.ids, parseCoordinate(pathname) !== null);
+        return Log.#scopedPlan(statement, ctx, selected.ids, parseCoordinate(pathname) !== null, maxLogEntryId);
+    }
+
+    // {§log-history-projection} — Turn-1 `_plurnk` initialization entries are non-curatable; any selection
+    // touching one refuses atomically without modifying the projection.
+    static async #initializationRefusal(
+        statement: KillStatement,
+        rows: readonly CurationTargetRow[],
+        ctx: PlurnkSchemeContext,
+        maxLogEntryId: number | null,
+    ): Promise<LogCurationOutcome | null> {
+        const initRows = rows.filter((row) => row.turn_kind === "initialization");
+        if (initRows.length === 0) return null;
+        const shown = initRows
+            .slice(0, 4)
+            .map((row) => `\`log:///${LogEntryProjection.coordinate(row.coordinate, row)}\``)
+            .join(", ");
+        const listed = initRows.length > 4 ? `${shown} and ${initRows.length - 4} more` : shown;
+        const loopSeq = Number(initRows[0].coordinate.split("/")[0]);
+        let recovery: string | undefined;
+        if (Number.isSafeInteger(loopSeq) && loopSeq >= 1) {
+            const loopRows = await ctx.db.log_match_coordinates.all<CoordinateRow>({
+                session_id: ctx.sessionId,
+                scope_prefix: `${loopSeq}/`,
+                max_id: maxLogEntryId,
+            });
+            const laterTurns = loopRows
+                .map((row) => Number(row.coordinate.split("/")[1]))
+                .filter((turnSeq) => Number.isSafeInteger(turnSeq) && turnSeq >= 2);
+            if (laterTurns.length > 0) {
+                const latestTurn = Math.max(...laterTurns);
+                const rawPath = statement.target === null
+                    ? ""
+                    : (statement.target.kind === "url" ? statement.target.pathname : statement.target.raw).replace(/^\//u, "");
+                const segments = normalizeLogTarget(rawPath).split("/").filter((s) => s.length > 0);
+                const lastSegment = segments.at(-1);
+                const opSegment = segments.length >= 4 && segments[3] !== "*" && segments[3] !== "**"
+                    ? segments[3]
+                    : segments.includes("**")
+                        && segments.length >= 2
+                        && lastSegment !== undefined
+                        && lastSegment !== "*"
+                        && lastSegment !== "**"
+                        && !/^(?:\d+|\[[\d-]+\])$/u.test(lastSegment)
+                        ? lastSegment
+                        : undefined;
+                const leaf = opSegment !== undefined ? `/*/${opSegment}` : "/*";
+                const suggestedPath = latestTurn === 2
+                    ? `log:///${loopSeq}/2${leaf}`
+                    : `log:///${loopSeq}/[2-${latestTurn}]${leaf}`;
+                recovery = `Start curation after turn ${loopSeq}/1 (e.g. \`mcp({ server: "plurnk", tool: "kill", aside: "...", arguments: { path: ${JSON.stringify(suggestedPath)} } })\`).`;
+            }
+        }
+        return {
+            result: Results.failure(
+                "scheme:log",
+                "initialization-not-curatable",
+                409,
+                `Session initialization ${initRows.length === 1 ? "entry" : "entries"} (${listed}) cannot be curated; zero log entries were modified.`,
+                {},
+                {
+                    ...(recovery === undefined ? {} : { recovery }),
+                    retryable: false,
+                },
+            ),
+            plan: null,
+        };
+    }
+
+    static async #curationSummary(
+        rows: readonly CurationTargetRow[],
+        targets: ReadonlyArray<LogCurationPlan["targets"][number]>,
+        ctx: PlurnkSchemeContext,
+    ): Promise<{ retired?: number; trimmed?: number; targets?: readonly string[] }> {
+        const byId = new Map(rows.map((row) => [row.id, row]));
+        let retired = 0;
+        let trimmed = 0;
+        const retiredRows: CurationTargetRow[] = [];
+        for (const target of targets) {
+            if (target.activeAfter === 0) {
+                retired += 1;
+                const row = byId.get(target.id);
+                if (row !== undefined) retiredRows.push(row);
+            } else if (JSON.stringify(target.foldedAfter) !== JSON.stringify(target.foldedBefore)) {
+                trimmed += 1;
+            }
+        }
+        let targetLabels: string[] = [];
+        if (retiredRows.length > 0) {
+            const workspaceRow = await ctx.db.envelope_get_workspace.get<{ project_root: string | null }>({ id: ctx.workspaceId });
+            const projectRoot = workspaceRow?.project_root ?? null;
+            const seen = new Set<string>();
+            for (const row of retiredRows) {
+                if (row.op === "send" && row.mimetype_rx === "application/json") {
+                    const parsedRx = PacketRowFacts.safeParse(row.rx);
+                    if (isRecord(parsedRx) && typeof parsedRx.resource === "string" && parsedRx.resource.startsWith("message://")) {
+                        if (!seen.has(parsedRx.resource)) {
+                            seen.add(parsedRx.resource);
+                            targetLabels.push(parsedRx.resource);
+                        }
+                        continue;
+                    }
+                }
+                if (
+                    row.op !== null
+                    && !LogEntryProjection.isEmission(row)
+                    && row.scheme !== "log"
+                    && ["read", "find", "edit", "copy", "move", "kill"].includes(row.op)
+                ) {
+                    const identity = PacketRowFacts.rowIdentity({
+                        coordinate: row.coordinate,
+                        origin: row.origin,
+                        op: row.op,
+                        target: {
+                            scheme: row.scheme,
+                            hostname: row.hostname,
+                            pathname: row.pathname,
+                        },
+                        tx: row.tx,
+                        mimetype_tx: row.mimetype_tx,
+                    }, { projectRoot });
+                    if (identity.target !== null && identity.target.length > 0 && !seen.has(identity.target)) {
+                        seen.add(identity.target);
+                        targetLabels.push(identity.target);
+                    }
+                }
+            }
+            if (targetLabels.length > 3) {
+                targetLabels = [...targetLabels.slice(0, 3), "..."];
+            }
+        }
+        return {
+            ...(retired > 0 ? { retired } : {}),
+            ...(trimmed > 0 ? { trimmed } : {}),
+            ...(targetLabels.length > 0 ? { targets: targetLabels } : {}),
+        };
+    }
+
+    // {§log-history-projection} — whether every target piece wildcards across turns (`*` or `**` or loop-only prefix)
+    // rather than explicitly naming Turn 1 (`1/1/...`, `1/[1-5]/...`, etc.).
+    static #isTurnWildcard(statement: KillStatement): boolean {
+        if (statement.target === null) return true;
+        const rawPath = (statement.target.kind === "url" ? statement.target.pathname : statement.target.raw).replace(/^\//u, "");
+        const pieces = splitLogTargets(rawPath) ?? [rawPath];
+        return pieces.every((piece) => {
+            const segs = normalizeLogTarget(piece).split("/").filter((s) => s.length > 0);
+            if (segs.length === 0) return false;
+            if (segs[0] === "**") return true;
+            if (segs.length === 1) return true;
+            return segs[1] === "*" || segs[1] === "**";
+        });
     }
 
     // {§log-kill-scope} The visibility plan for the selected rows: each row's own target, or the first row's refusal.
-    static async #scopedPlan(statement: KillStatement, ctx: PlurnkSchemeContext, ids: number[], exact: boolean): Promise<LogCurationOutcome> {
+    static async #scopedPlan(
+        statement: KillStatement,
+        ctx: PlurnkSchemeContext,
+        ids: number[],
+        exact: boolean,
+        maxLogEntryId: number | null,
+    ): Promise<LogCurationOutcome> {
         const rows = await ctx.db.log_curation_targets.all<CurationTargetRow>({ ids: JSON.stringify(ids), turn_id: ctx.turnId });
         if (rows.length !== ids.length) {
             throw new Error("Log curation selection changed before its visibility plan was resolved.");
         }
+        const curatableRows = Log.#isTurnWildcard(statement)
+            ? rows.filter((row) => row.turn_kind !== "initialization")
+            : rows;
+        if (curatableRows.length === 0 || curatableRows.some((row) => row.turn_kind === "initialization")) {
+            const initRefusal = await Log.#initializationRefusal(statement, rows, ctx, maxLogEntryId);
+            if (initRefusal !== null) return initRefusal;
+        }
         const targets: Array<LogCurationPlan["targets"][number]> = [];
-        for (const row of rows) {
+        for (const row of curatableRows) {
             const target = Log.#scopedRowTarget(statement, row, exact);
             if ("plan" in target) return target;
             targets.push(target);
         }
+        const summary = await Log.#curationSummary(curatableRows, targets, ctx);
         return {
-            result: { status: 200, matched: ids.length },
+            result: { status: 200, matched: curatableRows.length, ...summary },
             plan: {
                 targets,
                 add: [],
@@ -1116,26 +1288,35 @@ export default class Log extends CoreSchemeAdapterBase implements CoreRepresenta
             return { result: Results.assert({ status: selected.status, problem: selected.problem }), plan: null };
         }
         if (selected.status !== 200) return Log.#selectionFailure(selected, pathname, ctx, maxLogEntryId, "kill-failed");
-        const rows = await ctx.db.log_curation_targets.all<{ id: number; folded: string }>({
+        const rows = await ctx.db.log_curation_targets.all<CurationTargetRow>({
             ids: JSON.stringify(selected.ids),
             turn_id: ctx.turnId,
         });
         if (rows.length !== selected.ids.length) {
             throw new Error("Log KILL selection changed before its projection plan was resolved.");
         }
+        const curatableRows = Log.#isTurnWildcard(statement)
+            ? rows.filter((row) => row.turn_kind !== "initialization")
+            : rows;
+        if (curatableRows.length === 0 || curatableRows.some((row) => row.turn_kind === "initialization")) {
+            const initRefusal = await Log.#initializationRefusal(statement, rows, ctx, maxLogEntryId);
+            if (initRefusal !== null) return initRefusal;
+        }
+        const targets = curatableRows.map((row) => {
+            const folded = LogVisibility.parse(row.folded);
+            return {
+                id: row.id,
+                activeBefore: 1 as const,
+                activeAfter: 0 as const,
+                foldedBefore: folded,
+                foldedAfter: folded,
+            };
+        });
+        const summary = await Log.#curationSummary(curatableRows, targets, ctx);
         return {
-            result: { status: 200, matched: rows.length },
+            result: { status: 200, matched: curatableRows.length, ...summary },
             plan: {
-                targets: rows.map((row) => {
-                    const folded = LogVisibility.parse(row.folded);
-                    return {
-                        id: row.id,
-                        activeBefore: 1 as const,
-                        activeAfter: 0 as const,
-                        foldedBefore: folded,
-                        foldedAfter: folded,
-                    };
-                }),
+                targets,
                 add: [],
                 remove: [],
             },

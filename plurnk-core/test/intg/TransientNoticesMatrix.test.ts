@@ -79,12 +79,12 @@ test("{§log-history-projection} {§tokenomics}: 100 missed log:/// kill 404s ad
     }
 });
 
-test("{§log-history-projection} {§emission-history} {§tokenomics}: 100 successful 200 log:/// kills add zero permanent weight, emit one-turn log_curated notices, and keep largest free of omitted emission stubs", async () => {
+test("{§log-history-projection} {§emission-history} {§tokenomics}: 100 successful 200 log:/// kills stay active without notice spam, collapse O(N)->O(1) under a subsequent bulk kill, and emit warn log_curated only when retiring an unanswered Open Message", async () => {
     const db = await openMigrated();
     try {
         const workspaceId = await insertWorkspace(db, `matrix-100-curation-200-${crypto.randomUUID()}`);
         const sessionId = await insertSession(db, workspaceId, null, "alice");
-        const loopId = await insertLoop(db, sessionId, 1, "Read, curate, and verify zero residue.");
+        const loopId = await insertLoop(db, sessionId, 1, "Read, curate, and verify O(1) collapse.");
         const engine = new Engine({ db, schemes: new SchemeRegistry(), mimetypes: DEFAULT_MIMETYPES });
 
         const notes = Array.from({ length: 100 }, (_, i) =>
@@ -97,8 +97,8 @@ test("{§log-history-projection} {§emission-history} {§tokenomics}: 100 succes
             responses: [
                 rawTurn(notes),
                 rawTurn(kills),
-                rawTurn("await plurnk.kill({\"path\":\"log:///1/[1-2]/*\"});"),
-                rawTurn("await plurnk.done({\"text\":\"zero residue\"});"),
+                rawTurn("await plurnk.kill({\"path\":\"log:///1/[2-3]/*\"});"),
+                rawTurn("await plurnk.done({\"text\":\"collapsed to one\"});"),
             ],
         });
 
@@ -107,43 +107,45 @@ test("{§log-history-projection} {§emission-history} {§tokenomics}: 100 succes
 
         const t2 = await engine.runTurn({ provider, workspaceId, sessionId, loopId, messages: [] });
         assert.equal(t2.status, 102);
-        const t2Rows = await db.test_log_entries_by_turn.all<{ op: string; status_rx: number }>({ turn_id: t2.turnId });
-        assert.equal(t2Rows.filter((r) => r.op === "kill" && r.status_rx === 200).length, 100, "all 100 curation kills succeeded with 200");
+        const t2Rows = await db.test_log_entries_by_turn.all<{ op: string; status_rx: number; active: number }>({ turn_id: t2.turnId });
+        assert.equal(t2Rows.filter((r) => r.op === "kill" && r.status_rx === 200 && r.active === 1).length, 100, "all 100 curation kills succeeded with 200 and active=1");
 
         const t3 = await engine.runTurn({ provider, workspaceId, sessionId, loopId, messages: [] });
         assert.equal(t3.status, 102);
         const p3 = await getPacket(db, t3.turnId);
-        assert.doesNotMatch(packetSection(p3, "emission-history"), /temp-fact-|call_1_3_/u, "all 100 notes were retired and none of the 100 200 log:/// kills replay");
-        const notices3 = JSON.parse(packetSection(p3, "notices")) as Array<{ kind: string; message?: string }>;
-        assert.match(
-            notices3[0]?.message ?? "",
-            /^Your prior turn \(1\/3, omitted from tool-call history\) — 200 kill \(log:\/\/\/1\/2\/3\/note\): Retired 1 log entry\.$/u,
-            "the first notice of an omitted curation turn names the prior turn once",
-        );
-        assert.equal(
-            notices3.filter((n, idx) => n.kind === "log_curated" && (idx === 0
-                ? /^Your prior turn \(1\/3, omitted from tool-call history\) — 200 kill \(log:\/\/\/1\/2\/\d+\/note\): Retired 1 log entry\.$/u.test(n.message ?? "")
-                : /^200 kill \(log:\/\/\/1\/2\/\d+\/note\): Retired 1 log entry\.$/u.test(n.message ?? ""))).length,
-            100,
-            "all 100 curations surface once in T+1 Notices without repeating the omitted-turn prefix",
-        );
+        assert.doesNotMatch(packetSection(p3, "emission-history"), /temp-fact-/u, "all 100 notes were retired from replay");
+        assert.match(packetSection(p3, "emission-history"), /call_1_3_0/u, "the 100 active 200 log:/// kills replay on T+1 until themselves curated");
+        assert.equal(packetSection(p3, "notices"), "", "ordinary note curation emits zero redundant log_curated notices");
+        const p3Weight = JSON.parse(packetSection(p3, "budget")) as { tokens: number };
 
         const t4 = await engine.runTurn({ provider, workspaceId, sessionId, loopId, messages: [] });
         assert.equal(t4.status, 200);
         const p4 = await getPacket(db, t4.turnId);
-        assert.equal(packetSection(p4, "emission-history"), "", "subsequent curation kill also leaves zero replay");
-        assert.equal(packetSection(p4, "log"), "", "all curatable log entries are retired and omitted emission stubs do not render");
+        assert.doesNotMatch(packetSection(p4, "emission-history"), /temp-fact-|call_1_3_/u, "bulk kill retired all 100 prior kills from replay");
+        assert.match(packetSection(p4, "emission-history"), /call_1_4_0/u, "only the single O(1) bulk kill remains in replay");
+        assert.deepEqual(
+            logEntries(p4).map((e) => ({
+                logPath: e.logPath,
+                retired: (e as Record<string, unknown>).retired,
+                targets: (e as Record<string, unknown>).targets,
+            })),
+            [
+                { logPath: "log:///1/4/1/emission", retired: undefined, targets: undefined },
+                { logPath: "log:///1/4/2/kill", retired: 103, targets: ["message://alice/00"] },
+            ],
+            "100 prior kills + 2 emission announcements + inbound send collapsed into one single active kill receipt",
+        );
         const gauge4 = JSON.parse(packetSection(p4, "budget")) as { tokens: number; percent?: number; largest?: Array<{ path: string }> };
-        assert.equal(gauge4.tokens, 0, "curatable log weight returns strictly to 0 after 101 sequential kills");
-        assert.equal(gauge4.largest, undefined, "omitted emission stubs never appear in largest");
+        assert.ok(gauge4.tokens > 0 && gauge4.tokens < p3Weight.tokens / 10, `100 kills collapsed O(N)->O(1): ${p3Weight.tokens} -> ${gauge4.tokens}`);
+        assert.equal(gauge4.largest, undefined, "the single terse kill receipt stays well below outlier threshold");
         const notices4 = JSON.parse(packetSection(p4, "notices")) as Array<{ level: string; kind: string; message?: string }>;
         assert.equal(notices4.length, 1);
         assert.equal(notices4[0]?.level, "warn");
         assert.equal(notices4[0]?.kind, "log_curated");
         assert.match(
             notices4[0]?.message ?? "",
-            /^Your prior turn \(1\/4, omitted from tool-call history\) — 200 kill \(log:\/\/\/1\/\[1-2\]\/\*\): Retired \d+ log entries, including open message message:\/\/alice\/00(?: and Turn-1 orientation \([^)]+\))?\. Re-read(?: or re-find)? any still needed \(e\.g\. `mcp\(\{ server: "plurnk", tool: "read", aside: "\.\.\.", arguments: \{ path: "[^"]+", range: "1,-1" \} \}\)`\)\.$/u,
-            "prior 100 log_curated notices vanished on T+2 and retired unanswered message://alice/00 surfaces a one-turn warn notice",
+            /^200 kill \(log:\/\/\/1\/\[2-3\]\/\*\): Retired 103 log entries, including open message message:\/\/alice\/00\. Re-read any still needed \(e\.g\. `mcp\(\{ server: "plurnk", tool: "read", aside: "\.\.\.", arguments: \{ path: "message:\/\/alice\/00", range: "1,-1" \} \}\)`\)\.$/u,
+            "retiring unanswered message://alice/00 surfaces a one-turn warn recovery notice without omitted-turn prefix",
         );
     } finally {
         await db.close();

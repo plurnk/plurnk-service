@@ -218,9 +218,10 @@ test("{§machine-processes}: Fork cursor cuts reconstruct exact historical log m
             [
                 "send::[]",
                 "edit:/a.md:[[1,-1]]",
+                "kill:/1/1/2:[]",
                 "edit:/b.md:[]",
             ],
-            "at 1/1/4, 1/1/2 retains its 1/1/3 fold and is NOT killed by post-cut 1/1/5",
+            "at 1/1/4, 1/1/2 retains its 1/1/3 fold, active 1/1/3 kill receipt stays, and post-cut 1/1/5 kill is excluded",
         );
 
         await assert.rejects(() => Fork.resolveCursorThroughId(db, donorId, "invalid"), /not a valid fork cursor/);
@@ -596,12 +597,12 @@ const rows = (log: string, op: string): Array<Record<string, unknown>> =>
     parseLogRecords(log).filter(({ logPath: path }) => typeof path === "string" && path.endsWith(`/${op}`));
 const row = (log: string, op: string): Record<string, unknown> | undefined => rows(log, op)[0];
 
-test("{§log-history-projection} {§operation-results} a KILL that worked never renders; missed or empty log KILLs surface once in Notices without entering Log; resource KILLs and forensic evidence remain", async (approvalContext) => {
+test("{§log-history-projection} {§operation-results} 200 log:/// KILLs render terse active receipts; missed or empty log KILLs surface once in Notices without entering Log; resource KILLs and forensic evidence remain", async (approvalContext) => {
     serverProposals(approvalContext, "accept");
     const mock = new Mock({ contextWindow: 32768, responses: [
         "await plurnk.edit({\"path\":\"workspace:///note\",\"content\":\"first line\\nsecond line\"});\n\nawait plurnk.read({\"path\":\"workspace:///note\"});\n\nawait plurnk.note({\"text\":\"wrote\"});",
         "await plurnk.kill({\"path\":\"log:///1/**/read\",\"range\":\"2,-1\"});\n\nawait plurnk.kill({\"path\":\"log:///1/**/edit\"});\n\nawait plurnk.kill({\"path\":\"log:///9/9/9\"});\n\nawait plurnk.note({\"text\":\"curated\"});",
-        "await plurnk.kill({\"path\":\"log:///1/**/edit\"});\n\nawait plurnk.read({\"path\":\"log:///1/3/2/kill\"});\n\nawait plurnk.read({\"path\":\"workspace:///note\"});\n\nawait plurnk.kill({\"path\":\"workspace:///note\"});\n\nawait plurnk.note({\"text\":\"verified\"});",
+        "await plurnk.kill({\"path\":\"log:///1/**/edit\"});\n\nawait plurnk.read({\"path\":\"log:///1/3/2/kill\"});\n\nawait plurnk.read({\"path\":\"log:///1/3/4/kill\"});\n\nawait plurnk.read({\"path\":\"workspace:///note\"});\n\nawait plurnk.kill({\"path\":\"workspace:///note\"});\n\nawait plurnk.note({\"text\":\"verified\"});",
         "await plurnk.note({\"text\":\"the mismatch has been seen; moving on\"});",
         "await plurnk.done({\"text\":\"done\"});",
     ].map((content) => mcpMockTurn(content)) });
@@ -617,10 +618,16 @@ test("{§log-history-projection} {§operation-results} a KILL that worked never 
             const packetOf = async (index: number) => logSection(await rawPacket(index));
             const noticesOf = async (index: number) => noticesSection(await rawPacket(index));
             const afterCuration = await packetOf(3);
-            assert.deepEqual(rows(afterCuration, "kill"), [], "neither 200 log KILLs nor stateless 404 log KILLs enter ## Log or tool-error replay");
+            assert.deepEqual(
+                rows(afterCuration, "kill").map(({ logPath, trimmed, retired, targets }) => ({ logPath, trimmed, retired, targets })),
+                [
+                    { logPath: "log:///1/3/2/kill", trimmed: 1, retired: undefined, targets: undefined },
+                    { logPath: "log:///1/3/3/kill", trimmed: undefined, retired: 1, targets: ["workspace:///note"] },
+                ],
+                "200 log:/// KILLs render terse active receipts while stateless 404 log KILLs stay out of ## Log",
+            );
             const notices3 = JSON.parse(await noticesOf(3)) as Array<{ kind: string; message?: string }>;
-            assert.ok(notices3.some((n) => n.kind === "log_curated" && /200 kill \(log:\/\/\/1\/\*\*\/read\): Trimmed \d+ log entr(?:y|ies)\./u.test(n.message ?? "")));
-            assert.ok(notices3.some((n) => n.kind === "log_curated" && /200 kill \(log:\/\/\/1\/\*\*\/edit\): Retired 1 log entry \([^)]+\)\./u.test(n.message ?? "")));
+            assert.equal(notices3.some((n) => n.kind === "log_curated"), false, "ordinary 200 log:/// KILLs emit no redundant log_curated notices");
             assert.ok(notices3.some((n) => /404 kill \(log:\/\/\/9\/9\/9\):/u.test(n.message ?? "")), "missed log KILL surfaces once in Notices");
             assert.equal(row(afterCuration, "edit"), undefined, "the killed EDIT row is retired from the projection");
             const trimmed = rows(afterCuration, "read").find(({ logPath }) => logPath === "log:///1/2/4/read");
@@ -628,15 +635,19 @@ test("{§log-history-projection} {§operation-results} a KILL that worked never 
             assert.doesNotMatch(String(trimmed?.body), /second line/u, "scoped curation removes the requested line");
             const afterRepeat = await packetOf(4);
             assert.deepEqual(rows(afterRepeat, "kill").map(({ logPath, status }) => ({ logPath, status })), [
-                { logPath: "log:///1/4/5/kill", status: undefined },
-            ], "only the stateful workspace deletion replays in tool receipts while log KILLs stay transient");
+                { logPath: "log:///1/3/2/kill", status: undefined },
+                { logPath: "log:///1/3/3/kill", status: undefined },
+                { logPath: "log:///1/4/6/kill", status: undefined },
+            ], "200 log:/// KILLs and stateful workspace KILL stay active while 204 log KILL mismatch stays transient");
             const notices4 = JSON.parse(await noticesOf(4)) as Array<{ kind: string; message?: string }>;
             assert.ok(notices4.some((n) => n.kind === "no_match" && /204 kill \(log:\/\/\/1\/\*\*\/edit\):/u.test(n.message ?? "")), "204 log KILL mismatch surfaces once in Notices");
-            assert.ok(notices4.some((n) => /404 read \(log:\/\/\/1\/3\/2\/kill\):/u.test(n.message ?? "")), "reading an inactive 200 log KILL coordinate surfaces a 404 notice");
+            assert.ok(notices4.some((n) => /404 read \(log:\/\/\/1\/3\/4\/kill\):/u.test(n.message ?? "")), "reading an inactive 404 log KILL coordinate surfaces a 404 notice");
             const afterNext = await packetOf(5);
             assert.deepEqual(rows(afterNext, "kill").map(({ logPath, status }) => ({ logPath, status })), [
-                { logPath: "log:///1/4/5/kill", status: undefined },
-            ], "active stateful receipts stay in the cached prefix until curated");
+                { logPath: "log:///1/3/2/kill", status: undefined },
+                { logPath: "log:///1/3/3/kill", status: undefined },
+                { logPath: "log:///1/4/6/kill", status: undefined },
+            ], "active receipts stay in the cached prefix until curated");
             assert.deepEqual(
                 JSON.parse(await noticesOf(5)),
                 [{
@@ -652,7 +663,7 @@ test("{§log-history-projection} {§operation-results} a KILL that worked never 
             }>({ loop_id: result.loopId });
             const recordedKills = history.filter(({ op, pathname }) => op === "kill" && pathname !== null);
             assert.deepEqual(recordedKills.map(({ status_rx }) => status_rx), [200, 200, 404, 204, 200]);
-            assert.deepEqual(recordedKills.map(({ active }) => active), [0, 0, 0, 0, 1], "log KILLs initialize active = 0 while stateful workspace KILL stays active = 1");
+            assert.deepEqual(recordedKills.map(({ active }) => active), [1, 1, 0, 0, 1], "200 log and workspace KILLs initialize active = 1 while 404/204 log KILLs initialize active = 0");
             assert.deepEqual(history.filter(({ op, pathname, rx }) => op === "done" && pathname === null && JSON.parse(rx).completion === 200)
                 .map(({ status_rx }) => status_rx), [200], "the final reply resolves the message without curating a resource");
             assert.equal(JSON.parse(recordedKills[0].rx).matched, 1, "the broad sweep matches the file READ; with preview off initialization reads nothing back ({§session-initialization-entry})");
@@ -661,9 +672,12 @@ test("{§log-history-projection} {§operation-results} a KILL that worked never 
             for (const read of sourceReads) {
                 assert.equal(JSON.parse(read.rx).content, "first line\nsecond line", "log curation changes neither the original receipt evidence nor its source");
             }
-            const receiptRead = history.find(({ op, scheme, pathname }) => op === "read" && scheme === "log" && pathname === "/1/3/2/kill");
-            assert.ok(receiptRead);
-            assert.equal(receiptRead.status_rx, 404, "an inactive 200 log KILL receipt is outside active_log_entries while ops:// retains its turn source");
+            const activeReceiptRead = history.find(({ op, scheme, pathname }) => op === "read" && scheme === "log" && pathname === "/1/3/2/kill");
+            assert.ok(activeReceiptRead);
+            assert.equal(activeReceiptRead.status_rx, 204, "an active bodyless 200 log KILL receipt resolves in active_log_entries (204) rather than missing (404)");
+            const inactiveReceiptRead = history.find(({ op, scheme, pathname }) => op === "read" && scheme === "log" && pathname === "/1/3/4/kill");
+            assert.ok(inactiveReceiptRead);
+            assert.equal(inactiveReceiptRead.status_rx, 404, "an inactive 404 log KILL receipt stays outside active_log_entries while ops:// retains its turn source");
             assert.equal(history.filter(({ op }) => op === null).length, 0, "source retention does not add log rows");
             const programs = await db.test_turn_sources.all<{ kind: string; turn_id: number; content: string }>({ session_id: result.modelSessionId! });
             for (const index of mock.received.keys()) {

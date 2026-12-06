@@ -170,7 +170,7 @@ for (const retire of [false, true]) test(`{§tokenomics}: sixteen attachments la
     const provider = new Mock({
         contextWindow: 20_000,
         responses: [
-            mcpMockTurn("await plurnk.kill({\"path\":\"log:///**/find\"});\n\nawait plurnk.read({\"path\":\"incident.txt\",\"range\":\"2\"});\n\nawait plurnk.note({\"text\":\"Inspect the recovery site.\"});"),
+            mcpMockTurn("await plurnk.kill({\"path\":\"log:///1/2/2/read\",\"range\":\"1,-1\"});\n\nawait plurnk.read({\"path\":\"incident.txt\",\"range\":\"2\"});\n\nawait plurnk.note({\"text\":\"Inspect the recovery site.\"});"),
             mcpMockTurn(`${retire ? "await plurnk.kill({\"path\":\"log:///**/read\"});\n\n" : ""}await plurnk.done(${JSON.stringify({ text: fixture.answer })});`),
         ],
     });
