@@ -1893,4 +1893,138 @@ describe("{§acp-action-binding} plurnk-acp actions & options", { concurrency: t
             await h.close();
         }
     });
+
+    test("{§acp-daemon-client} {§acp-action-binding}: workspace-scoped actions fail 404 without auto-vivifying folderless workspaces, and ?passive=1 MCP catalog toggles preserve quiescence and cold residency (#1676)", async () => {
+        const h = await createHarness();
+        try {
+            const origListActions = h.port.listModuleActions.bind(h.port);
+            const origInvokeAction = h.port.invokeModuleAction.bind(h.port);
+            let resident = false;
+            let invokeCalls = 0;
+            let noteActivityCalls = 0;
+            h.port.isWorkspaceResident = () => resident;
+            h.port.noteActivity = () => {
+                noteActivityCalls += 1;
+            };
+            h.port.listModuleActions = () => [
+                ...origListActions(),
+                {
+                    name: "workspace.mcp.enable",
+                    scope: "workspace" as const,
+                    inputSchema: { type: "object", properties: { alias: { type: "string" } }, required: ["alias"] },
+                    outputSchema: { type: "object" },
+                },
+                {
+                    name: "workspace.mcp.disable",
+                    scope: "workspace" as const,
+                    inputSchema: { type: "object", properties: { alias: { type: "string" } }, required: ["alias"] },
+                    outputSchema: { type: "object" },
+                },
+                {
+                    name: "workspace.skills.list",
+                    scope: "workspace" as const,
+                    inputSchema: { type: "object", properties: {} },
+                    outputSchema: { type: "object" },
+                },
+                {
+                    name: "workspace.config.list",
+                    scope: "workspace" as const,
+                    inputSchema: { type: "object", properties: {} },
+                    outputSchema: { type: "object" },
+                },
+            ];
+            h.port.invokeModuleAction = async (name, params, context) => {
+                if (name === "workspace.mcp.enable" || name === "workspace.mcp.disable") {
+                    invokeCalls += 1;
+                    return { status: 200, family: "mcp", alias: params.alias, enabled: name.endsWith(".enable") };
+                }
+                if (name === "workspace.skills.list") {
+                    return { family: "skills", definitions: [] };
+                }
+                if (name === "workspace.config.list") {
+                    return { entries: [] };
+                }
+                return origInvokeAction(name, params, context);
+            };
+
+            const initialCount = h.port.workspaces.length;
+            const passiveStream = createWebSocketStream(`${h.wsUrl}?passive=1`, { WebSocket: WsConstructor });
+            const passiveApp = createAcpClient();
+            await passiveApp.connectWith(passiveStream, async (ctx) => {
+                for (const probe of [
+                    { kind: "workspace.mcp.disable", workspace: "future-project", params: { alias: "tg" } },
+                    { kind: "workspace.mcp.enable", workspace: "future-project", params: { alias: "tg" } },
+                    { kind: "workspace.mcp.list", workspace: "future-project", params: {} },
+                    { kind: "workspace.skills.list", workspace: "future-project", params: {} },
+                    { kind: "workspace.config.list", workspace: "future-project", params: {} },
+                    { kind: "op.exec", workspace: "future-project", params: { text: "await plurnk.note({ text: \"x\" });\n" } },
+                ]) {
+                    await assert.rejects(
+                        () => ctx.request("_plurnk/action", probe),
+                        (err: unknown) => isRecord(err) && err.code === -32002 && /workspace-not-found/u.test(String(err.message)),
+                        `${probe.kind} must reject with 404 workspace-not-found`,
+                    );
+                }
+                assert.equal(h.port.workspaces.length, initialCount, "failed workspace actions must not auto-vivify workspaces");
+
+                // Subsequent session/new creates `future-project` with its real projectRoot intact
+                const created = await ctx.request(methods.agent.session.new, {
+                    cwd: "/workspace/future-project",
+                    _meta: { plurnk: { workspaceName: "future-project" } },
+                });
+                const ws = h.port.workspaces.find((w) => w.name === "future-project");
+                assert.ok(ws, "session/new created workspace");
+                assert.equal(ws.projectRoot, "/workspace/future-project", "workspace retained intended projectRoot");
+                assert.ok(created.sessionId.length > 0);
+
+                // Reset activity counter after non-quiescent session/new
+                noteActivityCalls = 0;
+
+                // Passive MCP toggle on cold (non-resident) workspace is a quiescent no-op
+                resident = false;
+                const coldDisable = await ctx.request<{ resident?: boolean }>("_plurnk/action", {
+                    kind: "workspace.mcp.disable",
+                    workspace: "future-project",
+                    params: { alias: "tg" },
+                });
+                const coldEnable = await ctx.request<{ resident?: boolean }>("_plurnk/action", {
+                    kind: "workspace.mcp.enable",
+                    workspace: "future-project",
+                    params: { alias: "tg" },
+                });
+                assert.equal(coldDisable.resident, false);
+                assert.equal(coldEnable.resident, false);
+                assert.equal(invokeCalls, 0, "cold workspace must not be activated by passive MCP toggle");
+                assert.equal(noteActivityCalls, 0, "passive MCP toggle must not bump noteActivity");
+
+                // Passive MCP toggle + inspections on resident workspace invoke normally without bumping noteActivity
+                resident = true;
+                const warmEnable = await ctx.request<{ enabled?: boolean }>("_plurnk/action", {
+                    kind: "workspace.mcp.enable",
+                    workspace: "future-project",
+                    params: { alias: "tg" },
+                });
+                await ctx.request("_plurnk/action", {
+                    kind: "workspace.mcp.list",
+                    workspace: "future-project",
+                    params: {},
+                });
+                await ctx.request("_plurnk/action", {
+                    kind: "workspace.skills.list",
+                    workspace: "future-project",
+                    params: {},
+                });
+                await ctx.request("_plurnk/action", {
+                    kind: "workspace.config.list",
+                    workspace: "future-project",
+                    params: {},
+                });
+                assert.equal(warmEnable.enabled, true);
+                assert.equal(invokeCalls, 1, "resident workspace runs passive MCP toggle");
+                assert.equal(noteActivityCalls, 0, "quiescent passive catalog actions must not bump noteActivity");
+            });
+        } finally {
+            await h.close();
+        }
+    });
 });

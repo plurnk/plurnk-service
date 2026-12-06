@@ -33,7 +33,7 @@ export const resolveActionTarget = async (
     seam: ApplicationPort,
     rawParams: Record<string, unknown>,
     params: Record<string, unknown>,
-    createWorkspace = true,
+    createWorkspace = false,
 ): Promise<{
     readonly workspaceId: number;
     readonly sessionName: string;
@@ -708,7 +708,10 @@ export const dispatchBuiltinAction = async (args: {
     }
 
     if (kind === "op.exec") {
-        const target = await resolveActionTarget(seam, rawParams, params, true);
+        const hasCwd =
+            (typeof rawParams.cwd === "string" && rawParams.cwd.length > 0 && rawParams.cwd !== "/")
+            || (typeof params.cwd === "string" && params.cwd.length > 0 && params.cwd !== "/");
+        const target = await resolveActionTarget(seam, rawParams, params, hasCwd);
         await seam.activateWorkspace?.({ workspaceId: target.workspaceId });
         const text = typeof params.text === "string" ? params.text : "";
         const executors = seam.executorTags?.(target.workspaceId) ?? ["sh", "js"];

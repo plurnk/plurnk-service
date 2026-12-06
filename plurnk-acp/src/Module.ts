@@ -65,7 +65,12 @@ const isPassiveQuiescentRpc = (method: string, params: unknown): boolean =>
             || params.kind === "service.storage.status"
             || params.kind === "session.reference.read"
             || params.kind === "stream.append"
-            || params.kind === "stream.close"));
+            || params.kind === "stream.close"
+            || params.kind === "workspace.mcp.enable"
+            || params.kind === "workspace.mcp.disable"
+            || params.kind === "workspace.mcp.list"
+            || params.kind === "workspace.skills.list"
+            || params.kind === "workspace.config.list"));
 
 const parsePassiveQuery = (
     url: URL,
@@ -262,6 +267,7 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
             requestHandle: () => this.#requestContext.getStore()?.handle,
             requestName: () => this.#requestContext.getStore()?.name,
             requestCanDelegateActor: () => this.#requestContext.getStore()?.canDelegateActor,
+            requestPassive: () => this.#requestContext.getStore()?.passive,
             withQuiescenceProbe: async <T>(run: () => Promise<T>): Promise<T> => {
                 const store = this.#requestContext.getStore();
                 const trackedHttp = store?.trackHttpRequest === true;
@@ -532,6 +538,7 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                                       ...(admission.name !== undefined ? { name: admission.name } : {}),
                                       canDelegateActor: admission.canDelegateActor === true,
                                       origin: wsOrigin,
+                                      passive: true,
                                       trackPassiveRpc: true,
                                   },
                                   run,
