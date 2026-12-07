@@ -609,13 +609,35 @@ export default class FunctionalityManager extends BaseExecutor {
         return nonScopeKeys.every((key) => key === "alias" || key === "status");
     }
 
+    static #definitionKeys(entry: FunctionalityFamilyEntry): ReadonlySet<string> {
+        const props: Record<string, JsonSchema> = {};
+        const defs: Record<string, JsonSchema> = {};
+        FunctionalityManager.#collectSchemaProperties(entry.inputSchemas.add, props, defs);
+        FunctionalityManager.#collectSchemaProperties(entry.inputSchemas.replace, props, defs);
+        delete props.alias;
+        delete props.scope;
+        delete props.file;
+        delete props.files;
+        return new Set(Object.keys(props));
+    }
+
     static #normalizeFamilyInput(
         entry: FunctionalityFamilyEntry,
         rawParsed: Record<string, unknown>,
     ): Record<string, unknown> {
+        const defKeys = FunctionalityManager.#definitionKeys(entry);
+        const flattenedInput: Record<string, unknown> =
+            entry.family !== "members"
+            && isRecord(rawParsed.definition)
+            && !defKeys.has("definition")
+                ? (() => {
+                    const { definition: nested, ...top } = rawParsed;
+                    return { ...nested, ...top };
+                })()
+                : rawParsed;
         const keyMap: Record<string, string> = {};
         if (entry.family === "members") {
-            const isSingleTargetOp = Object.hasOwn(rawParsed, "remove") || Object.hasOwn(rawParsed, "enabled");
+            const isSingleTargetOp = Object.hasOwn(flattenedInput, "remove") || Object.hasOwn(flattenedInput, "enabled");
             const targetKey = isSingleTargetOp ? "file" : "files";
             for (const k of ["path", "paths", "files", "file", "glob", "name", "alias"]) keyMap[k] = targetKey;
         } else {
@@ -635,13 +657,13 @@ export default class FunctionalityManager extends BaseExecutor {
             }
         }
         const out: Record<string, unknown> = {};
-        for (const [k, v] of Object.entries(rawParsed)) {
+        for (const [k, v] of Object.entries(flattenedInput)) {
             if (v === undefined) continue;
             if (
                 entry.family === "schedule"
                 && (k === "run" || k === "fire" || k === "execute" || k === "invoke")
                 && v === true
-                && !Object.hasOwn(rawParsed, "trigger")
+                && !Object.hasOwn(flattenedInput, "trigger")
                 && !Object.hasOwn(out, "trigger")
             ) {
                 out.trigger = true;
@@ -652,7 +674,7 @@ export default class FunctionalityManager extends BaseExecutor {
                 continue;
             }
             const mapped = keyMap[k];
-            if (mapped !== undefined && !Object.hasOwn(rawParsed, mapped) && !Object.hasOwn(out, mapped)) {
+            if (mapped !== undefined && !Object.hasOwn(flattenedInput, mapped) && !Object.hasOwn(out, mapped)) {
                 if (entry.family === "members" && mapped === "files" && typeof v === "string") {
                     out.files = [v];
                 } else if (entry.family === "members" && mapped === "file" && Array.isArray(v) && v.length === 1 && typeof v[0] === "string") {
@@ -676,6 +698,32 @@ export default class FunctionalityManager extends BaseExecutor {
         verbs: readonly FunctionalityVerb[],
         normalized: Readonly<Record<string, unknown>>,
     ): ExecResult | null {
+        if (
+            Object.hasOwn(normalized, "discover")
+            && verbs.includes("discover")
+            && entry.discovery?.emptyListsAll !== true
+            && typeof normalized.discover === "boolean"
+        ) {
+            const primaryInput = entry.discovery?.inputs[0] ?? "query";
+            const sample = entry.family === "skills"
+                ? "https://example.com/acme/skills.git"
+                : entry.family === "members"
+                    ? "docs/**"
+                    : `<${primaryInput}>`;
+            return Results.failure(
+                "functionality",
+                "arguments-invalid",
+                400,
+                `The ${entry.family} 'discover' field requires a ${primaryInput} string or object (received ${String(normalized.discover)}); pass {} to list configured ${entry.family}.`,
+                {},
+                {
+                    family: entry.family,
+                    field: "discover",
+                    recovery: `mcp({ server: "plurnk", tool: ${JSON.stringify(entry.family)}, aside: "...", arguments: ${JSON.stringify({ discover: sample })} })`,
+                    retryable: false,
+                },
+            );
+        }
         if (Object.hasOwn(normalized, "remove") && verbs.includes("remove") && normalized.remove !== true) {
             const selector = entry.family === "members"
                 ? { path: "<glob>", remove: true }
@@ -763,16 +811,19 @@ export default class FunctionalityManager extends BaseExecutor {
             }
             return { verb: "remove", params: parsed };
         }
-        if (
-            Object.hasOwn(parsed, "enabled")
-            && nonScopeKeys.every((key) => key === "enabled" || key === "alias" || key === "file")
-        ) {
-            if (typeof parsed.enabled === "boolean") {
-                const verb: FunctionalityVerb = parsed.enabled ? "enable" : "disable";
-                const { enabled: _enabled, ...rest } = parsed;
-                return { verb, params: rest };
+        if (Object.hasOwn(parsed, "enabled") && (verbs.includes("enable") || verbs.includes("disable"))) {
+            const defKeys = FunctionalityManager.#definitionKeys(entry);
+            const hasDefinitionPayload = defKeys.size > 0
+                ? nonScopeKeys.some((key) => defKeys.has(key))
+                : nonScopeKeys.some((key) => key !== "enabled" && key !== "alias" && key !== "file" && key !== "files" && !LIST_FILTER_KEYS.has(key));
+            if (!(parsed.enabled === true && hasDefinitionPayload)) {
+                if (typeof parsed.enabled === "boolean") {
+                    const verb: FunctionalityVerb = parsed.enabled ? "enable" : "disable";
+                    const { enabled: _enabled, ...rest } = parsed;
+                    return { verb, params: rest };
+                }
+                return { verb: "enable", params: parsed };
             }
-            return { verb: "enable", params: parsed };
         }
         const upsertVerb: FunctionalityVerb = verbs.includes("add") ? "add" : (verbs.includes("replace") ? "replace" : "add");
         if (parsed.enabled === true) {

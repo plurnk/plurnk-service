@@ -488,10 +488,10 @@ test("{§env-functionality} {§execution-output-identity} $PLURNK_ENV ingests su
         if (item?.kind !== "statement") throw new Error(`no statement parsed from ${input}`);
         return item.statement;
     };
-    const concluded: Array<{ status: number; problem?: { type?: string } }> = [];
+    const concluded: Array<{ status: number; env?: readonly string[]; problem?: { type?: string } }> = [];
     const offConcluded = daemon.subscribeToEvents((_ws, method, params) => {
         if (method === "stream/concluded") {
-            const payload = params as { target?: string; result?: { status: number; problem?: { type?: string } } };
+            const payload = params as { target?: string; result?: { status: number; env?: readonly string[]; problem?: { type?: string } } };
             if (payload.target?.startsWith("exec:///sh/") && payload.result !== undefined) {
                 concluded.push(payload.result);
             }
@@ -499,7 +499,7 @@ test("{§env-functionality} {§execution-output-identity} $PLURNK_ENV ingests su
     });
     t.after(offConcluded);
 
-    // 1. Model session `sh` writes to $PLURNK_ENV -> admitted into `env://alice/*` (not `env:///*`).
+    // 1. Model session `sh` writes to $PLURNK_ENV -> admitted into `env://alice/*` (not `env:///*`), and receipt reports `env`.
     const modelWrite = await modelOperation(daemon, db, {
         workspaceId,
         sessionId: alice,
@@ -508,6 +508,7 @@ test("{§env-functionality} {§execution-output-identity} $PLURNK_ENV ingests su
     assert.equal(modelWrite.status, 200);
     await waitFor(() => concluded, (list) => list.length >= 1, { timeoutMs: 10_000 });
     assert.equal(concluded[0].status, 200);
+    assert.deepEqual(concluded[0].env, ["BUILD_ID", "MULTI"]);
 
     const readAliceBuild = await modelOperation(daemon, db, {
         workspaceId,
@@ -532,6 +533,7 @@ test("{§env-functionality} {§execution-output-identity} $PLURNK_ENV ingests su
     assert.equal(clientWrite.status, 200);
     await waitFor(() => concluded, (list) => list.length >= 2, { timeoutMs: 10_000 });
     assert.equal(concluded[1].status, 200);
+    assert.deepEqual(concluded[1].env, ["DEPLOY_STAGE"]);
 
     const readWsDeploy = await modelOperation(daemon, db, {
         workspaceId,
@@ -541,16 +543,33 @@ test("{§env-functionality} {§execution-output-identity} $PLURNK_ENV ingests su
     assert.equal(readWsDeploy.status, 200);
     assert.equal(readWsDeploy.content, "canary");
 
-    // 3. Reserved `PLURNK_*` name in $PLURNK_ENV fails settlement with 400 name-reserved.
+    // 3. Reserved `PLURNK_*` name in $PLURNK_ENV fails settlement atomically with 400 name-reserved.
     const reservedAttempt = await modelOperation(daemon, db, {
         workspaceId,
         sessionId: alice,
-        statement: shCall('printf "PLURNK_PORT=9999\\n" >> "$PLURNK_ENV"'),
+        statement: shCall('printf "ATOMIC_SKIP=1\\nPLURNK_PORT=9999\\n" >> "$PLURNK_ENV"'),
     });
     assert.equal(reservedAttempt.status, 200);
     await waitFor(() => concluded, (list) => list.length >= 3, { timeoutMs: 10_000 });
     assert.equal(concluded[2].status, 400);
+    assert.equal(concluded[2].env, undefined);
     assert.match(concluded[2].problem?.type ?? "", /env\/functionality\/name-reserved$/u);
+    assert.equal((await modelOperation(daemon, db, {
+        workspaceId,
+        sessionId: alice,
+        statement: readStmt(sessionEnv("alice", "ATOMIC_SKIP")),
+    })).status, 404, "a batch with a reserved variable fails atomically without partial writes");
+
+    // 4. Commands that do not write $PLURNK_ENV omit `env` (`0` extra tokens).
+    const plainCmd = await modelOperation(daemon, db, {
+        workspaceId,
+        sessionId: alice,
+        statement: shCall('printf "ok\\n"'),
+    });
+    assert.equal(plainCmd.status, 200);
+    await waitFor(() => concluded, (list) => list.length >= 4, { timeoutMs: 10_000 });
+    assert.equal(concluded[3].status, 200);
+    assert.equal(concluded[3].env, undefined);
 });
 
 test("{§env-functionality} cascaded runtime env files across PLURNK_SERVICE_ROOTS and .env.example discovery", async (t) => {

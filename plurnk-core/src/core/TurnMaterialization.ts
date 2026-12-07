@@ -317,9 +317,13 @@ export default class TurnMaterialization {
             // the executor closes the channel (#818); `landing` holds only channels that have one.
             // {§db-migrations}: a stored result is chapter 5's; it is parsed, not re-asserted.
             const produced = Results.fromRow(ch.producer_result!);
-            const { problem: _problem, ...facts } = produced;
-            const terminal: SchemeResult = produced.status < 400 || failureRow.get(ch.subscription_id) === ch.publication_id
-                ? produced : { ...facts, status: 200 };
+            const { problem: _problem, env: _env, ...facts } = produced;
+            const isPrimary = failureRow.get(ch.subscription_id) === ch.publication_id;
+            const terminal: SchemeResult = isPrimary
+                ? produced
+                : produced.status < 400
+                    ? { ...facts, status: produced.status }
+                    : { ...facts, status: 200 };
             const sequence = fromSequence + entryIds.length;
             const page = ch.segmented === 1
                 ? await ChannelSegments.readSlice(this.#db, {
@@ -361,6 +365,7 @@ export default class TurnMaterialization {
                 ? { ...whole, content: "", problem: { ...terminal.problem, ...unfit.facts } }
                 : unfitResult({
                     terminal: true, mimetype: page.mimetype,
+                    ...(Array.isArray(terminal.env) && terminal.env.length > 0 ? { env: terminal.env } : {}),
                     ...(Object.keys(emptySiblings).length === 0 ? {} : { channels: emptySiblings }),
                     ...(page.range === undefined ? {} : { range: page.range }),
                 }, resultSize(page), unfit.tokens, unfit.remaining));

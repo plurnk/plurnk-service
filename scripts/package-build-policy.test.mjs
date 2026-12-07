@@ -144,9 +144,10 @@ test("{§packed-projection} package artifact projection requires runtime-loaded 
         "plurnk-models: required runtime artifact is absent: dist/sql/overlay/attach.sql",
         "plurnk-models: required runtime artifact is absent: dist/sql/write/catalog.sql",
     ]);
-    assert.deepEqual(packageArtifactViolations("plurnk-mcp", ["dist/client.js", "dist/mcp-watchdog.mjs"]), []);
+    assert.deepEqual(packageArtifactViolations("plurnk-mcp", ["dist/client.js", "dist/mcp-watchdog.mjs", "docs/mcp.md"]), []);
     assert.deepEqual(packageArtifactViolations("plurnk-mcp", ["dist/client.js"]), [
         "plurnk-mcp: required runtime artifact is absent: dist/mcp-watchdog.mjs",
+        "plurnk-mcp: required runtime artifact is absent: docs/mcp.md",
     ]);
     assert.deepEqual(packageArtifactViolations("plurnk-core", [
         "dist/core/content_weight.js",
@@ -161,6 +162,9 @@ test("{§packed-projection} package artifact projection requires runtime-loaded 
         "plurnk.nginx.conf",
         "docs/configuration.md",
         "docs/copy-move.md",
+        "docs/env.md",
+        "docs/members.md",
+        "docs/notifications.md",
         "dist/man/plurnk-service.1",
         "dist/completions/plurnk-service.bash",
         "dist/completions/_plurnk-service",
@@ -184,6 +188,9 @@ test("{§packed-projection} package artifact projection requires runtime-loaded 
         "plurnk-core: required runtime artifact is absent: plurnk.nginx.conf",
         "plurnk-core: required runtime artifact is absent: docs/configuration.md",
         "plurnk-core: required runtime artifact is absent: docs/copy-move.md",
+        "plurnk-core: required runtime artifact is absent: docs/env.md",
+        "plurnk-core: required runtime artifact is absent: docs/members.md",
+        "plurnk-core: required runtime artifact is absent: docs/notifications.md",
         "plurnk-core: required runtime artifact is absent: dist/man/plurnk-service.1",
         "plurnk-core: required runtime artifact is absent: dist/completions/plurnk-service.bash",
         "plurnk-core: required runtime artifact is absent: dist/completions/_plurnk-service",
@@ -203,10 +210,13 @@ test("{§packed-projection} package artifact projection requires runtime-loaded 
         "plurnk-mimetypes-application-pdf: test-only artifact leaked into package: dist/buildPdf.js",
     ]);
     for (const [owner, paths] of [
+        ["plurnk-execs-common", ["docs/js.md", "docs/python3.md", "docs/sh.md"]],
         ["plurnk-meta", ["skills/plurnk/SKILL.md", "skills/plurnk/extensibility.md", "docs/session.md", "docs/pattern.md"]],
         ["plurnk-skills", ["docs/skills.md"]],
         ["plurnk-personas", ["docs/personas.md"]],
         ["plurnk-providers", ["docs/models.md"]],
+        ["plurnk-schedule", ["docs/schedule.md"]],
+        ["plurnk-schemes-http", ["docs/https.md"]],
     ]) {
         assert.deepEqual(packageArtifactViolations(owner, paths), []);
         for (const p of paths) {

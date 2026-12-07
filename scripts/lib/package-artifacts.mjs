@@ -11,6 +11,7 @@ const projections = new Map([
     ["plurnk-mcp", {
         required: [
             "dist/mcp-watchdog.mjs",
+            "docs/mcp.md",
         ],
         forbiddenPrefixes: [],
     }],
@@ -30,6 +31,9 @@ const projections = new Map([
             "plurnk.nginx.conf",
             "docs/configuration.md",
             "docs/copy-move.md",
+            "docs/env.md",
+            "docs/members.md",
+            "docs/notifications.md",
             // {§operator-config-precedence} — generated from executable help during the build.
             "dist/man/plurnk-service.1",
             "dist/completions/plurnk-service.bash",
@@ -41,12 +45,24 @@ const projections = new Map([
             "dist/core/zero-pin.",
         ],
     }],
+    ["plurnk-execs-common", {
+        required: ["docs/js.md", "docs/python3.md", "docs/sh.md"],
+        forbiddenPrefixes: [],
+    }],
     ["plurnk-meta", {
         required: ["skills/plurnk/SKILL.md", "skills/plurnk/extensibility.md", "docs/session.md", "docs/pattern.md"],
         forbiddenPrefixes: [],
     }],
     ["plurnk-providers", {
         required: ["docs/models.md"],
+        forbiddenPrefixes: [],
+    }],
+    ["plurnk-schedule", {
+        required: ["docs/schedule.md"],
+        forbiddenPrefixes: [],
+    }],
+    ["plurnk-schemes-http", {
+        required: ["docs/https.md"],
         forbiddenPrefixes: [],
     }],
     ["plurnk-skills", {

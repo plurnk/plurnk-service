@@ -4,7 +4,7 @@
 
 Copy or move files, workspace entries, streams, or scoped text regions.
 
-`from` is the source; `to` is the destination. Each endpoint accepts a path string or `{"path": "...", "range"?: "...", "pattern"?: "...", "headers"?: {...}}`.
+`from` is the source; `to` is the destination. Each endpoint accepts a path string or `{"path": "example.md", "range"?: "1,10", "pattern"?: "foo", "headers"?: {"Accept": "text/plain"}}`.
 
 | Operand | No `range` | With `range` |
 | --- | --- | --- |

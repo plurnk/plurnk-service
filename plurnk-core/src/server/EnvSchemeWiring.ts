@@ -105,7 +105,7 @@ export const bindDaemonExecScheme = (args: {
     );
     execScheme.bindEnvSink(async ({ workspaceId, sessionId, text }) => {
         const parsed = EnvFunctionality.parseSink(text);
-        if ("status" in parsed) return parsed;
+        if ("status" in parsed) return { refusal: parsed, admitted: [] };
         if (parsed.entries.length === 0) return null;
         const runtimeId = (await db.runtime_session_get.get<{ id: number }>({ workspace_id: workspaceId }))?.id;
         const isRuntime = runtimeId === sessionId;
@@ -116,6 +116,8 @@ export const bindDaemonExecScheme = (args: {
         const identity = isRuntime
             ? { workspaceId, scope: "workspace" as const }
             : { workspaceId, sessionId, scope: "session" as const };
+        const admitted: string[] = [];
+        const seen = new Set<string>();
         for (const { alias, value } of parsed.entries) {
             try {
                 await functionality.invoke("env", "replace", { alias, value }, identity, "action");
@@ -124,11 +126,15 @@ export const bindDaemonExecScheme = (args: {
                     envEntryCtx(db, mimetypes, workspaceId, sessionId),
                     "env",
                 );
+                if (!seen.has(alias)) {
+                    seen.add(alias);
+                    admitted.push(alias);
+                }
             } catch (cause) {
-                if (cause instanceof OperationFailureError) return cause.result;
+                if (cause instanceof OperationFailureError) return { refusal: cause.result, admitted: [] };
                 throw cause;
             }
         }
-        return null;
+        return { refusal: null, admitted };
     });
 };

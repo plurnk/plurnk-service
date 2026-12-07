@@ -1431,4 +1431,137 @@ test("{§functionality-adapter} {§mcp-secrets} actionAddProperties and commitSe
     await sidecarCoordinator.invoke("mcp", "add", { alias: "ws-gh", url: "https://mcp.example", secrets: { TOKEN: "ws" } }, { workspaceId: 1, scope: "workspace" }, "action");
     assert.deepEqual(events, ["prepare:svc-gh,ws-gh:adm=1"]);
 });
+
+test("{§functionality-model-projection} {§parse-recovery} FunctionalityManager unwraps echoed definition wrappers, routes selector-only enabled toggles to enable/disable, and refuses boolean discover on non-emptyListsAll families", async () => {
+    const wsStates = new Map<string, unknown>();
+    const providers: WorkspaceCapabilityProvider[] = [];
+    const realCoordinator = new Functionality({
+        signal: new AbortController().signal,
+        registerModuleAction: () => {},
+        registerWorkspaceCapabilityProvider: (_owner, p) => { providers.push(p); },
+        readWorkspaceModuleState: async (_ws, owner) => wsStates.get(owner) ?? null,
+        replaceWorkspaceCapabilities: async (replacement, options) => {
+            wsStates.set(replacement.namespaceOwner, replacement.state);
+            options?.publish?.();
+        },
+        readSessionModuleState: async () => null,
+        replaceSessionModuleState: async () => {},
+        withWorkspaceGate: (_workspaceId, _owner, _mode, run) => run(),
+        atWorkspaceBoundary: (_workspaceId, run) => run(),
+        retainWorkspace: () => () => {},
+        preparationChanged: () => {},
+    });
+    const baseAdapter = (name: string, overrides: Partial<HostFunctionalityAdapter>): HostFunctionalityAdapter => ({
+        family: name,
+        namespaceOwner: name,
+        summary: "Fixture capability",
+        definitionSchema: { type: "object" },
+        available: async () => [],
+        admit: async () => ({ alias: "fixture", definition: {} }),
+        prepare: async ({ enabled }) => ({
+            documents: [],
+            outcomes: new Map([...enabled.keys()].map((alias) => [alias, { state: "active" as const }])),
+            snapshot: {},
+            publish: () => undefined,
+            commit: async () => {},
+            abort: async () => {},
+        }),
+        teardown: async () => {},
+        ...overrides,
+    });
+    realCoordinator.register(baseAdapter("skills", {
+        definitionSchema: {
+            type: "object",
+            additionalProperties: false,
+            required: ["source"],
+            properties: { source: { type: "string", minLength: 1 } },
+        },
+        discovery: { inputs: ["source"] },
+        discover: async () => [],
+        admit: async (input) => {
+            const rec = input as { alias: string; source: string };
+            return { alias: rec.alias, definition: { source: rec.source } };
+        },
+    }));
+    realCoordinator.register(baseAdapter("members", {
+        definitionSchema: {
+            type: "object",
+            additionalProperties: false,
+            required: ["files"],
+            properties: { files: { type: "array", minItems: 1, items: { type: "string", minLength: 1 } } },
+        },
+        discovery: { inputs: ["rule"] },
+        discover: async () => [],
+    }));
+    for (const p of providers) {
+        await p.activate({ workspaceId: 1, retain: () => () => {} });
+    }
+    const manager = new FunctionalityManager({
+        coordinator: realCoordinator,
+        workspaceId: 1,
+        entries: () => realCoordinator.familyEntries(1),
+    });
+
+    // 1. Boolean discover on non-emptyListsAll families (`skills`, `members`) returns 400 naming field='discover' and pointing to `{}`.
+    for (const [fam, inputName, sample] of [
+        ["skills", "source", "https://example.com/acme/skills.git"],
+        ["members", "rule", "docs/**"],
+    ] as const) {
+        for (const flag of [true, false]) {
+            const { args: runArgs, written, states } = args(fam, JSON.stringify({ discover: flag }), "plurnk");
+            const refused = await manager.run(runArgs);
+            assert.equal(refused.status, 400);
+            assert.equal(refused.problem?.type, "https://problems.plurnk.xyz/functionality/arguments-invalid");
+            assert.equal(refused.problem?.field, "discover");
+            assert.equal(
+                refused.problem?.detail,
+                `The ${fam} 'discover' field requires a ${inputName} string or object (received ${String(flag)}); pass {} to list configured ${fam}.`,
+            );
+            assert.equal(
+                refused.problem?.recovery,
+                `mcp({ server: "plurnk", tool: ${JSON.stringify(fam)}, aside: "...", arguments: ${JSON.stringify({ discover: sample })} })`,
+            );
+            assert.deepEqual(states, ["active", "errored"]);
+            assert.deepEqual(JSON.parse(written.join("")), refused);
+        }
+    }
+
+    // 2. Selector-only or invalid-selector `enabled: boolean` routes to `enable`/`disable` (never `add`).
+    for (const [payload, expectedEnabled] of [
+        [{ query: "source-review", enabled: true }, true],
+        [{ query: "source-review", enabled: false }, false],
+        [{ enabled: true }, true],
+    ] as const) {
+        const { args: runArgs } = args("skills", JSON.stringify(payload), "plurnk");
+        const refused = await manager.run(runArgs);
+        assert.equal(refused.status, 400);
+        assert.equal(
+            refused.problem?.detail,
+            `skills ${expectedEnabled ? "enable" : "disable"} arguments do not match their schema.`,
+        );
+        assert.equal(
+            refused.problem?.recovery,
+            `mcp({ server: "plurnk", tool: "skills", aside: "...", arguments: ${JSON.stringify({ alias: "<alias>", enabled: expectedEnabled })} })`,
+        );
+    }
+
+    // 3. Echoed `{ alias, definition: { source }, enabled: true }` unwraps `definition` into a flat upsert.
+    const { args: addArgs, states: addStates } = args(
+        "skills",
+        JSON.stringify({ alias: "source-review", definition: { source: "/srv/skills/source-review" }, enabled: true }),
+        "plurnk",
+    );
+    const added = await manager.run(addArgs);
+    assert.equal(added.status, 201);
+    assert.deepEqual(addStates, ["active", "closed"]);
+
+    const { args: replaceArgs, states: replaceStates } = args(
+        "skills",
+        JSON.stringify({ alias: "source-review", definition: { path: "/srv/skills/source-review-v2" }, enabled: true }),
+        "plurnk",
+    );
+    const replaced = await manager.run(replaceArgs);
+    assert.equal(replaced.status, 200);
+    assert.deepEqual(replaceStates, ["active", "closed"]);
+});
 });

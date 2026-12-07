@@ -71,11 +71,15 @@ interface ExecAttrs {
 // resolves to its sibling executor; the scheme itself stays runtime-agnostic.
 
 export type { WebFetch } from "./exec-entry-sink.ts";
+export interface ExecEnvSinkOutcome {
+    readonly refusal: SchemeResult | null;
+    readonly admitted: readonly string[];
+}
 export type ExecEnvSink = (args: {
     readonly workspaceId: number;
     readonly sessionId: number;
     readonly text: string;
-}) => Promise<SchemeResult | null>;
+}) => Promise<ExecEnvSinkOutcome | SchemeResult | null>;
 
 export default class Exec extends CoreSchemeAdapterBase implements Pick<SchemeHandler, "kill"> {
     static validateConfiguration(hostPaths?: HostPaths): void {
@@ -869,12 +873,20 @@ export default class Exec extends CoreSchemeAdapterBase implements Pick<SchemeHa
                         throw cause;
                     });
                     if (sinkText.length > 0) {
-                        const sinkRefusal = await this.#envSink({
+                        const sinkOutcome = await this.#envSink({
                             workspaceId: ctx.workspaceId,
                             sessionId: ctx.sessionId,
                             text: sinkText,
                         });
-                        if (sinkRefusal !== null) result = sinkRefusal;
+                        if (sinkOutcome !== null) {
+                            if ("status" in sinkOutcome) {
+                                result = sinkOutcome;
+                            } else if (sinkOutcome.refusal !== null) {
+                                result = sinkOutcome.refusal;
+                            } else if (sinkOutcome.admitted.length > 0) {
+                                result = { ...result, env: [...sinkOutcome.admitted] };
+                            }
+                        }
                     }
                 }
                 // {§exec-stream} — the summary sizes the channels this executor declares, in its order.
