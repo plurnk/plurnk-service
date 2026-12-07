@@ -151,7 +151,7 @@ test("{§operator-config-workspace-settings} client input failures are exact RFC
         assert.equal(result.problem.field, expected.field);
         assert.equal(result.problem.stage, "input-validation");
         assert.equal(result.problem.retryable, false);
-        assert.equal(typeof result.problem.recovery, "string");
+        assert.equal(result.problem.recovery, undefined);
     }
 });
 

@@ -689,7 +689,7 @@ export default class FunctionalityManager extends BaseExecutor {
                 {
                     family: entry.family,
                     field: "remove",
-                    recovery: `mcp({ server: "plurnk", tool: ${JSON.stringify(entry.family)}, arguments: ${JSON.stringify(selector)} })`,
+                    recovery: `mcp({ server: "plurnk", tool: ${JSON.stringify(entry.family)}, aside: "...", arguments: ${JSON.stringify(selector)} })`,
                     retryable: false,
                 },
             );
@@ -711,7 +711,7 @@ export default class FunctionalityManager extends BaseExecutor {
                 {
                     family: entry.family,
                     field: "enabled",
-                    recovery: `mcp({ server: "plurnk", tool: ${JSON.stringify(entry.family)}, arguments: ${JSON.stringify(selector)} })`,
+                    recovery: `mcp({ server: "plurnk", tool: ${JSON.stringify(entry.family)}, aside: "...", arguments: ${JSON.stringify(selector)} })`,
                     retryable: false,
                 },
             );
@@ -806,19 +806,20 @@ export default class FunctionalityManager extends BaseExecutor {
         const verbs = FunctionalityManager.#verbsFor(entry);
         let parsedBody: Record<string, unknown> | null = null;
         if (args.body.trim().length > 0) {
+            const objectRecovery = `mcp({ server: "plurnk", tool: ${JSON.stringify(entry.family)}, aside: "...", arguments: {} })`;
             let parsed: unknown;
             try {
                 parsed = JSON.parse(args.body);
             } catch (cause) {
-                return Results.failure("functionality", "arguments-not-json", 400, `The ${entry.family} body must be a JSON object.`, {}, {
-                    recovery: "Supply a JSON object body.",
+                return Results.failure("functionality", "arguments-not-json", 400, `The ${entry.family} arguments must be a JSON object.`, {}, {
+                    recovery: objectRecovery,
                     retryable: false,
                     cause: ErrorDetail.preview(cause),
                 });
             }
             if (!isRecord(parsed)) {
-                return Results.failure("functionality", "arguments-invalid", 400, `The ${entry.family} body must be a JSON object.`, {}, {
-                    recovery: "Supply a JSON object body.",
+                return Results.failure("functionality", "arguments-invalid", 400, `The ${entry.family} arguments must be a JSON object.`, {}, {
+                    recovery: objectRecovery,
                     retryable: false,
                 });
             }
@@ -866,7 +867,7 @@ export default class FunctionalityManager extends BaseExecutor {
             && verbs.includes("list")
         ) {
             const alias = normalizedInspect.alias.trim();
-            const listRecovery = `mcp({ server: "plurnk", tool: ${JSON.stringify(entry.family)}, arguments: {} })`;
+            const listRecovery = `mcp({ server: "plurnk", tool: ${JSON.stringify(entry.family)}, aside: "...", arguments: {} })`;
             if (alias.length === 0) {
                 const invalid = Results.failure("functionality", "alias-required", 400, `${entry.family} alias must be a non-empty string.`, {}, {
                     family: entry.family,
@@ -903,7 +904,6 @@ export default class FunctionalityManager extends BaseExecutor {
                     inspectRefusal = Results.failure("functionality", "alias-not-found", 404, `${entry.family} '${alias}' was not found.`, {}, {
                         family: entry.family,
                         alias,
-                        recovery: listRecovery,
                         retryable: false,
                     });
                     inspectStatus = 404;
@@ -913,7 +913,6 @@ export default class FunctionalityManager extends BaseExecutor {
                         family: "schedule",
                         alias,
                         executed: false,
-                        hint: `Definition state returned; pass { "alias": ${JSON.stringify(alias)}, "trigger": true } to execute.`,
                         definition: found,
                     };
                 } else {

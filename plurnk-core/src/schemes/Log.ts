@@ -88,7 +88,7 @@ const numericCoordinateIntervalsValid = (pathname: string): boolean => pathname.
 // {§log-kill-scope} — the working form the refusal of a target nothing can read shows; it names the
 // shape and presumes nothing about what the author meant ({§diagnostic-observation}). A sweep that
 // matches nothing stays the bare 204 ({§log-history-projection}): no text rides the packet for it.
-const LOG_TARGET_SHAPE = "A log target is `log:///<loop>/<turn>/<sequence>` with an optional `/<op>` leaf; a shorter path is a prefix, and `*`, `**`, `[1-7]` or `{a,b}` may stand in any segment.";
+const LOG_TARGET_SHAPE = "Use log:///<loop>/<turn>/<seq> or a log:/// prefix or glob.";
 
 // {§log-kill-scope} — a `|` between KILL targets lists them; each piece may be written bare or
 // as a full `log:///` address. The card teaches the brace set; the list is tolerated, never taught.
@@ -318,8 +318,9 @@ export default class Log extends CoreSchemeAdapterBase implements CoreRepresenta
         if (target?.kind !== "url" || [target.hostname, target.username, target.password, target.port, target.query]
             .every((value) => value === null || value === "")) return null;
         return Results.failure("scheme:log", "coordinate-malformed", 400,
-            "Use log:/// with local log coordinates, without an authority, userinfo, a port, or a query.",
-            { content: null, mimetype: null, channel: null });
+            "A log:/// address takes no authority.",
+            { content: null, mimetype: null, channel: null },
+            { recovery: "Use log:///<loop>/<turn>/<seq>.", retryable: false });
     }
 
     async resolveCoreRepresentation(
@@ -352,7 +353,6 @@ export default class Log extends CoreSchemeAdapterBase implements CoreRepresenta
                 400,
                 "read requires a log coordinate.",
                 {
-                    recovery: "Provide one exact log coordinate.",
                     retryable: false,
                 },
             );
@@ -366,7 +366,7 @@ export default class Log extends CoreSchemeAdapterBase implements CoreRepresenta
                 `The log coordinate '${pathname}' is malformed.`,
                 {
                     target: pathname,
-                    recovery: "Use one exact loop/turn/sequence coordinate.",
+                    recovery: "Use log:///<loop>/<turn>/<seq>.",
                     retryable: false,
                 },
             );
@@ -514,7 +514,6 @@ export default class Log extends CoreSchemeAdapterBase implements CoreRepresenta
             {
                 search,
                 stage: "search-index",
-                recovery: "Wait for search indexing to complete before repeating the search.",
                 retryable: false,
             },
         );
@@ -533,7 +532,6 @@ export default class Log extends CoreSchemeAdapterBase implements CoreRepresenta
                 400,
                 "find requires a log target.",
                 {
-                    recovery: "Provide a log coordinate, prefix, or glob.",
                     retryable: false,
                 },
             );
@@ -593,7 +591,6 @@ export default class Log extends CoreSchemeAdapterBase implements CoreRepresenta
                 `The log glob '${glob}' is malformed.`,
                 {
                     target: glob,
-                    recovery: "Correct the log glob.",
                     retryable: false,
                 },
             );
@@ -953,7 +950,6 @@ export default class Log extends CoreSchemeAdapterBase implements CoreRepresenta
                     "A scoped kill requires a log coordinate, prefix, glob, or body pattern.",
                     {},
                     {
-                        recovery: "Provide a log coordinate, prefix, glob, or body pattern.",
                         retryable: false,
                     },
                 ),
@@ -1014,7 +1010,7 @@ export default class Log extends CoreSchemeAdapterBase implements CoreRepresenta
                 const suggestedPath = latestTurn === 2
                     ? `log:///${loopSeq}/2${leaf}`
                     : `log:///${loopSeq}/[2-${latestTurn}]${leaf}`;
-                recovery = `Start curation after turn ${loopSeq}/1 (e.g. \`mcp({ server: "plurnk", tool: "kill", aside: "...", arguments: { path: ${JSON.stringify(suggestedPath)} } })\`).`;
+                recovery = `mcp({ server: "plurnk", tool: "kill", aside: "...", arguments: { path: ${JSON.stringify(suggestedPath)} } })`;
             }
         }
         return {
@@ -1140,11 +1136,11 @@ export default class Log extends CoreSchemeAdapterBase implements CoreRepresenta
                         "scheme:log",
                         "emission-curated-whole",
                         422,
-                        `${identity} is an emission; curate it without a line scope.`,
+                        "An emission record cannot be line-trimmed.",
                         {},
                         {
                             target: identity,
-                            recovery: `mcp({ server: "plurnk", tool: "kill", arguments: { path: ${JSON.stringify(identity)} } }) retires it.`,
+                            recovery: `mcp({ server: "plurnk", tool: "kill", aside: "...", arguments: { path: ${JSON.stringify(identity)} } })`,
                             retryable: false,
                         },
                     ),

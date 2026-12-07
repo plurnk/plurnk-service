@@ -82,14 +82,14 @@ test("{§session-wait-timing} {§loop-completion} WAIT distinguishes live work, 
     assert.match(withOpen.problem?.detail ?? "", /session:\/\/main -> session:\/\/audit-base -> session:\/\/audit-branch -> session:\/\/main/u);
     assert.equal(
         withOpen.problem?.recovery,
-        'mcp({ server: "plurnk", tool: "done", arguments: { target: "message://main/01", text: "..." } })',
+        'mcp({ server: "plurnk", tool: "done", aside: "...", arguments: { target: "message://main/01", text: "..." } })',
     );
 
     const idleChildDeadlock = await deadlocked("message://pong/00", false, false).handle(ctx, stmt(30));
     assert.equal(idleChildDeadlock.status, 409, "idle child/peer wait holding an open message from a 202 waiter refuses 409");
     assert.equal(
         idleChildDeadlock.problem?.recovery,
-        'mcp({ server: "plurnk", tool: "done", arguments: { target: "message://pong/00", text: "..." } })',
+        'mcp({ server: "plurnk", tool: "done", aside: "...", arguments: { target: "message://pong/00", text: "..." } })',
     );
 
     assert.deepEqual(

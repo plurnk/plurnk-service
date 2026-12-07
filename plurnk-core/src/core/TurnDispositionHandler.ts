@@ -25,6 +25,8 @@ export interface WaitDeadlockEvidence {
     readonly openMessage?: string;
 }
 
+export type TurnDispositionSettlement = DispatchResult & { readonly directive?: string };
+
 type TurnContext = { sessionId: number; loopId: number; turnId: number; origin: WriterTier };
 
 export default class TurnDispositionHandler {
@@ -73,7 +75,7 @@ export default class TurnDispositionHandler {
             if (deadlock !== null) {
                 const recovery = deadlock.openMessage === undefined
                     ? undefined
-                    : `mcp({ server: "plurnk", tool: "done", arguments: { target: "${deadlock.openMessage}", text: "..." } })`;
+                    : `mcp({ server: "plurnk", tool: "done", aside: "...", arguments: { target: "${deadlock.openMessage}", text: "..." } })`;
                 return Results.failure(
                     "engine:dispatcher",
                     "deadlock-detected",
@@ -97,7 +99,7 @@ export default class TurnDispositionHandler {
         waits: readonly DispositionStatement[],
         completionAllowed: boolean,
         flushPassive?: () => Promise<void>,
-    ): Promise<DispatchResult> {
+    ): Promise<TurnDispositionSettlement> {
         const status = await this.#lifecycle.status(ctx.loopId);
         if (![100, 102, 202].includes(status)) return { status };
         const decision = await this.#assess(ctx, waits.length > 0, completionAllowed);
@@ -123,7 +125,7 @@ export default class TurnDispositionHandler {
         return { status: finished === null ? await this.#lifecycle.status(ctx.loopId) : result.status };
     }
 
-    async #assess(ctx: TurnContext, wait: boolean, completionAllowed: boolean): Promise<DispatchResult> {
+    async #assess(ctx: TurnContext, wait: boolean, completionAllowed: boolean): Promise<TurnDispositionSettlement> {
         const { sessionId, loopId, turnId, origin } = ctx;
         const status = await this.#lifecycle.status(loopId);
         if (![100, 102, 202].includes(status)) return { status: 102, detail: "This loop is already concluded." };
@@ -154,7 +156,8 @@ export default class TurnDispositionHandler {
             const count = Math.max(1, unreadReceipts);
             return {
                 status: 102,
-                detail: `All Open Work resolved; ${count} unread log ${count === 1 ? "receipt" : "receipts"} delivered above. Respond with no tool calls (or only a note) to conclude.`,
+                detail: `All Open Work resolved; ${count} unread log ${count === 1 ? "receipt" : "receipts"} delivered above.`,
+                directive: "Respond with no tool calls (or only a note) to conclude.",
             };
         }
         if (pending.some(supervised)) return { status: 202 };

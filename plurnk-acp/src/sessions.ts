@@ -466,7 +466,7 @@ export const toRequestError = (err: unknown): RequestError => {
                 : problem.type.endsWith("/cursor-invalid") || slug.endsWith("cursor-invalid")
                   ? -32602
                   : -32000;
-        return new RequestError(code, `${problem.detail} (${slug})`, { ...problem, problem });
+        return new RequestError(code, problem.detail, { ...problem, problem });
     }
     console.error("ACP request failed unexpectedly:", err);
     return RequestError.internalError({ detail: "Internal server error." });
@@ -612,7 +612,7 @@ export const extractPlurnkMeta = (meta: unknown): {
             400,
             "_meta.plurnk.actor must be a string or an object { id, handle?, name? }.",
         );
-        throw new RequestError(-32602, `${problem.detail} (actor-invalid)`, { ...problem, problem });
+        throw new RequestError(-32602, problem.detail, { ...problem, problem });
     }
     const actor: ExteriorActorInput | undefined =
         typeof p.actor === "string"

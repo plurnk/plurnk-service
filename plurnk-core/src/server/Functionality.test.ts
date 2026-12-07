@@ -335,7 +335,7 @@ test("{§functionality-replacement} the shared schema check refuses an input the
         assert.equal(problem.type, "https://problems.plurnk.xyz/functionality/arguments-invalid");
         assert.equal(problem.status, 400);
         assert.equal(problem.detail, "fixture discover arguments do not match their schema.");
-        assert.equal(problem.recovery, 'mcp({ server: "plurnk", tool: "fixture", arguments: {"discover":"<source>"} })');
+        assert.equal(problem.recovery, 'mcp({ server: "plurnk", tool: "fixture", aside: "...", arguments: {"discover":"<source>"} })');
         assert.ok((problem.errors as Array<{ error: string }>).some(({ error }) => error.includes(field)), `the errors name ${field}: ${JSON.stringify(problem.errors)}`);
     }
     assert.deepEqual(received, [], "no refused request reaches the adapter");
@@ -510,7 +510,7 @@ test("{§execution-output-identity} reserved names are refused at family admissi
             assert.equal(cause.result.problem.type, "https://problems.plurnk.xyz/env/functionality/name-reserved");
             assert.equal(cause.result.problem.alias, alias);
             assert.equal(cause.result.problem.detail, `'${alias}' is reserved in env entries.`);
-            assert.equal(cause.result.problem.recovery, "read mcp:///plurnk/env.json for supported configuration paths.");
+            assert.equal(cause.result.problem.recovery, undefined);
             return true;
         };
         await assert.rejects(() => adapter.admit({ alias, value: "explicit-value" }, identity), refused);
@@ -542,7 +542,7 @@ test("{§env-functionality} discover distinguishes an unknown source from a know
             assert.equal(cause.result.problem.type, "https://problems.plurnk.xyz/env/functionality/source-unknown");
             assert.equal(cause.result.problem.source, rejected);
             assert.match(cause.result.problem.detail, /package in the configuration catalog/u);
-            assert.match(String(cause.result.problem.recovery), /read/u);
+            assert.equal(cause.result.problem.recovery, 'mcp({ server: "plurnk", tool: "env", aside: "...", arguments: {} })');
             return true;
         });
     }
@@ -918,7 +918,7 @@ test("{§functionality-model-projection} non-boolean enabled and non-true remove
                 assert.doesNotMatch(refused.problem?.detail ?? "", /additional properties/iu);
                 assert.equal(
                     refused.problem?.recovery,
-                    `mcp({ server: "plurnk", tool: ${JSON.stringify(family)}, arguments: ${JSON.stringify({ ...expectedSelector, enabled: true })} })`,
+                    `mcp({ server: "plurnk", tool: ${JSON.stringify(family)}, aside: "...", arguments: ${JSON.stringify({ ...expectedSelector, enabled: true })} })`,
                 );
                 assert.deepEqual(states, ["active", "errored"]);
                 assert.deepEqual(JSON.parse(written.join("")), refused);
@@ -934,7 +934,7 @@ test("{§functionality-model-projection} non-boolean enabled and non-true remove
             assert.doesNotMatch(refused.problem?.detail ?? "", /additional properties/iu);
             assert.equal(
                 refused.problem?.recovery,
-                `mcp({ server: "plurnk", tool: ${JSON.stringify(family)}, arguments: ${JSON.stringify({ ...expectedSelector, remove: true })} })`,
+                `mcp({ server: "plurnk", tool: ${JSON.stringify(family)}, aside: "...", arguments: ${JSON.stringify({ ...expectedSelector, remove: true })} })`,
             );
             assert.deepEqual(states, ["active", "errored"]);
             assert.deepEqual(JSON.parse(written.join("")), refused);
@@ -1067,7 +1067,7 @@ test("{§functionality-model-projection} single-alias inspection runs as read, s
     const missingRes = await manager.run(missingRun.args);
     assert.equal(missingRes.status, 404);
     assert.equal(missingRes.problem?.type, "https://problems.plurnk.xyz/functionality/alias-not-found");
-    assert.equal(missingRes.problem?.recovery, 'mcp({ server: "plurnk", tool: "env", arguments: {} })');
+    assert.equal(missingRes.problem?.recovery, undefined);
     assert.deepEqual(missingRun.states, ["active", "errored"]);
 
     const emptyRun = args("env", '{"alias":"   "}');
@@ -1138,7 +1138,6 @@ test("{§functionality-model-projection} {§schedule-delivery} schedule projecti
         family: "schedule",
         alias: "sync",
         executed: false,
-        hint: 'Definition state returned; pass { "alias": "sync", "trigger": true } to execute.',
         definition: { alias: "sync", origin: "workspace", state: "active", definition: { rule: "manual", run: [{ server: "sh", tool: "sh", arguments: { command: "echo ok" } }] } },
     });
 

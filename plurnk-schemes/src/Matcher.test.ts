@@ -187,7 +187,7 @@ test("{§slicer-text-algebra} matcher: UnsupportedDialectError → 415", async (
     assert.equal(r.problem?.detail, "The regex matcher is not supported for image/png."); // {§slicer-text-algebra}
     assert.equal(r.problem?.mimetype, "image/png");
     assert.equal(r.problem?.dialect, "regex");
-    assert.equal(r.problem?.recovery, "Use a matcher supported by the resource mimetype."); // {§slicer-text-algebra}
+    assert.equal(r.problem?.recovery, undefined); // {§slicer-text-algebra}
 });
 
 test("{§slicer-text-algebra} matcher: InvalidExpressionError → 400", async () => {

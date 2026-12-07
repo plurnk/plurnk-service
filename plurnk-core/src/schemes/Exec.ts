@@ -91,13 +91,6 @@ export default class Exec extends CoreSchemeAdapterBase implements Pick<SchemeHa
         if (changes !== 1) throw new Error(`spawn output entry ${entryId} is not there to record the environment on`);
     }
 
-    // The slot contract, stated when a resource source cannot be read: the resource IS the program and the
-    // body its arguments. The other reading of the invocation is not offered ({§diagnostic-observation}).
-    static sourceRecovery(source: string, upstream: unknown): string {
-        const contract = `The target \`${source}\` names the program resource; the body is its arguments.`;
-        return typeof upstream === "string" && upstream.length > 0 ? `${contract} ${upstream}` : contract;
-    }
-
     static manifest: SchemeManifest = {
         name: "exec",
         authority: "namespace",
@@ -407,7 +400,7 @@ export default class Exec extends CoreSchemeAdapterBase implements Pick<SchemeHa
                 runtime,
                 "input-required",
                 `Executable tool '${runtime}' has no executable body or realized target.`,
-                `Provide a ${invocation.body.role} body or a non-directory target.`,
+                undefined,
             );
         }
 
@@ -558,14 +551,8 @@ export default class Exec extends CoreSchemeAdapterBase implements Pick<SchemeHa
         }, core);
         const read = source.result;
         if (read.status >= 400) {
-            // {§exec-target-routing} — the failure stays the owning READ's (#163); the execution
-            // contract rides its recovery, because a stream address in the target slot is
-            // almost always a command that belonged beneath a targetless heading (#425 F4).
-            const problem = read.problem === undefined ? undefined : {
-                ...read.problem,
-                recovery: Exec.sourceRecovery(resourceSource, read.problem.recovery),
-            };
-            return Results.assert({ ...read, outcome: "scheme_source_read_failed", ...(problem === undefined ? {} : { problem }) });
+            // {§exec-target-routing} — the failure stays the owning READ's (#163).
+            return Results.assert({ ...read, outcome: "scheme_source_read_failed" });
         }
         const { content } = read;
         if (typeof content !== "string") {

@@ -222,7 +222,6 @@ export default class PersonasFunctionality implements FunctionalityAdapter<never
                 "Local filesystem persona sources are unavailable while project roots are disabled by operator policy.",
                 {
                     ...(alias === undefined ? {} : { alias }),
-                    recovery: "Use an inline { description, body } persona definition.",
                 },
             );
         }
@@ -239,7 +238,6 @@ export default class PersonasFunctionality implements FunctionalityAdapter<never
                     "Local filesystem persona sources require a workspace project root under confined operator policy.",
                     {
                         ...(alias === undefined ? {} : { alias }),
-                        recovery: "Use an inline { description, body } persona definition or open a workspace with a project root.",
                     },
                 );
             }
@@ -250,7 +248,6 @@ export default class PersonasFunctionality implements FunctionalityAdapter<never
                     "Local persona source is outside the workspace project root.",
                     {
                         ...(alias === undefined ? {} : { alias }),
-                        recovery: "Use a path inside this workspace's project root or an inline { description, body } persona.",
                     },
                 );
             }
@@ -262,7 +259,6 @@ export default class PersonasFunctionality implements FunctionalityAdapter<never
                     "Local persona source is outside the workspace project root.",
                     {
                         ...(alias === undefined ? {} : { alias }),
-                        recovery: "Use a path inside this workspace's project root or an inline { description, body } persona.",
                     },
                 );
             }
@@ -273,7 +269,6 @@ export default class PersonasFunctionality implements FunctionalityAdapter<never
                     "Local persona source is outside the workspace project root.",
                     {
                         ...(alias === undefined ? {} : { alias }),
-                        recovery: "Use a path inside this workspace's project root or an inline { description, body } persona.",
                     },
                 );
             }

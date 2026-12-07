@@ -732,7 +732,7 @@ test("{§operation-results} a SEND addressed to a turn source the model may not 
             const problem = (JSON.parse(sends[0].rx) as { problem?: Record<string, unknown> }).problem;
             assert.equal(problem?.type, "https://problems.plurnk.xyz/engine/dispatcher/send-target-not-a-recipient");
             assert.equal(problem?.detail, "The addressed scheme is not a send recipient."); // {§operation-results}
-            assert.equal(problem?.recovery, "Name a message address or a recipient that implements send."); // {§operation-results}
+            assert.equal(problem?.recovery, undefined); // {§operation-results}
             assert.doesNotMatch(JSON.stringify(problem), /meant|intended|wanted|tried/u);
             assert.ok(!sends.some((r) => r.status_rx === 403), "the writer rule never speaks first");
             assert.deepEqual(sends.map(({ status_rx }) => status_rx), [400, 200]);

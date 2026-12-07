@@ -60,13 +60,13 @@ export default class Session extends CoreSchemeAdapterBase {
     static #entryAddress(authority: string, pathname: string, access: "read" | "write"): EntryAddress | SchemeResultBase {
         if (access === "write" && pathname === "") return Results.failure(
             "scheme:session", "session-entity-not-editable", 400,
-            "A session entity is not an editable entry.", {},
-            { recovery: "edit requires an entry path, such as workspace:///example.md.", retryable: false },
+            "session://<name> addresses a session actor, not an entry.", {},
+            { recovery: 'mcp({ server: "plurnk", tool: "edit", aside: "...", arguments: { path: "session://<name>/<path>", text: "..." } })', retryable: false },
         );
         if (authority === "" && pathname !== "") return Results.failure(
             "scheme:session", "named-session-required", 400,
             "A session entry address requires a named session.", {},
-            { recovery: "Address the session by name, or use workspace:/// for cross-session Extended Storage.", retryable: false },
+            { recovery: "Use session://<name>/<path>.", retryable: false },
         );
         return { authority, pathname };
     }
@@ -97,7 +97,7 @@ export default class Session extends CoreSchemeAdapterBase {
                 "A session deliverable read requires a named session.",
                 {},
                 {
-                    recovery: "Address the session by name.",
+                    recovery: "Use session://<name>.",
                     retryable: false,
                 },
             );
@@ -116,7 +116,7 @@ export default class Session extends CoreSchemeAdapterBase {
                 {},
                 {
                     operation: "read",
-                    recovery: "Provide one session authority and remove every other URI component.",
+                    recovery: "Use session://<name>.",
                     retryable: false,
                 },
             );
@@ -161,7 +161,6 @@ export default class Session extends CoreSchemeAdapterBase {
                 400,
                 "edit requires at least one statement.",
                 {
-                    recovery: "Add an edit statement or omit the operation.",
                     retryable: false,
                 },
             );
@@ -174,7 +173,6 @@ export default class Session extends CoreSchemeAdapterBase {
                 400,
                 "edit requires a session:// target.",
                 {
-                    recovery: "Provide the session target.",
                     retryable: false,
                 },
             );
@@ -189,7 +187,6 @@ export default class Session extends CoreSchemeAdapterBase {
                 400,
                 "One edit batch cannot span multiple session spaces.",
                 {
-                    recovery: "Use a separate edit batch for each session space.",
                     retryable: false,
                 },
             );
@@ -218,7 +215,6 @@ export default class Session extends CoreSchemeAdapterBase {
                 "kill requires a session target.",
                 {},
                 {
-                    recovery: "Provide the session target.",
                     retryable: false,
                 },
             );
@@ -237,7 +233,6 @@ export default class Session extends CoreSchemeAdapterBase {
                 content: null, mimetype: null, results: [], itemsWeightTotal: 0, returnedItemsWeightTotal: 0,
                 matchingPathCount: 0, matchLocationCount: 0,
             }, {
-                recovery: "Provide the session target.",
                 retryable: false,
             });
         }
@@ -246,7 +241,7 @@ export default class Session extends CoreSchemeAdapterBase {
                 content: null, mimetype: null, results: [], itemsWeightTotal: 0, returnedItemsWeightTotal: 0,
                 matchingPathCount: 0, matchLocationCount: 0,
             }, {
-                recovery: "Address the session by name, or use workspace:/// for cross-session Extended Storage.",
+                recovery: "Use session://<name>/*.",
                 retryable: false,
             });
         }
@@ -293,7 +288,6 @@ export default class Session extends CoreSchemeAdapterBase {
                 "Directed session send requires a session target.",
                 {},
                 {
-                    recovery: "Provide the session target.",
                     retryable: false,
                 },
             );
@@ -337,11 +331,11 @@ export default class Session extends CoreSchemeAdapterBase {
                 "scheme:session",
                 "wake-required-for-reply",
                 400,
-                "send with wake: false requires reply: false.",
+                "wake: false requires reply: false.",
                 {},
                 {
                     operation: "send",
-                    recovery: 'Write `mcp({ server: "plurnk", tool: "send", arguments: { target: "session://name", text: "...", reply: false } })`.',
+                    recovery: 'mcp({ server: "plurnk", tool: "send", aside: "...", arguments: { target: "session://<name>", text: "...", reply: false, wake: false } })',
                     retryable: false,
                 },
             );

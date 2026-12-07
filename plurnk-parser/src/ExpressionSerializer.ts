@@ -50,6 +50,17 @@ export const BUILTIN_STANDALONE_EXECUTORS: ReadonlySet<string> = new Set([
 export const propAccess = (name: string): string =>
     IDENT.test(name) ? `.${name}` : `[${JSON.stringify(name)}]`;
 
+export const workingCall = (
+    tier: "model" | "statements",
+    server: string,
+    tool: string,
+    argsText: string,
+    aside = "...",
+): string =>
+    tier === "model"
+        ? `mcp({ server: ${JSON.stringify(server)}, tool: ${JSON.stringify(tool)}, aside: ${JSON.stringify(aside)}, arguments: ${argsText} })`
+        : `${server}${propAccess(tool)}(${argsText})`;
+
 const spelledTarget = (target: { kind: string; raw: string; fragment?: string | null }): string =>
     target.kind === "local" && target.fragment !== undefined && target.fragment !== null
         ? `${target.raw}#${target.fragment}`

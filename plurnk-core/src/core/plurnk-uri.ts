@@ -55,15 +55,10 @@ export function renderAddress(address: EntryCoordinate & { readonly scheme: stri
 }
 
 // {§fs-namespace} — what an address lacks is an entry, and in `file` an entry is a
-// member. "No entry exists" reads there as a claim about the disk, which the engine never makes:
-// this sentence is about the address's membership and is true whether or not a file is there.
+// member. Where disk occupancy is not probed, this sentence states membership alone.
 export function missDetail(scheme: string | null, target: string): string {
     return scheme === "file" ? `No member of this workspace is at '${target}'.` : `No entry exists at ${target}.`;
 }
-
-// {§fs-namespace} {§diagnostic-observation} — every file miss carries this recovery: listing,
-// creation and admission stand as alternatives, each valid whatever the address was for.
-export const FILE_MISS_RECOVERY = "find lists paths. edit creates files; `mcp({ server: \"plurnk\", tool: \"members\", arguments: { path: \"<path>\" } })` admits existing files.";
 
 // {§fs-namespace} — a file member renders its literal key as a reusable path;
 // every other scheme renders its URI.
@@ -72,14 +67,8 @@ export function entryAddress(scheme: string, authority: string, pathname: string
     return renderAddress({ scheme, authority, pathname });
 }
 
-// {§fs-namespace} — every file miss carries the standard listing, creation, and admission recovery.
-export function fileMissRecovery(_address?: string): string {
-    return FILE_MISS_RECOVERY;
-}
-
-// The extensions every miss carries: its rendered target, and for a file the recovery above.
-export function missExtensions(scheme: string | null, target: string): { readonly target: string; readonly recovery?: string } {
-    return scheme === "file" ? { target, recovery: fileMissRecovery(target) } : { target };
+export function missExtensions(_scheme: string | null, target: string): { readonly target: string } {
+    return { target };
 }
 
 /** Render one stored target without exposing credentials or request metadata. {§scheme-address} */

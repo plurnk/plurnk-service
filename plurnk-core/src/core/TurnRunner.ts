@@ -150,7 +150,8 @@ const windowOverflowFailure = (overflow: WindowOverflow): SchemeResult => Result
 );
 
 // {§tokenomics} — over budget emits one packet-scoped notice (`budget_exceeded`); the gauge is the one home for the numbers.
-const OVER_BUDGET_DETAIL = 'Context exceeds budget; new `read` and `find` bodies fail `413` until `log:///` items are retired with `mcp({ server: "plurnk", tool: "kill", aside: "...", arguments: { path: "log:///..." } })` or moved.';
+const OVER_BUDGET_DETAIL = "Context exceeds budget; new `read` and `find` bodies fail `413` until `log:///` items are retired or moved.";
+const OVER_BUDGET_DIRECTIVE = 'mcp({ server: "plurnk", tool: "kill", aside: "...", arguments: { path: "log:///..." } })';
 // {§operation-results} — said once, in the next packet, of a continuing turn that executed only non-`plurnk.*` calls.
 const CONTINUED_WITHOUT_NOTE = "The turn continued without a `note`.";
 
@@ -896,6 +897,7 @@ export default class TurnRunner {
             kind: "budget_exceeded",
             level: "warn",
             message: OVER_BUDGET_DETAIL,
+            directive: OVER_BUDGET_DIRECTIVE,
         };
         this.#notices.notify(workspaceId, sessionId, loopId, notice);
         const notices = [...request.notices, notice];
@@ -1200,7 +1202,8 @@ export default class TurnRunner {
                 source: "engine:turn",
                 kind: "open_messages_unresolved",
                 level: "info",
-                message: 'Only `note` performed; Open Messages remain unresolved (`mcp({ server: "plurnk", tool: "done", aside: "...", arguments: { text: "..." } })` resolves an Open Message).',
+                message: "Only `note` performed; Open Messages remain unresolved.",
+                directive: 'mcp({ server: "plurnk", tool: "done", aside: "...", arguments: { text: "..." } })',
             });
         }
         if (executed.status === 102 && ops.length > 0

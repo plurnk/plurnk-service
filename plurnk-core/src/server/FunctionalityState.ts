@@ -313,7 +313,7 @@ export default class FunctionalityState {
                 if (caller === "operation" && adapter.assertOperationAllowed !== undefined) {
                     await adapter.assertOperationAllowed(verb, alias, current, identity);
                 }
-                if (current.origin === "host") throw failure(adapter.family, "alias-host-owned", 409, `'${alias}' is provided by host configuration to ${here}, not added by it, so it cannot be removed here.`, { alias, recovery: "Disable it here; it leaves when what provides it does: an installed skill or host configuration.", retryable: false });
+                if (current.origin === "host") throw failure(adapter.family, "alias-host-owned", 409, `'${alias}' is host-configured and cannot be removed in ${here}.`, { alias, retryable: false });
                 if (current.origin === "service" && local !== "service") throw failure(adapter.family, "alias-service-owned", 409, `'${alias}' is a service definition; remove it in service scope or disable it here.`, { alias, retryable: false });
                 if (current.origin !== local) throw failure(adapter.family, "alias-workspace-owned", 409, `'${alias}' is a workspace definition; remove it in workspace scope or disable it here.`, { alias, retryable: false });
                 await adapter.forget?.({ alias, definition: current.definition }, identity);

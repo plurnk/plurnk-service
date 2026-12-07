@@ -108,12 +108,11 @@ export default class EditMutations {
                 result: MutationEffects.failure(
                     "line-anchor-unsupported",
                     400,
-                    `Scheme '${schemeName}' does not support textual edit scopes.`,
+                    `Scheme '${schemeName}' does not support textual edit ranges.`,
                     {},
                     {
                         scheme: schemeName,
                         operation: "edit",
-                        recovery: "Remove the scope and submit the scheme's complete editable unit.",
                         retryable: false,
                     },
                 ),
@@ -126,7 +125,7 @@ export default class EditMutations {
                     400,
                     "A line-anchored edit requires a target resource.",
                     {},
-                    { recovery: "Provide the target that rendered the line anchor.", retryable: false },
+                    { retryable: false },
                 ),
             };
         }
@@ -255,7 +254,6 @@ export default class EditMutations {
                         unresolvedAnchors: [...unresolved.values()],
                         editCount: 1,
                         applied: 0,
-                        recovery: "0 of 1 edits applied. read the target for current coordinates.",
                     }),
                 };
             }
@@ -421,7 +419,6 @@ export default class EditMutations {
                     {
                         scheme: schemeName,
                         operation,
-                        recovery: "Match non-empty text, escape a literal `|` as `\\|`, or anchor a line boundary with `/^/` or `/$/`.",
                         retryable: false,
                     },
                 ),

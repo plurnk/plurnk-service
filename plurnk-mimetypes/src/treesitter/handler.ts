@@ -130,9 +130,11 @@ export class GrammarNotInstalledError extends Error {
     readonly plurnkPackage: string;
 
     constructor(entry: TreeSitterLanguageEntry, plurnkPackage: string) {
-        super(`No grammar installed for ${entry.mimetype}. Install ${plurnkPackage} to enable this language.`);
+        const wasmFile = `${entry.slug}.wasm`;
+        const mimetype = entry.mimetype;
+        super(`Tree-sitter grammar '${wasmFile}' for ${mimetype} is not installed (${plurnkPackage}).`);
         this.name = "GrammarNotInstalledError";
-        this.mimetype = entry.mimetype;
+        this.mimetype = mimetype;
         this.slug = entry.slug;
         this.plurnkPackage = plurnkPackage;
     }

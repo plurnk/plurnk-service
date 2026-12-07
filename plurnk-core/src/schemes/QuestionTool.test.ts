@@ -173,15 +173,23 @@ test("{§question-tool}: free-text, single-select options, multi-select options,
     ]);
 });
 
-test("{§question-tool}: a malformed body fails with the standard shape steer", async () => {
+test("{§question-tool}: a malformed body fails with the canonical working form", async () => {
     const tool = new QuestionTool({ runtime: "question", glyph: "❓" });
-    for (const body of ["not json", "{}", JSON.stringify({ message: "", requestedSchema: {} }), JSON.stringify({ message: "hi", options: [] }), JSON.stringify({ message: "hi", schema: {} })]) {
+    for (const [body, expectedDetail] of [
+        ["not json", "question arguments must be a JSON object."],
+        ["[]", "question arguments must be a JSON object."],
+        ["{}", "question requires non-empty `text` (and valid `options` or `schema` when supplied)."],
+        [JSON.stringify({ message: "", requestedSchema: {} }), "question requires non-empty `text` (and valid `options` or `schema` when supplied)."],
+        [JSON.stringify({ message: "hi", options: [] }), "question requires non-empty `text` (and valid `options` or `schema` when supplied)."],
+        [JSON.stringify({ message: "hi", schema: {} }), "question requires non-empty `text` (and valid `options` or `schema` when supplied)."],
+    ] as const) {
         const result = await tool.run(args({ body }));
         assert.equal(result.status, 400, `body ${JSON.stringify(body)} refuses`);
         assert.match(result.problem?.type ?? "", /invalid-body/);
+        assert.equal(result.problem?.detail, expectedDetail);
         assert.equal(
             result.problem?.recovery,
-            'Pass `{"text":"...","options":["..."]}` or `{"text":"...","schema":{...}}`.',
+            'mcp({ server: "plurnk", tool: "question", aside: "...", arguments: { text: "..." } })',
         );
     }
 });

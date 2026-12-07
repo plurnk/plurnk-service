@@ -194,10 +194,24 @@ describe("StatementLowering and ExpressionSerializer", () => {
             assert.ok(errItem !== undefined && errItem.kind === "error", `Expected error for: ${source}`);
             assert.match(errItem.error.message, expected, source);
             assert.ok(
-                typeof errItem.error.recovery === "string" && errItem.error.recovery.length > 0,
-                `Expected non-empty recovery for: ${source}`,
+                typeof errItem.error.recovery === "string"
+                    && errItem.error.recovery.length > 0
+                    && !errItem.error.recovery.startsWith("mcp("),
+                `Expected statements-tier recovery (never mcp(...)) for: ${source} — got ${String(errItem.error.recovery)}`,
             );
             assert.ok(errItem.attempt !== undefined && errItem.attempt.text.length > 0, `Expected attempt for: ${source}`);
+        }
+
+        const modelRefusal = PlurnkParser.lowerMcpCall({
+            name: "mcp",
+            arguments: { server: "plurnk", tool: "read", aside: "check", arguments: {} },
+        });
+        assert.equal(modelRefusal.items[0]?.kind, "error");
+        if (modelRefusal.items[0]?.kind === "error") {
+            assert.equal(
+                modelRefusal.items[0].error.recovery,
+                'mcp({ server: "plurnk", tool: "read", aside: "...", arguments: { path: "path/to/file" } })',
+            );
         }
 
         // Non-PlurnkParseError thrown inside produceCalls is wrapped cleanly into a PlurnkParseError item

@@ -49,7 +49,7 @@ test("{§edit-pattern} bounds: scopes use ordinary text coordinates, including c
     assert.deepEqual(PatternEdits.bounds([3], content), region(3, 1, 4, 1).region);
     assert.deepEqual(PatternEdits.bounds([2, -1], content), region(2, 1, 4, 5).region);
     assert.deepEqual(PatternEdits.bounds([2, 2, 4, 3], content), region(2, 2, 4, 3).region);
-    assert.deepEqual(PatternEdits.bounds([-1], content), { error: "A pattern scope selects source text, not a prepend or append position." });
+    assert.deepEqual(PatternEdits.bounds([-1], content), { error: "A pattern range selects source text, not a prepend or append position." });
 });
 
 test("{§edit-pattern} lineAnchored: a regex gains the m flag once; other dialects pass through", () => {

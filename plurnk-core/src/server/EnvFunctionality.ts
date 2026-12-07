@@ -43,7 +43,6 @@ const actionError = (code: string, status: number, detail: string, extensions: R
 const reservedNameError = (alias: string): OperationFailureError => actionError("name-reserved", 400,
     `'${alias}' is reserved in env entries.`, {
         alias,
-        recovery: "read mcp:///plurnk/env.json for supported configuration paths.",
     });
 
 // POSIX-ish, and deliberately narrow: a name the shell can actually export. This is the family's
@@ -203,7 +202,7 @@ export default class EnvFunctionality implements FunctionalityAdapter<never, Run
         if (query.source !== undefined && !files.some(({ owner }) => owner === query.source)) {
             throw actionError("source-unknown", 400, `'${query.source}' is not a package in the configuration catalog.`, {
                 source: query.source,
-                recovery: "Omit source to list the catalog. read files; set variables with add.",
+                recovery: 'mcp({ server: "plurnk", tool: "env", aside: "...", arguments: {} })',
             });
         }
         return EnvCatalog.candidates(files, {

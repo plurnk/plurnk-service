@@ -409,8 +409,8 @@ All `file` operations resolve targets through `Namespace` and `plurnk-uri` befor
 | --- | --- |
 | Name resolution & home expansion | Local paths and `file://` URLs (decoded once from percent-encoding; rejecting `%00`, `%2F`, invalid UTF-8, or non-empty hostnames with `400 invalid-file-url`) resolve against `project_root` (or `os.homedir()` for `~` / `~/...`). A literal in-root `~` segment is written `./~`. |
 | Canonical key & wire canon | Inside `project_root`, the stored `entries.pathname` and wire address are the normalized relative path (`src/a.ts`); outside `project_root`, the stored key is the relative climb (`../sibling/a.ts`) while model-facing wire/problem rendering spells the absolute path. Model-authored non-canonical spellings (`/abs/in/root` or `~/...`) resolve to the canonical key and emit a `path_normalized` notice. |
-| Visibility & directory targets | Only paths granted by `git` or `constraint` (`members` / `create`) exist in `file`. Addressing a directory (inside `project_root`, or outside `project_root` when unconfined) on `READ` or `KILL` returns `404 path-is-directory` with recovery `mcp({ server: "plurnk", tool: "find", arguments: { path: "<dir>/" } })`; on `EDIT` it returns `403 path-is-directory`; on `find` (`{ path: "<dir>" }`, with or without trailing `/`) it surveys member and ambient candidate descendants. |
-| Read/miss refusals | A missing path returns `404 entry-not-found` (naming the key inside `project_root` and the absolute address outside it) with `FILE_MISS_RECOVERY` (`find`, `edit`, and `mcp({ server: "plurnk", tool: "members", arguments: { path: "<path>" } })`); when `PLURNK_MEMBERS_AUTO_ADD=0` or an exclusion bars admission, an on-disk non-member file returns `404 entry-not-member` naming either the active exclusion rule, the ignoring Git file and line alongside `mcp({ server: "plurnk", tool: "members", arguments: { path: "<path>" } })`, or `mcp({ server: "plurnk", tool: "members", arguments: { path: "<path>" } })`. |
+| Visibility & directory targets | Only paths granted by `git` or `constraint` (`members` / `create`) exist in `file`. Addressing a directory (inside `project_root`, or outside `project_root` when unconfined) on `READ` returns `404 path-is-directory` (`'*path*' is a directory.`) with recovery `mcp({ server: "plurnk", tool: "find", aside: "...", arguments: { path: "<dir>/" } })`; on `KILL` it returns `404 path-is-directory` and on `EDIT` it returns `403 path-is-directory`; on `find` (`{ path: "<dir>" }`, with or without trailing `/`) it surveys member and ambient candidate descendants. |
+| Read/miss refusals | Where disk occupancy is probed (in-root `READ` and `readEntry`, or outside `project_root` when unconfined), an absent path returns `404 entry-not-found` (`No file exists at '*path*'.`, naming the key inside `project_root` and the absolute address outside it); where disk occupancy is not probed (`FIND`, `KILL`, confined outside-root paths, and headless workspaces), a miss returns `404 entry-not-found` (`No member of this workspace is at '*path*'.`). When `PLURNK_MEMBERS_AUTO_ADD=0` or an exclusion bars admission, an on-disk non-member file returns `404 entry-not-member` naming the active exclusion rule (`'*path*' is excluded from this workspace by '!*glob*'.`), the ignoring Git file and line (`'*path*' is not a member of this workspace (ignored at *file*:*line*).`) with `mcp({ server: "plurnk", tool: "members", aside: "...", arguments: { path: "<path>" } })`, or `'*path*' is not a member of this workspace.` with `mcp({ server: "plurnk", tool: "members", aside: "...", arguments: { path: "<path>" } })`. |
 
 ### §fs-write-surface Filesystem Write Surface and Creation Incorporation
 
@@ -569,11 +569,11 @@ The session log (`log:///<L>/<T>/<A>[/<leaf>]`) is an append-only SQLite ledger 
 - **Coordinates**: `L` (1-indexed loop sequence), `T` (1-indexed turn sequence within loop), `A` (1-indexed action sequence within turn). The optional `/<leaf>` suffix names the op or kind (`READ`, `EDIT`, `emission`) and aliases the same row. Foreign session authorities (`log://other/...`) are refused `400`.
 - **Immutability & redaction**: Core `log_entries` columns and `log_curation_effects` rows are protected by SQLite triggers and cascade only when containing history is deleted. Before any durable persistence, Packet assembly, fork hydration, or Digest export, URL `username`/`password` and HTTP `headers` values are replaced with `"__redacted__"` while query strings remain visible; packet log rendering omits redacted `headers` entries.
 - **Active projection vs. transient feedback**: `active_log_entries` retains stateful mutations (including `200` `log:///` `kill` curations), resource/search observations (including `204` `find`/`read`), `note`s, pending `202` proposals, and `>= 400` outcomes that delivered content, concluded a stateful execution stream or child session, reconciled an interrupted `owner_vanished` crash occurrence, or partially mutated host/store state; `204`/`304` mutation no-ops, stateless `4xx`/`5xx` refusals, syntax errors, turn rails, and provider retry rows initialize (or settle from `proposed`) with `active = 0` and surface once in `## Notices` ({§operation-results}).
-- **Direct curation & initialization guard**: `plurnk.kill` (or `plurnk.move` source) on `log:///...` curates active log rows while preserving durable turn-source archives. `_plurnk` `initialization` turn entries (`turns.kind = 'initialization'`) are non-curatable: any selection matching an `initialization` entry refuses atomically with `409 initialization-not-curatable` (`active = 0`, `level: "error"` notice in `## Notices`, zero rows modified, suggesting Turn-`2+` scope when later turns exist). A `200` `log:///` `kill` initializes `active = 1` and pairs in `emission-history` ({§emission-history}) with a terse count receipt (`retired`, `trimmed`), can itself be retired by a subsequent `log:///` `kill`, and emits a one-turn `log_curated` (`level: "warn"`) notice in `## Notices` only when retiring an unanswered Open Message (`message://<session>/<key>` with a `read` recovery example, advancing `loops.notice_log_cursor` with no follow-up reminder; {§operation-results}).
+- **Direct curation & initialization guard**: `plurnk.kill` (or `plurnk.move` source) on `log:///...` curates active log rows while preserving durable turn-source archives. `_plurnk` `initialization` turn entries (`turns.kind = 'initialization'`) are non-curatable: any selection matching an `initialization` entry refuses atomically with `409 initialization-not-curatable` (`active = 0`, `level: "error"` notice in `## Notices`, zero rows modified, with Turn-`2+` `kill` recovery in `directive` when later turns exist). A `200` `log:///` `kill` initializes `active = 1` and pairs in `emission-history` ({§emission-history}) with a terse count receipt (`retired`, `trimmed`), can itself be retired by a subsequent `log:///` `kill`, and emits a one-turn `log_curated` (`level: "warn"`) notice in `## Notices` only when retiring an unanswered Open Message (`message://<session>/<key>` in `message` and a bare `read` working form in `directive`, advancing `loops.notice_log_cursor` with no follow-up reminder; {§operation-results}).
 
 ### §log-kill-scope Scoped curation & readable projection
 
-- **Row retirement vs. line trimming**: An unscoped `plurnk.kill({ path: "log:///<target>" })` (including globs, folder scopes `log:///1/`, and brace sets `{READ,NOTE}`) retires matched rows (`active = 0`). A scoped `plurnk.kill({ path: "log:///<L>/<T>/<A>", range, pattern })` folds the selected 1-indexed body lines into canonical merged intervals in `log_entry_projection.folded`. Scope `<0,-1>` fails `416` with recovery guidance.
+- **Row retirement vs. line trimming**: An unscoped `plurnk.kill({ path: "log:///<target>" })` (including globs, folder scopes `log:///1/`, and brace sets `{READ,NOTE}`) retires matched rows (`active = 0`). A scoped `plurnk.kill({ path: "log:///<L>/<T>/<A>", range, pattern })` folds the selected 1-indexed body lines into canonical merged intervals in `log_entry_projection.folded`. Range `"0,-1"` fails `416` with recovery guidance.
 - **Readable projection**: `READ`, `FIND`, `COPY`, and `MOVE` against `log:///` operate on the curated projection in original physical line coordinates—omitting folded lines, pricing only visible lines, invalidating stale search derivations on trim, and decomposing `MOVE` from `log:///` into `COPY` + `KILL`.
 
 ### §log-wire-format Wire format, patch, extent & native attachments
@@ -697,8 +697,8 @@ External cancellation records `terminated_by = 'cancel'` ({§methods}) and prepe
 
 | Construct | Rule |
 | --- | --- |
-| Non-empty `assistant.content` | Stripped of echoed log headings and lowered unconditionally into a leading `NOTE` statement (`plurnk.note`), frozen in the emission ({§turn-source-resources}) and replayed in `assistant` `toolCalls` ({§emission-history}). When a continuing (`102`) turn performs only `note` operation(s) while Open Messages remain unresolved, emits an informational (`level: "info"`) `open_messages_unresolved` `engine:turn` notice (``Only `note` performed; Open Messages remain unresolved (`mcp({ server: "plurnk", tool: "done", aside: "...", arguments: { text: "..." } })` resolves an Open Message).``) ({§operation-results}, {§diagnostic-observation}). |
-| Empty turn (no content OP) | When `assistant.content` is empty, zero `toolCalls` were emitted, and messages remain unresolved or completion is disallowed, counts one progress strike ({§engine-rails}) and records `422 The turn performed no operation.` ({§operation-results}, {§diagnostic-observation}), naming `mcp` (`{"server":"plurnk","tool":"done",...}`) in `recovery` when an Open Message remains unresolved. |
+| Non-empty `assistant.content` | Stripped of echoed log headings and lowered unconditionally into a leading `NOTE` statement (`plurnk.note`), frozen in the emission ({§turn-source-resources}) and replayed in `assistant` `toolCalls` ({§emission-history}). When a continuing (`102`) turn performs only `note` operation(s) while Open Messages remain unresolved, emits an informational (`level: "info"`) `open_messages_unresolved` `engine:turn` notice (`message`: ``Only `note` performed; Open Messages remain unresolved.``, `directive`: `mcp({ server: "plurnk", tool: "done", aside: "...", arguments: { text: "..." } })`) ({§operation-results}, {§diagnostic-observation}). |
+| Empty turn (no content OP) | When `assistant.content` is empty, zero `toolCalls` were emitted, and messages remain unresolved or completion is disallowed, counts one progress strike ({§engine-rails}) and records `422 The turn performed no operation.` ({§operation-results}, {§diagnostic-observation}), naming `mcp({ server: "plurnk", tool: "done", aside: "...", arguments: { text: "..." } })` in `recovery` when an Open Message remains unresolved. |
 | Terminal evidence (`unconcluded`) | If a failed terminal's last inference turn performed no authored operation and kept text, Problem Details carries `unconcluded: "ops://<session>/<loop>/<turn>"` citing that emission without re-sending or softening the terminal. |
 
 ## §exec Executions
@@ -712,7 +712,7 @@ The engine routes unconditionally to `exec`, resolves `runtime` from the workspa
 | Target / Condition | Outcome |
 | --- | --- |
 | `script` target: file / directory + body / directory alone | Runs the file / uses directory as `cwd` for inline body / refused `400 target-not-a-program`. |
-| Absent path on `script` target | Refused `400 target-not-found` ({§diagnostic-observation}), naming another executor's tool (`toolRuntimes`), another executor (`` `python3` is its own executor. ``), or requiring an existing program resource. |
+| Absent path on `script` target | Refused `400 target-not-found` (`No *runtime* script or tool exists at '*target*'.`, {§diagnostic-observation}), naming another executor's tool (`toolRuntimes`) or another executor (`` `python3` is its own executor. ``) in `recovery` when applicable. |
 | Bare shell command naming another runtime's tool | Exits 127 and records `404 program-is-a-tool` (`exitCode: 127`, `toolRuntimes`, `tool`); unknown programs keep `200` with `exitCode: 127`. |
 | `plurnk:///*` or `mcp:///*` target | Refused `400 target-is-documentation` before realization. |
 | Non-stream path in `exec:///` or executor scheme (`sh:///daemon-env`) | With body, runs targetless; without body, refuses on source read. Wrong-runtime or `<runtime>:///<id>` stream id on KILL/input names actual `exec:///<runtime>/<id>` in recovery. |
@@ -1112,7 +1112,7 @@ Model invocations of `plurnk.<family>` settle in authored order before dispatch 
 Core publishes `plurnk.question` (`mcp:///plurnk.md` and `mcp:///plurnk/question.json`, `read` effect):
 
 - **Form elicitation, timerless park & restart survival**: takes `{ text, options?, multi?, schema? }` (or `{ message, ... }` or `{ questions: [...] }` or MCP2 `2026-07-28` `{ message, requestedSchema }`), lowers high-level inputs into `{ message, requestedSchema }`, submits `ClientInteractionRequest` (`{ toolName: "question", mode: "form", message, requestedSchema }`) bound to its `exec:///plurnk/<id>` entry (`attributes.interactionId`), pauses on {§proposal-projection}, parks without a periodic poll timer (`wait_poll_at = NULL`) when no other obligation or explicit `wait({ seconds })` is held, survives graceful daemon restarts (`stopDaemon` + `recoverDaemonLifecycle`, {§session-causal-admission}), and writes the settled `ElicitResult` (`{ action: "accept", content? }`, `{ action: "decline" }`, or `{ action: "cancel" }`) verbatim to `results`.
-- **Owner interaction visibility & unattended refusal**: `SessionOwners.referenceVisibility` ({§session-ownership}) hides interaction tool documentation from Turn 0, `FIND`, and `READ` (across catalog summaries, runtime Markdown summaries/invocations/sections, and JSON tool catalogs) for unattended or non-recipient sessions (while sessionless workspace projections retain the full catalog), and `DispatchAdmission` / `ClientInteractions` refuses unattended `plurnk.question` calls with `501 interaction-unsupported` and `SessionOwners.UNATTENDED_RECOVERY` ({§operation-results}).
+- **Owner interaction visibility & unattended refusal**: `SessionOwners.referenceVisibility` ({§session-ownership}) hides interaction tool documentation from Turn 0, `FIND`, and `READ` (across catalog summaries, runtime Markdown summaries/invocations/sections, and JSON tool catalogs) for unattended or non-recipient sessions (while sessionless workspace projections retain the full catalog), and `DispatchAdmission` / `ClientInteractions` refuses unattended `plurnk.question` calls with `501 interaction-unsupported` ({§operation-results}).
 
 ### §session-model-selection Model catalog, session model selection, and effort
 
@@ -1227,7 +1227,7 @@ flowchart TD
 | Calibrated offset | The latest settled emission sample fixes additive `offset = weight - reported` (falling back to the same model's most recent sample across loops/sessions, else `0`) over complete rendered packet `weight`. The whole-packet allowance is `wholeBudget = max(0, inputCapacity + offset)`, the curatable room is `budget = max(0, wholeBudget - floorWeight)` (subtracting the non-curatable packet floor `floorWeight` across `definition`, `system-policy`, non-log extensions, `git`, `budget`, `session`, `work`, and `notices`, clamped at `0` when `wholeBudget` cannot hold a positive curatable room), and the provider wall estimate is `max(0, weight - offset)`. |
 | Packet gauge (`## Log Curation`) | Reports `tokens` (curatable log weight `max(0, weight - floorWeight)` across `log`, `log/*`, `emission-history/*`, `tool-result/*`, `tool-error/*`, active `attachments`, and any gauge expansion above the neutral floor; `0` when no curatable rows or attachments are active), `budget` (`turns.usage_curation_budget >= 0`), `percent = floor(100 * tokens / budget)` (omitted when `budget = 0`), and—when `tokens > PLURNK_SERVICE_BUDGET_PRESSURE * budget` or the heaviest eligible active log row meets `PLURNK_SERVICE_BUDGET_OUTLIER_TOKENS` (`> 0`)—`largest`: the top `PLURNK_SERVICE_BUDGET_LARGEST_ITEMS` heaviest rendered log rows (`{path, tokens}`, excluding omitted `emission` stubs, unanswered Open Messages, Turn-1 `_plurnk` initialization rows, and `_plurnk`-origin `mcp://` and `skill://` reference seeds). |
 | Result context fit (`413 result-exceeds-budget`) | A retrieval or execution result is admitted whole only if its weight fits within `max(0, budget - tokens)` (after reserving receipt weights for remaining batch operations and the turn's emission record). Otherwise it records `413 https://problems.plurnk.xyz/engine/context/result-exceeds-budget`; for a line-scoped `READ`, the receipt includes the longest prefix of anchored lines that fit. |
-| Over-budget notice (`budget_exceeded`) | When assembled curatable `tokens > budget` (or whole `weight > wholeBudget` when `budget = 0`) at turn start, the engine emits a `budget_exceeded` notice (`source: "engine:capacity"`, `level: "warn"`, ``"Context exceeds budget; new `read` and `find` bodies fail `413` until `log:///` items are retired with `mcp({ server: \"plurnk\", tool: \"kill\", aside: \"...\", arguments: { path: \"log:///...\" } })` or moved."``) into that packet's `## Notices` and live `notice/event`, without writing a `log_entries` row, and still submits the turn if it remains under `inputWall`. |
+| Over-budget notice (`budget_exceeded`) | When assembled curatable `tokens > budget` (or whole `weight > wholeBudget` when `budget = 0`) at turn start, the engine emits a `budget_exceeded` notice (`source: "engine:capacity"`, `level: "warn"`, `message`: ``"Context exceeds budget; new `read` and `find` bodies fail `413` until `log:///` items are retired or moved."``, `directive`: `'mcp({ server: "plurnk", tool: "kill", aside: "...", arguments: { path: "log:///..." } })'`) into that packet's `## Notices` and live `notice/event`, without writing a `log_entries` row, and still submits the turn if it remains under `inputWall`. |
 | Context wall (`413 window-overflow`) | When the calibrated wall estimate or `provider.assessRequestCapacity` exceeds `inputWall`, the loop terminates immediately without calling the provider (`413 https://problems.plurnk.xyz/engine/context/window-overflow`). |
 | Client gauge pairs | `loop/packet.gauge` and `loop/terminated.usage` carry two distinct pairs: `curationWeight` / `curationBudget` (curatable log weight `curationWeight`—falling back to `weight` on pre-`021` packets—and curatable room `usage_curation_budget` from the latest packet-bearing model turn) and `contextTokens` / `contextCapacity` (from the latest settled emission call; `null` when unknown, never divided or conflated). |
 | Pre-I/O provider ledger | Every provider call persists a `provider_requests` row beneath `model_calls` and `turn_attempts` before network I/O begins; `plurnk-digest` exports each payload to `requests/<id>.json`. |
@@ -1289,11 +1289,11 @@ sequenceDiagram
 
 | Code | Status | Contract |
 | --- | ---: | --- |
-| `target-required` | 400 | *OP* requires a target path. Recovery: Provide the target path: `mcp({ server: "plurnk", tool: "<op>", arguments: { path: "..." } })`. |
+| `target-required` | 400 | *OP* requires a target path. Recovery: `mcp({ server: "plurnk", tool: "<op>", aside: "...", arguments: { path: "..." } })` (or `{ target: "session://<name>", text: "..." }` for `send`). |
 | `target-cardinality` | 400 | *OP* *operand* matched *n* resources; expected one. Recovery: Name one source and one destination per pair. |
 | `scheme-not-found` | 501 | Scheme '*name*' is not registered. Recovery: `Registered schemes: *names*.` |
-| `headers-unsupported` | 400 | *op* on '*scheme*' does not accept `headers` (for `kill`, recovery names `mcp({ server: "plurnk", tool: "kill", arguments: { path: "<target>" } })`). |
-| `remote-unsupported` | 400 | `kill` on '*scheme*' does not accept `remote`. Recovery: `mcp({ server: "plurnk", tool: "kill", arguments: { path: "<target>" } })`. |
+| `headers-unsupported` | 400 | *op* on '*scheme*' does not accept `headers` (for `kill`, recovery names `mcp({ server: "plurnk", tool: "kill", aside: "...", arguments: { path: "<target>" } })`). |
+| `remote-unsupported` | 400 | `kill` on '*scheme*' does not accept `remote`. Recovery: `mcp({ server: "plurnk", tool: "kill", aside: "...", arguments: { path: "<target>" } })`. |
 | `operation-not-implemented` | 501 | Scheme '*name*' does not implement *op* (or exec). |
 | `entry-read-not-implemented` | 501 | The '*scheme*' scheme does not provide entry reads. |
 | `entry-write-not-implemented` | 501 | The '*scheme*' scheme does not provide entry writes. |
@@ -1302,14 +1302,14 @@ sequenceDiagram
 | `scheme-handler-threw` | 500 | The '*scheme*' scheme did not produce a result for *op*. |
 | `exec-source-not-data` | 501 | Scheme '*name*' is not a data source for an execution. |
 | `writer-forbidden` | 403 | Writer '*origin*' cannot modify scheme '*name*'. |
-| `spawn-prompt-empty` | 422 | *op* has no prompt text. Recovery: Provide a non-empty prompt in `mcp({ server: "plurnk", tool: "<op>", arguments: { text: "..." } })`. |
+| `spawn-prompt-empty` | 422 | *op* has no prompt text. Recovery: `mcp({ server: "plurnk", tool: "<op>", aside: "...", arguments: { text: "..." } })`. |
 | `message-not-found` | 404 | No accepted message exists at *address*. |
-| `message-not-owned` | 403 | *address* belongs to `session://*owner*`; *op* addresses only this session's messages ({§message-completion}). Recovery, when an Open Message exists on this loop: `mcp({ server: "plurnk", tool: "<op>", arguments: { target: "message://<session>/<key>", text: "..." } })`. |
+| `message-not-owned` | 403 | *address* belongs to `session://*owner*`; *op* addresses only this session's messages ({§message-completion}). Recovery, when an Open Message exists on this loop: `mcp({ server: "plurnk", tool: "<op>", aside: "...", arguments: { target: "message://<session>/<key>", text: "..." } })`. |
 | `message-not-published` | 409 | *address* is queued in this session's inbox and has not been published in a turn packet yet ({§message-completion}). |
-| `deadlock-detected` | 409 | `wait` would close an obligation cycle with no active work (`session://a -> ... -> session://a`); every session in the cycle is parked waiting on another ({§loop-completion}). Recovery, when an Open Message exists on this loop: `mcp({ server: "plurnk", tool: "done", arguments: { target: "message://<session>/<key>", text: "..." } })`. |
-| `send-target-required` | 400 | *op* has no target when multiple messages are open, when `send`/`fail` or a payload-bearing `done` runs in a loop with zero published messages, or when a non-empty reply encounters multiple published messages from distinct sender principals. Recovery: Name a recipient address (`mcp({ server: "plurnk", tool: "<op>", arguments: { target: "message://<session>/<key>", text: "..." } })`). |
-| `edit-collision` | 409 | edit collided with the current resource state ({§edit}). Recovery: *n* of *m* edits applied. read the target for current coordinates. |
-| `edit-target-required` | 400 | A line-anchored edit requires a target resource. Recovery: Provide the target that rendered the line anchor. |
+| `deadlock-detected` | 409 | `wait` would close an obligation cycle with no active work (`session://a -> ... -> session://a`); every session in the cycle is parked waiting on another ({§loop-completion}). Recovery, when an Open Message exists on this loop: `mcp({ server: "plurnk", tool: "done", aside: "...", arguments: { target: "message://<session>/<key>", text: "..." } })`. |
+| `send-target-required` | 400 | *op* has no target when multiple messages are open, when `send`/`fail` or a payload-bearing `done` runs in a loop with zero published messages, or when a non-empty reply encounters multiple published messages from distinct sender principals. Recovery, when candidate messages exist: `mcp({ server: "plurnk", tool: "<op>", aside: "...", arguments: { target: "message://<session>/<key>", text: "..." } })`. |
+| `edit-collision` | 409 | edit collided with the current resource state ({§edit}). |
+| `edit-target-required` | 400 | A line-anchored edit requires a target resource. |
 | `kill-target-required` | 400 | kill requires a target path. |
 | `kill-target-scheme-required` | 400 | kill target requires a scheme. |
 | `session-not-found` | 404 | Session '*name*' does not exist in this workspace. |
@@ -1322,11 +1322,11 @@ sequenceDiagram
 | `binary-source-unsupported` | 415 | Channel #*name* is binary and its scheme keeps no bytes to transfer. |
 | `fork-unaddressed` | 404 | This client operation acts for no session, so fork has no log to branch ({§connection-lifecycle}). |
 | `fork-donor-not-found` | 404 | Donor session '*name*' does not exist in this workspace ({§session-scheme}). |
-| `donor-busy` | 425 | Donor session '*name*' has active work; wait for it to settle before branching from it ({§session-scheme}). |
+| `donor-busy` | 425 | Donor session '*name*' has active work ({§session-scheme}). Recovery: `mcp({ server: "plurnk", tool: "wait", aside: "...", arguments: {} })`. |
 | `cursor-invalid` | 400 | Cursor '*cursorId*' is not a valid, existing, or settled fork boundary in the donor session ({§machine-processes}). |
-| `session-name-conflict` | 409 | Session '*name*' already exists in this workspace. Recovery: `mcp({ server: "plurnk", tool: "work", arguments: { target: "session://*name*", text: "..." } })` or `mcp({ server: "plurnk", tool: "send", arguments: { target: "session://*name*", text: "..." } })` delivers a message to the live session; fork with a name no session holds ({§session-scheme}). |
+| `session-name-conflict` | 409 | Session '*name*' already exists in this workspace. Recovery: `mcp({ server: "plurnk", tool: "send", aside: "...", arguments: { target: "session://*name*", text: "..." } })` ({§session-scheme}). |
 | `no-operation` | 422 | The turn performed no operation ({§engine-rails}). |
-| `send-target-not-a-recipient` | 400 | The addressed scheme is not a send recipient. Recovery: Name a message address or a recipient that implements send. |
+| `send-target-not-a-recipient` | 400 | The addressed scheme is not a send recipient. |
 | `invalid-expression-syntax` | 400 | The parser's diagnostic for a malformed `mcp` tool call or statement in an admitted turn. |
 | `unreadable-pattern` | 400 | The pattern reader's diagnostic for an unreadable matcher. |
 | `attachment-address-invalid` | 400 | An attachment selects one exact resource address. |
@@ -1335,7 +1335,7 @@ sequenceDiagram
 
 | Code | Status | Condition |
 | --- | ---: | --- |
-| `result-exceeds-budget` | 413 | A result exceeds the remaining log budget; detail names its size, delivered portion, and a smaller selection or curation ({§tokenomics}). |
+| `result-exceeds-budget` | 413 | A result exceeds the remaining log budget; detail names its size, token weight, remaining budget, and delivered portion ({§tokenomics}). |
 | `result-payload-too-large` | 413 | Operation payload exceeds SQLite's row or string length limit. |
 | `window-overflow` | 413 | The packet exceeds the model's window ({§tokenomics}). |
 | `loop-timeout` | 504 | The loop exhausted its active execution allowance. |
@@ -1352,9 +1352,9 @@ sequenceDiagram
 | Code | Status | Contract |
 | --- | ---: | --- |
 | `handler-crashed` | 415 | The *mimetype* content handler failed on *key*: *cause*. |
-| `line-anchor-unsupported` | 400 | The byte view of *target* publishes no anchors. Recovery: Use byte coordinates: `range: "first,last"`. |
+| `line-anchor-unsupported` | 400 | The representation at *target* does not publish line anchors (or the scheme does not support textual edit ranges). |
 | `line-anchor-invalid` | 400 | A line anchor in the marker is malformed or names no current line ({§line-anchors}). |
-| `channel-not-found` | 404 | The addressed channel does not exist at *target*. Recovery: Use one of the available channels: #*a*, #*b*. |
+| `channel-not-found` | 404 | The addressed channel does not exist at *target* (`availableChannels` lists declared channels). |
 | `binary-read-unsupported` | 415 | The representation at *target* is binary and cannot be rendered. |
 | `pattern-unapplicable` | 422 | The pattern could not be applied to *target*. |
 | `pattern-empty-match` | 422 | The regex pattern matches the empty string at every character position ({§edit-pattern}). |
@@ -1365,21 +1365,21 @@ sequenceDiagram
 | `proposal-apply-missing` | 500 | The source scheme accepted its move proposal without applying the source mutation. |
 | `line-anchor-collision` | 409 | read coordinates collided with current content at *target*. |
 | `invalid-file-url` | 400 | The native file-URL diagnostic, or `File URL path must not include NUL characters.` ({§scheme-address}). |
-| `edit-empty` | 400 | edit requires at least one statement. Recovery: Provide an edit statement. |
+| `edit-empty` | 400 | edit requires at least one statement. |
 | `edit-format-invalid` | 422 | The edit produces invalid *mimetype*: *cause* ({§edit}). |
-| `edit-batch-mismatch` | 400 | The edit batch spans multiple resources. Recovery: Submit a separate edit batch for each resource. |
-| `line-marker-required` | 400 | edit of an existing file requires a line marker ({§edit}). Recovery: Name the lines to replace with `range: "@hash"` or `range: "@start,@end"` from a read of the file; `range: "@hash,1,@hash,1"` inserts before that line, `range: "0"` / `range: "-1"` prepends or appends, and `range: "1,-1"` replaces the whole file. |
-| `creation-batch-conflict` | 409 | Multiple edit operations attempted to create the same file. Recovery: Create the file with one edit before applying additional edits. |
+| `edit-batch-mismatch` | 400 | The edit batch spans multiple resources. |
+| `line-marker-required` | 400 | edit of an existing file or entry requires `range` or `pattern` ({§edit}). Recovery: `mcp({ server: "plurnk", tool: "edit", aside: "...", arguments: { path: "<path>", range: "@start,@end", text: "..." } })`. |
+| `creation-batch-conflict` | 409 | Multiple edit operations attempted to create the same file or entry. |
 | `member-read-only` | 403 | The mounted member '*path*' is read-only. |
 | `path-names-no-file` | 403 | The spelling '*path*' does not name a file: it is empty, or it names a directory. |
-| `path-occupied-by-nonmember` | 403 | A non-member file already occupies '*path*'. Recovery: Choose an unoccupied member path. |
+| `path-occupied-by-nonmember` | 403 | A non-member file already occupies '*path*'. |
 | `path-outside-workspace` | 403 | A symlink on '*path*' resolves outside the namespace. |
 | `binary-write-unsupported` | 415 | A text edit cannot author binary '*mimetype*'. |
-| `file-create-excluded` | 403 | A members exclusion (`!_glob_`) covers '*path*'. Recovery: Remove or disable the excluding members definition, or choose another path. |
-| `file-create-gitignored` | 403 | Active Git policy ignores '*path*', and no members definition includes it. Recovery: Choose a Git-admitted path or add a members definition that includes it. |
+| `file-create-excluded` | 403 | A members exclusion (`!_glob_`) covers '*path*'. |
+| `file-create-gitignored` | 403 | Active Git policy ignores '*path*', and no members definition includes it. Recovery: `mcp({ server: "plurnk", tool: "members", aside: "...", arguments: { path: "<path>" } })`. |
 | `file-materialization-limit` | 413 | The file or proposed file content exceeds the materialization byte limit (`PLURNK_SERVICE_FILE_MATERIALIZE_MAX_BYTES`). |
 | `entry-content-limit` | 413 | Entry channel content exceeds SQLite's row or string length limit. |
-| `entry-not-found` | 404 | No member of this workspace is at '*path*'. Recovery: find lists paths. edit creates files; `mcp({ server: "plurnk", tool: "members", arguments: { path: "<path>" } })` admits existing files. |
+| `entry-not-found` | 404 | `No file exists at '*path*'.` where disk occupancy is probed, `No member of this workspace is at '*path*'.` where membership alone is consulted, or `No entry exists at *target*.` on virtual schemes. |
 | `body-channel-required` | 400 | A file write requires a body channel. |
 | `write-failed` | 500 | Publication or its settlement failed; distinguishes an unpublished write from an already-published one. |
 | `creation-rollback-failed` | 500 | Incorporating a newly created file failed, and rollback was incomplete. |
@@ -1403,20 +1403,20 @@ sequenceDiagram
 | `executor-invalid-result` | 500 | The executor returned an invalid operation result. |
 | `executor-threw` | 500 | The executor failed outside its operation result contract. |
 | `entry-narration-failed` | 500 | An executor entry could not be materialized or narrated. |
-| `read-target-required` | 400 | read requires a log coordinate. Recovery: Provide one exact log coordinate. |
-| `coordinate-malformed` | 400 | The log coordinate '*path*' is malformed. Recovery: Use one exact loop/turn/sequence coordinate. |
+| `read-target-required` | 400 | read requires a log coordinate. |
+| `coordinate-malformed` | 400 | The log coordinate '*path*' is malformed. Recovery: `Use log:///<loop>/<turn>/<seq>.` |
 | `log-unaddressed` | 404 | This client operation acts for no session, so `log:///` names no log ({§connection-lifecycle}). |
 | `kill-failed` / `curation-failed` | 400 | The log target '*path*' (or glob '*glob*') is malformed ({§log-kill-scope}). |
 | `session-target-required` / `workspace-target-required` | 400 | edit requires a `session://` or `workspace:///` target. |
-| `workspace-authority-unsupported` | 400 | A `workspace:///` address takes no authority. Recovery: Use `workspace:///path` for internal cross-session Extended Storage, `session://<name>/path` for session Extended Storage, or a relative path for project files. |
+| `workspace-authority-unsupported` | 400 | A `workspace:///` address takes no authority. Recovery: `Use workspace:///<path>.` |
 | `binary-edit-unsupported` | 415 | The #*channel* channel is binary and cannot be edited. |
-| `message-not-implemented` | 501 | send does not deliver messages to *scheme* entries. Recovery: To reply, send to an Open Message address or omit the target. `mcp({ server: "plurnk", tool: "send", arguments: { target: "session://<name>", text: "..." } })` sends a new message. |
-| `session-entity-not-editable` / `workspace-entity-not-editable` | 400 | A session or workspace entity is not an editable entry. Recovery: edit requires an entry path, such as `workspace:///example.md`. |
+| `message-not-implemented` | 501 | send does not deliver messages to *scheme* entries. |
+| `session-entity-not-editable` / `workspace-entity-not-editable` | 400 | `session://<name> addresses a session actor, not an entry.` / `A workspace entity is not an editable entry.` Recovery: `mcp({ server: "plurnk", tool: "edit", aside: "...", arguments: { path: "session://<name>/<path>", text: "..." } })` / `mcp({ server: "plurnk", tool: "edit", aside: "...", arguments: { path: "workspace:///<path>", text: "..." } })`. |
 | `message-empty` | 400 | send has no message text or attachments. |
 | `scope-unsupported` | 400 | A session send takes no scope. |
-| `control-address-invalid` | 400 | The operation requires an authority-only session control address. |
-| `named-session-required` | 400 | A session deliverable read requires a named session. |
-| `emission-curated-whole` | 422 | An emission source announcement must be curated whole, without a line scope. |
+| `control-address-invalid` | 400 | The operation requires an authority-only session control address. Recovery: `Use session://<name>.` |
+| `named-session-required` | 400 | A session entry, find, or deliverable read requires a named session. Recovery: `Use session://<name>/<path>.`, `Use session://<name>/*.`, or `Use session://<name>.` |
+| `emission-curated-whole` | 422 | `An emission record cannot be line-trimmed.` Recovery: `mcp({ server: "plurnk", tool: "kill", aside: "...", arguments: { path: "log:///<coordinate>" } })`. |
 | `entry-exists` | 409 | An entry already exists at the addressed resource. |
 | `invalid-expression` | 400 | The full-text or graph matcher expression is invalid. |
 | `delete-target-required` | 400 | kill requires a target path. |
@@ -1424,7 +1424,7 @@ sequenceDiagram
 | `interaction-unsupported` | 501 | No recipient implements the requested tool for this session. |
 | `recipient-mismatch` | 403 | Only the interaction's recipient may answer it. |
 | `interaction-response-invalid` | 400 | The response does not satisfy the pending interaction's schema. |
-| `invalid-body` | 400 | A question body is not JSON, or lacks its nonempty message or requested schema. |
+| `invalid-body` | 400 | `question arguments must be a JSON object.` or `question requires non-empty text (and valid options or schema when supplied).` |
 | `offset-invalid` | 400 | An entry offset is not a nonnegative safe integer. |
 | `userinfo-not-allowed` | 400 | An entry target URL contains userinfo. |
 | `action-threw` / `dispatch-threw` | 500 | The client action or Plurnk actor failed outside its operation result contract: *cause*. |
@@ -1435,7 +1435,7 @@ sequenceDiagram
 | `loop-not-open` | 409 | The named loop is not an unfinished recipient of the session; no message was admitted. |
 | `service-starting` | 503 | The PLURNK service owns this listener but has not admitted its client interface yet. |
 | `route-not-found` / `request-target-invalid` / `method-not-allowed` / `route-failed` | 404 / 400 / 405 / 500 | Listener routing errors for missing routes, invalid request URLs, unsupported HTTP methods on reserved probes, or uncaught route handler failures. |
-| `configuration-invalid` | 503 | The owning configuration reader's diagnostic, naming the invalid key. Recovery: Correct the named configuration input. Other capabilities remain available. |
+| `configuration-invalid` | 503 | The owning configuration reader's diagnostic, naming the invalid key. |
 | `name-reserved` / `value-invalid` / `source-unknown` | 400 | Environment Functionality validation (`*alias*` reserved, non-string value, or unknown catalog package `*source*`). |
 | `query-invalid` / `headless` / `definition-invalid` | 400 / 409 / 400 | Members Functionality validation. |
 | `workspace-not-found` / `workspace-busy` / `state-not-json` | 404 / 409 / 400 | Workspace lookup, concurrent capability lock conflict, or non-JSON module state. |
@@ -1456,12 +1456,11 @@ sequenceDiagram
 | --- | --- |
 | `Nothing is in flight. Continuing.` | A `WAIT` (or premature terminal) with no live work and no pending completions ({§session-wait-timing}). |
 | `Pending results are ready. Continuing.` | A `WAIT` with no live obligations while closed streams or concluded children/replies still have undelivered results queued for the next turn boundary ({§session-wait-timing}). |
-| `All Open Work resolved; <X> unread log <receipt\|receipts> delivered above. Respond with no tool calls (or only a note) to conclude.` | Resolved messages with unobserved results ({§loop-completion}). |
-| ``Context exceeds budget; new `read` and `find` bodies fail `413` until `log:///` items are retired with `mcp({ server: "plurnk", tool: "kill", aside: "...", arguments: { path: "log:///..." } })` or moved.`` | Over-budget notice ({§tokenomics}). |
+| `All Open Work resolved; <X> unread log <receipt\|receipts> delivered above.` (with `directive`: `Respond with no tool calls (or only a note) to conclude.`) | Resolved messages with unobserved results ({§loop-completion}). |
+| ``Context exceeds budget; new `read` and `find` bodies fail `413` until `log:///` items are retired or moved.`` (with `directive`: `mcp({ server: "plurnk", tool: "kill", aside: "...", arguments: { path: "log:///..." } })`) | Over-budget notice ({§tokenomics}). |
 | ``Record conclusions, findings, and plans with `note` alongside tool calls. The turn continued without a `note`.`` | Continuing (`102`) model turn executing at least one non-`plurnk` external `mcp` call and zero `plurnk` calls, with unresolved Open Messages, no output truncation, no over-budget mandate, no recoverable parse errors, and no failed operation (`status >= 400`) ({§operation-results}). |
 | `Context window overflow: the packet exceeds the model's window.` | Context wall ({§tokenomics}). |
-| `No recipient implements the requested interaction.` | Session owner is not interactive or does not declare the required client tool ({§proposal-projection}). |
-| `The session owner does not receive interactive questions; proceed from available context or conclude with done or fail.` | Dispatch of an interaction tool the session's owner would not receive ({§question-tool}). |
+| `No recipient implements '<tool>' for this session.` | Session owner is not interactive or does not declare the required client tool ({§proposal-projection}, {§question-tool}). |
 | `The stream was cancelled by kill.` | Stream terminal after `kill` ({§stream-control}). |
 | `The execution at ops://<session>/<loop> has not concluded.` | Bare `READ` of a running session's result (`425`). |
 | `The child provider failed.` | Child's provider failure read back by its parent. |

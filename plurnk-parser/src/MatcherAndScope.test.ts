@@ -184,22 +184,25 @@ describe("MatcherSyntax and ScopeSyntax", () => {
         });
 
         // Soft unreadable diagnostics across every prefix claim (never throws)
-        const unreadableCases: Array<[string, RegExp]> = [
-            ["/", /opens a regex matcher but no pattern follows/u],
-            ["/start/,/end/", /range suffix after its closing/u],
-            ["/foo/i trailing", /trailing text after `\/pattern\/flags`/u],
-            [`/${"a".repeat(90)}/9`, /Invalid flags supplied.*…`/u],
-            ["^[", /leads with `\^` but is not a valid regex/u],
+        const unreadableCases: Array<[string, RegExp, string?]> = [
+            ["/", /`\/` opens a regex matcher with no pattern\./u, 'pattern: "/needle/i"'],
+            ["/start/,/end/", /range suffix after its closing/u, 'pattern: "/needle/i"'],
+            ["/foo/i trailing", /trailing text after `\/pattern\/flags`/u, 'pattern: "/needle/i"'],
+            [`/${"a".repeat(90)}/9`, /Invalid regex matcher \(.*Invalid flags supplied.*\): `.*…`\./u, 'pattern: "/needle/i"'],
+            ["^[", /leads with `\^` but is not a valid regex/u, 'pattern: "/needle/i"'],
             ["///[invalid", /leads with `\/\/` but is not a valid xpath/u],
             ["$[invalid", /leads with `\$` but is not a valid jsonpath/u],
-            ["& invalid spaces", /Malformed graph matcher/u],
+            ["& invalid spaces", /Malformed graph matcher "& invalid spaces"\./u, 'pattern: "&symbol"'],
         ];
-        for (const [raw, msgRe] of unreadableCases) {
+        for (const [raw, msgRe, expectedRecovery] of unreadableCases) {
             const m = parseMatcher(raw, "edit");
             assert.equal(m.dialect, "unreadable", raw);
             if (m.dialect === "unreadable") {
                 assert.match(m.message, msgRe, raw);
                 assert.ok(m.recovery.length > 0);
+                if (expectedRecovery !== undefined) {
+                    assert.equal(m.recovery, expectedRecovery, raw);
+                }
             }
         }
     });
@@ -242,39 +245,39 @@ describe("MatcherSyntax and ScopeSyntax", () => {
         assert.deepEqual(parseLineMarker(":50"), { marks: [1, 50] });
         assert.deepEqual(parseTextLineMarker("[:50]"), { marks: [1, 50] });
 
-        // Ambiguous positive/two-sided colon slices are refused with generic working-form recovery (#1530)
+        // Ambiguous positive/two-sided colon slices are refused with bare 4-coordinate working-form recovery (#1530, #1690)
         for (const ambiguousSlice of ["100:", "-30:-1", ":-10", "10:50"]) {
             assert.throws(
                 () => parseTextLineMarker(ambiguousSlice),
                 (err: unknown) => err instanceof PlurnkParseError
-                    && typeof err.recovery === "string"
-                    && err.recovery.includes('range: "-K,-1"')
-                    && err.recovery.includes("startLine,startCol,endLine,endCol"),
+                    && err.message === `Invalid range ${JSON.stringify(ambiguousSlice)}.`
+                    && err.recovery === 'range: "1,1,1,10"',
                 ambiguousSlice,
             );
         }
 
-        // Refusal diagnostics on invalid ranges (including explicit 4-coordinate column recovery on `line:col`)
+        // Refusal diagnostics on invalid ranges (including bare 4-coordinate column recovery on `line:col`)
         assert.throws(
             () => parseTextLineMarker("1:1-2"),
             (err: unknown) => err instanceof PlurnkParseError
-                && /use numeric coordinates or `@hash` line anchors/u.test(err.message)
-                && err.recovery?.includes("startLine,startCol,endLine,endCol") === true,
+                && err.message === 'Invalid range "1:1-2".'
+                && err.recovery === 'range: "1,1,1,10"',
         );
         assert.throws(
             () => parseTextLineMarker("1:1,1:2"),
             (err: unknown) => err instanceof PlurnkParseError
-                && err.recovery?.includes("endCol` exclusive") === true,
+                && err.message === 'Invalid range "1:1,1:2".'
+                && err.recovery === 'range: "1,1,1,10"',
         );
-        const badScopes: Array<[() => unknown, RegExp]> = [
-            [() => parseLineMarker("abc"), /expected numeric coordinates/u],
-            [() => parseRangeMarker("1,+2,+3"), /use numeric coordinates or `@hash` line anchors/u],
-            [() => parseRangeMarker("0, +5"), /requires a positive start/u],
-            [() => parseTextLineMarker("not-a-range"), /use numeric coordinates or `@hash` line anchors/u],
-            [() => parseTextLineMarker("+5,@abcde"), /use numeric coordinates or `@hash` line anchors/u],
+        const badScopes: Array<[() => unknown, RegExp, string]> = [
+            [() => parseLineMarker("abc"), /^Invalid range "abc"\.$/u, 'range: "1,50"'],
+            [() => parseRangeMarker("1,+2,+3"), /^Invalid range "1,\+2,\+3"\.$/u, 'range: "1,50"'],
+            [() => parseRangeMarker("0, +5"), /requires a positive start/u, 'range: "1,50"'],
+            [() => parseTextLineMarker("not-a-range"), /^Invalid range "not-a-range"\.$/u, 'range: "1,50"'],
+            [() => parseTextLineMarker("+5,@abcde"), /^Invalid range "\+5,@abcde"\.$/u, 'range: "1,50"'],
         ];
-        for (const [fn, re] of badScopes) {
-            assert.throws(fn, (err: unknown) => err instanceof PlurnkParseError && re.test(err.message));
+        for (const [fn, re, expectedRec] of badScopes) {
+            assert.throws(fn, (err: unknown) => err instanceof PlurnkParseError && re.test(err.message) && err.recovery === expectedRec);
         }
     });
 });

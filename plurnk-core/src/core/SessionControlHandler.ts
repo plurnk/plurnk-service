@@ -72,7 +72,7 @@ export default class SessionControlHandler {
         if (prompt.trim() === "") {
             return this.#failure("spawn-prompt-empty", 422, `${statement.op} has no prompt text.`, {}, {
                 operation: statement.op,
-                recovery: `Provide a non-empty prompt in \`mcp({ server: "plurnk", tool: "${statement.op.toLowerCase()}", arguments: { text: "..." } })\`.`,
+                recovery: `mcp({ server: "plurnk", tool: ${JSON.stringify(statement.op.toLowerCase())}, aside: "...", arguments: { text: "..." } })`,
                 retryable: false,
             });
         }
@@ -125,7 +125,6 @@ export default class SessionControlHandler {
                     {
                         operation: "fork",
                         session: donorName,
-                        recovery: 'Find existing sessions with `mcp({ server: "plurnk", tool: "find", arguments: { path: "session://*" } })` or omit `from` to branch the current session.',
                         retryable: false,
                     },
                 );
@@ -135,12 +134,12 @@ export default class SessionControlHandler {
                 return this.#failure(
                     "donor-busy",
                     425,
-                    `Donor session '${donorName}' has active work; wait for it to settle before branching from it.`,
+                    `Donor session '${donorName}' has active work.`,
                     {},
                     {
                         operation: "fork",
                         session: donorName,
-                        recovery: 'Yield with `mcp({ server: "plurnk", tool: "wait", arguments: {} })` until the donor session settles, then retry `fork`.',
+                        recovery: 'mcp({ server: "plurnk", tool: "wait", aside: "...", arguments: {} })',
                         retryable: true,
                     },
                 );
@@ -160,7 +159,6 @@ export default class SessionControlHandler {
                     {
                         operation: statement.op,
                         persona: statement.persona,
-                        recovery: 'Find available personas with `mcp({ server: "plurnk", tool: "find", arguments: { path: "persona://*/PERSONA.md" } })` or omit `persona`.',
                         retryable: false,
                     },
                 );
@@ -236,7 +234,7 @@ export default class SessionControlHandler {
                 {
                     operation: statement.op,
                     session: error.sessionName,
-                    recovery: `mcp({ server: "plurnk", tool: "work", arguments: { target: "session://${error.sessionName}", text: "..." } }) or mcp({ server: "plurnk", tool: "send", arguments: { target: "session://${error.sessionName}", text: "..." } }) delivers a message to the live session; fork with a name no session holds.`,
+                    recovery: `mcp({ server: "plurnk", tool: "send", aside: "...", arguments: { target: ${JSON.stringify(`session://${error.sessionName}`)}, text: "..." } })`,
                     retryable: false,
                 },
             );
@@ -270,7 +268,7 @@ export default class SessionControlHandler {
             {
                 operation: "work",
                 session: name,
-                recovery: `mcp({ server: "plurnk", tool: "work", arguments: { target: "session://${name}", text: "..." } }) delivers a message to the existing session, or choose a new session:// name.`,
+                recovery: `mcp({ server: "plurnk", tool: "work", aside: "...", arguments: { target: ${JSON.stringify(`session://${name}`)}, text: "..." } })`,
                 retryable: false,
             },
         );

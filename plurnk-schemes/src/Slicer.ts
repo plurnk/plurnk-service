@@ -96,7 +96,7 @@ export default class Slicer {
     static #rangeFailure(
         detail: string,
         range: RangeExtent,
-        recovery = "Choose a range within the available extent.",
+        recovery?: string,
     ): SchemeResult {
         return Slicer.#failure(
             "range-not-satisfiable",
@@ -106,22 +106,16 @@ export default class Slicer {
             {
                 range,
                 stage: "projection",
-                recovery,
+                ...(recovery === undefined ? {} : { recovery }),
                 retryable: false,
             },
         );
     }
 
-    // A result position outside the page: the recovery states the positions the page holds and
-    // names no other operation ({§diagnostic-observation}).
-    static #pageRecovery(total: number): string {
-        return `Choose positions within 1..${total}.`;
-    }
-
     static #regionFailure(
         detail: string,
         marker: LineMarker,
-        recovery = "Choose a region within the available text.",
+        recovery?: string,
     ): SchemeResult {
         return Slicer.#failure(
             "range-not-satisfiable",
@@ -132,7 +126,7 @@ export default class Slicer {
                 requestedCoordinates: marker.marks,
                 columnKind: "unicodeCodePoints",
                 stage: "projection",
-                recovery,
+                ...(recovery === undefined ? {} : { recovery }),
                 retryable: false,
             },
         );
@@ -189,11 +183,7 @@ export default class Slicer {
         if (marker.marks.length !== 4 || !marker.marks.every(Number.isSafeInteger)) {
             return { error: "An exact text region requires four integer coordinates." };
         }
-        const resolved = Slicer.#exactRegion(content, marker, body, cache);
-        // {§op-shapes} — lines and columns count from 1; a refused region holding a zero
-        // says so as read and is never rebuilt into another region ({§diagnostic-observation}).
-        if (!("error" in resolved) || !marker.marks.includes(0)) return resolved;
-        return { error: resolved.error, recovery: "Lines and columns count from 1." };
+        return Slicer.#exactRegion(content, marker, body, cache);
     }
 
     static #exactRegion(
@@ -234,7 +224,6 @@ export default class Slicer {
         if (end < start) {
             return {
                 error: `Exact region ${startLine},${startColumn},${endLine},${rawEndColumn} ends before it starts.`,
-                recovery: 'An exact region names its earlier position first: "SL,SC,EL,EC".',
             };
         }
         return { start, end, body, startLine, endLine: resolvedEndLine };
@@ -386,17 +375,9 @@ export default class Slicer {
         };
     }
 
-    // {§slicer-text-algebra} A two-coordinate range never starts at 0. The refusal says so in the
-    // range's unit; a line range's recovery shows the working line forms, never a range rebuilt
-    // from the refused one ({§diagnostic-observation}).
+    // {§slicer-text-algebra} A two-coordinate range never starts at 0 ({§diagnostic-observation}).
     static #zeroStart(last: number, unit: RangeUnit): ScopeError {
-        if (unit !== "line") {
-            return { error: `Range "0,${last}" starts at 0; ${unit} positions are numbered from 1.` };
-        }
-        return {
-            error: `Range "0,${last}" starts at 0, which is not a line; lines are numbered from 1 and 0 is only the "0" prepend position.`,
-            recovery: '"L,M" selects lines L through M; "0" prepends and "-1" appends without replacing anything.',
-        };
+        return { error: `Range "0,${last}" starts at 0; ${unit} positions start at 1.` };
     }
 
     static #normalize(marker: LineMarker, totalLines: number, unit: RangeUnit, projection = false): NormalizedMarker | ScopeError {
@@ -418,20 +399,21 @@ export default class Slicer {
             if (first === 0) return { kind: "before-first", start: 0, end: 0 };
             if (first === -1) return { kind: "after-last", start: totalLines, end: totalLines };
             if (first > 0 && first <= totalLines) return { kind: "range", start: first, end: first };
+            if (projection && first < -1) {
+                return {
+                    error: `Negative single position "${first}" is invalid; use "${first},-1" or "${first},${first}".`,
+                };
+            }
             return {
                 error: totalLines === 0
                     ? `${Noun} ${first} cannot select from empty content.`
                     : `${Noun} ${first} is outside the available ${noun} range 1..${totalLines}.`,
-                ...(projection && first < -1
-                    ? { recovery: `Use "-K,-1" for the last K ${noun}s, or "-K,-K" for one end-relative ${noun}.` }
-                    : {}),
             };
         }
         if (first === 0) return Slicer.#zeroStart(last, unit);
         if (projection && first >= 1 && last < -1) {
             return {
-                error: `Range "${first},${last}" mixes positive start ${first} with negative end ${last}.`,
-                recovery: 'Use "N,M" for inclusive positions, "N,-1" through the end, or "-K,-M" for end-relative positions.',
+                error: `Range "${first},${last}" mixes positive start ${first} with negative end ${last} (only -1 is valid with a positive start).`,
             };
         }
         // Whole-content `<1,-1>` (and a projection tail range `<-K,-1>` with `-K <= -1`) is valid
@@ -460,11 +442,11 @@ export default class Slicer {
         let m = last;
         if (m === -1 || m > totalLines) m = totalLines;
         // {§op-shapes} — on mutation, -1 is the only position counted from the end.
-        if (n < -1 && last === -1) {
-            return {
-                error: `Range start ${first} is outside the available ${noun} range 1..${totalLines}.`,
-                recovery: `-1 is the only position counted from the end; ${noun}s run 1..${totalLines}.`,
-            };
+        if (!projection && n < 1) {
+            return { error: `Start ${noun} ${first} is invalid on edit (valid: 1..${totalLines}).` };
+        }
+        if (!projection && m < 1) {
+            return { error: `End ${noun} ${last} is invalid on edit (valid: 1..${totalLines} or -1).` };
         }
         if (n < 1 || n > totalLines) return { error: `Range start ${first} is outside the available ${noun} range 1..${totalLines}.` };
         if (m < 1) return { error: `Range end ${last} is outside the available ${noun} range 1..${totalLines}.` };
@@ -577,7 +559,7 @@ export default class Slicer {
                 {
                     requestedPositions: marker.marks,
                     stage: "projection",
-                    recovery: 'Use "N" or "N,M" to select results.',
+                    recovery: 'range: "1,10"',
                     retryable: false,
                 },
             );
@@ -607,11 +589,10 @@ export default class Slicer {
                 };
             }
             return Slicer.#rangeFailure(
-                `Result ${first} is out of range; available positions are 1..${total}; this scope pages ${extent.unit} items.`,
-                extent,
                 first < -1
-                    ? 'Use "-K,-1" for the last K items, or "-K,-K" for one end-relative item.'
-                    : Slicer.#pageRecovery(total),
+                    ? `Negative single position "${first}" is invalid; use "${first},-1" or "${first},${first}".`
+                    : `${extent.unit} position ${first} is out of range (1..${total}).`,
+                extent,
             );
         }
         if (first === 0) {
@@ -620,9 +601,8 @@ export default class Slicer {
         }
         if (first >= 1 && last < -1) {
             return Slicer.#rangeFailure(
-                `Result range "${first},${last}" mixes positive start ${first} with negative end ${last}.`,
+                `Range "${first},${last}" mixes positive start ${first} with negative end ${last} (only -1 is valid with a positive start).`,
                 extent,
-                'Use "N,M" for inclusive positions, "N,-1" through the end, or "-K,-M" for end-relative positions.',
             );
         }
         if (total === 0) {
@@ -632,7 +612,7 @@ export default class Slicer {
                 return { status: 200, items: [], range: Slicer.#projectedExtent(extent, null, null) };
             }
             return Slicer.#rangeFailure(
-                `Result range ${first},${last} is inverted; a range runs from a lower position to a higher one.`,
+                `Range "${first},${last}" is inverted (${first} > ${last}).`,
                 extent,
             );
         }
@@ -645,9 +625,8 @@ export default class Slicer {
         const m = last < 0 ? total + 1 + last : Math.min(last, total);
         const n = first < 0 ? Math.max(1, total + 1 + first) : first;
         if (n < 1 || n > total) return Slicer.#rangeFailure(
-            `Result range start ${first} is out of range; available positions are 1..${total}; this scope pages ${extent.unit} items.`,
+            `${extent.unit} position ${first} is out of range (1..${total}).`,
             extent,
-            Slicer.#pageRecovery(total),
         );
         if (m < 1) return Slicer.#rangeFailure(
             `Result range end ${last} is out of range; available positions are 1..${total}.`,
@@ -730,7 +709,6 @@ export default class Slicer {
                 {
                     stage: "mutation",
                     editCount: replacements.length,
-                    recovery: "Submit the whole-resource replacement by itself.",
                     retryable: false,
                 },
             );
@@ -836,12 +814,10 @@ export default class Slicer {
         }
         if (conflicts.length > 0) {
             const clean = live.flatMap((r, index) => conflicted.has(index) ? [] : [r.marker.marks]);
-            const shared = conflicts.filter((c) => c.relation === "shared endpoint");
-            const guidance = shared.map((c) => `\`"SL,EL"\` is inclusive: line ${c.line} (${JSON.stringify(c.text)}) is claimed by both "${c.regions[0].join(",")}" and "${c.regions[1].join(",")}" and neither body reproduces it.`);
             return Slicer.#failure(
                 "overlapping-edits",
                 409,
-                "Two edit regions overlap.",
+                `${conflicts.length} edit region pair${conflicts.length === 1 ? "" : "s"} overlap (${[...new Set(conflicts.map((c) => c.relation))].join(", ")}); 0 of ${replacements.length} applied.`,
                 {},
                 {
                     stage: "mutation",
@@ -850,7 +826,6 @@ export default class Slicer {
                     cleanRegions: clean,
                     editCount: replacements.length,
                     applied: 0,
-                    recovery: `${conflicts.length} conflicting pair${conflicts.length === 1 ? "" : "s"} (${[...new Set(conflicts.map((c) => c.relation))].join(", ")}); ${clean.length} of ${replacements.length} regions are clean; 0 of ${replacements.length} were applied. ${guidance.length > 0 ? guidance.join(" ") : "Submit non-overlapping edit regions."}`,
                     retryable: false,
                 },
             );

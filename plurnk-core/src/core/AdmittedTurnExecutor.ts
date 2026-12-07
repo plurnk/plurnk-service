@@ -183,8 +183,8 @@ export default class AdmittedTurnExecutor {
         };
         const emptyTurnRecovery = (hasUnresolvedMessages: boolean): string =>
             hasUnresolvedMessages
-                ? 'Call `mcp` with `{"server":"plurnk","tool":"done","arguments":{"text":"..."}}` to resolve an Open Message, or perform another `mcp` tool call.'
-                : 'Call `mcp` with `{"server":...,"tool":...,"arguments":{...}}`.';
+                ? 'mcp({ server: "plurnk", tool: "done", aside: "...", arguments: { text: "..." } })'
+                : 'mcp({ server: "plurnk", tool: "<tool>", aside: "...", arguments: {} })';
         const waits: DispositionStatement[] = [];
         const pendingEngineErrors: EngineProblemKind[] = [];
         let realCommands = 0;

@@ -708,7 +708,7 @@ export default class WorkspacePlaces {
                         "persona-not-found",
                         404,
                         `Persona '${personaName}' does not exist or is disabled in workspace ${workspaceId}.`,
-                        { workspaceId, persona: personaName, recovery: "Select an active workspace persona or omit `persona`.", retryable: false },
+                        { workspaceId, persona: personaName, retryable: false },
                     );
                 }
             }
@@ -763,7 +763,7 @@ export default class WorkspacePlaces {
                 "persona-not-found",
                 404,
                 `Persona '${personaName}' does not exist or is disabled in workspace ${workspaceId}.`,
-                { workspaceId, sessionId, persona: personaName, recovery: "Select an active workspace persona or set `persona: null`.", retryable: false },
+                { workspaceId, sessionId, persona: personaName, retryable: false },
             );
         }
         await this.#db.session_persona_update.get({ workspace_id: workspaceId, id: sessionId, persona: matched.name });
@@ -790,7 +790,7 @@ export default class WorkspacePlaces {
             "name-conflict",
             409,
             `Session name '${name}' is already in use in workspace ${workspaceId}${taken === undefined ? "" : ` by a ${taken.origin} session`}.`,
-            { workspaceId, name, ...(taken === undefined ? {} : { actualOrigin: taken.origin }), recovery: "Choose another session name.", retryable: false },
+            { workspaceId, name, ...(taken === undefined ? {} : { actualOrigin: taken.origin }), retryable: false },
         );
     }
 

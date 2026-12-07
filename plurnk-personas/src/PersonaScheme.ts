@@ -128,7 +128,7 @@ export class PersonaScheme implements ResourceTreeSource {
                 "One edit sets one persona definition, whole.",
                 {},
                 {
-                    recovery: "mcp({ server: \"plurnk\", tool: \"edit\", arguments: { path: \"persona://<name>/PERSONA.md\", text: \"...\" } }) with the complete persona Markdown or JSON definition.",
+                    recovery: 'mcp({ server: "plurnk", tool: "edit", aside: "...", arguments: { path: "persona://<name>/PERSONA.md", text: "..." } })',
                     retryable: false,
                 },
             );

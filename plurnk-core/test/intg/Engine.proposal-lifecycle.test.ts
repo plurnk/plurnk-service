@@ -481,7 +481,7 @@ test("{§operation-results} proposal: resolveProposal for unknown id throws", ()
                 assert.ok(error instanceof OperationFailureError);
                 assert.equal(error.result.problem.type, "https://problems.plurnk.xyz/proposal/resolution/proposal-not-pending");
                 assert.equal(error.result.problem.logEntryId, 99999);
-                assert.equal(error.result.problem.recovery, "Refresh pending proposals before resolving one."); // {§operation-results}
+                assert.equal(error.result.problem.recovery, undefined); // {§operation-results}
                 return true;
             });
         } finally { await db.close(); }
@@ -1163,7 +1163,7 @@ test("{§membership-auto-add} {§fs-namespace} sibling repository node_modules a
     assert.match(String(readScheme.content), /--otm: green/u);
     assert.equal(await h.member(`${schemesKey}/green.css`), true);
 
-    // Reading the directory itself reports path-is-directory, and a missing file reports standard FILE_MISS_RECOVERY.
+    // Reading the directory itself reports path-is-directory, and a missing file reports entry-not-found.
     const readDir = await h.model(`await plurnk.read(${JSON.stringify({ path: schemesKey })});`) as { status: number; problem?: { type?: string } };
     assert.equal(readDir.status, 404);
     assert.match(readDir.problem?.type ?? "", /\/path-is-directory$/u);
@@ -1171,15 +1171,16 @@ test("{§membership-auto-add} {§fs-namespace} sibling repository node_modules a
     const readMissing = await h.model(`await plurnk.read(${JSON.stringify({ path: `${schemesKey}/missing.css` })});`) as { status: number; problem?: { type?: string; recovery?: string } };
     assert.equal(readMissing.status, 404);
     assert.match(readMissing.problem?.type ?? "", /\/entry-not-found$/u);
-    assert.doesNotMatch(String(readMissing.problem?.recovery), /namespace scope/u);
+    assert.equal(readMissing.problem?.recovery, undefined);
 });
 
 test("{§membership-auto-add} knob off: today's contract holds unchanged", { timeout: 60_000 }, async (t) => {
     const h = await harness(t, { PLURNK_MEMBERS_AUTO_ADD: "0" });
-    const read = await h.model("await plurnk.read({\"path\":\"loose.md\"});") as { status: number; problem?: { type?: string; recovery?: string } };
+    const read = await h.model("await plurnk.read({\"path\":\"loose.md\"});") as { status: number; problem?: { type?: string; detail?: string; recovery?: string } };
     assert.equal(read.status, 404);
     assert.match(read.problem?.type ?? "", /entry-not-member$/u);
-    assert.equal(read.problem?.recovery, "Admit it with `mcp({ server: \"plurnk\", tool: \"members\", arguments: { path: \"<path>\" } })`.");
+    assert.equal(read.problem?.detail, "'loose.md' is not a member of this workspace.");
+    assert.equal(read.problem?.recovery, 'mcp({ server: "plurnk", tool: "members", aside: "...", arguments: { path: "loose.md" } })');
     const listed = await h.model("await plurnk.find({\"path\":\"*\"});") as { status: number; results?: unknown };
     assert.doesNotMatch(h.paths(listed), /loose\.md/u, "members only");
     const matched = await h.model("await plurnk.find({\"path\":\"*.md\",\"pattern\":\"loose\"});") as { status: number; results?: unknown };

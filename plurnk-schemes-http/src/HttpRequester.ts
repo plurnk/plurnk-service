@@ -73,7 +73,6 @@ export default class HttpRequester {
                 {
                     requestedChannel: publishedChannel,
                     availableChannels,
-                    recovery: `Use one of the available channels: ${availableChannels.map((channel) => `#${channel}`).join(", ")}.`,
                     retryable: false,
                 },
             );

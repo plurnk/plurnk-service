@@ -59,7 +59,6 @@ export class EditCollision {
             fields,
             {
                 target,
-                recovery: "read the target again before selecting current coordinates.",
                 retryable: false,
                 ...extensions,
             },

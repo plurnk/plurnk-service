@@ -107,11 +107,16 @@ for (const [index, item] of cases.entries()) {
         const statements = heading.items.flatMap((entry) => entry.kind === "statement" ? [entry.statement] : []);
         const errors = heading.items.flatMap((entry) => entry.kind === "error" ? [entry.error] : []);
         if (failure) {
-            assert.throws(() => parsePath(target), (error) => error instanceof PlurnkParseError && error.message === "invalid URI in path");
+            assert.throws(
+                () => parsePath(target),
+                (error) => error instanceof PlurnkParseError
+                    && /^Invalid URI ".*" in `path`\.$/u.test(error.message)
+                    && error.recovery === 'path: "path/to/file"',
+            );
             assert.deepEqual(statements, []);
             assert.equal(errors.length, 1);
             assert.equal(errors[0].source, "visitor");
-            assert.equal(errors[0].message, "invalid URI in path");
+            assert.match(errors[0].message, /^Invalid URI ".*" in `path`\.$/u);
             return;
         }
         const expected = {

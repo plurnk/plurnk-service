@@ -6,7 +6,7 @@ const JSONPATH = new JSONPathEnvironment();
 
 // {§matcher-prefix-claims}: `&symbol`, `&<symbol` (references to), `&>symbol` (definitions of dependencies).
 const GRAPH_MATCHER = /^&[<>]?[^&\s]+$/;
-const REGEX_FORM = "A pattern is a regex written `/pattern/flags`, flags optional, such as `/timeout/i`; escape a literal `/` as `\\/`.";
+const REGEX_FORM = 'pattern: "/needle/i"';
 
 // The index of the slash that closes a `/pattern/` regex, or -1: escapes and character classes hold slashes.
 const regexClose = (raw: string): number => {
@@ -469,8 +469,7 @@ export const parseMatcher = (body: string, op = "read", _pos: Position = { line:
         if (isSedRange(raw)) return unreadable(raw,
             "Regex matcher contains a range suffix after its closing `/`.", REGEX_FORM);
         if (regex.reason === "trailing") {
-            return unreadable(raw, "Regex matcher has trailing text after `/pattern/flags`.",
-                "Write only `/pattern/flags` in the matcher; flags are optional.");
+            return unreadable(raw, "Regex matcher has trailing text after `/pattern/flags`.", REGEX_FORM);
         }
         if (regex.reason === "invalid") {
             const glob = readGlobRegex(regex.pattern, regex.flags);
@@ -494,16 +493,12 @@ export const parseMatcher = (body: string, op = "read", _pos: Position = { line:
                 }
             }
         }
-        const slashRecovery = regex.reason === "invalid"
-            && regex.detail.includes("Invalid flags supplied")
-            ? " - use only ECMAScript flags after the closing `/`"
-            : "";
         const excerpt = raw.length > 80 ? `${raw.slice(0, 80)}…` : raw;
         return unreadable(raw,
             regex.reason === "empty"
-                ? "`/` opens a regex matcher but no pattern follows it; write `/pattern/flags`, flags optional."
-                : `pattern leads with \`/\` but is not a valid \`/pattern/flags\` regex - ${regex.detail}${slashRecovery}: \`${excerpt}\``,
-            regex.reason === "empty" ? "Write `/pattern/flags`, flags optional, such as `/timeout/i`." : REGEX_FORM);
+                ? "`/` opens a regex matcher with no pattern."
+                : `Invalid regex matcher (${regex.detail}): \`${excerpt}\`.`,
+            REGEX_FORM);
     }
     if (raw.startsWith("$")) {
         try { JSONPATH.compile(raw); }
@@ -526,8 +521,8 @@ export const parseMatcher = (body: string, op = "read", _pos: Position = { line:
             "$1",
         );
         if (!GRAPH_MATCHER.test(declNormalized)) {
-            return unreadable(raw, "Malformed graph matcher; expected `&symbol`, `&<symbol`, or `&>symbol`.",
-                "Write `&symbol` for a symbol, `&<symbol` for what calls it, or `&>symbol` for what it calls.");
+            const trimmed = raw.trim();
+            return unreadable(raw, `Malformed graph matcher ${JSON.stringify(trimmed)}.`, 'pattern: "&symbol"');
         }
         return { dialect: "graph", raw: declNormalized };
     }

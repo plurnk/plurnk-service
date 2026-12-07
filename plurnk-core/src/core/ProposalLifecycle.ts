@@ -89,35 +89,14 @@ const abortOutcome = (reason: unknown): string =>
 
 // {§proposal} — the settlements nobody was present to explain; an outcome token
 // alone ("no_review_channel") names a condition the reader cannot act on.
-const HARNESS_SETTLEMENTS: Readonly<Record<string, { readonly condition: string; readonly recovery: string }>> = {
-    no_review_channel: {
-        condition: "this session's owner does not implement proposal review",
-        recovery: "Attach a review-capable owner or configure server approval.",
-    },
-    host_effect_burst_exceeded: {
-        condition: "automatic host-effect approval is suspended after a burst of host operations and this session's owner does not implement proposal review",
-        recovery: "Attach a review-capable owner to review pending host operations, or wait for the burst lockout to reset.",
-    },
-    timeout: {
-        condition: "no answer arrived before the operator's proposal deadline",
-        recovery: "Answer the proposal, or give the loop a longer proposal deadline.",
-    },
-    daemon_stopping: {
-        condition: "the daemon stopped while this proposal was still waiting for an answer",
-        recovery: "Run the operation again once the daemon is running.",
-    },
-    loop_timeout: {
-        condition: "the loop reached its deadline while this proposal was waiting for an answer",
-        recovery: "Answer proposals before the loop's deadline, or give the loop a longer one.",
-    },
-    loop_forceful_termination: {
-        condition: "the loop was terminated while this proposal was waiting for an answer",
-        recovery: "Run the operation again in a loop that is not being terminated.",
-    },
-    loop_cancelled: {
-        condition: "the loop was cancelled while this proposal was waiting for an answer",
-        recovery: "Run the operation again in a loop that is not being cancelled.",
-    },
+const HARNESS_SETTLEMENTS: Readonly<Record<string, string>> = {
+    no_review_channel: "this session's owner does not implement proposal review",
+    host_effect_burst_exceeded: "automatic host-effect approval is suspended after a burst of host operations and this session's owner does not implement proposal review",
+    timeout: "no answer arrived before the operator's proposal deadline",
+    daemon_stopping: "the daemon stopped while this proposal was still waiting for an answer",
+    loop_timeout: "the loop reached its deadline while this proposal was waiting for an answer",
+    loop_forceful_termination: "the loop was terminated while this proposal was waiting for an answer",
+    loop_cancelled: "the loop was cancelled while this proposal was waiting for an answer",
 };
 
 export interface ProposalSettlement {
@@ -286,7 +265,6 @@ export default class ProposalLifecycle {
                 {
                     logEntryId,
                     stage: "proposal-resolution",
-                    recovery: "Refresh pending proposals before resolving one.",
                     retryable: false,
                 },
             ));
@@ -1235,13 +1213,12 @@ export default class ProposalLifecycle {
             const settled = outcome === null ? undefined : HARNESS_SETTLEMENTS[outcome];
             const detail = settled === undefined
                 ? `The proposal was ${action}${outcome === null ? "." : ` (${outcome}).`}`
-                : `The proposal was ${action}: ${settled.condition}.`;
+                : `The proposal was ${action}: ${settled}.`;
             result = Results.failure("proposal", code, status, detail, {
                 ...(outcome !== null ? { outcome } : {}),
             }, {
                 stage: "proposal-settlement",
                 retryable: false,
-                ...(settled === undefined ? {} : { recovery: settled.recovery }),
             });
         }
         const coordinate = await this.#db.engine_log_entry_coordinate.get<{

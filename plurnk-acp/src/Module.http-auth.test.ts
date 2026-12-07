@@ -10,6 +10,7 @@ import {
 } from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import { createWebSocketStream } from "@agentclientprotocol/sdk/experimental/ws-client";
 import { createHttpStream } from "@agentclientprotocol/sdk/experimental/http-client";
+import { isRecord } from "@plurnk/plurnk-contracts";
 import SessionTranslator from "./SessionTranslator.ts";
 import {
     WsConstructor,
@@ -226,7 +227,7 @@ describe("{§acp-http-authorization} plurnk-acp HTTP & auth", { concurrency: tru
                                 prompt: [{ type: "text", text: "Spoofed actor" }],
                                 _meta: { plurnk: { messageId: "msg-scout-spoof", actor: "hazool17" } },
                             }),
-                        /actor-not-authorized/u,
+                        (err: unknown) => isRecord(err) && isRecord(err.data) && String(err.data.type).endsWith("/actor-not-authorized"),
                     );
                     await assert.rejects(
                         () =>
@@ -235,7 +236,7 @@ describe("{§acp-http-authorization} plurnk-acp HTTP & auth", { concurrency: tru
                                 prompt: [{ type: "text", text: "Invalid actor" }],
                                 _meta: { plurnk: { messageId: "msg-scout-bad", actor: "session://worker" } },
                             }),
-                        /actor-invalid/u,
+                        (err: unknown) => isRecord(err) && isRecord(err.data) && String(err.data.type).endsWith("/actor-invalid"),
                     );
 
                     // op.exec enforces OIDC subject authority on plurnk.send({ actor }) and attributes calls to acp://<subject>
@@ -522,14 +523,14 @@ describe("{§acp-http-authorization} plurnk-acp HTTP & auth", { concurrency: tru
                         ctx.request(methods.agent.session.list, {
                             _meta: { plurnk: { workspaceId: 0 } },
                         }),
-                    /overview-invalid/,
+                    (err: unknown) => isRecord(err) && isRecord(err.data) && String(err.data.type).endsWith("/overview-invalid"),
                 );
                 await assert.rejects(
                     () =>
                         ctx.request(methods.agent.session.list, {
                             _meta: { plurnk: { limit: -1 } },
                         }),
-                    /overview-invalid/,
+                    (err: unknown) => isRecord(err) && isRecord(err.data) && String(err.data.type).endsWith("/overview-invalid"),
                 );
 
                 // Unknown workspaceId returns 404 workspace-not-found
@@ -538,7 +539,7 @@ describe("{§acp-http-authorization} plurnk-acp HTTP & auth", { concurrency: tru
                         ctx.request(methods.agent.session.list, {
                             _meta: { plurnk: { workspaceId: 999 } },
                         }),
-                    /workspace-not-found/,
+                    (err: unknown) => isRecord(err) && isRecord(err.data) && String(err.data.type).endsWith("/workspace-not-found"),
                 );
 
                 // Scoped session/list returns workspace sessions + top-level workspaces + cross-workspace recent feed

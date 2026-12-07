@@ -745,7 +745,8 @@ export const dispatchBuiltinAction = async (args: {
             .filter((i): i is Extract<typeof i, { kind: "statement" }> => i.kind === "statement")
             .map((i) => i.statement);
         if (parseErrors.length > 0 || statements.length === 0) {
-            const detail = parseErrors[0]?.error.message ?? PlurnkParser.NO_VALID_EXPRESSION;
+            const firstErr = parseErrors[0]?.error;
+            const detail = firstErr?.message ?? PlurnkParser.NO_VALID_EXPRESSION;
             return {
                 handled: true,
                 result: {
@@ -757,6 +758,7 @@ export const dispatchBuiltinAction = async (args: {
                                 title: "Statement parse failed",
                                 status: 400,
                                 detail,
+                                ...(firstErr?.recovery !== undefined ? { recovery: firstErr.recovery } : {}),
                             },
                         }),
                     ],

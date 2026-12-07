@@ -57,8 +57,8 @@ test("{§log-kill-scope} LogVisibility rejects character regions but treats abse
             ok: false,
             status: 400,
             code: "curation-scope-invalid",
-            detail: "Log-body scopes require one line or an inclusive two-line range; received 4 coordinates.",
-            recovery: "Trim one line with range \"L\" or lines L through M with range \"L,M\"; mcp({ server: \"plurnk\", tool: \"kill\", arguments: { path: \"log:///1/1/1\" } }) with no range retires the whole row.",
+            detail: "Log-body ranges require one line or an inclusive two-line range; received 4 coordinates.",
+            recovery: 'mcp({ server: "plurnk", tool: "kill", aside: "...", arguments: { path: "log:///1/1/1", range: "1,10" } })',
         },
     );
     assert.deepEqual(
@@ -71,43 +71,44 @@ test("{§log-kill-scope} LogVisibility rejects character regions but treats abse
             ok: false,
             status: 400,
             code: "curation-scope-invalid",
-            detail: "Range <3,2> runs backward; a range names its first line first.",
-            recovery: "Trim one line with range \"L\" or lines L through M with range \"L,M\"; mcp({ server: \"plurnk\", tool: \"kill\", arguments: { path: \"log:///1/1/1\" } }) with no range retires the whole row.",
+            detail: 'Range "3,2" is inverted (3 > 2).',
+            recovery: 'mcp({ server: "plurnk", tool: "kill", aside: "...", arguments: { path: "log:///1/1/1", range: "1,10" } })',
         },
     );
 });
 
-// {§log-kill-scope} {§diagnostic-observation} — every refusal ends in the same forms; the written scope is never rebuilt.
-test("{§log-kill-scope} {§slicer-text-algebra}: a zero or backward log-body scope is refused with the forms that work on the row", () => {
+// {§log-kill-scope} {§diagnostic-observation} — every refusal ends in the same working form; the written range is never rebuilt.
+test("{§log-kill-scope} {§slicer-text-algebra}: a zero or backward log-body range is refused with the working form on the row", () => {
     const refusal = (marks: [number] | [number, number], content = "a\nb\nc") => LogVisibility.resolveScope({ marks }, "log:///1/9/2/read", content);
+    const recovery = 'mcp({ server: "plurnk", tool: "kill", aside: "...", arguments: { path: "log:///1/9/2/read", range: "1,10" } })';
     assert.deepEqual(refusal([0, -1]), {
         ok: false,
         status: 416,
         code: "range-not-satisfiable",
-        detail: "Range <0,-1> starts at 0, which is not a line; lines are numbered from 1.",
-        recovery: "Trim one line with range \"L\" or lines L through M with range \"L,M\"; mcp({ server: \"plurnk\", tool: \"kill\", arguments: { path: \"log:///1/9/2/read\" } }) with no range retires the whole row.",
+        detail: 'Range "0,-1" starts at 0; line numbers start at 1.',
+        recovery,
     });
     assert.deepEqual(refusal([0, -1], ""), refusal([0, -1]), "an empty body is refused by the same rule, never clamped");
     assert.deepEqual(refusal([0, 17]), {
         ok: false,
         status: 416,
         code: "range-not-satisfiable",
-        detail: "Range <0,17> starts at 0, which is not a line; lines are numbered from 1.",
-        recovery: "Trim one line with range \"L\" or lines L through M with range \"L,M\"; mcp({ server: \"plurnk\", tool: \"kill\", arguments: { path: \"log:///1/9/2/read\" } }) with no range retires the whole row.",
+        detail: 'Range "0,17" starts at 0; line numbers start at 1.',
+        recovery,
     });
     assert.deepEqual(refusal([0]), {
         ok: false,
         status: 400,
         code: "curation-scope-invalid",
-        detail: "<0> is not a line of a log body; lines are numbered from 1.",
-        recovery: "Trim one line with range \"L\" or lines L through M with range \"L,M\"; mcp({ server: \"plurnk\", tool: \"kill\", arguments: { path: \"log:///1/9/2/read\" } }) with no range retires the whole row.",
+        detail: 'Range "0" starts at 0; line numbers start at 1.',
+        recovery,
     });
     assert.deepEqual(refusal([2, 0]), {
         ok: false,
         status: 400,
         code: "curation-scope-invalid",
-        detail: "Range <2,0> ends at 0, which is not a line; a range ends at a line from 1, or at -1 for the last line.",
-        recovery: "Trim one line with range \"L\" or lines L through M with range \"L,M\"; mcp({ server: \"plurnk\", tool: \"kill\", arguments: { path: \"log:///1/9/2/read\" } }) with no range retires the whole row.",
+        detail: 'Range "2,0" ends at 0 (must be >= 1 or -1).',
+        recovery,
     });
     for (const [marks, range] of [[[1, -1], [1, -1]], [[1], [1, 1]], [[2, 3], [2, 3]]] as const) {
         assert.deepEqual(LogVisibility.resolveScope({ marks: [...marks] }, "log:///1/9/2/read", "a\nb\nc"), { ok: true, range: [...range] }, "the forms the recoveries name work");

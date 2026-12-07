@@ -436,7 +436,8 @@ test("{§operator-config} workspace.create rejects malformed ceiling config — 
             const scopeProblem = rpcProblem(badScope);
             assert.equal(scopeProblem.type, "https://problems.plurnk.xyz/daemon/config/config-value-invalid");
             assert.equal(scopeProblem.key, "PLURNK_SERVICE_FILE_CREATE_SCOPE");
-            assert.match(scopeProblem.recovery ?? "", /none, root, namespace/);
+            assert.match(scopeProblem.detail, /none, root, namespace/);
+            assert.equal(scopeProblem.recovery, undefined);
         } finally { ws.close(); }
     });
 });

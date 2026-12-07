@@ -7,7 +7,7 @@ import {
 } from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import { createHttpStream } from "@agentclientprotocol/sdk/experimental/http-client";
 import { createWebSocketStream } from "@agentclientprotocol/sdk/experimental/ws-client";
-import { Validator } from "@plurnk/plurnk-contracts";
+import { Validator, isRecord } from "@plurnk/plurnk-contracts";
 import Module from "./Module.ts";
 import type { AcpPlusState, ActionOutcome } from "./client.ts";
 import {
@@ -82,7 +82,7 @@ describe("{§acp-daemon-client} plurnk-acp Module", { concurrency: true }, () =>
                             sessionId: "01#alice",
                             cwd: "/workspace/alpha",
                         }),
-                    /session-address-invalid/,
+                    (err: unknown) => isRecord(err) && isRecord(err.data) && String(err.data.type).endsWith("/session-address-invalid"),
                 );
 
                 await assert.rejects(
@@ -91,7 +91,7 @@ describe("{§acp-daemon-client} plurnk-acp Module", { concurrency: true }, () =>
                             sessionId: "1#nonexistent",
                             cwd: "/workspace/alpha",
                         }),
-                    /session-not-found/,
+                    (err: unknown) => isRecord(err) && isRecord(err.data) && String(err.data.type).endsWith("/session-not-found"),
                 );
 
                 const forked = await ctx.request(methods.agent.session.fork, {
@@ -175,7 +175,7 @@ describe("{§acp-daemon-client} plurnk-acp Module", { concurrency: true }, () =>
                                 sessionId: session.sessionId,
                                 prompt: [{ type: "text", text: "   " }],
                             }),
-                        /user-message-text-required/,
+                        (err: unknown) => isRecord(err) && err.message === "Prompt must contain non-empty text." && isRecord(err.data) && String(err.data.type).endsWith("/user-message-text-required"),
                     );
 
                     const promptRes = await ctx.request(methods.agent.session.prompt, {
@@ -195,7 +195,7 @@ describe("{§acp-daemon-client} plurnk-acp Module", { concurrency: true }, () =>
                                 prompt: [{ type: "text", text: "Different text" }],
                                 _meta: { plurnk: { messageId: "msg-100" } },
                             }),
-                        /message-address-reused/,
+                        (err: unknown) => isRecord(err) && isRecord(err.data) && String(err.data.type).endsWith("/message-address-reused"),
                     );
 
                     let capturedRunLoop: Parameters<typeof h.port.runLoop>[0] | undefined;
@@ -1296,7 +1296,7 @@ describe("{§acp-daemon-client} plurnk-acp Module", { concurrency: true }, () =>
                                 prompt: [{ type: "text", text: "Bad actor" }],
                                 _meta: { plurnk: { actor: badActor } },
                             }),
-                        /actor-invalid/u,
+                        (err: unknown) => isRecord(err) && isRecord(err.data) && String(err.data.type).endsWith("/actor-invalid"),
                     );
                 }
                 await assert.rejects(
@@ -1306,7 +1306,7 @@ describe("{§acp-daemon-client} plurnk-acp Module", { concurrency: true }, () =>
                             prompt: [{ type: "text", text: "Non-string actor" }],
                             _meta: { plurnk: { actor: 42 } },
                         }),
-                    /actor-invalid/u,
+                    (err: unknown) => isRecord(err) && isRecord(err.data) && String(err.data.type).endsWith("/actor-invalid"),
                 );
                 const badExec = await conn.request<{ results: Array<{ status: number; problem?: { type?: string } }> }>(
                     "_plurnk/action",

@@ -205,9 +205,6 @@ export default class SkillsFunctionality implements FunctionalityAdapter<never, 
                 {
                     kind,
                     allowedSources: [...policy.workspaceSources],
-                    recovery: policy.workspaceSources.length === 0
-                        ? "Ask the operator to configure this skill."
-                        : `Use an admitted skill source kind (${policy.workspaceSources.join(", ")}).`,
                     retryable: false,
                 },
             );
@@ -239,7 +236,7 @@ export default class SkillsFunctionality implements FunctionalityAdapter<never, 
                         "skill-source-forbidden",
                         403,
                         "Local skill source is outside the workspace project root.",
-                        { kind, recovery: "Use a skill folder or SKILL.md inside this workspace's project root.", retryable: false },
+                        { kind, retryable: false },
                     );
                 }
                 const resolved = resolve(paths.projectRoot, source);
@@ -248,7 +245,7 @@ export default class SkillsFunctionality implements FunctionalityAdapter<never, 
                         "skill-source-forbidden",
                         403,
                         "Local skill source is outside the workspace project root.",
-                        { kind, recovery: "Use a skill folder or SKILL.md inside this workspace's project root.", retryable: false },
+                        { kind, retryable: false },
                     );
                 }
                 if (!(await isWithinDirectory(paths.projectRoot, resolved))) {
@@ -256,7 +253,7 @@ export default class SkillsFunctionality implements FunctionalityAdapter<never, 
                         "skill-source-forbidden",
                         403,
                         "Local skill source is outside the workspace project root.",
-                        { kind, recovery: "Use a skill folder or SKILL.md inside this workspace's project root.", retryable: false },
+                        { kind, retryable: false },
                     );
                 }
             }
@@ -269,7 +266,7 @@ export default class SkillsFunctionality implements FunctionalityAdapter<never, 
             throw actionError(
                 "skill-source-forbidden",
                 403,
-                "Local archive skill sources are disabled under confined operator policy; unpack the skill folder inside the workspace project root.",
+                "Local archive skill sources are disabled under confined operator policy.",
                 { kind: "local", retryable: false },
             );
         }

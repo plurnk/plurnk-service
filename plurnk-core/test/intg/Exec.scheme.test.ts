@@ -246,9 +246,8 @@ test("{§exec-target-routing} a target that is neither a directory nor a script 
         assert.equal(result.status, 400, "refused, never spawned as `sh curl`");
         const rendered = JSON.stringify(result);
         assert.match(rendered, /target-not-found/);
-        assert.match(rendered, /The sh program does not resolve as a script or a registered tool for this executor\./);
-        assert.doesNotMatch((result.problem as { detail?: string } | undefined)?.detail ?? "", /curl|under /, "the target and cwd remain structured facts");
-        assert.match(rendered, /"recovery":"The target must name an existing program resource\."/, "the other reading of the invocation is not offered");
+        assert.equal((result.problem as { detail?: string } | undefined)?.detail, "No sh script or tool exists at 'curl'.");
+        assert.equal((result.problem as { recovery?: string } | undefined)?.recovery, undefined, "no vacuous fallback recovery");
         assert.ok(!rendered.includes(process.cwd()), "{§fs-namespace} the refusal never names the host directory it searched");
     });
 });
@@ -1261,14 +1260,13 @@ test("{§executor-discovery} exact tools own admission and their invocation cont
         const missing = await ctx.dispatch(statement("registrytool", null, "{}"));
         assert.equal(missing.status, 400);
         assert.match(missing.problem?.type ?? "", /target-required$/);
+        assert.equal(missing.problem?.recovery, '`enabled_tool` `{"value": string}`');
 
         const disabled = await ctx.dispatch(statement("registrytool", "disabled_tool", "{}"));
         assert.equal(disabled.status, 404);
         assert.match(disabled.problem?.type ?? "", /target-not-registered$/);
         assert.equal(disabled.problem?.availableTargetCount, 1);
-        assert.equal(disabled.problem?.recovery, "Select a target from plurnk:///registrytool.md.");
-        assert.ok(reference.some(({ scheme, pathname }) => disabled.problem?.recovery === `Select a target from ${scheme}://${pathname}.`),
-            "recovery names a published runtime document, not an assumed schema directory");
+        assert.equal(disabled.problem?.recovery, undefined);
         assert.equal("availableTargets" in (disabled.problem ?? {}), false);
 
         const missingBody = await ctx.dispatch(statement("registrytool", "enabled_tool", ""));
@@ -1289,17 +1287,17 @@ test("{§executor-discovery} exact tools own admission and their invocation cont
     }
 });
 
-test("{§tools-resource-materialization} target recovery follows a runtime's declared document root", async () => {
+test("{§tools-resource-materialization} runtime reference document follows a runtime's declared document root while 404 target-not-registered omits workflow lectures", async () => {
     for (const [resourcesPath, expectedScheme] of [["/tools", "mcp"], ["/modules/custom", "plurnk"]] as const) {
         const ctx = await wire(resourcesPath);
         try {
             const result = await ctx.dispatch(statement("registrytool", "missing", "{}"));
             assert.equal(result.status, 404);
+            assert.equal(result.problem?.recovery, undefined);
             const documents = await ctx.engine.referenceEntries(ctx.workspaceId);
             const path = "/registrytool.md";
-            assert.equal(result.problem?.recovery, `Select a target from ${expectedScheme}://${path}.`);
             const document = documents.find(({ scheme, pathname }) => scheme === expectedScheme && pathname === path);
-            assert.ok(document, "the recovery document is actually published");
+            assert.ok(document, "the runtime document is published at the declared root");
             assert.match(document.content, /enabled_tool/u);
         } finally { await ctx.close(); }
     }

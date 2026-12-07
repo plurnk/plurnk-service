@@ -96,10 +96,9 @@ export const admitTool = (
     const registeredTool = registry?.tools.find((tool) => tool.target === exactTarget);
     if (registry !== null && registeredTool === undefined) {
         const availableTargets = registry.tools.map((tool) => tool.target);
-        const recovery = availableTargets.length === 0 ? {}
-            : exactTarget === null
-                ? { recovery: registry.tools.map((tool) => ToolResources.expression(runtime, tool.invocation, tool.target)).join("\n\n") }
-                : { recovery: `Select a target from ${ToolResources.schemeOf(resolved.resourcesPath)}://${ToolResources.documentPath(runtime, resolved.resourcesPath)}.` };
+        const recovery = exactTarget === null && registry.tools.length > 0
+            ? { recovery: ToolResources.expression(runtime, registry.tools[0].invocation, registry.tools[0].target) }
+            : {};
         return Results.failure(
             "scheme:exec",
             exactTarget === null ? "target-required" : "target-not-registered",
@@ -140,7 +139,7 @@ export const checkInvocationShape = (
             runtime,
             "target-not-supported",
             `Executable tool '${runtime}' does not accept a target.`,
-            `Remove the target and provide the ${invocation.body.role} in the body.`,
+            undefined,
         );
     }
     if (invocation.target?.required === true && !hasTarget) {
@@ -164,7 +163,7 @@ export const checkInvocationShape = (
             runtime,
             "input-conflict",
             `Executable tool '${runtime}' accepts its ${invocation.body.role} body and ${invocation.target?.role ?? "target"} target only as alternatives.`,
-            "Provide either the body or target, not both.",
+            undefined,
         );
     }
     return null;
@@ -205,7 +204,7 @@ export const routeExecTarget = async (
                     runtime,
                     "target-kind-invalid",
                     `Executable tool '${runtime}' accepts only a local or file:// ${targetDecl.role} target.`,
-                    `Use a local or file:// ${targetDecl.role} target.`,
+                    undefined,
                     { target: execTarget.raw, targetKind: targetDecl.kind },
                 );
             }
@@ -233,7 +232,7 @@ export const routeExecTarget = async (
         return refuseExec(
             runtime,
             "target-is-documentation",
-            `\`${execTarget.raw}\` is reference documentation the harness generated, not a program; ${runtime} cannot run it.`,
+            `${execTarget.raw} is generated reference documentation, not an executable ${runtime} program.`,
             undefined,
             { target: execTarget.raw },
         );
@@ -246,8 +245,8 @@ export const routeExecTarget = async (
             return refuseExec(
                 runtime,
                 "scratch-unavailable",
-                `Execution scratch storage is unavailable on this host, so the ${runtime} source \`${execTarget.raw}\` cannot be realized.`,
-                `Target a program file the executor can reach, or pass inline source via \`mcp({ server: "plurnk", tool: "${runtime}", aside: "...", arguments: { text: "..." } })\`.`,
+                `Execution scratch storage is unavailable; ${runtime} source '${execTarget.raw}' cannot be realized.`,
+                `mcp({ server: "plurnk", tool: ${JSON.stringify(runtime)}, aside: "...", arguments: { text: "..." } })`,
                 { target: execTarget.raw },
             );
         }
@@ -340,11 +339,11 @@ export const inspectScriptTarget = async (
             ? `The tool \`${target}\` is registered under executor \`${ownerRuntimes[0]}\`.`
             : runtimeTarget
                 ? `\`${target}\` is its own executor.`
-                : "The target must name an existing program resource.";
+                : undefined;
         return refuseExec(
             runtime,
             "target-not-found",
-            `The ${runtime} program does not resolve as a script or a registered tool for this executor.`,
+            `No ${runtime} script or tool exists at '${target}'.`,
             recovery,
             { target, ...(ownerRuntimes.length === 0 ? {} : { toolRuntimes: ownerRuntimes }) },
         );

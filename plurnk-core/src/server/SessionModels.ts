@@ -51,7 +51,7 @@ const providerNotConfigured = (): OperationFailureError => new OperationFailureE
     {},
     {
         stage: "provider-selection",
-        recovery: "Select a model for this session, or set `PLURNK_MODEL=<provider/model>` as the service default; that provider's API key must be in the service's environment.",
+        recovery: "Select a session model or set PLURNK_MODEL.",
         retryable: false,
     },
 ));

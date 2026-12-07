@@ -106,12 +106,21 @@ export default class DataStatementRunner {
         ctx: PlurnkSchemeContext,
     ): Promise<DispatchResult> {
         if (schemeName === null) {
+            const op = writtenOp(statement);
+            const opLower = op.toLowerCase();
+            const argsShape = opLower === "send"
+                ? '{ target: "session://<name>", text: "..." }'
+                : '{ path: "..." }';
             return this.#failure(
                 "target-required",
                 400,
-                `${writtenOp(statement)} requires a target path.`,
-                DataStatementRunner.#emptyFields(writtenOp(statement)),
-                { operation: writtenOp(statement), recovery: `Provide the target path: \`mcp({ server: "plurnk", tool: "${writtenOp(statement).toLowerCase()}", arguments: { path: "..." } })\`.`, retryable: false },
+                `${op} requires a target path.`,
+                DataStatementRunner.#emptyFields(op),
+                {
+                    operation: op,
+                    recovery: `mcp({ server: "plurnk", tool: ${JSON.stringify(opLower)}, aside: "...", arguments: ${argsShape} })`,
+                    retryable: false,
+                },
             );
         }
         const resourceRead = statement.op === "read" || statement.op === "find";
@@ -159,7 +168,7 @@ export default class DataStatementRunner {
                 {
                     scheme: schemeName,
                     operation: statement.op,
-                    ...(statement.target === null ? {} : { recovery: `mcp({ server: "plurnk", tool: "kill", arguments: { path: ${JSON.stringify(statement.target.raw)} } })` }),
+                    ...(statement.target === null ? {} : { recovery: `mcp({ server: "plurnk", tool: "kill", aside: "...", arguments: { path: ${JSON.stringify(statement.target.raw)} } })` }),
                     retryable: false,
                 },
             );

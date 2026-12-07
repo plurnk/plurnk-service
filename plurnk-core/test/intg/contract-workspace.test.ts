@@ -1400,7 +1400,7 @@ test("{§membership} automatic inspection refuses a supplied repository declarin
             source: "engine:membership",
             kind: "git_inspection_refused",
             level: "warn",
-            message: "Automatic Git inspection is off for this repository: its config declares filter.marker.clean, a program git status could run. Git status and automatic Git membership are skipped; explicit git commands are unaffected.",
+            message: "Repository config declares filter.marker.clean; automatic Git status and Git membership are skipped.",
         }], "one notice names the key, announced once across passes");
 
         // CONTROL: an ordinary repository still indexes and answers status through the same boundary.

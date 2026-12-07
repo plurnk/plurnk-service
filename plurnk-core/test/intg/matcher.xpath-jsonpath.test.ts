@@ -981,8 +981,8 @@ test("{§matcher-prefix-claims}: a fumbled pattern is the operation's own 400 wi
         assert.ok(rows.every(({ op }) => op !== "error"), "no grammar error row is minted");
         const problem = (JSON.parse(rows.find(({ op }) => op === "find")!.rx) as { problem: { type: string; detail: string; recovery: string; stage: string } }).problem;
         assert.equal(problem.type, "https://problems.plurnk.xyz/grammar/matcher/unreadable-pattern");
-        assert.match(problem.detail, /not a valid `\/pattern\/flags` regex/u);
-        assert.match(problem.recovery, /^A pattern is a regex written/u, "{§parse-recovery}: the working form rides the Problem");
+        assert.match(problem.detail, /Invalid regex matcher/u);
+        assert.equal(problem.recovery, 'pattern: "/needle/i"', "{§parse-recovery}: the working form rides the Problem");
         assert.equal(problem.stage, "matcher");
         assert.equal(await new StrikeRail(db).streak(loopId), 0, "a turn of nothing but a fumbled pattern earns no strike");
         const second = await engine.runTurn({ workspaceId, sessionId, loopId, messages, provider });
@@ -990,8 +990,8 @@ test("{§matcher-prefix-claims}: a fumbled pattern is the operation's own 400 wi
         const packet = JSON.parse((await db.test_get_packet.get<{ packet: string }>({ id: second.turnId }))!.packet);
         assert.equal(logEntries(packet).some((entry) => entry.status === 400 && entry.logPath.endsWith("/find")), false, "stateless 400 FIND refusal stays out of Log and tool-error replay");
         const notices = packetSection(packet, "notices");
-        assert.match(notices, /not a valid/u, "the next packet carries the diagnostic once in Notices");
-        assert.match(notices, /A pattern is a regex/u);
+        assert.match(notices, /Invalid regex matcher/u, "the next packet carries the diagnostic once in Notices");
+        assert.match(notices, /"directive":"pattern: \\"\/needle\/i\\""/u);
     } finally { await db.close(); }
 });
 });

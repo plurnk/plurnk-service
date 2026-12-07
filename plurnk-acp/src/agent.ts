@@ -82,7 +82,7 @@ export const createConnectionAgent = (
                                     sessionUpdate: "notice",
                                     severity: "error",
                                     title: problem.title,
-                                    description: `problem:${problem.title} — ${problem.detail}`,
+                                    description: problem.detail,
                                     _meta: { plurnk: { problem } },
                                 },
                             })

@@ -162,7 +162,7 @@ describe("{§acp-daemon-client} {§operator-config-workspace-settings} plurnk-ac
                         prompt: [{ type: "command", name: "rollback", input: "1/1/1/edit" } as unknown as { type: "text"; text: string }],
                         _meta: { plurnk: { messageId: "msg-tg-cmd", actor: "tg:12345" } },
                     }),
-                    (err: unknown) => err instanceof RequestError && err.code === -32000 && err.message.includes("actor-not-authorized"),
+                    (err: unknown) => err instanceof RequestError && err.code === -32000 && (err.data as { type?: string } | undefined)?.type === "https://problems.plurnk.xyz/acp/actor-not-authorized",
                 );
 
                 // Bridge delegate cannot spoof reserved default owner (`acp://operator`).
@@ -172,7 +172,7 @@ describe("{§acp-daemon-client} {§operator-config-workspace-settings} plurnk-ac
                         prompt: [{ type: "text", text: "Spoof operator" }],
                         _meta: { plurnk: { messageId: "msg-tg-op", actor: "acp://operator" } },
                     }),
-                    (err: unknown) => err instanceof RequestError && err.code === -32000 && err.message.includes("actor-not-authorized"),
+                    (err: unknown) => err instanceof RequestError && err.code === -32000 && (err.data as { type?: string } | undefined)?.type === "https://problems.plurnk.xyz/acp/actor-not-authorized",
                 );
 
                 // Omitting _meta.plurnk.actor runs as the bridge's own verified subject.
@@ -328,7 +328,7 @@ describe("{§acp-daemon-client} {§operator-config-workspace-settings} plurnk-ac
                         prompt: [{ type: "text", text: "User trying to spoof" }],
                         _meta: { plurnk: { messageId: "msg-user-spoof", actor: "tg:12345" } },
                     }),
-                    (err: unknown) => err instanceof RequestError && err.code === -32000 && err.message.includes("actor-not-authorized"),
+                    (err: unknown) => err instanceof RequestError && err.code === -32000 && (err.data as { type?: string } | undefined)?.type === "https://problems.plurnk.xyz/acp/actor-not-authorized",
                 );
             });
 

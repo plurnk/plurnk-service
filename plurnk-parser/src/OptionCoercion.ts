@@ -12,7 +12,7 @@ import {
     type SendBody,
     type TextLineMarker,
 } from "@plurnk/plurnk-contracts";
-import { BUILTIN_STANDALONE_EXECUTORS } from "./ExpressionSerializer.ts";
+import { BUILTIN_STANDALONE_EXECUTORS, workingCall } from "./ExpressionSerializer.ts";
 import { isSlashLiteralCandidate, parseMatcher } from "./MatcherSyntax.ts";
 import { parseLineMarker, parseRangeMarker, parseTextLineMarker } from "./ScopeSyntax.ts";
 import { parsePath } from "./TargetSyntax.ts";
@@ -636,7 +636,7 @@ export const toHeaders = (value: unknown, pos: Position): Record<string, string>
     if (value === undefined || value === null) return null;
     if (!isRecord(value)) {
         throw new PlurnkParseError(pos.line, pos.column, "visitor", "`headers` must be an object mapping header names to string values.", "error",
-            'Write `headers: { "Authorization": "Bearer ..." }`.');
+            'headers: { "Authorization": "Bearer ..." }');
     }
     const entries = Object.entries(value);
     if (entries.length === 0) return null;
@@ -644,7 +644,7 @@ export const toHeaders = (value: unknown, pos: Position): Record<string, string>
     for (const [k, v] of entries) {
         if (typeof v !== "string") {
             throw new PlurnkParseError(pos.line, pos.column, "visitor", `Header \`${k}\` value must be a string.`, "error",
-                'Write `headers: { "Authorization": "Bearer ..." }`.');
+                'headers: { "Authorization": "Bearer ..." }');
         }
         out[k] = v;
     }
@@ -657,20 +657,20 @@ export const toAttachments = (value: unknown, pos: Position): string[] | null =>
         const trimmed = value.trim();
         if (trimmed.length === 0) {
             throw new PlurnkParseError(pos.line, pos.column, "visitor", "`attachments` cannot contain an empty address.", "error",
-                'Write `attachments: ["path/to/file"]`.');
+                'attachments: ["path/to/file"]');
         }
         return [trimmed];
     }
     if (!Array.isArray(value)) {
         throw new PlurnkParseError(pos.line, pos.column, "visitor", "`attachments` must be an array of non-empty resource address strings.", "error",
-            'Write `attachments: ["path/to/file"]`.');
+            'attachments: ["path/to/file"]');
     }
     if (value.length === 0) return null;
     const out: string[] = [];
     for (const item of value) {
         if (typeof item !== "string" || item.trim().length === 0) {
             throw new PlurnkParseError(pos.line, pos.column, "visitor", "`attachments` must be an array of non-empty resource address strings.", "error",
-                'Write `attachments: ["path/to/file"]`.');
+                'attachments: ["path/to/file"]');
         }
         out.push(item.trim());
     }
@@ -681,7 +681,7 @@ export const toRemote = (value: unknown, pos: Position): boolean | null => {
     if (value === undefined || value === null) return null;
     if (typeof value !== "boolean") {
         throw new PlurnkParseError(pos.line, pos.column, "visitor", "`remote` must be a boolean.", "error",
-            'Write `remote: true`.');
+            "remote: true");
     }
     return value;
 };
@@ -699,7 +699,7 @@ export const toSendDeliveryOptions = (
                 "visitor",
                 "`reply` must be a boolean.",
                 "error",
-                "Write `reply: false` or `reply: true`, or omit `reply`.",
+                "reply: false",
             );
         }
         reply = record.reply;
@@ -713,7 +713,7 @@ export const toSendDeliveryOptions = (
                 "visitor",
                 "`wake` must be a boolean.",
                 "error",
-                "Write `wake: false` or `wake: true`, or omit `wake`.",
+                "wake: false",
             );
         }
         wake = record.wake;
@@ -724,8 +724,7 @@ export const toSendDeliveryOptions = (
     };
 };
 
-const ACTOR_RECOVERY =
-    'Write `actor: "alice"` or `actor: { id: "u_1", handle: "alice", name: "Alice" }`, or omit `actor`.';
+const ACTOR_RECOVERY = 'actor: { id: "u_1", handle: "alice" }';
 
 export const toActor = (
     value: unknown,
@@ -827,7 +826,7 @@ const toRangeString = (value: unknown, pos: Position): string | null => {
     if (Array.isArray(value)) {
         if (value.length === 0) {
             throw new PlurnkParseError(pos.line, pos.column, "visitor", "range array cannot be empty", "error",
-                'Write `range: "1,50"` or `range: [1, 50]`.');
+                'range: "1,50"');
         }
         return value.map((item) => toStringValue(item)).join(",");
     }
@@ -838,7 +837,7 @@ const toRangeString = (value: unknown, pos: Position): string | null => {
         if (start !== undefined) return toStringValue(start);
     }
     throw new PlurnkParseError(pos.line, pos.column, "visitor", `invalid range ${JSON.stringify(value)}`, "error",
-        'Write `range: "1,50"` or `range: "@start,@end"`.');
+        'range: "1,50"');
 };
 
 export const toLineMarker = (value: unknown, pos: Position, rangeMode = false): LineMarker | null => {
@@ -859,7 +858,7 @@ const escapeRegexLiteral = (literal: string): string =>
 export const oldTextToMatcher = (oldText: string, pos: Position): MatcherBody => {
     if (oldText.length === 0) {
         throw new PlurnkParseError(pos.line, pos.column, "visitor", "oldText cannot be empty", "error",
-            'Provide non-empty `oldText` to match, or use `range` / `text` for line-scoped or whole-file edits.');
+            'range: "@a1b2c,@d3e4f"');
     }
     const isMultilineSlashRegexLike = /[\r\n]/u.test(oldText)
         && oldText.startsWith("/")
@@ -911,7 +910,7 @@ export const toMatcherBody = (
         return parseMatcher(value.raw, op, pos);
     }
     throw new PlurnkParseError(pos.line, pos.column, "visitor", `invalid pattern ${JSON.stringify(value)}`, "error",
-        'Write a pattern string such as `"/needle/i"`, `"$..items"`, or `"*.ts"`.');
+        'pattern: "/needle/i"');
 };
 
 const normalizeModelTarget = (rawPath: string): string => {
@@ -945,7 +944,12 @@ export const parseSelectionInput = (
     pos: Position,
     allowCommentaryKeys = false,
 ): ResourceSelection => {
-    const recovery = `mcp({ server: "plurnk", tool: "${op}", arguments: { from: "source", to: "destination" } })`;
+    const recovery = workingCall(
+        allowCommentaryKeys ? "model" : "statements",
+        "plurnk",
+        op,
+        '{ from: "source", to: "destination" }',
+    );
     if (typeof input === "string") {
         const target = parsePath(allowCommentaryKeys ? normalizeModelTarget(input) : input, pos);
         if (target === null) {

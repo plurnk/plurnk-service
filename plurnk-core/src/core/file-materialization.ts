@@ -106,9 +106,6 @@ export default class FileMaterialization {
                 target: pathname,
                 maximumBytes: metadata.maximumBytes,
                 observedBytes: metadata.observedBytes,
-                recovery: proposed
-                    ? "Write smaller content."
-                    : "Use an executor call for bounded access, or hide the file.",
                 retryable: false,
             },
         };

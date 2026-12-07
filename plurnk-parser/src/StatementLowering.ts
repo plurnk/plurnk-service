@@ -9,7 +9,7 @@ import {
     type Position,
     type RuntimeTag,
 } from "@plurnk/plurnk-contracts";
-import { BUILTIN_STANDALONE_EXECUTORS } from "./ExpressionSerializer.ts";
+import { BUILTIN_STANDALONE_EXECUTORS, workingCall } from "./ExpressionSerializer.ts";
 import type { LoweringContext } from "./lower/context.ts";
 import { buildEdit, buildKill, buildReadOrFind, buildTransfer } from "./lower/data-verbs.ts";
 import { buildMcpCall, buildPlurnkTool, buildStandaloneExec } from "./lower/execution-calls.ts";
@@ -219,7 +219,7 @@ export const createCallDispatcher = (
                     "parser",
                     "Missing tool name on `plurnk`.",
                     "error",
-                    "Use a `plurnk` tool (`read`, `edit`, `note`, ...; see `mcp:///plurnk.md`).",
+                    workingCall(tier, "plurnk", "read", '{ path: "file.txt" }'),
                 );
             }
             buildStandaloneExec(ctx, "plurnk", args);
@@ -245,7 +245,7 @@ export const createCallDispatcher = (
             "parser",
             `Unknown tool \`plurnk.${prop}\`.`,
             "error",
-            "Use a `plurnk` tool (`mcp:///plurnk.md`) or another MCP server (`mcp:///*.md`).",
+            workingCall(tier, "plurnk", "read", '{ path: "file.txt" }'),
         );
     };
 
@@ -282,7 +282,7 @@ export const createCallDispatcher = (
                 "parser",
                 `Unknown tool \`${head}\`.`,
                 "error",
-                'Call `mcp` with `{ server: "plurnk", tool: "<tool>", arguments: { ... } }`.',
+                workingCall(tier, "plurnk", "read", '{ path: "file.txt" }'),
             );
         }
         if (chain.length === 2) {
@@ -314,7 +314,7 @@ export const createCallDispatcher = (
             "parser",
             `Invalid call target \`${chain.join(".")}\`.`,
             "error",
-            'Call `mcp` with `{ server: "<server>", tool: "<tool>", arguments: { ... } }`.',
+            workingCall(tier, "plurnk", "read", '{ path: "file.txt" }'),
         );
     };
 
@@ -338,7 +338,7 @@ export const createCallDispatcher = (
                 items.push({ kind: "statement", statement: stmt });
             }
         } catch (err) {
-            const fallbackRecovery = 'Call `mcp` with `{ server: "plurnk", tool: "read", arguments: { path: "file.txt" } }`.';
+            const fallbackRecovery = workingCall(tier, "plurnk", "read", '{ path: "file.txt" }');
             if (err instanceof PlurnkParseError) {
                 const pos = err.line === 0 && err.column === 0 ? chunkPosition : { line: err.line, column: err.column };
                 const normalized = new PlurnkParseError(

@@ -329,7 +329,6 @@ export default class GitMembership {
                     detail: "The workspace project root is outside the operator-permitted directory.",
                     extensions: {
                         path: key,
-                        recovery: "Open a workspace with a project root inside the operator-permitted directory.",
                         retryable: false,
                     },
                 };
@@ -343,7 +342,6 @@ export default class GitMembership {
                     extensions: {
                         path: key,
                         scope,
-                        recovery: "Create the file inside the workspace project root.",
                         retryable: false,
                     },
                 };
@@ -362,9 +360,6 @@ export default class GitMembership {
                 extensions: {
                     path: key,
                     scope,
-                    recovery: scope === "none"
-                        ? "Edit an existing member or ask the operator to permit file creation."
-                        : "Create the file inside the project root or ask the operator to permit namespace creation.",
                     retryable: false,
                 },
             };
@@ -380,7 +375,6 @@ export default class GitMembership {
                 extensions: {
                     path: key,
                     glob: exclusion,
-                    recovery: "Remove or disable the excluding members definition, or choose another path.",
                     retryable: false,
                 },
             };
@@ -401,7 +395,7 @@ export default class GitMembership {
                     detail: `Active Git policy ignores '${key}', and no members definition includes it.`,
                     extensions: {
                         path: key,
-                        recovery: "Choose a Git-admitted path or add a members definition that includes it.",
+                        recovery: `mcp({ server: "plurnk", tool: "members", aside: "...", arguments: { path: ${JSON.stringify(key)} } })`,
                         retryable: false,
                     },
                 };
@@ -1050,7 +1044,7 @@ export default class GitMembership {
             source: "engine:membership",
             kind: "git_inspection_refused",
             level: "warn",
-            message: `Automatic Git inspection is off for this repository: its config declares ${refusedFilter}, a program git status could run. Git status and automatic Git membership are skipped; explicit git commands are unaffected.`,
+            message: `Repository config declares ${refusedFilter}; automatic Git status and Git membership are skipped.`,
         });
     }
 

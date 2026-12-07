@@ -438,7 +438,7 @@ test("{§read} Log.read: #channel on an execution log item names the command's s
         assert.equal(miss.problem?.type, "https://problems.plurnk.xyz/scheme/log/channel-not-found");
         assert.equal(miss.problem?.requestedChannel, "stdout");
         assert.equal(miss.problem?.stream, address, "the receipt carries the stream link the row already records");
-        assert.equal(miss.problem?.recovery, `read ${address}#stdout for the command's stdout stream.`);
+        assert.equal(miss.problem?.recovery, `mcp({ server: "plurnk", tool: "read", aside: "...", arguments: { path: "${address}#stdout" } })`);
         assert.ok(miss.problem?.detail.includes(`${address}#stdout`));
 
         // The named address is real: the same READ against it returns the output.
@@ -518,7 +518,7 @@ test("{§slicer-text-algebra} Log.read: an empty-extent 416 without a recorded s
         assert.equal(miss.problem?.type, "https://problems.plurnk.xyz/schemes/slicer/range-not-satisfiable");
         assert.deepEqual(miss.problem?.range, { unit: "line", total: 0, requested: [2, 3] });
         assert.equal(Object.hasOwn(miss.problem ?? {}, "stream"), false);
-        assert.equal(miss.problem?.recovery, "Choose a range within the available extent."); // {§slicer-text-algebra}
+        assert.equal(miss.problem?.recovery, undefined); // {§slicer-text-algebra}
         assert.equal(miss.problem?.detail, "Range 2,3 cannot select from empty content.");
         assert.equal(miss.problem?.retryable, false);
     } finally { db.close(); }
@@ -538,7 +538,7 @@ test("{§read} Log.read: an out-of-range 416 against a command row's invocation 
         assert.equal(miss.problem?.type, "https://problems.plurnk.xyz/schemes/slicer/range-not-satisfiable");
         assert.deepEqual(miss.problem?.range, { unit: "line", total: 2, requested: [9, 9] });
         assert.equal(miss.problem?.stream, "exec:///sh/0badcafe");
-        assert.doesNotMatch(miss.problem?.recovery ?? "", /exec:\/\//u, "{§diagnostic-observation}: the stream is a fact on the receipt, not a remedy");
+        assert.equal(miss.problem?.recovery, undefined, "{§diagnostic-observation}: the stream is a fact on the receipt, not a remedy");
         assert.equal(miss.problem?.detail, "Line 9 is outside the available line range 1..2.");
     } finally { db.close(); }
 });

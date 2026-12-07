@@ -33,11 +33,11 @@ test("{§contract-representations} {§execution-output-identity} workspace name 
 
     assert.throws(
         () => assertWorkspaceName("12345", "workspace"),
-        (err) => err instanceof WorkspaceNameError && err.reason === "digits-only",
+        (err) => err instanceof WorkspaceNameError && err.reason === "digits-only" && err.recovery === undefined,
     );
     assert.throws(
         () => assertWorkspaceName("foo/../bar", "workspace"),
-        (err) => err instanceof WorkspaceNameError && err.reason === "dot-segment" && err.segment === "..",
+        (err) => err instanceof WorkspaceNameError && err.reason === "dot-segment" && err.segment === ".." && err.recovery === undefined,
     );
 });
 

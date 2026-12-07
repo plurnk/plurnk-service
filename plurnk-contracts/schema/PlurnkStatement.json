@@ -706,7 +706,7 @@
                     "type": "null"
                 },
                 "seconds": {
-                    "description": "Optional maximum park duration from `timeout` option; zero continues without parking.",
+                    "description": "Optional maximum park duration from `seconds` option; zero continues without parking.",
                     "type": ["number", "null"],
                     "minimum": 0
                 },

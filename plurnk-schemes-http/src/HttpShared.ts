@@ -289,12 +289,11 @@ export const httpGuardFailure = (
             403,
             "http",
             "scheme-not-permitted",
-            `Plain HTTP target ${error.url} is disabled by operator policy; use an https:// URL.`,
+            `Plain HTTP target ${error.url} is disabled by operator policy.`,
             {
                 target: url,
                 blockedUrl: error.url,
                 stage: "acquisition",
-                recovery: "Use an https:// URL.",
                 retryable: false,
             },
         );
@@ -323,22 +322,19 @@ export const httpAddress = (target: UrlPath): NetworkAddress | PassthroughResult
     } catch {
         return httpBad(400, "http", "bad-target", "HTTP operations require an http(s):// URL with an authority.", {
             stage: "target-validation",
-            recovery: "Provide an http(s):// URL with a host.",
             retryable: false,
         });
     }
     if (address.scheme !== "http" && address.scheme !== "https") {
         return httpBad(400, "http", "bad-target", "HTTP operations require an http(s):// URL target.", {
             stage: "target-validation",
-            recovery: "Provide an http(s):// URL target.",
             retryable: false,
         });
     }
     if (httpHttpsOnly() && address.scheme !== "https") {
-        return httpBad(403, "http", "scheme-not-permitted", "Plain HTTP is disabled by operator policy; use an https:// URL.", {
+        return httpBad(403, "http", "scheme-not-permitted", "Plain HTTP is disabled by operator policy.", {
             target: address.url,
             stage: "target-validation",
-            recovery: "Use an https:// URL.",
             retryable: false,
         });
     }
@@ -346,7 +342,6 @@ export const httpAddress = (target: UrlPath): NetworkAddress | PassthroughResult
         return httpBad(400, "http", "userinfo-not-allowed", "HTTP URL userinfo is not allowed.", {
             target: address.url,
             stage: "target-validation",
-            recovery: "Remove credentials from the URL and use request headers where authorization is required.",
             retryable: false,
         });
     }

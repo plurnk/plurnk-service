@@ -54,7 +54,7 @@ export default class ClientInput {
                 context,
                 "share-folder-not-absolute",
                 `${context} requires an absolute folder.`,
-                { field: "folder", value: folder, recovery: "Resolve the folder against the client's working directory first." },
+                { field: "folder", value: folder },
             );
         }
         return folder;
@@ -68,7 +68,7 @@ export default class ClientInput {
                 context,
                 "project-root-invalid",
                 "projectRoot is neither a non-empty string nor null.",
-                { field: "projectRoot", recovery: "Provide an absolute project path or null." },
+                { field: "projectRoot" },
             );
         }
         // A lone surrogate has no UTF-8 spelling: the filesystem would be asked for a different folder.
@@ -77,7 +77,7 @@ export default class ClientInput {
                 context,
                 "project-root-invalid",
                 "projectRoot is not well-formed Unicode: it holds an unpaired surrogate.",
-                { field: "projectRoot", recovery: "Provide an absolute project path of well-formed Unicode." },
+                { field: "projectRoot" },
             );
         }
         if (!isAbsolute(root)) {
@@ -85,7 +85,7 @@ export default class ClientInput {
                 context,
                 "project-root-not-absolute",
                 `projectRoot '${root}' is not an absolute path.`,
-                { field: "projectRoot", value: root, recovery: "Provide an absolute project path." },
+                { field: "projectRoot", value: root },
             );
         }
         return resolve(root);
@@ -98,7 +98,7 @@ export default class ClientInput {
                 context,
                 "name-invalid",
                 `${field} is not a non-empty string.`,
-                { field, recovery: `Provide a non-empty ${field}.` },
+                { field },
             );
         }
         return value;
@@ -111,7 +111,7 @@ export default class ClientInput {
                 context,
                 "name-invalid",
                 `${field} is required.`,
-                { field, recovery: `Provide a non-empty ${field}.` },
+                { field },
             );
         }
         return checked;
@@ -123,7 +123,7 @@ export default class ClientInput {
                 context,
                 "reference-invalid",
                 `${field} is not a string.`,
-                { field, recovery: `Provide a string ${field}.` },
+                { field },
             );
         }
         return value;
@@ -140,7 +140,7 @@ export default class ClientInput {
                 ...(checked.reason === "dot-segment"
                     ? { value: name, segment: checked.segment }
                     : {}),
-                recovery: checked.recovery,
+                ...(checked.recovery === undefined ? {} : { recovery: checked.recovery }),
             });
         }
         return checked.value;
@@ -178,7 +178,7 @@ export default class ClientInput {
                 context,
                 `${codeField}-invalid`,
                 `${field} is not a non-empty string.`,
-                { field, recovery: "Provide a declared alias or provider/model route." },
+                { field },
             );
         }
         return value;
@@ -192,7 +192,7 @@ export default class ClientInput {
                 context,
                 `${codeField}-invalid`,
                 `${field} is required.`,
-                { field, recovery: "Provide a declared alias or provider/model route." },
+                { field },
             );
         }
         return selector;
@@ -228,7 +228,7 @@ export default class ClientInput {
                 context,
                 "channel-invalid",
                 "channel is not a string.",
-                { field: "channel", recovery: "Provide a channel name." },
+                { field: "channel" },
             );
         }
         return channel;
@@ -240,7 +240,7 @@ export default class ClientInput {
                 context,
                 "identifier-invalid",
                 `${field} is not a positive safe integer.`,
-                { field, value, recovery: `Provide a valid ${field}.` },
+                { field, value },
             );
         }
         return value;
@@ -252,7 +252,7 @@ export default class ClientInput {
                 context,
                 "flag-invalid",
                 `${field} is not boolean.`,
-                { field, value, recovery: `Use true or false for ${field}.` },
+                { field, value },
             );
         }
         return value;
@@ -264,7 +264,7 @@ export default class ClientInput {
                 context,
                 "prompt-invalid",
                 "prompt is not a non-empty string.",
-                { field: "prompt", recovery: "Provide a non-empty prompt." },
+                { field: "prompt" },
             );
         }
         return prompt;
@@ -289,7 +289,7 @@ export default class ClientInput {
                 context,
                 "actor-invalid",
                 "actor is not a non-empty string.",
-                { field: "actor", recovery: "Name the acting person's canonical address." },
+                { field: "actor" },
             );
         }
         return actor;
@@ -302,7 +302,7 @@ export default class ClientInput {
                 context,
                 "source-invalid",
                 "source is not a non-empty string.",
-                { field: "source", recovery: "Provide a canonical actor address or omit source." },
+                { field: "source" },
             );
         }
         return source;
@@ -316,7 +316,7 @@ export default class ClientInput {
                 context,
                 "actor-invalid",
                 "actor is not a valid exterior actor profile.",
-                { field: "actor", recovery: "Provide a valid exterior actor { id, handle?, name? } or omit actor." },
+                { field: "actor" },
             );
         }
         return {
@@ -333,11 +333,7 @@ export default class ClientInput {
                 context,
                 "max-turns-invalid",
                 "maxTurns is neither -1 nor a non-negative safe integer.",
-                {
-                    field: "maxTurns",
-                    value: maxTurns,
-                    recovery: "Use -1 for no per-call ceiling or a non-negative integer ceiling.",
-                },
+                { field: "maxTurns", value: maxTurns },
             );
         }
         return maxTurns;
@@ -350,7 +346,7 @@ export default class ClientInput {
                 context,
                 "open-paths-invalid",
                 "openPaths is not an array.",
-                { field: "openPaths", recovery: "Provide an array of non-empty paths." },
+                { field: "openPaths" },
             );
         }
         return openPaths.map((openPath: unknown, i): string => {
@@ -359,7 +355,7 @@ export default class ClientInput {
                     context,
                     "open-path-invalid",
                     `openPaths[${i}] is not a non-empty string.`,
-                    { field: `openPaths[${i}]`, recovery: "Provide a non-empty path." },
+                    { field: `openPaths[${i}]` },
                 );
             }
             try {
@@ -380,7 +376,7 @@ export default class ClientInput {
                 context,
                 "limit-invalid",
                 "limit is not a positive safe integer.",
-                { field: "limit", value: limit, recovery: "Use a positive integer limit." },
+                { field: "limit", value: limit },
             );
         }
         return limit;
@@ -392,7 +388,7 @@ export default class ClientInput {
                 context,
                 "proposal-resolution-invalid",
                 "resolution is not an object.",
-                { field: "resolution", recovery: "Provide a proposal decision." },
+                { field: "resolution" },
             );
         }
         const value = resolution;
@@ -406,7 +402,6 @@ export default class ClientInput {
                     {
                         field: `resolution.${key}`,
                         supportedFields: [...supported],
-                        recovery: "Remove the unsupported proposal resolution field.",
                     },
                 );
             }
@@ -419,7 +414,6 @@ export default class ClientInput {
                 {
                     field: "resolution.decision",
                     allowedDecisions: ["accept", "reject", "cancel"],
-                    recovery: "Use an allowed proposal decision.",
                 },
             );
         }
@@ -431,7 +425,6 @@ export default class ClientInput {
                 {
                     field: "resolution.scope",
                     allowedScopes: ["once", "always"],
-                    recovery: "Use once or always, or omit resolution.scope.",
                 },
             );
         }
@@ -440,7 +433,7 @@ export default class ClientInput {
                 context,
                 "proposal-body-invalid",
                 "resolution.body is not a string.",
-                { field: "resolution.body", recovery: "Provide a string body or omit it." },
+                { field: "resolution.body" },
             );
         }
         if (value.outcome !== undefined && (typeof value.outcome !== "string" || value.outcome.length === 0)) {
@@ -448,7 +441,7 @@ export default class ClientInput {
                 context,
                 "proposal-outcome-invalid",
                 "resolution.outcome is not a non-empty string.",
-                { field: "resolution.outcome", recovery: "Provide a non-empty outcome or omit it." },
+                { field: "resolution.outcome" },
             );
         }
         return {
@@ -470,10 +463,7 @@ export default class ClientInput {
                 context,
                 "interaction-resolution-invalid",
                 "resolution is not a valid client interaction resolution.",
-                {
-                    field: "resolution",
-                    recovery: "Resolve with action 'accept' (and optional content), 'decline', or 'cancel'.",
-                },
+                { field: "resolution" },
             );
         }
     }
@@ -488,7 +478,7 @@ export default class ClientInput {
                 context,
                 "flag-invalid",
                 "reply is not a boolean.",
-                { field: "reply", recovery: "Provide a boolean reply or omit reply." },
+                { field: "reply" },
             );
         }
         if (wake !== undefined && typeof wake !== "boolean") {
@@ -496,7 +486,7 @@ export default class ClientInput {
                 context,
                 "flag-invalid",
                 "wake is not a boolean.",
-                { field: "wake", recovery: "Provide a boolean wake or omit wake." },
+                { field: "wake" },
             );
         }
         const effectiveReply = reply ?? true;
@@ -506,7 +496,7 @@ export default class ClientInput {
                 context,
                 "wake-required-for-reply",
                 `${context} with wake: false requires reply: false.`,
-                { field: "wake", recovery: "Pass reply: false when wake is false, or omit wake." },
+                { field: "wake" },
             );
         }
         return { reply: effectiveReply, wake: effectiveWake };
@@ -521,7 +511,7 @@ export default class ClientInput {
                 context,
                 "client-invalid",
                 "client is not a non-empty string.",
-                { field: "client", recovery: "Provide a non-empty client identifier or omit client." },
+                { field: "client" },
             );
         }
         return value;

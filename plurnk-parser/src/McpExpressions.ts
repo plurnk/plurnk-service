@@ -256,7 +256,7 @@ export const lowerMcpCall = (
                         position.line,
                         position.column,
                         "parser",
-                        `Unknown tool \`${call.name}\`; call \`mcp\` with \`{ server, tool, aside, arguments }\`.`,
+                        `Unknown wire tool \`${call.name}\`; expected \`mcp\`.`,
                         "error",
                         MCP_WORKING_FORM,
                         true,

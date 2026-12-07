@@ -135,7 +135,7 @@ test("{§operation-results} workspace.create refuses an empty client id", async 
             const problem = rpcProblem(r);
             assert.equal(problem.type, "https://problems.plurnk.xyz/daemon/input/client-invalid");
             assert.equal(problem.field, "client");
-            assert.equal(problem.recovery, "Provide a non-empty client identifier or omit client."); // {§operation-results}
+            assert.equal(problem.recovery, undefined); // {§operation-results}
         } finally { ws.close(); }
     });
 });

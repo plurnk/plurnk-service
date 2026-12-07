@@ -209,7 +209,7 @@ test("{§http-manifest} EDIT: a line marker is rejected — http PUT replaces th
     const r = await httpEdit(editStmt(urlTarget("https://api.x/thing/42", "/thing/42"), "x", { marks: [1] }), ctx);
     assert.equal(r.status, 400);
     assert.equal(r.problem?.type, "https://problems.plurnk.xyz/scheme/http/line-edit-unsupported");
-    assert.equal(r.problem?.recovery, "Remove the line range and submit the complete replacement body."); // {§http-manifest}
+    assert.equal(r.problem?.recovery, undefined); // {§http-manifest}
 });
 
 test("{§channel-selection} an absent HTTP response channel is a 404 without a remote mutation", async () => {

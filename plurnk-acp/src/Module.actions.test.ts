@@ -426,7 +426,7 @@ describe("{§acp-action-binding} plurnk-acp actions & options", { concurrency: t
                 assert.equal(parsedOk.results[0]?.status, 200);
 
                 const parsedBad = await ctx.request<{
-                    results: Array<{ status: number; problem?: { type?: string; title?: string; status?: number } }>;
+                    results: Array<{ status: number; problem?: { type?: string; title?: string; status?: number; recovery?: string } }>;
                 }>("_plurnk/action", {
                     kind: "op.exec",
                     workspace: "alpha",
@@ -437,6 +437,7 @@ describe("{§acp-action-binding} plurnk-acp actions & options", { concurrency: t
                 assert.equal(parsedBad.results[0]?.problem?.type, "https://problems.plurnk.xyz/acp/parse-failed");
                 assert.equal(parsedBad.results[0]?.problem?.title, "Statement parse failed");
                 assert.equal(parsedBad.results[0]?.problem?.status, 400);
+                assert.equal(parsedBad.results[0]?.problem?.recovery, 'plurnk.read({ path: "file.txt" })');
 
                 const rolledBack = await ctx.request<{ to: string }>("_plurnk/action", {
                     kind: "session.rollback",
@@ -461,7 +462,13 @@ describe("{§acp-action-binding} plurnk-acp actions & options", { concurrency: t
 
                 await assert.rejects(
                     () => ctx.request("_plurnk/action", { kind: "no.such.action", params: {} }),
-                    /Action 'no\.such\.action' is not registered\. Recovery: Use an action advertised by discover\./,
+                    (err: unknown) =>
+                        isRecord(err) &&
+                        err.code === -32002 &&
+                        err.message === "Unknown _plurnk/action kind 'no.such.action'." &&
+                        isRecord(err.data) &&
+                        err.data.type === "https://problems.plurnk.xyz/acp/unknown-action" &&
+                        err.data.recovery === undefined,
                 );
                 await assert.rejects(
                     () =>
@@ -507,7 +514,7 @@ describe("{§acp-action-binding} plurnk-acp actions & options", { concurrency: t
                             sessionId: "1#session1",
                             prompt: [{ type: "text", text: "/env list" }],
                         }),
-                    /Action 'session\.env\.list' is not registered\./,
+                    /Unknown _plurnk\/action kind 'session\.env\.list'\./,
                 );
                 await ctx.request(methods.agent.session.prompt, {
                     sessionId: "1#session1",
@@ -1831,7 +1838,7 @@ describe("{§acp-action-binding} plurnk-acp actions & options", { concurrency: t
                                     content: "{\"dm\":2}\n",
                                 },
                             }),
-                        /session-not-found/u,
+                        (err: unknown) => isRecord(err) && err.code === -32002 && isRecord(err.data) && String(err.data.type).endsWith("/session-not-found"),
                     );
 
                     const closedRes = await passiveCtx.request("_plurnk/action", {
@@ -1968,7 +1975,7 @@ describe("{§acp-action-binding} plurnk-acp actions & options", { concurrency: t
                                 reference: "chat:42",
                             },
                         }),
-                    /reference-conflict/u,
+                    (err: unknown) => isRecord(err) && isRecord(err.data) && String(err.data.type).endsWith("/reference-conflict"),
                 );
 
                 const unbound = await ctx.request<{ unbound: boolean }>("_plurnk/action", {
@@ -2071,7 +2078,7 @@ describe("{§acp-action-binding} plurnk-acp actions & options", { concurrency: t
                 ]) {
                     await assert.rejects(
                         () => ctx.request("_plurnk/action", probe),
-                        (err: unknown) => isRecord(err) && err.code === -32002 && /workspace-not-found/u.test(String(err.message)),
+                        (err: unknown) => isRecord(err) && err.code === -32002 && isRecord(err.data) && String(err.data.type).endsWith("/workspace-not-found"),
                         `${probe.kind} must reject with 404 workspace-not-found`,
                     );
                 }

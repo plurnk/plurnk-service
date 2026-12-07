@@ -1403,7 +1403,7 @@ test("{§methods-workspace-create}: workspace prompts are newest-first and limit
             const problem = rpcProblem(bad);
             assert.equal(problem.type, "https://problems.plurnk.xyz/daemon/input/limit-invalid");
             assert.equal(problem.value, 0);
-            assert.equal(problem.recovery, "Use a positive integer limit."); // {§operation-results}
+            assert.equal(problem.recovery, undefined); // {§operation-results}
 
             // A malformed sessionId fails the same way.
             const badSession = rpcProblem(await rpcCall(ws, 7, "workspace.prompts", { sessionId: 0 }));

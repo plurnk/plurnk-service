@@ -651,18 +651,18 @@ await plurnk.note({"text":"editing"});`, 50)] }).generate(args);
                     assert.deepEqual(problem.unresolvedAnchors, ownUnresolved, "each row diagnoses all of its own unresolved anchors");
                     assert.equal(problem.editCount, 1);
                     assert.equal(problem.applied, 0);
-                    assert.equal(problem.recovery, "0 of 1 edits applied. read the target for current coordinates."); // {§operation-results}
+                    assert.equal(problem.recovery, undefined); // {§operation-results}
                     assert.equal(problem.retryable, false);
                 }
                 const activeEdits = (await db.engine_render_log.all<{ op: string; status_rx: number }>({ session_id: second.modelSessionId! }))
                     .filter(({ op }) => op === "edit");
                 assert.deepEqual(activeEdits.map(({ status_rx }) => status_rx), [200, 200, 200]);
                 const packet = JSON.parse((await db.test_get_packet.get<{ packet: string }>({ id: second.turnIds!.at(-1)! }))!.packet);
-                const parsedNotices = JSON.parse(packetSection(packet, "notices")) as Array<{ message?: string }>;
+                const parsedNotices = JSON.parse(packetSection(packet, "notices")) as Array<{ message?: string; directive?: string }>;
                 const noticeText = parsedNotices.map((n) => n.message ?? "").join("\n");
                 assert.ok(parsedNotices.length > 0, "the next model packet contains the refused EDIT notices");
                 for (const anchor of unresolved) assert.ok(noticeText.includes(JSON.stringify(anchor)), "the current-state diagnosis reaches the model");
-                assert.ok(noticeText.includes("0 of 1 edits applied."), "the packet reports only this operation's lack of effect");
+                assert.equal(parsedNotices.every((n) => n.directive === undefined), true, "409 edit-collision carries no directive lecture");
                 assert.equal(await readFile(join(root, "doc.md"), "utf8"), ["ONE", "TWO", "THREE", ...fixture.current.split("\n").slice(3)].join("\n"), "only the valid EDITs landed");
             } finally { ws.close(); }
         });

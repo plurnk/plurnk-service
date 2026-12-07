@@ -650,6 +650,7 @@ export default class PacketBuilder {
             const diagnostic = typeof rawProblem?.diagnostic === "string"
                 && rawProblem.diagnostic.length > 0
                 && rawProblem.diagnostic !== detail
+                && !detail.includes(rawProblem.diagnostic)
                 ? rawProblem.diagnostic
                 : null;
             const errorsHint = Array.isArray(rawProblem?.errors) && rawProblem.errors.length > 0
@@ -696,7 +697,8 @@ export default class PacketBuilder {
                 source: "engine:log",
                 kind,
                 level: "error",
-                message: [subject, detail, errorsHint, anchorsHint, diagnostic, recovery, streamHint].filter((part): part is string => part !== null && part.length > 0).join(" "),
+                message: [subject, detail, errorsHint, anchorsHint, diagnostic, streamHint].filter((part): part is string => part !== null && part.length > 0).join(" "),
+                ...(recovery === null ? {} : { directive: recovery }),
                 ...(position === undefined ? {} : { position }),
             });
         }
@@ -722,7 +724,8 @@ export default class PacketBuilder {
                 source: "engine:log",
                 kind: "log_curated",
                 level: "warn",
-                message: `${subject} ${countClause} Re-read any still needed (e.g. \`${example}\`).`,
+                message: `${subject} ${countClause}`,
+                ...(sampleRead.length === 0 ? {} : { directive: example }),
             });
         }
         const kind = row.status_rx === 204 ? "no_match" : "not_modified";

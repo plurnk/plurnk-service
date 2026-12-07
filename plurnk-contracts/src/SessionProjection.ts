@@ -229,22 +229,23 @@ export const projectSessionStatus = (
 };
 
 /**
- * {§client-diagnostics} {§diagnostic-observation} Formats an RFC 9457 Problem without dropping
- * `detail` or `recovery` when `title` is present.
+ * {§client-diagnostics} {§diagnostic-observation} Formats an RFC 9457 Problem using `detail`
+ * (or `title` when `detail` is empty), any non-duplicate `diagnostic`, and `Recovery: <recovery>`.
  */
 export const formatProblemSummary = (rawProblem: Partial<ProblemDetails> | Record<string, unknown> | null | undefined): string => {
     if (!isRecord(rawProblem)) return "";
     const title = typeof rawProblem.title === "string" ? rawProblem.title.trim() : "";
     const detail = typeof rawProblem.detail === "string" ? rawProblem.detail.trim() : "";
+    const diagnostic = typeof rawProblem.diagnostic === "string" ? rawProblem.diagnostic.trim() : "";
     const recovery = typeof rawProblem.recovery === "string" ? rawProblem.recovery.trim() : "";
 
     const parts: string[] = [];
-    if (title.length > 0 && detail.length > 0) {
-        parts.push(detail.toLowerCase().startsWith(title.toLowerCase()) ? detail : `${title}: ${detail}`);
-    } else if (detail.length > 0) {
-        parts.push(detail);
-    } else if (title.length > 0) {
-        parts.push(title);
+    const head = detail.length > 0 ? detail : title;
+    if (head.length > 0) {
+        parts.push(head);
+    }
+    if (diagnostic.length > 0 && !head.toLowerCase().includes(diagnostic.toLowerCase())) {
+        parts.push(diagnostic);
     }
     if (recovery.length > 0) {
         parts.push(recovery.startsWith("Recovery:") ? recovery : `Recovery: ${recovery}`);

@@ -110,7 +110,7 @@ export default class EntryCrud {
         if (entry === undefined) {
             const target = entryAddress(scheme, authority, pathname, scheme === "file" ? await FileAddress.projectRoot(ctx) : null);
             const extensions = missExtensions(scheme, target);
-            const execRecovery = scheme === "exec" && extensions.recovery === undefined
+            const execRecovery = scheme === "exec"
                 ? await EntryCrud.execNearMiss(ctx, pathname)
                 : undefined;
             return Results.failure(
@@ -176,7 +176,7 @@ export default class EntryCrud {
         if (entry === undefined) {
             const target = entryAddress(scheme, authority, pathname, scheme === "file" ? await FileAddress.projectRoot(ctx) : null);
             const extensions = missExtensions(scheme, target);
-            const execRecovery = scheme === "exec" && extensions.recovery === undefined
+            const execRecovery = scheme === "exec"
                 ? await EntryCrud.execNearMiss(ctx, pathname)
                 : undefined;
             return Results.failure(

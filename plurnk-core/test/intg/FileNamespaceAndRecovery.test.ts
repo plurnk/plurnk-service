@@ -27,7 +27,7 @@ import { makeMockResponse, fixtureExecutors, parseDsl, userText } from "./_mock.
 import { PlurnkParser } from "@plurnk/plurnk-parser";
 import { resourcePaths } from "./_find.ts";
 import { pathToFileURL } from "node:url";
-import { renderTarget, FILE_MISS_RECOVERY } from "../../src/core/plurnk-uri.ts";
+import { renderTarget } from "../../src/core/plurnk-uri.ts";
 import { testArtifactDirectory } from "../../../scripts/lib/test-artifacts.ts";
 import { testExecutors, executionAddress, quiesceExecs } from "./_execs.ts";
 
@@ -404,7 +404,7 @@ for (const glob of ["**", "~/**"]) test(`{§fs-namespace} literal membership glo
         const directory = await readFileScheme(readStmt("./~"), ctx);
         assert.equal(directory.problem?.type, "https://problems.plurnk.xyz/scheme/file/path-is-directory");
         assert.equal(directory.problem?.target, "./~");
-        assert.equal(directory.problem?.recovery, "`mcp({ server: \"plurnk\", tool: \"find\", arguments: { path: \"./~/\" } })` lists its files.");
+        assert.equal(directory.problem?.recovery, 'mcp({ server: "plurnk", tool: "find", aside: "...", arguments: { path: "./~/" } })');
         await SearchIndex.maintain(ctx);
         const searched = await file.find({ ...find("./~/**"), matcher: { dialect: "fts", raw: "~alpha" } }, ctx);
         assert.equal(searched.status, 200);
@@ -597,8 +597,8 @@ test("{§fs-namespace}: facts distinguish a wrong address, occupancy, and an emp
         // ENOENT on a READ miss carries the resolved name in wire canon.
         const miss = await readFileScheme(readStmt(join(root, "no/such.md")), ctx);
         assert.equal(miss.status, 404);
-        assert.equal(miss.problem?.detail, "No member of this workspace is at 'no/such.md'.", "the READ miss states its fact — resolved form, wire canon"); // {§operation-results}
-        assert.equal(miss.problem?.recovery, "find lists paths. edit creates files; `mcp({ server: \"plurnk\", tool: \"members\", arguments: { path: \"<path>\" } })` admits existing files."); // {§operation-results}
+        assert.equal(miss.problem?.detail, "No file exists at 'no/such.md'.", "the READ miss states its fact — resolved form, wire canon"); // {§operation-results}
+        assert.equal(miss.problem?.recovery, undefined); // {§operation-results}
 
         // Exact-path FIND distinguishes absence from a successful empty survey.
         const findMissStmt = { op: "find", aside: null, lineMarker: null, position: { line: 1, column: 1 },
@@ -624,9 +624,9 @@ test("{§fs-namespace}: facts distinguish a wrong address, occupancy, and an emp
         const peek = await readFileScheme(readStmt("occupied.md"), ctx);
         assert.equal(peek.status, 404);
         assert.equal(peek.problem?.type, "https://problems.plurnk.xyz/scheme/file/entry-not-member");
-        assert.equal(peek.problem?.detail, "'occupied.md' exists on disk but is not a member of this workspace."); // {§operation-results}
-        assert.equal(peek.problem?.recovery, "Admit it with `mcp({ server: \"plurnk\", tool: \"members\", arguments: { path: \"<path>\" } })`."); // {§operation-results}
-        assert.equal(clobber.problem?.recovery, "Choose an unoccupied member path."); // {§operation-results}
+        assert.equal(peek.problem?.detail, "'occupied.md' is not a member of this workspace."); // {§operation-results}
+        assert.equal(peek.problem?.recovery, 'mcp({ server: "plurnk", tool: "members", aside: "...", arguments: { path: "occupied.md" } })'); // {§operation-results}
+        assert.equal(clobber.problem?.recovery, undefined); // {§operation-results}
         assert.equal(clobber.problem?.retryable, false);
     } finally { await db.close(); await rm(root, { recursive: true, force: true }); }
 });
@@ -647,7 +647,7 @@ test("{§fs-namespace}: outside-root directory recognition is symmetric when unc
         const unconfinedRead = await readFileScheme(readStmt(target), ctx);
         assert.equal(unconfinedRead.status, 404);
         assert.equal(unconfinedRead.problem?.type, "https://problems.plurnk.xyz/scheme/file/path-is-directory");
-        assert.equal(unconfinedRead.problem?.detail, `'${absTarget}' is a directory, not a file; read reads one file.`);
+        assert.equal(unconfinedRead.problem?.detail, `'${absTarget}' is a directory.`);
 
         process.env.PLURNK_SERVICE_PROJECT_ROOT_BASE = dirname(root);
         const confinedFind = await new File().find(statement, ctx);
@@ -672,16 +672,17 @@ test("{§fs-namespace}: beyond the root an existing non-member reports occupancy
         await writeFile(join(root, "..", present), "somebody else's\n");
         const there = await readFileScheme(readStmt(`../${present}`), ctx);
         const notThere = await readFileScheme(readStmt(`../${absent}`), ctx);
+        const presentAddress = resolve(root, "..", present);
         assert.equal(there.status, 404);
         assert.equal(there.problem?.type, "https://problems.plurnk.xyz/scheme/file/entry-not-member");
-        assert.equal(there.problem?.detail, `'../${present}' exists on disk but is not a member of this workspace.`);
-        assert.equal(there.problem?.recovery, "Admit it with `mcp({ server: \"plurnk\", tool: \"members\", arguments: { path: \"<path>\" } })`.");
+        assert.equal(there.problem?.detail, `'${presentAddress}' is not a member of this workspace.`);
+        assert.equal(there.problem?.recovery, `mcp({ server: "plurnk", tool: "members", aside: "...", arguments: { path: ${JSON.stringify(presentAddress)} } })`);
 
         assert.equal(notThere.status, 404);
         assert.equal(notThere.problem?.type, "https://problems.plurnk.xyz/scheme/file/entry-not-found");
         const address = resolve(root, "..", absent);   // {§fs-namespace} absolute beyond the root
-        assert.equal(notThere.problem?.detail, `No member of this workspace is at '${address}'.`);
-        assert.equal(notThere.problem?.recovery, FILE_MISS_RECOVERY);
+        assert.equal(notThere.problem?.detail, `No file exists at '${address}'.`);
+        assert.equal(notThere.problem?.recovery, undefined);
     } finally {
         await rm(join(root, "..", present), { force: true });
         await db.close();
@@ -729,7 +730,8 @@ test("{§operation-results} {§diagnostic-observation} a file target named like 
         for (const key of ["sh", "nope", "tools/sh"]) {
             const miss = await readFileScheme(readStmt(key), withExecutors);
             assert.equal(miss.status, 404, key);
-            assert.equal(miss.problem?.recovery, "find lists paths. edit creates files; `mcp({ server: \"plurnk\", tool: \"members\", arguments: { path: \"<path>\" } })` admits existing files.", key);
+            assert.equal(miss.problem?.detail, `No file exists at '${key}'.`, key);
+            assert.equal(miss.problem?.recovery, undefined, key);
         }
     } finally { await db.close(); await rm(root, { recursive: true, force: true }); }
 });
@@ -803,25 +805,35 @@ const runtime = async (t: TestContext) => {
     return { db, engine, ids, root, dispatch, sequence: () => sequence };
 };
 
-test("{§fs-namespace} every file miss names its member key and carries the miss recovery", async (t) => {
+test("{§fs-namespace} every file miss names its member key without a workflow lecture", async (t) => {
     const { dispatch } = await runtime(t);
-    for (const source of ["await plurnk.find({\"path\":\"missing.py\"});", "await plurnk.kill({\"path\":\"missing.py\"});", "await plurnk.edit({\"path\":\"missing.py\",\"pattern\":\"/alpha/\",\"content\":\"omega\"});", "await plurnk.read({\"path\":\"missing.py\"});"]) {
+    for (const [source, expectedDetail] of [
+        ["await plurnk.find({\"path\":\"missing.py\"});", "No member of this workspace is at 'missing.py'."],
+        ["await plurnk.kill({\"path\":\"missing.py\"});", "No member of this workspace is at 'missing.py'."],
+        ["await plurnk.edit({\"path\":\"missing.py\",\"pattern\":\"/alpha/\",\"content\":\"omega\"});", "No member of this workspace is at 'missing.py'."],
+        ["await plurnk.read({\"path\":\"missing.py\"});", "No file exists at 'missing.py'."],
+    ] as const) {
         const { status, problem } = await dispatch(source);
         assert.equal(status, 404, source);
-        assert.equal(problem.detail, "No member of this workspace is at 'missing.py'.", `${source}: the key, never a file:// URI`);
-        assert.equal(problem.recovery, FILE_MISS_RECOVERY, source);
+        assert.equal(problem.detail, expectedDetail, `${source}: the key, never a file:// URI`);
+        assert.equal(problem.recovery, undefined, source);
     }
 });
 
-test("{§fs-namespace} an absent key beyond the root is named by its absolute address and carries the standard miss recovery", async (t) => {
+test("{§fs-namespace} an absent key beyond the root is named by its absolute address", async (t) => {
     const { dispatch, root } = await runtime(t);
     const address = resolve(root, "../outside/delete_tests.log");
-    for (const source of ["await plurnk.read({\"path\":\"../outside/delete_tests.log\"});", "await plurnk.find({\"path\":\"../outside/delete_tests.log\"});", "await plurnk.kill({\"path\":\"../outside/delete_tests.log\"});", `await plurnk.read({"path":"${address}"});`]) {
+    for (const [source, expectedDetail] of [
+        ["await plurnk.read({\"path\":\"../outside/delete_tests.log\"});", `No file exists at '${address}'.`],
+        ["await plurnk.find({\"path\":\"../outside/delete_tests.log\"});", `No member of this workspace is at '${address}'.`],
+        ["await plurnk.kill({\"path\":\"../outside/delete_tests.log\"});", `No member of this workspace is at '${address}'.`],
+        [`await plurnk.read({"path":"${address}"});`, `No file exists at '${address}'.`],
+    ] as const) {
         const { status, problem } = await dispatch(source);
         assert.equal(status, 404, source);
-        assert.equal(problem.detail, `No member of this workspace is at '${address}'.`, `${source}: the address's membership, nothing about the disk`);
+        assert.equal(problem.detail, expectedDetail, `${source}: resolved address`);
         assert.equal(problem.target, address, `${source}: beyond the root the address is absolute, never a climb`);
-        assert.equal(problem.recovery, FILE_MISS_RECOVERY, source);
+        assert.equal(problem.recovery, undefined, source);
     }
 });
 
@@ -833,52 +845,53 @@ test("{§fs-namespace} home, literal and absolute misses retain the resolved ide
     const homeMissingAddr = homeMissingKey.startsWith("../") ? resolve(root, homeMissingKey) : homeMissingKey;
     const homeMiss = await dispatch(`await plurnk.read({"path":"${homeMissingSpell}"});`);
     assert.equal(homeMiss.status, 404);
-    assert.equal(homeMiss.problem.detail, `No member of this workspace is at '${homeMissingAddr}'.`);
+    assert.equal(homeMiss.problem.detail, `No file exists at '${homeMissingAddr}'.`);
     assert.equal(homeMiss.problem.target, homeMissingAddr);
-    assert.equal(homeMiss.problem.recovery, FILE_MISS_RECOVERY);
+    assert.equal(homeMiss.problem.recovery, undefined);
 
     const homeAddress = homeKey.startsWith("../") ? resolve(root, homeKey) : homeKey;
     for (const spelling of ["~", "~/"]) {
         const dirRefusal = await dispatch(`await plurnk.read({"path":"${spelling}"});`);
         assert.equal(dirRefusal.status, 404, spelling);
         assert.equal(dirRefusal.problem.type, "https://problems.plurnk.xyz/scheme/file/path-is-directory");
-        assert.equal(dirRefusal.problem.detail, `'${homeAddress}' is a directory, not a file; read reads one file.`);
+        assert.equal(dirRefusal.problem.detail, `'${homeAddress}' is a directory.`);
         assert.equal(dirRefusal.problem.target, homeAddress);
+        assert.equal(dirRefusal.problem.recovery, `mcp({ server: "plurnk", tool: "find", aside: "...", arguments: { path: ${JSON.stringify(`${homeAddress}/`)} } })`);
     }
     for (const [spelling, key] of [["./~/missing.md", "~/missing.md"], ["./~", "~"], ["~someone/notes.md", "~someone/notes.md"]]) {
         const miss = await dispatch(`await plurnk.read({"path":"${spelling}"});`);
         assert.equal(miss.status, 404, spelling);
-        assert.equal(miss.problem.detail, `No member of this workspace is at '${key}'.`);
+        assert.equal(miss.problem.detail, `No file exists at '${key}'.`);
         assert.equal(miss.problem.target, spelling, "the literal member address can be reused");
-        assert.equal(miss.problem.recovery, FILE_MISS_RECOVERY);
+        assert.equal(miss.problem.recovery, undefined);
     }
-    // An absolute path beyond the root is spelled back as itself and carries the miss recovery.
+    // An absolute path beyond the root is spelled back as itself.
     const outsideName = `plurnk-outside-${crypto.randomUUID()}.md`;
     const outsideAddress = resolve(root, "..", outsideName);
     const outside = await dispatch(`await plurnk.read({"path":"${join(root, "..", outsideName)}"});`);
     assert.equal(outside.status, 404);
-    assert.equal(outside.problem.detail, `No member of this workspace is at '${outsideAddress}'.`, "the absolute address, never a climb");
-    assert.equal(outside.problem.recovery, FILE_MISS_RECOVERY);
-    // An absolute path inside the root is its in-root key and keeps the in-root recovery.
+    assert.equal(outside.problem.detail, `No file exists at '${outsideAddress}'.`, "the absolute address, never a climb");
+    assert.equal(outside.problem.recovery, undefined);
+    // An absolute path inside the root is its in-root key.
     const inside = await dispatch(`await plurnk.read({"path":"${join(root, "missing.py")}"});`);
     assert.equal(inside.status, 404);
-    assert.equal(inside.problem.detail, "No member of this workspace is at 'missing.py'.");
-    assert.equal(inside.problem.recovery, FILE_MISS_RECOVERY, "inside the root the listing, creation and admission doors stand");
+    assert.equal(inside.problem.detail, "No file exists at 'missing.py'.");
+    assert.equal(inside.problem.recovery, undefined);
 });
 
 test("{§fs-namespace} a non-member file names its ignore rule or admission command, while an exclusion omits unliftable admission", async (t) => {
     const { db, ids, root, dispatch } = await runtime(t);
     const ignored = await dispatch("await plurnk.read({\"path\":\"generated.log\"});");
-    assert.equal(ignored.problem.detail, "'generated.log' exists on disk but is not a member of this workspace.");
-    assert.equal(ignored.problem.recovery, "Git ignores it (`.gitignore` line 1); admit it with `mcp({ server: \"plurnk\", tool: \"members\", arguments: { path: \"<path>\" } })`.");
+    assert.equal(ignored.problem.detail, "'generated.log' is not a member of this workspace (ignored at .gitignore:1).");
+    assert.equal(ignored.problem.recovery, 'mcp({ server: "plurnk", tool: "members", aside: "...", arguments: { path: "generated.log" } })');
     const untracked = await dispatch("await plurnk.read({\"path\":\"loose.md\"});");
-    assert.equal(untracked.problem.recovery, "Admit it with `mcp({ server: \"plurnk\", tool: \"members\", arguments: { path: \"<path>\" } })`.", "an untracked file is still admitted");
+    assert.equal(untracked.problem.detail, "'loose.md' is not a member of this workspace.");
+    assert.equal(untracked.problem.recovery, 'mcp({ server: "plurnk", tool: "members", aside: "...", arguments: { path: "loose.md" } })', "an untracked file is still admitted");
     await writeFile(join(root, "secret.md"), "hidden\n");
     await db.crud_insert_family_workspace_constraint.run({ workspace_id: ids.workspaceId, effect: "exclude", glob: "secret.md", source: "members" });
     const excluded = await dispatch("await plurnk.read({\"path\":\"secret.md\"});");
-    assert.equal(excluded.problem.detail, "'secret.md' exists on disk but is not a member of this workspace.", "an excluded file on disk says so");
-    assert.doesNotMatch(excluded.problem.recovery ?? "", /members"/u, "an exclusion no add lifts is not offered one");
-    assert.match(excluded.problem.recovery ?? "", /!secret\.md/u, "the refusal names the exclusion");
+    assert.equal(excluded.problem.detail, "'secret.md' is excluded from this workspace by '!secret.md'.", "an excluded file on disk says so and names the exclusion");
+    assert.equal(excluded.problem.recovery, undefined, "an exclusion no add lifts is not offered one");
 });
 
 // {§membership} Each place an ignore rule lives, named by its file and line: the repository's `.gitignore`,
@@ -910,16 +923,22 @@ test("{§membership} an ignored file's refusal names the rule's file and line, w
     await mkdir(join(root, ".git", "info"), { recursive: true });
     await appendFile(exclude, "info.md\n");
     for (const name of ["default.md", "configured.md", "info.md", "drop.tmp", "keep.tmp"]) await writeFile(join(root, name), "x\n");
-    const named = async (path: string): Promise<string | undefined> => (await dispatch(`await plurnk.read({"path":"${path}"});`)).problem.recovery;
+    const problemOf = async (path: string): Promise<Problem> => (await dispatch(`await plurnk.read({"path":"${path}"});`)).problem;
 
     await asHome("default", { ".config/git/ignore": "default.md\n" });
     for (const [path, file, line] of [["default.md", "~/.config/git/ignore", 1], ["info.md", ".git/info/exclude", excludeLine], ["drop.tmp", ".gitignore", 2]] as const) {
-        assert.match(await named(path) ?? "", new RegExp(`^Git ignores it \\(\`${file.replaceAll(".", "\\.")}\` line ${line}\\)`, "u"), `${path} names ${file} line ${line}`);
+        const prob = await problemOf(path);
+        assert.equal(prob.detail, `'${path}' is not a member of this workspace (ignored at ${file}:${line}).`, `${path} names ${file}:${line}`);
+        assert.equal(prob.recovery, `mcp({ server: "plurnk", tool: "members", aside: "...", arguments: { path: ${JSON.stringify(path)} } })`);
     }
-    assert.match(await named("keep.tmp") ?? "", /tool:\s*"members"/u, "a re-included path is untracked, not ignored");
+    const keepProb = await problemOf("keep.tmp");
+    assert.equal(keepProb.detail, "'keep.tmp' is not a member of this workspace.", "a re-included path is untracked, not ignored");
+    assert.equal(keepProb.recovery, 'mcp({ server: "plurnk", tool: "members", aside: "...", arguments: { path: "keep.tmp" } })');
 
     await asHome("configured", { ".gitconfig": "[core]\n\texcludesFile = ~/my-ignore\n", "my-ignore": "configured.md\n" });
-    assert.match(await named("configured.md") ?? "", /^Git ignores it \(`~\/my-ignore` line 1\)/u, "the user's configured excludes file is honored and named");
+    const confProb = await problemOf("configured.md");
+    assert.equal(confProb.detail, "'configured.md' is not a member of this workspace (ignored at ~/my-ignore:1).", "the user's configured excludes file is honored and named");
+    assert.equal(confProb.recovery, 'mcp({ server: "plurnk", tool: "members", aside: "...", arguments: { path: "configured.md" } })');
 });
 
 test("{§log-history-projection} a log miss beside real rows names them", async (t) => {
@@ -940,7 +959,7 @@ test("{§log-history-projection} a log miss beside real rows names them", async 
     await dispatch("await plurnk.note({\"text\":\"Track finding.\"});");
     const noteDenied = await dispatch("await plurnk.kill({\"path\":\"note://analyst/1/1/10\"});");
     assert.equal(noteDenied.status, 403);
-    assert.equal(noteDenied.problem.recovery, "Turn-source schemes are immutable; mcp({ server: \"plurnk\", tool: \"kill\", arguments: { path: \"log:///<loop>/<turn>/<sequence>\" } }) retires an active log entry.");
+    assert.equal(noteDenied.problem.recovery, 'mcp({ server: "plurnk", tool: "kill", aside: "...", arguments: { path: "log:///<loop>/<turn>/<seq>" } })');
     assert.equal((await dispatch("await plurnk.kill({\"path\":\"log:///1/1/10\"});")).status, 200);
     assert.equal((await dispatch("await plurnk.kill({\"path\":\"log:///1/1/10/note\"});")).problem.recovery, "The entry at log:///1/1/10 (`log:///1/1/10/note`) is already retired.");
     assert.equal((await dispatch("await plurnk.kill({\"path\":\"log:///1/1/10\"});")).problem.recovery, "The entry at log:///1/1/10 (`log:///1/1/10/note`) is already retired.");
@@ -991,6 +1010,118 @@ test("{§exec-target-routing} an execution id written under another runtime name
     assert.equal(killed.status, 404);
     assert.equal(killed.problem.detail, `No stream exists at exec:///sh/${id}.`);
     assert.equal(killed.problem.recovery, `The execution ${id} is \`${stream}\`.`);
+});
+
+test("{§diagnostic-observation} {§operation-results} 404 misses carry no workflow recovery, syntax recoveries stay single-line canonical forms, and Notices separate directive from message", async (t) => {
+    serverProposals(t, "accept");
+    const root = await mkdtemp(join(tmpdir(), "anti-bloviation-matrix-"));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    await execFileP("git", ["init", "-q"], { cwd: root, env: hermeticGitEnv() });
+    await mkdir(join(root, "docs"), { recursive: true });
+    await writeFile(join(root, "existing.md"), "line 1\nline 2\n");
+    await writeFile(join(root, "docs", "guide.md"), "guide\n");
+    await execFileP("git", ["add", "existing.md", "docs/guide.md"], { cwd: root, env: hermeticGitEnv() });
+
+    const missCalls = [
+        'plurnk.read({"path":"absent.md"})',
+        'plurnk.find({"path":"absent.md"})',
+        'plurnk.kill({"path":"absent.md"})',
+        'plurnk.read({"path":"workspace:///absent.md"})',
+        'plurnk.read({"path":"session://absent"})',
+        'plurnk.read({"path":"session://absent/notes.md"})',
+        'plurnk.read({"path":"storage:///absent"})',
+        'plurnk.read({"path":"plurnk:///absent.md"})',
+        'plurnk.read({"path":"mcp:///absent.md"})',
+        'plurnk.read({"path":"persona://absent/PERSONA.md"})',
+        'plurnk.env({"alias":"ABSENT_VAR"})',
+        'plurnk.work({"persona":"absent","text":"check"})',
+        'plurnk.fork({"from":"session://absent","text":"branch"})',
+    ];
+    const shapeCalls = [
+        'plurnk.edit({"path":"existing.md","text":"overwrite"})',
+        'plurnk.read({"path":"docs"})',
+        'plurnk.edit({"path":"workspace:///","text":"x"})',
+        'plurnk.edit({"path":"session://worker","text":"x"})',
+        'plurnk.send({"target":"session://worker","text":"hi","wake":false})',
+        'plurnk.work({"text":"   "})',
+        'plurnk.find({"path":"existing.md","pattern":"/[unclosed/"})',
+        'plurnk.storage({"notAnAction":true})',
+    ];
+
+    const provider = new Mock({
+        contextWindow: 100_000,
+        responses: [
+            makeMockResponse([...missCalls, ...shapeCalls].join("\n\n")),
+            makeMockResponse('plurnk.done({"text":"checked"})'),
+        ],
+    });
+
+    await withDaemon(provider, async (db, _daemon, addr) => {
+        const ws = await connect(addr);
+        try {
+            await rpcCall(ws, 1, "workspace.create", { name: "anti-bloviation", projectRoot: root });
+            const term = await runLoopToTerminal(ws, 2, { prompt: "audit diagnostics" });
+            assert.equal(term.result.status, 200);
+
+            const rows = await db.test_log_entries_by_loop.all<{
+                op: string | null;
+                tx: string;
+                rx: string;
+                status_rx: number;
+                origin: string;
+            }>({ loop_id: term.loopId });
+
+            const fourOhFours = rows.filter((r) => {
+                if (r.status_rx !== 404) return false;
+                const parsed = JSON.parse(r.rx) as { problem?: Problem };
+                return !parsed.problem?.type?.endsWith("/path-is-directory");
+            });
+            assert.ok(fourOhFours.length >= missCalls.length, `expected >= ${missCalls.length} 404 miss rows, got ${fourOhFours.length}`);
+            for (const row of fourOhFours) {
+                const parsed = JSON.parse(row.rx) as { problem?: Problem };
+                assert.equal(
+                    parsed.problem?.recovery,
+                    undefined,
+                    `404 (${row.op} ${row.tx}) must omit workflow recovery: got ${JSON.stringify(parsed.problem?.recovery)}`,
+                );
+            }
+
+            const withRecovery = rows
+                .map((r) => ({ row: r, problem: (JSON.parse(r.rx) as { problem?: Problem }).problem }))
+                .filter((x): x is { row: (typeof rows)[number]; problem: Problem & { recovery: string } } =>
+                    typeof x.problem?.recovery === "string");
+            assert.ok(withRecovery.length >= shapeCalls.length, `expected >= ${shapeCalls.length} shape refusals with recovery, got ${withRecovery.length}`);
+            for (const { row, problem } of withRecovery) {
+                const { recovery } = problem;
+                assert.equal(recovery.includes("\n"), false, `recovery must be single-line (${row.op}): ${JSON.stringify(recovery)}`);
+                assert.ok(recovery.length <= 160, `recovery must be <= 160 chars (${row.op}, len=${recovery.length}): ${recovery}`);
+                assert.doesNotMatch(
+                    recovery,
+                    /^(?:Write|Call|Provide|Pass|Supply|Choose|Submit|Target|Start|Admit|To reply|Turn-source)\b/u,
+                    `recovery must not wrap working form in imperative prose (${row.op}): ${recovery}`,
+                );
+                if (recovery.includes("mcp({")) {
+                    assert.match(recovery, /^mcp\(\{[\s\S]*\}\)$/u, `mcp recovery must be bare (${row.op}): ${recovery}`);
+                    assert.match(recovery, /\baside:\s*"/u, `mcp recovery must include aside (${row.op}): ${recovery}`);
+                }
+            }
+
+            const turn2Text = userText(provider.received[1]);
+            const noticesJson = turn2Text.split("## Notices\n")[1]?.split("\n## ")[0] ?? "[]";
+            const notices = JSON.parse(noticesJson) as Array<{ kind: string; message?: string; directive?: string }>;
+            const directedNotices = notices.filter((n) => typeof n.directive === "string");
+            assert.ok(directedNotices.length >= 6, `expected >= 6 notices with directive, got ${directedNotices.length}`);
+            for (const notice of directedNotices) {
+                assert.equal(
+                    (notice.message ?? "").includes(notice.directive!),
+                    false,
+                    `notice (${notice.kind}) must not concatenate directive into message: ${JSON.stringify(notice)}`,
+                );
+            }
+        } finally {
+            ws.close();
+        }
+    });
 });
 });
 

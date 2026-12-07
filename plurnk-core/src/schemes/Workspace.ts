@@ -48,12 +48,12 @@ export default class Workspace extends CoreSchemeAdapterBase {
         if (authority !== "") return Results.failure(
             "scheme:workspace", "workspace-authority-unsupported", 400,
             "A workspace:/// address takes no authority.", {},
-            { recovery: "Use workspace:///path for internal cross-session Extended Storage, session://<name>/path for session Extended Storage, or a relative path for project files.", retryable: false },
+            { recovery: "Use workspace:///<path>.", retryable: false },
         );
         if (access === "write" && pathname === "") return Results.failure(
             "scheme:workspace", "workspace-entity-not-editable", 400,
             "A workspace entity is not an editable entry.", {},
-            { recovery: "edit requires an entry path, such as workspace:///example.md.", retryable: false },
+            { recovery: 'mcp({ server: "plurnk", tool: "edit", aside: "...", arguments: { path: "workspace:///<path>", text: "..." } })', retryable: false },
         );
         return { authority: "", pathname };
     }
@@ -90,7 +90,6 @@ export default class Workspace extends CoreSchemeAdapterBase {
                 400,
                 "edit requires at least one statement.",
                 {
-                    recovery: "Add an edit statement or omit the operation.",
                     retryable: false,
                 },
             );
@@ -103,7 +102,6 @@ export default class Workspace extends CoreSchemeAdapterBase {
                 400,
                 "edit requires a workspace:/// target.",
                 {
-                    recovery: "Provide the workspace target.",
                     retryable: false,
                 },
             );
@@ -117,7 +115,6 @@ export default class Workspace extends CoreSchemeAdapterBase {
                 400,
                 "One edit batch cannot span multiple spaces.",
                 {
-                    recovery: "Use a separate edit batch for each space.",
                     retryable: false,
                 },
             );
@@ -145,7 +142,6 @@ export default class Workspace extends CoreSchemeAdapterBase {
                 "kill requires a workspace target.",
                 {},
                 {
-                    recovery: "Provide the workspace target.",
                     retryable: false,
                 },
             );
@@ -164,7 +160,6 @@ export default class Workspace extends CoreSchemeAdapterBase {
                 content: null, mimetype: null, results: [], itemsWeightTotal: 0, returnedItemsWeightTotal: 0,
                 matchingPathCount: 0, matchLocationCount: 0,
             }, {
-                recovery: "Provide the workspace target.",
                 retryable: false,
             });
         }
@@ -173,7 +168,7 @@ export default class Workspace extends CoreSchemeAdapterBase {
                 content: null, mimetype: null, results: [], itemsWeightTotal: 0, returnedItemsWeightTotal: 0,
                 matchingPathCount: 0, matchLocationCount: 0,
             }, {
-                recovery: "Use workspace:///path for internal cross-session Extended Storage, session://<name>/path for session Extended Storage, or a relative path for project files.",
+                recovery: "Use workspace:///<path>.",
                 retryable: false,
             });
         }
@@ -219,7 +214,6 @@ export default class Workspace extends CoreSchemeAdapterBase {
                 "Directed workspace send requires a workspace target.",
                 {},
                 {
-                    recovery: "Provide the workspace target.",
                     retryable: false,
                 },
             );
@@ -232,7 +226,7 @@ export default class Workspace extends CoreSchemeAdapterBase {
                 "A workspace:/// address takes no authority.",
                 {},
                 {
-                    recovery: "Use workspace:///path for internal cross-session Extended Storage, session://<name>/path for session Extended Storage, or a relative path for project files.",
+                    recovery: "Use workspace:///<path>.",
                     retryable: false,
                 },
             );

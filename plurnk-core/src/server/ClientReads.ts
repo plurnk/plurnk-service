@@ -242,9 +242,6 @@ export default class ClientReads {
                             target: location.target,
                             requestedChannel: channel,
                             availableChannels,
-                            ...(availableChannels.length === 0
-                                ? {}
-                                : { recovery: `Use one of the available channels: ${availableChannels.map((available) => `#${available}`).join(", ")}.` }),
                             retryable: false },
                     ));
                 }
@@ -553,9 +550,6 @@ export default class ClientReads {
                     target,
                     requestedChannel: channel,
                     availableChannels,
-                    ...(availableChannels.length === 0
-                        ? {}
-                        : { recovery: `Use one of the available channels: ${availableChannels.map((available) => `#${available}`).join(", ")}.` }),
                     retryable: false },
             ));
         }

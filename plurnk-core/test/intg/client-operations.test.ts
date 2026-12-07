@@ -8,7 +8,6 @@ import DbNotifyCaps from "../../src/core/caps/DbNotifyCaps.ts";
 import Engine from "../../src/core/Engine.ts";
 import LogEntryProjection from "../../src/core/LogEntryProjection.ts";
 import ExecutorRegistry from "../../src/core/ExecutorRegistry.ts";
-import SessionOwners from "../../src/core/SessionOwners.ts";
 import FunctionalityManager, { plurnkRuntimeDecl } from "../../src/server/FunctionalityManager.ts";
 import type Functionality from "../../src/server/Functionality.ts";
 import LoopDocs from "../../src/server/loopDocs.ts";
@@ -767,7 +766,7 @@ test("{§mcp-configuration} ACP composes configured MCP servers: execution, revi
         assert.equal(match.matchLocationCount, 1, "ordinary FIND locates the requested tool in the JSON catalog");
         const failedInvocation = packet(provider.requests, 3);
         assert.match(failedInvocation, /invalid-tool-arguments/, "the first malformed invocation reached the model as the exact MCP failure");
-        assert.match(failedInvocation, /Pass one JSON object in `arguments`\./, "the failure names the form that works, not only the JSON diagnostic");
+        assert.match(failedInvocation, /`echo` `\{\\"message\\": \\"\\"\}`/, "the failure names the form that works, not only the JSON diagnostic");
         assert.match(failedInvocation, /log:\/\/\/\d+\/\d+\/\d+\/read/, "the failure has a stable log coordinate curated by the next turn");
         const correctedInvocation = packet(provider.requests, 4);
         assert.match(correctedInvocation, /hello from MCP/, "the corrected remote result entered the next model packet");
@@ -1056,15 +1055,10 @@ for (const [label, owner] of [
         assert.equal(result.status, 501);
         assert.equal(result.problem?.type, "https://problems.plurnk.xyz/interaction/request/interaction-unsupported");
         assert.equal(result.problem?.toolName, "question");
-        assert.equal(result.problem?.recovery, SessionOwners.UNATTENDED_RECOVERY);
+        assert.equal(result.problem?.recovery, undefined);
     } finally {
         await db.close();
     }
-});
-
-test("{§operation-results}: the owner ring's refusal says why the tool is gone and what to do instead", () => {
-    assert.equal(SessionOwners.UNATTENDED_RECOVERY,
-        "The session owner does not receive interactive questions; proceed from available context or conclude with done or fail.");
 });
 
 test("{§core-extension-composition} {§executor-policy} {§question-tool}: PLURNK_EXECS_ONLY='' disables host subprocess executors fail-closed while preserving FunctionalityManager and workspace MCP runtimes", async () => {

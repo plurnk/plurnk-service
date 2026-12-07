@@ -173,12 +173,13 @@ test("{§path-syntax} parsePath: schemed brace globs remain path syntax and enco
     assert.equal(PathSyntax.hasGlob(literal.pathname), false);
 });
 
-test("{§path-syntax} malformed URL diagnostics do not relay native parser text", () => {
+test("{§path-syntax} malformed URL diagnostics do not relay native parser text or credentials", () => {
     assert.throws(
         () => parsePath("https://uri-user:uri-password@[bad"),
         (error) => error instanceof PlurnkParseError
             && error.source === "visitor"
-            && error.message === "invalid URI in path",
+            && error.message === 'Invalid URI "https://[bad" in `path`.'
+            && error.recovery === 'path: "path/to/file"',
     );
 });
 

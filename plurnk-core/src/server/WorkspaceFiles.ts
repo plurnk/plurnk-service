@@ -342,14 +342,14 @@ export default class WorkspaceFiles {
         if (!overlay.members.includes(rel)) {
             const occupant = await safeLstat(requested);
             if (occupant?.isDirectory()) {
-                throw fail(404, "path-is-directory", `'${rel}' is a directory, not a file.`, { path: rel });
+                throw fail(404, "path-is-directory", `'${rel}' is a directory.`, { path: rel });
             }
             throw fail(
                 404,
                 occupant !== null ? "entry-not-member" : "entry-not-found",
                 occupant !== null
-                    ? `'${rel}' exists on disk but is not a member of this workspace.`
-                    : `No member of this workspace is at '${rel}'.`,
+                    ? `'${rel}' is not a member of this workspace.`
+                    : `No file exists at '${rel}'.`,
                 { path: rel },
             );
         }
@@ -595,7 +595,7 @@ export default class WorkspaceFiles {
 
             if (observed !== null) {
                 if (!observed.stats.isFile()) {
-                    throw fail(403, "path-is-directory", `'${resolved.rel}' is a directory, not a file.`, { path: resolved.rel });
+                    throw fail(403, "path-is-directory", `'${resolved.rel}' is a directory.`, { path: resolved.rel });
                 }
                 const { overlay, creationKeys, definitionMatched } = await this.#resolveMemberOverlay(args.workspaceId, args.signal);
                 if (!overlay.members.includes(resolved.rel)) {
@@ -1048,7 +1048,7 @@ export default class WorkspaceFiles {
 
             if (observed !== null) {
                 if (!observed.stats.isFile()) {
-                    throw fail(403, "path-is-directory", `'${resolved.rel}' is a directory, not a file.`, { path: resolved.rel });
+                    throw fail(403, "path-is-directory", `'${resolved.rel}' is a directory.`, { path: resolved.rel });
                 }
                 const { overlay, creationKeys, definitionMatched } = await this.#resolveMemberOverlay(args.workspaceId, args.signal);
                 if (!overlay.members.includes(resolved.rel)) {

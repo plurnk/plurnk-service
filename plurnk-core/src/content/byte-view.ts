@@ -22,7 +22,7 @@ export default class ByteView {
     static marker(marker: TextLineMarker | null): { marker: LineMarker | null } | { result: SchemeResult } {
         if (!LineAnchors.isResolvedMarker(marker)) return { result: Results.failure(
             "engine:dispatcher", "range-not-satisfiable", 416,
-            "Native byte scopes use numeric byte positions, not textual anchors.", {}, { unit: "byte", retryable: false },
+            "Byte ranges require numeric byte positions, not line anchors.", {}, { unit: "byte", retryable: false },
         ) };
         return { marker };
     }

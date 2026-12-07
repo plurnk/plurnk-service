@@ -736,7 +736,7 @@ test("{§http-manifest} EDIT and SEND: no claimed socket → 409", async () => {
     for (const result of [edit, send]) {
         assert.equal(result.status, 409);
         assert.equal(result.problem?.type, "https://problems.plurnk.xyz/scheme/wss/no-open-socket");
-        assert.equal(result.problem?.recovery, "Read the WebSocket URL before sending a message."); // {§http-manifest}
+        assert.equal(result.problem?.recovery, undefined); // {§http-manifest}
     }
 });
 

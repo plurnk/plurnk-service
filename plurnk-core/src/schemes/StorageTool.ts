@@ -104,13 +104,13 @@ const inspectRemovalSubtree = async (
         return {
             ok: false,
             code: "path-excluded",
-            detail: `'${normalizedRel}' is excluded from workspace membership and cannot be removed via storage tool.`,
+            detail: `storage remove_path does not remove excluded path '${normalizedRel}'.`,
         };
     }
 
     const st = await lstat(canonical);
     if (st.isSymbolicLink()) {
-        return { ok: false, code: "symlink-unsupported", detail: `Refusing to remove symlink '${normalizedRel}' via storage tool.` };
+        return { ok: false, code: "symlink-unsupported", detail: `storage remove_path does not remove symlink '${normalizedRel}'.` };
     }
     if (st.isFile()) {
         return { ok: true, bytes: st.size, isDirectory: false };
@@ -129,7 +129,7 @@ const inspectRemovalSubtree = async (
                 return {
                     ok: false,
                     code: "path-protected",
-                    detail: `Refusing to remove '${normalizedRel}' because it contains '.git' repository metadata.`,
+                    detail: `storage remove_path does not remove '${normalizedRel}' because it contains '.git' repository metadata.`,
                 };
             }
             const full = join(dir, entry.name);
@@ -138,7 +138,7 @@ const inspectRemovalSubtree = async (
                 return {
                     ok: false,
                     code: "path-excluded",
-                    detail: `Refusing to remove '${normalizedRel}' because '${childRel}' is excluded from workspace membership.`,
+                    detail: `storage remove_path does not remove '${normalizedRel}' because '${childRel}' is excluded from workspace membership.`,
                 };
             }
             if (entry.isSymbolicLink()) continue;
@@ -216,6 +216,7 @@ export default class StorageTool extends BaseExecutor {
     }
 
     override async run({ body, signal, write, setState }: ExecArgs): Promise<ExecResult> {
+        const workingForm = 'mcp({ server: "plurnk", tool: "storage", aside: "...", arguments: { action: "status" } })';
         let parsed: unknown;
         try {
             parsed = JSON.parse(body);
@@ -224,8 +225,8 @@ export default class StorageTool extends BaseExecutor {
                 setState,
                 "invalid-body",
                 400,
-                "The storage tool arguments must be valid JSON.",
-                { recovery: 'Pass `{"action":"status"}`, `{"action":"remove_path","path":"..."}`, or `{"action":"delete_session","session":"..."}`.' },
+                "storage requires a JSON object with `action` (`status`, `remove_path`, or `delete_session`).",
+                { recovery: workingForm },
             );
         }
         if (!isRecord(parsed) || typeof parsed.action !== "string") {
@@ -233,7 +234,8 @@ export default class StorageTool extends BaseExecutor {
                 setState,
                 "action-required",
                 400,
-                "storage requires an `action` field ('status', 'delete_session', or 'remove_path').",
+                "storage requires a JSON object with `action` (`status`, `remove_path`, or `delete_session`).",
+                { recovery: workingForm },
             );
         }
 
@@ -314,7 +316,7 @@ export default class StorageTool extends BaseExecutor {
                         return this.#fail(setState, "path-invalid", 403, `'${parsed.path}' must be a relative path strictly inside the workspace project root.`);
                     }
                     if (segments.includes(".git")) {
-                        return this.#fail(setState, "path-protected", 403, "Refusing to remove '.git' repository metadata via storage tool.");
+                        return this.#fail(setState, "path-protected", 403, "storage remove_path does not remove '.git' repository metadata.");
                     }
 
                     const realRoot = await realpath(projectRoot);
@@ -334,7 +336,7 @@ export default class StorageTool extends BaseExecutor {
                         throw cause;
                     }
                     if (targetStat.isSymbolicLink()) {
-                        return this.#fail(setState, "symlink-unsupported", 403, `Refusing to remove symlink '${rawRel}' via storage tool.`);
+                        return this.#fail(setState, "symlink-unsupported", 403, `storage remove_path does not remove symlink '${rawRel}'.`);
                     }
                     const canonical = await realpath(candidate);
                     const relCanonical = relative(realRoot, canonical);
@@ -343,7 +345,7 @@ export default class StorageTool extends BaseExecutor {
                     }
                     const normalizedRel = relCanonical.replaceAll("\\", "/");
                     if (normalizedRel.split("/").includes(".git")) {
-                        return this.#fail(setState, "path-protected", 403, "Refusing to remove '.git' repository metadata via storage tool.");
+                        return this.#fail(setState, "path-protected", 403, "storage remove_path does not remove '.git' repository metadata.");
                     }
 
                     return await FileSnapshot.serialize(canonical, async () => {
@@ -357,7 +359,7 @@ export default class StorageTool extends BaseExecutor {
                             throw cause;
                         }
                         if (lockedStat.isSymbolicLink()) {
-                            return this.#fail(setState, "symlink-unsupported", 403, `Refusing to remove symlink '${rawRel}' via storage tool.`);
+                            return this.#fail(setState, "symlink-unsupported", 403, `storage remove_path does not remove symlink '${rawRel}'.`);
                         }
                         const lockedCanonical = await realpath(candidate);
                         if (lockedCanonical !== canonical) {

@@ -456,7 +456,6 @@ export default class ResourceSelector {
                     {
                         operation,
                         target,
-                        recovery: "Use numeric text coordinates.",
                         retryable: false,
                     },
                 ),
@@ -489,7 +488,6 @@ export default class ResourceSelector {
                     {
                         operation,
                         target,
-                        recovery: `read ${target} again and retry against its current coordinates.`,
                         retryable: false,
                     },
                 ),

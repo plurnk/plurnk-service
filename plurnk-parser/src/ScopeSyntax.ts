@@ -4,8 +4,8 @@ const VALID_NUMERIC_SCOPE = /^<-?[0-9]+(?:\.[0-9]+)?(?:(?:,\s?|-)-?[0-9]+(?:\.[0
 const VALID_RELATIVE_SCOPE = /^<([0-9]+), ?\+([0-9]+)>$/u;
 const VALID_TEXT_SCOPE = /^(?:[1-9][0-9]*)?<(?:-?[0-9]+(?:\.[0-9]+)?|@[0-9A-Za-z]{5}(?:[+-][0-9]+)?|@[0-9]{1,4})(?:(?:,\s?|-)(?:-?[0-9]+(?:\.[0-9]+)?|\+[0-9]+|@[0-9A-Za-z]{5}(?:[+-][0-9]+)?|@[0-9]{1,4}))*>$/u;
 
-const OFFSET_RECOVERY = 'Write `range: "start,end"` or `range: "@start,@end"`.';
-const COLON_OFFSET_RECOVERY = 'Write `range: "startLine,startCol,endLine,endCol"` (1-based, `endCol` exclusive), `range: "start,end"`, `range: "-K,-1"`, or `range: "@start,@end"`.';
+const OFFSET_RECOVERY = 'range: "1,50"';
+const COLON_OFFSET_RECOVERY = 'range: "1,1,1,10"';
 
 const scopeRecovery = (raw: string): string =>
     raw.includes(":") ? COLON_OFFSET_RECOVERY : OFFSET_RECOVERY;
@@ -74,7 +74,7 @@ export const parseLineMarker = (raw: string, position: Position = { line: 0, col
     const text = wrapScope(raw);
     if (!VALID_NUMERIC_SCOPE.test(text)) {
         throw new PlurnkParseError(position.line, position.column, "visitor",
-            `invalid range ${JSON.stringify(raw)}; expected numeric coordinates`, "error", scopeRecovery(raw));
+            `Invalid range ${JSON.stringify(raw)}.`, "error", scopeRecovery(raw));
     }
     const inner = text.slice(1, -1);
     const marks: number[] = [];
@@ -109,7 +109,7 @@ export const parseRangeMarker = (raw: string, position: Position = { line: 0, co
     const relative = VALID_RELATIVE_SCOPE.exec(text);
     if (relative === null && (text.includes("+") || !VALID_NUMERIC_SCOPE.test(text))) {
         throw new PlurnkParseError(position.line, position.column, "visitor",
-            `invalid range ${JSON.stringify(raw)}; use numeric coordinates or \`@hash\` line anchors`, "error", scopeRecovery(raw));
+            `Invalid range ${JSON.stringify(raw)}.`, "error", scopeRecovery(raw));
     }
     const marker = relative === null ? parseLineMarker(text, position)
         : { marks: [Number(relative[1]), Number(relative[2])] as [number, number] };
@@ -157,7 +157,7 @@ export const parseTextLineMarker = (raw: string, position: Position = { line: 0,
     }
     if (!VALID_TEXT_SCOPE.test(marker)) {
         throw new PlurnkParseError(position.line, position.column, "visitor",
-            `invalid range ${JSON.stringify(raw)}; use numeric coordinates or \`@hash\` line anchors`, "error", scopeRecovery(raw));
+            `Invalid range ${JSON.stringify(raw)}.`, "error", scopeRecovery(raw));
     }
     // {§parse-recovery} — `42<@abcde>` is the displayed row prefix copied whole: the
     // range is the anchor and the digits are dropped.
@@ -196,7 +196,7 @@ export const parseTextLineMarker = (raw: string, position: Position = { line: 0,
         const base = /^(@[0-9A-Za-z]{5})([+-][0-9]+)?$/u.exec(String(marks[index - 1] ?? ""));
         if (base === null) {
             throw new PlurnkParseError(position.line, position.column, "visitor",
-                `invalid range ${JSON.stringify(unwrapScope(text))}; use numeric coordinates or \`@hash\` line anchors`, "error", OFFSET_RECOVERY);
+                `Invalid range ${JSON.stringify(unwrapScope(text))}.`, "error", OFFSET_RECOVERY);
         }
         const offset = Number(base[2] ?? 0) + Number(component.slice(1));
         marks[index] = offset === 0 ? base[1] : `${base[1]}${offset > 0 ? "+" : ""}${offset}`;

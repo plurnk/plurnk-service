@@ -103,7 +103,7 @@ for (const sessionName of ["recipient", "Approach_A"]) {
     });
 }
 
-test("{§schedule-delivery} {§schedule-rule} {§functionality-model-projection} structured run arrays, manual/once rules, turn-only verb refusal, step receipts, inspection hint, and review-mode consent gate", { timeout: 60_000 }, async () => {
+test("{§schedule-delivery} {§schedule-rule} {§functionality-model-projection} structured run arrays, manual/once rules, turn-only verb refusal, step receipts, read-only inspection, and review-mode consent gate", { timeout: 60_000 }, async () => {
     await import(join(SERVICE, "test/setup.ts"));
     const [{ default: Daemon }, { makeMockResponse }, { openMigrated, insertWorkspace, insertSession, rootWorkspace }] = await Promise.all([
         import(join(SERVICE, "src/server/Daemon.ts")),
@@ -312,7 +312,7 @@ test("{§schedule-delivery} {§schedule-rule} {§functionality-model-projection}
                 assert.equal(inspectJson.family, "schedule");
                 assert.equal(inspectJson.alias, "check-flow");
                 assert.equal(inspectJson.executed, false);
-                assert.match(inspectJson.hint ?? "", /trigger": true/u);
+                assert.equal(inspectJson.hint, undefined);
                 assert.equal(inspectJson.definition?.alias, "check-flow");
             }
             assert.equal(pendingProposals.length, 0, "inspection triggered zero host proposals");

@@ -98,7 +98,6 @@ export default class Http implements SchemeHandler {
         if (request.target.kind !== "url") {
             return httpBad(400, "http", "bad-target", "read requires an http(s):// URL target.", {
                 stage: "target-validation",
-                recovery: "Provide an http(s):// URL target.",
                 retryable: false,
             });
         }
@@ -117,7 +116,6 @@ export default class Http implements SchemeHandler {
                 {
                     statements: statements.length,
                     stage: "mutation",
-                    recovery: "Submit one whole-resource edit.",
                     retryable: false,
                 },
             );
@@ -126,7 +124,6 @@ export default class Http implements SchemeHandler {
         if (statement.target === null || statement.target.kind !== "url") {
             return httpBad(400, "http", "bad-target", "edit requires an http(s):// URL target.", {
                 stage: "target-validation",
-                recovery: "Provide an http(s):// URL target.",
                 retryable: false,
             });
         }
@@ -138,7 +135,6 @@ export default class Http implements SchemeHandler {
                 "HTTP edit replaces the whole remote resource and does not accept a line range.",
                 {
                     stage: "mutation",
-                    recovery: "Remove the line range and submit the complete replacement body.",
                     retryable: false,
                 },
             );
@@ -157,13 +153,12 @@ export default class Http implements SchemeHandler {
         if (statement.target === null || statement.target.kind !== "url") {
             return httpBad(400, "http", "bad-target", "kill requires an http(s):// URL target.", {
                 stage: "target-validation",
-                recovery: "Provide an http(s):// URL target.",
                 retryable: false,
             });
         }
         if (statement.remote === true) return Http.#propose("DELETE", statement.target);
         if (statement.headers !== null) {
-            return httpBad(400, "http", "headers-unsupported", "Local HTTP kill does not accept request headers; pass remote: true to send a DELETE request.", {
+            return httpBad(400, "http", "headers-unsupported", "Local HTTP kill does not accept request headers.", {
                 retryable: false,
             });
         }
@@ -211,7 +206,6 @@ export default class Http implements SchemeHandler {
         if (statement.target === null || statement.target.kind !== "url") {
             return httpBad(400, "http", "bad-target", "send requires an http(s):// URL target.", {
                 stage: "target-validation",
-                recovery: "Provide an http(s):// URL target.",
                 retryable: false,
             });
         }

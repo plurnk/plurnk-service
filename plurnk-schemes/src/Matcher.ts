@@ -78,7 +78,7 @@ export default class Matcher {
         }
     }
 
-    static #invalidExpressionRecovery(dialect: MatcherBody["dialect"]): string {
+    static #invalidExpressionRecovery(dialect: MatcherBody["dialect"]): string | undefined {
         switch (dialect) {
             case "glob":
                 return 'Write a literal substring (`"needle"`) or balanced glob (`"*needle*"`).';
@@ -89,7 +89,7 @@ export default class Matcher {
             case "jsonpath":
                 return 'Write an RFC 9535 JSONPath expression, such as `"$.host"` or `"$.items[*]"`.';
             default:
-                return "Revise the matcher expression.";
+                return undefined;
         }
     }
 
@@ -138,6 +138,7 @@ export default class Matcher {
             if (name === "InvalidExpressionError" || err instanceof InvalidExpressionError) {
                 const cause = err instanceof Error ? err.cause : undefined;
                 const causeDetail = cause === undefined || diagnostic === undefined ? "" : diagnostic(cause).trim();
+                const recovery = Matcher.#invalidExpressionRecovery(body.dialect);
                 return Results.failure(
                     "schemes:matcher",
                     "invalid-expression",
@@ -148,7 +149,7 @@ export default class Matcher {
                         stage: "matcher",
                         dialect: body.dialect,
                         ...(causeDetail === "" ? {} : { diagnostic: causeDetail }),
-                        recovery: Matcher.#invalidExpressionRecovery(body.dialect),
+                        ...(recovery === undefined ? {} : { recovery }),
                         retryable: false,
                     },
                 );
@@ -171,8 +172,7 @@ export default class Matcher {
     static unsupported(body: MatcherBody, mimetype: string): MatchResult {
         return Results.failure("schemes:matcher", "unsupported-dialect", 415,
             `The ${body.dialect} matcher is not supported for ${mimetype}.`, {}, {
-                stage: "matcher", dialect: body.dialect, mimetype,
-                recovery: "Use a matcher supported by the resource mimetype.", retryable: false,
+                stage: "matcher", dialect: body.dialect, mimetype, retryable: false,
             });
     }
 }

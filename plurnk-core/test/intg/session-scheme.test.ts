@@ -605,7 +605,7 @@ test("{§session-scheme}: a completed Session retains its name and scratch ident
         const fork = await engine.dispatch({ statement: forkSession("session", "branch"), workspaceId, sessionId, loopId, turnId, sequence: 2, origin: "model" });
         assert.equal(fork.status, 409);
         assert.equal(fork.problem?.type, "https://problems.plurnk.xyz/engine/dispatcher/session-name-conflict");
-        assert.match(String(fork.problem?.recovery), /tool:\s*"work"[^}]*session:\/\/session/u);
+        assert.equal(fork.problem?.recovery, 'mcp({ server: "plurnk", tool: "send", aside: "...", arguments: { target: "session://session", text: "..." } })');
         assert.equal(calls.length, 1, "one message, no spawn");
         assert.equal(calls[0].sessionId, retained, "delivered to the retained session");
         assert.equal((await db.session_resolve_by_name.get<{ id: number }>({ workspace_id: workspaceId, name: "session" }))?.id, retained);
@@ -704,8 +704,8 @@ test("{§operation-results} EDIT on the bare session entity is rejected — WORK
         });
         assert.equal(result.status, 400, "EDIT on the session entity is rejected");
         assert.equal(result.problem?.type, "https://problems.plurnk.xyz/scheme/session/session-entity-not-editable");
-        assert.equal(result.problem?.detail, "A session entity is not an editable entry."); // {§operation-results}
-        assert.equal(result.problem?.recovery, "edit requires an entry path, such as workspace:///example.md."); // {§operation-results}
+        assert.equal(result.problem?.detail, "session://<name> addresses a session actor, not an entry."); // {§operation-results}
+        assert.equal(result.problem?.recovery, 'mcp({ server: "plurnk", tool: "edit", aside: "...", arguments: { path: "session://<name>/<path>", text: "..." } })'); // {§operation-results}
         assert.equal(result.problem?.retryable, false);
         assert.equal(calls.length, 0, "no inject on a rejected EDIT");
         const session = await db.session_resolve_by_name.get<{ id: number }>({ workspace_id: workspaceId, name: "session" });
@@ -1407,7 +1407,7 @@ test("{§session-scheme} a held name: FORK is 409 naming the working forms, WORK
             assert.equal(fork.status, 409, "a branch needs a name no session holds");
             assert.match(problemOf(fork).type ?? "", /session-name-conflict$/u);
             assert.equal(problemOf(fork).session, "pong");
-            assert.match(problemOf(fork).recovery ?? "", /tool:\s*"work"[^}]*session:\/\/pong/u, "the receipt names the working forms");
+            assert.equal(problemOf(fork).recovery, 'mcp({ server: "plurnk", tool: "send", aside: "...", arguments: { target: "session://pong", text: "..." } })', "the receipt names the canonical working form");
 
             const empty = await dispatch("await plurnk.work({\"target\":\"session://pong\",\"prompt\":\"\"});");
             assert.equal(empty.status, 422, "no body, no message");
