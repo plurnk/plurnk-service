@@ -8,6 +8,47 @@ Issue numbers (`#N`) reference our private development forge rather than public
 GitHub issues — our apologies for the opaque provenance; open public bug reports
 and questions on [GitHub issues](https://github.com/plurnk/plurnk-service/issues).
 
+## 12.0.0 — 2026-12-07
+
+Features:
+
+- core: add XDG conf.d drop-ins, system roots, and exec env include (#1685)
+- mcp: add mcp.d/*.json drop-in discovery beneath mcp.json (#1685)
+- core: add capability-checked heterogeneous route failover (#1684)
+- providers: re-export route chain helpers and instantiate primary leaf (#1684)
+- aliases: support comma-separated route chains and alias composition (#1684)
+- core: enforce host-only schedule knobs and project schedule policy (#1678)
+- schedule: add host-only recurrence interval and active count caps (#1678)
+- contracts: add ApplicationSchedulePolicy to ApplicationDaemonPolicy (#1678)
+- core: add Daemon.usageStatus and offline plurnk-service usage CLI (#1683)
+- acp: expose service.usage.status daemon action and passive quiescence (#1683)
+- contracts: add ServiceUsageStatus schema and ApplicationPort.usageStatus (#1683)
+- core: wire *\_API_KEY_FILE confinement, module reload, and Watch broadcast (#1682)
+- providers: add *\_API_KEY_FILE credential-file indirection (#1682)
+- modules: add optional StartedModule.reload lifecycle hook (#1682)
+- core: add host-effect burst circuit breaker with 24h trip reset (#1671)
+
+Fixes:
+
+- diagnostics: eradicate 404/state recovery bloviation and tier-match forms (#1690)
+- core: detect idle-child wait deadlocks and clarify delegation on plurnk.md (#1687)
+- core: drop log kill targets and enforce atomic init guard on wildcards (#1687)
+- core: keep 200 log:/// kill receipts active and guard initialization curation (#1686)
+- contracts: remove premature log-kill clutter guidance from plurnk.md (#1686)
+- aliases: preserve exact invalid-selector diagnostic phrasing (#1684)
+- core: omit included paths from overlay masked counts (#1681)
+- core: auto-admit explicit file reads and retire model members ACL (#1681)
+- parser: coerce collision-free topic keys on model-tier note calls (#1681)
+- core: strip internal recovery budgets, host paths, and config leaks (#1675)
+- providers: classify deterministic permafails and split server_error (#1675)
+- acp: stop auto-vivifying workspaces on actions and keep ?passive=1 quiescent (#1676)
+- core: enforce OTP mailbox sovereignty, bilateral sends, and WAIT cycle check (#1674)
+
+Documentation:
+
+- meta: remove eager post-read curation priming in SKILL.md and MANIFESTO.md (#1686)
+- changelog: record v11.2.0 release and bump web/xr optional floors (#1673)
+
 ## 11.2.0 — 2026-12-05
 
 Features:
