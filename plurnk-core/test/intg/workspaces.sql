@@ -5,7 +5,11 @@
 SELECT sql FROM sqlite_master WHERE name = 'workspaces';
 
 -- PREP: test_workspaces_insert_name_only
-INSERT INTO workspaces (name) VALUES ($name);
+INSERT INTO workspaces (id, name)
+VALUES (
+    MAX(COALESCE((SELECT MAX(id) FROM workspaces), 0), COALESCE((SELECT seq FROM entity_sequences WHERE name = 'workspaces'), 0)) + 1,
+    $name
+);
 
 -- PREP: test_workspaces_index_exists
 SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'workspaces_created_at';

@@ -25,7 +25,7 @@ import FunctionalityManager from "./FunctionalityManager.ts";
 import type { HostSetupSeam } from "./ModuleHost.ts";
 import type NotificationHub from "./NotificationHub.ts";
 import type Retention from "./Retention.ts";
-import type StorageAccounting from "./StorageAccounting.ts";
+import StorageAccounting from "./StorageAccounting.ts";
 import type WorkspaceResidency from "./WorkspaceResidency.ts";
 
 export const startDaemonLifecycle = async (args: {
@@ -85,6 +85,13 @@ export const startDaemonLifecycle = async (args: {
         }
     }
     await storageAccounting.applySqliteLimits();
+    if (retention !== null && StorageAccounting.validateConfiguration().quotaBytes > 0) {
+        const initialStorage = await storageStatus({ refresh: true, readOnly: true });
+        if (initialStorage.state === "pressure" || initialStorage.state === "exceeded") {
+            await retention.run(Date.now(), { forceVacuum: true, pressure: true });
+            await storageStatus({ refresh: true, readOnly: true });
+        }
+    }
     drains.start();
     retention?.start((cause) => {
         console.error("retention pass failed:", cause instanceof Error ? cause.message : String(cause));

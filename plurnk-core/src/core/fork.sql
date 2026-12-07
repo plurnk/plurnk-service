@@ -14,10 +14,11 @@ BEGIN
     -- Loops: inherited history, never live work — a non-terminal status or a loop cut mid-history
     -- is clamped to 200 and given a plain success result ({§machine-processes}).
     INSERT INTO loops (
-        session_id, sequence, status, prompt, prompt_source, model_route_id,
+        id, session_id, sequence, status, prompt, prompt_source, model_route_id,
         child_model_route_id, effort, max_turns, proposal_policy, terminal_result
     )
-    SELECT NEW.id, l.sequence,
+    SELECT MAX(COALESCE((SELECT MAX(id) FROM loops), 0), COALESCE((SELECT seq FROM entity_sequences WHERE name = 'loops'), 0)) + ROW_NUMBER() OVER (ORDER BY l.id),
+           NEW.id, l.sequence,
            CASE WHEN (
                     NEW.fork_through_log_entry_id IS NULL
                     OR NOT EXISTS (
@@ -59,10 +60,11 @@ BEGIN
     -- source ({§machine-processes}), while any `assistantRaw.wire` continuity metadata needed
     -- for provider replay rides onto the forked turn's packet (#1695).
     INSERT INTO turns (
-        loop_id, sequence, timestamp, producer, kind, status, completed_at,
+        id, loop_id, sequence, timestamp, producer, kind, status, completed_at,
         usage_curation_budget, packet, finish_reason, model, meta
     )
-    SELECT nl.id, t.sequence, t.timestamp, t.producer, t.kind, t.status,
+    SELECT MAX(COALESCE((SELECT MAX(id) FROM turns), 0), COALESCE((SELECT seq FROM entity_sequences WHERE name = 'turns'), 0)) + ROW_NUMBER() OVER (ORDER BY t.id),
+           nl.id, t.sequence, t.timestamp, t.producer, t.kind, t.status,
            COALESCE(t.completed_at, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
            t.usage_curation_budget,
            CASE
@@ -140,12 +142,13 @@ BEGIN
     -- passes through the log's own triggers exactly as the original did.
     -- {§methods-invocation} A copied stream observation keeps the publication it records, so it still names its execution.
     INSERT INTO log_entry_rows (
-        session_id, loop_id, turn_id, sequence, at, origin, source, ambient_event_id, subscription_publication_id, inherited_history,
+        id, session_id, loop_id, turn_id, sequence, at, origin, source, ambient_event_id, subscription_publication_id, inherited_history,
         op, signal, scheme, username, password, hostname, port, pathname, query, fragment,
         lineMarker, tx_content_id, mimetype_tx, rx_content_id, mimetype_rx, status_rx, native_content_hash,
         weight, state, outcome, attrs, initial_folded, patch_content_id
     )
-    SELECT NEW.id, nl.id, nt.id, e.sequence, e.at, e.origin, e.source, e.ambient_event_id, e.subscription_publication_id, 1,
+    SELECT MAX(COALESCE((SELECT MAX(id) FROM log_entry_rows), 0), COALESCE((SELECT seq FROM entity_sequences WHERE name = 'log_entry_rows'), 0)) + ROW_NUMBER() OVER (ORDER BY e.id),
+           NEW.id, nl.id, nt.id, e.sequence, e.at, e.origin, e.source, e.ambient_event_id, e.subscription_publication_id, 1,
            e.op, e.signal, e.scheme, e.username, e.password, e.hostname, e.port, e.pathname, e.query, e.fragment,
            e.lineMarker, e.tx_content_id, e.mimetype_tx, e.rx_content_id, e.mimetype_rx, e.status_rx, e.native_content_hash,
            e.weight, e.state, e.outcome, e.attrs, e.initial_folded, e.patch_content_id
@@ -230,8 +233,9 @@ BEGIN
 
     -- Named scratch under the source's authority becomes the branch's; a live producer cannot be
     -- cloned ({§machine-processes}). Version defaults to 0.
-    INSERT INTO entries (workspace_id, scheme, authority, pathname, attributes)
-    SELECT NEW.workspace_id, e.scheme, NEW.name, e.pathname, e.attributes
+    INSERT INTO entries (id, workspace_id, scheme, authority, pathname, attributes)
+    SELECT MAX(COALESCE((SELECT MAX(id) FROM entries), 0), COALESCE((SELECT seq FROM entity_sequences WHERE name = 'entries'), 0)) + ROW_NUMBER() OVER (ORDER BY e.id),
+           NEW.workspace_id, e.scheme, NEW.name, e.pathname, e.attributes
     FROM entries e
     WHERE e.workspace_id = NEW.workspace_id
       AND e.authority = (SELECT name FROM sessions WHERE id = COALESCE(NEW.fork_source_session_id, NEW.parent_session_id))

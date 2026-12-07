@@ -1,8 +1,14 @@
 -- Envelope lifecycle queries. SPEC {§connection-lifecycle}.
 
 -- PREP: envelope_insert_workspace
-INSERT INTO workspaces (name, project_root, settings)
-VALUES ($name, $project_root, $settings)
+INSERT INTO workspaces (id, name, project_root, settings)
+VALUES (
+    COALESCE(
+        (SELECT id FROM workspaces WHERE name = $name),
+        MAX(COALESCE((SELECT MAX(id) FROM workspaces), 0), COALESCE((SELECT seq FROM entity_sequences WHERE name = 'workspaces'), 0)) + 1
+    ),
+    $name, $project_root, $settings
+)
 ON CONFLICT(name) DO NOTHING
 RETURNING id, name, project_root;
 
@@ -146,8 +152,11 @@ LIMIT $limit;
 -- sequence is auto-computed: 1 + max(existing sequence in this session) so concurrent
 -- operations in one session get distinct loops. An administrative loop runs no model turns,
 -- so no turn ceiling governs it (-1); its prompt source is the actor that opened it, if any.
-INSERT INTO loops (session_id, sequence, status, prompt, prompt_source, max_turns)
-VALUES ($session_id, COALESCE((SELECT MAX(sequence) FROM loops WHERE session_id = $session_id), 0) + 1, 102, '', $prompt_source, -1)
+INSERT INTO loops (id, session_id, sequence, status, prompt, prompt_source, max_turns)
+VALUES (
+    MAX(COALESCE((SELECT MAX(id) FROM loops), 0), COALESCE((SELECT seq FROM entity_sequences WHERE name = 'loops'), 0)) + 1,
+    $session_id, COALESCE((SELECT MAX(sequence) FROM loops WHERE session_id = $session_id), 0) + 1, 102, '', $prompt_source, -1
+)
 RETURNING id, sequence;
 
 -- PREP: envelope_client_operation_person

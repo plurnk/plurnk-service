@@ -23,10 +23,11 @@ WHEN NEW.op IN ('send', 'done', 'fail', 'kill') AND NEW.state = 'resolved' AND N
                      THEN (SELECT content FROM contents WHERE id = NEW.rx_content_id) END, '$.repliedTo') = 'array'
 BEGIN
     INSERT INTO ambient_events (
-        workspace_id, producer_session_id, recipient_session_id,
+        id, workspace_id, producer_session_id, recipient_session_id,
         kind, source_record_id, source, op, tx, mimetype_tx, rx, mimetype_rx, status_rx, state, attrs
     )
-    SELECT d.workspace_id, NEW.session_id, d.recipient_session_id,
+    SELECT MAX(COALESCE((SELECT MAX(id) FROM ambient_events), 0), COALESCE((SELECT seq FROM entity_sequences WHERE name = 'ambient_events'), 0)) + ROW_NUMBER() OVER (ORDER BY d.recipient_session_id),
+        d.workspace_id, NEW.session_id, d.recipient_session_id,
         'reply', NEW.id, NULL, NEW.op,
         (SELECT content FROM contents WHERE id = NEW.tx_content_id), NEW.mimetype_tx,
         (SELECT content FROM contents WHERE id = NEW.rx_content_id), NEW.mimetype_rx,
@@ -76,12 +77,13 @@ AFTER UPDATE OF status ON loops
 WHEN NEW.status IN (200, 413, 429, 499, 500, 504, 508) AND OLD.status NOT IN (200, 413, 429, 499, 500, 504, 508)
 BEGIN
     INSERT INTO ambient_events (
-        workspace_id, producer_session_id, recipient_session_id,
+        id, workspace_id, producer_session_id, recipient_session_id,
         workspace_broadcast, kind, source_record_id, source,
         op, scheme, hostname, pathname, query,
         tx, mimetype_tx, rx, mimetype_rx, status_rx, state, terminated_by, attrs
     )
-    SELECT w.workspace_id, NEW.session_id, w.parent_session_id,
+    SELECT MAX(COALESCE((SELECT MAX(id) FROM ambient_events), 0), COALESCE((SELECT seq FROM entity_sequences WHERE name = 'ambient_events'), 0)) + 1,
+           w.workspace_id, NEW.session_id, w.parent_session_id,
            0, 'loop_termination', NEW.id, NULL,
            -- {§message-completion} the child's conclusion reaches its parent at the child's own loop
            -- address, where its answer lives; materialization renders that answer as this row.
@@ -115,14 +117,15 @@ AFTER INSERT ON log_entry_rows
 WHEN NEW.state != 'proposed'
 BEGIN
     INSERT INTO ambient_events (
-        workspace_id, producer_session_id, recipient_session_id,
+        id, workspace_id, producer_session_id, recipient_session_id,
         workspace_broadcast, kind, source_record_id, at, source,
         op, signal,
         scheme, username, password, hostname, port, pathname, query, fragment,
         line_marker, tx, mimetype_tx, rx, mimetype_rx, status_rx,
         state, outcome, attrs
     )
-    SELECT workspace_id, producer_session_id, recipient_session_id,
+    SELECT MAX(COALESCE((SELECT MAX(id) FROM ambient_events), 0), COALESCE((SELECT seq FROM entity_sequences WHERE name = 'ambient_events'), 0)) + 1,
+           workspace_id, producer_session_id, recipient_session_id,
            workspace_broadcast, 'activity', source_record_id, at, source,
            op, signal,
            scheme, username, password, hostname, port, pathname, query, fragment,
@@ -155,14 +158,15 @@ AFTER UPDATE OF state, status_rx, rx_content_id, outcome ON log_entry_rows
 WHEN OLD.state = 'proposed' AND NEW.state != 'proposed'
 BEGIN
     INSERT INTO ambient_events (
-        workspace_id, producer_session_id, recipient_session_id,
+        id, workspace_id, producer_session_id, recipient_session_id,
         workspace_broadcast, kind, source_record_id, at, source,
         op, signal,
         scheme, username, password, hostname, port, pathname, query, fragment,
         line_marker, tx, mimetype_tx, rx, mimetype_rx, status_rx,
         state, outcome, attrs
     )
-    SELECT workspace_id, producer_session_id, recipient_session_id,
+    SELECT MAX(COALESCE((SELECT MAX(id) FROM ambient_events), 0), COALESCE((SELECT seq FROM entity_sequences WHERE name = 'ambient_events'), 0)) + 1,
+           workspace_id, producer_session_id, recipient_session_id,
            workspace_broadcast, 'activity', source_record_id, at, source,
            op, signal,
            scheme, username, password, hostname, port, pathname, query, fragment,

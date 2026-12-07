@@ -788,3 +788,99 @@ test("{§storage-quota} {§content-store} {§session-initialization-entry} {§pe
         await rm(sandbox, { recursive: true, force: true });
     }
 });
+
+test("{§content-store} {§storage-quota}: startup prepareStorage and quota-pressure boot pass drain freelist, truncate WAL, and shed pressured turns before serving passive /storage (#1698)", async () => {
+    const sandbox = await mkdtemp(join(tmpdir(), "plurnk-boot-reclaim-1698-"));
+    const stateDir = join(sandbox, "state");
+    const cacheDir = join(sandbox, "cache");
+    const configDir = join(sandbox, "config");
+    const dataDir = join(sandbox, "data");
+    await Promise.all([
+        mkdir(stateDir, { recursive: true }),
+        mkdir(cacheDir, { recursive: true }),
+        mkdir(configDir, { recursive: true }),
+        mkdir(dataDir, { recursive: true }),
+    ]);
+    const dbPath = join(dataDir, "plurnk.db");
+    const hostPaths = new HostPaths({
+        env: {
+            XDG_STATE_HOME: stateDir,
+            XDG_CACHE_HOME: cacheDir,
+            XDG_CONFIG_HOME: configDir,
+            XDG_DATA_HOME: dataDir,
+        },
+        home: sandbox,
+    });
+    const saved = new Map<string, string | undefined>();
+    const setEnv = (k: string, v: string) => {
+        if (!saved.has(k)) saved.set(k, process.env[k]);
+        process.env[k] = v;
+    };
+    setEnv("PLURNK_SERVICE_FILES_ITEMS", "-1");
+    setEnv("PLURNK_SERVICE_STORAGE_QUOTA_SCOPE", "state");
+    setEnv("PLURNK_SERVICE_STORAGE_QUOTA_BYTES", "-1");
+    setEnv("PLURNK_SERVICE_RETAIN_PRESSURE_TURNS", "2");
+    setEnv("PLURNK_SERVICE_RECLAIM_MIN_FREE_BYTES", "0");
+
+    try {
+        // Phase 1: accumulate 10 completed chat turns while quota is unlimited (-1) so all 10 packet/response envelopes stay resident.
+        const responses = Array.from({ length: 10 }, (_, idx) =>
+            makeMockResponse(`await plurnk.done({"text":${JSON.stringify(`Boot test reply #${idx + 1}: ${"payload ".repeat(120)}`)}});`, 80),
+        );
+        const db1 = await openMigrated(dbPath);
+        const daemon1 = new Daemon({ db: db1, dbPath, hostPaths, provider: new Mock({ contextWindow: 65_536, responses }), mimetypes: DEFAULT_MIMETYPES });
+        let baselineUsedBytes = 0;
+        try {
+            await daemon1.start();
+            const room = await daemon1.createWorkspace({ name: "boot-pressure-room" });
+            const { sessionId } = await daemon1.createSession({ workspaceId: room.workspaceId, name: "bot" });
+            for (let i = 0; i < 10; i += 1) {
+                const loop = await daemon1.runLoop({
+                    workspaceId: room.workspaceId,
+                    sessionId,
+                    prompt: `Message ${i + 1}: ${"context ".repeat(60)}`,
+                });
+                await waitForDb(
+                    async () => (await daemon1.listSessionLoops({ workspaceId: room.workspaceId, sessionId })).find((l) => l.id === loop.loopId)?.status,
+                    (s) => s === 200,
+                    { timeoutMs: 8_000 },
+                );
+            }
+            baselineUsedBytes = (await daemon1.storageStatus({ refresh: true, readOnly: true })).usedBytes;
+        } finally {
+            await daemon1.stop();
+            await db1.close();
+        }
+
+        // Phase 2: boot a fresh daemon with a tight quota where baselineUsedBytes sits in "exceeded" (95% of baselineUsedBytes).
+        // Without a manual `reclaimStorage()` call, `daemon2.start()` must drain freelist/WAL and run pressure retention at boot!
+        setEnv("PLURNK_SERVICE_STORAGE_QUOTA_BYTES", String(Math.max(65_536, Math.floor(baselineUsedBytes * 0.95))));
+        const db2 = await openMigrated(dbPath);
+        const daemon2 = new Daemon({ db: db2, dbPath, hostPaths, provider: new Mock({ contextWindow: 65_536, responses: [] }), mimetypes: DEFAULT_MIMETYPES });
+        try {
+            await daemon2.start();
+            const immediatePassive = await daemon2.storageStatus({ refresh: true, readOnly: true });
+            assert.equal(
+                immediatePassive.state,
+                "normal",
+                `expected boot pressure reclaim + WAL truncate to bring tenant straight to normal before first passive probe, got ${JSON.stringify({
+                    state: immediatePassive.state,
+                    usedBytes: immediatePassive.usedBytes,
+                    quotaBytes: immediatePassive.quotaBytes,
+                    reclaimableBytes: immediatePassive.reclaimableBytes,
+                })}`,
+            );
+            assert.equal(immediatePassive.reclaimableBytes, 0, "freelist and WAL were drained during startup prepareStorage");
+            assert.ok(immediatePassive.usedBytes < baselineUsedBytes, "boot pressure pass shrank on-disk DB footprint");
+        } finally {
+            await daemon2.stop();
+            await db2.close();
+        }
+    } finally {
+        for (const [k, v] of saved) {
+            if (v === undefined) delete process.env[k];
+            else process.env[k] = v;
+        }
+        await rm(sandbox, { recursive: true, force: true });
+    }
+});

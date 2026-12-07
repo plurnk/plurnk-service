@@ -2,14 +2,20 @@
 SELECT sql FROM sqlite_master WHERE name = 'turns';
 
 -- PREP: test_turns_insert
-INSERT INTO turns (loop_id, sequence, producer, kind, status, packet)
-VALUES ($loop_id, $sequence, 'model', 'inference', $status, $packet);
+INSERT INTO turns (id, loop_id, sequence, producer, kind, status, packet)
+VALUES (
+    MAX(COALESCE((SELECT MAX(id) FROM turns), 0), COALESCE((SELECT seq FROM entity_sequences WHERE name = 'turns'), 0)) + 1,
+    $loop_id, $sequence, 'model', 'inference', $status, $packet
+);
 
 -- PREP: test_turns_insert_with_curation_budget
 -- The turn retains only the latest-packet gauge denominator; provider usage is
 -- normalized under provider_requests. {§tokenomics}
-INSERT INTO turns (loop_id, sequence, producer, kind, status, packet, usage_curation_budget)
-VALUES ($loop_id, $sequence, 'model', 'inference', $status, $packet, $curation_budget);
+INSERT INTO turns (id, loop_id, sequence, producer, kind, status, packet, usage_curation_budget)
+VALUES (
+    MAX(COALESCE((SELECT MAX(id) FROM turns), 0), COALESCE((SELECT seq FROM entity_sequences WHERE name = 'turns'), 0)) + 1,
+    $loop_id, $sequence, 'model', 'inference', $status, $packet, $curation_budget
+);
 
 -- PREP: test_turns_get_full
 SELECT * FROM turn_packets WHERE loop_id = $loop_id LIMIT 1;
@@ -38,12 +44,18 @@ INSERT INTO turns (loop_id, sequence, producer, kind, packet)
 VALUES ($loop_id, $sequence, 'model', 'inference', $packet);
 
 -- PREP: test_turns_insert_missing_packet
-INSERT INTO turns (loop_id, sequence, producer, kind, status)
-VALUES ($loop_id, $sequence, 'client', 'operation', $status);
+INSERT INTO turns (id, loop_id, sequence, producer, kind, status)
+VALUES (
+    MAX(COALESCE((SELECT MAX(id) FROM turns), 0), COALESCE((SELECT seq FROM entity_sequences WHERE name = 'turns'), 0)) + 1,
+    $loop_id, $sequence, 'client', 'operation', $status
+);
 
 -- PREP: test_turns_insert_identity
-INSERT INTO turns (loop_id, sequence, producer, kind, status, packet)
-VALUES ($loop_id, $sequence, $producer, $kind, $status, $packet);
+INSERT INTO turns (id, loop_id, sequence, producer, kind, status, packet)
+VALUES (
+    MAX(COALESCE((SELECT MAX(id) FROM turns), 0), COALESCE((SELECT seq FROM entity_sequences WHERE name = 'turns'), 0)) + 1,
+    $loop_id, $sequence, $producer, $kind, $status, $packet
+);
 
 -- PREP: test_turns_insert_missing_producer
 INSERT INTO turns (loop_id, sequence, kind, status)

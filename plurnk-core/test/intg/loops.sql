@@ -2,12 +2,18 @@
 SELECT sql FROM sqlite_master WHERE name = 'loops';
 
 -- PREP: test_loops_insert
-INSERT INTO loops (session_id, sequence, prompt, max_turns)
-VALUES ($session_id, $sequence, $prompt, -1);
+INSERT INTO loops (id, session_id, sequence, prompt, max_turns)
+VALUES (
+    MAX(COALESCE((SELECT MAX(id) FROM loops), 0), COALESCE((SELECT seq FROM entity_sequences WHERE name = 'loops'), 0)) + 1,
+    $session_id, $sequence, $prompt, -1
+);
 
 -- PREP: test_loops_insert_with_status
-INSERT INTO loops (session_id, sequence, status, prompt, terminal_result, max_turns)
-VALUES ($session_id, $sequence, $status, $prompt, $terminal_result, -1);
+INSERT INTO loops (id, session_id, sequence, status, prompt, terminal_result, max_turns)
+VALUES (
+    MAX(COALESCE((SELECT MAX(id) FROM loops), 0), COALESCE((SELECT seq FROM entity_sequences WHERE name = 'loops'), 0)) + 1,
+    $session_id, $sequence, $status, $prompt, $terminal_result, -1
+);
 
 -- PREP: test_loops_get_by_session
 SELECT id, session_id, sequence, status, prompt FROM loops WHERE session_id = $session_id LIMIT 1;

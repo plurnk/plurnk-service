@@ -60,14 +60,20 @@ export default class Retention {
 
     get policy(): RetentionPolicy { return this.#policy; }
 
-    // {§content-store} — once per open: a database whose auto-vacuum mode differs from the
-    // policy's is converted (a mode change takes effect through one VACUUM). Runs before any drain.
+    // {§content-store} — once per open: convert auto-vacuum mode when policy differs, and reclaim
+    // any freelist pages + checkpoint/truncate startup or migration `-wal` before serving (#1698).
     async prepareStorage(): Promise<{ converted: boolean; pagesBefore: number; pagesAfter: number }> {
         const before = await this.#pages();
         const mode = await this.#db.retention_auto_vacuum_mode.get<{ auto_vacuum: number }>({});
-        if (mode?.auto_vacuum === AUTO_VACUUM_CODE[this.#policy.autoVacuum]) return { converted: false, pagesBefore: before.pages, pagesAfter: before.pages };
+        if (mode?.auto_vacuum === AUTO_VACUUM_CODE[this.#policy.autoVacuum]) {
+            await this.#reclaim(true);
+            await this.#db.retention_wal_truncate.run({});
+            const after = await this.#pages();
+            return { converted: false, pagesBefore: before.pages, pagesAfter: after.pages };
+        }
         if (this.#policy.autoVacuum === "incremental") await this.#db.retention_convert_incremental({});
         else await this.#db.retention_convert_none({});
+        await this.#db.retention_wal_truncate.run({});
         const after = await this.#pages();
         return { converted: true, pagesBefore: before.pages, pagesAfter: after.pages };
     }

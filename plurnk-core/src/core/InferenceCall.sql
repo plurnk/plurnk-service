@@ -2,8 +2,11 @@
 
 -- PREP: engine_open_provider_request
 -- The provider calls this immediately before physical I/O.
-INSERT INTO provider_requests (inference_call_id, sequence, provider, model)
-VALUES ($inference_call_id, $sequence, $provider, $model)
+INSERT INTO provider_requests (id, inference_call_id, sequence, provider, model)
+VALUES (
+    MAX(COALESCE((SELECT MAX(id) FROM provider_requests), 0), COALESCE((SELECT seq FROM entity_sequences WHERE name = 'provider_requests'), 0)) + 1,
+    $inference_call_id, $sequence, $provider, $model
+)
 RETURNING id;
 
 -- PREP: engine_settle_provider_request

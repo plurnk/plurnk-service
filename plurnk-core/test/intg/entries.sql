@@ -2,15 +2,17 @@
 SELECT sql FROM sqlite_master WHERE name = $name;
 
 -- PREP: test_entries_insert_workspace
-INSERT INTO entries (workspace_id, scheme, pathname)
-SELECT id, $scheme, $pathname
+INSERT INTO entries (id, workspace_id, scheme, pathname)
+SELECT MAX(COALESCE((SELECT MAX(id) FROM entries), 0), COALESCE((SELECT seq FROM entity_sequences WHERE name = 'entries'), 0)) + 1,
+       id, $scheme, $pathname
 FROM workspaces
 WHERE id = $workspace_id
 RETURNING id;
 
 -- PREP: test_entries_insert_workspace_coordinate
-INSERT INTO entries (workspace_id, scheme, authority, pathname)
-SELECT id, $scheme, $authority, $pathname
+INSERT INTO entries (id, workspace_id, scheme, authority, pathname)
+SELECT MAX(COALESCE((SELECT MAX(id) FROM entries), 0), COALESCE((SELECT seq FROM entity_sequences WHERE name = 'entries'), 0)) + 1,
+       id, $scheme, $authority, $pathname
 FROM workspaces
 WHERE id = $workspace_id
 RETURNING id;
@@ -20,11 +22,18 @@ SELECT e.workspace_id
 FROM entries e LIMIT 1;
 
 -- PREP: test_entries_insert_with_workspace_id_only
-INSERT INTO entries (workspace_id, scheme, pathname) VALUES ($workspace_id, 'x', $pathname);
+INSERT INTO entries (id, workspace_id, scheme, pathname)
+VALUES (
+    MAX(COALESCE((SELECT MAX(id) FROM entries), 0), COALESCE((SELECT seq FROM entity_sequences WHERE name = 'entries'), 0)) + 1,
+    $workspace_id, 'x', $pathname
+);
 
 -- PREP: test_entries_insert_with_attributes
-INSERT INTO entries (workspace_id, scheme, pathname, attributes)
-VALUES ((SELECT id FROM workspaces ORDER BY id LIMIT 1), 'x', $pathname, $attributes);
+INSERT INTO entries (id, workspace_id, scheme, pathname, attributes)
+VALUES (
+    MAX(COALESCE((SELECT MAX(id) FROM entries), 0), COALESCE((SELECT seq FROM entity_sequences WHERE name = 'entries'), 0)) + 1,
+    (SELECT id FROM workspaces ORDER BY id LIMIT 1), 'x', $pathname, $attributes
+);
 
 -- PREP: test_entries_count_all
 SELECT COUNT(*) AS n FROM entries;

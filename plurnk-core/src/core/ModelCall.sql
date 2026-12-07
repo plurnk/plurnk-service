@@ -3,9 +3,10 @@
 -- PREP: engine_open_model_call
 -- Logical identity and request attribution become durable before provider I/O.
 INSERT INTO inference_calls (
-    workspace_id, turn_id, sequence, kind, attributions, request_model
+    id, workspace_id, turn_id, sequence, kind, attributions, request_model
 )
 SELECT
+    MAX(COALESCE((SELECT MAX(id) FROM inference_calls), 0), COALESCE((SELECT seq FROM entity_sequences WHERE name = 'inference_calls'), 0)) + 1,
     w.workspace_id,
     t.id,
     COALESCE((SELECT MAX(sequence) FROM inference_calls WHERE turn_id = $turn_id), 0) + 1,

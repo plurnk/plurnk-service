@@ -4,11 +4,12 @@
 -- Claiming the literal and creating its session are one SQLite write statement. Every session it mints is a
 -- model's ({§machine-processes}).
 INSERT INTO sessions (
-    workspace_id, name, parent_session_id, fork_source_session_id, fork_through_log_entry_id,
+    id, workspace_id, name, parent_session_id, fork_source_session_id, fork_through_log_entry_id,
     origin, owner, ambient_event_cursor, fork_event_boundary,
     model_route_id, child_model_route_id, effort, persona, proposal_policy
 )
-SELECT $workspace_id, $name, $parent_session_id,
+SELECT MAX(COALESCE((SELECT MAX(id) FROM sessions), 0), COALESCE((SELECT seq FROM entity_sequences WHERE name = 'sessions'), 0)) + 1,
+       $workspace_id, $name, $parent_session_id,
        CASE WHEN $fork_snapshot = 1 THEN COALESCE($fork_source_session_id, $parent_session_id) ELSE NULL END,
        CASE WHEN $fork_snapshot = 1 THEN $fork_through_log_entry_id ELSE NULL END,
        'model', $owner,

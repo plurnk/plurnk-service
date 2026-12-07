@@ -7,35 +7,39 @@
 PRAGMA wal_checkpoint(TRUNCATE);
 
 -- PREP: test_insert_workspace
-INSERT INTO workspaces (name) VALUES ($name) RETURNING id;
+INSERT INTO workspaces (id, name)
+VALUES (MAX(COALESCE((SELECT MAX(id) FROM workspaces), 0), COALESCE((SELECT seq FROM entity_sequences WHERE name = 'workspaces'), 0)) + 1, $name)
+RETURNING id;
 
 -- PREP: test_insert_session
-INSERT INTO sessions (workspace_id, name, parent_session_id, origin)
-VALUES ($workspace_id, $name, $parent_session_id, $origin)
+INSERT INTO sessions (id, workspace_id, name, parent_session_id, origin)
+VALUES (MAX(COALESCE((SELECT MAX(id) FROM sessions), 0), COALESCE((SELECT seq FROM entity_sequences WHERE name = 'sessions'), 0)) + 1, $workspace_id, $name, $parent_session_id, $origin)
 RETURNING id;
 
 -- PREP: test_insert_loop
-INSERT INTO loops (session_id, sequence, prompt, max_turns)
-VALUES ($session_id, $sequence, $prompt, -1) RETURNING id;
+INSERT INTO loops (id, session_id, sequence, prompt, max_turns)
+VALUES (MAX(COALESCE((SELECT MAX(id) FROM loops), 0), COALESCE((SELECT seq FROM entity_sequences WHERE name = 'loops'), 0)) + 1, $session_id, $sequence, $prompt, -1)
+RETURNING id;
 
 -- PREP: test_insert_queued_loop
-INSERT INTO loops (session_id, sequence, prompt, status, max_turns)
-VALUES ($session_id, $sequence, $prompt, 100, -1) RETURNING id;
+INSERT INTO loops (id, session_id, sequence, prompt, status, max_turns)
+VALUES (MAX(COALESCE((SELECT MAX(id) FROM loops), 0), COALESCE((SELECT seq FROM entity_sequences WHERE name = 'loops'), 0)) + 1, $session_id, $sequence, $prompt, 100, -1)
+RETURNING id;
 
 -- PREP: test_get_loop_claimed_at
 SELECT claimed_at FROM loops WHERE id = $id;
 
 -- PREP: test_insert_turn
 -- Minimal turn with a caller-supplied packet state.
-INSERT INTO turns (loop_id, sequence, producer, kind, status, packet)
-VALUES ($loop_id, $sequence, 'model', 'inference', $status, $packet)
+INSERT INTO turns (id, loop_id, sequence, producer, kind, status, packet)
+VALUES (MAX(COALESCE((SELECT MAX(id) FROM turns), 0), COALESCE((SELECT seq FROM entity_sequences WHERE name = 'turns'), 0)) + 1, $loop_id, $sequence, 'model', 'inference', $status, $packet)
 RETURNING id;
 
 -- PREP: test_open_inference_turn
 -- {§packet}: an open model inference turn at a chosen sequence, ready for
 -- Turn.recordInference — the only path that stores a packet with its sections.
-INSERT INTO turns (loop_id, sequence, producer, kind, status, completed_at, packet)
-VALUES ($loop_id, $sequence, 'model', 'inference', 102, NULL, NULL)
+INSERT INTO turns (id, loop_id, sequence, producer, kind, status, completed_at, packet)
+VALUES (MAX(COALESCE((SELECT MAX(id) FROM turns), 0), COALESCE((SELECT seq FROM entity_sequences WHERE name = 'turns'), 0)) + 1, $loop_id, $sequence, 'model', 'inference', 102, NULL, NULL)
 RETURNING id;
 
 -- PREP: test_turn_items
@@ -49,8 +53,8 @@ ORDER BY tsi.section, tsi.position;
 SELECT COUNT(*) AS n FROM contents;
 
 -- PREP: test_insert_operation_turn
-INSERT INTO turns (loop_id, sequence, producer, kind, status)
-VALUES ($loop_id, $sequence, $producer, 'operation', $status)
+INSERT INTO turns (id, loop_id, sequence, producer, kind, status)
+VALUES (MAX(COALESCE((SELECT MAX(id) FROM turns), 0), COALESCE((SELECT seq FROM entity_sequences WHERE name = 'turns'), 0)) + 1, $loop_id, $sequence, $producer, 'operation', $status)
 RETURNING id;
 
 -- Generic data-access PREPs for test setup/assertion. Avoid one-off SQL in
@@ -273,8 +277,11 @@ ORDER BY s.closed_at DESC LIMIT 1;
 
 -- PREP: test_seed_entry_workspace
 -- Tests bypass scheme handlers when seeding state for visibility / render tests.
-INSERT INTO entries (workspace_id, scheme, authority, pathname, attributes, default_channel, output)
-VALUES ($workspace_id, $scheme, $authority, $pathname, COALESCE($attributes, '{}'), COALESCE($default_channel, 'body'), COALESCE($output, 0))
+INSERT INTO entries (id, workspace_id, scheme, authority, pathname, attributes, default_channel, output)
+VALUES (
+    MAX(COALESCE((SELECT MAX(id) FROM entries), 0), COALESCE((SELECT seq FROM entity_sequences WHERE name = 'entries'), 0)) + 1,
+    $workspace_id, $scheme, $authority, $pathname, COALESCE($attributes, '{}'), COALESCE($default_channel, 'body'), COALESCE($output, 0)
+)
 RETURNING id;
 
 -- PREP: test_seed_channel
@@ -823,8 +830,11 @@ UPDATE turns SET completed_at = $completed_at WHERE id = $id;
 
 -- PREP: test_open_subscription_detached
 -- {§loop-completion} witnesses: an open stream, detached or not, on an entry of the session's.
-INSERT INTO subscriptions (session_id, entry_id, scheme, handle, detached)
-VALUES ($session_id, $entry_id, 'sh', 'sh: sleep', $detached)
+INSERT INTO subscriptions (id, session_id, entry_id, scheme, handle, detached)
+VALUES (
+    MAX(COALESCE((SELECT MAX(id) FROM subscriptions), 0), COALESCE((SELECT seq FROM entity_sequences WHERE name = 'subscriptions'), 0)) + 1,
+    $session_id, $entry_id, 'sh', 'sh: sleep', $detached
+)
 RETURNING id;
 
 -- PREP: test_close_subscription
