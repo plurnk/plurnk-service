@@ -60,7 +60,11 @@ export type MaterializedModelRequest = {
 
 export type CandidatePreparation = (
     candidate: Provider,
-) => Promise<{ readonly wire: MaterializedModelRequest; readonly capacity: ProviderRequestCapacity } | null>;
+) => Promise<{
+    readonly wire: MaterializedModelRequest;
+    readonly capacity: ProviderRequestCapacity;
+    readonly packet?: RequestPacket;
+} | null>;
 
 // Phase 4 — the attempt loop's bookkeeping: every logical provider call's durable
 // identities, the ordered route candidate chain, the recovery clock ({§engine-rails})
@@ -249,6 +253,7 @@ export default class ProviderAttemptRunner {
         capacity: ProviderRequestCapacity,
         options: {
             readonly initialCandidateIndex?: number;
+            readonly initialFailure?: boolean;
             readonly prepareCandidate?: CandidatePreparation;
         } = {},
     ): Promise<ProviderAttempts> {
@@ -260,6 +265,7 @@ export default class ProviderAttemptRunner {
         const { sessionId: providerSessionId } = await this.#resolveSessionProviderIdentity(sessionId);
         const candidates: readonly Provider[] = [provider, ...fallbackProviders];
         const initialIndex = options.initialCandidateIndex ?? 0;
+        const initialFailure = options.initialFailure ?? initialIndex > 0;
         const activeProvider = candidates[initialIndex] ?? provider;
         return {
             candidates,
@@ -278,8 +284,8 @@ export default class ProviderAttemptRunner {
             currentEmissionAttempt: 0,
             attemptId: null,
             modelCall: null,
-            recoveryStartedAt: initialIndex > 0 ? Date.now() : null,
-            recoveryFailures: initialIndex > 0 ? 1 : 0,
+            recoveryStartedAt: initialFailure ? Date.now() : null,
+            recoveryFailures: initialFailure ? 1 : 0,
             parked: false,
             attributions: [],
             recoveryBudget,
@@ -548,7 +554,13 @@ export default class ProviderAttemptRunner {
     async #selectNextFallback(
         attempts: ProviderAttempts,
         fromIndex: number,
-    ): Promise<{ readonly index: number; readonly provider: Provider; readonly wire: MaterializedModelRequest; readonly capacity: ProviderRequestCapacity } | null> {
+    ): Promise<{
+        readonly index: number;
+        readonly provider: Provider;
+        readonly wire: MaterializedModelRequest;
+        readonly capacity: ProviderRequestCapacity;
+        readonly packet?: RequestPacket;
+    } | null> {
         if (attempts.prepareCandidate === undefined) return null;
         for (let idx = fromIndex; idx < attempts.candidates.length; idx += 1) {
             const candidate = attempts.candidates[idx];
@@ -557,7 +569,13 @@ export default class ProviderAttemptRunner {
             }
             const prepared = await attempts.prepareCandidate(candidate);
             if (prepared !== null) {
-                return { index: idx, provider: candidate, wire: prepared.wire, capacity: prepared.capacity };
+                return {
+                    index: idx,
+                    provider: candidate,
+                    wire: prepared.wire,
+                    capacity: prepared.capacity,
+                    ...(prepared.packet === undefined ? {} : { packet: prepared.packet }),
+                };
             }
         }
         return null;
@@ -601,6 +619,7 @@ export default class ProviderAttemptRunner {
         });
         if (nextFallback !== null) {
             if (laneLease?.active) laneLease.release();
+            if (nextFallback.packet !== undefined) request.packet = nextFallback.packet;
             attempts.candidateIndex = nextFallback.index;
             attempts.activeProvider = nextFallback.provider;
             attempts.wire = nextFallback.wire;
@@ -637,6 +656,7 @@ export default class ProviderAttemptRunner {
         if (attempts.candidates.length > 1) {
             const restarted = await this.#selectNextFallback(attempts, 0);
             if (restarted !== null) {
+                if (restarted.packet !== undefined) request.packet = restarted.packet;
                 attempts.candidateIndex = restarted.index;
                 attempts.activeProvider = restarted.provider;
                 attempts.wire = restarted.wire;

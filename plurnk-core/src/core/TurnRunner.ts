@@ -90,8 +90,22 @@ import AdmittedTurnExecutor from "./AdmittedTurnExecutor.ts";
 // {§tokenomics} — a request through the room: the wire the provider assessed, or the overflow
 // that ends the loop.
 type AdmittedRequest =
-    | { readonly request: TurnRequest; readonly wire: MaterializedModelRequest; readonly capacity: ProviderRequestCapacity; readonly initialCandidateIndex: number; readonly overflow: null }
-    | { readonly request: TurnRequest; readonly wire: null; readonly capacity: null; readonly initialCandidateIndex: 0; readonly overflow: WindowOverflow };
+    | {
+        readonly request: TurnRequest;
+        readonly wire: MaterializedModelRequest;
+        readonly capacity: ProviderRequestCapacity;
+        readonly initialCandidateIndex: number;
+        readonly initialFailure: boolean;
+        readonly overflow: null;
+    }
+    | {
+        readonly request: TurnRequest;
+        readonly wire: null;
+        readonly capacity: null;
+        readonly initialCandidateIndex: 0;
+        readonly initialFailure: false;
+        readonly overflow: WindowOverflow;
+    };
 
 export type EngineTurnResult = {
     createdTurnIds: number[];
@@ -504,8 +518,9 @@ export default class TurnRunner {
                 admitted.capacity,
                 {
                     initialCandidateIndex: admitted.initialCandidateIndex,
+                    initialFailure: admitted.initialFailure,
                     prepareCandidate: (candidate) =>
-                        this.#prepareCandidate(request.packet, request.systemCtx, candidate, this.#loopSignal(loopId) ?? signal),
+                        this.#prepareCandidate(args, request, candidate, this.#loopSignal(loopId) ?? signal),
                 },
             );
             let emission: ProviderEmission;
@@ -906,19 +921,56 @@ export default class TurnRunner {
     }
 
     async #prepareCandidate(
-        packet: RequestPacket,
-        systemCtx: PlurnkSchemeContext,
+        args: TurnArgs,
+        current: TurnRequest,
         candidate: Provider,
         signal: AbortSignal | undefined,
-    ): Promise<{ wire: MaterializedModelRequest; capacity: ProviderRequestCapacity } | null> {
-        const accepted = acceptedKinds(candidate.inputModalities);
-        if ((packet.attachments ?? []).some((attachment) => !accepted.includes(attachment.kind))) {
+        options: { readonly requireAvailableModalities?: boolean } = {},
+    ): Promise<{
+        readonly wire: MaterializedModelRequest;
+        readonly capacity: ProviderRequestCapacity;
+        readonly packet?: RequestPacket;
+        readonly overBudgetNotice?: Notice;
+    } | null> {
+        const accepted = new Set(acceptedKinds(candidate.inputModalities));
+        const requiredKinds = options.requireAvailableModalities === true
+            ? this.#packets.availableAttachmentKindsFor(current.packet)
+            : new Set((current.packet.attachments ?? []).map((attachment) => attachment.kind));
+        if ([...requiredKinds].some((kind) => !accepted.has(kind))) {
             return null;
         }
-        if (this.#packets.windowOverflow(packet, candidate) !== null) {
+        const packetKinds = new Set((current.packet.attachments ?? []).map((attachment) => attachment.kind));
+        const needsRebuild = options.requireAvailableModalities === true
+            && (
+                [...requiredKinds].some((kind) => !packetKinds.has(kind))
+                || candidate.inputCapacity !== args.provider.inputCapacity
+                || candidate.model !== args.provider.model
+            );
+        const candidateArgs = needsRebuild ? { ...args, provider: candidate } : args;
+        let candidatePacket = needsRebuild
+            ? await this.#buildPacket(candidateArgs, current)
+            : current.packet;
+        let overBudgetNotice: Notice | undefined;
+        if (this.#packets.windowOverflow(candidatePacket, candidate) !== null) {
             return null;
         }
-        const wire = await this.#wireMessages(packet, systemCtx, candidate);
+        if (needsRebuild && this.#packets.curationOverflow(candidatePacket) !== null) {
+            overBudgetNotice = {
+                source: "engine:capacity",
+                kind: "budget_exceeded",
+                level: "warn",
+                message: OVER_BUDGET_DETAIL,
+                directive: OVER_BUDGET_DIRECTIVE,
+            };
+            candidatePacket = await this.#buildPacket(candidateArgs, {
+                ...current,
+                notices: [...current.notices, overBudgetNotice],
+            });
+            if (this.#packets.windowOverflow(candidatePacket, candidate) !== null) {
+                return null;
+            }
+        }
+        const wire = await this.#wireMessages(candidatePacket, current.systemCtx, candidate);
         let capacity: ProviderRequestCapacity;
         try {
             capacity = await candidate.assessRequestCapacity(wire.messages, undefined, signal);
@@ -928,10 +980,15 @@ export default class TurnRunner {
             }
             throw error;
         }
-        if (this.#packets.exactOverflow(packet, capacity) !== null) {
+        if (this.#packets.exactOverflow(candidatePacket, capacity) !== null) {
             return null;
         }
-        return { wire, capacity };
+        return {
+            wire,
+            capacity,
+            ...(needsRebuild ? { packet: candidatePacket } : {}),
+            ...(overBudgetNotice === undefined ? {} : { overBudgetNotice }),
+        };
     }
 
     // {§tokenomics} — one request through the room: over the wall by the estimate, it ends the loop;
@@ -942,12 +999,52 @@ export default class TurnRunner {
         const { provider, fallbackProviders, workspaceId, sessionId, loopId, signal, laneLease } = args;
         const activeSignal = this.#loopSignal(loopId) ?? signal;
         let current = request;
+        const availableKinds = this.#packets.availableAttachmentKindsFor(current.packet);
+        const primaryAccepted = new Set(acceptedKinds(provider.inputModalities));
+        if (
+            fallbackProviders.length > 0
+            && [...availableKinds].some((kind) => !primaryAccepted.has(kind))
+            && activeSignal?.aborted !== true
+        ) {
+            for (const [idx, candidate] of fallbackProviders.entries()) {
+                const prepared = await this.#prepareCandidate(args, current, candidate, activeSignal, {
+                    requireAvailableModalities: true,
+                });
+                if (prepared !== null) {
+                    if (laneLease?.active) laneLease.release();
+                    if (prepared.overBudgetNotice !== undefined) {
+                        this.#notices.notify(workspaceId, sessionId, loopId, prepared.overBudgetNotice);
+                    }
+                    const admittedRequest: TurnRequest = prepared.packet === undefined
+                        ? request
+                        : {
+                            ...request,
+                            ...(prepared.overBudgetNotice === undefined
+                                ? {}
+                                : { notices: [...request.notices, prepared.overBudgetNotice] }),
+                            packet: prepared.packet,
+                        };
+                    return {
+                        request: admittedRequest,
+                        wire: prepared.wire,
+                        capacity: prepared.capacity,
+                        initialCandidateIndex: idx + 1,
+                        initialFailure: false,
+                        overflow: null,
+                    };
+                }
+            }
+        }
         const estimated = this.#packets.windowOverflow(current.packet, provider);
-        if (estimated !== null) return { request: current, wire: null, capacity: null, initialCandidateIndex: 0, overflow: estimated };
+        if (estimated !== null) {
+            return { request: current, wire: null, capacity: null, initialCandidateIndex: 0, initialFailure: false, overflow: estimated };
+        }
         if (this.#packets.curationOverflow(current.packet) !== null) {
             current = await this.#noteOverBudget(args, current);
             const afterNote = this.#packets.windowOverflow(current.packet, provider);
-            if (afterNote !== null) return { request: current, wire: null, capacity: null, initialCandidateIndex: 0, overflow: afterNote };
+            if (afterNote !== null) {
+                return { request: current, wire: null, capacity: null, initialCandidateIndex: 0, initialFailure: false, overflow: afterNote };
+            }
         }
         const wire = await this.#wireMessages(current.packet, current.systemCtx, provider);
         let capacity: ProviderRequestCapacity;
@@ -961,7 +1058,7 @@ export default class TurnRunner {
                 && activeSignal?.aborted !== true
             ) {
                 for (const [idx, candidate] of fallbackProviders.entries()) {
-                    const prepared = await this.#prepareCandidate(current.packet, current.systemCtx, candidate, activeSignal);
+                    const prepared = await this.#prepareCandidate(args, current, candidate, activeSignal);
                     if (prepared !== null) {
                         if (laneLease?.active) laneLease.release();
                         this.#notices.push(workspaceId, sessionId, loopId, {
@@ -975,6 +1072,7 @@ export default class TurnRunner {
                             wire: prepared.wire,
                             capacity: prepared.capacity,
                             initialCandidateIndex: idx + 1,
+                            initialFailure: true,
                             overflow: null,
                         };
                     }
@@ -983,8 +1081,10 @@ export default class TurnRunner {
             throw error;
         }
         const refused = this.#packets.exactOverflow(current.packet, capacity);
-        if (refused !== null) return { request: current, wire: null, capacity: null, initialCandidateIndex: 0, overflow: refused };
-        return { request: current, wire, capacity, initialCandidateIndex: 0, overflow: null };
+        if (refused !== null) {
+            return { request: current, wire: null, capacity: null, initialCandidateIndex: 0, initialFailure: false, overflow: refused };
+        }
+        return { request: current, wire, capacity, initialCandidateIndex: 0, initialFailure: false, overflow: null };
     }
 
     // {§tokenomics} — the packet exceeds the model's window: the turn completes on the
@@ -1140,8 +1240,11 @@ export default class TurnRunner {
     // the turn settles on the executor's verdict.
     async #settleAdmittedTurn(args: TurnArgs, request: TurnRequest, emission: ProviderEmission): Promise<EngineTurnResult> {
         const { provider, childProvider, workspaceId, sessionId, loopId, onDispatch, onSettled } = args;
-        const { split } = emission;
+        const { split, servedProvider } = emission;
         const coordinates = { sessionName: request.sessionName, loopSeq: request.loopSeq, turnSeq: request.seq };
+        const turnFit = servedProvider === provider
+            ? request.fit
+            : this.#fitFor({ ...args, provider: servedProvider }, request);
         // {§operator-config-workspace-settings} — workspace PLURNK_SERVICE_MAX_COMMANDS
         // narrows the enclosing ceiling before the admitted program reaches the shared executor.
         const maxCommands = parseMaxCommands(
@@ -1163,7 +1266,7 @@ export default class TurnRunner {
             turnId: request.turnId,
             fromSequence: request.nextActionIndex,
             maxCommands,
-            fit: request.fit,
+            fit: turnFit,
             recoverableParseErrors: split.recoverableParseErrors,
             emptyTurn: split.emptyTurn,
             completionAllowed: split.completionAllowed,
@@ -1182,7 +1285,7 @@ export default class TurnRunner {
         // without any `plurnk.*` call is told so in the next packet — skipped on parked (`202`) turns,
         // resolved Open Messages, or when another diagnostic/gate owns the turn.
         const ops = split.packetAssistant.ops;
-        const cut = outputCut(emission, provider);
+        const cut = outputCut(emission, servedProvider);
         const executors = this.#executors();
         const isPlurnkCall = (statement: PlurnkStatement): boolean => {
             if ("op" in statement && statement.op !== undefined) return true;

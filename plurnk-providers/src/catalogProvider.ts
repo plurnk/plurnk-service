@@ -9,10 +9,12 @@ import {
 import {
     costOverrideFromEnv,
     contextWindowFromEnv,
+    declaredInputModalities,
     declaredReasoningEfforts,
     effectiveContextWindow,
     dataCaptureFromEnv,
     generationEnvelopeFromEnv,
+    normalizeInputModalityToken,
     parseOptionalFloat,
     samplingFromEnv,
     parseRequiredInt,
@@ -35,7 +37,6 @@ import { configuredProviderInfo, createProviderModel } from "./modelAdapters.ts"
 import { providerSource } from "./notices.ts";
 import { providerSetting } from "./provider-env.ts";
 import type { InputModality, Provider, ProviderCostNormalizer, ProviderModel } from "./types.ts";
-import { INPUT_MODALITIES } from "./types.ts";
 import { EFFORTS, type Effort } from "@plurnk/plurnk-contracts";
 import { estimateProviderCost } from "./cost.ts";
 import { emitWarningOnce } from "./warnings.ts";
@@ -46,8 +47,14 @@ import type { ExtensionAttribution, ExtensionAttributionContext } from "@plurnk/
 
 // {§provider-interface} — the catalog's input modalities, kept to the vocabulary the wire
 // can carry; an unknown model declares none.
-export const inputModalitiesOf = (input: readonly string[] | undefined): ReadonlySet<InputModality> =>
-    new Set((input ?? []).filter((modality): modality is InputModality => (INPUT_MODALITIES as readonly string[]).includes(modality)));
+export const inputModalitiesOf = (input: readonly string[] | undefined): ReadonlySet<InputModality> => {
+    const out = new Set<InputModality>();
+    for (const entry of input ?? []) {
+        const normalized = normalizeInputModalityToken(entry);
+        if (normalized !== null) out.add(normalized);
+    }
+    return out;
+};
 
 const activationPolicies = Object.freeze(["off", "adaptive"] as const);
 
@@ -390,8 +397,8 @@ export const providerFromModelAdapter = ({
         ...(headers === undefined ? {} : { headers: { ...headers } }),
         attributionHeaders,
         contextWindow,
-        // {§provider-interface} — the catalog's input modalities decide which native parts ride.
-        inputModalities: inputModalitiesOf(info?.modalities.input),
+        // {§provider-interface} — explicit operator declaration overrides catalog input modalities.
+        inputModalities: declaredInputModalities(name, env) ?? inputModalitiesOf(info?.modalities.input),
         maxInputTokens,
         maxOutputTokens,
         outputBudget: envelope.outputBudget,

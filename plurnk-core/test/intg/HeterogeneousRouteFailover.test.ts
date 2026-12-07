@@ -484,3 +484,177 @@ test("{§alias-parse} {§operator-config-precedence} Service.assertRouteReady va
     env.DEEPSEEK_API_KEY = "sk-deepseek-ready";
     assert.doesNotThrow(() => Service.assertRouteReady(active, env, "PLURNK_MODEL"));
 });
+
+test("{§engine-rails} {§session-model-selection} {§alias-parse} healthy text-only primary routes multimodal turns directly to VLM spillover without availability notices, returns to primary once retired, and degrades to primary metadata when no candidate supports the modality (#1692)", async (t) => {
+    const pLocalText: ProviderSpec = {
+        alias: "localtext",
+        provider: "openai",
+        model: "qwen3-coder-text",
+        baseUrl: "http://127.0.0.1:11435/v1",
+    };
+    const pLocalText2: ProviderSpec = {
+        alias: "localtext2",
+        provider: "openai",
+        model: "qwen3-coder-text-backup",
+        baseUrl: "http://127.0.0.1:11436/v1",
+    };
+    const pCloudVlm: ProviderSpec = {
+        alias: "cloudvlm",
+        provider: "anthropic",
+        model: "claude-sonnet-vlm",
+    };
+
+    await withEnv({
+        PLURNK_SERVICE_PROVIDER_RECOVERY_MS: "0",
+        PLURNK_MEMBERS_task: "**",
+        PLURNK_MEMBERS_ENABLED: "1",
+        PLURNK_MODEL_localtext: "openai/qwen3-coder-text",
+        PLURNK_BASEURL_localtext: "http://127.0.0.1:11435/v1",
+        PLURNK_MODEL_localtext2: "openai/qwen3-coder-text-backup",
+        PLURNK_BASEURL_localtext2: "http://127.0.0.1:11436/v1",
+        PLURNK_MODEL_cloudvlm: "anthropic/claude-sonnet-vlm",
+        PLURNK_MODEL: "localtext, cloudvlm",
+        OPENAI_API_KEY: "test-local-key",
+        ANTHROPIC_API_KEY: "test-anthropic-key",
+    }, async () => {
+        const localText = new RouteCandidateMock({
+            provider: "openai",
+            model: "qwen3-coder-text",
+            contextWindow: 32_768,
+            inputModalities: [],
+            steps: [
+                {
+                    kind: "response",
+                    response: mcpMockTurn('plurnk.done({ text: "Served text turn locally." })'),
+                },
+                {
+                    kind: "response",
+                    response: mcpMockTurn('plurnk.done({ text: "Returned to local text after image retirement." })'),
+                },
+            ],
+        });
+        const cloudVlm = new RouteCandidateMock({
+            provider: "anthropic",
+            model: "claude-sonnet-vlm",
+            contextWindow: 131_072,
+            inputModalities: ["image"],
+            steps: [
+                {
+                    kind: "response",
+                    // Turn 2 inspects the PNG, retires its unfolded READ receipt, and finishes.
+                    response: mcpMockTurn([
+                        'plurnk.kill({ path: "log:///2/1/2/read" })',
+                        'plurnk.done({ text: "Inspected PNG natively on cloud VLM and retired image row." })',
+                    ].join("\n")),
+                },
+            ],
+        });
+        const localTextOnlyPrimary = new RouteCandidateMock({
+            provider: "openai",
+            model: "qwen3-coder-text",
+            contextWindow: 32_768,
+            inputModalities: [],
+            steps: [
+                {
+                    kind: "response",
+                    response: mcpMockTurn('plurnk.done({ text: "Served metadata-only fallback on primary." })'),
+                },
+            ],
+        });
+        const localTextOnlyBackup = new RouteCandidateMock({
+            provider: "openai",
+            model: "qwen3-coder-text-backup",
+            contextWindow: 65_536,
+            inputModalities: [],
+            steps: [],
+        });
+
+        registerForEfforts(localText, pLocalText, EFFORTS);
+        registerForEfforts(cloudVlm, pCloudVlm, EFFORTS);
+        registerForEfforts(localTextOnlyBackup, pLocalText2, EFFORTS);
+
+        const root = await mkdtemp(join(tmpdir(), "plurnk-modality-route-"));
+        await writeFile(join(root, "pixel.png"), TINY_PNG);
+
+        const db = await openMigrated();
+        const daemon = new Daemon({ db, mimetypes: DEFAULT_MIMETYPES, provider: localText });
+        const notices: Notice[] = [];
+        daemon.subscribeToEvents((_wsId, method, params) => {
+            if (method === "notice/event" && typeof params === "object" && params !== null && "notice" in params) {
+                notices.push((params as { notice: Notice }).notice);
+            }
+        });
+        await daemon.start();
+        t.after(async () => {
+            await daemon.stop();
+            await db.close();
+            await rm(root, { recursive: true, force: true });
+        });
+
+        const { workspaceId } = await daemon.createWorkspace({ name: "modality-route-ws", projectRoot: root });
+        const { sessionId } = await daemon.createSession({ workspaceId, name: "hybrid-sess" });
+        const lifecycle = new LoopLifecycle(db);
+
+        // 1. Text-only turn runs on healthy localText primary; cloudVlm is untouched.
+        const textLoop = await daemon.runLoop({
+            workspaceId,
+            sessionId,
+            prompt: "Summarize plain text locally.",
+        });
+        await waitForDb(() => lifecycle.status(textLoop.loopId), (s) => s === 200 || s >= 400);
+        assert.equal(await lifecycle.status(textLoop.loopId), 200);
+        assert.equal(localText.calls.length, 1);
+        assert.equal(cloudVlm.calls.length, 0);
+
+        // 2. Multimodal turn with PNG attachment advances directly to cloudVlm without calling localText
+        //    and without emitting bogus provider_unavailable or provider_recovered notices.
+        const vlmLoop = await daemon.runLoop({
+            workspaceId,
+            sessionId,
+            prompt: "Describe this attached image.",
+            openPaths: ["pixel.png"],
+        });
+        await waitForDb(() => lifecycle.status(vlmLoop.loopId), (s) => s === 200 || s >= 400);
+        assert.equal(await lifecycle.status(vlmLoop.loopId), 200);
+        assert.equal(localText.calls.length, 1, "healthy text-only primary was bypassed cleanly for image turn");
+        assert.equal(cloudVlm.calls.length, 1, "cloud VLM candidate served multimodal turn");
+        const vlmImageParts = cloudVlm.calls[0].flatMap((msg) =>
+            Array.isArray(msg.content) ? msg.content.filter((part) => part.type === "file" && part.mediaType === "image/png") : [],
+        );
+        assert.equal(vlmImageParts.length, 1, "cloud VLM received native image/png file part");
+        const providerNotices = notices.filter((n) => n.source === "engine:provider");
+        assert.deepEqual(providerNotices, [], "modality-driven spillover must not emit availability failure/recovery notices");
+
+        // 3. Once the unfolded image READ receipt was retired (`log:///2/1/2/read`), the next text turn
+        //    routes back to healthy localText primary.
+        const postRetireLoop = await daemon.runLoop({
+            workspaceId,
+            sessionId,
+            prompt: "Back to plain text work.",
+        });
+        await waitForDb(() => lifecycle.status(postRetireLoop.loopId), (s) => s === 200 || s >= 400);
+        assert.equal(await lifecycle.status(postRetireLoop.loopId), 200);
+        assert.equal(localText.calls.length, 2, "returned to localText once image row was folded");
+        assert.equal(cloudVlm.calls.length, 1);
+
+        // 4. When NO candidate in the chain supports the attachment modality, core degrades gracefully
+        //    to the primary candidate's metadata-only projection without calling text-only fallbacks.
+        registerForEfforts(localTextOnlyPrimary, pLocalText, EFFORTS);
+        const { sessionId: textOnlySessionId } = await daemon.createSession({ workspaceId, name: "text-only-chain" });
+        await daemon.setSessionModel({ workspaceId, sessionId: textOnlySessionId, selector: "localtext, localtext2" });
+        const degradedLoop = await daemon.runLoop({
+            workspaceId,
+            sessionId: textOnlySessionId,
+            prompt: "Inspect attachment metadata when no VLM exists.",
+            openPaths: ["pixel.png"],
+        });
+        await waitForDb(() => lifecycle.status(degradedLoop.loopId), (s) => s === 200 || s >= 400);
+        assert.equal(await lifecycle.status(degradedLoop.loopId), 200);
+        assert.equal(localTextOnlyPrimary.calls.length, 1, "primary served metadata-only projection");
+        assert.equal(localTextOnlyBackup.calls.length, 0, "text-only fallback not invoked unnecessarily");
+        const degradedImageParts = localTextOnlyPrimary.calls[0].flatMap((msg) =>
+            Array.isArray(msg.content) ? msg.content.filter((part) => part.type === "file") : [],
+        );
+        assert.equal(degradedImageParts.length, 0, "no binary file part sent to text-only primary");
+    });
+});

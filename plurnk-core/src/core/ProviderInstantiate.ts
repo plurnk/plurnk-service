@@ -132,10 +132,12 @@ export default class ProviderInstantiate {
         const providerPrefix = route.provider.replaceAll(/[^a-zA-Z0-9]/g, "_").toUpperCase();
         const providerAttributionKey = `PLURNK_PROVIDERS_PROVIDER_${providerPrefix}_ATTRIBUTION_HEADERS`;
         const providerKeyFileKey = `PLURNK_PROVIDERS_PROVIDER_${providerPrefix}_API_KEY_FILE`;
+        const providerInputModalitiesKey = `PLURNK_PROVIDERS_PROVIDER_${providerPrefix}_INPUT_MODALITIES`;
         const tuning = [
             ...PROVIDERS_KNOBS.map((name) => [name, scoped[name] ?? ""]),
             [providerAttributionKey, scoped[providerAttributionKey] ?? ""],
             [providerKeyFileKey, scoped[providerKeyFileKey] ?? ""],
+            [providerInputModalitiesKey, scoped[providerInputModalitiesKey] ?? ""],
         ];
         return `${ProviderInstantiate.#identityKey(route)}|${JSON.stringify(tuning)}`;
     }

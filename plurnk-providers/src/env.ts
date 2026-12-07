@@ -5,6 +5,7 @@ import { EFFORTS, MAX_TIMER_MS, Validator, type Effort } from "@plurnk/plurnk-co
 import type { ModelEffort } from "@plurnk/plurnk-models";
 import { providerSetting } from "./provider-env.ts";
 import InferenceAdmission from "./InferenceAdmission.ts";
+import { INPUT_MODALITIES, type InputModality } from "./types.ts";
 
 export const parseMaxConcurrency = (env: NodeJS.ProcessEnv): number => {
     const key = "PLURNK_PROVIDERS_MAX_CONCURRENCY";
@@ -152,6 +153,38 @@ export const declaredReasoningEfforts = (provider: string, env: NodeJS.ProcessEn
         }
         return matched;
     });
+};
+
+export const normalizeInputModalityToken = (raw: string): InputModality | null => {
+    const folded = raw.trim().toLowerCase();
+    if (folded === "vision" || folded === "image") return "image";
+    if (folded === "audio" || folded === "video" || folded === "pdf") return folded;
+    return null;
+};
+
+export const declaredInputModalities = (provider: string, env: NodeJS.ProcessEnv): ReadonlySet<InputModality> | null => {
+    const [key, raw] = providerSetting(provider, env, "INPUT_MODALITIES");
+    if (raw === undefined || raw.trim().length === 0) return null;
+    const values = raw.split(",").map((entry) => entry.trim()).filter(Boolean);
+    const out = new Set<InputModality>();
+    let sawNone = false;
+    for (const value of values) {
+        const folded = value.toLowerCase();
+        if (folded === "none") {
+            sawNone = true;
+            continue;
+        }
+        if (folded === "text") continue;
+        const normalized = normalizeInputModalityToken(folded);
+        if (normalized === null) {
+            throw new TypeError(`${key} has invalid value ${JSON.stringify(value)}; declarable input modalities: none, ${INPUT_MODALITIES.join(", ")}`);
+        }
+        out.add(normalized);
+    }
+    if (sawNone && out.size > 0) {
+        throw new TypeError(`${key} cannot combine "none" with input modalities (${JSON.stringify(raw)})`);
+    }
+    return out;
 };
 
 export const cacheAffinityFromEnv = (env: NodeJS.ProcessEnv, label: string): boolean => {
@@ -403,6 +436,7 @@ export const PROVIDERS_KNOBS = Object.freeze([
     "PLURNK_PROVIDERS_REASONING_RESPONSE_STYLE",
     "PLURNK_PROVIDERS_EFFORT_FALLBACK",
     "PLURNK_PROVIDERS_REASONING_EFFORTS",
+    "PLURNK_PROVIDERS_INPUT_MODALITIES",
     "PLURNK_PROVIDERS_REASONING_BUDGET",
     "PLURNK_PROVIDERS_EFFORT",
     "PLURNK_PROVIDERS_CONTEXT_WINDOW",

@@ -132,12 +132,15 @@ export interface RenderedLog {
     readonly curationTargets: readonly ReclaimableLogItem[];
     // {§log-wire-format} — native deliveries selected for this request, in row order.
     readonly attachments: readonly PacketAttachment[];
+    // Retained unfolded native attachment kinds present in the log prior to route filtering.
+    readonly availableAttachmentKinds: readonly PacketAttachment["kind"][];
 }
 
 interface RenderedLogRow {
     readonly content: string;
     readonly curationTarget: ReclaimableLogItem | null;
     readonly attachment: PacketAttachment | null;
+    readonly availableAttachmentKind: PacketAttachment["kind"] | null;
 }
 
 export default class PacketWire {
@@ -246,7 +249,9 @@ export default class PacketWire {
     // {§tokenomics} — the wire row and its reclaimable-body accounting come from one render
     // pass; packet assembly never re-parses its text.
     static renderLogWithAccounting(entries: readonly LogEntryView[], weighContent: WeighContent, options: RenderLogOptions = {}): RenderedLog {
-        if (entries.length === 0) return { content: "", records: [], curationTargets: [], attachments: [] };
+        if (entries.length === 0) {
+            return { content: "", records: [], curationTargets: [], attachments: [], availableAttachmentKinds: [] };
+        }
         const rows = PacketWire.#renderLogEntries(entries, weighContent, options);
         const records = rows.map(({ content }) => content);
         return {
@@ -255,6 +260,10 @@ export default class PacketWire {
             curationTargets: rows.flatMap(({ curationTarget }) =>
                 curationTarget === null ? [] : [curationTarget]),
             attachments: rows.flatMap(({ attachment }) => attachment === null ? [] : [attachment]),
+            availableAttachmentKinds: [
+                ...new Set(rows.flatMap(({ availableAttachmentKind }) =>
+                    availableAttachmentKind === null ? [] : [availableAttachmentKind])),
+            ],
         };
     }
 
@@ -528,9 +537,9 @@ export default class PacketWire {
         const unfit = PacketRowFacts.attrsOf(e).unfit;
         if (unfit !== null && typeof unfit === "object") meta.size = unfit;
         // {§log-wire-format}: retained native content shares the row's curation lifetime.
-        const attachment = !(bodyVisibility.totalLines > 0 && bodyVisibility.fullyFolded)
-            ? native
-            : null;
+        const unfolded = !(bodyVisibility.totalLines > 0 && bodyVisibility.fullyFolded);
+        const availableAttachmentKind = unfolded && nativeCandidate !== null ? nativeCandidate.kind : null;
+        const attachment = unfolded ? native : null;
         // {§log-wire-format}: one descriptive heading, the facts, the body.
         const render = (open: boolean, tokens: number): string => {
             const lines = [`### ${path}${identity.description === null ? "" : ` ${identity.description}`} · ${tokens}`];
@@ -550,7 +559,7 @@ export default class PacketWire {
             throw new Error("packet log row accounting did not converge");
         };
         const rendered = converge(display === "open", attachment);
-        return { content: rendered.content, curationTarget: { path, tokens: rendered.tokens }, attachment };
+        return { content: rendered.content, curationTarget: { path, tokens: rendered.tokens }, attachment, availableAttachmentKind };
     }
 
     static #attachmentOf(
