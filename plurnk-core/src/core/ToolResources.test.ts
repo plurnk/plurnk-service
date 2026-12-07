@@ -584,7 +584,15 @@ test("{§functionality-model-projection} {§tools-resource-materialization} rend
     );
     assert.match(
         indexDoc.content,
-        /^`done` `\{"text": ""\}` — Deliver the final response to resolve an Open Message \(pass `target` "message:\/\/<session>\/<id>" when multiple are open\)\./m,
+        /^`work` `\{"text": ""\}` — Delegate a task to a child session \("session:\/\/<name>"\); its `done` returns the answer, and `session:\/\/<name>` persists for later tasks \(`session:\/\/<name>\/AGENTS\.md` sets standing instructions\)\./m,
+    );
+    assert.match(
+        indexDoc.content,
+        /^`send` `\{"text": ""\}` — Deliver a continuing progress update, or send a message to another session \(`session:\/\/<name>`, `reply: false` for one-way notice\) or stream target\./m,
+    );
+    assert.match(
+        indexDoc.content,
+        /^`done` `\{"text": ""\}` — Deliver the final response to resolve an Open Message and return it to the caller \(pass `target` "message:\/\/<session>\/<id>" when multiple are open\)\./m,
     );
     assert.match(
         indexDoc.content,

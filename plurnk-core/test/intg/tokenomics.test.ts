@@ -1356,7 +1356,7 @@ test("{§log-wire-format} scoped and whole KILL reclaim stable costs without alt
     const killReceipt = logEntries(killed).find(({ logPath: path }) => path === "log:///1/1/6/kill") as (Record<string, unknown> | undefined);
     assert.ok(killReceipt, "whole log:/// kill renders an active receipt");
     assert.equal(killReceipt.retired, 1);
-    assert.deepEqual(killReceipt.targets, ["workspace:///notes.txt"]);
+    assert.equal(killReceipt.targets, undefined, "200 log:/// kill receipt carries retired/trimmed counts without resource targets");
     assert.equal(packetSection(killed, "notices"), "", "ordinary read retirement emits no transient log_curated notice");
     await f.packets.acknowledgeNotices(killed);
     const settled = await f.build();
@@ -1724,7 +1724,7 @@ test("{§tokenomics} {§log-history-projection} {§operation-results}: unanswere
             "once answered, the message arrival row becomes eligible in largest",
         );
 
-        // Turn 3 explicitly kills the answered arrival send row -> succeeds 200, renders targets: ["message://alice/00"] on its active kill receipt, and emits zero Notices.
+        // Turn 3 explicitly kills the answered arrival send row -> succeeds 200, renders count-only receipt, and emits zero Notices.
         const t3 = await engine.runTurn({ provider, workspaceId, sessionId, loopId, messages });
         assert.equal(t3.status, 200);
         const afterKill = await packets.buildRequestPacket({
@@ -1734,7 +1734,7 @@ test("{§tokenomics} {§log-history-projection} {§operation-results}: unanswere
         const answeredKillReceipt = logEntries(afterKill).find((r) => r.logPath.endsWith("/kill")) as (Record<string, unknown> | undefined);
         assert.ok(answeredKillReceipt);
         assert.equal(answeredKillReceipt.retired, 1);
-        assert.deepEqual(answeredKillReceipt.targets, ["message://alice/00"]);
+        assert.equal(answeredKillReceipt.targets, undefined);
 
         // Also verify explicit kill succeeds with 200 while the message is still unanswered and emits a one-turn warn recovery notice without follow-up nagging.
         const loop2 = await insertLoop(db, sessionId, 2, "Unanswered prompt to curate explicitly.");
@@ -1898,6 +1898,22 @@ test("{§tokenomics} {§log-history-projection} {§operation-results}: _plurnk-o
             workspaceId, sessionId, loopId: initLoop, provider: mockWithCapacity(100_000), currentTurnSeq: 4, initialMessages: messages, gitStatus: null,
         });
         assert.equal(packetSection(initAfterAck, "notices"), "", "stateless 409 error notice vanishes after acknowledgement");
+
+        // Multi-turn wildcard (`log:///2/**/read`) matching both Turn 2/1 initialization and Turn 2/3 model read
+        // also refuses atomically with 409 and suggests `log:///2/[2-3]/*/read`.
+        const modelReadTurn = await insertTurn(db, initLoop, 3, 200);
+        await engine.dispatch({
+            workspaceId, sessionId, loopId: initLoop, turnId: modelReadTurn, sequence: 1, origin: "model",
+            statement: readStmt(urlPath("workspace", "/survey.txt"), { marks: [1, -1] }),
+        });
+        const wildcardKillTurn = await insertTurn(db, initLoop, 4, 102);
+        const wildcardKill = await engine.dispatch({
+            workspaceId, sessionId, loopId: initLoop, turnId: wildcardKillTurn, sequence: 1, origin: "model",
+            statement: killStmt(urlPath("log", "/2/**/read")),
+        });
+        assert.equal(wildcardKill.status, 409);
+        assert.equal(wildcardKill.problem?.type, "https://problems.plurnk.xyz/scheme/log/initialization-not-curatable");
+        assert.match(wildcardKill.problem?.recovery ?? "", /path: "log:\/\/\/2\/\[2-3\]\/\*\/read"/u);
     } finally {
         await db.close();
     }

@@ -281,7 +281,7 @@ export default class Dispatcher {
             pendingSet: this.#pendingSet.bind(this),
             hasLiveWork: this.hasLiveWork.bind(this),
             hasPendingCompletions: this.hasPendingCompletions.bind(this),
-            detectWaitDeadlock: (sessionId, loopId) => detectWaitDeadlock(this.#db, sessionId, loopId),
+            detectWaitDeadlock: (sessionId, loopId, turnId) => detectWaitDeadlock(this.#db, sessionId, loopId, turnId),
         });
         this.#logWriter = new LogWriter({ db: this.#db, weighContent: this.#weighContent, extractTarget: this.#extractTarget.bind(this), canonColumns: this.#canonColumns.bind(this), signalToJson: this.#signalToJson.bind(this), isProposal: Dispatcher.#isProposal });
         this.#turnSources = new TurnSourceWriter({

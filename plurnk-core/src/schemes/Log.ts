@@ -28,13 +28,11 @@ import { resolveSearchCandidates, type SearchCandidateSet } from "./_search-cand
 import { pathFolderSummaries, pathScope, pathScopeMatches } from "./_path-scope.ts";
 import type { CatalogChannel, CatalogDefaultChannel } from "./_entry-manifest.ts";
 import type { SchemeHandler } from "@plurnk/plurnk-schemes";
-import PacketRowFacts from "../core/packet-row-facts.ts";
 
 type OpenFoldResult = SchemeResultBase & {
     matched?: number;
     retired?: number;
     trimmed?: number;
-    targets?: readonly string[];
 };
 type LogCatalogMatch = [CatalogDefaultChannel, ...CatalogChannel[]];
 type LogCoordinate = {
@@ -1035,88 +1033,22 @@ export default class Log extends CoreSchemeAdapterBase implements CoreRepresenta
         };
     }
 
-    static async #curationSummary(
-        rows: readonly CurationTargetRow[],
+    static #curationSummary(
         targets: ReadonlyArray<LogCurationPlan["targets"][number]>,
-        ctx: PlurnkSchemeContext,
-    ): Promise<{ retired?: number; trimmed?: number; targets?: readonly string[] }> {
-        const byId = new Map(rows.map((row) => [row.id, row]));
+    ): { retired?: number; trimmed?: number } {
         let retired = 0;
         let trimmed = 0;
-        const retiredRows: CurationTargetRow[] = [];
         for (const target of targets) {
             if (target.activeAfter === 0) {
                 retired += 1;
-                const row = byId.get(target.id);
-                if (row !== undefined) retiredRows.push(row);
             } else if (JSON.stringify(target.foldedAfter) !== JSON.stringify(target.foldedBefore)) {
                 trimmed += 1;
-            }
-        }
-        let targetLabels: string[] = [];
-        if (retiredRows.length > 0) {
-            const workspaceRow = await ctx.db.envelope_get_workspace.get<{ project_root: string | null }>({ id: ctx.workspaceId });
-            const projectRoot = workspaceRow?.project_root ?? null;
-            const seen = new Set<string>();
-            for (const row of retiredRows) {
-                if (row.op === "send" && row.mimetype_rx === "application/json") {
-                    const parsedRx = PacketRowFacts.safeParse(row.rx);
-                    if (isRecord(parsedRx) && typeof parsedRx.resource === "string" && parsedRx.resource.startsWith("message://")) {
-                        if (!seen.has(parsedRx.resource)) {
-                            seen.add(parsedRx.resource);
-                            targetLabels.push(parsedRx.resource);
-                        }
-                        continue;
-                    }
-                }
-                if (
-                    row.op !== null
-                    && !LogEntryProjection.isEmission(row)
-                    && row.scheme !== "log"
-                    && ["read", "find", "edit", "copy", "move", "kill"].includes(row.op)
-                ) {
-                    const identity = PacketRowFacts.rowIdentity({
-                        coordinate: row.coordinate,
-                        origin: row.origin,
-                        op: row.op,
-                        target: {
-                            scheme: row.scheme,
-                            hostname: row.hostname,
-                            pathname: row.pathname,
-                        },
-                        tx: row.tx,
-                        mimetype_tx: row.mimetype_tx,
-                    }, { projectRoot });
-                    if (identity.target !== null && identity.target.length > 0 && !seen.has(identity.target)) {
-                        seen.add(identity.target);
-                        targetLabels.push(identity.target);
-                    }
-                }
-            }
-            if (targetLabels.length > 3) {
-                targetLabels = [...targetLabels.slice(0, 3), "..."];
             }
         }
         return {
             ...(retired > 0 ? { retired } : {}),
             ...(trimmed > 0 ? { trimmed } : {}),
-            ...(targetLabels.length > 0 ? { targets: targetLabels } : {}),
         };
-    }
-
-    // {§log-history-projection} — whether every target piece wildcards across turns (`*` or `**` or loop-only prefix)
-    // rather than explicitly naming Turn 1 (`1/1/...`, `1/[1-5]/...`, etc.).
-    static #isTurnWildcard(statement: KillStatement): boolean {
-        if (statement.target === null) return true;
-        const rawPath = (statement.target.kind === "url" ? statement.target.pathname : statement.target.raw).replace(/^\//u, "");
-        const pieces = splitLogTargets(rawPath) ?? [rawPath];
-        return pieces.every((piece) => {
-            const segs = normalizeLogTarget(piece).split("/").filter((s) => s.length > 0);
-            if (segs.length === 0) return false;
-            if (segs[0] === "**") return true;
-            if (segs.length === 1) return true;
-            return segs[1] === "*" || segs[1] === "**";
-        });
     }
 
     // {§log-kill-scope} The visibility plan for the selected rows: each row's own target, or the first row's refusal.
@@ -1131,22 +1063,17 @@ export default class Log extends CoreSchemeAdapterBase implements CoreRepresenta
         if (rows.length !== ids.length) {
             throw new Error("Log curation selection changed before its visibility plan was resolved.");
         }
-        const curatableRows = Log.#isTurnWildcard(statement)
-            ? rows.filter((row) => row.turn_kind !== "initialization")
-            : rows;
-        if (curatableRows.length === 0 || curatableRows.some((row) => row.turn_kind === "initialization")) {
-            const initRefusal = await Log.#initializationRefusal(statement, rows, ctx, maxLogEntryId);
-            if (initRefusal !== null) return initRefusal;
-        }
+        const initRefusal = await Log.#initializationRefusal(statement, rows, ctx, maxLogEntryId);
+        if (initRefusal !== null) return initRefusal;
         const targets: Array<LogCurationPlan["targets"][number]> = [];
-        for (const row of curatableRows) {
+        for (const row of rows) {
             const target = Log.#scopedRowTarget(statement, row, exact);
             if ("plan" in target) return target;
             targets.push(target);
         }
-        const summary = await Log.#curationSummary(curatableRows, targets, ctx);
+        const summary = Log.#curationSummary(targets);
         return {
-            result: { status: 200, matched: curatableRows.length, ...summary },
+            result: { status: 200, matched: rows.length, ...summary },
             plan: {
                 targets,
                 add: [],
@@ -1295,14 +1222,9 @@ export default class Log extends CoreSchemeAdapterBase implements CoreRepresenta
         if (rows.length !== selected.ids.length) {
             throw new Error("Log KILL selection changed before its projection plan was resolved.");
         }
-        const curatableRows = Log.#isTurnWildcard(statement)
-            ? rows.filter((row) => row.turn_kind !== "initialization")
-            : rows;
-        if (curatableRows.length === 0 || curatableRows.some((row) => row.turn_kind === "initialization")) {
-            const initRefusal = await Log.#initializationRefusal(statement, rows, ctx, maxLogEntryId);
-            if (initRefusal !== null) return initRefusal;
-        }
-        const targets = curatableRows.map((row) => {
+        const initRefusal = await Log.#initializationRefusal(statement, rows, ctx, maxLogEntryId);
+        if (initRefusal !== null) return initRefusal;
+        const targets = rows.map((row) => {
             const folded = LogVisibility.parse(row.folded);
             return {
                 id: row.id,
@@ -1312,9 +1234,9 @@ export default class Log extends CoreSchemeAdapterBase implements CoreRepresenta
                 foldedAfter: folded,
             };
         });
-        const summary = await Log.#curationSummary(curatableRows, targets, ctx);
+        const summary = Log.#curationSummary(targets);
         return {
-            result: { status: 200, matched: curatableRows.length, ...summary },
+            result: { status: 200, matched: rows.length, ...summary },
             plan: {
                 targets,
                 add: [],

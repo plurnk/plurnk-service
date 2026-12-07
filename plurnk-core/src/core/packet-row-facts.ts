@@ -370,9 +370,6 @@ export default class PacketRowFacts {
         } else if (op === "kill" && rx !== null && typeof rx === "object") {
             if (isSafeInteger(rx.retired) && rx.retired > 0) meta.retired = rx.retired;
             if (isSafeInteger(rx.trimmed) && rx.trimmed > 0) meta.trimmed = rx.trimmed;
-            if (Array.isArray(rx.targets) && rx.targets.length > 0 && rx.targets.every((item) => typeof item === "string")) {
-                meta.targets = rx.targets;
-            }
         }
         if (
             (op === "copy" || op === "move")

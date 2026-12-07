@@ -187,7 +187,7 @@ const CORE_OPERATION_SPECS: readonly CoreOperationToolSpec[] = [
     {
         op: "work",
         target: "work",
-        summary: "Delegate a task to a child session (\"session://<name>\") with a fresh log.",
+        summary: "Delegate a task to a child session (\"session://<name>\"); its `done` returns the answer, and `session://<name>` persists for later tasks (`session://<name>/AGENTS.md` sets standing instructions).",
         inputSchema: {
             type: "object",
             additionalProperties: false,
@@ -265,7 +265,7 @@ const CORE_OPERATION_SPECS: readonly CoreOperationToolSpec[] = [
     {
         op: "send",
         target: "send",
-        summary: "Deliver a continuing progress update, or send a message to another session (session://<name>) or stream target.",
+        summary: "Deliver a continuing progress update, or send a message to another session (`session://<name>`, `reply: false` for one-way notice) or stream target.",
         inputSchema: {
             type: "object",
             additionalProperties: false,
@@ -287,7 +287,7 @@ const CORE_OPERATION_SPECS: readonly CoreOperationToolSpec[] = [
     {
         op: "done",
         target: "done",
-        summary: "Deliver the final response to resolve an Open Message (pass `target` \"message://<session>/<id>\" when multiple are open).",
+        summary: "Deliver the final response to resolve an Open Message and return it to the caller (pass `target` \"message://<session>/<id>\" when multiple are open).",
         inputSchema: {
             type: "object",
             additionalProperties: false,
