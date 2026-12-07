@@ -97,53 +97,80 @@ export const RETRYABLE_MALFORMED_FINISH_REASONS: ReadonlySet<string> = new Set([
     "UNEXPECTED_TOOL_CALL",
 ]);
 
-const normalizeStopReason = (
+export const isRetryableMalformedFinishReason = (rawFinishReason: string | undefined): boolean => {
+    if (rawFinishReason === undefined || rawFinishReason.length === 0) return false;
+    if (RETRYABLE_MALFORMED_FINISH_REASONS.has(rawFinishReason)) return true;
+    const dot = rawFinishReason.indexOf(".");
+    return dot > 0 && dot < rawFinishReason.length - 1
+        && RETRYABLE_MALFORMED_FINISH_REASONS.has(rawFinishReason.slice(dot + 1));
+};
+
+const classifyRawFinishToken = (token: string): Exclude<ProviderAttemptFinishReason, null> => {
+    if (RESOURCE_INTERRUPTED_FINISH_REASONS.has(token)) return "resource_interrupted";
+    switch (token) {
+        case "stop":
+        case "end_turn":
+        case "stop_sequence":
+        case "STOP":
+        case "completed":
+        case "complete":
+            return "stop";
+        case "length":
+        case "max_tokens":
+        case "MAX_TOKENS":
+        case "incomplete":
+        case "max_output_tokens":
+            return "length";
+        case "tool_calls":
+        case "tool_use":
+        case "function_call":
+            return "tool_calls";
+        case "content_filter":
+        case "refusal":
+        case "sensitive":
+        case "safety":
+        case "recitation":
+        case "SAFETY":
+        case "RECITATION":
+        case "BLOCKLIST":
+        case "PROHIBITED_CONTENT":
+        case "IMAGE_PROHIBITED_CONTENT":
+        case "IMAGE_RECITATION":
+        case "MODEL_ARMOR":
+        case "SPII":
+        case "IMAGE_SAFETY":
+        case "content_filtered":
+        case "guardrail_intervened":
+            return "content_filter";
+        default:
+            return "error";
+    }
+};
+
+export const normalizeStopReason = (
     stopReason: AssistantMessage["stopReason"] | undefined,
     rawStopReason: string | undefined,
 ): { finishReason: ProviderAttemptFinishReason; rawFinishReason?: string } => {
     const raw = typeof rawStopReason === "string" && rawStopReason.length > 0 ? rawStopReason : undefined;
     if (raw !== undefined) {
-        if (RESOURCE_INTERRUPTED_FINISH_REASONS.has(raw)) {
-            return { finishReason: "resource_interrupted", rawFinishReason: raw };
-        }
-        switch (raw) {
-            case "stop":
-            case "end_turn":
-            case "stop_sequence":
-            case "STOP":
-            case "completed":
-            case "complete":
-                return { finishReason: "stop", rawFinishReason: raw };
-            case "length":
-            case "max_tokens":
-            case "MAX_TOKENS":
-            case "incomplete":
-            case "max_output_tokens":
-                return { finishReason: "length", rawFinishReason: raw };
-            case "tool_calls":
-            case "tool_use":
-            case "function_call":
+        const dot = raw.indexOf(".");
+        if (dot > 0 && dot < raw.length - 1) {
+            const primaryClass = classifyRawFinishToken(raw.slice(0, dot));
+            const nativeClass = classifyRawFinishToken(raw.slice(dot + 1));
+            if (
+                nativeClass === "resource_interrupted"
+                || nativeClass === "content_filter"
+                || nativeClass === "error"
+                || nativeClass === "length"
+            ) {
+                return { finishReason: nativeClass, rawFinishReason: raw };
+            }
+            if (nativeClass === "tool_calls" && primaryClass === "stop") {
                 return { finishReason: "tool_calls", rawFinishReason: raw };
-            case "content_filter":
-            case "refusal":
-            case "sensitive":
-            case "safety":
-            case "recitation":
-            case "SAFETY":
-            case "RECITATION":
-            case "BLOCKLIST":
-            case "PROHIBITED_CONTENT":
-            case "IMAGE_PROHIBITED_CONTENT":
-            case "IMAGE_RECITATION":
-            case "MODEL_ARMOR":
-            case "SPII":
-            case "IMAGE_SAFETY":
-            case "content_filtered":
-            case "guardrail_intervened":
-                return { finishReason: "content_filter", rawFinishReason: raw };
-            default:
-                return { finishReason: "error", rawFinishReason: raw };
+            }
+            return { finishReason: primaryClass, rawFinishReason: raw };
         }
+        return { finishReason: classifyRawFinishToken(raw), rawFinishReason: raw };
     }
     switch (stopReason) {
         case "stop":

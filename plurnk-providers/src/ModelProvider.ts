@@ -45,7 +45,7 @@ import RequestCapture from "./RequestCapture.ts";
 import type { executePiTransportStream } from "./pi-transport.ts";
 import { toOpenAIChatMessages } from "./pi/media.ts";
 import { executeWithRetry, raceAgainstDeadline, retryDelayMs, waitForRetry } from "./retry-deadline.ts";
-import { RETRYABLE_MALFORMED_FINISH_REASONS, readFailureEvidence } from "./stream-forensics.ts";
+import { isRetryableMalformedFinishReason, readFailureEvidence } from "./stream-forensics.ts";
 import { projectAttributionHeaders } from "./attributionHeaders.ts";
 
 let piTransportPromise: Promise<{ readonly executePiTransportStream: typeof executePiTransportStream }> | undefined;
@@ -924,8 +924,7 @@ export default class ModelProvider implements Provider {
                 && observedOutputTokens > grantedOutput;
             const malformedAbort = !exceededGrantedOutput
                 && response.finishReason === "error"
-                && response.rawFinishReason !== undefined
-                && RETRYABLE_MALFORMED_FINISH_REASONS.has(response.rawFinishReason);
+                && isRetryableMalformedFinishReason(response.rawFinishReason);
             const reasoningStarvedVisibleOutput = !exceededGrantedOutput
                 && response.finishReason === "length"
                 && response.content.trim().length === 0

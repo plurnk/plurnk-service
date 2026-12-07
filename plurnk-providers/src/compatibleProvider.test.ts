@@ -887,4 +887,105 @@ test("{§provider-configuration} {§model-fact-resolution} {§provider-effort} c
     assert.equal(cloudSeen.length, 1);
     assert.equal(cloudSeen[0]?.auth, "Bearer sk-cloud-openai-secret");
 });
+
+test("{§model-fact-resolution} {§provider-configuration} {§provider-interface} compatible and llama-server routes probe inputModalities from /models and /props and honor PLURNK_PROVIDERS_INPUT_MODALITIES overrides (#1692)", async () => {
+    let modelsPayload: unknown = {
+        data: [{
+            id: "vlm-local",
+            context_length: 32_768,
+            architecture: { input_modalities: ["text", "image"] },
+        }],
+    };
+    let propsPayload: unknown = {
+        total_slots: 2,
+        modalities: { vision: true, audio: true },
+    };
+
+    mock.method(globalThis, "fetch", async (input: string | URL | Request) => {
+        const url = requestUrl(input);
+        if (url.endsWith("/models")) return Response.json(modelsPayload);
+        if (url.endsWith("/props")) return Response.json(propsPayload);
+        throw new Error(`unexpected request ${url}`);
+    });
+
+    const probeEnv = {
+        ...env,
+        OPENAI_BASE_URL: "http://local.test/v1",
+        PLURNK_PROVIDERS_PROBE_ATTEMPTS: "1",
+        PLURNK_PROVIDERS_PROBE_DELAY_MS: "0",
+    };
+
+    // 1. OpenAI-compatible /v1/models architecture.input_modalities
+    const compatVlm = await compatibleProviderFromEnv(probeEnv, "vlm-local");
+    assert.deepEqual([...compatVlm.inputModalities], ["image"]);
+
+    // 2. /v1/models modalities.input normalizing "vision" -> "image"
+    modelsPayload = {
+        data: [{
+            id: "vlm-gateway",
+            max_model_len: 65_536,
+            modalities: { input: ["text", "vision", "audio", "pdf"] },
+        }],
+    };
+    const gatewayVlm = await compatibleProviderFromEnv(probeEnv, "vlm-gateway");
+    assert.deepEqual([...gatewayVlm.inputModalities], ["image", "audio", "pdf"]);
+
+    // 3. llama-server /props modalities: { vision: true, audio: true }
+    modelsPayload = {
+        data: [{
+            id: "qwen-vl.gguf",
+            meta: { n_ctx: 32_768 },
+        }],
+    };
+    const llamaMmproj = await compatibleProviderFromEnv(probeEnv, "qwen-vl.gguf");
+    assert.deepEqual([...llamaMmproj.inputModalities], ["image", "audio"]);
+
+    propsPayload = { total_slots: 1, modalities: { vision: true, audio: false } };
+    const llamaVisionOnly = await compatibleProviderFromEnv(probeEnv, "qwen-vl.gguf");
+    assert.deepEqual([...llamaVisionOnly.inputModalities], ["image"]);
+
+    // 4. Explicit PLURNK_PROVIDERS_INPUT_MODALITIES (including "none", alias scoping, and provider scoping) overrides probed metadata
+    const forcedNone = await compatibleProviderFromEnv(
+        { ...probeEnv, PLURNK_PROVIDERS_INPUT_MODALITIES: "none" },
+        "qwen-vl.gguf",
+    );
+    assert.deepEqual([...forcedNone.inputModalities], []);
+
+    const aliasScoped = await instantiateProvider(
+        "openai",
+        {
+            ...probeEnv,
+            PLURNK_PROVIDERS_INPUT_MODALITIES_vlmbox: "vision, pdf",
+        },
+        "text-only-row",
+        async () => ({}),
+        async () => ({ registry: new Map() }),
+        "http://local.test/v1",
+        "vlmbox",
+    );
+    assert.deepEqual([...aliasScoped.inputModalities], ["image", "pdf"]);
+
+    const providerScoped = await compatibleProviderFromEnv(
+        {
+            ...probeEnv,
+            PLURNK_PROVIDERS_PROVIDER_ACME_ADAPTER: "openai-compatible",
+            PLURNK_PROVIDERS_PROVIDER_ACME_BASE_URL: "http://local.test/v1",
+            PLURNK_PROVIDERS_PROVIDER_ACME_INPUT_MODALITIES: "audio,video",
+        },
+        "acme-model",
+        undefined,
+        "acme",
+    );
+    assert.deepEqual([...providerScoped.inputModalities], ["audio", "video"]);
+
+    // 5. Malformed declarations fail closed
+    await assert.rejects(
+        () => compatibleProviderFromEnv({ ...probeEnv, PLURNK_PROVIDERS_INPUT_MODALITIES: "smell" }, "qwen-vl.gguf"),
+        /PLURNK_PROVIDERS_INPUT_MODALITIES has invalid value "smell"; declarable input modalities: none, image, pdf, audio, video/u,
+    );
+    await assert.rejects(
+        () => compatibleProviderFromEnv({ ...probeEnv, PLURNK_PROVIDERS_INPUT_MODALITIES: "none,image" }, "qwen-vl.gguf"),
+        /cannot combine "none" with input modalities/u,
+    );
+});
 }

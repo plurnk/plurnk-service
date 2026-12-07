@@ -62,6 +62,7 @@ export default class PacketBuilder {
     }>();
     readonly #streamObservations = new WeakMap<readonly StoredPacketSection[], readonly { publication_id: number; bytes: number }[]>();
     readonly #noticeCursors = new WeakMap<readonly StoredPacketSection[], { readonly loopId: number; readonly maxLogId: number }>();
+    readonly #availableAttachmentKinds = new WeakMap<readonly StoredPacketSection[], ReadonlySet<PacketAttachment["kind"]>>();
     #schemes: SchemeRegistry;
     // Boot-discovered runtime executors, late-injected on Engine after daemon
     // start() — read through a thunk so the post-construction set is visible.
@@ -479,7 +480,13 @@ export default class PacketBuilder {
         this.#allowances.set(packet.sections, { curationBudget, wholeBudget, floorWeight, offset });
         this.#streamObservations.set(packet.sections, openChannels);
         this.#noticeCursors.set(packet.sections, { loopId, maxLogId });
+        this.#availableAttachmentKinds.set(packet.sections, new Set(renderedLog.availableAttachmentKinds));
         return packet;
+    }
+
+    availableAttachmentKindsFor(packet: RequestPacket): ReadonlySet<PacketAttachment["kind"]> {
+        return this.#availableAttachmentKinds.get(packet.sections)
+            ?? new Set((packet.attachments ?? []).map((attachment) => attachment.kind));
     }
 
     async recordObservations(packet: RequestPacket): Promise<void> {

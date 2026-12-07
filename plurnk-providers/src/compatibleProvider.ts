@@ -6,10 +6,12 @@ import { estimateProviderCost } from "./cost.ts";
 import {
     contextWindowFromEnv,
     costOverrideFromEnv,
+    declaredInputModalities,
     declaredReasoningEfforts,
     effectiveContextWindow,
     dataCaptureFromEnv,
     generationEnvelopeFromEnv,
+    normalizeInputModalityToken,
     parseOptionalFloat,
     parseOptionalInt,
     samplingFromEnv,
@@ -24,7 +26,7 @@ import {
     parseMaxConcurrency,
 } from "./env.ts";
 import { providerSource } from "./notices.ts";
-import { UnsupportedEffortError, type Provider } from "./types.ts";
+import { UnsupportedEffortError, type InputModality, type Provider } from "./types.ts";
 import { emitWarningOnce } from "./warnings.ts";
 import { attributionHeadersFromEnv } from "./attributionHeaders.ts";
 import { resolveCompatibleEndpoint } from "./modelAdapters.ts";
@@ -34,7 +36,29 @@ type EndpointProbe = {
     nCtx: number | null;
     llamaServer: boolean;
     servedModel: string | null;
+    inputModalities: ReadonlySet<InputModality>;
     failed: boolean;
+};
+
+const EMPTY_MODALITIES: ReadonlySet<InputModality> = new Set();
+
+const collectProbedModalities = (out: Set<InputModality>, candidate: unknown): void => {
+    if (Array.isArray(candidate)) {
+        for (const item of candidate) {
+            if (typeof item !== "string") continue;
+            const normalized = normalizeInputModalityToken(item);
+            if (normalized !== null) out.add(normalized);
+        }
+        return;
+    }
+    if (isRecord(candidate)) {
+        if (candidate.vision === true || candidate.image === true) out.add("image");
+        if (candidate.audio === true) out.add("audio");
+        if (candidate.video === true) out.add("video");
+        if (candidate.pdf === true) out.add("pdf");
+        if (candidate.input !== undefined) collectProbedModalities(out, candidate.input);
+        if (candidate.input_modalities !== undefined) collectProbedModalities(out, candidate.input_modalities);
+    }
 };
 
 // {§provider-effort} The server enforces off and adaptive itself; a fixed effort is the
@@ -56,7 +80,9 @@ const probeModels = async (
             headers,
             ...(timeout > 0 ? { signal: AbortSignal.timeout(timeout) } : {}),
         });
-        if (!response.ok) return { nCtx: null, llamaServer: false, servedModel: null, failed: true };
+        if (!response.ok) {
+            return { nCtx: null, llamaServer: false, servedModel: null, inputModalities: EMPTY_MODALITIES, failed: true };
+        }
         const data: unknown = await response.json();
         const rows = isRecord(data) && Array.isArray(data.data) ? data.data.filter(isRecord) : [];
         const row = rows.find((candidate) => candidate.id === model) ?? rows.at(0);
@@ -66,14 +92,22 @@ const probeModels = async (
             ?? row?.n_ctx
             ?? row?.max_model_len
             ?? row?.context_length;
+        const modalities = new Set<InputModality>();
+        if (row !== undefined) {
+            collectProbedModalities(modalities, row.input_modalities);
+            collectProbedModalities(modalities, row.architecture);
+            collectProbedModalities(modalities, row.modalities);
+            if (isRecord(meta)) collectProbedModalities(modalities, meta.modalities);
+        }
         return {
             nCtx: typeof nCtx === "number" && nCtx > 0 ? nCtx : null,
             llamaServer: row?.meta !== undefined,
             servedModel: typeof row?.id === "string" && row.id.length > 0 ? row.id : null,
+            inputModalities: modalities,
             failed: false,
         };
     } catch {
-        return { nCtx: null, llamaServer: false, servedModel: null, failed: true };
+        return { nCtx: null, llamaServer: false, servedModel: null, inputModalities: EMPTY_MODALITIES, failed: true };
     }
 };
 
@@ -85,7 +119,7 @@ const probeModelsRetrying = async (
     attempts: number,
     delay: number,
 ): Promise<EndpointProbe> => {
-    let result: EndpointProbe = { nCtx: null, llamaServer: false, servedModel: null, failed: true };
+    let result: EndpointProbe = { nCtx: null, llamaServer: false, servedModel: null, inputModalities: EMPTY_MODALITIES, failed: true };
     for (let attempt = 0; attempt < attempts; attempt += 1) {
         if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, delay * 2 ** (attempt - 1)));
         result = await probeModels(url, headers, model, timeout);
@@ -98,23 +132,26 @@ const probeProps = async (
     url: string,
     headers: Record<string, string>,
     timeout: number,
-): Promise<{ slotCount: number | null; eosText: string | null }> => {
+): Promise<{ slotCount: number | null; eosText: string | null; inputModalities: ReadonlySet<InputModality> }> => {
     try {
         const response = await outboundFetch(url.replace(/(?:\/v1)?\/chat\/completions$/, "/props"), {
             headers,
             ...(timeout > 0 ? { signal: AbortSignal.timeout(timeout) } : {}),
         });
-        if (!response.ok) return { slotCount: null, eosText: null };
+        if (!response.ok) return { slotCount: null, eosText: null, inputModalities: EMPTY_MODALITIES };
         const data: unknown = await response.json();
         const props: Readonly<Record<string, unknown>> = isRecord(data) ? data : {};
+        const modalities = new Set<InputModality>();
+        collectProbedModalities(modalities, props.modalities);
         return {
             slotCount: typeof props.total_slots === "number" && Number.isSafeInteger(props.total_slots) && props.total_slots > 0
                 ? props.total_slots
                 : null,
             eosText: typeof props.eos_token === "string" && props.eos_token.length > 0 ? props.eos_token : null,
+            inputModalities: modalities,
         };
     } catch {
-        return { slotCount: null, eosText: null };
+        return { slotCount: null, eosText: null, inputModalities: EMPTY_MODALITIES };
     }
 };
 
@@ -162,6 +199,8 @@ export const compatibleProviderFromEnv = async (
         );
     }
 
+    const explicitModalities = declaredInputModalities(provider, env);
+    const probedModalities = new Set<InputModality>(probe.inputModalities);
     let reasoningStyle: ReasoningStyle = "think";
     let slotCount: number | null = null;
     let eosText: string | undefined;
@@ -172,9 +211,11 @@ export const compatibleProviderFromEnv = async (
         const props = await probeProps(url, headers, timeout);
         slotCount = props.slotCount;
         eosText = props.eosText ?? undefined;
+        for (const modality of props.inputModalities) probedModalities.add(modality);
         tokenizeUrl = url.replace(/(?:\/v1)?\/chat\/completions$/, "/tokenize");
         promptTokensUrl = url.replace(/(?:\/v1)?\/chat\/completions$/, "/v1/chat/completions/input_tokens");
     }
+    const inputModalities: ReadonlySet<InputModality> = explicitModalities ?? probedModalities;
 
     if (!llamaServer) {
         emitWarningOnce(
@@ -212,6 +253,7 @@ export const compatibleProviderFromEnv = async (
         headers,
         attributionHeaders,
         contextWindow,
+        inputModalities,
         maxInputTokens: null,
         maxOutputTokens: null,
         outputBudget: envelope.outputBudget,

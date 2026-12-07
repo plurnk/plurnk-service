@@ -913,3 +913,74 @@ test("{§provider-failure-normalization} {§provider-request-accounting} Bedrock
     }
 });
 }
+
+test("{§provider-failure-normalization} {§provider-sdk-boundary} normalizeStopReason and extractFromAssistantMessage classify compound OpenRouter and Responses finish reasons without false generation_failed errors (#1694)", async () => {
+    const {
+        extractFromAssistantMessage,
+        isRetryableMalformedFinishReason,
+        normalizeStopReason,
+    } = await import("./stream-forensics.ts");
+
+    const cases: ReadonlyArray<readonly [
+        "stop" | "length" | "toolUse" | "error",
+        string,
+        "stop" | "length" | "tool_calls" | "content_filter" | "resource_interrupted" | "error",
+        boolean,
+    ]> = [
+        // OpenRouter Google Gemini
+        ["toolUse", "tool_calls.STOP", "tool_calls", false],
+        ["stop", "stop.STOP", "stop", false],
+        ["length", "length.MAX_TOKENS", "length", false],
+        ["error", "stop.MALFORMED_RESPONSE", "error", true],
+        ["stop", "tool_calls.MALFORMED_FUNCTION_CALL", "error", true],
+        ["stop", "stop.UNEXPECTED_TOOL_CALL", "error", true],
+        ["stop", "stop.SAFETY", "content_filter", false],
+        ["stop", "stop.PROHIBITED_CONTENT", "content_filter", false],
+        // OpenRouter OpenAI Responses
+        ["toolUse", "tool_calls.completed", "tool_calls", false],
+        ["stop", "stop.completed", "stop", false],
+        ["length", "incomplete.max_output_tokens", "length", false],
+        ["stop", "incomplete.content_filter", "content_filter", false],
+        // OpenRouter Anthropic Claude
+        ["toolUse", "tool_calls.tool_use", "tool_calls", false],
+        ["stop", "stop.end_turn", "stop", false],
+        ["stop", "stop.stop_sequence", "stop", false],
+        ["length", "length.max_tokens", "length", false],
+        ["stop", "content_filter.refusal", "content_filter", false],
+        // Resource interruption & unknown upstream error
+        ["stop", "stop.preempted", "resource_interrupted", false],
+        ["error", "error.server_overloaded", "resource_interrupted", false],
+        ["error", "stop.UNKNOWN_UPSTREAM_FAULT", "error", false],
+    ];
+
+    for (const [stopReason, rawStopReason, expectedFinish, expectedRetryableMalformed] of cases) {
+        assert.deepEqual(
+            normalizeStopReason(stopReason, rawStopReason),
+            { finishReason: expectedFinish, rawFinishReason: rawStopReason },
+            rawStopReason,
+        );
+        assert.equal(isRetryableMalformedFinishReason(rawStopReason), expectedRetryableMalformed, rawStopReason);
+    }
+
+    const extracted = extractFromAssistantMessage({
+        role: "assistant",
+        api: "openai-completions",
+        provider: "openrouter",
+        model: "google/gemini-3.5-flash",
+        timestamp: 1,
+        stopReason: "toolUse",
+        rawStopReason: "tool_calls.STOP",
+        usage: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 15, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+        content: [
+            {
+                type: "toolCall",
+                id: "call_1",
+                name: "mcp",
+                arguments: { server: "plurnk", tool: "done", arguments: { text: "ok" } },
+            },
+        ],
+    });
+    assert.equal(extracted.finishReason, "tool_calls");
+    assert.equal(extracted.rawFinishReason, "tool_calls.STOP");
+    assert.equal(extracted.toolCalls.length, 1);
+});

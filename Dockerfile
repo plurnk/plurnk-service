@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-FROM node:26-slim AS builder
+FROM --platform=$BUILDPLATFORM node:26-slim AS builder
 
 ARG SOURCE_DATE_EPOCH=1796601600
 ARG SOURCE_REVISION=""
