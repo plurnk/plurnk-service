@@ -131,9 +131,9 @@ test("{§log-history-projection} {§emission-history} {§tokenomics}: 100 succes
             })),
             [
                 { logPath: "log:///1/4/1/emission", retired: undefined, targets: undefined },
-                { logPath: "log:///1/4/2/kill", retired: 103, targets: ["message://alice/00"] },
+                { logPath: "log:///1/4/2/kill", retired: 103, targets: undefined },
             ],
-            "100 prior kills + 2 emission announcements + inbound send collapsed into one single active kill receipt",
+            "100 prior kills + 2 emission announcements + inbound send collapsed into one single active count-only kill receipt",
         );
         const gauge4 = JSON.parse(packetSection(p4, "budget")) as { tokens: number; percent?: number; largest?: Array<{ path: string }> };
         assert.ok(gauge4.tokens > 0 && gauge4.tokens < p3Weight.tokens / 10, `100 kills collapsed O(N)->O(1): ${p3Weight.tokens} -> ${gauge4.tokens}`);

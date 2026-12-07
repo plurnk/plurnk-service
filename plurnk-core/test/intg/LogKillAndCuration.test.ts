@@ -1421,14 +1421,26 @@ test("{§log-history-projection} {§operation-results}: whole kill, scoped kill,
     assert.equal(active.filter((r) => r.turn_seq === 2 && r.op === "read" && r.folded === "[]").length, 1, "atomic mixed-range refusal left Turn-2 read untouched");
     assert.equal(active.some((r) => r.turn_seq === 3 && (r.op === "kill" || r.op === "move")), false, "stateless 409 curation refusals initialize active = 0");
 
-    const wildcardCuratable = await engine.dispatch({
+    const wildcardTouchingInit = await engine.dispatch({
         statement: parseDsl('await plurnk.kill({"path":"log:///1/**/read"})')[0],
         workspaceId, sessionId, loopId, turnId: modelTurn3, sequence: 7, origin: "model",
     });
-    assert.equal(wildcardCuratable.status, 200, "multi-turn wildcard retires Turn-2 read while skipping Turn-1 initialization read");
-    const afterWildcard = await db.engine_render_log.all<{ op: string; turn_seq: number; folded: string }>({ session_id: sessionId });
-    assert.equal(afterWildcard.filter((r) => r.turn_seq === 1 && r.folded === "[]").length, 2, "Turn-1 initialization rows remain untouched after wildcard sweep");
-    assert.equal(afterWildcard.some((r) => r.turn_seq === 2 && r.op === "read"), false, "Turn-2 read was retired by wildcard sweep");
+    assert.equal(wildcardTouchingInit.status, 409, "multi-turn wildcard matching Turn-1 initialization read refuses atomically with 409");
+    assert.equal(wildcardTouchingInit.problem?.type, "https://problems.plurnk.xyz/scheme/log/initialization-not-curatable");
+    assert.equal(
+        wildcardTouchingInit.problem?.recovery,
+        'Start curation after turn 1/1 (e.g. `mcp({ server: "plurnk", tool: "kill", aside: "...", arguments: { path: "log:///1/2/*/read" } })`).',
+    );
+
+    const turn2OnlyKill = await engine.dispatch({
+        statement: parseDsl('await plurnk.kill({"path":"log:///1/2/*/read"})')[0],
+        workspaceId, sessionId, loopId, turnId: modelTurn3, sequence: 8, origin: "model",
+    });
+    assert.equal(turn2OnlyKill.status, 200, "Turn-2+ selector retires Turn-2 read cleanly");
+    assert.equal((turn2OnlyKill as Record<string, unknown>).targets, undefined, "200 log:/// kill omits resource targets");
+    const afterTurn2Kill = await db.engine_render_log.all<{ op: string; turn_seq: number; folded: string }>({ session_id: sessionId });
+    assert.equal(afterTurn2Kill.filter((r) => r.turn_seq === 1 && r.folded === "[]").length, 2, "Turn-1 initialization rows remain untouched");
+    assert.equal(afterTurn2Kill.some((r) => r.turn_seq === 2 && r.op === "read"), false, "Turn-2 read was retired");
 });
 
 test("{§scheme-operation-dispatch} {§diagnostic-observation}: kill with remote: true on log:/// returns 400 remote-unsupported with canonical kill recovery (#1541)", async (t) => {

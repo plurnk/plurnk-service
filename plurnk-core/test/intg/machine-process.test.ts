@@ -622,9 +622,9 @@ test("{§log-history-projection} {§operation-results} 200 log:/// KILLs render 
                 rows(afterCuration, "kill").map(({ logPath, trimmed, retired, targets }) => ({ logPath, trimmed, retired, targets })),
                 [
                     { logPath: "log:///1/3/2/kill", trimmed: 1, retired: undefined, targets: undefined },
-                    { logPath: "log:///1/3/3/kill", trimmed: undefined, retired: 1, targets: ["workspace:///note"] },
+                    { logPath: "log:///1/3/3/kill", trimmed: undefined, retired: 1, targets: undefined },
                 ],
-                "200 log:/// KILLs render terse active receipts while stateless 404 log KILLs stay out of ## Log",
+                "200 log:/// KILLs render terse count-only active receipts while stateless 404 log KILLs stay out of ## Log",
             );
             const notices3 = JSON.parse(await noticesOf(3)) as Array<{ kind: string; message?: string }>;
             assert.equal(notices3.some((n) => n.kind === "log_curated"), false, "ordinary 200 log:/// KILLs emit no redundant log_curated notices");

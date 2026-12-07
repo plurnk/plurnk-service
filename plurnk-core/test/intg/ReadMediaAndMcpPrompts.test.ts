@@ -495,7 +495,7 @@ test("{§log-wire-format} native content survives completed responses until scop
 
 ${next}`),
         mockTurn(next),
-        mockTurn(`await plurnk.kill({"path":"log:///*/*/*/read","range":"42"});
+        mockTurn(`await plurnk.kill({"path":"log:///1/2/*/read","range":"42"});
 
 ${next}`),
         mockTurn("await plurnk.done({\"text\":\"Image inspection complete.\"});"),
