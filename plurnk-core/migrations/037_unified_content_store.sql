@@ -13,6 +13,7 @@ DROP TABLE _support_floor_probe;
 INSERT OR IGNORE INTO contents (hash, content)
 SELECT hash, text FROM packet_items;
 
+DROP TRIGGER IF EXISTS sessions_fork_copies_history;
 DROP TRIGGER IF EXISTS turn_inference_evidence_insert;
 DROP VIEW IF EXISTS turn_inference_evidence;
 DROP VIEW IF EXISTS turn_packets;

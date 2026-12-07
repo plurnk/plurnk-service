@@ -1680,18 +1680,45 @@ test("{§db-migrations} {§operator-config-workspace-settings}: chapter 036 remo
     }
 });
 
-test("{§db-migrations} {§content-store} {§packet}: chapter 037 merges packet_items into contents, migrates turn_section_items to content_id, and deduplicates turns.packet assistantRaw (#1695)", async (t) => {
-    const path = await baseline(t, V12_0_0_RETIRE_MEMBERS_SCOPE);
+const bootedRelease = async (t: Pick<TestContext, "after">, tag: string): Promise<string> => {
+    const root = await mkdtemp(join(tmpdir(), `plurnk-booted-${tag}-`));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const migrationsDir = join(root, "migrations");
+    const srcDir = join(root, "src");
+    await mkdir(migrationsDir);
+    await mkdir(srcDir);
+    const chapters = execFileSync("git", ["ls-tree", "--name-only", `${tag}:plurnk-core/migrations`], { cwd: REPO_ROOT, encoding: "utf8" })
+        .split("\n")
+        .filter((name) => name.endsWith(".sql"));
+    await Promise.all(chapters.map((name) =>
+        writeFile(join(migrationsDir, name), execFileSync("git", ["show", `${tag}:plurnk-core/migrations/${name}`], { cwd: REPO_ROOT, encoding: "utf8" }))));
+    const srcFiles = execFileSync("git", ["ls-tree", "-r", "--name-only", tag, "plurnk-core/src"], { cwd: REPO_ROOT, encoding: "utf8" })
+        .split("\n")
+        .filter((name) => name.endsWith(".sql"));
+    await Promise.all(srcFiles.map((rel, idx) =>
+        writeFile(join(srcDir, `${String(idx).padStart(3, "0")}.sql`), execFileSync("git", ["show", `${tag}:${rel}`], { cwd: REPO_ROOT, encoding: "utf8" }))));
+    const path = join(root, "booted.db");
+    (await SqlRiteSync.open({ path, dir: [migrationsDir, srcDir], functions: sqlFunctionPaths })).close();
+    return path;
+};
+
+test("{§db-migrations} {§content-store} {§packet}: chapter 037 upgrades booted v12.0.0 databases with live INIT triggers in place, merges packet_items into contents, and deduplicates turns.packet assistantRaw (#1695)", async (t) => {
+    const path = await bootedRelease(t, "v12.0.0");
     const sharedText = "# Plurnk Session";
     const sharedHash = createHash("sha256").update(sharedText).digest("hex");
     const uniqueText = "### log:///1/1/1/send\n{\"status\":200}\nhello";
     const uniqueHash = createHash("sha256").update(uniqueText).digest("hex");
     const before = new DatabaseSync(path);
     try {
+        await SqlRiteCore.registerFunctions(before, sqlFunctionPaths);
+        assert.ok(
+            before.prepare("SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'sessions_fork_copies_history'").get(),
+            "booted v12.0.0 database carries live sessions_fork_copies_history INIT trigger before migration 037",
+        );
         before.exec(`
             PRAGMA foreign_keys = ON;
             INSERT INTO workspaces (id, name) VALUES (1, 'ws-037');
-            INSERT INTO session_owners (workspace_id, address, tools, interactive) VALUES (1, '_plurnk', '[]', 0);
+            INSERT OR IGNORE INTO session_owners (workspace_id, address, tools, interactive) VALUES (1, '_plurnk', '[]', 0);
             INSERT INTO sessions (id, workspace_id, name, origin) VALUES (1, 1, 'root', 'model');
             INSERT INTO loops (id, session_id, sequence, status, prompt, max_turns, terminal_result) VALUES
                 (1, 1, 1, 200, 'chat', -1, '{"status":200}');
@@ -1711,7 +1738,7 @@ test("{§db-migrations} {§content-store} {§packet}: chapter 037 merges packet_
                 (1, 1, 0, '${uniqueHash}');
             INSERT INTO inference_calls (id, workspace_id, turn_id, sequence, kind, request_model) VALUES
                 (1, 1, 1, 1, 'emission', 'mock');
-            INSERT INTO model_calls (id) VALUES (1);
+            INSERT OR IGNORE INTO model_calls (id) VALUES (1);
             INSERT INTO turn_attempts (id, model_call_id) VALUES (1, 1);
             INSERT INTO model_call_observation (id, native_inputs, response, failure, capacity, finish_reason, response_model) VALUES
                 (1, '[]', '{"assistant":{"content":"","reasoning":null},"assistantRaw":{"id":"resp_1","heavy":"duplicate"}}', NULL, '{"decision":"admit"}', 'stop', 'mock');
@@ -1722,7 +1749,12 @@ test("{§db-migrations} {§content-store} {§packet}: chapter 037 merges packet_
     }
 
     const upgraded = await openMigrated(path);
-    await upgraded.close();
+    try {
+        const forkId = await Fork.fork(upgraded, 1, "upgraded-fork");
+        assert.ok(forkId > 1, "recreated sessions_fork_copies_history trigger forks upgraded sessions cleanly");
+    } finally {
+        await upgraded.close();
+    }
 
     const after = new DatabaseSync(path);
     try {
@@ -1748,6 +1780,56 @@ test("{§db-migrations} {§content-store} {§packet}: chapter 037 merges packet_
         after.close();
     }
 });
+
+for (const tag of ["v8.0.0", "v9.0.0", "v10.0.1", "v11.0.0", "v12.0.0"] as const) {
+    test(`{§db-migrations}: booted ${tag} production database with live INIT triggers upgrades in place and forks cleanly`, async (t) => {
+        const path = await bootedRelease(t, tag);
+        const itemText = `packet-item-${tag}`;
+        const itemHash = createHash("sha256").update(itemText).digest("hex");
+        const before = new DatabaseSync(path);
+        try {
+            await SqlRiteCore.registerFunctions(before, sqlFunctionPaths);
+            assert.ok(
+                before.prepare("SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'sessions_fork_copies_history'").get(),
+                `booted ${tag} database holds live INIT triggers before upgrade`,
+            );
+            before.exec(`
+                PRAGMA foreign_keys = ON;
+                INSERT INTO workspaces (id, name) VALUES (1, 'prod-${tag}');
+                INSERT OR IGNORE INTO session_owners (workspace_id, address, tools, interactive) VALUES (1, '_plurnk', '[]', 0);
+                INSERT INTO sessions (id, workspace_id, name, origin) VALUES (1, 1, 'root', 'model');
+                INSERT INTO loops (id, session_id, sequence, status, prompt, max_turns, terminal_result) VALUES
+                    (1, 1, 1, 200, 'hello', -1, '{"status":200}');
+                INSERT INTO packet_items (hash, text) VALUES ('${itemHash}', '${itemText}');
+                INSERT INTO turns (id, loop_id, sequence, producer, kind, status, packet, model) VALUES
+                    (1, 1, 1, 'model', 'inference', 200, '{"weight":4,"attributions":[],"assistant":{"content":"","ops":[],"reasoning":null},"assistantRaw":{"legacy":true}}', 'mock');
+                INSERT INTO turn_sections (turn_id, position, name, slot, header, weight) VALUES
+                    (1, 0, 'log', 'user', 'Log', 4);
+                INSERT INTO turn_section_items (turn_id, section, position, item_hash) VALUES
+                    (1, 0, 0, '${itemHash}');
+            `);
+        } finally {
+            before.close();
+        }
+
+        const upgraded = await openMigrated(path);
+        try {
+            const forkId = await Fork.fork(upgraded, 1, "post-upgrade-fork");
+            assert.ok(forkId > 1);
+        } finally {
+            await upgraded.close();
+        }
+
+        const after = new DatabaseSync(path, { readOnly: true });
+        try {
+            assert.equal((after.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, V12_1_0_UNIFIED_CONTENT_STORE.version);
+            assert.deepEqual(after.prepare("PRAGMA foreign_key_check").all(), []);
+            assert.deepEqual(after.prepare("PRAGMA integrity_check").all().map((r) => ({ ...r })), [{ integrity_check: "ok" }]);
+        } finally {
+            after.close();
+        }
+    });
+}
 });
 
 describe("session-topology-mechanics", () => {
