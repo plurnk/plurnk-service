@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { describe } from "node:test";
@@ -201,6 +201,120 @@ describe("OperatorEnvCascade", () => {
             assert.equal(env.PLURNK_SERVICE_WAIT_SEC, "300");
             assert.equal(env.OPENAI_API_KEY, undefined);
             assert.deepEqual(restored.serviceShadows, []);
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
+    test("{§operator-config-precedence} {§host-path-layout} conf.d drop-ins layer lexically beneath .env, hot-reload on create/edit/delete, and gate vendor conf.d on system root", async () => {
+        const root = await mkdtemp(join(tmpdir(), "plurnk-cascade-dropin-"));
+        try {
+            const userDir = join(root, "user");
+            const confD = join(userDir, "conf.d");
+            const storeDir = join(root, "nix-store");
+            const vendorHigh = join(root, "vendor-high", "plurnk", "conf.d");
+            const vendorLow = join(root, "vendor-low", "plurnk", "conf.d");
+            await mkdir(confD, { recursive: true });
+            await mkdir(storeDir, { recursive: true });
+            await mkdir(vendorHigh, { recursive: true });
+            await mkdir(vendorLow, { recursive: true });
+
+            // Populate vendor drop-ins (must stay inert until PLURNK_SERVICE_ROOTS includes "system").
+            await writeFile(join(vendorLow, "10-vendor.conf"), "VENDOR_ONLY=low\nSHARED_VENDOR=from-low\n", "utf8");
+            await writeFile(join(vendorHigh, "10-vendor.conf"), "SHARED_VENDOR=from-high\nPLURNK_SERVICE_WAIT_SEC=180\n", "utf8");
+
+            // Ignored entries inside conf.d: dotfile, .bak, .sample, directory, dangling symlink.
+            await writeFile(join(confD, ".hidden.conf"), "IGNORED_DOT=1\n", "utf8");
+            await writeFile(join(confD, "10-base.conf.bak"), "IGNORED_BAK=1\n", "utf8");
+            await writeFile(join(confD, "10-base.sample"), "IGNORED_SAMPLE=1\n", "utf8");
+            await mkdir(join(confD, "20-dir.conf"));
+            await symlink(join(storeDir, "missing.conf"), join(confD, "15-dangling.conf"));
+
+            // Valid regular and symlinked drop-ins in lexical order.
+            await writeFile(join(confD, "10-base.conf"), "PLURNK_MODEL_local=openai/qwen-small\nPLURNK_MODEL=local\nPLURNK_SERVICE_WAIT_SEC=240\n", "utf8");
+            const nixTarget = join(storeDir, "hm-dropin.env");
+            await writeFile(nixTarget, "PLURNK_MODEL_local=openai/qwen-large\nPLURNK_SERVICE_EXEC_ENV_INCLUDE=WAYLAND_DISPLAY\n", "utf8");
+            await symlink(nixTarget, join(confD, "20-nix.env"));
+
+            const operatorConfigFile = join(userDir, ".env");
+            const localConfigFile = join(userDir, ".env.local");
+            await writeFile(operatorConfigFile, "PLURNK_MODEL=from-user-dotenv\n", "utf8");
+
+            const defaultsMap = new Map<string, { value: string; owner: string }>([
+                ["PLURNK_SERVICE_ROOTS", { value: "project,plurnk,global", owner: "@plurnk/plurnk-service" }],
+                ["PLURNK_SERVICE_WAIT_SEC", { value: "300", owner: "@plurnk/plurnk-service" }],
+                ["PLURNK_SERVICE_EXEC_ENV_INCLUDE", { value: "", owner: "@plurnk/plurnk-service" }],
+            ]);
+
+            const bootTarget: NodeJS.ProcessEnv = {};
+            OperatorEnvCascade.applyBootFiles({
+                bootEnv: {},
+                envFiles: [],
+                configFile: null,
+                localConfigFile,
+                operatorConfigFile,
+                configDropInDir: confD,
+                vendorConfigDropInDirs: [vendorHigh, vendorLow],
+                cliFlags: new Map(),
+                env: bootTarget,
+            });
+            assert.equal(bootTarget.VENDOR_ONLY, undefined, "applyBootFiles stays hermetic when system root is absent");
+            assert.equal(bootTarget.PLURNK_MODEL_local, "openai/qwen-large", "20-nix.env overrides 10-base.conf");
+            assert.equal(bootTarget.PLURNK_MODEL, "from-user-dotenv", "user .env overrides conf.d");
+
+            const env: NodeJS.ProcessEnv = {};
+            const cascade = new OperatorEnvCascade({
+                bootEnv: {},
+                cliFlags: new Map(),
+                envFiles: [],
+                configFile: null,
+                localConfigFile,
+                operatorConfigFile,
+                configDropInDir: confD,
+                vendorConfigDropInDirs: [vendorHigh, vendorLow],
+                defaultsMap,
+                declares: (key) => defaultsMap.has(key) || key.startsWith("PLURNK_MODEL"),
+                env,
+            });
+
+            const initial = cascade.refreshIfChanged({ force: true });
+            assert.equal(initial.changed, true);
+            assert.equal(env.IGNORED_DOT, undefined);
+            assert.equal(env.IGNORED_BAK, undefined);
+            assert.equal(env.IGNORED_SAMPLE, undefined);
+            assert.equal(env.VENDOR_ONLY, undefined, "vendor conf.d ignored by default");
+            assert.equal(env.SHARED_VENDOR, undefined);
+            assert.equal(env.PLURNK_MODEL_local, "openai/qwen-large");
+            assert.equal(env.PLURNK_SERVICE_WAIT_SEC, "240");
+            assert.equal(env.PLURNK_SERVICE_EXEC_ENV_INCLUDE, "WAYLAND_DISPLAY");
+            assert.equal(env.PLURNK_MODEL, "from-user-dotenv");
+            assert.equal(cascade.sources.get("PLURNK_MODEL_local"), join(confD, "20-nix.env"));
+            assert.equal(cascade.sources.get("PLURNK_SERVICE_WAIT_SEC"), join(confD, "10-base.conf"));
+            assert.equal(cascade.sources.get("PLURNK_MODEL"), operatorConfigFile);
+            assert.equal(cascade.refreshIfChanged().changed, false);
+
+            // Live creation of 30-dynamic.conf inside conf.d triggers hot-reload and opts into system vendor roots.
+            await writeFile(
+                join(confD, "30-dynamic.conf"),
+                "PLURNK_SERVICE_ROOTS=project,plurnk,global,system\nDYNAMIC_DROPIN=active\n",
+                "utf8",
+            );
+            const afterCreate = cascade.refreshIfChanged();
+            assert.equal(afterCreate.changed, true);
+            assert.equal(env.DYNAMIC_DROPIN, "active");
+            assert.equal(env.VENDOR_ONLY, "low", "system root activates vendor-low conf.d");
+            assert.equal(env.SHARED_VENDOR, "from-high", "leftmost XDG_CONFIG_DIRS vendor-high overrides vendor-low");
+            assert.equal(env.PLURNK_SERVICE_WAIT_SEC, "240", "user conf.d overrides vendor conf.d");
+
+            // Live deletion of 20-nix.env and 30-dynamic.conf removes their keys and deactivates vendor conf.d.
+            await rm(join(confD, "20-nix.env"));
+            await rm(join(confD, "30-dynamic.conf"));
+            const afterDelete = cascade.refreshIfChanged();
+            assert.equal(afterDelete.changed, true);
+            assert.equal(env.DYNAMIC_DROPIN, undefined, "deleted drop-in key is scrubbed");
+            assert.equal(env.VENDOR_ONLY, undefined, "vendor conf.d deactivated once system root is removed");
+            assert.equal(env.PLURNK_MODEL_local, "openai/qwen-small", "10-base.conf value is restored when 20-nix.env is deleted");
+            assert.equal(env.PLURNK_SERVICE_EXEC_ENV_INCLUDE, "", "default is restored when 20-nix.env is deleted");
         } finally {
             await rm(root, { recursive: true, force: true });
         }

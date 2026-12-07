@@ -64,14 +64,15 @@ export default class ExecEnv {
     static scoped(env: NodeJS.ProcessEnv = process.env, hostPaths?: HostPaths): NodeJS.ProcessEnv {
         const source = hostPaths === undefined ? env : hostPaths.projectEnvironment(env);
         const inherit = ExecEnv.#list(source.PLURNK_SERVICE_EXEC_ENV_INHERIT);
+        const include = ExecEnv.#list(source.PLURNK_SERVICE_EXEC_ENV_INCLUDE);
         const exclude = ExecEnv.#list(source.PLURNK_SERVICE_EXEC_ENV_EXCLUDE);
         const providerKeys = ExecEnv.#ownSecretNames(source);
         const out: NodeJS.ProcessEnv = {};
         for (const [key, value] of Object.entries(source)) {
-            // The ceiling. An empty INHERIT admits nothing from the host: the allowlist is
+            // The ceiling. An empty INHERIT (with empty INCLUDE) admits nothing from the host: the allowlist is
             // declared in `.env.defaults`, so an empty one is an operator who cleared it,
             // not an unconfigured install.
-            if (!ExecEnv.#matches(key, inherit)) continue;
+            if (!ExecEnv.#matches(key, inherit) && !ExecEnv.#matches(key, include)) continue;
             if (ExecEnv.#matches(key, exclude)) continue;
             // Reserved names remain excluded even when the ambient selectors name them.
             if (key.startsWith("PLURNK_") || providerKeys.has(key)) continue;

@@ -3,7 +3,7 @@ import { ConfigurationError, Knob } from "@plurnk/plurnk-meta";
 import type { WorkspacePaths } from "@plurnk/plurnk-modules";
 import type HostPaths from "../core/HostPaths.ts";
 
-const AGENT_ROOT_SCOPES = ["project", "plurnk", "global"] as const;
+const AGENT_ROOT_SCOPES = ["project", "plurnk", "global", "system"] as const;
 export type AgentRootScope = typeof AGENT_ROOT_SCOPES[number];
 
 const isScope = (value: string): value is AgentRootScope => (AGENT_ROOT_SCOPES as readonly string[]).includes(value);
@@ -23,23 +23,36 @@ export const workspacePaths = (
     environment: NodeJS.ProcessEnv = process.env,
 ): WorkspacePaths => {
     const selected = agentRootScopes(environment);
+    const seenDirectories = new Set<string>();
+    const takeUnique = (entries: ReadonlyArray<{ readonly scope: string; readonly directory: string }>) =>
+        entries.filter(({ directory }) => {
+            if (seenDirectories.has(directory)) return false;
+            seenDirectories.add(directory);
+            return true;
+        });
     return {
         home: paths.home,
         projectRoot,
         configurationRoots: AGENT_ROOT_SCOPES.flatMap((scope) => {
             if (!selected.has(scope)) return [];
             if (scope === "project") {
-                return projectRoot === null ? [] : [{ scope: "project", directory: paths.projectAgentsDir(projectRoot) }];
+                return projectRoot === null ? [] : takeUnique([{ scope: "project", directory: paths.projectAgentsDir(projectRoot) }]);
             }
             if (scope === "plurnk") {
-                return [{ scope: "plurnk", directory: paths.configDir }];
+                return takeUnique([{ scope: "plurnk", directory: paths.configDir }]);
             }
-            return paths.xdgAgentsDir === paths.globalAgentsDir
-                ? [{ scope: "global", directory: paths.globalAgentsDir }]
-                : [
-                    { scope: "xdg-global", directory: paths.xdgAgentsDir },
-                    { scope: "global", directory: paths.globalAgentsDir },
-                ];
+            if (scope === "global") {
+                return takeUnique(paths.xdgAgentsDir === paths.globalAgentsDir
+                    ? [{ scope: "global", directory: paths.globalAgentsDir }]
+                    : [
+                        { scope: "xdg-global", directory: paths.xdgAgentsDir },
+                        { scope: "global", directory: paths.globalAgentsDir },
+                    ]);
+            }
+            return takeUnique(paths.configDirs.flatMap((_, index) => [
+                { scope: "system-plurnk", directory: paths.vendorConfigDirs[index] },
+                { scope: "system", directory: paths.vendorAgentsDirs[index] },
+            ]));
         }),
     };
 };

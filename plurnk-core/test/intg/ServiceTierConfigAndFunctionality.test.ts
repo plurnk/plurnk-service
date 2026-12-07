@@ -606,6 +606,93 @@ describe("service-tier-config-and-functionality", () => {
         assert.equal(listed2.entries.find((e) => e.key === "PLURNK_SERVICE_WAIT_SEC")?.value, "300");
     });
 
+    test("{§operator-config-precedence} {§host-path-layout} {§mcp-configuration} CLI config show/check and live daemon hot-reload honor conf.d and mcp.d drop-in directories", async (t) => {
+        const scratch = await mkdtemp(join(tmpdir(), "plurnk-cli-dropins-"));
+        t.after(() => rm(scratch, { recursive: true, force: true }));
+        const cwd = join(scratch, "work");
+        const configHome = join(scratch, "config");
+        const confD = join(configHome, "plurnk", "conf.d");
+        const mcpD = join(configHome, "plurnk", "mcp.d");
+        await mkdir(cwd, { recursive: true });
+        await mkdir(confD, { recursive: true });
+        await mkdir(mcpD, { recursive: true });
+
+        const dropInFile = join(confD, "10-desktop.conf");
+        await writeFile(
+            dropInFile,
+            [
+                "PLURNK_SERVICE_WAIT_SEC=75",
+                "PLURNK_SERVICE_EXEC_ENV_INCLUDE=WAYLAND_DISPLAY,DBUS_SESSION_BUS_ADDRESS",
+                "",
+            ].join("\n"),
+            "utf8",
+        );
+        await writeFile(
+            join(mcpD, "10-remote.json"),
+            JSON.stringify({ mcpServers: { docs: { url: "https://example.com/mcp" } } }),
+            "utf8",
+        );
+
+        const dbPath = join(scratch, "data", "plurnk", "plurnk.db");
+        const cliEnv: NodeJS.ProcessEnv = {
+            ...process.env,
+            HOME: scratch,
+            XDG_CONFIG_HOME: configHome,
+            XDG_DATA_HOME: join(scratch, "data"),
+            XDG_STATE_HOME: join(scratch, "state"),
+            PLURNK_SERVICE_DB_PATH: dbPath,
+            PLURNK_SERVICE_ROOTS: "project,plurnk,global",
+        };
+        delete cliEnv.PLURNK_MODEL;
+        delete cliEnv.PLURNK_SERVICE_WAIT_SEC;
+        delete cliEnv.PLURNK_SERVICE_EXEC_ENV_INCLUDE;
+
+        // Offline config --json and config check see conf.d provenance and validate mcp.d/*.json.
+        const statusJson = await runCli(["config", "--json"], cliEnv, cwd);
+        assert.equal(statusJson.code, 0, statusJson.stderr);
+        const parsedStatus = JSON.parse(statusJson.stdout) as {
+            dropInFiles: string[];
+            entries: Array<{ key: string; value: string; source: string }>;
+        };
+        assert.deepEqual(parsedStatus.dropInFiles, [dropInFile]);
+        assert.deepEqual(
+            parsedStatus.entries.find((e) => e.key === "PLURNK_SERVICE_WAIT_SEC"),
+            { key: "PLURNK_SERVICE_WAIT_SEC", value: "75", source: dropInFile, overridden: true },
+        );
+
+        const checkOk = await runCli(["config", "check"], cliEnv, cwd);
+        assert.equal(checkOk.code, 0, checkOk.stderr);
+
+        // Malformed mcp.d drop-in fails offline config check by file#pointer.
+        const badMcpFile = join(mcpD, "20-broken.json");
+        await writeFile(badMcpFile, JSON.stringify({ mcpServers: { broken: { name: "mismatch", command: "node" } } }), "utf8");
+        const checkBad = await runCli(["config", "check"], cliEnv, cwd);
+        assert.notEqual(checkBad.code, 0);
+        assert.match(checkBad.stderr, /20-broken\.json#\/mcpServers\/broken/u);
+        await rm(badMcpFile);
+
+        // Running daemon hot-reloads conf.d edits and deletions cleanly.
+        const running = await Launch.start({
+            command: [process.execPath, ...CONDITION_ARGS, BIN_PATH, "start"],
+            cwd,
+            env: cliEnv,
+            host: "127.0.0.1",
+            port: 0,
+            readyTimeoutMs: 15_000,
+            stopGraceMs: 5_000,
+        });
+        t.after(() => running.stop());
+
+        const listed1 = await acpAction(running.url, "service.config.list", { query: "PLURNK_SERVICE_WAIT_SEC" }) as unknown as ConfigListResult;
+        assert.equal(listed1.entries.find((e) => e.key === "PLURNK_SERVICE_WAIT_SEC")?.value, "75");
+        assert.equal(listed1.entries.find((e) => e.key === "PLURNK_SERVICE_WAIT_SEC")?.source, dropInFile);
+
+        await rm(dropInFile);
+        const listedAfterRm = await acpAction(running.url, "service.config.list", { query: "PLURNK_SERVICE_WAIT_SEC" }) as unknown as ConfigListResult;
+        assert.equal(listedAfterRm.entries.find((e) => e.key === "PLURNK_SERVICE_WAIT_SEC")?.value, "300");
+        assert.equal(listedAfterRm.entries.find((e) => e.key === "PLURNK_SERVICE_WAIT_SEC")?.origin, "default");
+    });
+
     test("{§functionality-coordinator} {§functionality-replacement} {§session-model-selection} {§notifications} per-family service scopes, inheritance, 4-tier env shadowing, live provider readiness, and strict client-only boundary", async (t) => {
         const scratch = await mkdtemp(join(tmpdir(), "plurnk-svc-families-"));
         t.after(() => rm(scratch, { recursive: true, force: true }));

@@ -24,6 +24,11 @@ export default class HostPaths {
     readonly invalidXdg: readonly XdgVariable[];
 
     readonly configDir: string;
+    readonly configDropInDir: string;
+    readonly configDirs: readonly string[];
+    readonly vendorConfigDirs: readonly string[];
+    readonly vendorAgentsDirs: readonly string[];
+    readonly vendorConfigDropInDirs: readonly string[];
     readonly dataDir: string;
     readonly stateDir: string;
     readonly cacheDir: string;
@@ -98,6 +103,16 @@ export default class HostPaths {
         this.invalidXdg = Object.freeze(invalid);
 
         this.configDir = join(this.configHome, APP_DIRECTORY);
+        this.configDropInDir = join(this.configDir, "conf.d");
+        const rawConfigDirs = (env.XDG_CONFIG_DIRS ?? "")
+            .split(":")
+            .map((part) => part.trim())
+            .filter((part) => part.length > 0 && isAbsolute(part))
+            .map((part) => resolve(part));
+        this.configDirs = Object.freeze(rawConfigDirs.length > 0 ? [...new Set(rawConfigDirs)] : ["/etc/xdg"]);
+        this.vendorConfigDirs = Object.freeze(this.configDirs.map((dir) => join(dir, APP_DIRECTORY)));
+        this.vendorAgentsDirs = Object.freeze(this.configDirs.map((dir) => join(dir, "agents")));
+        this.vendorConfigDropInDirs = Object.freeze(this.vendorConfigDirs.map((dir) => join(dir, "conf.d")));
         this.dataDir = join(this.dataHome, APP_DIRECTORY);
         this.stateDir = join(this.stateHome, APP_DIRECTORY);
         this.cacheDir = join(this.cacheHome, APP_DIRECTORY);

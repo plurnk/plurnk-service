@@ -1,12 +1,44 @@
 import { errnoCode } from "@plurnk/plurnk-contracts";
 import { ConfigurationError } from "@plurnk/plurnk-meta";
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { parseEnv } from "node:util";
 import ConfigPolicy from "./ConfigPolicy.ts";
 import OperatorConfig from "./OperatorConfig.ts";
 
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/u;
+
+const hasSystemRoot = (rawRoots: string | undefined): boolean =>
+    rawRoots !== undefined
+    && rawRoots
+        .split(",")
+        .map((part) => part.trim())
+        .includes("system");
+
+const resolveStageOneSystemRoot = ({
+    cliFlags,
+    bootEnv,
+    higherToLowerFiles,
+    defaultRoots,
+}: {
+    readonly cliFlags: ReadonlyMap<string, CliFlagOverride>;
+    readonly bootEnv: Readonly<Record<string, string>>;
+    readonly higherToLowerFiles: readonly string[];
+    readonly defaultRoots?: string;
+}): boolean => {
+    const fromFlag = cliFlags.get("PLURNK_SERVICE_ROOTS")?.value;
+    if (fromFlag !== undefined) return hasSystemRoot(fromFlag);
+    if (bootEnv.PLURNK_SERVICE_ROOTS !== undefined) return hasSystemRoot(bootEnv.PLURNK_SERVICE_ROOTS);
+    for (const filePath of higherToLowerFiles) {
+        try {
+            const parsed = parseEnv(readFileSync(filePath, "utf8"));
+            if (parsed.PLURNK_SERVICE_ROOTS !== undefined) return hasSystemRoot(parsed.PLURNK_SERVICE_ROOTS);
+        } catch {
+            // Missing or unreadable files are handled during the main pass.
+        }
+    }
+    return hasSystemRoot(defaultRoots);
+};
 
 const BIND_TIME_EXACT = new Set([
     "PLURNK_HOST",
@@ -74,6 +106,8 @@ export default class OperatorEnvCascade {
     readonly #configFile: string | null;
     readonly #localConfigFile: string;
     readonly #operatorConfigFile: string;
+    readonly #configDropInDir: string;
+    readonly #vendorConfigDropInDirs: readonly string[];
     readonly #defaultsMap: ReadonlyMap<string, { readonly value: string; readonly owner: string }>;
     readonly #declares: (key: string) => boolean;
     readonly #env: NodeJS.ProcessEnv;
@@ -99,6 +133,8 @@ export default class OperatorEnvCascade {
         configFile,
         localConfigFile,
         operatorConfigFile,
+        configDropInDir,
+        vendorConfigDropInDirs,
         defaultsMap,
         declares,
         serviceEntries,
@@ -110,6 +146,8 @@ export default class OperatorEnvCascade {
         readonly configFile: string | null;
         readonly localConfigFile: string;
         readonly operatorConfigFile: string;
+        readonly configDropInDir?: string;
+        readonly vendorConfigDropInDirs?: readonly string[];
         readonly defaultsMap: ReadonlyMap<string, { readonly value: string; readonly owner: string }>;
         readonly declares: (key: string) => boolean;
         readonly serviceEntries?: ReadonlyMap<string, ServiceConfigOverride>;
@@ -121,6 +159,8 @@ export default class OperatorEnvCascade {
         this.#configFile = configFile === null ? null : resolve(configFile);
         this.#localConfigFile = resolve(localConfigFile);
         this.#operatorConfigFile = resolve(operatorConfigFile);
+        this.#configDropInDir = resolve(configDropInDir ?? resolve(dirname(this.#operatorConfigFile), "conf.d"));
+        this.#vendorConfigDropInDirs = Object.freeze((vendorConfigDropInDirs ?? []).map((dir) => resolve(dir)));
         this.#defaultsMap = defaultsMap;
         this.#declares = declares;
         this.#env = env;
@@ -159,6 +199,8 @@ export default class OperatorEnvCascade {
         configFile,
         localConfigFile,
         operatorConfigFile,
+        configDropInDir,
+        vendorConfigDropInDirs = [],
         cliFlags,
         env = process.env,
     }: {
@@ -167,12 +209,35 @@ export default class OperatorEnvCascade {
         readonly configFile: string | null;
         readonly localConfigFile: string;
         readonly operatorConfigFile: string;
+        readonly configDropInDir?: string;
+        readonly vendorConfigDropInDirs?: readonly string[];
         readonly cliFlags: ReadonlyMap<string, CliFlagOverride>;
         readonly env?: NodeJS.ProcessEnv;
     }): void {
+        const resolvedOperatorFile = resolve(operatorConfigFile);
+        const resolvedLocalFile = resolve(localConfigFile);
+        const resolvedDropInDir = resolve(configDropInDir ?? resolve(dirname(resolvedOperatorFile), "conf.d"));
+        const userDropIns = OperatorConfig.listDropInFiles(resolvedDropInDir);
+        const higherToLowerFiles = [
+            ...envFiles.toReversed().map(({ path }) => resolve(path)),
+            ...(configFile === null ? [] : [resolve(configFile)]),
+            resolvedLocalFile,
+            resolvedOperatorFile,
+            ...userDropIns.toReversed(),
+        ];
+        const systemActive = vendorConfigDropInDirs.length > 0 && resolveStageOneSystemRoot({
+            cliFlags,
+            bootEnv,
+            higherToLowerFiles,
+        });
+        const vendorDropIns = systemActive
+            ? [...vendorConfigDropInDirs].toReversed().flatMap((dir) => OperatorConfig.listDropInFiles(resolve(dir)))
+            : [];
         const layers: Array<{ readonly rawPath: string; readonly resolved: string; readonly required: boolean }> = [
-            { rawPath: operatorConfigFile, resolved: resolve(operatorConfigFile), required: false },
-            { rawPath: localConfigFile, resolved: resolve(localConfigFile), required: false },
+            ...vendorDropIns.map((path) => ({ rawPath: path, resolved: path, required: false })),
+            ...userDropIns.map((path) => ({ rawPath: path, resolved: path, required: false })),
+            { rawPath: operatorConfigFile, resolved: resolvedOperatorFile, required: false },
+            { rawPath: localConfigFile, resolved: resolvedLocalFile, required: false },
             ...(configFile === null ? [] : [{ rawPath: configFile, resolved: resolve(configFile), required: true }]),
             ...envFiles.map(({ path, required }) => ({ rawPath: path, resolved: resolve(path), required })),
         ];
@@ -258,8 +323,38 @@ export default class OperatorEnvCascade {
         this.#serviceVersion += 1;
     }
 
+    #activeDropIns(): { readonly dirs: readonly string[]; readonly files: readonly string[] } {
+        const userDropIns = OperatorConfig.listDropInFiles(this.#configDropInDir);
+        const higherToLowerFiles = [
+            ...this.#envFiles.toReversed().map(({ path }) => path),
+            ...(this.#configFile === null ? [] : [this.#configFile]),
+            this.#localConfigFile,
+            this.#operatorConfigFile,
+            ...userDropIns.toReversed(),
+        ];
+        const systemActive = this.#vendorConfigDropInDirs.length > 0 && resolveStageOneSystemRoot({
+            cliFlags: this.#cliFlags,
+            bootEnv: this.#bootEnv,
+            higherToLowerFiles,
+            defaultRoots: this.#defaultsMap.get("PLURNK_SERVICE_ROOTS")?.value,
+        });
+        const vendorDirsLowToHigh = systemActive ? [...this.#vendorConfigDropInDirs].toReversed() : [];
+        const vendorDropIns = vendorDirsLowToHigh.flatMap((dir) => OperatorConfig.listDropInFiles(dir));
+        return {
+            dirs: [...vendorDirsLowToHigh, this.#configDropInDir],
+            files: [...vendorDropIns, ...userDropIns],
+        };
+    }
+
+    dropInFiles(): string[] {
+        return [...this.#activeDropIns().files];
+    }
+
     watchedFiles(): string[] {
+        const { dirs, files } = this.#activeDropIns();
         return [...new Set([
+            ...dirs,
+            ...files,
             this.#operatorConfigFile,
             this.#localConfigFile,
             ...(this.#configFile === null ? [] : [this.#configFile]),
@@ -270,6 +365,7 @@ export default class OperatorEnvCascade {
     operatorFiles(): string[] {
         return [...new Set([
             ...(this.#configFile === null ? [] : [this.#configFile]),
+            ...this.dropInFiles(),
             this.#operatorConfigFile,
             this.#localConfigFile,
         ])];
@@ -318,13 +414,23 @@ export default class OperatorEnvCascade {
             };
         }
 
+        const { dirs: activeDropInDirs, files: activeDropInFiles } = this.#activeDropIns();
+        const watchedPaths = [...new Set([
+            ...activeDropInDirs,
+            ...activeDropInFiles,
+            this.#operatorConfigFile,
+            this.#localConfigFile,
+            ...(this.#configFile === null ? [] : [this.#configFile]),
+            ...this.#envFiles.map(({ path }) => path),
+        ])];
         const nextSignatures = new Map<string, string>();
-        for (const path of this.watchedFiles()) {
+        for (const path of watchedPaths) {
             nextSignatures.set(path, OperatorEnvCascade.statSignature(path));
         }
 
         // Stage 1: pure Host baseline, low -> high per {§operator-config-precedence}.
         const orderedFiles: Array<{ readonly path: string; readonly isOperatorFile: boolean }> = [
+            ...activeDropInFiles.map((path) => ({ path, isOperatorFile: true })),
             { path: this.#operatorConfigFile, isOperatorFile: true },
             { path: this.#localConfigFile, isOperatorFile: true },
             ...(this.#configFile === null ? [] : [{ path: this.#configFile, isOperatorFile: true }]),

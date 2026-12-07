@@ -317,14 +317,27 @@ test("{§functionality-inspection} one root selection serves module files withou
     assert.deepEqual(workspacePaths(paths, "/project").configurationRoots, [{ scope: "project", directory: "/project/.agents" }]);
     process.env.PLURNK_SERVICE_ROOTS = "";
     assert.deepEqual(workspacePaths(paths, "/project").configurationRoots, []);
+
+    const vendorPaths = new HostPaths({
+        home: "/home/ada",
+        env: { XDG_CONFIG_HOME: "/config", XDG_CONFIG_DIRS: "/vendor/high:/vendor/low" },
+    });
+    process.env.PLURNK_SERVICE_ROOTS = "project,plurnk,global,system";
+    assert.deepEqual(workspacePaths(vendorPaths, null).configurationRoots, [
+        ...inherited,
+        { scope: "system-plurnk", directory: "/vendor/high/plurnk" },
+        { scope: "system", directory: "/vendor/high/agents" },
+        { scope: "system-plurnk", directory: "/vendor/low/plurnk" },
+        { scope: "system", directory: "/vendor/low/agents" },
+    ]);
 });
 
-test("{§functionality-inspection} the roots knob is a comma list of project, plurnk and global, and anything else fails by name", (t) => {
-    withRoots(t, "project, global");
-    assert.deepEqual([...agentRootScopes()], ["project", "global"]);
+test("{§functionality-inspection} the roots knob is a comma list of project, plurnk, global and system, and anything else fails by name", (t) => {
+    withRoots(t, "project, global, system");
+    assert.deepEqual([...agentRootScopes()], ["project", "global", "system"]);
     withRoots(t, "");
     assert.deepEqual([...agentRootScopes()], []);
     withRoots(t, "project,home");
-    assert.throws(() => agentRootScopes(), /PLURNK_SERVICE_ROOTS names 'home'; each root is one of project, plurnk, global/u);
+    assert.throws(() => agentRootScopes(), /PLURNK_SERVICE_ROOTS names 'home'; each root is one of project, plurnk, global, system/u);
 });
 });

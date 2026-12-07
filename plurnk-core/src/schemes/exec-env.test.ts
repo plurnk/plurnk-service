@@ -74,6 +74,39 @@ test("{§execution-output-identity} ExecEnv.scoped: EXCLUDE narrows INHERIT with
     assert.equal(scoped.LANG, "en_US.UTF-8", "exclude narrows only what it names");
 });
 
+test("{§execution-output-identity} ExecEnv.scoped: INCLUDE widens INHERIT before EXCLUDE without admitting reserved secrets", () => {
+    const scoped = ExecEnv.scoped({
+        PLURNK_SERVICE_EXEC_ENV_INHERIT: SHIPPED,
+        PLURNK_SERVICE_EXEC_ENV_INCLUDE: "WAYLAND_DISPLAY,DBUS_SESSION_BUS_ADDRESS,HYPRLAND_*,OPENAI_API_KEY,PLURNK_PORT",
+        PLURNK_SERVICE_EXEC_ENV_EXCLUDE: "HYPRLAND_PRIVATE,TERM",
+        PATH: "/usr/bin",
+        TERM: "xterm-256color",
+        WAYLAND_DISPLAY: "wayland-1",
+        DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus",
+        HYPRLAND_INSTANCE_SIGNATURE: "sig-1",
+        HYPRLAND_PRIVATE: "blocked-by-exclude",
+        SSH_AUTH_SOCK: "/run/ssh",
+        OPENAI_API_KEY: "sk-secret",
+        PLURNK_PORT: "1066",
+    });
+    assert.equal(scoped.PATH, "/usr/bin");
+    assert.equal(scoped.WAYLAND_DISPLAY, "wayland-1", "exact INCLUDE name reaches subprocess without rewriting INHERIT");
+    assert.equal(scoped.DBUS_SESSION_BUS_ADDRESS, "unix:path=/run/user/1000/bus");
+    assert.equal(scoped.HYPRLAND_INSTANCE_SIGNATURE, "sig-1", "INCLUDE supports trailing-* prefix globs");
+    assert.equal(scoped.HYPRLAND_PRIVATE, undefined, "EXCLUDE narrows INCLUDE as well as INHERIT");
+    assert.equal(scoped.TERM, undefined);
+    assert.equal(scoped.SSH_AUTH_SOCK, undefined, "unlisted ambient variables stay excluded");
+    assert.equal(scoped.OPENAI_API_KEY, undefined, "provider secrets remain excluded even when named in INCLUDE");
+    assert.equal(scoped.PLURNK_PORT, undefined, "PLURNK_* knobs remain excluded even when named in INCLUDE");
+
+    const includeOnly = ExecEnv.scoped({
+        PLURNK_SERVICE_EXEC_ENV_INCLUDE: "WAYLAND_DISPLAY",
+        PATH: "/usr/bin",
+        WAYLAND_DISPLAY: "wayland-0",
+    });
+    assert.deepEqual(includeOnly, { WAYLAND_DISPLAY: "wayland-0" });
+});
+
 test("{§execution-output-identity} ExecEnv.scoped: an empty policy admits nothing ambient", () => {
     const scoped = ExecEnv.scoped({ PATH: "/usr/bin", SSH_AUTH_SOCK: "/run/ssh" });
     assert.deepEqual(scoped, {}, "the allowlist is declared in .env.defaults; an empty one is a cleared policy, not an unconfigured install");

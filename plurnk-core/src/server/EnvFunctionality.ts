@@ -121,7 +121,7 @@ export default class EnvFunctionality implements FunctionalityAdapter<never, Run
         // Apply farthest-to-nearest so `<project>/.agents/.env` overrides `$XDG_CONFIG_HOME/plurnk/env`,
         // which overrides `$XDG_CONFIG_HOME/agents/.env` and `~/.agents/.env`.
         for (const { scope, directory } of [...roots].toReversed()) {
-            const filePath = scope === "plurnk" ? join(directory, "env") : join(directory, ".env");
+            const filePath = scope === "plurnk" || scope === "system-plurnk" ? join(directory, "env") : join(directory, ".env");
             let raw: string;
             try {
                 raw = await readFile(filePath, "utf8");

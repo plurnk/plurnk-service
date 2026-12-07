@@ -194,6 +194,7 @@ export const runConfigStatus = async (args: {
     readonly diagnostics: ConfigurationDiagnostics;
     readonly hostPaths: HostPaths;
     readonly dbPath: string;
+    readonly dropInFiles?: readonly string[];
     readonly operatorFiles: readonly string[];
     readonly explicitFiles: readonly string[];
     readonly configFile: string | null;
@@ -227,6 +228,7 @@ export const runConfigStatus = async (args: {
         process.stdout.write(`${JSON.stringify({
             configFile: args.hostPaths.configFile,
             localConfigFile: args.hostPaths.localConfigFile,
+            dropInFiles: args.dropInFiles ?? [],
             database: args.dbPath,
             daemon: daemonStatus,
             restartRequired: restartRequired !== null,
@@ -261,6 +263,7 @@ export const runConfigStatus = async (args: {
                 : formatSystemdLines(systemdUnits, daemonStatus?.pid ?? null)),
             "sources (low -> high):",
             "  package .env.defaults floor",
+            ...(args.dropInFiles ?? []).map((path) => `  ${path}`),
             `  ${args.hostPaths.configFile}${existsSync(args.hostPaths.configFile) ? "" : " (absent)"}`,
             ...(existsSync(args.hostPaths.localConfigFile) ? [`  ${args.hostPaths.localConfigFile}`] : []),
             ...(args.configFile === null ? [] : [`  ${resolve(args.configFile)}${existsSync(args.configFile) ? "" : " (absent)"}`]),
