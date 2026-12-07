@@ -552,8 +552,8 @@ ok(
     "the packed ACP workspace bootstrap accepts a conventional project skill without a provider",
 );
 ok(
-    skillBoot.probeResult?.xrStatus === 200,
-    "standard install mounts @plurnk/plurnk-xr at `/xr/` by default ({§bundled-set})",
+    skillBoot.probeResult?.xrStatus === 404,
+    "standard install omits opt-in @plurnk/plurnk-xr from `/xr/` by default ({§bundled-set})",
 );
 // {§op-shapes}: an authored READ is never rewritten into a FIND — a matcher
 // selects the region and the READ renders it. The survey of paths is FIND, and only FIND.
