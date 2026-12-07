@@ -11,8 +11,10 @@ import {
 } from "@plurnk/plurnk-contracts";
 import { ConfigurationError, Knob, ResourceEnvironment, parseHostPatterns } from "@plurnk/plurnk-meta";
 import { readDefinition } from "./definition.ts";
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { readdir, readFile, stat } from "node:fs/promises";
+import { join, resolve } from "node:path";
+
+const MCP_DROP_IN_FILE = /^[0-9A-Za-z_-]+\.json$/u;
 
 const PREFIX = "PLURNK_MCP_";
 const CONTROLS = [
@@ -135,6 +137,35 @@ export const serviceDefinitions = (environ: NodeJS.ProcessEnv = process.env): Ar
     });
 };
 
+const listMcpDropInFilesDescending = async (directory: string): Promise<readonly string[]> => {
+    const dropInDir = join(directory, "mcp.d");
+    let entries;
+    try {
+        entries = await readdir(dropInDir, { withFileTypes: true });
+    } catch (cause) {
+        if (errnoCode(cause) === "ENOENT" || errnoCode(cause) === "ENOTDIR") return [];
+        throw new ConfigurationError(dropInDir, `${dropInDir} could not be read.`, { cause });
+    }
+    const names: string[] = [];
+    for (const entry of entries) {
+        if (!MCP_DROP_IN_FILE.test(entry.name)) continue;
+        const fullPath = resolve(dropInDir, entry.name);
+        if (entry.isFile()) {
+            names.push(entry.name);
+            continue;
+        }
+        if (entry.isSymbolicLink()) {
+            try {
+                if ((await stat(fullPath)).isFile()) names.push(entry.name);
+            } catch {
+                // Dangling symlink or unreadable target is skipped.
+            }
+        }
+    }
+    names.sort((a, b) => (a > b ? -1 : a < b ? 1 : 0));
+    return names.map((name) => join(dropInDir, name));
+};
+
 // {§mcp-configuration} Files supply definitions, not installations or another lifecycle.
 export const configuredDefinitions = async (
     directories: readonly string[],
@@ -144,8 +175,7 @@ export const configuredDefinitions = async (
     const { resources } = configuration(environ);
     const selected = new Map(serviceDefinitions(environ).map((entry) => [entry.alias, entry]));
     const seen = new Set(selected.keys());
-    const addFile = async (directory: string): Promise<void> => {
-        const file = join(directory, "mcp.json");
+    const addDocumentFile = async (file: string): Promise<void> => {
         let contents: string;
         try {
             contents = await readFile(file, "utf8");
@@ -196,7 +226,10 @@ export const configuredDefinitions = async (
         }
     };
     for (const directory of directories) {
-        await addFile(directory);
+        await addDocumentFile(join(directory, "mcp.json"));
+        for (const dropInFile of await listMcpDropInFilesDescending(directory)) {
+            await addDocumentFile(dropInFile);
+        }
     }
     return [...selected.values()].toSorted((left, right) => left.alias.localeCompare(right.alias));
 };

@@ -106,10 +106,14 @@ test("{§mcp-configuration} {§mcp-module} PLURNK_MCP_WORKSPACE_TRANSPORTS confi
     const projectDir = await mkdtemp(join(tmpdir(), "plurnk-mcp-project-"));
     t.after(() => rm(projectDir, { recursive: true, force: true }));
     const projectConfigDir = join(projectDir, ".agents");
-    await mkdir(projectConfigDir, { recursive: true });
+    await mkdir(join(projectConfigDir, "mcp.d"), { recursive: true });
     await writeFile(
         join(projectConfigDir, "mcp.json"),
         JSON.stringify({ mcpServers: { projstdio: stdio("projstdio") } }),
+    );
+    await writeFile(
+        join(projectConfigDir, "mcp.d", "10-dropin.json"),
+        JSON.stringify({ mcpServers: { projdropin: stdio("projdropin") } }),
     );
 
     const operatorEcho = stdio("ops");
@@ -144,19 +148,22 @@ test("{§mcp-configuration} {§mcp-module} PLURNK_MCP_WORKSPACE_TRANSPORTS confi
 
         // Populate operator definitions via available() just as Functionality coordinator does.
         const available = await h.adapter().available(h.identity(1));
-        assert.deepEqual(available.map(({ alias }) => alias).toSorted(), ["ops", "projstdio"]);
+        assert.deepEqual(available.map(({ alias }) => alias).toSorted(), ["ops", "projdropin", "projstdio"]);
 
-        // Exact operator stdio definition still prepares and runs cleanly, while project mcp.json stdio is refused!
+        // Exact operator stdio definition still prepares and runs cleanly, while project mcp.json and mcp.d stdio are refused!
         const prepared = await h.lane(1, new Map<string, McpServerDefinition>([
             ["ops", operatorEcho],
             ["projstdio", stdio("projstdio")],
+            ["projdropin", stdio("projdropin")],
         ]));
         assert.equal(prepared.outcomes.get("ops")?.state, "active");
-        const projOutcome = prepared.outcomes.get("projstdio");
-        assert.equal(projOutcome?.state, "unavailable");
-        if (projOutcome?.state === "unavailable") {
-            assert.equal(projOutcome.problem.status, 403);
-            assert.equal(projOutcome.problem.type, "https://problems.plurnk.xyz/mcp/management/mcp-transport-forbidden");
+        for (const key of ["projstdio", "projdropin"] as const) {
+            const projOutcome = prepared.outcomes.get(key);
+            assert.equal(projOutcome?.state, "unavailable", `${key} confined as project definition`);
+            if (projOutcome?.state === "unavailable") {
+                assert.equal(projOutcome.problem.status, 403);
+                assert.equal(projOutcome.problem.type, "https://problems.plurnk.xyz/mcp/management/mcp-transport-forbidden");
+            }
         }
 
         // Workspace override shadowing an operator alias with a DIFFERENT stdio definition cannot inherit operator exemption!

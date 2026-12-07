@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -70,6 +70,97 @@ test("{§mcp-configuration} files compose whole entries beneath environment defi
     await rm(join(directories[1], "mcp.json"));
     assert.deepEqual((await configuredDefinitions(directories, env))[1].definition, { type: "stdio", command: "global", args: ["must-not-leak"], env: { SOURCE: "global" } });
     assert.deepEqual(await configuredDefinitions([], floor), [], "unselected roots are never read");
+});
+
+test("{§mcp-configuration} mcp.d/*.json drop-ins resolve lexically beneath each root's mcp.json and isolate invalid winners without fallback", async (t) => {
+    const root = await mkdtemp(join(tmpdir(), "plurnk-mcp-dropins-"));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const plurnkDir = join(root, "plurnk");
+    const globalDir = join(root, "global");
+    const storeDir = join(root, "store");
+    await mkdir(join(plurnkDir, "mcp.d"), { recursive: true });
+    await mkdir(join(globalDir, "mcp.d"), { recursive: true });
+    await mkdir(storeDir, { recursive: true });
+
+    // Ignored files inside mcp.d: dotfile, .bak, .sample, directory, dangling symlink.
+    await writeFile(join(plurnkDir, "mcp.d", ".hidden.json"), JSON.stringify({ mcpServers: { ignored: { command: "bad" } } }));
+    await writeFile(join(plurnkDir, "mcp.d", "10-base.json.bak"), JSON.stringify({ mcpServers: { ignored: { command: "bad" } } }));
+    await writeFile(join(plurnkDir, "mcp.d", "10-base.sample.json"), JSON.stringify({ mcpServers: { ignored: { command: "bad" } } }));
+    await mkdir(join(plurnkDir, "mcp.d", "30-dir.json"));
+    await symlink(join(storeDir, "missing.json"), join(plurnkDir, "mcp.d", "15-dangling.json"));
+
+    // Valid drop-ins: 20-override.json (symlinked) overrides 10-base.json within plurnk/mcp.d,
+    // while plurnk/mcp.json overrides both, and plurnk/mcp.d overrides global/mcp.json.
+    await writeFile(join(globalDir, "mcp.json"), JSON.stringify({
+        mcpServers: {
+            alpha: { command: "from-global-mcp-json" },
+            delta: { command: "from-global-only" },
+        },
+    }));
+    await writeFile(join(plurnkDir, "mcp.d", "10-base.json"), JSON.stringify({
+        mcpServers: {
+            alpha: { command: "from-10-base" },
+            beta: { command: "from-10-base" },
+            gamma: { command: "from-10-base" },
+        },
+    }));
+    const symlinkTarget = join(storeDir, "override.json");
+    await writeFile(symlinkTarget, JSON.stringify({
+        mcpServers: {
+            beta: { command: "from-20-override" },
+            gamma: { command: "from-20-override" },
+        },
+    }));
+    await symlink(symlinkTarget, join(plurnkDir, "mcp.d", "20-override.json"));
+    await writeFile(join(plurnkDir, "mcp.json"), JSON.stringify({
+        mcpServers: {
+            gamma: { command: "from-plurnk-mcp-json" },
+        },
+    }));
+
+    const resolved = await configuredDefinitions([plurnkDir, globalDir], floor);
+    assert.deepEqual(resolved, [
+        {
+            alias: "alpha",
+            enabled: true,
+            definition: { type: "stdio", command: "from-10-base" },
+            provenance: { kind: "file", source: join(plurnkDir, "mcp.d", "10-base.json"), reference: "/mcpServers/alpha" },
+        },
+        {
+            alias: "beta",
+            enabled: true,
+            definition: { type: "stdio", command: "from-20-override" },
+            provenance: { kind: "file", source: join(plurnkDir, "mcp.d", "20-override.json"), reference: "/mcpServers/beta" },
+        },
+        {
+            alias: "delta",
+            enabled: true,
+            definition: { type: "stdio", command: "from-global-only" },
+            provenance: { kind: "file", source: join(globalDir, "mcp.json"), reference: "/mcpServers/delta" },
+        },
+        {
+            alias: "gamma",
+            enabled: true,
+            definition: { type: "stdio", command: "from-plurnk-mcp-json" },
+            provenance: { kind: "file", source: join(plurnkDir, "mcp.json"), reference: "/mcpServers/gamma" },
+        },
+    ]);
+
+    // An invalid entry in 20-override.json fails offline and is isolated without falling back to 10-base.json at runtime.
+    await writeFile(symlinkTarget, JSON.stringify({
+        mcpServers: {
+            beta: { name: "mismatch", command: "broken" },
+        },
+    }));
+    await assert.rejects(
+        configuredDefinitions([plurnkDir, globalDir], floor),
+        (err: unknown) => err instanceof ConfigurationError && err.key === `${join(plurnkDir, "mcp.d", "20-override.json")}#/mcpServers/beta`,
+    );
+    const notices: Notice[] = [];
+    const isolated = await configuredDefinitions([plurnkDir, globalDir], floor, (n) => notices.push(n));
+    assert.deepEqual(isolated.map((e) => e.alias), ["alpha", "delta", "gamma"]);
+    assert.equal(notices.length, 1);
+    assert.equal(notices[0]?.key, `${join(plurnkDir, "mcp.d", "20-override.json")}#/mcpServers/beta`);
 });
 
 test("{§mcp-configuration} invalid selected entries identify their file and pointer without leaking values or falling back", async (t) => {
