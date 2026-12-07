@@ -1709,14 +1709,13 @@ test("{§db-migrations} {§content-store} {§packet}: chapter 037 merges packet_
             INSERT INTO turn_section_items (turn_id, section, position, item_hash) VALUES
                 (1, 0, 0, '${sharedHash}'),
                 (1, 1, 0, '${uniqueHash}');
-            INSERT INTO inference_calls (id, workspace_id, turn_id, sequence, kind, state, request_model, completed_at) VALUES
-                (1, 1, 1, 1, 'emission', 'response', 'mock', '2026-12-07T00:00:00.000Z');
-            INSERT INTO model_calls (id, capacity, response_model) VALUES
-                (1, '{"decision":"admit"}', 'mock');
-            INSERT INTO model_call_responses (id, response) VALUES
-                (1, '{"assistant":{"content":"","reasoning":null},"assistantRaw":{"id":"resp_1","heavy":"duplicate"}}');
-            INSERT INTO turn_attempts (id, model_call_id, accepted) VALUES
-                (1, 1, 1);
+            INSERT INTO inference_calls (id, workspace_id, turn_id, sequence, kind, request_model) VALUES
+                (1, 1, 1, 1, 'emission', 'mock');
+            INSERT INTO model_calls (id) VALUES (1);
+            INSERT INTO turn_attempts (id, model_call_id) VALUES (1, 1);
+            INSERT INTO model_call_observation (id, native_inputs, response, failure, capacity, finish_reason, response_model) VALUES
+                (1, '[]', '{"assistant":{"content":"","reasoning":null},"assistantRaw":{"id":"resp_1","heavy":"duplicate"}}', NULL, '{"decision":"admit"}', 'stop', 'mock');
+            UPDATE turn_attempts SET accepted = 1 WHERE id = 1;
         `);
     } finally {
         before.close();

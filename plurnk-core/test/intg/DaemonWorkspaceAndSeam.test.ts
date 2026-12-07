@@ -15,7 +15,7 @@ import { basename, join } from "node:path";
 import { tmpdir } from "node:os";
 import { mkdtemp, rm } from "node:fs/promises";
 import { namedModelSession } from "./_sessions.ts";
-import { Validator, type PlurnkStatement, type ProblemDetails } from "@plurnk/plurnk-contracts";
+import { type PlurnkStatement, type ProblemDetails } from "@plurnk/plurnk-contracts";
 import { type ApplicationPort } from "@plurnk/plurnk-contracts/port";
 import { Mock } from "@plurnk/plurnk-providers";
 import { type Db } from "../../src/core/Db.ts";
@@ -594,22 +594,11 @@ test("{§tokenomics} the client-interface seam — runLoop drives a loop end to 
             );
             assert.equal((terminals[0].params as { result: { status: number } }).result.status, 200, "the loop runLoop started ran to conclusion (200) — driven and observed through the seam, no socket");
 
-            // The first-turn feature holds on the seam path: Functionality activation materialized
-            // the teaching skills into the model session before packet assembly.
+            // {§session-initialization-entry}: reference catalog reconciliation writes entries directly
+            // without minting _plurnk administrative EDIT log rows on runtimeSessionId (#1695).
             const docs = await db.test_entries_by_scheme_prefix.all<{ pathname: string }>({ workspace_id: created.id, scheme: "mcp", prefix: "/%" });
             assert.ok(docs.length > 0);
-            const docEdits = (await db.test_log_entries_by_session_op_full.all<{
-                tx: string;
-                origin: string;
-            }>({ session_id: runtimeSessionId, op: "edit" })).filter(({ origin }) => origin === "_plurnk");
-            assert.ok(docEdits.length > 0, "documentation publication dispatches structural EDIT statements");
-            for (const { tx } of docEdits) {
-                const statement = JSON.parse(tx) as unknown;
-                assert.equal(Validator.validatePlurnkStatement(statement).valid, true);
-                const position = (statement as { position?: { line?: number; column?: number } }).position;
-                assert.equal(position?.column, 0);
-                assert.ok((position?.line ?? 0) > 0, "generated EDIT carries its honest position in the admitted turnOps source");
-            }
+            assert.ok(docs.some((row) => row.pathname === "/plurnk.md"));
             const publicationRows = async () => (await db.test_log_entries_by_session.all<{
                 op: string;
                 scheme: string | null;
@@ -618,7 +607,7 @@ test("{§tokenomics} the client-interface seam — runLoop drives a loop end to 
                 origin: string;
             }>({ session_id: runtimeSessionId })).filter(({ origin, scheme }) =>
                 origin === "_plurnk" && (scheme === "plurnk" || scheme === "mcp"));
-            const publishedCount = (await publicationRows()).length;
+            assert.equal((await publicationRows()).length, 0, "silent reference reconciliation records zero _plurnk log rows (#1695)");
 
             const second = await daemon.runLoop({ workspaceId: created.id, sessionId: modelSessionId, prompt: "go again" });
             const secondTerminals = await waitFor(
@@ -629,8 +618,7 @@ test("{§tokenomics} the client-interface seam — runLoop drives a loop end to 
             assert.equal((secondTerminals[0].params as { result: { status: number } }).result.status, 200, "reattaching to the workspace runs normally");
 
             const afterTwoLoops = await publicationRows();
-            assert.equal(afterTwoLoops.length, publishedCount, "model loops never repeat unchanged session skills publication");
-            assert.equal(afterTwoLoops.filter((row) => row.op === "edit" && row.status_rx >= 400).length, 0, "session skills publication produces no error rows");
+            assert.equal(afterTwoLoops.length, 0, "model loops never record _plurnk catalog churn (#1695)");
         } finally { ws.close(); }
     });
 });
