@@ -572,7 +572,7 @@ test("{§functionality-model-projection} {§tools-resource-materialization} rend
     );
     assert.match(
         indexDoc.content,
-        /^`kill` `\{"path": ""\}` — Delete an entry, stop a live stream or child session, or curate log:\/\/\/ items \("log:\/\/\/1\/2\/3" or "log:\/\/\/1\/\[2-7\]\/\*\/\{read,sh\}"\)\./m,
+        /^`kill` `\{"path": ""\}` — Delete an entry, stop a live stream or child session, or curate log:\/\/\/ items \("log:\/\/\/1\/2\/3" or "log:\/\/\/1\/\[2-7\]\/\*\/\{read,sh\}"; turn 1 is fixed\)\./m,
     );
     assert.match(
         indexDoc.content,
@@ -580,7 +580,7 @@ test("{§functionality-model-projection} {§tools-resource-materialization} rend
     );
     assert.match(
         indexDoc.content,
-        /^`edit` `\{"path": ""\}` — Create a file or entry, or edit existing text by pattern or inclusive line range \("@a1b2c" from read's N<@hash> gutter, "@a1b2c,@d3e4f", "1,-1", "0" to prepend, "-1" to append\)\. Prefer pattern replacement or @hash anchors to avoid stale targets\./m,
+        /^`edit` `\{"path": ""\}` — Create a file or entry, or edit existing text by pattern or 1-based range \("@a1b2c" from read's N<@hash> gutter, "@a1b2c,@d3e4f", "@a1b2c,1,@a1b2c,1" to insert before @a1b2c, "1,-1", "0" to prepend, "-1" to append\)\./m,
     );
     assert.match(
         indexDoc.content,
@@ -600,8 +600,8 @@ test("{§functionality-model-projection} {§tools-resource-materialization} rend
     );
     assert.doesNotMatch(
         indexDoc.content,
-        /@a1b2c,1,@a1b2c,1|\[SC,EC\)|@a1b2c,1,@a1b2c,3/,
-        "4-coordinate column and zero-width insert ranges stay in edit.json rather than the 1-line server summary",
+        /@a1b2c,5,@a1b2c,8|\[SC,EC\)|@a1b2c,1,@a1b2c,3/,
+        "4-coordinate column spans stay in edit.json rather than the 1-line server summary",
     );
     assert.doesNotMatch(indexDoc.content, /Schema: mcp:\/\/\/plurnk\//);
     assert.doesNotMatch(indexDoc.content, /plurnk\.\w+\(/, "mcp:///plurnk.md contains zero call-syntax examples");

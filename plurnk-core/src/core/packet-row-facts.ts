@@ -255,6 +255,16 @@ export default class PacketRowFacts {
                 }
                 meta.exitCode = rx.exitCode;
             }
+            if (Object.hasOwn(rx, "env")) {
+                if (
+                    !Array.isArray(rx.env)
+                    || rx.env.length === 0
+                    || !rx.env.every((name): name is string => typeof name === "string" && name.length > 0)
+                ) {
+                    throw new TypeError("A stream READ result carries a malformed env list.");
+                }
+                meta.env = rx.env;
+            }
             // {§executor-results} — a producer's full-page fact survives projection as written.
             if (Object.hasOwn(rx, "page")) {
                 const page = rx.page;

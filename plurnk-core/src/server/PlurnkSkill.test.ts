@@ -18,6 +18,7 @@ test("{§teaching-corpus} {§tools-resource-materialization} listing is lazy and
         "configuration/.env.defaults",
         "configuration/extensibility.md",
         "configuration/models.md",
+        "configuration/notifications.md",
         "configuration/plurnk.nginx.conf",
         "configuration/plurnk.plist",
         "configuration/plurnk.service",

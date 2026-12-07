@@ -24,6 +24,7 @@ export default class Paths {
     static sharedDefaults = resolve(Paths.#CONTRACTS_ROOT, ".env.defaults");
     static installGuide = resolve(Paths.#PACKAGE_ROOT, "INSTALL.md");
     static configuration = resolve(Paths.#PACKAGE_ROOT, "docs/configuration.md");
+    static notifications = resolve(Paths.#PACKAGE_ROOT, "docs/notifications.md");
     static systemdUnit = resolve(Paths.#PACKAGE_ROOT, "plurnk.service");
     static systemdSocket = resolve(Paths.#PACKAGE_ROOT, "plurnk.socket");
     static launchdAgent = resolve(Paths.#PACKAGE_ROOT, "plurnk.plist");

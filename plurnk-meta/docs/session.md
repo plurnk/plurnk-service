@@ -14,14 +14,14 @@ Coordinate sessions (`work`, `fork`, `send`, `wait`, `kill`, `done`, `fail`), re
 | `persona://examplePersona/PERSONA.md` | Discovered persona role | `read`/`find` inspect; bind via `persona` on `work`/`fork` (or `copy` to `session://<name>/AGENTS.md`). |
 | `workspace:///example.md` | Model's internal cross-session Extended Storage | Read, edit, or kill from any session in the workspace. Private to the model; deliver to users via plain relative project paths or `attachments`. |
 
-- **Channels & projections**: entries with a readable projection (HTML, notebooks) expose `#readable` (`text/markdown`) alongside the default source channel (`body`); `#readable` updates automatically on source writes.
-- **Media retention**: reading an image, PDF, or audio resource attaches the native media (captioned with its `log:///` coordinate) on supporting model routes until you `kill` that `read` log row.
+- **Channels & projections**: entries with a readable projection (HTML, notebooks, PDFs, media) expose `#readable` (`text/markdown`) alongside the default source channel (`body`); `#readable` updates automatically on source writes.
+- **Media retention**: an unscoped `read` of an image, PDF, or audio resource attaches the native media (captioned with its `log:///` coordinate) on supporting model routes until you `kill` that `read` log row; a line-scoped `read` (such as `range: "1,-1"` or `#readable`) projects concise text metadata without attaching raw media bytes.
 
 ## Delegation
 
 `work` starts a fresh log with the task prompt; `fork` branches a settled log into a new child session (`target: "session://<name>"`, optional `from: "session://<donor>"` defaulting to the calling session), copying the donor's log and `session://<donor>/*` scratch entries into `session://<child>/*` while supervising `<child>` under the caller. `send` to an existing session (`session://<name>`) delivers a follow-up task. Session names match `[A-Za-z0-9][A-Za-z0-9_-]{0,62}` (case-sensitive, authority-only `session://<name>` with no path or query; omit `target` on `work`/`fork` to auto-mint a name).
 
-- **Role & route options (`persona`, `model`, `effort`, `AGENTS.md`)**: pass `persona` (`"examplePersona"`), `model`, and/or `effort` on `work`/`fork` when creating a child session, and/or write custom instructions to `session://child/AGENTS.md` so the child's next turn reads them automatically.
+- **Role & route options (`persona`, `model`, `effort`, `AGENTS.md`)**: pass `persona` (`"examplePersona"`), `model`, and/or `effort` on `work`/`fork` when creating a child session, and/or write custom instructions to `session://exampleChild/AGENTS.md` so the child's next turn reads them automatically.
 - **Parent visibility**: parents observe a direct child's mutations, messages, executor calls, and spawns in their own log without waking; child exploration and curation (`note`, `read`, `find`, `bare`, `wait`, log `kill`) stay local to the child.
 
 ## Lifecycle
@@ -29,9 +29,9 @@ Coordinate sessions (`work`, `fork`, `send`, `wait`, `kill`, `done`, `fail`), re
 | Tool & arguments | Behavior |
 | --- | --- |
 | `wait` `{}` (or `{"seconds": 60}`) | Park at the end of the turn while live work (an open session or stream) is active, waking when work settles, a message arrives, or `seconds` expires (expiry resumes inspection without cancelling work; emit follow-up `read`/`send` calls on the waking turn). |
-| `_plurnk` `read` of `ops://child/1` | Delivered once when a child loop concludes, waking a waiting parent with the child's terminal reply or Problem (`read` with `range` inspects further slices). |
-| `read` `{"path": "session://child"}` | Collect the child's latest loop outcome (`425` while the child is still running). |
-| `kill` `{"path": "session://child"}` | Cancel the child session and its descendants (history remains readable; a later `send` starts a new loop). |
+| `_plurnk` `read` of `ops://exampleChild/1` | Delivered once when a child loop concludes, waking a waiting parent with the child's terminal reply or Problem (`read` with `range` inspects further slices). |
+| `read` `{"path": "session://exampleChild"}` | Collect the child's latest loop outcome (`425` while the child is still running). |
+| `kill` `{"path": "session://exampleChild"}` | Cancel the child session and its descendants (history remains readable; a later `send` starts a new loop). |
 
 `note` and `kill` curation can accompany `done` or `fail` in the concluding turn.
 

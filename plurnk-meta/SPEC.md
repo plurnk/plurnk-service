@@ -4,7 +4,7 @@ Contract for facts shared across the open plurnk packages: published teaching so
 
 ## §teaching-corpus 1. Published Teaching Sources and Skill Boundary
 
-The package owns the authored defaults and exact membership below. Consumers own admission, runtime projection, and model-facing placement; every teaching source and `docs/*.md` obeys `TEACHING.md` (mechanism over advice, one owner per claim, knobs by name, shapes over purposes, no contract tags on a page).
+The package owns the authored defaults and exact membership below. Consumers own admission, runtime projection, and model-facing placement; every teaching source, tool summary/schema, and `docs/*.md` obeys `MODEL_DOC_STYLE.md` (progressive disclosure, no pink elephants, mechanism over advice, universal example idioms, one owner per claim, knobs by name, no contract tags on a page).
 
 | Source | Membership | Meta-owned content | Core read boundary |
 | --- | --- | --- | --- |

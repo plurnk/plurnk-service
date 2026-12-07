@@ -10,6 +10,7 @@ A Persona is a reusable operating identity (`name` and `description` frontmatter
 | `plurnk` | `$XDG_CONFIG_HOME/plurnk/personas/<name>.md` or `<name>/PERSONA.md` | 2 |
 | `xdg-global` | `$XDG_CONFIG_HOME/agents/personas/<name>.md` or `<name>/PERSONA.md` | 3 |
 | `global` | `~/.agents/personas/<name>.md` or `<name>/PERSONA.md` | 4 |
+| `system` | `$XDG_CONFIG_DIRS/{plurnk,agents}/personas/<name>.md` or `<name>/PERSONA.md` | 5 |
 
 Environment definitions (`PLURNK_PERSONAS_<alias>`) override filesystem roots, and the `personas` tool or `edit` on `persona://` creates a workspace override above that:
 
@@ -23,7 +24,7 @@ PLURNK_PERSONAS_example_file_ENABLED=0
 ## Reading, applying, and editing
 
 - Read at `persona://<name>/PERSONA.md` (or `persona://<name>.md`) via `read`.
-- Bind to a delegated child session via `work` or `fork` (`{"target": "session://child", "persona": "<name>", "text": "..."}`), or copy `persona://<name>/PERSONA.md` into `session://<session>/AGENTS.md` when customizing per-session instructions.
+- Bind to a delegated child session via `work` or `fork` (`{"target": "session://exampleChild", "persona": "example-persona", "text": "Summarize changes in example.ts."}`), or copy `persona://<name>/PERSONA.md` into `session://<session>/AGENTS.md` when customizing per-session instructions.
 - Create or replace a workspace persona via `edit` on `persona://<name>/PERSONA.md` (Markdown with frontmatter or JSON definition), and remove or disable via `kill`.
 
 ## Adding and managing
@@ -32,7 +33,7 @@ PLURNK_PERSONAS_example_file_ENABLED=0
 | --- | --- |
 | `{}` | List personas with origin, model/effort selectors, and status. |
 | `{"alias": "example-persona"}` | Inspect one persona definition (read-only; `404` when absent). |
-| `{"discover": true}` | List candidate personas from active configuration roots (`"discover": "<query>"` filters; `"discover": {"source": "<path>"}` inspects a file or directory). |
-| `{"alias": "example-persona", "description": "...", "body": "...", "model"?: "...", "effort"?: "high"}` | Bind and enable an inline workspace persona (or `{"alias": "...", "source": "<path>", ...}` from a path). |
+| `{"discover": true}` | List candidate personas from active configuration roots (`{"discover": "example"}` filters; `{"discover": {"source": "/srv/personas/example-persona.md"}}` inspects a file or directory). |
+| `{"alias": "example-persona", "description": "Concise persona summary.", "body": "Standing instructions.", "effort": "high"}` | Bind and enable an inline workspace persona (or `{"alias": "example-persona", "source": "/srv/personas/example-persona.md"}` from a path). |
 | `{"alias": "example-persona", "enabled": false}` | Disable (`false`) or re-enable (`true`) a persona. |
 | `{"alias": "example-persona", "remove": true}` | Remove a workspace override and restore any inherited definition. |

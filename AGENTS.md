@@ -24,6 +24,7 @@ extensions included in the default installation. The terminal client is a separa
 | A release | `npm run changeset` with the change; `npm run release:version`, `release:check`, `release:publish`, `release:finalize` ({§package-release-contract}, {§release-finalization}); `CONTRIBUTING.md` § Release has the procedure, the major-only maintenance classes, and the per-major sweep. |
 | The bench | The `plurnk-bench` checkout beside this one; read `../plurnk-bench/deepswe/README.md` before launching anything, and never reconstruct its invocation from memory. |
 | Process boundaries, data flow, ownership | `ARCHITECTURE.md`; a package's public contract is its `SPEC.md`; implementation notes sit near the code they describe. |
+| Model-facing communication & docs | `MODEL_DOC_STYLE.md` (enforced in `root:lint` by `scripts/model-doc-policy.mjs`; {§teaching-corpus}). |
 
 ## Rules for operating
 

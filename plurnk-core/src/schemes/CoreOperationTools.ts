@@ -103,7 +103,7 @@ const CORE_OPERATION_SPECS: readonly CoreOperationToolSpec[] = [
     {
         op: "edit",
         target: "edit",
-        summary: "Create a file or entry, or edit existing text by pattern or inclusive line range (\"@a1b2c\" from read's N<@hash> gutter, \"@a1b2c,@d3e4f\", \"1,-1\", \"0\" to prepend, \"-1\" to append). Prefer pattern replacement or @hash anchors to avoid stale targets.",
+        summary: "Create a file or entry, or edit existing text by pattern or 1-based range (\"@a1b2c\" from read's N<@hash> gutter, \"@a1b2c,@d3e4f\", \"@a1b2c,1,@a1b2c,1\" to insert before @a1b2c, \"1,-1\", \"0\" to prepend, \"-1\" to append).",
         inputSchema: {
             type: "object",
             additionalProperties: false,
@@ -167,7 +167,7 @@ const CORE_OPERATION_SPECS: readonly CoreOperationToolSpec[] = [
     {
         op: "kill",
         target: "kill",
-        summary: "Delete an entry, stop a live stream or child session, or curate log:/// items (\"log:///1/2/3\" or \"log:///1/[2-7]/*/{read,sh}\").",
+        summary: "Delete an entry, stop a live stream or child session, or curate log:/// items (\"log:///1/2/3\" or \"log:///1/[2-7]/*/{read,sh}\"; turn 1 is fixed).",
         inputSchema: {
             type: "object",
             additionalProperties: false,
@@ -183,7 +183,7 @@ const CORE_OPERATION_SPECS: readonly CoreOperationToolSpec[] = [
                 { path: "log:///1/[2-7]/*/{read,sh}" },
             ],
         },
-        details: "Log item paths nest: `log:///1/2/3` (or `log:///1/2/3/read`) is `loop/turn/item[/op]`. Turn-source archives (`ops://`, `reasoning://`, `note://`) are immutable; curating active log rows uses `log:///...`.",
+        details: "Log item paths nest: `log:///1/2/3` (or `log:///1/2/3/read`) is `loop/turn/item[/op]`. Turn 1 initialization rows and turn-source archives (`ops://`, `reasoning://`, `note://`) are immutable; curating active log rows uses `log:///...`.",
     },
     {
         op: "work",

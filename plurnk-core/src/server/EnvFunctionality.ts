@@ -67,7 +67,7 @@ export default class EnvFunctionality implements FunctionalityAdapter<never, Run
     readonly scheme: RuntimeSchemeFacet | undefined;
     readonly family = ENV_FAMILY;
     readonly namespaceOwner = ENV_OWNER;
-    readonly summary = "List or manage environment variables.";
+    readonly summary = "List or manage command environment variables (`env:///NAME`, `env://<session>/NAME`; appending `KEY=VALUE` to `$PLURNK_ENV` in a command persists for that scope).";
     readonly definitionSchema = DEFINITION;
     readonly scopes = ["session", "workspace", "service"] as const;
     readonly aliasPattern = NAME;
@@ -77,7 +77,7 @@ export default class EnvFunctionality implements FunctionalityAdapter<never, Run
     readonly discovery: FunctionalityDiscovery = {
         inputs: ["query", "source"],
         emptyListsAll: true,
-        details: "`{\"discover\": true}` lists settable variables declared by installed packages (`PLURNK_*` excluded); `{\"discover\": \"<query>\"}` or `{\"discover\": {\"query\": \"...\", \"source\": \"...\"}}` filters by name/comment or declaring package.",
+        details: "`{\"discover\": true}` lists settable variables declared by installed packages (`PLURNK_*` excluded); `{\"discover\": \"search\"}` or `{\"discover\": {\"query\": \"search\", \"source\": \".env.example\"}}` filters by name/comment or declaring package.",
     };
 
     readonly #defaults: () => Promise<readonly EnvDefaultsFile[]>;
@@ -377,11 +377,13 @@ export default class EnvFunctionality implements FunctionalityAdapter<never, Run
             return Results.failure("env:functionality", "value-invalid", 400,
                 "PLURNK_ENV content must declare KEY=VALUE assignments.", {}, { family: ENV_FAMILY, retryable: false });
         }
+        const reserved = ExecEnv.ownSecretTest();
         for (const [alias] of entries) {
             if (!NAME.test(alias)) {
                 return Results.failure("env:functionality", "name-invalid", 400,
                     `'${alias}' in PLURNK_ENV is not a name a shell can export.`, {}, { family: ENV_FAMILY, alias, retryable: false });
             }
+            if (reserved(alias)) return reservedNameError(alias).result;
         }
         return { entries: entries.map(([alias, value]) => ({ alias, value })) };
     }

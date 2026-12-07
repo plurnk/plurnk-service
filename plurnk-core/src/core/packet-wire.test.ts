@@ -2330,4 +2330,42 @@ test("{§packet-assembly}: userCachePrefixes isolates historical pre-emission lo
     assert.equal(finalParts[3].type, "text");
     assert.match(finalParts[3].text, /^\n\n## Git\n/u);
 });
+
+test("{§exec-stream} {§env-functionality}: settled stream READ receipts project admitted $PLURNK_ENV variable names and omit env when none mutated", () => {
+    const withEnv = PacketWire.renderLog([{
+        coordinate: "1/3/1",
+        origin: "_plurnk",
+        op: "read",
+        status: 200,
+        target: { scheme: "exec", pathname: "/sh/a1b2c3d4" },
+        tx: "",
+        rx: { status: 200, terminal: true, exitCode: 0, env: ["BUILD_ID", "MULTI"], content: "" },
+    }], contentWeight);
+    const withEnvMeta = JSON.parse(withEnv.split("\n")[1]);
+    assert.deepEqual(withEnvMeta.env, ["BUILD_ID", "MULTI"]);
+    assert.equal(withEnvMeta.terminal, true);
+    assert.equal(withEnvMeta.exitCode, 0);
+
+    const withoutEnv = PacketWire.renderLog([{
+        coordinate: "1/3/2",
+        origin: "_plurnk",
+        op: "read",
+        status: 200,
+        target: { scheme: "exec", pathname: "/sh/b2c3d4e5" },
+        tx: "",
+        rx: { status: 200, terminal: true, exitCode: 0, content: "" },
+    }], contentWeight);
+    const withoutEnvMeta = JSON.parse(withoutEnv.split("\n")[1]);
+    assert.equal(Object.hasOwn(withoutEnvMeta, "env"), false);
+
+    assert.throws(() => PacketWire.renderLog([{
+        coordinate: "1/3/3",
+        origin: "_plurnk",
+        op: "read",
+        status: 200,
+        target: { scheme: "exec", pathname: "/sh/c3d4e5f6" },
+        tx: "",
+        rx: { status: 200, terminal: true, exitCode: 0, env: [], content: "" },
+    }], contentWeight), /malformed env list/u);
+});
 });
