@@ -38,7 +38,7 @@ export const parseCallStatements = (
         };
     };
 
-    const defaultRecovery = 'Call `mcp` with `{ server: "plurnk", tool: "read", arguments: { path: "file.txt" } }`.';
+    const defaultRecovery = 'plurnk.read({ path: "file.txt" })';
     const fail = (offset: number, message: string, recovery: string = defaultRecovery): never => {
         const p = posAt(offset);
         throw new PlurnkParseError(
@@ -416,7 +416,7 @@ export const parseCallStatements = (
         if (forbiddenMatch !== null) {
             const after = code.slice(idx + forbiddenMatch[0].length).trimStart();
             if (!after.startsWith(".") && !after.startsWith("[")) {
-                fail(stmtStart, `Unexpected \`${forbiddenMatch[1]}\`; general JavaScript control flow is not supported.`);
+                fail(stmtStart, `Unexpected keyword \`${forbiddenMatch[1]}\` at statement start; expected \`<server>.<tool>({ ... })\`.`);
             }
         }
         const chain = readCallHead(stmtStart);

@@ -1426,7 +1426,7 @@ test("{§loop-completion}: WAIT cycle detection refuses closed 202 obligation kn
     assert.match(refused.detail, /session:\/\/main -> session:\/\/base -> session:\/\/branch -> session:\/\/main/u);
     assert.equal(
         refused.recovery,
-        'mcp({ server: "plurnk", tool: "done", arguments: { target: "message://main/01", text: "..." } })',
+        'mcp({ server: "plurnk", tool: "done", aside: "...", arguments: { target: "message://main/01", text: "..." } })',
     );
 
     // Part B: Negative control — if branch has an open attached stream (independent progress source), main's WAIT parks 202 cleanly!
@@ -1499,7 +1499,7 @@ test("{§loop-completion}: WAIT cycle detection refuses closed 202 obligation kn
     assert.match(pongRefused.detail, /session:\/\/pong -> session:\/\/ping -> session:\/\/pong/u);
     assert.equal(
         pongRefused.recovery,
-        'mcp({ server: "plurnk", tool: "done", arguments: { target: "message://pong/00", text: "..." } })',
+        'mcp({ server: "plurnk", tool: "done", aside: "...", arguments: { target: "message://pong/00", text: "..." } })',
     );
     const pongSendWait = await engine.runTurn({
         workspaceId, sessionId: pongChild, loopId: pongLoop, messages: [],

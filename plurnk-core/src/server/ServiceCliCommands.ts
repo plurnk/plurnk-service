@@ -371,7 +371,7 @@ export const runShareCli = async (args: {
     const provider = args.requiem
         ? await (await import("../core/ProviderInstantiate.ts")).default.loadActiveProvider()
         : undefined;
-    if (provider === null) throw new Error("no active provider - set PLURNK_MODEL; a requiem needs a witness to testify");
+    if (provider === null) throw new Error("no active provider — set PLURNK_MODEL");
     const [{ Share }, { default: EvidenceReader }] = await Promise.all([
         import("@plurnk/plurnk-digest"),
         import("@plurnk/plurnk-service/evidence"),

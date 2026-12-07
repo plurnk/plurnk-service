@@ -226,7 +226,7 @@ flowchart LR
 | Contracts `TextRegion` | 1-based | 1-based Unicode code points | Start included, end excluded; equality is zero-width |
 | SARIF 2.1.0 region | 1-based | 1-based (`columnKind: "unicodeCodePoints"`) | End excluded; parser point adapters add 1 to `column` |
 
-- **Working-form recovery & loss independence**: Every hard error (`severity: "error"`) carries `recovery` with the working `mcp({ server, tool, aside, arguments })` form of the refused construct and `attempt` (`{ text, verb }`) with the refused call's source text; `operationOmitted` records whether an attempted operation was omitted independently of `severity` ({§diagnostic-observation}).
+- **Working-form recovery & loss independence**: Every hard error (`severity: "error"`) carries tier-matched `recovery` (`mcp({ server, tool, aside, arguments })` on `"model"` tier, `<server>.<tool>({ ... })` on `"statements"` tier) for the refused construct and `attempt` (`{ text, verb }`) with the refused call's source text; `operationOmitted` records whether an attempted operation was omitted independently of `severity` ({§diagnostic-observation}).
 
 ---
 
@@ -288,6 +288,6 @@ All first-party interactive surfaces (CLI, Term, and Web) share one DOM-safe, ru
 
 ### §client-diagnostics Problem summary preservation and operation glyphs
 
-- **Lossless Problem formatting**: `formatProblemSummary` renders RFC 9457 `title`, `detail` (avoiding duplicated prefix when `detail` already starts with `title`), and `Recovery: <recovery>` without discarding `detail` or `recovery` when `title` is present ({§diagnostic-observation}).
+- **Lossless Problem formatting**: `formatProblemSummary` renders RFC 9457 `detail` (falling back to `title` when `detail` is empty, without repeating `title` ahead of `detail`), any non-duplicate `diagnostic` text, and `Recovery: <recovery>` without discarding `detail`, `diagnostic`, or `recovery` ({§diagnostic-observation}).
 - **Canonical operation headlines**: `summarizeOperation` maps every core verb and executor tag to one glyph, extracts primary target (`target`, `attrs.destination`, or `attrs.pathname`), flags `log:///` `kill` rows as `curated: true` ({§tokenomics}), and formats `<glyph> <verb>[ <target>][ — <aside>]`.
 - **Shared storage, MCP resource URI, and MIME taxonomy helpers**: `formatBytes`, `parseStorageSummary`, `formatStorageUsageLine`, `formatStorageBreakdownLine`, `formatStorageStatusReport`, and `formatStorageReclaimReport` format IEC storage quota telemetry across CLI, Web, slash commands, and bridges; `buildMcpResourceUri` and `resourcePath` build `<alias>:///resources/<encoded-uri>` addresses; `stripMimetypeParameters`, `classifyMimetype`, `classifyWithHandler`, `isBinaryMimetype`, `extensionForMimetype`, and `mimetypeForExtension` provide zero-dependency parameter-stripping MIME classification and media suffix mapping.

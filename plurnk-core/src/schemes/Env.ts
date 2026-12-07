@@ -118,12 +118,12 @@ export default class EnvScheme implements RuntimeSchemeFacet {
     }
 
     static #whole(uri: string, op: "edit" | "kill"): SchemeResult {
-        return Results.failure(OWNER, "value-whole", 400, `${uri} is one value: a scope or a pattern selects nothing in it.`, {}, {
+        return Results.failure(OWNER, "value-whole", 400, `${uri} is one value: a range or a pattern selects nothing in it.`, {}, {
             target: uri,
             retryable: false,
             recovery: op === "edit"
-                ? `mcp({ server: "plurnk", tool: "edit", arguments: { path: "${uri}", text: "..." } }) sets the whole value.`
-                : `mcp({ server: "plurnk", tool: "kill", arguments: { path: "${uri}" } }) retires the name.`,
+                ? `mcp({ server: "plurnk", tool: "edit", aside: "...", arguments: { path: ${JSON.stringify(uri)}, text: "..." } })`
+                : `mcp({ server: "plurnk", tool: "kill", aside: "...", arguments: { path: ${JSON.stringify(uri)} } })`,
         });
     }
 
@@ -191,7 +191,7 @@ export default class EnvScheme implements RuntimeSchemeFacet {
         if (session === null) return EnvScheme.#sessionMissing(request.authority, uri);
         if (session.origin === "_plurnk") {
             await this.#port.deleteProjection(ctx.workspaceId, request.authority, request.pathname);
-            return EnvScheme.#missing(uri, `Session '_plurnk' keeps no session environment overrides; read env:///${name}.`);
+            return EnvScheme.#missing(uri, "Session '_plurnk' keeps no session environment overrides.");
         }
         const overrides = await this.#port.sessionOverrides(ctx.workspaceId, session.id);
         const value = overrides[name];
@@ -259,7 +259,7 @@ export default class EnvScheme implements RuntimeSchemeFacet {
         const statement = statements[0];
         if (statement === undefined || statements.length > 1) {
             return Results.failure(OWNER, "value-whole", 400, "One edit sets one value, whole.", {}, {
-                recovery: "mcp({ server: \"plurnk\", tool: \"edit\", arguments: { path: \"env:///NAME\", text: \"...\" } }) sets one value per statement.",
+                recovery: 'mcp({ server: "plurnk", tool: "edit", aside: "...", arguments: { path: "env:///NAME", text: "..." } })',
                 retryable: false,
             });
         }
@@ -285,7 +285,7 @@ export default class EnvScheme implements RuntimeSchemeFacet {
                 OWNER,
                 "session-unsupported",
                 400,
-                `Session '_plurnk' keeps no session environment overrides; edit env:///${named.name}.`,
+                "Session '_plurnk' keeps no session environment overrides.",
                 {},
                 {
                     target: named.uri,

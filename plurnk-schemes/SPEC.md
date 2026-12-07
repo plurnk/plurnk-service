@@ -128,10 +128,10 @@ Additional framework helpers:
 
 | Problem code | Status | Contract & pinned wording |
 |---|---:|---|
-| `range-not-satisfiable` | `416` | Range lies outside available extent (`Lines and columns count from 1.`, `An exact region names its earlier position first: "SL,SC,EL,EC".`, `-1 is the only position counted from the end; lines run 1..N.`, `Range "first,last" mixes positive start first with negative end last.` with generic `"N,M"` / `"N,-1"` / `"-K,-M"` recovery, single negative projection `first < -1` with generic `"-K,-1"` / `"-K,-K"` recovery, `Choose positions within 1..N.`, or ``Range "0,end" starts at 0, which is not a line; lines are numbered from 1 and 0 is only the "0" prepend position. Recovery: "L,M" selects lines L through M; "0" prepends and "-1" appends without replacing anything.`` / `Range "0,end" starts at 0; <unit> positions are numbered from 1.`). Unsupported scope arity: `A scope requires one position or an inclusive two-position range.` |
-| `overlapping-edits` | `409` | Two `edit` regions overlap, or a whole-resource replacement coexists with another `edit`. `Recovery: Submit the whole-resource replacement by itself.` |
-| `invalid-expression` | `400` | `The <dialect> matcher expression is invalid.` with dialect working-form `Recovery` (`glob`, `regex`, `xpath`, `jsonpath`, or fallback `Revise the matcher expression.`) |
-| `unsupported-dialect` | `415` | `The <dialect> matcher is not supported for <mimetype>. Recovery: Use a matcher supported by the resource mimetype.` |
+| `range-not-satisfiable` | `416` | Range lies outside available extent with factual `detail` and no vacuous `recovery` (`Range "0,<end>" starts at 0; <unit> positions start at 1.`, `Negative single position "<first>" is invalid; use "<first>,-1" or "<first>,<first>".`, `Range "<first>,<last>" mixes positive start <first> with negative end <last> (only -1 is valid with a positive start).`, `Start <unit> <first> is invalid on edit (valid: 1..<N>).`, `End <unit> <last> is invalid on edit (valid: 1..<N> or -1).`, `Range "<first>,<last>" is inverted (<first> > <last>).`, `<unit> position <first> is out of range (1..<N>).`). Unsupported pagination arity carries `recovery: 'range: "1,10"'`. |
+| `overlapping-edits` | `409` | `<K> edit region pair[s] overlap (<relations>); 0 of <M> applied.` (with `conflicts`, `conflictingRegions`, `cleanRegions`, `editCount`, `applied: 0`, no `recovery`), or `A whole-resource replacement cannot coexist with another edit.` (no `recovery`). |
+| `invalid-expression` | `400` | `The <dialect> matcher expression is invalid.` with dialect working-form `Recovery` (`glob`, `regex`, `xpath`, `jsonpath`; omitted otherwise) |
+| `unsupported-dialect` | `415` | `The <dialect> matcher is not supported for <mimetype>.` (no `recovery`) |
 | `attachments-invalid` | `400` | `attachments must be an array of non-empty resource addresses.` |
 
 ## §capability-ctx Capability context and subscriptions

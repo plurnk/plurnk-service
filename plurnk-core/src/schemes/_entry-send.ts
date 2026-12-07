@@ -24,7 +24,6 @@ export default class EntrySend {
                 "Directed send requires a target path.",
                 {},
                 {
-                    recovery: "Provide the target path.",
                     retryable: false,
                 },
             );
@@ -37,7 +36,6 @@ export default class EntrySend {
             {},
             {
                 // {§send}
-                recovery: "To reply, send to an Open Message address or omit the target. mcp({ server: \"plurnk\", tool: \"send\", arguments: { target: \"session://<name>\", text: \"...\" } }) sends a new message.",
                 retryable: false,
             },
         ); // {§op-methods-op-dispatch}

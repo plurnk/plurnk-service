@@ -820,6 +820,10 @@ describe("{§mimetype-error-policy} exact module absence", () => {
             (error: unknown) => {
                 assert.equal((error as Error).name, "GrammarNotInstalledError");
                 assert.equal(
+                    (error as Error).message,
+                    "Tree-sitter grammar 'definitely-absent.wasm' for text/x-definitely-absent is not installed (@plurnk/plurnk-mimetypes-grammar-definitely-absent).",
+                );
+                assert.equal(
                     (error as { plurnkPackage?: unknown }).plurnkPackage,
                     "@plurnk/plurnk-mimetypes-grammar-definitely-absent",
                 );

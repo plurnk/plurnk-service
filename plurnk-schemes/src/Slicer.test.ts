@@ -418,7 +418,8 @@ test("{§slicer-text-algebra} lineMarkerEditBatch rejects every kind of overlap 
     ]);
     assert.equal(rangeOverlap.status, 409);
     assert.equal(rangeOverlap.result, undefined);
-    assert.equal(rangeOverlap.problem?.detail, "Two edit regions overlap."); // {§slicer-text-algebra}
+    assert.equal(rangeOverlap.problem?.detail, "1 edit region pair overlap (shared endpoint); 0 of 2 applied."); // {§slicer-text-algebra}
+    assert.equal(rangeOverlap.problem?.recovery, undefined);
     assert.deepEqual(rangeOverlap.problem?.conflictingRegions, [[2, 3], [3, 4]]);
     assert.equal(rangeOverlap.problem?.conflictingRanges, undefined, "one coordinate representation owns the conflict");
 
@@ -462,7 +463,7 @@ test("{§slicer-text-algebra} an overlap receipt carries the whole conflict grap
         { marker: { marks: [6, 6] }, body: "clean" },
     ]);
     assert.equal(result.status, 409);
-    assert.equal(result.problem?.detail, "Two edit regions overlap."); // {§slicer-text-algebra}
+    assert.equal(result.problem?.detail, "2 edit region pairs overlap (one contains the other); 0 of 4 applied."); // {§slicer-text-algebra}
     assert.deepEqual(result.problem?.conflictingRegions, [[1, 4], [2, 2]], "conflictingRegions names the first pair");
     assert.deepEqual(result.problem?.conflicts, [
         { regions: [[1, 4], [2, 2]], relation: "one contains the other" },
@@ -471,7 +472,7 @@ test("{§slicer-text-algebra} an overlap receipt carries the whole conflict grap
     assert.deepEqual(result.problem?.cleanRegions, [[6, 6]]);
     assert.equal(result.problem?.editCount, 4);
     assert.equal(result.problem?.applied, 0);
-    assert.match(String(result.problem?.recovery), /^2 conflicting pairs \(one contains the other\); 1 of 4 regions are clean; 0 of 4 were applied\./);
+    assert.equal(result.problem?.recovery, undefined);
 });
 
 
@@ -513,19 +514,17 @@ test("{§op-methods-op-dispatch} a one-line shared endpoint goes to the body tha
     assert.deepEqual(result.merges, [{ index: 0, rule: "shared-endpoint", line: 3, text: "func requireFn(a int) int {", authored: [2, 3], applied: [2, 2], claimedBy: 1 }]);
 });
 
-test("{§slicer-text-algebra} a shared endpoint no body reproduces stays refused, naming the line and the inclusive rule", () => {
+test("{§slicer-text-algebra} a shared endpoint no body reproduces stays refused, naming the line and relation in conflicts", () => {
     const result = Slicer.lineMarkerEditBatch(six, [
         { marker: { marks: [2, 3] }, body: "X" },
         { marker: { marks: [3, 5] }, body: "Y" },
     ]);
     assert.equal(result.status, 409);
-    const shared = result.problem as { conflicts?: Array<{ relation: string; line?: number }>; recovery?: string } | undefined;
+    const shared = result.problem as { conflicts?: Array<{ relation: string; line?: number }>; detail?: string; recovery?: string } | undefined;
     assert.equal(shared?.conflicts?.[0]?.relation, "shared endpoint");
     assert.equal(shared?.conflicts?.[0]?.line, 3);
-    assert.equal(
-        result.problem?.recovery,
-        '1 conflicting pair (shared endpoint); 0 of 2 regions are clean; 0 of 2 were applied. `"SL,EL"` is inclusive: line 3 ("c") is claimed by both "2,3" and "3,5" and neither body reproduces it.',
-    );
+    assert.equal(result.problem?.detail, "1 edit region pair overlap (shared endpoint); 0 of 2 applied.");
+    assert.equal(result.problem?.recovery, undefined);
 });
 
 test("{§diagnostic-observation} containment stays refused and the receipt names the relation, advising no resubmission (#428)", () => {
@@ -534,12 +533,10 @@ test("{§diagnostic-observation} containment stays refused and the receipt names
         { marker: { marks: [3] }, body: "inner" },
     ]);
     assert.equal(result.status, 409);
-    const contained = result.problem as { conflicts?: Array<{ relation: string }>; recovery?: string } | undefined;
+    const contained = result.problem as { conflicts?: Array<{ relation: string }>; detail?: string; recovery?: string } | undefined;
     assert.equal(contained?.conflicts?.[0]?.relation, "one contains the other");
-    assert.equal(
-        result.problem?.recovery,
-        "1 conflicting pair (one contains the other); 0 of 2 regions are clean; 0 of 2 were applied. Submit non-overlapping edit regions.",
-    );
+    assert.equal(result.problem?.detail, "1 edit region pair overlap (one contains the other); 0 of 2 applied.");
+    assert.equal(result.problem?.recovery, undefined);
 });
 
 
@@ -570,7 +567,8 @@ test("{§op-methods-op-dispatch} containment whose inner lines occur twice in th
         { marker: { marks: [3] }, body: "C!" },
     ]);
     assert.equal(result.status, 409);
-    assert.match(String(result.problem?.recovery), /one contains the other/);
+    assert.match(String(result.problem?.detail), /one contains the other/);
+    assert.equal(result.problem?.recovery, undefined);
 });
 test("{§slicer-text-algebra} an empty byte source returns no coordinates, never the invalid [1,0] range", () => {
     for (const marks of [[1, 16], [1, -1], [0], [-1]] satisfies [number, ...number[]][]) {
@@ -582,15 +580,12 @@ test("{§slicer-text-algebra} an empty byte source returns no coordinates, never
 
 // {§slicer-text-algebra} (#853)
 const HEAD = Array.from({ length: 800 }, (_, i) => `line ${i + 1}`).join("\n") + "\n";
-test("{§slicer-text-algebra} {§diagnostic-observation} EDIT <0,795> is refused 416 with the working line forms, never a rebuilt range; the file is untouched", () => {
+test("{§slicer-text-algebra} {§diagnostic-observation} EDIT <0,795> is refused 416 with factual detail and no recovery; the file is untouched", () => {
     const result = Slicer.lineMarkerEdit(HEAD, { marks: [0, 795] }, "def test_new():\n    pass");
     assert.equal(result.status, 416);
     assert.equal(result.result, undefined, "no content is produced");
-    assert.equal(result.problem?.detail, 'Range "0,795" starts at 0, which is not a line; lines are numbered from 1 and 0 is only the "0" prepend position.'); // {§slicer-text-algebra}
-    assert.equal(
-        result.problem?.recovery,
-        '"L,M" selects lines L through M; "0" prepends and "-1" appends without replacing anything.',
-    ); // {§slicer-text-algebra}
+    assert.equal(result.problem?.detail, 'Range "0,795" starts at 0; line positions start at 1.'); // {§slicer-text-algebra}
+    assert.equal(result.problem?.recovery, undefined); // {§slicer-text-algebra}
     assert.deepEqual(result.problem?.range, { unit: "line", total: 800, requested: [0, 795] });
 });
 
@@ -607,14 +602,13 @@ test("{§zero-width-column-one-insert} wholeLineBody appends the content's separ
 });
 
 test("{§slicer-text-algebra} the strict slicing and mutation algebra rejects <0,-1>, including on empty content", () => {
-    const recovery = '"L,M" selects lines L through M; "0" prepends and "-1" appends without replacing anything.'; // {§slicer-text-algebra}
     for (const content of [HEAD, ""]) {
         const edit = Slicer.lineMarkerEdit(content, { marks: [0, -1] }, "replacement");
         assert.equal(edit.status, 416, `EDIT on ${content.length} chars`);
-        assert.equal(edit.problem?.detail, 'Range "0,-1" starts at 0, which is not a line; lines are numbered from 1 and 0 is only the "0" prepend position.'); // {§slicer-text-algebra}
-        assert.equal(edit.problem?.recovery, recovery);
-        assert.equal(Slicer.lines(content, { marks: [0, -1] }).problem?.recovery, recovery);
-        assert.equal(Slicer.linesRaw(content, { marks: [0, -1] }).problem?.recovery, recovery);
+        assert.equal(edit.problem?.detail, 'Range "0,-1" starts at 0; line positions start at 1.'); // {§slicer-text-algebra}
+        assert.equal(edit.problem?.recovery, undefined);
+        assert.equal(Slicer.lines(content, { marks: [0, -1] }).problem?.recovery, undefined);
+        assert.equal(Slicer.linesRaw(content, { marks: [0, -1] }).problem?.recovery, undefined);
     }
     assert.equal(Slicer.lineMarkerEdit("", { marks: [1, -1] }, "all").result, "all", "the documented whole-content form still writes empty content");
 });
@@ -623,40 +617,41 @@ test("{§slicer-text-algebra} lines() requires the READ projection to normalize 
     const result = Slicer.lines(HEAD, { marks: [0, 30] });
     assert.equal(result.status, 416);
     assert.equal(result.text, undefined);
-    assert.equal(result.problem?.recovery, '"L,M" selects lines L through M; "0" prepends and "-1" appends without replacing anything.');
+    assert.equal(result.problem?.detail, 'Range "0,30" starts at 0; line positions start at 1.');
+    assert.equal(result.problem?.recovery, undefined);
 });
 
 test("{§slicer-text-algebra} pages and byte windows refuse a zero start in their own unit", () => {
     const page = Slicer.page(["a", "b"], { marks: [0, -1] }, { unit: "resource" });
     assert.equal(page.status, 416);
-    assert.equal(page.problem?.detail, 'Range "0,-1" starts at 0; resource positions are numbered from 1.'); // {§slicer-text-algebra}
-    assert.equal(page.problem?.recovery, "Choose a range within the available extent."); // {§slicer-text-algebra}
+    assert.equal(page.problem?.detail, 'Range "0,-1" starts at 0; resource positions start at 1.'); // {§slicer-text-algebra}
+    assert.equal(page.problem?.recovery, undefined); // {§slicer-text-algebra}
     assert.equal(Slicer.page([], { marks: [0, 5] }, { unit: "resource" }).status, 416, "an empty result set does not excuse a zero start");
     const window = Slicer.window({ marks: [0, 16] }, 40, "byte");
     assert.equal(window.status, 416);
-    assert.equal(window.problem?.detail, 'Range "0,16" starts at 0; byte positions are numbered from 1.'); // {§slicer-text-algebra}
-    assert.equal(window.problem?.recovery, "Choose a range within the available extent."); // {§slicer-text-algebra}
+    assert.equal(window.problem?.detail, 'Range "0,16" starts at 0; byte positions start at 1.'); // {§slicer-text-algebra}
+    assert.equal(window.problem?.recovery, undefined); // {§slicer-text-algebra}
     assert.equal(Slicer.window({ marks: [0] }, 40, "byte").start, null, "the single <0> position stays a sentinel");
 });
 
-// {§op-shapes} {§diagnostic-observation} — a refused scope states what it read, never the input rebuilt.
-test("{§diagnostic-observation} a refused scope states its bound or working form, never a rebuilt scope: result pages, zero coordinates, inverted regions, negative starts", () => {
+// {§op-shapes} {§diagnostic-observation} — a refused scope states what it read, never a vacuous recovery.
+test("{§diagnostic-observation} a refused scope states its factual detail without vacuous recovery: result pages, zero coordinates, inverted regions, negative starts", () => {
     const recovery = (result: { problem?: { recovery?: string } }) => result.problem?.recovery;
-    // A result position outside the page states the page's bound and names no other operation.
     const range = Slicer.page(["a"], { marks: [84, 180] }, { unit: "matchLocation" });
-    assert.equal(range.problem?.detail, "Result range start 84 is out of range; available positions are 1..1; this scope pages matchLocation items.");
-    assert.equal(recovery(range), "Choose positions within 1..1.");
+    assert.equal(range.problem?.detail, "matchLocation position 84 is out of range (1..1).");
+    assert.equal(recovery(range), undefined);
     const position = Slicer.page(["a", "b", "c"], { marks: [77] }, { unit: "matchLocation" });
-    assert.equal(position.problem?.detail, "Result 77 is out of range; available positions are 1..3; this scope pages matchLocation items.");
-    assert.equal(recovery(position), "Choose positions within 1..3.");
-    // A zero line or column states the counting rule; the region is not rebuilt.
-    assert.equal(recovery(Slicer.lineMarkerEdit(TEXT, { marks: [3, 0, 3, 0] }, "x\n")), "Lines and columns count from 1.");
-    assert.equal(recovery(Slicer.lines(TEXT, { marks: [1, 2, 3, 0] })), "Lines and columns count from 1.");
-    // An inverted region shows the form's order, not the region written forward.
-    assert.equal(recovery(Slicer.lineMarkerEdit(TEXT, { marks: [3, 1, 2, 1] }, "x")), 'An exact region names its earlier position first: "SL,SC,EL,EC".');
-    // On mutation, `<-2,-1>` states the line extent, not a tail; on projection (`lines`, `window`, `page`),
-    // negative two-mark ranges count backward from the end (`total + 1 + mark`).
-    assert.equal(recovery(Slicer.lineMarkerEdit(TEXT, { marks: [-2, -1] }, "x")), "-1 is the only position counted from the end; lines run 1..4.");
+    assert.equal(position.problem?.detail, "matchLocation position 77 is out of range (1..3).");
+    assert.equal(recovery(position), undefined);
+    assert.equal(recovery(Slicer.lineMarkerEdit(TEXT, { marks: [3, 0, 3, 0] }, "x\n")), undefined);
+    assert.equal(recovery(Slicer.lines(TEXT, { marks: [1, 2, 3, 0] })), undefined);
+    assert.equal(recovery(Slicer.lineMarkerEdit(TEXT, { marks: [3, 1, 2, 1] }, "x")), undefined);
+    const negEditStart = Slicer.lineMarkerEdit(TEXT, { marks: [-2, -1] }, "x");
+    assert.equal(negEditStart.problem?.detail, "Start line -2 is invalid on edit (valid: 1..4).");
+    assert.equal(recovery(negEditStart), undefined);
+    const negEditEnd = Slicer.lineMarkerEdit(TEXT, { marks: [1, -2] }, "x");
+    assert.equal(negEditEnd.problem?.detail, "End line -2 is invalid on edit (valid: 1..4 or -1).");
+    assert.equal(recovery(negEditEnd), undefined);
     assert.deepEqual(Slicer.lines(TEXT, { marks: [-2, -1] }), {
         status: 200,
         text: "gamma\ndelta",
@@ -691,19 +686,20 @@ test("{§diagnostic-observation} a refused scope states its bound or working for
         items: ["c", "d"],
         range: { unit: "result", total: 4, requested: [-2, -1], returned: [3, 4] },
     });
-    // Mixed positive start + negative end (`<1,-40>`) and single negative (`<-30>`) fail 416 with generic working forms (#1530).
     const mixedLines = Slicer.lines(HEAD, { marks: [1, -40] });
     assert.equal(mixedLines.status, 416);
-    assert.equal(mixedLines.problem?.detail, 'Range "1,-40" mixes positive start 1 with negative end -40.');
-    assert.equal(recovery(mixedLines), 'Use "N,M" for inclusive positions, "N,-1" through the end, or "-K,-M" for end-relative positions.');
+    assert.equal(mixedLines.problem?.detail, 'Range "1,-40" mixes positive start 1 with negative end -40 (only -1 is valid with a positive start).');
+    assert.equal(recovery(mixedLines), undefined);
     const mixedPage = Slicer.page(["a", "b", "c", "d"], { marks: [1, -2] });
     assert.equal(mixedPage.status, 416);
-    assert.equal(mixedPage.problem?.detail, 'Result range "1,-2" mixes positive start 1 with negative end -2.');
-    assert.equal(recovery(mixedPage), 'Use "N,M" for inclusive positions, "N,-1" through the end, or "-K,-M" for end-relative positions.');
+    assert.equal(mixedPage.problem?.detail, 'Range "1,-2" mixes positive start 1 with negative end -2 (only -1 is valid with a positive start).');
+    assert.equal(recovery(mixedPage), undefined);
     const singleNegLines = Slicer.lines(HEAD, { marks: [-30] });
     assert.equal(singleNegLines.status, 416);
-    assert.equal(recovery(singleNegLines), 'Use "-K,-1" for the last K lines, or "-K,-K" for one end-relative line.');
+    assert.equal(singleNegLines.problem?.detail, 'Negative single position "-30" is invalid; use "-30,-1" or "-30,-30".');
+    assert.equal(recovery(singleNegLines), undefined);
     const singleNegPage = Slicer.page(["a", "b", "c", "d"], { marks: [-2] });
     assert.equal(singleNegPage.status, 416);
-    assert.equal(recovery(singleNegPage), 'Use "-K,-1" for the last K items, or "-K,-K" for one end-relative item.');
+    assert.equal(singleNegPage.problem?.detail, 'Negative single position "-2" is invalid; use "-2,-1" or "-2,-2".');
+    assert.equal(recovery(singleNegPage), undefined);
 });

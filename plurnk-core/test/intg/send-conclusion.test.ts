@@ -1368,7 +1368,9 @@ for (const completionFirst of [false, true]) {
             assert.equal(first.status, 102);
             assert.deepEqual(await speech(f), ["Delivered answer."], "delivery does not wait for observation");
             assert.equal((await f.db.test_get_channel_by_pathname.get({ pathname: "/answer", name: "body" }))?.content, "42");
-            assert.ok(f.notices.some(({ message }) => message === "All Open Work resolved; 1 unread log receipt delivered above. Respond with no tool calls (or only a note) to conclude."));
+            assert.ok(f.notices.some(({ message, directive }) =>
+                message === "All Open Work resolved; 1 unread log receipt delivered above."
+                && directive === "Respond with no tool calls (or only a note) to conclude."));
             const second = await f.turn();
             assert.equal(second.status, 200);
             const packet = JSON.parse((await f.db.test_get_packet.get<{ packet: string }>({ id: second.turnId }))!.packet);
@@ -1376,7 +1378,8 @@ for (const completionFirst of [false, true]) {
                 level: "info",
                 kind: "results_pending",
                 source: "engine:turn",
-                message: "All Open Work resolved; 1 unread log receipt delivered above. Respond with no tool calls (or only a note) to conclude.",
+                directive: "Respond with no tool calls (or only a note) to conclude.",
+                message: "All Open Work resolved; 1 unread log receipt delivered above.",
             }]);
             assert.deepEqual(await speech(f), ["Delivered answer."], "settlement does not replay or erase the reply");
         });
@@ -1389,7 +1392,9 @@ for (const completionFirst of [false, true]) {
         const f = await setup([response((completionFirst ? [reply, edit, read] : [edit, read, reply]).join("\n\n")), response('plurnk.done({"text":""})')]);
         t.after(() => f.db.close());
         assert.equal((await f.turn()).status, 102);
-        assert.ok(f.notices.some(({ message }) => message === "All Open Work resolved; 2 unread log receipts delivered above. Respond with no tool calls (or only a note) to conclude."));
+        assert.ok(f.notices.some(({ message, directive }) =>
+            message === "All Open Work resolved; 2 unread log receipts delivered above."
+            && directive === "Respond with no tool calls (or only a note) to conclude."));
         const second = await f.turn();
         assert.equal(second.status, 200);
         const packet = JSON.parse((await f.db.test_get_packet.get<{ packet: string }>({ id: second.turnId }))!.packet);
@@ -1397,7 +1402,8 @@ for (const completionFirst of [false, true]) {
             level: "info",
             kind: "results_pending",
             source: "engine:turn",
-            message: "All Open Work resolved; 2 unread log receipts delivered above. Respond with no tool calls (or only a note) to conclude.",
+            directive: "Respond with no tool calls (or only a note) to conclude.",
+            message: "All Open Work resolved; 2 unread log receipts delivered above.",
         }]);
     });
 
@@ -1503,7 +1509,8 @@ test("{§outside-text} {§operation-results}: a continuing turn performing only 
     assert.ok(f1.notices.some((n) =>
         n.kind === "open_messages_unresolved"
         && n.level === "info"
-        && n.message === 'Only `note` performed; Open Messages remain unresolved (`mcp({ server: "plurnk", tool: "done", aside: "...", arguments: { text: "..." } })` resolves an Open Message).'));
+        && n.message === "Only `note` performed; Open Messages remain unresolved."
+        && n.directive === 'mcp({ server: "plurnk", tool: "done", aside: "...", arguments: { text: "..." } })'));
     const t2 = await f1.turn();
     assert.equal(t2.status, 200);
     const p2 = JSON.parse((await f1.db.test_get_packet.get<{ packet: string }>({ id: t2.turnId }))!.packet);
@@ -1511,7 +1518,8 @@ test("{§outside-text} {§operation-results}: a continuing turn performing only 
         level: "info",
         kind: "open_messages_unresolved",
         source: "engine:turn",
-        message: 'Only `note` performed; Open Messages remain unresolved (`mcp({ server: "plurnk", tool: "done", aside: "...", arguments: { text: "..." } })` resolves an Open Message).',
+        directive: 'mcp({ server: "plurnk", tool: "done", aside: "...", arguments: { text: "..." } })',
+        message: "Only `note` performed; Open Messages remain unresolved.",
     }]);
 
     const fNoteTool = await setup([
@@ -1533,7 +1541,8 @@ test("{§outside-text} {§operation-results}: a continuing turn performing only 
     assert.ok(fNoteTool.notices.some((n) =>
         n.kind === "open_messages_unresolved"
         && n.level === "info"
-        && n.message === 'Only `note` performed; Open Messages remain unresolved (`mcp({ server: "plurnk", tool: "done", aside: "...", arguments: { text: "..." } })` resolves an Open Message).'));
+        && n.message === "Only `note` performed; Open Messages remain unresolved."
+        && n.directive === 'mcp({ server: "plurnk", tool: "done", aside: "...", arguments: { text: "..." } })'));
 });
 
 for (const verb of ["send", "done", "fail"] as const) {
@@ -1583,7 +1592,7 @@ for (const verb of ["send", "done", "fail"] as const) {
             assert.equal(problem1.detail, `${mainMsgPath} belongs to session://main; ${verb} addresses only this session's messages.`);
             assert.equal(
                 problem1.recovery,
-                `mcp({ server: "plurnk", tool: "${verb}", arguments: { target: "message://${actorName}/00", text: "..." } })`,
+                `mcp({ server: "plurnk", tool: "${verb}", aside: "...", arguments: { target: "message://${actorName}/00", text: "..." } })`,
             );
             assert.equal((await db.message_unanswered_count.get<{ count: number }>({ loop_id: mainLoop }))?.count, 2, "zero completions forged on main");
 

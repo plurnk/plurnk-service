@@ -4,7 +4,7 @@ import type { Stats } from "node:fs";
 import Namespace from "../core/namespace.ts";
 import FileAddress from "../core/FileAddress.ts";
 import ProjectRootPolicy from "../core/ProjectRootPolicy.ts";
-import { entryAddress, fileMissRecovery, missDetail, missExtensions } from "../core/plurnk-uri.ts";
+import { entryAddress, missDetail, missExtensions } from "../core/plurnk-uri.ts";
 import { relative, isAbsolute, join } from "node:path";
 import { createPatch } from "diff";
 import type { FindStatement, ParsedPath } from "@plurnk/plurnk-contracts";
@@ -244,24 +244,31 @@ export default class File extends CoreSchemeAdapterBase {
         const address = entryAddress("file", "", key, root);
         // {§fs-namespace} The miss names the key inside the root and the absolute address beyond it.
         const named = File.#beyondRoot(key) ? address : key;
+        if (!occupied) {
+            return Results.failure(
+                "scheme:file",
+                "entry-not-found",
+                404,
+                `No file exists at '${named}'.`,
+                fields,
+                { target: address, retryable: false },
+            );
+        }
+        const admitRecovery = `mcp({ server: "plurnk", tool: "members", aside: "...", arguments: { path: ${JSON.stringify(named)} } })`;
         return Results.failure(
             "scheme:file",
-            occupied ? "entry-not-member" : "entry-not-found",
+            "entry-not-member",
             404,
-            occupied
-                ? `'${key}' exists on disk but is not a member of this workspace.`
-                : missDetail("file", named),
+            exclusion !== null
+                ? `'${named}' is excluded from this workspace by '!${exclusion}'.`
+                : ignoredBy !== null
+                    // {§membership}
+                    ? `'${named}' is not a member of this workspace (ignored at ${ignoredBy.file}:${ignoredBy.line}).`
+                    : `'${named}' is not a member of this workspace.`,
             fields,
             {
                 target: address,
-                recovery: occupied
-                    ? exclusion !== null
-                        ? `A members exclusion (\`!${exclusion}\`) covers it: only the user can lift it.`
-                        : ignoredBy !== null
-                            // {§membership}
-                            ? `Git ignores it (\`${ignoredBy.file}\` line ${ignoredBy.line}); admit it with \`mcp({ server: "plurnk", tool: "members", arguments: { path: "<path>" } })\`.`
-                            : "Admit it with `mcp({ server: \"plurnk\", tool: \"members\", arguments: { path: \"<path>\" } })`."
-                    : fileMissRecovery(named),
+                ...(exclusion !== null ? {} : { recovery: admitRecovery }),
                 retryable: false,
             },
         );
@@ -277,18 +284,19 @@ export default class File extends CoreSchemeAdapterBase {
     }
 
     // {§fs-namespace} — a directory is named as one, never as a missing or non-member
-    // file; a READ or KILL of it carries the listing that shows its files ({§diagnostic-observation}).
+    // file; a READ of it carries the listing that shows its files ({§diagnostic-observation}).
     static #directoryFacts(key: string, op: "read" | "edit" | "kill", root: string): { code: "path-is-directory"; detail: string; extensions: { target: string; recovery?: string; retryable: false } } {
         const target = entryAddress("file", "", key, root);
         const named = File.#beyondRoot(key) ? target : key;
         const folderTarget = target.endsWith("/") ? target : `${target}/`;
-        const listing = `\`mcp({ server: "plurnk", tool: "find", arguments: { path: ${JSON.stringify(folderTarget)} } })\` lists its files.`;
-        const { detail, recovery } = {
-            read: { detail: `'${named}' is a directory, not a file; read reads one file.`, recovery: listing },
-            edit: { detail: `'${named}' is a directory, not a file; edit writes one file.`, recovery: undefined },
-            kill: { detail: `'${named}' is a directory, not a file; kill removes one file.`, recovery: listing },
-        }[op];
-        return { code: "path-is-directory", detail, extensions: { target, ...(recovery === undefined ? {} : { recovery }), retryable: false } };
+        const recovery = op === "read"
+            ? `mcp({ server: "plurnk", tool: "find", aside: "...", arguments: { path: ${JSON.stringify(folderTarget)} } })`
+            : undefined;
+        return {
+            code: "path-is-directory",
+            detail: `'${named}' is a directory.`,
+            extensions: { target, ...(recovery === undefined ? {} : { recovery }), retryable: false },
+        };
     }
 
     // {§membership} disk-write gate, shared by edit() and writeEntry() (the COPY/MOVE
@@ -323,7 +331,6 @@ export default class File extends CoreSchemeAdapterBase {
                 detail: `The spelling '${pathname}' does not name a file: it is empty, or it names a directory.`,
                 extensions: {
                     requestedPath: pathname,
-                    recovery: "Name a file.",
                     retryable: false,
                 },
             };
@@ -350,7 +357,6 @@ export default class File extends CoreSchemeAdapterBase {
                     detail: `Operator policy confines file operations to the workspace project root; '${pathname}' resolves outside it.`,
                     extensions: {
                         requestedPath: pathname,
-                        recovery: "Choose a path inside the workspace project root.",
                         retryable: false,
                     },
                 };
@@ -375,7 +381,6 @@ export default class File extends CoreSchemeAdapterBase {
                     detail: `A non-member file already occupies '${key}'.`,
                     extensions: {
                         path: key,
-                        recovery: "Choose an unoccupied member path.",
                         retryable: false,
                     },
                 };
@@ -425,7 +430,6 @@ export default class File extends CoreSchemeAdapterBase {
                     detail: `A non-member file already occupies '${rel}'.`,
                     extensions: {
                         path: rel,
-                        recovery: "Choose an unoccupied member path.",
                         retryable: false,
                     },
                 };
@@ -488,7 +492,6 @@ export default class File extends CoreSchemeAdapterBase {
                 400,
                 "edit requires at least one statement.",
                 {
-                    recovery: "Provide an edit statement.",
                     retryable: false,
                 },
             );
@@ -500,7 +503,6 @@ export default class File extends CoreSchemeAdapterBase {
                 400,
                 "edit requires a target path.",
                 {
-                    recovery: "Provide the file target.",
                     retryable: false,
                 },
             );
@@ -519,7 +521,6 @@ export default class File extends CoreSchemeAdapterBase {
                     400,
                     "The edit batch spans multiple resources.",
                     {
-                        recovery: "Submit a separate edit batch for each resource.",
                         retryable: false,
                     },
                 );
@@ -533,7 +534,6 @@ export default class File extends CoreSchemeAdapterBase {
                     400,
                     "The edit batch spans multiple resources.",
                     {
-                        recovery: "Submit a separate edit batch for each resource.",
                         retryable: false,
                     },
                 );
@@ -553,12 +553,13 @@ export default class File extends CoreSchemeAdapterBase {
         let appliedEdits: ReturnType<typeof Slicer.lineMarkerEditBatch>["applied"];
         if (fileExists) {
             if (statements.some(({ lineMarker }) => lineMarker === null)) {
+                const address = entryAddress("file", "", rel, await FileAddress.projectRoot(core));
                 return failure(
                     "line-marker-required",
                     400,
-                    "edit of an existing file requires a line marker.",
+                    "edit of an existing file requires `range` or `pattern`.",
                     {
-                        recovery: "Name the lines to replace with `range: \"@hash\"` or `range: \"@start,@end\"` from a read of the file; `range: \"@hash,1,@hash,1\"` inserts before that line, `range: \"0\"` / `range: \"-1\"` prepends or appends, and `range: \"1,-1\"` replaces the whole file.",
+                        recovery: `mcp({ server: "plurnk", tool: "edit", aside: "...", arguments: { path: ${JSON.stringify(address)}, range: "@start,@end", text: "..." } })`,
                         retryable: false,
                     },
                 );
@@ -577,7 +578,6 @@ export default class File extends CoreSchemeAdapterBase {
                     409,
                     "Multiple edit operations attempted to create the same file.",
                     {
-                        recovery: "Create the file with one edit before applying additional edits.",
                         retryable: false,
                     },
                 );
@@ -655,7 +655,6 @@ export default class File extends CoreSchemeAdapterBase {
                     "A file write requires a body channel.",
                     { created: false, entryId: null },
                     {
-                        recovery: "Provide the file content in the body channel.",
                         retryable: false,
                     },
                 ),

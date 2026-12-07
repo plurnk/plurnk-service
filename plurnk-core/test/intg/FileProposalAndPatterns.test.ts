@@ -661,8 +661,12 @@ test("{§op-shapes} {§edit}: markerless EDIT refuses an existing file", async (
         });
         assert.equal(result.status, 400, "no marker on an existing file is refused outright — never a proposal, never a silent replace");
         assert.equal(result.problem?.type, "https://problems.plurnk.xyz/scheme/file/line-marker-required");
-        assert.match(result.problem?.detail ?? "", /requires a line marker/);
-        assert.match(result.problem?.recovery ?? "", /range: "1,-1"/, "the recovery names the explicit whole-file form");
+        assert.equal(result.problem?.detail, "edit of an existing file requires `range` or `pattern`.");
+        assert.equal(
+            result.problem?.recovery,
+            `mcp({ server: "plurnk", tool: "edit", aside: "...", arguments: { path: ${JSON.stringify(target)}, range: "@start,@end", text: "..." } })`,
+            "the recovery shows one bare working form",
+        );
         const onDisk = await readFile(join(root, target), "utf8");
         assert.equal(onDisk, original, "disk is untouched — the refusal happens before any proposal, let alone any write");
     });

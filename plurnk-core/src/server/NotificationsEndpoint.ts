@@ -437,8 +437,7 @@ export default class NotificationsEndpoint implements DaemonModule {
                         {
                             parameter: key,
                             stage: "validation",
-                            recovery:
-                                "Scope streams via `/notifications`, `/notifications/<workspace>`, or `/notifications/<workspace>/<session>`, filter events with `?event=<event>`, pass `?since=now` for tail-only streaming, or pass `?passive=1` for supervisor observation.",
+                            recovery: "Supported query parameters: event, since, passive, access_token.",
                             retryable: false,
                         },
                     ),
@@ -480,8 +479,6 @@ export default class NotificationsEndpoint implements DaemonModule {
                         parameter: "since",
                         value: rawSince.join(","),
                         stage: "validation",
-                        recovery:
-                            "Omit `since` to hydrate an initial `notifications/snapshot`, or pass `?since=now` for tail-only streaming.",
                         retryable: false,
                     },
                 ),

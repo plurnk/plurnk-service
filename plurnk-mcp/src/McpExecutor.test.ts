@@ -108,6 +108,7 @@ test("{§mcp-model-projection} MCP executor requires a tool target instead of du
         const result = await executor.run(h.args);
         assert.equal(result.status, 400);
         assert.equal(result.problem?.type, "https://problems.plurnk.xyz/executor/mcp/tool-required");
+        assert.equal(result.problem?.recovery, 'mcp({ server: "echo", tool: "<tool>", aside: "...", arguments: {} })');
         assert.deepEqual(h.states, ["errored"]);
         assert.deepEqual(h.writes, []);
     } finally {
@@ -307,7 +308,7 @@ test("{§mcp-host-composition} tool-reported errors retain bounded text explanat
             if (specimen.result.isError) {
                 assert.equal(result.problem?.type, "https://problems.plurnk.xyz/executor/mcp/tool-reported-error", specimen.name);
                 assert.equal(result.problem?.retryable, false, specimen.name);
-                assert.equal(result.problem?.recovery, "`inspect` `{}` — Schema: mcp:///fixture/inspect.json", specimen.name);
+                assert.equal(result.problem?.recovery, undefined, specimen.name);
             }
         }
     } finally {
@@ -539,6 +540,8 @@ test("{§mcp-model-projection} MCP executor backstops core admission against dis
         const result = await executor.run(h.args);
         assert.equal(result.status, 404);
         assert.equal(result.problem?.type, "https://problems.plurnk.xyz/executor/mcp/tool-not-enabled");
+        assert.equal(result.problem?.detail, "MCP tool 'fail' is not enabled on 'echo'.");
+        assert.equal(result.problem?.recovery, undefined);
         assert.deepEqual(h.states, ["errored"]);
     } finally {
         await connection.close();
@@ -594,7 +597,7 @@ test("{§mcp-model-projection} invalid tool arguments carry the one-object recov
             assert.equal(result.problem?.type, "https://problems.plurnk.xyz/executor/mcp/invalid-tool-arguments");
             assert.equal(
                 result.problem?.recovery,
-                "Pass one JSON object in `arguments`.\n`echo` `{\"message\": \"\"}` — Schema: mcp:///echo/echo.json",
+                "`echo` `{\"message\": \"\"}` — Schema: mcp:///echo/echo.json",
             ); // {§mcp-model-projection}
         }
     } finally {

@@ -184,7 +184,7 @@ export default class SkillSource {
                 "skill-url-forbidden",
                 403,
                 `Git skill source '${remote}' is not a public https:// URL admitted by operator policy.`,
-                { source: remote, recovery: "Use a public https:// Git URL.", retryable: false },
+                { source: remote, retryable: false },
             );
         }
     }

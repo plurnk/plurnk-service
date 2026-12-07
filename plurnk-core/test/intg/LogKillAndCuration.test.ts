@@ -467,7 +467,7 @@ test("{§log-kill-scope} a zero-match sweep is a NO-OP SUCCESS — 204 with matc
     } finally { await db.close(); }
 });
 
-const SHAPE = /A log target is `log:\/\/\/<loop>\/<turn>\/<sequence>` with an optional `\/<op>` leaf; a shorter path is a prefix, and `\*`, `\*\*`, `\[1-7\]` or `\{a,b\}` may stand in any segment\./u;
+const SHAPE = /Use log:\/\/\/<loop>\/<turn>\/<seq> or a log:\/\/\/ prefix or glob\./u;
 
 test("{§log-kill-scope} a `|` between KILL targets lists them, bare or as full addresses, and one bad piece refuses the whole", async () => {
     const context = await setup();
@@ -1271,12 +1271,13 @@ test("{§log-kill-scope} {§parse-recovery} {§operation-results}: a missed log 
             assert.equal((JSON.parse(missedKill.tx) as { body: string | null }).body, null);
             assert.equal((JSON.parse(missedKill.tx) as { aside: string | null }).aside, "missed cleanup");
             const storedNext = JSON.parse((await db.test_get_packet.get<{ packet: string }>({ id: ids[2] }))!.packet) as Record<string, unknown>;
-            const notices = JSON.parse(packetSection(storedNext, "notices")) as Array<{ level: string; kind: string; message?: string }>;
+            const notices = JSON.parse(packetSection(storedNext, "notices")) as Array<{ level: string; kind: string; message?: string; directive?: string }>;
             assert.ok(notices.some((n) => /404 kill \(log:\/\/\/9\/9\/9\):/u.test(n.message ?? "")), "missed log KILL surfaces once in ## Notices");
             assert.ok(
                 notices.some((n) => n.level === "warn" && n.kind === "log_curated"
-                    && /^200 kill \(log:\/\/\/1\/2\/1\/send\): Retired 1 log entry, including open message message:\/\/[A-Za-z0-9_-]+\/00\. Re-read any still needed \(e\.g\. `mcp\(\{ server: "plurnk", tool: "read", aside: "\.\.\.", arguments: \{ path: "message:\/\/[A-Za-z0-9_-]+\/00", range: "1,-1" \} \}\)`\)\.$/u.test(n.message ?? "")),
-                "retiring an unanswered inbound message SEND emits a one-turn warn notice naming its message://<session>/<key> recovery call",
+                    && /^200 kill \(log:\/\/\/1\/2\/1\/send\): Retired 1 log entry, including open message message:\/\/[A-Za-z0-9_-]+\/00\.$/u.test(n.message ?? "")
+                    && /^mcp\(\{ server: "plurnk", tool: "read", aside: "\.\.\.", arguments: \{ path: "message:\/\/[A-Za-z0-9_-]+\/00", range: "1,-1" \} \}\)$/u.test(n.directive ?? "")),
+                "retiring an unanswered inbound message SEND emits a one-turn warn notice with its message://<session>/<key> directive",
             );
         } finally { ws.close(); }
     });
@@ -1393,7 +1394,7 @@ test("{§log-history-projection} {§operation-results}: whole kill, scoped kill,
     assert.equal(mixedRangeKill.problem?.type, "https://problems.plurnk.xyz/scheme/log/initialization-not-curatable");
     assert.equal(
         mixedRangeKill.problem?.recovery,
-        'Start curation after turn 1/1 (e.g. `mcp({ server: "plurnk", tool: "kill", aside: "...", arguments: { path: "log:///1/2/*/read" } })`).',
+        'mcp({ server: "plurnk", tool: "kill", aside: "...", arguments: { path: "log:///1/2/*/read" } })',
     );
 
     const initOnlyWildcardKill = await engine.dispatch({
@@ -1429,7 +1430,7 @@ test("{§log-history-projection} {§operation-results}: whole kill, scoped kill,
     assert.equal(wildcardTouchingInit.problem?.type, "https://problems.plurnk.xyz/scheme/log/initialization-not-curatable");
     assert.equal(
         wildcardTouchingInit.problem?.recovery,
-        'Start curation after turn 1/1 (e.g. `mcp({ server: "plurnk", tool: "kill", aside: "...", arguments: { path: "log:///1/2/*/read" } })`).',
+        'mcp({ server: "plurnk", tool: "kill", aside: "...", arguments: { path: "log:///1/2/*/read" } })',
     );
 
     const turn2OnlyKill = await engine.dispatch({

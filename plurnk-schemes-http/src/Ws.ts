@@ -128,7 +128,6 @@ export default class Ws implements SchemeHandler {
         if (request.target.kind !== "url") {
             return Ws.#bad(400, "bad-target", "read requires a ws(s):// URL target.", {
                 stage: "target-validation",
-                recovery: "Provide a ws(s):// URL target.",
                 retryable: false,
             });
         }
@@ -522,7 +521,6 @@ export default class Ws implements SchemeHandler {
                 {
                     statements: statements.length,
                     stage: "mutation",
-                    recovery: "Submit one whole-message edit.",
                     retryable: false,
                 },
             );
@@ -532,7 +530,6 @@ export default class Ws implements SchemeHandler {
         if (statement.target === null || statement.target.kind !== "url") {
             return Ws.#bad(400, "bad-target", "edit requires a ws(s):// URL target.", {
                 stage: "target-validation",
-                recovery: "Provide a ws(s):// URL target.",
                 retryable: false,
             });
         }
@@ -543,7 +540,6 @@ export default class Ws implements SchemeHandler {
                 "WebSocket edit sends one whole message and does not accept a line range.",
                 {
                     stage: "mutation",
-                    recovery: "Remove the line range and submit the complete message body.",
                     retryable: false,
                 },
             );
@@ -559,7 +555,6 @@ export default class Ws implements SchemeHandler {
         if (statement.target === null || statement.target.kind !== "url") {
             return Ws.#bad(400, "bad-target", "send requires a ws(s):// URL target.", {
                 stage: "target-validation",
-                recovery: "Provide a ws(s):// URL target.",
                 retryable: false,
             });
         }
@@ -613,7 +608,6 @@ export default class Ws implements SchemeHandler {
                 {
                     target: address.url,
                     stage: "connection",
-                    recovery: "Read the WebSocket URL before sending a message.",
                     retryable: false,
                 },
             ) };
@@ -632,9 +626,6 @@ export default class Ws implements SchemeHandler {
                     target: address.url,
                     connectionState,
                     stage: "connection",
-                    recovery: connectionState === "settling"
-                        ? "Wait for the current read to settle, then read the WebSocket URL again."
-                        : "Wait for the connection's active stream event before sending.",
                     retryable: connectionState !== "settling",
                 },
             ) };
@@ -671,7 +662,6 @@ export default class Ws implements SchemeHandler {
         if (statement.target === null || statement.target.kind !== "url") {
             return Ws.#bad(400, "bad-target", "kill requires a ws(s):// URL target.", {
                 stage: "target-validation",
-                recovery: "Provide a ws(s):// URL target.",
                 retryable: false,
             });
         }
@@ -730,22 +720,19 @@ export default class Ws implements SchemeHandler {
         } catch {
             return Ws.#bad(400, "bad-target", "WebSocket operations require a ws(s):// URL with an authority.", {
                 stage: "target-validation",
-                recovery: "Provide a ws(s):// URL with a host.",
                 retryable: false,
             });
         }
         if (address.scheme !== "ws" && address.scheme !== "wss") {
             return Ws.#bad(400, "bad-target", "WebSocket operations require a ws(s):// URL target.", {
                 stage: "target-validation",
-                recovery: "Provide a ws(s):// URL target.",
                 retryable: false,
             });
         }
         if (httpHttpsOnly() && address.scheme !== "wss") {
-            return Ws.#bad(403, "scheme-not-permitted", "Plain ws:// is disabled by operator policy; use a wss:// URL.", {
+            return Ws.#bad(403, "scheme-not-permitted", "Plain ws:// is disabled by operator policy.", {
                 target: address.url,
                 stage: "target-validation",
-                recovery: "Use a wss:// URL.",
                 retryable: false,
             });
         }
@@ -753,7 +740,6 @@ export default class Ws implements SchemeHandler {
             return Ws.#bad(400, "userinfo-not-allowed", "WebSocket URL userinfo is not allowed.", {
                 target: address.url,
                 stage: "target-validation",
-                recovery: "Remove credentials from the URL.",
                 retryable: false,
             });
         }

@@ -115,7 +115,7 @@ for (const [label, finishReason] of [
                     const p = JSON.parse(rx).problem;
                     return [status_rx, p.detail, p.recovery];
                 }),
-                [[422, "The turn performed no operation.", 'Call `mcp` with `{"server":"plurnk","tool":"done","arguments":{"text":"..."}}` to resolve an Open Message, or perform another `mcp` tool call.']],
+                [[422, "The turn performed no operation.", 'mcp({ server: "plurnk", tool: "done", aside: "...", arguments: { text: "..." } })']],
                 "{§outside-text} {§diagnostic-observation} the strike is one error row naming plurnk.done when an Open Message remains unresolved",
             );
             const readBack = (await db.test_log_entries_by_turn.all<{ op: string | null; origin: string; scheme: string | null }>({ turn_id: result.turnIds[2] }))
@@ -195,7 +195,7 @@ test("{§outside-text} {§diagnostic-observation}: incomplete empty turn with no
                 const p = JSON.parse(rx).problem;
                 return [status_rx, p.detail, p.recovery];
             }),
-            [[422, "The turn performed no operation.", 'Call `mcp` with `{"server":...,"tool":...,"arguments":{...}}`.']],
+            [[422, "The turn performed no operation.", 'mcp({ server: "plurnk", tool: "<tool>", aside: "...", arguments: {} })']],
         );
     } finally { await db.close(); }
 });
@@ -813,7 +813,8 @@ test("{§operation-results} {§loop-completion}: a turn that emits DONE beside u
             level: "info",
             kind: "results_pending",
             source: "engine:turn",
-            message: "All Open Work resolved; 1 unread log receipt delivered above. Respond with no tool calls (or only a note) to conclude.",
+            directive: "Respond with no tool calls (or only a note) to conclude.",
+            message: "All Open Work resolved; 1 unread log receipt delivered above.",
         })}]`);
     } finally { await db.close(); }
 });

@@ -74,7 +74,7 @@ export const respondToMessage = async (
                 `${statement.op} has no target and ${addresses.length} messages are open (${addresses.join(", ")}).`,
                 {},
                 {
-                    recovery: `Name the target message: mcp({ server: "plurnk", tool: "${statement.op}", arguments: { target: "${addresses[0]}", text: "..." } }).`,
+                    recovery: `mcp({ server: "plurnk", tool: ${JSON.stringify(statement.op)}, aside: "...", arguments: { target: ${JSON.stringify(addresses[0])}, text: "..." } })`,
                     retryable: false,
                 },
             );
@@ -100,7 +100,7 @@ export const respondToMessage = async (
                         400,
                         `${statement.op} has no recipient and its loop has no published message.`,
                         {},
-                        { recovery: "Name a recipient address.", retryable: false },
+                        { retryable: false },
                     );
                 }
             } else {
@@ -119,7 +119,7 @@ export const respondToMessage = async (
                             `${statement.op} has no target and its loop has ${addresses.length} published messages from multiple senders (${addresses.join(", ")}).`,
                             {},
                             {
-                                recovery: `Name the target message: mcp({ server: "plurnk", tool: "${statement.op}", arguments: { target: "${publishedRows[0].key_path}", text: "..." } }).`,
+                                recovery: `mcp({ server: "plurnk", tool: ${JSON.stringify(statement.op)}, aside: "...", arguments: { target: ${JSON.stringify(publishedRows[0].key_path)}, text: "..." } })`,
                                 retryable: false,
                             },
                         );
@@ -157,7 +157,7 @@ export const respondToMessage = async (
                 const ownerRef = owner !== undefined ? `session://${owner.name}` : `session #${message.session_id}`;
                 const openRows = await db.engine_open_messages.all<{ key_path: string }>({ loop_id: loopId });
                 const recovery = openRows.length > 0
-                    ? `mcp({ server: "plurnk", tool: "${statement.op}", arguments: { target: "${openRows[0].key_path}", text: "..." } })`
+                    ? `mcp({ server: "plurnk", tool: ${JSON.stringify(statement.op)}, aside: "...", arguments: { target: ${JSON.stringify(openRows[0].key_path)}, text: "..." } })`
                     : undefined;
                 return failure(
                     "message-not-owned",

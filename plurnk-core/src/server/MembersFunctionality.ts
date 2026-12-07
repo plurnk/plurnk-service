@@ -322,7 +322,7 @@ export default class MembersFunctionality implements FunctionalityAdapter<never,
         }
         const overlay = await GitMembership.resolveOverlay(this.#db, identity.workspaceId, undefined, undefined);
         if (overlay === null) {
-            throw refuse("headless", 409, "The workspace has no project root, so there are no file members.", { recovery: "Open the workspace on a project root." });
+            throw refuse("headless", 409, "The workspace has no project root, so there are no file members.", {});
         }
         if (rootPolicy.mode === "confined") {
             const pattern = keyPattern(patternOf(glob), overlay.root);
@@ -333,7 +333,6 @@ export default class MembersFunctionality implements FunctionalityAdapter<never,
             ) {
                 throw refuse("members-confined", 403, `Operator policy confines file membership to the workspace project root; '${glob}' resolves outside it.`, {
                     glob,
-                    recovery: "Query a path or glob inside the workspace project root.",
                 });
             }
         }
@@ -453,14 +452,10 @@ export default class MembersFunctionality implements FunctionalityAdapter<never,
             : null;
         if (rootPolicy.mode === "confined") {
             if (root === null) {
-                throw refuse("members-confined", 403, "File membership requires a confined workspace project root.", {
-                    recovery: "Open a workspace with a project root inside the operator-permitted directory.",
-                });
+                throw refuse("members-confined", 403, "File membership requires a confined workspace project root.", {});
             }
             if (!(await ProjectRootPolicy.isWithinDirectory(rootPolicy.base, root))) {
-                throw refuse("project-root-confined", 403, "The workspace project root is outside the operator-permitted directory.", {
-                    recovery: "Open a workspace with a project root inside the operator-permitted directory.",
-                });
+                throw refuse("project-root-confined", 403, "The workspace project root is outside the operator-permitted directory.", {});
             }
         }
         const admitted = new Map<string, FunctionalityAdmission<MembersDefinition>>();

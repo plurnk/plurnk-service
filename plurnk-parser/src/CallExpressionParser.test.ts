@@ -67,13 +67,15 @@ test("{§parser-lowering} parseCallStatements refuses malformed escapes, literal
         ["plurnk[123]()", /Expected string literal inside `\[\.\.\.\]`/u],
         ['plurnk["read"()', /Expected `\]` after bracketed tool name/u],
         ["plurnk.read", /did not invoke a tool/u],
-        ["const x = plurnk.read({})", /Unexpected `const`; general JavaScript control flow is not supported/u],
+        ["const x = plurnk.read({})", /Unexpected keyword `const` at statement start; expected `<server>\.<tool>\(\{ \.\.\. \}\)`\./u],
     ];
 
     for (const [input, pattern] of invalidInputs) {
         assert.throws(
             () => parseCallStatements(input),
-            (err: unknown) => err instanceof PlurnkParseError && pattern.test(err.message),
+            (err: unknown) => err instanceof PlurnkParseError
+                && pattern.test(err.message)
+                && err.recovery === 'plurnk.read({ path: "file.txt" })',
             `expected ${JSON.stringify(input)} to match ${String(pattern)}`,
         );
     }

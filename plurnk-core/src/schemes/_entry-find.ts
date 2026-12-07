@@ -327,7 +327,6 @@ const incompleteIndex = (
     extensions: {
         search,
         stage: "search-index",
-        recovery: "Wait for search indexing to complete before repeating the search.",
         retryable: true,
     },
 });
@@ -367,7 +366,6 @@ export default class EntryFind {
                 matches: [],
                 error: "find requires a target.",
                 extensions: {
-                    recovery: "Provide the find target.",
                     retryable: false,
                 },
             };
@@ -446,13 +444,6 @@ export default class EntryFind {
                 extensions: {
                     requestedChannel: fragment,
                     availableChannels,
-                    ...(availableChannels.length === 0
-                        ? {}
-                        : {
-                            recovery: `Use one of the available channels: ${availableChannels
-                                .map((candidate) => `#${candidate}`)
-                                .join(", ")}.`,
-                        }),
                     retryable: false,
                 },
             };
@@ -611,7 +602,6 @@ export default class EntryFind {
                     error: `The path glob '${scopePathname ?? ""}' is malformed.`,
                     extensions: {
                         target: scopePathname ?? "",
-                        recovery: "Correct the target glob.",
                         retryable: false,
                     },
                 };

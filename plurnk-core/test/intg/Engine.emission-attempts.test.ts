@@ -2169,7 +2169,7 @@ test("{§emission-admission} {§outside-text} structured wire toolCalls admit cl
                     accepted: 0,
                     parseErrors: [{
                         attempt: { text: "foreign_unknown_tool({})", verb: "plurnk" },
-                        message: "Unknown tool `foreign_unknown_tool`; call `mcp` with `{ server, tool, aside, arguments }`.",
+                        message: "Unknown wire tool `foreign_unknown_tool`; expected `mcp`.",
                         line: 1,
                         column: 0,
                         source: "parser",

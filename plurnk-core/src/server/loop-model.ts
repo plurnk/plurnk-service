@@ -28,9 +28,6 @@ export const resolveLoopRoute = (
         {
             selector,
             stage: "provider-selection",
-            recovery: exact
-                ? "Use a provider/model specification."
-                : "Select a declared alias or use a provider/model specification.",
             retryable: false,
         },
     ));

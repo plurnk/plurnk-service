@@ -107,7 +107,7 @@ export const registerSessionPromptHandler = (app: AgentApp, rt: AgentPeerRuntime
                         400,
                         `Invalid exterior actor '${formatted}'.`,
                     );
-                    throw new RequestError(-32602, `${problem.detail} (actor-invalid)`, { ...problem, problem });
+                    throw new RequestError(-32602, problem.detail, { ...problem, problem });
                 }
                 const subjectMatches = verifiedSubject !== null && actorsMatch(plurnkMeta.actor, verifiedSubject);
                 const delegatedAllowed = canDelegateActor && !isDefaultExteriorActor(parsedActor.id);
@@ -118,7 +118,7 @@ export const registerSessionPromptHandler = (app: AgentApp, rt: AgentPeerRuntime
                         403,
                         `Actor '${parsedActor.id}' does not match authenticated subject '${verifiedSubject ?? ""}'.`,
                     );
-                    throw new RequestError(-32000, `${problem.detail} (actor-not-authorized)`, {
+                    throw new RequestError(-32000, problem.detail, {
                         ...problem,
                         problem,
                     });
@@ -206,7 +206,7 @@ export const registerSessionPromptHandler = (app: AgentApp, rt: AgentPeerRuntime
                             403,
                             `Actor '${principalId}' is not authorized to invoke operator command '/${cmdName}'.`,
                         );
-                        throw new RequestError(-32000, `${problem.detail} (actor-not-authorized)`, {
+                        throw new RequestError(-32000, problem.detail, {
                             ...problem,
                             problem,
                         });
@@ -319,11 +319,8 @@ export const registerSessionPromptHandler = (app: AgentApp, rt: AgentPeerRuntime
             const mergedOpenPaths = [...(plurnkMeta.openPaths ?? []), ...promptOpenPaths];
             const rawText = joinPromptSegments(promptSegments);
             if (rawText.trim().length === 0 && attachments.length === 0 && mergedOpenPaths.length === 0) {
-                throw new RequestError(
-                    -32602,
-                    "Prompt must contain non-empty text. (user-message-text-required)",
-                    Problems.create("acp", "user-message-text-required", 400, "Prompt must contain non-empty text."),
-                );
+                const problem = Problems.create("acp", "user-message-text-required", 400, "Prompt must contain non-empty text.");
+                throw new RequestError(-32602, problem.detail, { ...problem, problem });
             }
             const text =
                 rawText.trim().length > 0

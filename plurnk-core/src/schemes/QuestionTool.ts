@@ -241,6 +241,7 @@ export default class QuestionTool extends BaseExecutor {
     }
 
     override async run({ body, signal, write, setState, interact }: ExecArgs): Promise<ExecResult> {
+        const workingForm = 'mcp({ server: "plurnk", tool: "question", aside: "...", arguments: { text: "..." } })';
         let parsed: unknown;
         try {
             parsed = JSON.parse(body);
@@ -250,9 +251,20 @@ export default class QuestionTool extends BaseExecutor {
                 "executor:question",
                 "invalid-body",
                 400,
-                "The question body is not valid JSON.",
+                "question arguments must be a JSON object.",
                 {},
-                { recovery: 'Pass `{"text":"...","options":["..."]}` or `{"text":"...","schema":{...}}`.', retryable: false },
+                { recovery: workingForm, retryable: false },
+            );
+        }
+        if (!isRecord(parsed)) {
+            setState("results", "errored");
+            return Results.failure(
+                "executor:question",
+                "invalid-body",
+                400,
+                "question arguments must be a JSON object.",
+                {},
+                { recovery: workingForm, retryable: false },
             );
         }
         const lowered = lowerQuestionInput(parsed);
@@ -262,9 +274,9 @@ export default class QuestionTool extends BaseExecutor {
                 "executor:question",
                 "invalid-body",
                 400,
-                "The question body must carry a non-empty message (and valid options or schema when supplied).",
+                "question requires non-empty `text` (and valid `options` or `schema` when supplied).",
                 {},
-                { recovery: 'Pass `{"text":"...","options":["..."]}` or `{"text":"...","schema":{...}}`.', retryable: false },
+                { recovery: workingForm, retryable: false },
             );
         }
         signal.throwIfAborted();

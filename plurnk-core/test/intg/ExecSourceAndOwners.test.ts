@@ -454,8 +454,7 @@ test("{§exec-target-routing} execution source eligibility and failures come fro
         const writeonly = await ctx.dispatch(ctx.root, "writeonly:///item");
         assert.equal(writeonly.status, 404);
         assert.equal(writeonly.problem?.type, "https://problems.plurnk.xyz/scheme/writeonly/entry-not-found");
-        // #425 F4 — the owning identity stays; the execution slot contract rides the recovery.
-        assert.equal(writeonly.problem?.recovery, "The target `writeonly:///item` names the program resource; the body is its arguments.");
+        assert.equal(writeonly.problem?.recovery, undefined);
 
         const unknown = await ctx.dispatch(ctx.root, "unknown:///item");
         assert.equal(unknown.status, 501);
@@ -464,9 +463,7 @@ test("{§exec-target-routing} execution source eligibility and failures come fro
         const absent = await ctx.dispatch(ctx.root, "absent:///item");
         assert.equal(absent.status, 404);
         assert.equal(absent.problem?.type, "https://problems.plurnk.xyz/scheme/absent/representation-not-found");
-        // The recovery states the slot contract and never guesses that the missing resource was an MCP expression.
-        assert.doesNotMatch(String(absent.problem?.recovery), /absent\.item\(/, "execution does not guess that a missing resource was intended as an MCP expression");
-        assert.equal(absent.problem?.recovery, "The target `absent:///item` names the program resource; the body is its arguments.");
+        assert.equal(absent.problem?.recovery, undefined, "execution passes through the owning READ refusal untouched");
 
         const failing = await ctx.dispatch(ctx.root, "failing:///item");
         assert.equal(failing.status, 409);
@@ -506,7 +503,7 @@ test("{§exec-target-routing} {§diagnostic-observation} a generated reference t
         const withBody = await ctx.dispatch(ctx.root, "plurnk:///tool.md", "git checkout -- src/_pytest/assertion/util.py");
         assert.equal(withBody.status, 400);
         assert.match(String(withBody.problem?.type), /\/target-is-documentation$/);
-        assert.equal(withBody.problem?.detail, "`plurnk:///tool.md` is reference documentation the harness generated, not a program; tool cannot run it.");
+        assert.equal(withBody.problem?.detail, "plurnk:///tool.md is generated reference documentation, not an executable tool program.");
         assert.equal(withBody.problem?.recovery, undefined, "the body is not presumed to be a command");
         const bodiless = await ctx.dispatch(ctx.root, "mcp:///tool.md");
         assert.equal(bodiless.status, 400);
@@ -568,11 +565,11 @@ test("{§exec-target-routing} an unusable scratch directory refuses the executio
         assert.match(String(refused.problem?.type), /\/scratch-unavailable$/u);
         assert.equal(
             refused.problem?.detail,
-            "Execution scratch storage is unavailable on this host, so the tool source `source:///script` cannot be realized.",
+            "Execution scratch storage is unavailable; tool source 'source:///script' cannot be realized.",
         );
         assert.equal(
             refused.problem?.recovery,
-            'Target a program file the executor can reach, or pass inline source via `mcp({ server: "plurnk", tool: "tool", aside: "...", arguments: { text: "..." } })`.',
+            'mcp({ server: "plurnk", tool: "tool", aside: "...", arguments: { text: "..." } })',
         );
         assert.equal(refused.problem?.scratch, undefined);
         assert.equal(refused.problem?.configuration, undefined);

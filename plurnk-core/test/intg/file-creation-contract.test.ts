@@ -1030,7 +1030,7 @@ const turnRows = async (program: string | ((root: string) => string)) => {
 
 // The recorded shapes (#853): `READ (changelog) <1,-1>` (pytest) and `READ (tests/forms_tests/) <0>`
 // (django) were answered "exists on disk but is not a member", steering the model to admit a directory.
-test("{§fs-namespace} {§diagnostic-observation}: a directory target says it is a directory; a READ or KILL carries the listing", async () => {
+test("{§fs-namespace} {§diagnostic-observation}: a directory target says it is a directory; a READ carries the listing", async () => {
     const [read, slashed, listing, member, kill, edit] = await turnRows([
         "await plurnk.read({\"path\":\"changelog\",\"range\":\"1,-1\"});",
         "await plurnk.read({\"path\":\"tests/forms_tests/\",\"range\":\"0\"}); // list directory structure",
@@ -1043,22 +1043,22 @@ test("{§fs-namespace} {§diagnostic-observation}: a directory target says it is
     assert.equal(read?.status, 404);
     assert.deepEqual([read?.problem?.type, read?.problem?.detail, read?.problem?.recovery], [
         "https://problems.plurnk.xyz/scheme/file/path-is-directory",
-        "'changelog' is a directory, not a file; read reads one file.",
-        "`mcp({ server: \"plurnk\", tool: \"find\", arguments: { path: \"changelog/\" } })` lists its files.",
+        "'changelog' is a directory.",
+        'mcp({ server: "plurnk", tool: "find", aside: "...", arguments: { path: "changelog/" } })',
     ]);
-    assert.equal(slashed?.problem?.detail, "'tests/forms_tests' is a directory, not a file; read reads one file."); // {§operation-results}
-    assert.equal(slashed?.problem?.recovery, "`mcp({ server: \"plurnk\", tool: \"find\", arguments: { path: \"tests/forms_tests/\" } })` lists its files."); // {§operation-results}
+    assert.equal(slashed?.problem?.detail, "'tests/forms_tests' is a directory."); // {§operation-results}
+    assert.equal(slashed?.problem?.recovery, 'mcp({ server: "plurnk", tool: "find", aside: "...", arguments: { path: "tests/forms_tests/" } })'); // {§operation-results}
     assert.equal(listing?.status, 200, "the named listing form works");
     assert.match(String(listing?.content), /changelog\/7122\.bugfix\.rst/u);
     assert.equal(member?.status, 200, "and the listed path reads");
     assert.deepEqual([kill?.status, kill?.problem?.detail, kill?.problem?.recovery], [
         404,
-        "'changelog' is a directory, not a file; kill removes one file.",
-        "`mcp({ server: \"plurnk\", tool: \"find\", arguments: { path: \"changelog/\" } })` lists its files.",
+        "'changelog' is a directory.",
+        undefined,
     ]);
     assert.deepEqual([edit?.status, edit?.problem?.detail, edit?.problem?.recovery], [
         403,
-        "'changelog' is a directory, not a file; edit writes one file.",
+        "'changelog' is a directory.",
         undefined,
     ]);
 });

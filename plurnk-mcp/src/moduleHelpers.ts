@@ -121,9 +121,6 @@ export const assertWorkspaceDefinitionPolicy = async (
                 server: alias,
                 type: definition.type,
                 allowedTransports: [...allowed],
-                recovery: allowed.length === 0
-                    ? "Ask the operator to configure this MCP server."
-                    : `Use an admitted transport (${allowed.join(", ")}).`,
                 retryable: false,
             },
         );
@@ -154,7 +151,6 @@ export const assertWorkspaceDefinitionPolicy = async (
                         {
                             server: alias,
                             url: candidateUrl,
-                            recovery: "Use an https:// URL.",
                             retryable: false,
                         },
                     );
@@ -180,7 +176,6 @@ export const assertWorkspaceDefinitionPolicy = async (
                     {
                         server: alias,
                         url: candidateUrl,
-                        recovery: policy.httpsOnly === true ? "Use a public https:// URL." : "Use a public http(s):// URL.",
                         retryable: false,
                     },
                 );

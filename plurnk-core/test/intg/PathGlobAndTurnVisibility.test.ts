@@ -717,10 +717,9 @@ test("{§turn-source-resources}: a scoped KILL cannot partially curate a program
     t.after(() => db.close());
     assert.equal(result.result.status, 200);
     const p2Text = userText(provider.received[2]);
-    const p2Notices = JSON.parse(p2Text.split("## Notices\n")[1] ?? "[]") as Array<{ message?: string }>;
-    assert.match(p2Notices[0]?.message ?? "", /422 kill \(log:\/\/\/1\/2\/2\/emission\):/u);
-    assert.match(p2Notices[0]?.message ?? "", /is an emission; curate it without a line scope/u);
-    assert.match(p2Notices[0]?.message ?? "", /mcp\(\{ server: "plurnk", tool: "kill", arguments: \{ path: "log:\/\/\/1\/2\/2\/emission" \} \}\) retires it\./u, "the recovery names the one form that retires it");
+    const p2Notices = JSON.parse(p2Text.split("## Notices\n")[1] ?? "[]") as Array<{ message?: string; directive?: string }>;
+    assert.match(p2Notices[0]?.message ?? "", /422 kill \(log:\/\/\/1\/2\/2\/emission\): An emission record cannot be line-trimmed\./u);
+    assert.equal(p2Notices[0]?.directive, 'mcp({ server: "plurnk", tool: "kill", aside: "...", arguments: { path: "log:///1/2/2/emission" } })', "the directive names the one form that retires it");
     assert.match(previous(provider.received[2]), /workspace:\/\/\/scope\.md/u);
     assert.match(previous(provider.received[3]), /workspace:\/\/\/scope\.md/u, "a partial sweep leaves the turn replay intact");
     assert.doesNotMatch(previous(provider.received[4]), /call_1_2_0/u, "the unscoped KILL retires the turn's replay");

@@ -2,6 +2,7 @@
 
 import { RequestError, methods, type SessionUpdate } from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import {
+    Problems,
     Validator,
     isRecord,
     parseExteriorActor,
@@ -11,6 +12,7 @@ import { buildAvailableCommands } from "./session-commands.ts";
 import {
     OWNER_ADDRESS,
     formatSessionId,
+    toRequestError,
     type AcpPeer,
     type BoundSession,
 } from "./sessions.ts";
@@ -89,10 +91,13 @@ export const handlePlurnkAction = async (
     const moduleActions = seam.listModuleActions?.() ?? [];
     const registered = moduleActions.find((a) => a.name === kind);
     if (!registered) {
-        throw new RequestError(
-            -32601,
-            `Action '${kind}' is not registered. Recovery: Use an action advertised by discover.`,
+        const problem = Problems.create(
+            "acp",
+            "unknown-action",
+            404,
+            `Unknown _plurnk/action kind '${kind}'.`,
         );
+        throw toRequestError({ problem });
     }
 
     const actionParams = (() => {

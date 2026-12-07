@@ -304,14 +304,8 @@ export default class ReadProjector {
                     requestedChannel: selected,
                     availableChannels,
                     ...(pointer !== null
-                        ? { stream, recovery: `read ${pointer} for the command's ${selected} stream.` }
-                        : availableChannels.length === 0
-                            ? {}
-                            : {
-                                recovery: `Use one of the available channels: ${availableChannels
-                                    .map((candidate) => `#${candidate}`)
-                                    .join(", ")}.`,
-                            }),
+                        ? { stream, recovery: `mcp({ server: "plurnk", tool: "read", aside: "...", arguments: { path: ${JSON.stringify(pointer)} } })` }
+                        : {}),
                     retryable: false,
                 },
             );
@@ -350,7 +344,6 @@ export default class ReadProjector {
                     {},
                     {
                         target,
-                        recovery: "Use numeric text coordinates.",
                         retryable: false,
                     },
                 );
@@ -380,7 +373,6 @@ export default class ReadProjector {
                     {},
                     {
                         target,
-                        recovery: `read ${target} again with numeric coordinates before reusing its anchors.`,
                         retryable: false,
                     },
                 );

@@ -39,7 +39,7 @@ export default class LogVisibility {
                 throw new TypeError("Each folded range must contain exactly two safe integer line coordinates.");
             }
             if (start < 1 || (end !== -1 && end < start)) {
-                throw new TypeError(`Folded range <${start},${end}> is invalid.`);
+                throw new TypeError(`Folded range "${start},${end}" is invalid.`);
             }
             return [start, end];
         });
@@ -67,17 +67,17 @@ export default class LogVisibility {
         content: string,
         publishedAnchors: readonly string[] = [],
     ): LogVisibilityScopeResolution {
-        // {§log-kill-scope} — every refusal ends in the forms that work on this row, never a rebuild of the
-        // written scope ({§diagnostic-observation}).
-        const retire = `mcp({ server: "plurnk", tool: "kill", arguments: { path: ${JSON.stringify(identity)} } }) with no range retires the whole row`;
-        const refuse = (detail: string, recovery = `Trim one line with range "L" or lines L through M with range "L,M"; ${retire}.`) =>
+        // {§log-kill-scope} — every refusal ends in the working form on this row, never a rebuild of the
+        // written range ({§diagnostic-observation}).
+        const workingForm = `mcp({ server: "plurnk", tool: "kill", aside: "...", arguments: { path: ${JSON.stringify(identity)}, range: "1,10" } })`;
+        const refuse = (detail: string, recovery = workingForm) =>
             ({ ok: false, status: 400, code: "curation-scope-invalid", detail, recovery }) as const;
         const total = TextCoordinates.lineCount(content);
         if (marker === null) {
             return { ok: true, range: total === 0 ? null : [1, -1] };
         }
         if (marker.marks.length !== 1 && marker.marks.length !== 2) {
-            return refuse(`Log-body scopes require one line or an inclusive two-line range; received ${marker.marks.length} coordinates.`);
+            return refuse(`Log-body ranges require one line or an inclusive two-line range; received ${marker.marks.length} coordinates.`);
         }
 
         let marks: readonly (number | string)[] = marker.marks;
@@ -104,25 +104,25 @@ export default class LogVisibility {
             marks = resolved;
         }
         if (!marks.every(isSafeInteger)) {
-            return refuse("Log-body line scopes require integer coordinates.");
+            return refuse("Log-body line ranges require integer coordinates.");
         }
         const first = marks[0];
         if (marks.length === 1) {
             if (first < 1) {
-                return refuse(`<${first}> is not a line of a log body; lines are numbered from 1.`);
+                return refuse(`Range "${first}" starts at ${first}; line numbers start at 1.`);
             }
             return { ok: true, range: first <= total ? [first, first] : null };
         }
 
         const rawEnd = marks[1];
-        const written = `<${first},${rawEnd}>`;
+        const written = `"${first},${rawEnd}"`;
         // {§slicer-text-algebra} — one rule with the file slicer: a range never starts at 0 and is
-        // never clamped; the refusal is its 416 in its words, naming the forms a log body takes.
-        if (first < 1) return { ...refuse(`Range ${written} starts at ${first}, which is not a line; lines are numbered from 1.`), status: 416, code: "range-not-satisfiable" };
+        // never clamped; the refusal is its 416 in its words.
+        if (first < 1) return { ...refuse(`Range ${written} starts at ${first}; line numbers start at 1.`), status: 416, code: "range-not-satisfiable" };
         if (rawEnd !== -1 && rawEnd < 1) {
-            return refuse(`Range ${written} ends at ${rawEnd}, which is not a line; a range ends at a line from 1, or at -1 for the last line.`);
+            return refuse(`Range ${written} ends at ${rawEnd} (must be >= 1 or -1).`);
         }
-        if (rawEnd !== -1 && rawEnd < first) return refuse(`Range ${written} runs backward; a range names its first line first.`);
+        if (rawEnd !== -1 && rawEnd < first) return refuse(`Range ${written} is inverted (${first} > ${rawEnd}).`);
         if (total === 0) return { ok: true, range: null };
         const start = first;
         const end = rawEnd === -1 ? total : Math.min(rawEnd, total);

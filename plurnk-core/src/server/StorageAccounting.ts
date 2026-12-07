@@ -377,7 +377,6 @@ const storageQuotaExceededProblem = (args: {
             percent: args.percent,
             ...(args.workspaceId === undefined ? {} : { workspaceId: args.workspaceId }),
             ...(args.operation === undefined ? {} : { operation: args.operation }),
-            recovery: "Inspect `storage:///` or `storage:///workspace`, remove or trim Extended Storage entries (`workspace:///`, `session://`), remove unused project files, or delete idle sessions.",
             retryable: false,
         },
         { title: "Storage Quota Exceeded" },

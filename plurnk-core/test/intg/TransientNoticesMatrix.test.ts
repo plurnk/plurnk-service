@@ -70,7 +70,8 @@ test("{§log-history-projection} {§tokenomics}: 100 missed log:/// kill 404s ad
                 level: "info",
                 kind: "open_messages_unresolved",
                 source: "engine:turn",
-                message: 'Only `note` performed; Open Messages remain unresolved (`mcp({ server: "plurnk", tool: "done", aside: "...", arguments: { text: "..." } })` resolves an Open Message).',
+                directive: 'mcp({ server: "plurnk", tool: "done", aside: "...", arguments: { text: "..." } })',
+                message: "Only `note` performed; Open Messages remain unresolved.",
             }],
             "all 100 miss notices vanish on T+2 after T+1 emission completes",
         );
@@ -138,14 +139,18 @@ test("{§log-history-projection} {§emission-history} {§tokenomics}: 100 succes
         const gauge4 = JSON.parse(packetSection(p4, "budget")) as { tokens: number; percent?: number; largest?: Array<{ path: string }> };
         assert.ok(gauge4.tokens > 0 && gauge4.tokens < p3Weight.tokens / 10, `100 kills collapsed O(N)->O(1): ${p3Weight.tokens} -> ${gauge4.tokens}`);
         assert.equal(gauge4.largest, undefined, "the single terse kill receipt stays well below outlier threshold");
-        const notices4 = JSON.parse(packetSection(p4, "notices")) as Array<{ level: string; kind: string; message?: string }>;
+        const notices4 = JSON.parse(packetSection(p4, "notices")) as Array<{ level: string; kind: string; message?: string; directive?: string }>;
         assert.equal(notices4.length, 1);
         assert.equal(notices4[0]?.level, "warn");
         assert.equal(notices4[0]?.kind, "log_curated");
-        assert.match(
-            notices4[0]?.message ?? "",
-            /^200 kill \(log:\/\/\/1\/\[2-3\]\/\*\): Retired 103 log entries, including open message message:\/\/alice\/00\. Re-read any still needed \(e\.g\. `mcp\(\{ server: "plurnk", tool: "read", aside: "\.\.\.", arguments: \{ path: "message:\/\/alice\/00", range: "1,-1" \} \}\)`\)\.$/u,
-            "retiring unanswered message://alice/00 surfaces a one-turn warn recovery notice without omitted-turn prefix",
+        assert.equal(
+            notices4[0]?.message,
+            "200 kill (log:///1/[2-3]/*): Retired 103 log entries, including open message message://alice/00.",
+            "retiring unanswered message://alice/00 surfaces a one-turn warn notice without omitted-turn prefix",
+        );
+        assert.equal(
+            notices4[0]?.directive,
+            'mcp({ server: "plurnk", tool: "read", aside: "...", arguments: { path: "message://alice/00", range: "1,-1" } })',
         );
     } finally {
         await db.close();
@@ -228,7 +233,8 @@ test("{§log-history-projection} {§operation-results}: 204 and 304 matrix separ
                 level: "info",
                 kind: "open_messages_unresolved",
                 source: "engine:turn",
-                message: 'Only `note` performed; Open Messages remain unresolved (`mcp({ server: "plurnk", tool: "done", aside: "...", arguments: { text: "..." } })` resolves an Open Message).',
+                directive: 'mcp({ server: "plurnk", tool: "done", aside: "...", arguments: { text: "..." } })',
+                message: "Only `note` performed; Open Messages remain unresolved.",
             }],
             "204/304 notices clear after one consumed packet while note-only turn reminds of Open Message",
         );
@@ -375,7 +381,8 @@ test("{§log-history-projection} {§operation-results}: >=400 matrix separates s
                 level: "info",
                 kind: "open_messages_unresolved",
                 source: "engine:turn",
-                message: 'Only `note` performed; Open Messages remain unresolved (`mcp({ server: "plurnk", tool: "done", aside: "...", arguments: { text: "..." } })` resolves an Open Message).',
+                directive: 'mcp({ server: "plurnk", tool: "done", aside: "...", arguments: { text: "..." } })',
+                message: "Only `note` performed; Open Messages remain unresolved.",
             }],
             "all pointers and inline notices expire after one turn",
         );
@@ -513,7 +520,8 @@ test("{§operation-results} {§log-history-projection}: loop_notices and notice_
                 level: "info",
                 kind: "open_messages_unresolved",
                 source: "engine:turn",
-                message: 'Only `note` performed; Open Messages remain unresolved (`mcp({ server: "plurnk", tool: "done", aside: "...", arguments: { text: "..." } })` resolves an Open Message).',
+                directive: 'mcp({ server: "plurnk", tool: "done", aside: "...", arguments: { text: "..." } })',
+                message: "Only `note` performed; Open Messages remain unresolved.",
             }],
             "both loop_notices and notice_log_cursor clear after resumed turn completes",
         );
@@ -671,13 +679,13 @@ test("{§log-history-projection} {§exec-stream} {§operation-results}: stateles
                 0,
                 "plurnk:/// 400 arguments-invalid refusal never enters ## Log or tool-error replay",
             );
-            const notices2 = JSON.parse(packetSection(p2, "notices")) as Array<{ kind: string; message?: string }>;
+            const notices2 = JSON.parse(packetSection(p2, "notices")) as Array<{ kind: string; message?: string; directive?: string }>;
             assert.equal(notices2.some((n) => /400 plurnk \(env\):/u.test(n.message ?? "")), false, "stream-linked invocation row does not duplicate the stream refusal notice");
             const refusal = notices2.find((n) => n.kind === "arguments-invalid");
             assert.ok(refusal, `expected arguments-invalid notice in ${JSON.stringify(notices2)}`);
             assert.match(refusal.message ?? "", /400 read \(exec:\/\/\/plurnk\/[0-9a-f]{8}\): env add arguments do not match their schema\./u);
             assert.match(refusal.message ?? "", /Instance does not have required property "value"\./u);
-            assert.match(refusal.message ?? "", /mcp\(\{ server: "plurnk", tool: "env", arguments: \{"alias":"CARGO_TARGET_DIR","value":"\/tmp\/shared"\} \}\)/u);
+            assert.equal(refusal.directive, 'mcp({ server: "plurnk", tool: "env", aside: "...", arguments: {"alias":"CARGO_TARGET_DIR","value":"/tmp/shared"} })');
 
             const p3 = await getPacket(db, turnIds[3]);
             assert.equal(packetSection(p3, "notices"), "");

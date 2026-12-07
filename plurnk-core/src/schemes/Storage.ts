@@ -121,9 +121,9 @@ export default class StorageScheme extends CoreSchemeAdapterBase implements Core
                 result: this.#failure(
                     400,
                     "coordinate-malformed",
-                    "Use storage:///, storage:///workspace, or storage:///sessions without an authority, port, or query.",
+                    "Expected storage:///, storage:///workspace, or storage:///sessions without an authority, port, or query.",
                     {
-                        recovery: 'mcp({ server: "plurnk", tool: "read", arguments: { path: "storage:///" } })',
+                        recovery: 'mcp({ server: "plurnk", tool: "read", aside: "...", arguments: { path: "storage:///" } })',
                         retryable: false,
                     },
                 ),
@@ -138,7 +138,6 @@ export default class StorageScheme extends CoreSchemeAdapterBase implements Core
                     `No storage resource exists at ${target.raw}.`,
                     {
                         target: target.raw,
-                        recovery: "Read storage:///, storage:///workspace, or storage:///sessions.",
                         retryable: false,
                     },
                 ),

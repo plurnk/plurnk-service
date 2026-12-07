@@ -290,7 +290,7 @@ test("{§execution-output-identity} creation and rename refuse a '.' or '..' seg
             "no refused creation made a workspace, and no refused rename changed the name");
         const refused = await daemon.createWorkspace({ name: "a/../b" }).catch((error: unknown) => error);
         assert.ok(refused instanceof OperationFailureError);
-        assert.equal(refused.result.problem?.recovery, "Provide a name with no '.' or '..' between its slashes; a dot within a segment is ordinary.");
+        assert.equal(refused.result.problem?.recovery, undefined);
         assert.equal(refused.result.problem?.segment, "..");
         assert.equal(refused.result.problem?.retryable, false);
     });
@@ -1256,7 +1256,7 @@ test("{§methods-workspace-create}: fresh named session — empty log, runLoop a
                     assert.equal(error.result.problem.type, "https://problems.plurnk.xyz/daemon/session/name-conflict");
                     assert.equal(error.result.problem.workspaceId, workspaceId);
                     assert.equal(error.result.problem.name, "Thread_2");
-                    assert.equal(error.result.problem.recovery, "Choose another session name."); // {§operation-results}
+                    assert.equal(error.result.problem.recovery, undefined); // {§operation-results}
                     return true;
                 },
             );
@@ -1354,7 +1354,7 @@ test("{§operation-results} workspace.create rejects non-absolute projectRoot", 
             const problem = rpcProblem(response);
             assert.equal(problem.type, "https://problems.plurnk.xyz/daemon/input/project-root-not-absolute");
             assert.equal(problem.value, "relative/path");
-            assert.equal(problem.recovery, "Provide an absolute project path."); // {§operation-results}
+            assert.equal(problem.recovery, undefined); // {§operation-results}
         } finally { ws.close(); }
     });
 });

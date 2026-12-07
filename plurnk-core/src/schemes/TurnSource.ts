@@ -54,7 +54,7 @@ export default class TurnSource extends CoreSchemeAdapterBase implements CoreRep
         if (loop !== null && this.#named(target)) return await this.#answer(target, Number(loop[1]), db, workspaceId);
         const coordinate = (this.#kind === "note" ? /^\/(\d+)\/(\d+)\/(\d+)\/?$/ : /^\/(\d+)\/(\d+)\/?$/).exec(pathname ?? "");
         if (!this.#named(target) || coordinate === null) return { result: this.#failure(
-            400, "coordinate-malformed", `Use ${this.#kind}://<session>/<loop>/<turn>${this.#kind === "note" ? "/<item>" : ""}, without userinfo, a port, or a query.`,
+            400, "coordinate-malformed", `Expected ${this.#kind}://<session>/<loop>/<turn>${this.#kind === "note" ? "/<item>" : ""}, without userinfo, a port, or a query.`,
         ) };
         const row = await db.turn_source_read.get<{ content: string | null }>({
             workspace_id: workspaceId, session_name: target.hostname,
@@ -93,7 +93,7 @@ export default class TurnSource extends CoreSchemeAdapterBase implements CoreRep
         if (mimetypes === undefined) throw new Error("TurnSource.find requires mimetypes.");
         const target = statement.target;
         const failed = (status: number, code: string, detail: string): FindResult => ({ ...this.#failure(status, code, detail), ...emptyFindFields() });
-        if (!this.#named(target)) return failed(400, "coordinate-malformed", `Use ${this.#kind}://<session>/ with loop/turn coordinates or a path pattern, without userinfo, a port, or a query.`);
+        if (!this.#named(target)) return failed(400, "coordinate-malformed", `Expected ${this.#kind}://<session>/ with loop/turn coordinates or a path pattern, without userinfo, a port, or a query.`);
         const pathname = target.pathname;
         const authorityScope = pathScope(target.hostname, false);
         // {§message-completion}: `ops://<session>/<loop>` is both a folder of that loop's emissions and the

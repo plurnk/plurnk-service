@@ -199,12 +199,12 @@ export default class Plurnk extends CoreSchemeAdapterBase {
         if (authority !== "") return Results.failure(
             `scheme:${this.#manifest.name}`, `${this.#manifest.name}-authority-unsupported`, 400,
             `A ${this.#manifest.name}:/// address takes no authority.`, {},
-            { recovery: `Use ${this.#manifest.name}:///path.`, retryable: false },
+            { recovery: `Use ${this.#manifest.name}:///<path>.`, retryable: false },
         );
         if (access === "write" && pathname === "") return Results.failure(
             `scheme:${this.#manifest.name}`, `${this.#manifest.name}-entity-not-editable`, 400,
             `A ${this.#manifest.name} entity is not an editable entry.`, {},
-            { recovery: `edit requires an entry path, such as ${this.#manifest.name}:///example.md.`, retryable: false },
+            { recovery: `mcp({ server: "plurnk", tool: "edit", aside: "...", arguments: { path: "${this.#manifest.name}:///<path>", text: "..." } })`, retryable: false },
         );
         if (access === "write" && this.#manifest.name === "plurnk" && Plurnk.#isSessionJsonPath(pathname)) {
             return Results.failure(
@@ -236,7 +236,7 @@ export default class Plurnk extends CoreSchemeAdapterBase {
                 400,
                 "edit requires at least one statement.",
                 { entryId: null, channel: null },
-                { recovery: "Add an edit statement or omit the operation.", retryable: false },
+                { retryable: false },
             );
         }
         const core = this.coreContext(ctx);
@@ -248,7 +248,7 @@ export default class Plurnk extends CoreSchemeAdapterBase {
                 400,
                 `edit requires a ${this.#manifest.name}:/// target.`,
                 { entryId: null, channel: null },
-                { recovery: `Provide the ${this.#manifest.name} target.`, retryable: false },
+                { retryable: false },
             );
         }
         const entryPath = Plurnk.#entryPath(statement.target);
@@ -272,7 +272,7 @@ export default class Plurnk extends CoreSchemeAdapterBase {
                 400,
                 `kill requires a ${this.#manifest.name} target.`,
                 {},
-                { recovery: `Provide the ${this.#manifest.name} target.`, retryable: false },
+                { retryable: false },
             );
         }
         const resolved = this.#entryAddress(authority, Plurnk.#entryPath(statement.target), "write");
@@ -288,7 +288,6 @@ export default class Plurnk extends CoreSchemeAdapterBase {
                 content: null, mimetype: null, results: [], itemsWeightTotal: 0, returnedItemsWeightTotal: 0,
                 matchingPathCount: 0, matchLocationCount: 0,
             }, {
-                recovery: `Provide the ${this.#manifest.name} target.`,
                 retryable: false,
             });
         }
@@ -297,7 +296,7 @@ export default class Plurnk extends CoreSchemeAdapterBase {
                 content: null, mimetype: null, results: [], itemsWeightTotal: 0, returnedItemsWeightTotal: 0,
                 matchingPathCount: 0, matchLocationCount: 0,
             }, {
-                recovery: `Use ${this.#manifest.name}:///path.`,
+                recovery: `Use ${this.#manifest.name}:///<path>.`,
                 retryable: false,
             });
         }
@@ -330,7 +329,7 @@ export default class Plurnk extends CoreSchemeAdapterBase {
                     400,
                     "read requires a target path.",
                     { content: null, mimetype: null, channel: null },
-                    { recovery: "Provide the entry target.", retryable: false },
+                    { retryable: false },
                 ),
             };
         }
@@ -343,7 +342,7 @@ export default class Plurnk extends CoreSchemeAdapterBase {
                     400,
                     "read requires a plurnk:/// target.",
                     { content: null, mimetype: null, channel: null },
-                    { recovery: "Provide the plurnk:/// target.", retryable: false },
+                    { retryable: false },
                 ),
             };
         }
@@ -355,7 +354,7 @@ export default class Plurnk extends CoreSchemeAdapterBase {
                     400,
                     "A plurnk:/// address takes no authority.",
                     { content: null, mimetype: null, channel: null },
-                    { recovery: "Use plurnk:///path.", retryable: false },
+                    { recovery: "Use plurnk:///<path>.", retryable: false },
                 ),
             };
         }

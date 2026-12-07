@@ -386,7 +386,7 @@ export default class McpExecutor extends BaseExecutor {
                 400,
                 "An MCP tool target is required.",
                 {
-                    recovery: `Select a target documented in mcp:///${runtime}.md.`,
+                    recovery: `mcp({ server: ${JSON.stringify(runtime)}, tool: "<tool>", aside: "...", arguments: {} })`,
                     retryable: false,
                 },
             );
@@ -395,17 +395,15 @@ export default class McpExecutor extends BaseExecutor {
             return fail(
                 "tool-not-enabled",
                 404,
-                "The MCP tool is not enabled.",
+                `MCP tool '${target}' is not enabled on '${runtime}'.`,
                 {
                     tool: target,
-                    recovery: `Select a target documented in mcp:///${runtime}.md.`,
                     retryable: false,
                 },
             );
         }
 
         const registered = this.#registry?.tools.find((candidate) => candidate.target === target);
-        const oneJsonObject = "Pass one JSON object in `arguments`.";
         const workingForm = (): string | null => registered === undefined
             ? null
             : ToolInputSchema.expression(runtime, registered.invocation, {
@@ -432,7 +430,7 @@ export default class McpExecutor extends BaseExecutor {
                         tool: target,
                         retryable: false,
                         diagnostic: ErrorDetail.preview(message(cause)),
-                        recovery: form === null ? oneJsonObject : `${oneJsonObject}\n${form}`,
+                        recovery: form ?? `mcp({ server: ${JSON.stringify(runtime)}, tool: ${JSON.stringify(target)}, aside: "...", arguments: {} })`,
                     },
                 );
             }
@@ -472,7 +470,6 @@ export default class McpExecutor extends BaseExecutor {
                         tool: target,
                         retryable: false,
                         ...(diagnostic.length === 0 ? {} : { diagnostic: ErrorDetail.preview(diagnostic) }),
-                        recovery: workingForm() ?? `mcp({ server: ${JSON.stringify(runtime)}, tool: ${JSON.stringify(target)}, arguments: {} })`,
                     },
                 );
             }

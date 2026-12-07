@@ -8,6 +8,7 @@ import {
     type PlurnkStatement,
     type ResourceSelection,
 } from "@plurnk/plurnk-contracts";
+import { workingCall } from "../ExpressionSerializer.ts";
 import {
     EDIT_ITEM_KEYS,
     EDIT_KEYS,
@@ -34,8 +35,8 @@ export const buildReadOrFind = (
     const defaultAside = ctx.defaultAside();
     const { tier } = ctx;
     const recovery = op === "read"
-        ? 'mcp({ server: "plurnk", tool: "read", arguments: { path: "path/to/file" } })'
-        : 'mcp({ server: "plurnk", tool: "find", arguments: { path: "**", pattern: "/needle/" } })';
+        ? workingCall(tier, "plurnk", "read", '{ path: "path/to/file" }')
+        : workingCall(tier, "plurnk", "find", '{ path: "**", pattern: "/needle/" }');
     if (args.length === 0 || (args.length === 1 && (args[0] === undefined || args[0] === null))) {
         if (op === "read") {
             throw new PlurnkParseError(pos.line, pos.column, "parser", "read requires a target.", "error", recovery);
@@ -202,7 +203,7 @@ export const buildEdit = (
     const pos = ctx.position();
     const defaultAside = ctx.defaultAside();
     const { tier } = ctx;
-    const recovery = 'mcp({ server: "plurnk", tool: "edit", arguments: { path: "path/to/file", range: "@a1b2c,@d3e4f", text: "..." } })';
+    const recovery = workingCall(tier, "plurnk", "edit", '{ path: "path/to/file", range: "@a1b2c,@d3e4f", text: "..." }');
     const first = args[0];
     if (typeof first === "string" && args.length >= 2) {
         const parsed = parsePath(tier === "model" ? withChannelFragment(first, undefined) : first, pos);
@@ -306,10 +307,10 @@ export const buildTransfer = (
     const pos = ctx.position();
     const defaultAside = ctx.defaultAside();
     const { tier } = ctx;
-    const recovery = `mcp({ server: "plurnk", tool: "${op}", arguments: { from: "source", to: "destination" } })`;
+    const recovery = workingCall(tier, "plurnk", op, '{ from: "source", to: "destination" }');
     if (typeof args[0] === "string" && typeof args[1] === "string") {
-        const source = parseSelectionInput(args[0], op, "from", pos);
-        const destination = parseSelectionInput(args[1], op, "to", pos);
+        const source = parseSelectionInput(args[0], op, "from", pos, tier === "model");
+        const destination = parseSelectionInput(args[1], op, "to", pos, tier === "model");
         return ctx.emitStatement({ op, aside: defaultAside, source, destination, position: pos });
     }
     const first = args[0];
@@ -351,7 +352,7 @@ export const buildTransfer = (
 export const buildKill = (ctx: LoweringContext, args: readonly unknown[]): KillStatement | KillStatement[] => {
     const pos = ctx.position();
     const { tier } = ctx;
-    const recovery = 'mcp({ server: "plurnk", tool: "kill", arguments: { path: "log:///1/1/1/read" } })';
+    const recovery = workingCall(tier, "plurnk", "kill", '{ path: "log:///1/1/1/read" }');
     const first = args[0];
     if (Array.isArray(first)) {
         if (first.length === 0) {

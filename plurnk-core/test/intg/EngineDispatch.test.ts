@@ -437,7 +437,7 @@ test("{§line-anchors} Engine.dispatch: an EDIT anchor in a column slot names th
         );
         assert.equal(
             invalid.problem?.recovery,
-            'Use `range: "@start,@end"` for an inclusive whole-line anchor range.',
+            'Use `@hash` from a current read or numeric `range: "start,end"`.',
         );
     } finally { await db.close(); }
 });

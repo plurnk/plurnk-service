@@ -654,7 +654,8 @@ test("{§log-history-projection} {§operation-results} 200 log:/// KILLs render 
                     level: "info",
                     kind: "open_messages_unresolved",
                     source: "engine:turn",
-                    message: 'Only `note` performed; Open Messages remain unresolved (`mcp({ server: "plurnk", tool: "done", aside: "...", arguments: { text: "..." } })` resolves an Open Message).',
+                    directive: 'mcp({ server: "plurnk", tool: "done", aside: "...", arguments: { text: "..." } })',
+                    message: "Only `note` performed; Open Messages remain unresolved.",
                 }],
             );
             const history = await db.test_log_entries_by_loop.all<{

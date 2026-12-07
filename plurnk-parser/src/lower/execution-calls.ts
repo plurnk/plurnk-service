@@ -5,7 +5,7 @@ import {
     type ExecStatement,
     type RuntimeTag,
 } from "@plurnk/plurnk-contracts";
-import { BUILTIN_STANDALONE_EXECUTORS } from "../ExpressionSerializer.ts";
+import { BUILTIN_STANDALONE_EXECUTORS, workingCall } from "../ExpressionSerializer.ts";
 import {
     BUILTIN_EXEC_KEYS,
     CALL_OPTIONS_KEYS,
@@ -72,7 +72,7 @@ export const buildPlurnkTool = (
             second,
             CALL_OPTIONS_KEYS,
             `plurnk.${toolName}`,
-            `mcp({ server: "plurnk", tool: ${JSON.stringify(toolName)}, arguments: { ... } })`,
+            workingCall(ctx.tier, "plurnk", toolName, "{}"),
             pos,
         );
     }
@@ -102,7 +102,7 @@ export const buildStandaloneExec = (
     const pos = ctx.position();
     const defaultAside = ctx.defaultAside();
     const isBuiltinExec = BUILTIN_STANDALONE_EXECUTORS.has(runtime);
-    const recovery = `mcp({ server: "plurnk", tool: "${runtime}", arguments: { text: "..." } })`;
+    const recovery = workingCall(ctx.tier, "plurnk", runtime, '{ text: "..." }');
     if (args.length === 0 || (args.length === 1 && (args[0] === undefined || args[0] === null || args[0] === ""))) {
         return ctx.emitStatement({
             runtime,
@@ -242,7 +242,7 @@ export const buildMcpCall = (
             "parser",
             `Invalid MCP runtime name ${JSON.stringify(rawServer)}.`,
             "error",
-            "Use a `plurnk` tool (`mcp:///plurnk.md`) or another MCP server (`mcp:///*.md`).",
+            workingCall(ctx.tier, "plurnk", "read", '{ path: "file.txt" }'),
         );
     }
     if (rawServer !== lowerServer && !ctx.executorSpellings.has(lowerServer)) {
@@ -252,7 +252,7 @@ export const buildMcpCall = (
             "parser",
             `Unknown runtime ${JSON.stringify(rawServer)}; runtime names are lowercase.`,
             "error",
-            `mcp({ server: ${JSON.stringify(lowerServer)}, tool: ${JSON.stringify(rawTool)}, arguments: {} })`,
+            workingCall(ctx.tier, lowerServer, rawTool, "{}"),
         );
     }
     const runtime = lowerServer;
@@ -264,7 +264,7 @@ export const buildMcpCall = (
             second,
             CALL_OPTIONS_KEYS,
             `${runtime}.${rawTool}`,
-            `mcp({ server: ${JSON.stringify(runtime)}, tool: ${JSON.stringify(rawTool)}, arguments: { ... } })`,
+            workingCall(ctx.tier, runtime, rawTool, "{}"),
             pos,
         );
     }

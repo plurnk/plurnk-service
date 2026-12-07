@@ -251,7 +251,6 @@ test("{§proposal} applyResolution preserves an accepted scheme's failed result 
         status: 409,
         detail: "edit collided with the current resource state.",
         target: "notes.md",
-        recovery: "read the target again before selecting current coordinates.",
         retryable: false,
         instance: "log:///2/3/4/edit",
     });

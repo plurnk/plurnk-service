@@ -34,7 +34,7 @@ export default class SessionControlAddress {
                 {},
                 {
                     operation,
-                    recovery: "Provide one session authority and remove every other URI component.",
+                    recovery: "Use session://<name>.",
                     retryable: false,
                 },
             ),

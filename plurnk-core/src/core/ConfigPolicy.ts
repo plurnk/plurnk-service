@@ -43,7 +43,7 @@ export type ConfigEditDecision =
             | "config-secret-service-only"
             | "config-scope-unsupported";
         readonly detail: string;
-        readonly recovery: string;
+        readonly recovery?: string;
         readonly extensions?: Readonly<Record<string, unknown>>;
     };
 
@@ -408,7 +408,7 @@ export default class ConfigPolicy {
         const decision = ConfigPolicy.checkEditable(key, scope, hostEnv, options);
         if (!decision.ok) {
             throw failConfig(decision.status, decision.code, decision.detail, {
-                recovery: decision.recovery,
+                ...(decision.recovery === undefined ? {} : { recovery: decision.recovery }),
                 ...decision.extensions,
             });
         }
@@ -423,7 +423,7 @@ export default class ConfigPolicy {
         const base = ConfigPolicy.#checkBaseEditable(key, "session", hostEnv, options);
         if (!base.ok) {
             throw failConfig(base.status, base.code, base.detail, {
-                recovery: base.recovery,
+                ...(base.recovery === undefined ? {} : { recovery: base.recovery }),
                 ...base.extensions,
             });
         }
@@ -431,7 +431,7 @@ export default class ConfigPolicy {
         if (sessionKey === null) {
             const refused = ConfigPolicy.#sessionScopeUnsupported(key);
             throw failConfig(refused.status, refused.code, refused.detail, {
-                recovery: refused.recovery,
+                ...(refused.recovery === undefined ? {} : { recovery: refused.recovery }),
                 ...refused.extensions,
             });
         }
@@ -445,7 +445,7 @@ export default class ConfigPolicy {
                 400,
                 "config-value-invalid",
                 `PLURNK_SERVICE_PROPOSALS must be one of ${PROPOSAL_POLICIES.join(", ")}; got ${JSON.stringify(value)}.`,
-                { key: "PLURNK_SERVICE_PROPOSALS", allowedValues: [...PROPOSAL_POLICIES], recovery: `Use one of ${PROPOSAL_POLICIES.join(", ")}.` },
+                { key: "PLURNK_SERVICE_PROPOSALS", allowedValues: [...PROPOSAL_POLICIES] },
             );
         }
         return policy;
@@ -455,23 +455,14 @@ export default class ConfigPolicy {
     // refused immediately rather than deferred to the next turn.
     static validateValue(key: string, value: unknown): string {
         if (typeof value !== "string") {
-            throw failConfig(400, "config-value-invalid", `${key} value must be a string.`, {
-                key,
-                recovery: "Provide a string value.",
-            });
+            throw failConfig(400, "config-value-invalid", `${key} value must be a string.`, { key });
         }
         if (value.includes("\0") || !value.isWellFormed()) {
-            throw failConfig(400, "config-value-invalid", `${key} contains invalid control or unpaired surrogate characters.`, {
-                key,
-                recovery: "Provide a well-formed UTF-8 string without NUL bytes.",
-            });
+            throw failConfig(400, "config-value-invalid", `${key} contains invalid control or unpaired surrogate characters.`, { key });
         }
         if (BOOLEAN_FLAG_KEYS.has(key)) {
             if (value !== "0" && value !== "1") {
-                throw failConfig(400, "config-value-invalid", `${key} must be '0' or '1'; got ${JSON.stringify(value)}.`, {
-                    key,
-                    recovery: "Use '1' to enable or '0' to disable.",
-                });
+                throw failConfig(400, "config-value-invalid", `${key} must be '0' or '1'; got ${JSON.stringify(value)}.`, { key });
             }
             return value;
         }
@@ -481,7 +472,7 @@ export default class ConfigPolicy {
                     400,
                     "config-value-invalid",
                     `${key} must be one of ${FILE_CREATE_SCOPES.join(", ")}; got ${JSON.stringify(value)}.`,
-                    { key, allowedValues: [...FILE_CREATE_SCOPES], recovery: `Use one of ${FILE_CREATE_SCOPES.join(", ")}.` },
+                    { key, allowedValues: [...FILE_CREATE_SCOPES] },
                 );
             }
             return value;
@@ -495,7 +486,7 @@ export default class ConfigPolicy {
                     400,
                     "config-value-invalid",
                     `${key} must be one of ${EFFORTS.join(", ")}; got ${JSON.stringify(value)}.`,
-                    { key, allowedValues: [...EFFORTS], recovery: `Use one of ${EFFORTS.join(", ")}.` },
+                    { key, allowedValues: [...EFFORTS] },
                 );
             }
             return value;
@@ -506,7 +497,7 @@ export default class ConfigPolicy {
                     400,
                     "config-value-invalid",
                     `${key} must be one of ${EMISSION_HISTORY_MODES.join(", ")}; got ${JSON.stringify(value)}.`,
-                    { key, allowedValues: [...EMISSION_HISTORY_MODES], recovery: `Use one of ${EMISSION_HISTORY_MODES.join(", ")}.` },
+                    { key, allowedValues: [...EMISSION_HISTORY_MODES] },
                 );
             }
             return value;
@@ -514,30 +505,21 @@ export default class ConfigPolicy {
         if (INTEGER_MIN_MINUS_ONE_KEYS.has(key)) {
             const parsed = parseStrictInteger(value);
             if (parsed === null || parsed < -1) {
-                throw failConfig(400, "config-value-invalid", `${key} must be an integer >= -1; got ${JSON.stringify(value)}.`, {
-                    key,
-                    recovery: "Use -1 for unlimited or a non-negative integer.",
-                });
+                throw failConfig(400, "config-value-invalid", `${key} must be an integer >= -1; got ${JSON.stringify(value)}.`, { key });
             }
             return String(parsed);
         }
         if (INTEGER_MIN_ZERO_KEYS.has(key)) {
             const parsed = parseStrictInteger(value);
             if (parsed === null || parsed < 0) {
-                throw failConfig(400, "config-value-invalid", `${key} must be a non-negative integer; got ${JSON.stringify(value)}.`, {
-                    key,
-                    recovery: "Use a non-negative integer.",
-                });
+                throw failConfig(400, "config-value-invalid", `${key} must be a non-negative integer; got ${JSON.stringify(value)}.`, { key });
             }
             return String(parsed);
         }
         if (INTEGER_MIN_ONE_KEYS.has(key)) {
             const parsed = parseStrictInteger(value);
             if (parsed === null || parsed < 1) {
-                throw failConfig(400, "config-value-invalid", `${key} must be a positive integer; got ${JSON.stringify(value)}.`, {
-                    key,
-                    recovery: "Use a positive integer.",
-                });
+                throw failConfig(400, "config-value-invalid", `${key} must be a positive integer; got ${JSON.stringify(value)}.`, { key });
             }
             return String(parsed);
         }
@@ -549,7 +531,7 @@ export default class ConfigPolicy {
                     400,
                     "config-value-invalid",
                     `${key} must be empty or a positive finite number of milliseconds; got ${JSON.stringify(value)}.`,
-                    { key, recovery: "Use an empty string for no deadline, or a positive millisecond timeout." },
+                    { key },
                 );
             }
             return value;
@@ -563,20 +545,14 @@ export default class ConfigPolicy {
         ) {
             const parsed = parseStrictInteger(value);
             if (parsed === null || (parsed !== -1 && parsed < 1)) {
-                throw failConfig(400, "config-value-invalid", `${key} must be -1 or a positive integer byte count; got ${JSON.stringify(value)}.`, {
-                    key,
-                    recovery: "Use -1 for unlimited or a positive byte ceiling.",
-                });
+                throw failConfig(400, "config-value-invalid", `${key} must be -1 or a positive integer byte count; got ${JSON.stringify(value)}.`, { key });
             }
             return String(parsed);
         }
         if (key === "PLURNK_SERVICE_HOST_EFFECT_BURST_MAX") {
             const parsed = parseStrictInteger(value);
             if (parsed === null || (parsed !== -1 && parsed < 1)) {
-                throw failConfig(400, "config-value-invalid", `${key} must be -1 or a positive integer; got ${JSON.stringify(value)}.`, {
-                    key,
-                    recovery: "Use -1 to disable or a positive integer burst limit.",
-                });
+                throw failConfig(400, "config-value-invalid", `${key} must be -1 or a positive integer; got ${JSON.stringify(value)}.`, { key });
             }
             return String(parsed);
         }
@@ -586,7 +562,7 @@ export default class ConfigPolicy {
                     400,
                     "config-value-invalid",
                     `${key} must be a percentage between 0% and 100%; got ${JSON.stringify(value)}.`,
-                    { key, recovery: "Use a percentage such as '80%'." },
+                    { key },
                 );
             }
             return value;
@@ -598,7 +574,7 @@ export default class ConfigPolicy {
                     400,
                     "config-value-invalid",
                     `${key} must be an integer between 1 and 366; got ${JSON.stringify(value)}.`,
-                    { key, recovery: "Use a calendar day count between 1 and 366, such as '30'." },
+                    { key },
                 );
             }
             return String(parsed);

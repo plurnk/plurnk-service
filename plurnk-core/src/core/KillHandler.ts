@@ -77,7 +77,7 @@ export default class KillHandler {
         const binding = await ResourceBindings.resolve(path, ctx);
         const manifest = binding?.manifest;
         if ((binding !== undefined || schemeName === "session") && schemeName !== "http" && schemeName !== "https" && schemeName !== "ws" && schemeName !== "wss") {
-            const recovery = `mcp({ server: "plurnk", tool: "kill", arguments: { path: ${JSON.stringify(path.raw)} } })`;
+            const recovery = `mcp({ server: "plurnk", tool: "kill", aside: "...", arguments: { path: ${JSON.stringify(path.raw)} } })`;
             if (statement.headers !== null) {
                 return this.#failure("headers-unsupported", 400, `kill on '${schemeName}' does not accept headers.`, {}, { scheme: schemeName, operation: "kill", recovery, retryable: false });
             }

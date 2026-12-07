@@ -133,7 +133,6 @@ export default class DispatchAdmission {
                 {
                     target: statement.target?.raw ?? String(target),
                     stage: "dispatch",
-                    recovery: "Name a message address or a recipient that implements send.",
                     retryable: false,
                 },
             );
@@ -152,7 +151,7 @@ export default class DispatchAdmission {
                     writer: origin,
                     scheme: target,
                     allowedWriters: [...(manifest?.writableBy ?? [])],
-                    recovery: "Turn-source schemes are immutable; mcp({ server: \"plurnk\", tool: \"kill\", arguments: { path: \"log:///<loop>/<turn>/<sequence>\" } }) retires an active log entry.",
+                    recovery: 'mcp({ server: "plurnk", tool: "kill", aside: "...", arguments: { path: "log:///<loop>/<turn>/<seq>" } })',
                     retryable: false,
                 },
             );
@@ -205,7 +204,6 @@ export default class DispatchAdmission {
                     {
                         target: target?.raw ?? schemeName,
                         stage: "dispatch",
-                        recovery: "Name a message address or a recipient that implements send.",
                         retryable: false,
                     },
                 );
@@ -283,7 +281,6 @@ export default class DispatchAdmission {
                                 {},
                                 {
                                     toolName,
-                                    recovery: SessionOwners.UNATTENDED_RECOVERY,
                                     retryable: false,
                                 },
                             );

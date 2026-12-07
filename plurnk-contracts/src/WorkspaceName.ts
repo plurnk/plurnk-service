@@ -13,20 +13,22 @@ export type WorkspaceNameValidation =
           readonly ok: false;
           readonly reason: WorkspaceNameFailureReason;
           readonly detail: string;
-          readonly recovery: string;
+          readonly recovery?: string;
           readonly segment?: "." | "..";
       };
 
 export class WorkspaceNameError extends Error {
     readonly reason: WorkspaceNameFailureReason;
-    readonly recovery: string;
+    readonly recovery?: string;
     readonly segment?: "." | "..";
 
     constructor(issue: Extract<WorkspaceNameValidation, { readonly ok: false }>) {
         super(issue.detail);
         this.name = "WorkspaceNameError";
         this.reason = issue.reason;
-        this.recovery = issue.recovery;
+        if (issue.recovery !== undefined) {
+            this.recovery = issue.recovery;
+        }
         if (issue.segment !== undefined) {
             this.segment = issue.segment;
         }
@@ -39,7 +41,6 @@ export const validateWorkspaceName = (value: unknown, field = "name"): Workspace
             ok: false,
             reason: "empty",
             detail: `${field} is not a non-empty string.`,
-            recovery: `Provide a non-empty ${field}.`,
         };
     }
     if (/^[0-9]+$/u.test(value)) {
@@ -47,7 +48,6 @@ export const validateWorkspaceName = (value: unknown, field = "name"): Workspace
             ok: false,
             reason: "digits-only",
             detail: `${field} consists only of ASCII decimal digits, reserved for workspace IDs.`,
-            recovery: `Provide a ${field} containing a non-digit character.`,
         };
     }
     if (!value.isWellFormed()) {
@@ -55,7 +55,6 @@ export const validateWorkspaceName = (value: unknown, field = "name"): Workspace
             ok: false,
             reason: "ill-formed-unicode",
             detail: `${field} is not well-formed Unicode: it holds an unpaired surrogate.`,
-            recovery: `Provide a ${field} of well-formed Unicode.`,
         };
     }
     const segment = value.split("/").find((part): part is "." | ".." => part === "." || part === "..");
@@ -64,7 +63,6 @@ export const validateWorkspaceName = (value: unknown, field = "name"): Workspace
             ok: false,
             reason: "dot-segment",
             detail: `${field} '${value}' has the path segment '${segment}'.`,
-            recovery: `Provide a ${field} with no '.' or '..' between its slashes; a dot within a segment is ordinary.`,
             segment,
         };
     }

@@ -66,9 +66,12 @@ export default class Problems {
         if (!CODE.test(code)) {
             throw new Error(`problem code must be a lowercase kebab-case identifier; got ${JSON.stringify(code)}`);
         }
+        const definedExtensions = Object.fromEntries(
+            Object.entries(extensions).filter(([, value]) => value !== undefined),
+        );
         const title = options.title ?? code.charAt(0).toUpperCase() + code.slice(1).replaceAll("-", " ");
         return Validator.assertProblemDetails({
-            ...extensions,
+            ...definedExtensions,
             type: `${TYPE_ROOT}/${owner.replaceAll(":", "/")}/${code}`,
             title,
             status,

@@ -14,6 +14,7 @@ import {
     type SendStatement,
     type WorkStatement,
 } from "@plurnk/plurnk-contracts";
+import { workingCall } from "../ExpressionSerializer.ts";
 import {
     COMMENTARY_ASIDE_KEYS,
     CONCLUSION_KEYS,
@@ -50,7 +51,7 @@ export const buildNote = (ctx: LoweringContext, args: readonly unknown[]): NoteS
         return ctx.emitStatement({ op: "note", aside: defaultAside, target: null, lineMarker: null, body: first, position: pos });
     }
     if (isRecord(first)) {
-        const recovery = 'mcp({ server: "plurnk", tool: "note", arguments: { text: "..." } })';
+        const recovery = workingCall(ctx.tier, "plurnk", "note", '{ text: "..." }');
         const unwrapped: Record<string, unknown> = { ...first };
         for (const wrapperKey of ["params", "parameters", "arguments", "input", "options", "properties"]) {
             if (isRecord(unwrapped[wrapperKey])) {
@@ -142,7 +143,7 @@ export const buildDelegation = (
 ): WorkStatement | ForkStatement | BareStatement => {
     const pos = ctx.position();
     const defaultAside = ctx.defaultAside();
-    const recovery = `mcp({ server: "plurnk", tool: "${op}", arguments: { text: "..." } })`;
+    const recovery = workingCall(ctx.tier, "plurnk", op, '{ text: "..." }');
     const allowedKeys = op === "bare" ? DELEGATION_KEYS : op === "fork" ? FORK_DELEGATION_KEYS : SPAWN_DELEGATION_KEYS;
     if (typeof args[0] === "string" && typeof args[1] === "string") {
         const target = op === "bare" ? null : parsePath(args[0], pos);
@@ -244,7 +245,7 @@ const isMessageReplyScheme = (scheme: string): boolean =>
 export const buildSend = (ctx: LoweringContext, args: readonly unknown[]): SendStatement | SendStatement[] => {
     const pos = ctx.position();
     const defaultAside = ctx.defaultAside();
-    const recovery = 'mcp({ server: "plurnk", tool: "send", arguments: { target: "session://name", text: "..." } })';
+    const recovery = workingCall(ctx.tier, "plurnk", "send", '{ target: "session://name", text: "..." }');
     if (args.length === 0 || (args.length === 1 && (args[0] === undefined || args[0] === null || args[0] === ""))) {
         return ctx.emitStatement({ op: "send", aside: defaultAside, target: null, lineMarker: null, headers: null, attachments: null, body: null, position: pos });
     }
@@ -355,7 +356,7 @@ export const buildConclusion = (
 ): DoneStatement | FailStatement | Array<DoneStatement | FailStatement> => {
     const pos = ctx.position();
     const defaultAside = ctx.defaultAside();
-    const recovery = `mcp({ server: "plurnk", tool: "${op}", arguments: { text: "..." } })`;
+    const recovery = workingCall(ctx.tier, "plurnk", op, '{ text: "..." }');
     if (args.length === 0) {
         return ctx.emitStatement({ op, aside: defaultAside, target: null, lineMarker: null, attachments: null, body: null, position: pos });
     }
@@ -425,7 +426,7 @@ export const buildConclusion = (
 export const buildWait = (ctx: LoweringContext, args: readonly unknown[]): DispositionStatement => {
     const pos = ctx.position();
     const defaultAside = ctx.defaultAside();
-    const recovery = 'mcp({ server: "plurnk", tool: "wait", arguments: { seconds: 30 } })';
+    const recovery = workingCall(ctx.tier, "plurnk", "wait", '{ seconds: 30 }');
     if (args.length === 0 || (args.length === 1 && (args[0] === undefined || args[0] === null || args[0] === ""))) {
         return ctx.emitStatement({ op: "wait", aside: defaultAside, target: null, lineMarker: null, seconds: null, body: null, position: pos });
     }

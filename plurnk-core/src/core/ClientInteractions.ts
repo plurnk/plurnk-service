@@ -70,7 +70,6 @@ const pendingFailure = (interactionId: number): OperationFailureError =>
         {
             interactionId,
             stage: "interaction-resolution",
-            recovery: "Refresh pending interactions before resolving one.",
             retryable: false,
         },
     ));
@@ -86,7 +85,6 @@ const unsupportedInteraction = (loopId: number, toolName: string): OperationFail
             loopId,
             toolName,
             stage: "interaction-request",
-            recovery: SessionOwners.UNATTENDED_RECOVERY,
             retryable: false,
         },
     ));

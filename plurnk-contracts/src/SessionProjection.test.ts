@@ -137,11 +137,27 @@ test("{§client-session-status} {§client-diagnostics} projects session clock/ph
     const summary = formatProblemSummary({
         title: "Range not satisfiable",
         detail: "Range \"0,10\" starts at 0.",
-        recovery: "\"1,10\" selects lines 1 through 10.",
+        diagnostic: "line 0 is invalid",
+        recovery: "range: \"1,10\"",
     });
     assert.equal(
         summary,
-        "Range not satisfiable: Range \"0,10\" starts at 0.\nRecovery: \"1,10\" selects lines 1 through 10.",
+        "Range \"0,10\" starts at 0.\nline 0 is invalid\nRecovery: range: \"1,10\"",
+    );
+    assert.equal(
+        formatProblemSummary({
+            title: "Range not satisfiable",
+            detail: "Range \"0,10\" starts at 0.",
+            diagnostic: "starts at 0",
+        }),
+        "Range \"0,10\" starts at 0.",
+    );
+    assert.equal(
+        formatProblemSummary({
+            title: "Internal server error",
+            detail: "",
+        }),
+        "Internal server error",
     );
 
     const curated = summarizeOperation({

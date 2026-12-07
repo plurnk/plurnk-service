@@ -712,7 +712,6 @@ export default class Functionality {
             family,
             key: cause.key,
             retryable: false,
-            recovery: "Correct the named configuration input. Other capabilities remain available.",
         }), { cause });
     }
 
@@ -731,11 +730,11 @@ export default class Functionality {
         adapter: HostFunctionalityAdapter,
     ): string | null {
         if (verb === "list") {
-            return `mcp({ server: "plurnk", tool: ${JSON.stringify(family)}, arguments: {} })`;
+            return `mcp({ server: "plurnk", tool: ${JSON.stringify(family)}, aside: "...", arguments: {} })`;
         }
         if (verb === "discover") {
             const primaryInput = adapter.discovery?.inputs[0] ?? "query";
-            return `mcp({ server: "plurnk", tool: ${JSON.stringify(family)}, arguments: ${JSON.stringify({ discover: `<${primaryInput}>` })} })`;
+            return `mcp({ server: "plurnk", tool: ${JSON.stringify(family)}, aside: "...", arguments: ${JSON.stringify({ discover: `<${primaryInput}>` })} })`;
         }
         if ((verb === "add" || verb === "replace") && adapter.example !== undefined) {
             const exampleObj: Record<string, unknown> = {};
@@ -746,19 +745,19 @@ export default class Functionality {
                     exampleObj[k] = v;
                 }
             }
-            return `mcp({ server: "plurnk", tool: ${JSON.stringify(family)}, arguments: ${JSON.stringify(exampleObj)} })`;
+            return `mcp({ server: "plurnk", tool: ${JSON.stringify(family)}, aside: "...", arguments: ${JSON.stringify(exampleObj)} })`;
         }
         if (verb === "enable" || verb === "disable") {
             const selector = family === "members"
                 ? { path: "<glob>", enabled: verb === "enable" }
                 : { alias: "<alias>", enabled: verb === "enable" };
-            return `mcp({ server: "plurnk", tool: ${JSON.stringify(family)}, arguments: ${JSON.stringify(selector)} })`;
+            return `mcp({ server: "plurnk", tool: ${JSON.stringify(family)}, aside: "...", arguments: ${JSON.stringify(selector)} })`;
         }
         if (verb === "remove") {
             const selector = family === "members"
                 ? { path: "<glob>", remove: true }
                 : { alias: "<alias>", remove: true };
-            return `mcp({ server: "plurnk", tool: ${JSON.stringify(family)}, arguments: ${JSON.stringify(selector)} })`;
+            return `mcp({ server: "plurnk", tool: ${JSON.stringify(family)}, aside: "...", arguments: ${JSON.stringify(selector)} })`;
         }
         return null;
     }
@@ -787,7 +786,6 @@ export default class Functionality {
             if (!validation.valid) {
                 throw failure(family, "arguments-invalid", 400, `${family} ${verb} arguments do not match their schema.`, {
                     errors: validation.errors,
-                    recovery: `Conform the ${verb} arguments to the ${family} ${verb} input schema.`,
                     retryable: false,
                 });
             }
@@ -805,11 +803,10 @@ export default class Functionality {
         if (schema === undefined) throw new Error(`Functionality family '${family}' serves no ${verb}.`);
         const validation = Validator.validateJsonSchemaInstance(schema, params);
         if (!validation.valid) {
-            const recovery = (caller === "operation" ? Functionality.#operationWorkingForm(family, verb, adapter) : null)
-                ?? `Conform the ${verb} arguments to the ${family} ${verb} input schema.`;
+            const recovery = caller === "operation" ? Functionality.#operationWorkingForm(family, verb, adapter) : null;
             throw failure(family, "arguments-invalid", 400, `${family} ${verb} arguments do not match their schema.`, {
                 errors: validation.errors,
-                recovery,
+                ...(recovery === null ? {} : { recovery }),
                 retryable: false,
             });
         }
@@ -1037,7 +1034,7 @@ export default class Functionality {
         signal.throwIfAborted();
         const key = this.#key(identity.workspaceId, adapter.family);
         const family = this.#families.get(key);
-        if (family === undefined) throw failure(adapter.family, "workspace-not-resident", 409, `Workspace ${identity.workspaceId} has no resident ${adapter.family} Functionality.`, { recovery: "Retry through a workspace operation, then retry.", retryable: false });
+        if (family === undefined) throw failure(adapter.family, "workspace-not-resident", 409, `Workspace ${identity.workspaceId} has no resident ${adapter.family} Functionality.`, { retryable: false });
         const effective = await this.#effective(adapter, identity, family.state);
         const transition = await FunctionalityState.transition(adapter, verb, input, identity, caller, family.state, effective);
         const nextState: FamilyState = { version: STATE_VERSION, definitions: transition.definitions };

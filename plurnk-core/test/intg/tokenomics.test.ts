@@ -839,7 +839,8 @@ test("{§tokenomics}: calibrated on prose, unmeasured dense code is budgeted 1:1
                 level: "warn",
                 kind: "budget_exceeded",
                 source: "engine:capacity",
-                message: 'Context exceeds budget; new `read` and `find` bodies fail `413` until `log:///` items are retired with `mcp({ server: "plurnk", tool: "kill", aside: "...", arguments: { path: "log:///..." } })` or moved.',
+                directive: 'mcp({ server: "plurnk", tool: "kill", aside: "...", arguments: { path: "log:///..." } })',
+                message: "Context exceeds budget; new `read` and `find` bodies fail `413` until `log:///` items are retired or moved.",
             },
             "{§tokenomics}: the over-budget notice rides ## Notices on the request that fits",
         );
@@ -1753,7 +1754,8 @@ test("{§tokenomics} {§log-history-projection} {§operation-results}: unanswere
                 level: "warn",
                 kind: "log_curated",
                 source: "engine:log",
-                message: '200 kill (log:///2/*/1/send): Retired 1 log entry, including open message message://alice/01. Re-read any still needed (e.g. `mcp({ server: "plurnk", tool: "read", aside: "...", arguments: { path: "message://alice/01", range: "1,-1" } })`).',
+                directive: 'mcp({ server: "plurnk", tool: "read", aside: "...", arguments: { path: "message://alice/01", range: "1,-1" } })',
+                message: "200 kill (log:///2/*/1/send): Retired 1 log entry, including open message message://alice/01.",
             }],
             "explicit kill on an unanswered arrival row warns once with exact recovery call",
         );

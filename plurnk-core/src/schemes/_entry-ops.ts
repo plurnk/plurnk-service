@@ -85,9 +85,6 @@ export default class EntryOps {
             extensions: {
                 requestedChannel,
                 availableChannels,
-                ...(availableChannels.length === 0
-                    ? {}
-                    : { recovery: `Use one of the available channels: ${availableChannels.map((channel) => `#${channel}`).join(", ")}.` }),
                 retryable: false,
             },
         };
@@ -116,7 +113,6 @@ export default class EntryOps {
                 "edit requires at least one statement.",
                 { entryId: null, channel: null },
                 {
-                    recovery: "Provide an edit statement.",
                     retryable: false,
                 },
             );
@@ -128,7 +124,6 @@ export default class EntryOps {
                 "edit requires a target path.",
                 { entryId: null, channel: null },
                 {
-                    recovery: "Provide the entry target.",
                     retryable: false,
                 },
             );
@@ -165,7 +160,6 @@ export default class EntryOps {
                     "The edit batch spans multiple resources or channels.",
                     { entryId: null, channel: targetChannel },
                     {
-                        recovery: "Submit a separate edit batch for each resource and channel.",
                         retryable: false,
                     },
                 );
@@ -228,13 +222,19 @@ export default class EntryOps {
         }
         const existingEntryId = existing?.id ?? null;
         if (channelExists && statements.some(({ lineMarker }) => lineMarker === null)) {
+            const address = EntryManifest.channelPath(
+                { scheme, authority, pathname },
+                targetChannel,
+                defaultChannel,
+                scheme === "file" ? await FileAddress.projectRoot(ctx) : null,
+            );
             return failure(
                 "line-marker-required",
                 400,
-                "edit of an existing entry requires a line marker.",
+                "edit of an existing entry requires `range` or `pattern`.",
                 { entryId: existingEntryId, channel: targetChannel },
                 {
-                    recovery: "Name the lines to replace with `range: \"@hash\"` or `range: \"@start,@end\"` from a read of the entry; `range: \"@hash,1,@hash,1\"` inserts before that line, `range: \"0\"` / `range: \"-1\"` prepends or appends, and `range: \"1,-1\"` replaces the whole entry.",
+                    recovery: `mcp({ server: "plurnk", tool: "edit", aside: "...", arguments: { path: ${JSON.stringify(address)}, range: "@start,@end", text: "..." } })`,
                     retryable: false,
                 },
             );
@@ -264,7 +264,6 @@ export default class EntryOps {
                     "Multiple edit operations attempted to create the same entry.",
                     { entryId: null, channel: targetChannel },
                     {
-                        recovery: "Create the entry with one edit before applying additional edits.",
                         retryable: false,
                     },
                 );
@@ -394,7 +393,6 @@ export default class EntryOps {
                 "kill requires a target path.",
                 {},
                 {
-                    recovery: "Provide the entry target.",
                     retryable: false,
                 },
             );
@@ -454,7 +452,6 @@ export default class EntryOps {
                 "read requires a target path.",
                 { content: null, mimetype: null, channel: null },
                 {
-                    recovery: "Provide the entry target.",
                     retryable: false,
                 },
             );
@@ -485,7 +482,7 @@ export default class EntryOps {
         // canon: the model distinguishes wrong-address from wrong-range by the strings alone.
         if (storedMeta.entryId === null) {
             const extensions = missExtensions(scheme, path);
-            const recovery = extensions.recovery ?? storedMeta.problem?.recovery;
+            const recovery = storedMeta.problem?.recovery;
             return failure(
                 "entry-not-found",
                 404,
@@ -517,7 +514,6 @@ export default class EntryOps {
                     { content: null, mimetype: null, channel: selectedChannel === "" ? null : selectedChannel },
                     {
                         target: path,
-                        recovery: "Use numeric text coordinates.",
                         retryable: false,
                     },
                 );
