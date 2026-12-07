@@ -1426,7 +1426,7 @@ test("{§loop-completion}: WAIT cycle detection refuses closed 202 obligation kn
     assert.match(refused.detail, /session:\/\/main -> session:\/\/base -> session:\/\/branch -> session:\/\/main/u);
     assert.equal(
         refused.recovery,
-        'mcp({ server: "plurnk", tool: "send", arguments: { target: "message://main/01", text: "..." } })',
+        'mcp({ server: "plurnk", tool: "done", arguments: { target: "message://main/01", text: "..." } })',
     );
 
     // Part B: Negative control — if branch has an open attached stream (independent progress source), main's WAIT parks 202 cleanly!
@@ -1473,6 +1473,42 @@ test("{§loop-completion}: WAIT cycle detection refuses closed 202 obligation kn
         status: 409,
         problemType: "https://problems.plurnk.xyz/engine/dispatcher/deadlock-detected",
     }]);
+
+    // Part D: Idle child holding an Open Message from a 202-parked parent (`hasLiveWork === false`) refuses `wait`
+    // with 409 deadlock-detected, while `send` + `wait` in the same turn concludes 200 cleanly.
+    const pingParent = await insertSession(db, workspaceId, null, "ping");
+    const pongChild = await insertSession(db, workspaceId, pingParent, "pong");
+    const pingLoop = await insertLoop(db, pingParent, 1, "Play ping-pong.");
+    const pongLoop = await insertLoop(db, pongChild, 1, "Answer each ping.");
+    assert.equal((await engine.runTurn({
+        workspaceId, sessionId: pingParent, loopId: pingLoop, messages: [],
+        provider: new Mock({ contextWindow: 100_000, responses: [mcpMockTurn('await plurnk.wait({});')] }),
+    })).status, 202);
+    const pongDeadlock = await engine.runTurn({
+        workspaceId, sessionId: pongChild, loopId: pongLoop, messages: [],
+        provider: new Mock({ contextWindow: 100_000, responses: [mcpMockTurn('await plurnk.wait({"seconds": 30});')] }),
+    });
+    assert.equal(pongDeadlock.status, 102, "idle child calling wait while parent is 202 parked on it refuses 409");
+    assert.deepEqual(pongDeadlock.outcomes, [{
+        op: "wait",
+        status: 409,
+        problemType: "https://problems.plurnk.xyz/engine/dispatcher/deadlock-detected",
+    }]);
+    const pongWaitRows = await db.test_disposition_rows_for_session.all<{ status_rx: number; rx: string }>({ session_id: pongChild });
+    const pongRefused = JSON.parse(pongWaitRows.find((r) => r.status_rx === 409)!.rx).problem;
+    assert.match(pongRefused.detail, /session:\/\/pong -> session:\/\/ping -> session:\/\/pong/u);
+    assert.equal(
+        pongRefused.recovery,
+        'mcp({ server: "plurnk", tool: "done", arguments: { target: "message://pong/00", text: "..." } })',
+    );
+    const pongSendWait = await engine.runTurn({
+        workspaceId, sessionId: pongChild, loopId: pongLoop, messages: [],
+        provider: new Mock({
+            contextWindow: 100_000,
+            responses: [mcpMockTurn('await plurnk.send({"text": "ready"});\n\nawait plurnk.wait({});')],
+        }),
+    });
+    assert.equal(pongSendWait.status, 200, "send + wait wakes parent via ambient reply and concludes 200 without false deadlock");
     assert.deepEqual(await ResourceState.check(db), []);
 });
 });

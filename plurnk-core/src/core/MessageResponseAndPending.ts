@@ -251,6 +251,7 @@ export const detectWaitDeadlock = async (
     db: Db,
     sessionId: number,
     loopId: number,
+    turnId?: number,
 ): Promise<WaitDeadlockEvidence | null> => {
     const [sessions, edges] = await Promise.all([
         db.lifecycle_wait_graph_sessions.all<{ id: number; name: string; can_progress: 0 | 1 }>({
@@ -266,11 +267,25 @@ export const detectWaitDeadlock = async (
     if (self === undefined || self.can_progress === 1) return null;
 
     const adj = new Map<number, number[]>();
+    const incomingWaiters: number[] = [];
     for (const { from_id, to_id } of edges) {
         if (!byId.has(from_id) || !byId.has(to_id)) continue;
         const list = adj.get(from_id) ?? [];
         list.push(to_id);
         adj.set(from_id, list);
+        if (to_id === sessionId && from_id !== sessionId) {
+            incomingWaiters.push(from_id);
+        }
+    }
+    let cachedOpenRows: Array<{ key_path: string; source: string | null }> | undefined;
+    if ((adj.get(sessionId) ?? []).length === 0 && incomingWaiters.length > 0) {
+        if (turnId !== undefined && await db.message_turn_has_reply.get({ turn_id: turnId }) !== undefined) {
+            return null;
+        }
+        cachedOpenRows = await db.engine_open_messages.all<{ key_path: string; source: string | null }>({ loop_id: loopId });
+        if (cachedOpenRows.length > 0) {
+            adj.set(sessionId, [...new Set(incomingWaiters)]);
+        }
     }
     for (const list of adj.values()) {
         list.sort((a, b) => {
@@ -346,7 +361,8 @@ export const detectWaitDeadlock = async (
     }
     const cycleUris = cycleIds.map(uriOf);
     const cycleUriSet = new Set(cycleUris);
-    const openRows = await db.engine_open_messages.all<{ key_path: string; source: string | null }>({ loop_id: loopId });
+    const openRows = cachedOpenRows
+        ?? await db.engine_open_messages.all<{ key_path: string; source: string | null }>({ loop_id: loopId });
     const cycleOpen = openRows.find((row) => row.source !== null && cycleUriSet.has(row.source)) ?? openRows[0];
     return {
         cycle: cycleUris,

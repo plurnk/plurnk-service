@@ -62,13 +62,13 @@ test("{§session-wait-timing} {§loop-completion} WAIT distinguishes live work, 
         "truly idle wait reports nothing in flight",
     );
 
-    const deadlocked = (openMessage?: string) => new TurnDispositionHandler({
+    const deadlocked = (openMessage?: string, hasLiveWork = true, hasPendingCompletions = false) => new TurnDispositionHandler({
         db: {} as Db,
         lifecycle: {} as LoopLifecycle,
         unobservedFailureCount: async () => 0,
         pendingSet: async () => ({ pending: [], receipts: [], unreadReceipts: 0 }),
-        hasLiveWork: async () => true,
-        hasPendingCompletions: async () => false,
+        hasLiveWork: async () => hasLiveWork,
+        hasPendingCompletions: async () => hasPendingCompletions,
         detectWaitDeadlock: async () => ({
             cycle: ["session://main", "session://audit-base", "session://audit-branch", "session://main"],
             openMessage,
@@ -82,7 +82,25 @@ test("{§session-wait-timing} {§loop-completion} WAIT distinguishes live work, 
     assert.match(withOpen.problem?.detail ?? "", /session:\/\/main -> session:\/\/audit-base -> session:\/\/audit-branch -> session:\/\/main/u);
     assert.equal(
         withOpen.problem?.recovery,
-        'mcp({ server: "plurnk", tool: "send", arguments: { target: "message://main/01", text: "..." } })',
+        'mcp({ server: "plurnk", tool: "done", arguments: { target: "message://main/01", text: "..." } })',
+    );
+
+    const idleChildDeadlock = await deadlocked("message://pong/00", false, false).handle(ctx, stmt(30));
+    assert.equal(idleChildDeadlock.status, 409, "idle child/peer wait holding an open message from a 202 waiter refuses 409");
+    assert.equal(
+        idleChildDeadlock.problem?.recovery,
+        'mcp({ server: "plurnk", tool: "done", arguments: { target: "message://pong/00", text: "..." } })',
+    );
+
+    assert.deepEqual(
+        await deadlocked("message://pong/00", false, true).handle(ctx, stmt(30)),
+        { status: 102, detail: "Pending results are ready. Continuing." },
+        "pending completions take precedence over idle wait deadlock check",
+    );
+    assert.deepEqual(
+        await deadlocked("message://pong/00", false, false).handle(ctx, stmt(0)),
+        { status: 102, detail: "Nothing is in flight. Continuing." },
+        "idle seconds=0 never parks and never triggers deadlock refusal",
     );
 
     const withoutOpen = await deadlocked(undefined).handle(ctx, stmt(30));

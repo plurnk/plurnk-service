@@ -69,6 +69,15 @@ FROM message_completions c JOIN loop_messages m ON m.id = c.message_id
 WHERE m.loop_id = $loop_id
   AND COALESCE(json_extract(m.evidence, '$.reply'), 1) != 0;
 
+-- PREP: message_turn_has_reply
+SELECT 1 AS ok FROM log_entries
+WHERE turn_id = $turn_id
+  AND op IN ('send', 'done', 'fail') AND origin = 'model' AND state = 'resolved'
+  AND status_rx BETWEEN 200 AND 299
+  AND source IS NULL AND inherited_history = 0
+  AND json_valid(rx) AND json_array_length(rx, '$.repliedTo') > 0
+LIMIT 1;
+
 -- PREP: message_complete_turn_on_wait
 -- {§loop-completion} {§message-completion}: a turn with a resolved reply send and an idle wait
 -- completes the loop's remaining published Open Messages.
