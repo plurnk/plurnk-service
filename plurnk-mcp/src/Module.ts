@@ -3,7 +3,7 @@
 // complete connection definitions, preparation with OAuth
 // continuation, tool/resource publication, catalog refresh, and teardown. The coordinator owns the lifecycle, durable workspace state, atomic
 // publication, and both the client and model projections.
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { readDefinition } from "./definition.ts";
@@ -437,12 +437,14 @@ export default class Module implements DaemonModule<SetupSeam> {
             this.#env,
             (notice) => notices.push(notice),
         );
-        const projectFiles = new Set(
-            configurationRoots.filter(({ scope }) => scope === "project").map(({ directory }) => join(directory, "mcp.json")),
-        );
+        const projectRoots = configurationRoots.filter(({ scope }) => scope === "project");
+        const projectFiles = new Set(projectRoots.map(({ directory }) => join(directory, "mcp.json")));
+        const projectDropInPrefixes = projectRoots.map(({ directory }) => `${join(directory, "mcp.d")}${sep}`);
+        const isProjectSource = (source: string): boolean =>
+            projectFiles.has(source) || projectDropInPrefixes.some((prefix) => source.startsWith(prefix));
         const operatorDefinitions = new Map(
             definitions
-                .filter((entry) => entry.provenance === undefined || !projectFiles.has(entry.provenance.source))
+                .filter((entry) => entry.provenance === undefined || !isProjectSource(entry.provenance.source))
                 .map((entry) => [entry.alias, entry.definition] as const),
         );
         this.#operatorDefinitions.set(workspaceId, operatorDefinitions);

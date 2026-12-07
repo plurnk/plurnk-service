@@ -846,12 +846,20 @@ export default class Service {
     }
 
     static #operatorFiles(): string[] {
+        if (Service.#cascade !== null) return Service.#cascade.operatorFiles();
         const configFile = Service.#configFileArg();
         return [
             ...(configFile === null ? [] : [resolve(configFile)]),
+            ...OperatorConfig.listDropInFiles(Service.#hostPaths.configDropInDir),
             Service.#hostPaths.configFile,
             Service.#hostPaths.localConfigFile,
         ];
+    }
+
+    static #dropInFiles(): string[] {
+        return Service.#cascade !== null
+            ? Service.#cascade.dropInFiles()
+            : OperatorConfig.listDropInFiles(Service.#hostPaths.configDropInDir);
     }
 
     static #resolvedEntries(): ResolvedCliConfigEntry[] {
@@ -869,6 +877,7 @@ export default class Service {
             diagnostics: Service.#configuration,
             hostPaths: Service.#hostPaths,
             dbPath: Service.#databasePath(),
+            dropInFiles: Service.#dropInFiles(),
             operatorFiles: Service.#operatorFiles(),
             explicitFiles: Service.#envFileArgs().map(({ path }) => resolve(Service.#hostPaths.expandUserPath(path))),
             configFile: Service.#configFileArg(),
@@ -964,6 +973,8 @@ export default class Service {
                 configFile,
                 localConfigFile: Service.#hostPaths.localConfigFile,
                 operatorConfigFile: Service.#hostPaths.configFile,
+                configDropInDir: Service.#hostPaths.configDropInDir,
+                vendorConfigDropInDirs: Service.#hostPaths.vendorConfigDropInDirs,
                 cliFlags,
                 env: process.env,
             });
@@ -1006,6 +1017,8 @@ export default class Service {
             configFile,
             localConfigFile: Service.#hostPaths.localConfigFile,
             operatorConfigFile: Service.#hostPaths.configFile,
+            configDropInDir: Service.#hostPaths.configDropInDir,
+            vendorConfigDropInDirs: Service.#hostPaths.vendorConfigDropInDirs,
             defaultsMap: mergedDefaults,
             declares,
             serviceEntries: initialServiceEntries,

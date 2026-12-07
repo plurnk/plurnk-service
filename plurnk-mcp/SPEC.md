@@ -68,12 +68,13 @@ MCP servers are complete connection definitions ({§operation-results}, {§opera
 | 1 | Workspace overlay | `workspace.mcp` / `plurnk.mcp` `add` / `replace` state (never writes/deletes host `mcp.json` files) |
 | 2 | Service overlay | `service.mcp` `add` / `replace` state in `service_module_state` (client-only; inherited by all workspaces) |
 | 3 | Environment (`host`) | `PLURNK_MCP_<alias>` (complete `McpServerDefinition` JSON; transport and auth replace together) |
-| 4 | Project (`host`) | `<project>/.agents/mcp.json` |
-| 5 | Plurnk-only (`host`) | `$XDG_CONFIG_HOME/plurnk/mcp.json` |
-| 6 | Shared XDG global (`host`) | `$XDG_CONFIG_HOME/agents/mcp.json` |
-| 7 | Shared home global (`host`) | `~/.agents/mcp.json` |
+| 4 | Project (`host`) | `<project>/.agents/mcp.json`, then `<project>/.agents/mcp.d/*.json` |
+| 5 | Plurnk-only (`host`) | `$XDG_CONFIG_HOME/plurnk/mcp.json`, then `$XDG_CONFIG_HOME/plurnk/mcp.d/*.json` |
+| 6 | Shared XDG global (`host`) | `$XDG_CONFIG_HOME/agents/mcp.json`, then `$XDG_CONFIG_HOME/agents/mcp.d/*.json` |
+| 7 | Shared home global (`host`) | `~/.agents/mcp.json`, then `~/.agents/mcp.d/*.json` |
+| 8 | System vendor (`host`, when `system` root active) | `$XDG_CONFIG_DIRS/plurnk/{mcp.json,mcp.d/*.json}`, then `$XDG_CONFIG_DIRS/agents/{mcp.json,mcp.d/*.json}` |
 
-- **Standalone `mcp.json` files:** Object with required `mcpServers` map and optional `$schema` string. Omitted `type` is inferred from `command` (`stdio`) or `url` (`streamable-http`). An optional `name` property equal to the entry's map key is accepted and stripped; a conflicting `name` is rejected. Whole winning entry is selected before validation (no field merging or fallback from an invalid winner). During workspace resolution (`report` callback present), an invalid entry is isolated with an `engine:configuration` warning notice without blocking valid sibling servers; offline configuration validation rejects any invalid entry. Reported with `provenance: { kind: "file", source: <file>, reference: "/mcpServers/<alias>" }`.
+- **Standalone `mcp.json` and `mcp.d/*.json` files:** Object with required `mcpServers` map and optional `$schema` string; `mcp.d/` scans regular files and symlinks targeting regular files matching `^[0-9A-Za-z_-]+\.json$` immediately below that directory's `mcp.json`, with later ASCII lexicographical filenames winning over earlier ones within the same `mcp.d/`. Omitted `type` is inferred from `command` (`stdio`) or `url` (`streamable-http`). An optional `name` property equal to the entry's map key is accepted and stripped; a conflicting `name` is rejected. Whole winning entry is selected before validation (no field merging or fallback from an invalid winner). During workspace resolution (`report` callback present), an invalid entry is isolated with an `engine:configuration` warning notice without blocking valid sibling servers; offline configuration validation rejects any invalid entry. Reported with `provenance: { kind: "file", source: <file>, reference: "/mcpServers/<alias>" }`.
 - **Environment knobs ({§env-knob}):**
   - `PLURNK_MCP_ENABLED` (default `1`), `PLURNK_MCP_<alias>_ENABLED` (`0` or `1`).
   - `PLURNK_MCP_<alias>_TOOLS`: optional JSON array of enabled tool names; absent/`""` enables all, `[]` enables none.

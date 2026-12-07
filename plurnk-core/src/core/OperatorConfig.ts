@@ -1,10 +1,12 @@
 import { errnoCode, isRecord } from "@plurnk/plurnk-contracts";
-import { constants } from "node:fs";
+import { constants, readdirSync, statSync } from "node:fs";
 import { access, mkdir, mkdtempDisposable, rename, writeFile } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { parseEnv } from "node:util";
 import ExecEnv from "../schemes/exec-env.ts";
 import type HostPaths from "./HostPaths.ts";
+
+const DROP_IN_FILE = /^[0-9A-Za-z_-]+\.(?:conf|env)$/u;
 
 // The client and the bench lanes read their own keys from the operator's file, too.
 const FOREIGN = /^PLURNK_(?:CLIENT_|COMPOSITION_|BENCH|SWEBENCH_|PI_|CANDIDATE_)/u;
@@ -198,6 +200,36 @@ export default class OperatorConfig {
             "# PLURNK_MEMBERS_no_locks_ENABLED=0",
             "",
         ].join("\n");
+    }
+
+    // {§operator-config-precedence} — sorted regular drop-in files (`*.conf`, `*.env`, including
+    // symlinks targeting regular files) inside a `conf.d` directory; absent directories return `[]`.
+    static listDropInFiles(directory: string): string[] {
+        let entries;
+        try {
+            entries = readdirSync(directory, { withFileTypes: true });
+        } catch (cause) {
+            if (errnoCode(cause) === "ENOENT" || errnoCode(cause) === "ENOTDIR") return [];
+            throw cause;
+        }
+        const names: string[] = [];
+        for (const entry of entries) {
+            if (!DROP_IN_FILE.test(entry.name)) continue;
+            const fullPath = resolve(directory, entry.name);
+            if (entry.isFile()) {
+                names.push(entry.name);
+                continue;
+            }
+            if (entry.isSymbolicLink()) {
+                try {
+                    if (statSync(fullPath).isFile()) names.push(entry.name);
+                } catch {
+                    // Dangling symlink or unreadable target is skipped.
+                }
+            }
+        }
+        names.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+        return names.map((name) => resolve(directory, name));
     }
 
     // {§operator-config-precedence} The daemon's keys an operator file sets that no installed

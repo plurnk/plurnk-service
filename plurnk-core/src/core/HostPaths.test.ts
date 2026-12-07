@@ -166,3 +166,26 @@ test("{§host-path-layout} {§execution-output-identity} projectEnvironment repl
     assert.equal(rootedEnv.XDG_CACHE_HOME, "/tmp/private-daemon/cache");
     assert.equal(rootedEnv.XDG_RUNTIME_DIR, "/tmp/private-daemon/runtime");
 });
+
+test("{§host-path-layout} resolves conf.d and XDG_CONFIG_DIRS vendor roots while ignoring relative entries", () => {
+    const defaults = new HostPaths({ home: "/home/ada", env: {} });
+    assert.equal(defaults.configDropInDir, "/home/ada/.config/plurnk/conf.d");
+    assert.deepEqual(defaults.configDirs, ["/etc/xdg"]);
+    assert.deepEqual(defaults.vendorConfigDirs, ["/etc/xdg/plurnk"]);
+    assert.deepEqual(defaults.vendorAgentsDirs, ["/etc/xdg/agents"]);
+    assert.deepEqual(defaults.vendorConfigDropInDirs, ["/etc/xdg/plurnk/conf.d"]);
+
+    const custom = new HostPaths({
+        home: "/home/ada",
+        env: {
+            XDG_CONFIG_HOME: "/cfg",
+            XDG_CONFIG_DIRS: "/run/current-system/sw/etc/xdg:relative/skip:/etc/xdg:/run/current-system/sw/etc/xdg:",
+        },
+    });
+    assert.equal(custom.configDropInDir, "/cfg/plurnk/conf.d");
+    assert.deepEqual(custom.configDirs, ["/run/current-system/sw/etc/xdg", "/etc/xdg"]);
+    assert.deepEqual(custom.vendorConfigDropInDirs, [
+        "/run/current-system/sw/etc/xdg/plurnk/conf.d",
+        "/etc/xdg/plurnk/conf.d",
+    ]);
+});
