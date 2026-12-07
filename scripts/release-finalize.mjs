@@ -1,4 +1,6 @@
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { canonicalForgeOrigin } from "./lib/release-authority.mjs";
@@ -8,9 +10,9 @@ import { usage } from "./lib/usage.mjs";
 
 usage(import.meta, `
 usage: npm run release:finalize -- <artifact-directory>
-Creates the tags and GitHub release records a qualified, published artifact directory is still missing ({§release-finalization}); publishes nothing to the registry.
+Creates the tags, signed SHA256SUMS, and GitHub release records a qualified, published artifact directory is still missing ({§release-finalization}); publishes nothing to the registry.
 Reads: the retained qualification evidence and the registry's view of each package.
-Writes: signed tags on the canonical forge and the mirror, GitHub release records.
+Writes: signed tags on the canonical forge and the mirror, signed SHA256SUMS, GitHub release records and assets.
 `);
 
 const exec = promisify(execFile);
@@ -39,9 +41,51 @@ export const assertReleaseHosting = async (root, repo, run = output) => {
     if (hosting.permissions?.push !== true) throw new Error(`${repo}: GitHub release write permission unavailable`);
 };
 
+const optionalGitConfig = async (root, key, run) => {
+    try {
+        return (await run("git", ["config", "--get", key], root)).trim();
+    } catch {
+        return "";
+    }
+};
+
+export const prepareSignedReleaseAssets = async ({ directory, repo, root, archives }, run = output) => {
+    const uniqueArchives = [...new Set(archives)].toSorted();
+    if (uniqueArchives.length === 0) return [];
+    const lines = [];
+    for (const archive of uniqueArchives) {
+        if (path.basename(archive) !== archive) {
+            throw new Error(`${repo}: release archive must be a flat filename, got ${archive}`);
+        }
+        const bytes = await readFile(path.join(directory, archive));
+        const digest = createHash("sha256").update(bytes).digest("hex");
+        lines.push(`${digest}  ${archive}`);
+    }
+    const outDir = path.join(directory, "checksums", repo);
+    await mkdir(outDir, { recursive: true });
+    const sumsPath = path.join(outDir, "SHA256SUMS");
+    const ascPath = path.join(outDir, "SHA256SUMS.asc");
+    await writeFile(sumsPath, `${lines.join("\n")}\n`, "utf8");
+
+    const gpg = (await optionalGitConfig(root, "gpg.program", run)) || "gpg";
+    const signingKey = await optionalGitConfig(root, "user.signingkey", run);
+    await run(gpg, [
+        "--batch",
+        "--yes",
+        "--armor",
+        "--detach-sign",
+        ...(signingKey ? ["--local-user", signingKey] : []),
+        "--output",
+        ascPath,
+        sumsPath,
+    ], root);
+    await run(gpg, ["--verify", ascPath, sumsPath], root);
+    return [sumsPath, ascPath, ...uniqueArchives.map((archive) => path.join(directory, archive))];
+};
+
 // {§release-finalization}: explicit commits come only from the verified train;
 // the repair command requires existing tags and never guesses from current HEAD.
-export const finalizeRelease = async ({ root, repo, packageFile, version, commit, tagName, record = true, notes, composition }, run = output) => {
+export const finalizeRelease = async ({ root, repo, packageFile, version, commit, tagName, record = true, notes, composition, assets = [] }, run = output) => {
     if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error(`invalid release version: ${version}`);
     await assertReleaseHosting(root, repo, run);
     const tag = tagName ?? `v${version}`;
@@ -99,17 +143,24 @@ export const finalizeRelease = async ({ root, repo, packageFile, version, commit
     const existing = releases.find((release) => release.tag_name === tag);
     if (existing !== undefined) {
         if (existing.draft || existing.prerelease) throw new Error(`${repo}: ${tag} exists but is not a stable published release`);
+        if (assets.length > 0) {
+            const uploaded = new Set((existing.assets ?? []).map((asset) => asset?.name).filter((name) => typeof name === "string"));
+            const missingAssets = assets.filter((asset) => !uploaded.has(path.basename(asset)));
+            if (missingAssets.length > 0) {
+                await run("gh", ["release", "upload", tag, "--repo", `plurnk/${repo}`, ...missingAssets], root);
+            }
+        }
         return;
     }
     const changes = notes ?? await packageReleaseNotes({ root, packageFile, version, commit: revision }, run);
     const body = composition === undefined ? changes : `${changes}\n\n${composition}`;
     await run("gh", [
-        "release", "create", tag, "--repo", `plurnk/${repo}`, "--verify-tag",
+        "release", "create", tag, ...assets, "--repo", `plurnk/${repo}`, "--verify-tag",
         "--title", `${manifest.name} ${version}`, "--notes", body,
     ], root);
 };
 
-export const finalizeCandidate = async ({ packages }, directory) => {
+export const finalizeCandidate = async ({ packages }, directory, run = output) => {
     // The successful registry-installed verification writes this evidence last.
     const installed = await readJson(path.join(directory, "registry-lock.json"));
     for (const { name, version } of packages) {
@@ -118,12 +169,26 @@ export const finalizeCandidate = async ({ packages }, directory) => {
     const composition = `## Tested composition\n\n| Package | Version | Source |\n| --- | --- | --- |\n${packages.map(({ name, version, repo, commit }) =>
         `| ${name} | ${version} | [${commit.slice(0, 12)}](https://github.com/plurnk/${repo}/commit/${commit}) |`).join("\n")}\n`;
     const service = packages.find(({ name }) => name === "@plurnk/plurnk-service");
+    const repoAssets = new Map();
     for (const item of packages) {
         const module = item.repo === "plurnk-service" && item.name !== "@plurnk/plurnk-service";
         const tagName = module ? `${item.name}@${item.version}` : `v${item.version}`;
         const record = !module || service === undefined;
-        const notes = record ? await packageReleaseNotes(item) : undefined;
-        await finalizeRelease({ ...item, tagName, record, notes, composition });
+        const notes = record ? await packageReleaseNotes(item, run) : undefined;
+        let assets = [];
+        if (record) {
+            if (!repoAssets.has(item.repo)) {
+                const archives = packages
+                    .filter((pkg) => pkg.repo === item.repo && typeof pkg.archive === "string")
+                    .map((pkg) => pkg.archive);
+                repoAssets.set(
+                    item.repo,
+                    await prepareSignedReleaseAssets({ directory, repo: item.repo, root: item.root, archives }, run),
+                );
+            }
+            assets = repoAssets.get(item.repo);
+        }
+        await finalizeRelease({ ...item, tagName, record, notes, composition, assets }, run);
     }
 };
 

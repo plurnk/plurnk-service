@@ -39,17 +39,35 @@ export const packageBuildViolations = (dir, manifest, buildTsconfig = null) => {
     return violations;
 };
 
+export const packageLicenseViolations = (dir, manifest, rootLicense, workspaceLicense) => {
+    if (manifest.private === true) return [];
+    if (workspaceLicense === null) {
+        return [`${dir}: publishable workspace is missing LICENSE`];
+    }
+    if (workspaceLicense !== rootLicense) {
+        return [`${dir}: LICENSE differs from root LICENSE`];
+    }
+    return [];
+};
+
 export const inspectPackageBuilds = async (root) => {
     const rootManifest = JSON.parse(await readFile(path.join(root, "package.json"), "utf8"));
     if (!Array.isArray(rootManifest.workspaces)) {
         throw new Error("root package.json must declare workspaces");
     }
+    const rootLicense = await readFile(path.join(root, "LICENSE"), "utf8");
 
     const violations = [];
     let distPackages = 0;
     for (const dir of rootManifest.workspaces) {
         const manifest = JSON.parse(await readFile(path.join(root, dir, "package.json"), "utf8"));
         let buildTsconfig = null;
+        let workspaceLicense = null;
+        try {
+            workspaceLicense = await readFile(path.join(root, dir, "LICENSE"), "utf8");
+        } catch (error) {
+            if (error?.code !== "ENOENT") throw error;
+        }
         if (manifest.private !== true && shipsDist(manifest)) {
             distPackages++;
             try {
@@ -58,7 +76,10 @@ export const inspectPackageBuilds = async (root) => {
                 if (error?.code !== "ENOENT") throw error;
             }
         }
-        violations.push(...packageBuildViolations(dir, manifest, buildTsconfig));
+        violations.push(
+            ...packageLicenseViolations(dir, manifest, rootLicense, workspaceLicense),
+            ...packageBuildViolations(dir, manifest, buildTsconfig),
+        );
     }
     return { distPackages, violations };
 };

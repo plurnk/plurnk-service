@@ -9,7 +9,7 @@ import { promisify } from "node:util";
 import { packRecords, viewManifest } from "./lib/npm-json.mjs";
 import { packageArtifactViolations } from "./lib/package-artifacts.mjs";
 import { DEV_CONDITION, projectManifest, sourceMapViolations } from "./lib/package-projection.mjs";
-import { packageBuildViolations, shipsDist } from "./package-build-policy.mjs";
+import { inspectPackageBuilds, packageBuildViolations, packageLicenseViolations, shipsDist } from "./package-build-policy.mjs";
 import { checkPackageTypes } from "./package-types.mjs";
 
 const run = promisify(execFile);
@@ -54,6 +54,21 @@ test("{§packed-projection} package build policy derives its scope from the publ
         "stale: build:dist must emit only; build:clean owns deletion",
         "stale: prepack must invoke the complete public build",
     ]);
+});
+
+test("{§packed-projection} every publishable workspace ships a LICENSE identical to the root LICENSE (#1693)", async () => {
+    assert.deepEqual(packageLicenseViolations("private-ws", { private: true }, "MIT\n", null), []);
+    assert.deepEqual(packageLicenseViolations("missing-lic", { name: "@plurnk/x" }, "MIT\n", null), [
+        "missing-lic: publishable workspace is missing LICENSE",
+    ]);
+    assert.deepEqual(packageLicenseViolations("drifted-lic", { name: "@plurnk/x" }, "MIT A\n", "MIT B\n"), [
+        "drifted-lic: LICENSE differs from root LICENSE",
+    ]);
+    assert.deepEqual(packageLicenseViolations("aligned-lic", { name: "@plurnk/x" }, "MIT A\n", "MIT A\n"), []);
+
+    const repoRoot = fileURLToPath(new URL("../", import.meta.url));
+    const { violations } = await inspectPackageBuilds(repoRoot);
+    assert.deepEqual(violations, []);
 });
 
 const packedFiles = ["package.json", "dist/index.js", "dist/index.d.ts", "dist/Subpath.js", "dist/Subpath.d.ts", "README.md"];

@@ -1,0 +1,24 @@
+services:
+  plurnk-service:
+    image: ghcr.io/plurnk/plurnk-service:12
+    build:
+      context: .
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 30s
+    ports:
+      - "${PLURNK_BIND_HOST:-127.0.0.1}:${PLURNK_PORT:-1066}:1066"
+    volumes:
+      - plurnk-data:/var/lib/plurnk
+      - ${PLURNK_WORKSPACES_DIR:-./workspaces}:/workspaces
+      # Optional read-only vendor drop-ins (Stage 1 conf.d/*.conf and mcp.d/*.json):
+      # - ./conf.d:/etc/xdg/plurnk/conf.d:ro
+      # - ./mcp.d:/etc/xdg/plurnk/mcp.d:ro
+    # Optional file-backed provider credentials via Docker secrets (*_API_KEY_FILE):
+    # environment:
+    #   PLURNK_PROVIDERS_PROVIDER_OPENAI_API_KEY_FILE: /run/secrets/openai_api_key
+    # secrets:
+    #   - openai_api_key
+
+volumes:
+  plurnk-data:

@@ -1,0 +1,9 @@
+.git
+.tmp
+node_modules
+**/node_modules
+**/dist
+**/coverage
+coverage
+*.log
+*.tgz
