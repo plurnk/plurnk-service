@@ -17,7 +17,7 @@ import { auditProduction, verifyConsumer } from "./lib/release-consumer.mjs";
 import { probeInstalledDaemon } from "./lib/release-daemon-probe.mjs";
 import { candidateGraph, publicationOrder } from "./lib/release-package-graph.mjs";
 import { assertPublishedArtifact, publishCandidates, registryPackage } from "./lib/release-registry.mjs";
-import { assertReleaseHosting, finalizeRelease, packageReleaseNotes } from "./release-finalize.mjs";
+import { assertReleaseHosting, finalizeRelease, packageReleaseNotes, prepareSignedReleaseAssets } from "./release-finalize.mjs";
 
 const exec = promisify(execFile);
 const cli = fileURLToPath(import.meta.resolve("@changesets/cli/bin.js"));
@@ -212,6 +212,79 @@ test("{§release-finalization} a conflicting remote tag is never overwritten or 
     const { run, options, calls } = finalizationFixture({ tag: true, remoteTag: "c".repeat(40) });
     await assert.rejects(finalizeRelease(options, run), /conflicting.*tag/);
     assert.ok(!calls.some((c) => c.includes("push") || c.includes("create")));
+});
+
+test("{§release-finalization} signed SHA256SUMS and archives attach on release create and repair missing assets without clobbering existing ones (#1693)", async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), "plurnk-release-sums-"));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    await writeFile(join(dir, "plurnk-plurnk-service-1.2.3.tgz"), "service-bytes");
+    await writeFile(join(dir, "plurnk-plurnk-acp-1.2.3.tgz"), "acp-bytes");
+
+    const gpgCalls = [];
+    const assets = await prepareSignedReleaseAssets(
+        {
+            directory: dir,
+            repo: "plurnk-service",
+            root: "/release-fixture",
+            archives: ["plurnk-plurnk-service-1.2.3.tgz", "plurnk-plurnk-acp-1.2.3.tgz"],
+        },
+        async (command, args) => {
+            gpgCalls.push([command, ...args]);
+            if (command === "git" && args[2] === "gpg.program") return "gpg";
+            if (command === "git" && args[2] === "user.signingkey") return "DEADBEEF";
+            if (command === "gpg" && args.includes("--detach-sign")) {
+                const outIdx = args.indexOf("--output");
+                await writeFile(args[outIdx + 1], "-----BEGIN PGP SIGNATURE-----\n-----END PGP SIGNATURE-----\n");
+                return "";
+            }
+            if (command === "gpg" && args[0] === "--verify") return "";
+            assert.fail(`unexpected command: ${command} ${args.join(" ")}`);
+        },
+    );
+    assert.equal(assets.length, 4);
+    assert.equal(path.basename(assets[0]), "SHA256SUMS");
+    assert.equal(path.basename(assets[1]), "SHA256SUMS.asc");
+    const sumsText = await readFile(assets[0], "utf8");
+    assert.match(sumsText, /^[0-9a-f]{64}  plurnk-plurnk-acp-1\.2\.3\.tgz\n[0-9a-f]{64}  plurnk-plurnk-service-1\.2\.3\.tgz\n$/u);
+    assert.ok(gpgCalls.some((c) => c[0] === "gpg" && c.includes("--local-user") && c.includes("DEADBEEF")));
+    assert.ok(gpgCalls.some((c) => c[0] === "gpg" && c[1] === "--verify"));
+
+    // 1. Fresh release creation attaches all assets without --clobber
+    const created = finalizationFixture({ tag: true, remoteTag: "b".repeat(40) });
+    await finalizeRelease({ ...created.options, assets }, created.run);
+    const createCall = created.calls.find((c) => c[0] === "gh" && c[1] === "release" && c[2] === "create");
+    assert.ok(createCall);
+    for (const asset of assets) assert.ok(createCall.includes(asset), asset);
+
+    // 2. Existing release missing SHA256SUMS.asc repairs ONLY the missing asset
+    let uploadedNames = ["SHA256SUMS", "plurnk-plurnk-acp-1.2.3.tgz", "plurnk-plurnk-service-1.2.3.tgz"];
+    const repairBase = finalizationFixture({ tag: true, release: true, remoteTag: "b".repeat(40) });
+    const repairCalls = [];
+    const repairRun = async (cmd, args, root) => {
+        repairCalls.push([cmd, ...args]);
+        if (cmd === "gh" && args[0] === "api" && args.join(" ").includes("/releases")) {
+            return JSON.stringify([{
+                tag_name: "v1.2.3",
+                draft: false,
+                prerelease: false,
+                assets: uploadedNames.map((name) => ({ name })),
+            }]);
+        }
+        if (cmd === "gh" && args[0] === "release" && args[1] === "upload") {
+            uploadedNames = [...uploadedNames, ...args.slice(5).map((p) => path.basename(p))];
+            return "";
+        }
+        return repairBase.run(cmd, args, root);
+    };
+    await finalizeRelease({ ...repairBase.options, assets }, repairRun);
+    const uploadCalls = repairCalls.filter((c) => c[0] === "gh" && c[1] === "release" && c[2] === "upload");
+    assert.equal(uploadCalls.length, 1);
+    assert.deepEqual(uploadCalls[0], ["gh", "release", "upload", "v1.2.3", "--repo", "plurnk/plurnk-service", assets[1]]);
+
+    // 3. Re-running once all 4 assets exist uploads nothing
+    repairCalls.length = 0;
+    await finalizeRelease({ ...repairBase.options, assets }, repairRun);
+    assert.equal(repairCalls.some((c) => c[0] === "gh" && c[1] === "release" && (c[2] === "upload" || c[2] === "create")), false);
 });
 
 test("{§release-finalization} GitHub failure propagates; a retry repairs only the missing record", async () => {

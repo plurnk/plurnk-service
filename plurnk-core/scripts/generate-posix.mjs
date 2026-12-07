@@ -113,9 +113,29 @@ ${flags.map((flag) => `complete -c plurnk-service -l ${flag.slice(2)}`).join("\n
     ]);
 };
 
+export const resolveManualDate = ({ cwd = root, env = process.env } = {}) => {
+    const rawEpoch = env.SOURCE_DATE_EPOCH?.trim();
+    if (rawEpoch !== undefined && rawEpoch !== "") {
+        if (!/^\d+$/u.test(rawEpoch)) {
+            throw new Error(`SOURCE_DATE_EPOCH must be non-negative integer seconds, got ${JSON.stringify(rawEpoch)}`);
+        }
+        return new Date(Number(rawEpoch) * 1000).toISOString().slice(0, 10);
+    }
+    try {
+        const gitDate = execFileSync("git", ["-C", cwd, "show", "-s", "--format=%cs", "HEAD"], {
+            encoding: "utf8",
+            stdio: ["ignore", "pipe", "ignore"],
+        }).trim();
+        if (/^\d{4}-\d{2}-\d{2}$/u.test(gitDate)) return gitDate;
+    } catch {
+        // Gitless source archive or container context fallback.
+    }
+    return "1970-01-01";
+};
+
 if (import.meta.main) {
     const { version } = JSON.parse(await readFile(resolve(root, "package.json"), "utf8"));
-    const date = execFileSync("git", ["-C", root, "show", "-s", "--format=%cs", "HEAD"], { encoding: "utf8" }).trim();
+    const date = resolveManualDate({ cwd: root });
     for (const [path, content] of renderPosix(ServiceHelp.format(await ServiceHelp.flags()), version, date)) {
         const destination = resolve(root, "dist", path);
         await mkdir(dirname(destination), { recursive: true });

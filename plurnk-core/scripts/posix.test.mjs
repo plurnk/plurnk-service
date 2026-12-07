@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import ServiceHelp from "../src/core/ServiceHelp.ts";
-import { renderPosix } from "./generate-posix.mjs";
+import { renderPosix, resolveManualDate } from "./generate-posix.mjs";
+import { resolveBuildInfoRecord } from "./write-build-info.mjs";
 
 const flags = await ServiceHelp.flags();
 const help = ServiceHelp.format(flags);
@@ -84,4 +85,38 @@ test("{§operator-config-precedence} bash completes locally and preserves litera
     assert.deepEqual(complete(["plurnk-service", "share", "alpha"]), files.toSorted());
     assert.deepEqual(complete(["plurnk-service", "share", "alpha b"]), ["alpha beta.db"]);
     assert.deepEqual(complete(["plurnk-service", "share", "missing"]), []);
+});
+
+test("{§operator-config-precedence} SOURCE_DATE_EPOCH and gitless build contexts produce deterministic build metadata (#1693)", async (t) => {
+    const gitless = await mkdtemp(join(tmpdir(), "plurnk-service-gitless-"));
+    t.after(() => rm(gitless, { recursive: true, force: true }));
+
+    assert.equal(resolveManualDate({ cwd: gitless, env: { SOURCE_DATE_EPOCH: "1796601600" } }), "2026-12-07");
+    assert.equal(resolveManualDate({ cwd: gitless, env: {} }), "1970-01-01");
+    assert.throws(() => resolveManualDate({ cwd: gitless, env: { SOURCE_DATE_EPOCH: "invalid" } }), /SOURCE_DATE_EPOCH/u);
+
+    assert.deepEqual(
+        resolveBuildInfoRecord({
+            root: gitless,
+            pkg: { name: "@plurnk/plurnk-service", version: "12.0.0", gitHead: "d6284eec0" },
+            env: {},
+        }),
+        { package: "@plurnk/plurnk-service", version: "12.0.0", revision: "d6284eec0", dirty: false },
+    );
+    assert.deepEqual(
+        resolveBuildInfoRecord({
+            root: gitless,
+            pkg: { name: "@plurnk/plurnk-service", version: "12.0.0" },
+            env: { SOURCE_REVISION: "c2457bd54" },
+        }),
+        { package: "@plurnk/plurnk-service", version: "12.0.0", revision: "c2457bd54", dirty: false },
+    );
+    assert.deepEqual(
+        resolveBuildInfoRecord({
+            root: gitless,
+            pkg: { name: "@plurnk/plurnk-service", version: "12.0.0" },
+            env: {},
+        }),
+        { package: "@plurnk/plurnk-service", version: "12.0.0" },
+    );
 });
