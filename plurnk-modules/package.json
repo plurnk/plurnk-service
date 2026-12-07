@@ -1,6 +1,6 @@
 {
     "name": "@plurnk/plurnk-modules",
-    "version": "5.2.2",
+    "version": "5.3.0",
     "description": "The Plurnk daemon module contract: the lifecycle a module implements and the base seam it receives.",
     "keywords": [
         "plurnk",
@@ -23,7 +23,7 @@
     "author": "@wikitopian",
     "type": "module",
     "dependencies": {
-        "@plurnk/plurnk-contracts": "^12.1.0"
+        "@plurnk/plurnk-contracts": "^12.3.0"
     },
     "publishConfig": {
         "access": "public"

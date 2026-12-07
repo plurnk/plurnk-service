@@ -1,5 +1,16 @@
 # @plurnk/plurnk-parser
 
+## 6.2.1
+
+### Patch Changes
+
+- Retire `PLURNK_SERVICE_MEMBERS_MODEL_SCOPE` while auto-admitting explicit non-ignored model file reads (`#1681`), remove `@plurnk/plurnk-xr` from default `optionalDependencies` (`#1688`), keep `200` `log:///` `kill` receipts active (`{"retired": N}`, omitting `targets`) and refuse Turn-1 `_plurnk` `initialization` curation with `409 initialization-not-curatable` (`#1686`, `#1687`), detect idle-child `wait` deadlocks (`409 wait-deadlock`) and enforce OTP mailbox sovereignty and bilateral `send` completion (`#1674`, `#1687`), and coerce collision-free topic keys on model-tier `note` calls (`#1681`).
+- Eradicate `404` and state/policy recovery bloviation (`FILE_MISS_RECOVERY`), tier-match parser working forms (`mcp(...)` vs `<server>.<tool>(...)`), separate `Notice.directive` from `Notice.message`, and eliminate `title` + `detail` stuttering (`#1690`), classify deterministic provider/skill/HTTP permafails (`retryable: false`) and strip internal operator recovery mechanics and host paths from model-facing diagnostics (`#1675`), and refresh `@opencode-ai/models` (`0.0.157`), `glob` (`^15.0.2`), and `music-metadata` (`^13.1.0`) (`#1677`, `#1680`).
+- Updated dependencies
+- Updated dependencies
+- Updated dependencies
+  - @plurnk/plurnk-contracts@12.3.0
+
 ## 6.2.0
 
 ### Minor Changes

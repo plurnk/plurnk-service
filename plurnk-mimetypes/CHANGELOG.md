@@ -1,5 +1,15 @@
 # @plurnk/plurnk-mimetypes
 
+## 3.2.2
+
+### Patch Changes
+
+- Eradicate `404` and state/policy recovery bloviation (`FILE_MISS_RECOVERY`), tier-match parser working forms (`mcp(...)` vs `<server>.<tool>(...)`), separate `Notice.directive` from `Notice.message`, and eliminate `title` + `detail` stuttering (`#1690`), classify deterministic provider/skill/HTTP permafails (`retryable: false`) and strip internal operator recovery mechanics and host paths from model-facing diagnostics (`#1675`), and refresh `@opencode-ai/models` (`0.0.157`), `glob` (`^15.0.2`), and `music-metadata` (`^13.1.0`) (`#1677`, `#1680`).
+- Updated dependencies
+- Updated dependencies
+- Updated dependencies
+  - @plurnk/plurnk-contracts@12.3.0
+
 ## 3.2.1
 
 ### Patch Changes
