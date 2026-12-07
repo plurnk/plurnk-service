@@ -558,11 +558,13 @@ test("{§tokenomics} {§operator-config-workspace-settings}: PLURNK_SERVICE_READ
         assert.equal(read.status_rx, 413);
         const stored = JSON.parse(read.rx) as {
             content: string;
-            problem: { type: string; lines: number; tokens: number; remaining: number; delivered: number };
+            problem: { type: string; detail: string; lines: number; tokens: number; remaining: number; readMaxTokens?: number; delivered: number };
             range?: { returned?: [number, number]; total: number };
         };
         assert.equal(stored.problem.type, "https://problems.plurnk.xyz/engine/context/result-exceeds-budget");
-        assert.equal(stored.problem.remaining, 3500, "the per-READ ceiling governs limit even when session room is huge");
+        assert.equal(stored.problem.readMaxTokens, 3500, "the per-READ ceiling is reported explicitly on problem.readMaxTokens");
+        assert.ok(stored.problem.remaining > 3500, "true remaining session budget is preserved rather than conflated with readMaxTokens");
+        assert.match(stored.problem.detail, /^300 lines \(\d+ tokens\) exceeds single-read limit \(3500 tokens\); 100 delivered\.$/u);
         assert.equal(stored.problem.delivered, 100, "partial 413 delivery stops at one preview page (100 lines) rather than stuffing 3,500 tokens");
         assert.deepEqual(stored.range?.returned, [1, 100]);
     } finally {

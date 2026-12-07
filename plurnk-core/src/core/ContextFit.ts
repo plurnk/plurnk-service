@@ -50,14 +50,26 @@ export const unfitResult = (
     tokens: number,
     remaining: number,
     delivered = 0,
-): DispatchResult => Results.failure(
-    "engine:context",
-    "result-exceeds-budget",
-    413,
-    `${size.total} ${size.unit}${size.total === 1 ? "" : "s"} (${tokens} tokens) exceeds remaining budget (${remaining} tokens)${delivered > 0 ? `; ${delivered} delivered` : ""}.`,
-    fields,
-    { [`${size.unit}s`]: size.total, tokens, remaining, ...(delivered > 0 ? { delivered } : {}) },
-);
+    readMaxTokens?: number,
+): DispatchResult => {
+    const ceilingText = readMaxTokens !== undefined
+        ? `exceeds single-read limit (${readMaxTokens} tokens)`
+        : `exceeds remaining budget (${remaining} tokens)`;
+    return Results.failure(
+        "engine:context",
+        "result-exceeds-budget",
+        413,
+        `${size.total} ${size.unit}${size.total === 1 ? "" : "s"} (${tokens} tokens) ${ceilingText}${delivered > 0 ? `; ${delivered} delivered` : ""}.`,
+        fields,
+        {
+            [`${size.unit}s`]: size.total,
+            tokens,
+            remaining,
+            ...(readMaxTokens === undefined ? {} : { readMaxTokens }),
+            ...(delivered > 0 ? { delivered } : {}),
+        },
+    );
+};
 
 // {§tokenomics} — the first `count` lines of a READ result as a result of its own: the content cut at
 // the line boundary, the per-line anchors and source ordinals cut with it, and the returned range closed

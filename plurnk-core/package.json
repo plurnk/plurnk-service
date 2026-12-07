@@ -105,7 +105,7 @@
         "@possumtech/sqlrite": "^7.0.0",
         "diff": "^9.0.0",
         "glob": "^15.0.2",
-        "minimatch": "^11.0.10"
+        "minimatch": "^11.0.11"
     },
     "optionalDependencies": {
         "@plurnk/plurnk-execs-common": "3.0.9",
