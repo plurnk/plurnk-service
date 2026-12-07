@@ -28,7 +28,7 @@ plurnk-service share [db] [dir] # export consistent forensic digest ({§share})
 | `/acp` | `@plurnk/plurnk-acp` | ACP v2 JSON-RPC 2.0 (`providers/list`, `session/new`, `session/options`, `configOptions`: `model`, `thought_level`, `child`, `persona`, `mode`) + `/entry` & `/messages`. |
 | `/mcp[/<workspace>[/<session>]]` | `@plurnk/plurnk-mcp` | Inbound MCP v2 Streamable HTTP server + outbound workspace MCP host. |
 | `/` | `@plurnk/plurnk-web` | Pure `/acp` + `/notifications` browser client mounted by default via `optionalDependencies` (`--omit=optional` omits). |
-| `/xr` | `@plurnk/plurnk-xr` | Passive WebXR and spatial-audio peripheral awareness surface mounted by default via `optionalDependencies` (`--omit=optional` omits). |
+| `/xr` | `@plurnk/plurnk-xr` | Opt-in passive WebXR and spatial-audio peripheral awareness surface (mounted when installed). |
 | `/.well-known/oauth-protected-resource` | `@plurnk/plurnk-auth` | Optional OIDC / OAuth 2.1 resource metadata & `jose` JWT verification (`PLURNK_AUTH_ISSUER`). |
 | `/notifications` | `@plurnk/plurnk-service` | `DaemonNotification` SSE stream. |
 | `/health`, `/healthz` | `@plurnk/plurnk-service` | Unauthenticated readiness probes (`200` `{"status":"pass"}` / `503`). |

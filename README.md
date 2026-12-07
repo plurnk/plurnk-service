@@ -32,10 +32,9 @@ flowchart LR
         notifications["/notifications<br/>DaemonNotification SSE"]
         oauth["/.well-known/oauth-protected-resource<br/>Optional OIDC Resource Metadata"]
         web["/<br/>@plurnk/plurnk-web"]
-        xr["/xr<br/>@plurnk/plurnk-xr"]
         health["/health · /healthz<br/>application/health+json"]
         core["Core VM · Session Graph · SQLite WAL + FTS5"]
-        acp & mcp & notifications & oauth & web & xr & health --> core
+        acp & mcp & notifications & oauth & web & health --> core
     end
 
     subgraph Outbound["Providers, Tools & Workspace"]
@@ -65,7 +64,6 @@ flowchart LR
 | `/notifications` | `@plurnk/plurnk-service` | `GET /notifications[/<workspace>[/<session>]]` SSE stream of discrete `DaemonNotification` envelopes with `Last-Event-ID` replay ([guide](plurnk-core/docs/notifications.md)). |
 | `/.well-known/oauth-protected-resource` | `@plurnk/plurnk-auth` | Optional RFC 9728 Protected Resource Metadata + `jose` JWT verification when `PLURNK_AUTH_ISSUER` is configured. |
 | `/` | `@plurnk/plurnk-web` | **Plurnk Web** browser and installable PWA client mounted by default via `optionalDependencies` (`--omit=optional` omits). |
-| `/xr` | `@plurnk/plurnk-xr` | **Plurnk XR** WebXR and spatial-audio peripheral awareness surface mounted by default via `optionalDependencies` (`--omit=optional` omits). |
 | `/quiescence`, `/storage` | `@plurnk/plurnk-service` | Authenticated read-only `GET`/`HEAD` control-plane probes (`ServiceQuiescence` and `ServiceStorageStatus` JSON; exempt from idle-activity resets). |
 | `/health`, `/healthz` | `@plurnk/plurnk-service` | Unauthenticated `GET`/`HEAD` readiness probes (`200` `{"status":"pass"}` or `503 service-starting`). |
 
