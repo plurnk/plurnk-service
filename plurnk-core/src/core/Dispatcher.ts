@@ -918,12 +918,17 @@ export default class Dispatcher {
         if (limit === null) return result;
         const tokens = await this.#rowTokens(context, statement, result);
         if (tokens <= limit) return result;
+        const readMaxTokens: number | undefined = readCap !== null && (remaining === null || readCap < remaining)
+            ? readCap
+            : undefined;
+        const reportedRemaining = remaining ?? limit;
         const range = result.range === undefined ? undefined : Validator.assertRangeExtent(result.range);
         const size = resultSize({ range, content: result.content });
         const retained = statement.op === "read"
             ? { content: null, mimetype: null, channel: result.channel ?? null, ...(range === undefined ? {} : { range }) }
             : { ...(range === undefined ? {} : { range }), ...Object.fromEntries(["matchingPathCount", "matchLocationCount", "itemsWeightTotal"].flatMap((key) => key in result ? [[key, result[key]]] : [])) };
-        const receipt = (delivered: number): DispatchResult => unfitResult(retained, size, tokens, limit, delivered);
+        const receipt = (delivered: number): DispatchResult =>
+            unfitResult(retained, size, tokens, reportedRemaining, delivered, readMaxTokens);
         if (statement.op !== "read" || size.unit !== "line") return receipt(0);
         const whole: DispatchResult & { readonly content: string } = { ...result, content: result.content };
         const withPrefix = (count: number): DispatchResult => {

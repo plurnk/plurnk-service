@@ -343,16 +343,18 @@ test("{§operator-config-workspace-settings} composeCeiling strictly narrows cei
     }
 
     // Integer caps: -1 is unlimited, finite min wins.
-    for (const key of ["PLURNK_SERVICE_MAX_COMMANDS", "PLURNK_SERVICE_MAX_TURNS", "PLURNK_SERVICE_WORKSPACE_QUOTA_BYTES", "PLURNK_SERVICE_HOST_EFFECT_BURST_MAX"]) {
+    for (const key of ["PLURNK_SERVICE_MAX_COMMANDS", "PLURNK_SERVICE_MAX_TURNS", "PLURNK_SERVICE_READ_MAX_TOKENS", "PLURNK_SERVICE_WORKSPACE_QUOTA_BYTES", "PLURNK_SERVICE_HOST_EFFECT_BURST_MAX"]) {
         assert.equal(ConfigPolicy.composeCeiling(key, "-1", "10"), "10");
         assert.equal(ConfigPolicy.composeCeiling(key, "10", "-1"), "10");
         assert.equal(ConfigPolicy.composeCeiling(key, "10", "5"), "5");
         assert.equal(ConfigPolicy.composeCeiling(key, "5", "10"), "5");
-        if (key !== "PLURNK_SERVICE_WORKSPACE_QUOTA_BYTES" && key !== "PLURNK_SERVICE_HOST_EFFECT_BURST_MAX") {
+        if (key !== "PLURNK_SERVICE_READ_MAX_TOKENS" && key !== "PLURNK_SERVICE_WORKSPACE_QUOTA_BYTES" && key !== "PLURNK_SERVICE_HOST_EFFECT_BURST_MAX") {
             assert.equal(ConfigPolicy.composeCeiling(key, "5", "0"), "0");
         }
         assert.equal(ConfigPolicy.composeCeiling(key, "-1", "-1"), "-1");
     }
+    assert.equal(ConfigPolicy.checkEditable("PLURNK_SERVICE_READ_MAX_TOKENS", "service", process.env).ok, true);
+    assert.equal(ConfigPolicy.checkEditable("PLURNK_SERVICE_READ_MAX_TOKENS", "workspace", process.env).ok, true);
 
     // Ordinary choice keys and malformed ceiling inputs fall back safely without throwing.
     assert.equal(ConfigPolicy.composeCeiling("PLURNK_SERVICE_FILE_CREATE_SCOPE", "root", "bogus"), "root");
