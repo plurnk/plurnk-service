@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import Daemon from "../../src/server/Daemon.ts";
 import Results, { OperationFailureError } from "../../src/core/results.ts";
 import LoopDocs from "../../src/server/loopDocs.ts";
+import RuntimeSession from "../../src/core/RuntimeSession.ts";
 import WorkspaceGate from "../../src/core/WorkspaceGate.ts";
 import LoopLifecycle from "../../src/core/LoopLifecycle.ts";
 import { TEST_OWNER, serverProposals } from "./_approval.ts";
@@ -1371,8 +1372,8 @@ test("{§module-workspace-residency} {§tools-resource-materialization} LoopDocs
         );
 
         const sessions = await db.test_sessions_by_workspace.all<{ id: number; origin: string }>({ workspace_id: workspaceId });
-        const runtimeSessionId = sessions.find(({ origin }) => origin === "_plurnk")?.id;
-        assert.ok(runtimeSessionId !== undefined, "initial doc materialization created the runtime session");
+        assert.equal(sessions.some(({ origin }) => origin === "_plurnk"), false, "silent doc materialization does not instantiate _plurnk runtime session (#1695)");
+        const runtimeSessionId = await RuntimeSession.ensure(db, workspaceId);
 
         const baselinePlurnkRows = (await db.test_count_log_entries_session_origin.get<{ n: number }>({
             session_id: runtimeSessionId,
@@ -1381,7 +1382,7 @@ test("{§module-workspace-residency} {§tools-resource-materialization} LoopDocs
         const baselineLoops = (await db.test_count_loops_by_session.get<{ n: number }>({
             session_id: runtimeSessionId,
         }))!.n;
-        assert.ok(baselinePlurnkRows > 0);
+        assert.equal(baselinePlurnkRows, 0, "silent reference projection emits zero _plurnk log_entries even on initial warm (#1695)");
 
         // Cold LoopDocs.evict + materialize with unchanged reference entries dispatches nothing when re-warmed.
         // Drive 3 full reactivate -> read -> cool cycles and verify zero new _plurnk loops or kill/edit log_entries!

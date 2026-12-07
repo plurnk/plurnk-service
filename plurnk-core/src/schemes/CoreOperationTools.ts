@@ -81,7 +81,7 @@ const CORE_OPERATION_SPECS: readonly CoreOperationToolSpec[] = [
     {
         op: "read",
         target: "read",
-        summary: "Read files, entries, streams, or only the lines a pattern selects (`range` \"1,100\" or \"1,-1\" bounds source lines).",
+        summary: "Read files, entries, streams, or only the lines a pattern selects (`range` \"1,100\", \"-50,-1\", or \"1,-1\" bounds source lines).",
         inputSchema: {
             type: "object",
             additionalProperties: false,
@@ -95,6 +95,7 @@ const CORE_OPERATION_SPECS: readonly CoreOperationToolSpec[] = [
             examples: [
                 { path: "src/**/*.ts", range: "1,-1", pattern: "/TODO/" },
                 { path: "largeExampleFile.txt", range: "101,200" },
+                { path: "events.jsonl", range: "-50,-1" },
             ],
         },
         details: "",

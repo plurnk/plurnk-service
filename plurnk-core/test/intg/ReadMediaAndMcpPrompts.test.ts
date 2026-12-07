@@ -821,6 +821,67 @@ ${step("note")}`),
 }
 }
 }
+
+test("{§read} {§binary-parity} {§log-wire-format} fragment-less range \"1,-1\" on MCP binary media projects concise markdown facts and native attachment instead of hex octets (#1696)", { timeout: 20_000 }, async (t) => {
+    serverProposals(t, "accept");
+    const uri = "fixture://media/photo.png";
+    const handler = createMcpHandler(() => {
+        const server = new McpServer({ name: "media-fixture", version: "1" });
+        server.registerResource("photo.png", uri, { mimeType: "image/png" }, async () => ({
+            contents: [{ uri, mimeType: "image/png", blob: PNG.toString("base64") }],
+        }));
+        server.registerTool("observe", {
+            inputSchema: fromJsonSchema({ type: "object", additionalProperties: false }),
+            annotations: { readOnlyHint: true },
+        }, async () => ({
+            content: [{ type: "resource_link", uri, name: "photo.png", mimeType: "image/png" }],
+        }));
+        return server;
+    }, { legacy: "reject", responseMode: "auto", keepAliveMs: 0 });
+    const served = await serveMcpHttp(t, handler);
+    const provider = new ResourceReader({
+        contextWindow: 1_000_000,
+        inputModalities: ["image"],
+        responses: [
+            turn(`await fixture.observe({});\n\n${step("wait")}`),
+            turn(`await plurnk.read({"path":"$RESOURCE","range":"1,-1"});\n\n${step("note")}`),
+            turn(`await plurnk.read({"path":"$RESOURCE#bytes","range":"1,3"});\n\n${step("note")}`),
+            turn(step("done")),
+        ],
+    });
+    const { hostPaths, env: mcpEnv } = await mcpFixture(t, { fixture: httpEntry(served.url) });
+    const db = await openMigrated();
+    const daemon = new Daemon({ db, provider, nodeModulesPath: resolve("node_modules"), hostPaths });
+    daemon.registerModule(McpModule.init({ env: {
+        ...mcpEnv,
+        PLURNK_MCP_CONNECT_TIMEOUT_MS: "5000",
+        PLURNK_MCP_REQUEST_TIMEOUT_MS: "10000",
+        PLURNK_MCP_RETRY_FLOOR_MS: "250",
+        PLURNK_MCP_RETRY_CEILING_MS: "5000",
+    } }), "@plurnk/plurnk-mcp");
+    let identity: { workspaceId: number; sessionId: number } | undefined;
+    try {
+        await daemon.start();
+        const { workspaceId } = await daemon.createWorkspace({ name: "mcp-media-whole-read" });
+        identity = { workspaceId, sessionId: await namedModelSession(daemon, workspaceId, "main") };
+        const run = await daemon.runLoop({ ...identity, prompt: "Inspect the MCP image via range 1,-1." });
+        const lifecycle = new LoopLifecycle(db);
+        await waitForDb(() => lifecycle.status(run.loopId), (status) => status === 200, { timeoutMs: 10_000 });
+        assert.equal(provider.received.length, 4);
+        const afterWholeRead = provider.received[2].map(chatMessageText).join("\n");
+        assert.match(afterWholeRead, /PNG image, 1×1 px, \d+ bytes/u, "range 1,-1 on MCP media projects concise markdown facts");
+        assert.doesNotMatch(afterWholeRead, /1:\s*89\n2:\s*50/u, "range 1,-1 on MCP media never dumps hex octets");
+        const attached = provider.received[2].flatMap((m) => Array.isArray(m.content) ? m.content.filter((p) => p.type === "file") : []);
+        assert.equal(attached.length, 1, "native image attachment rides beside the range 1,-1 markdown summary");
+        assert.ok(Buffer.from(attached[0]!.data).equals(PNG));
+        const afterBytesRead = provider.received[3].map(chatMessageText).join("\n");
+        assert.match(afterBytesRead, /1:89\n2:50\n3:4e/u, "explicit #bytes channel still projects raw hex octets");
+    } finally {
+        if (identity !== undefined) await daemon.cancelSession(identity);
+        await daemon.stop();
+        await db.close();
+    }
+});
 });
 
 describe("mcp-prompt-composition", () => {

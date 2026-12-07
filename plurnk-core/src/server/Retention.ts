@@ -11,6 +11,7 @@ export interface RetentionPolicy {
     readonly retainPacketMs: number;      // -1 = no age limit
     readonly retainResponseTurns: number; // -1 = every response body
     readonly retainResponseMs: number;    // -1 = no age limit
+    readonly retainPressureTurns: number; // -1 = disabled, >= 0 = target completed-turn window under quota pressure
     readonly retainStreamBytes: number;   // -1 = no byte limit, >0 = max retained bytes per stream
     readonly retainStreamMs: number;      // -1 = no age limit
     readonly streamSegmentBytes: number;  // >0 = target bytes per stream segment
@@ -37,6 +38,7 @@ export const retentionPolicy = (env: NodeJS.ProcessEnv = process.env): Retention
         retainPacketMs: Knob.integer("PLURNK_SERVICE_RETAIN_PACKET_MS", -1, env),
         retainResponseTurns: Knob.integer("PLURNK_SERVICE_RETAIN_RESPONSE_TURNS", -1, env),
         retainResponseMs: Knob.integer("PLURNK_SERVICE_RETAIN_RESPONSE_MS", -1, env),
+        retainPressureTurns: Knob.integer("PLURNK_SERVICE_RETAIN_PRESSURE_TURNS", -1, env),
         retainStreamBytes,
         retainStreamMs: Knob.integer("PLURNK_SERVICE_RETAIN_STREAM_MS", -1, env),
         streamSegmentBytes: Knob.integer("PLURNK_SERVICE_STREAM_SEGMENT_BYTES", 1, env),
@@ -83,13 +85,40 @@ export default class Retention {
             readonly forceVacuum?: boolean;
             readonly waitForIdle?: boolean;
             readonly aggressiveStreamTrim?: boolean;
+            readonly pressure?: boolean;
             readonly workspaceId?: number;
             readonly onCollected?: () => void;
         } = {},
     ): Promise<{ retiredPackets: number; retiredResponses: number; evictedStreamSegments: number; collectedItems: number; collectedDerivations: number; collectedContents: number; reclaimedPages: number }> {
-        const { retainPacketTurns, retainPacketMs, retainResponseTurns, retainResponseMs, retainStreamBytes, retainStreamMs } = this.#policy;
-        const packets = await this.#db.retention_retire_packets.run({ keep_turns: retainPacketTurns, keep_ms: retainPacketMs, now_ms: now });
-        const responses = await this.#db.retention_retire_responses.run({ keep_turns: retainResponseTurns, keep_ms: retainResponseMs, now_ms: now });
+        const {
+            retainPacketTurns,
+            retainPacketMs,
+            retainResponseTurns,
+            retainResponseMs,
+            retainPressureTurns,
+            retainStreamBytes,
+            retainStreamMs,
+        } = this.#policy;
+        const tighten = options.pressure === true && retainPressureTurns >= 0;
+        const keepPacketTurns = tighten
+            ? (retainPacketTurns < 0 ? retainPressureTurns : Math.min(retainPacketTurns, retainPressureTurns))
+            : retainPacketTurns;
+        const keepResponseTurns = tighten
+            ? (retainResponseTurns < 0 ? retainPressureTurns : Math.min(retainResponseTurns, retainPressureTurns))
+            : retainResponseTurns;
+        const workspaceScope = options.workspaceId ?? null;
+        const packets = await this.#db.retention_retire_packets.run({
+            keep_turns: keepPacketTurns,
+            keep_ms: retainPacketMs,
+            now_ms: now,
+            workspace_id: workspaceScope,
+        });
+        const responses = await this.#db.retention_retire_responses.run({
+            keep_turns: keepResponseTurns,
+            keep_ms: retainResponseMs,
+            now_ms: now,
+            workspace_id: workspaceScope,
+        });
         const streams = await ChannelSegments.rotateByPolicy(this.#db, {
             maxBytes: options.aggressiveStreamTrim === true ? 0 : retainStreamBytes,
             maxAgeMs: retainStreamMs,
@@ -105,13 +134,12 @@ export default class Retention {
         };
     }
 
-    // {§storage-quota} {§content-store} Collect unreferenced packet items, derivations, and contents
-    // (e.g. immediately after session/workspace deletion), return freed pages via incremental_vacuum,
-    // and truncate WAL without expiring live turns' packet/response retention windows.
+    // {§storage-quota} {§content-store} Collect unreferenced derivations and contents (including
+    // unified packet-section items) immediately after session/workspace deletion, return freed pages
+    // via incremental_vacuum, and truncate WAL without expiring live turns' retention windows.
     async collectAndReclaim(
         options: { readonly forceVacuum?: boolean; readonly waitForIdle?: boolean; readonly onCollected?: () => void } = {},
     ): Promise<{ collectedItems: number; collectedDerivations: number; collectedContents: number; reclaimedPages: number }> {
-        const items = await this.#db.retention_collect_packet_items.run({});
         const collectFn = options.waitForIdle === true ? ContentUse.collectWhenIdle : ContentUse.collect;
         const collected = await collectFn(this.#db, async () => {
             const derivations = await this.#db.retention_collect_derivations.run({});
@@ -125,7 +153,7 @@ export default class Retention {
         await this.#db.retention_wal_truncate.run({});
         await this.#db.maintenance_shrink_memory.run({});
         return {
-            collectedItems: items.changes,
+            collectedItems: 0,
             collectedDerivations: collected?.derivations ?? 0,
             collectedContents: collected?.contents ?? 0,
             reclaimedPages,

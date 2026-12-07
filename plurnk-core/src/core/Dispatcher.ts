@@ -1,5 +1,6 @@
 import { parsePath } from "@plurnk/plurnk-parser";
-import { ConfigurationError } from "@plurnk/plurnk-meta";
+import { ConfigurationError, Knob } from "@plurnk/plurnk-meta";
+import WorkspaceConfig from "./WorkspaceConfig.ts";
 import AmbientMembers from "./AmbientMembers.ts";
 import { TurnDisposition, PathSyntax, Validator, isExecution, isRecord } from "@plurnk/plurnk-contracts";
 import Turn from "./Turn.ts";
@@ -895,22 +896,34 @@ export default class Dispatcher {
         return { ...execution, result };
     }
 
-    // {§tokenomics} — a result the model asked for arrives whole when it fits the remaining budget;
-    // otherwise the row is its size and address — a READ of lines above the longest prefix of them that
-    // fits — and the result stays where it was read from.
+    // {§tokenomics} — a result the model asked for arrives whole when it fits the remaining budget
+    // (and any configured PLURNK_SERVICE_READ_MAX_TOKENS ceiling); otherwise the row is its size
+    // and address — a READ of lines above a single-page fitting prefix — and the result stays where
+    // it was read from.
     async #fitResult(context: DispatchContext, statement: PlurnkStatement, result: DispatchResult): Promise<DispatchResult> {
-        if (context.fit === undefined || (statement.op !== "read" && statement.op !== "find")) return result;
+        if (statement.op !== "read" && statement.op !== "find") return result;
         if (result.status >= 300 || typeof result.content !== "string" || result.content.length === 0) return result;
-        const remaining = await context.fit.remaining();
-        if (remaining === null) return result;
+        const remaining = context.fit === undefined ? null : await context.fit.remaining();
+        let readCap: number | null = null;
+        if (statement.op === "read" && context.origin === "model") {
+            const rawCap = await WorkspaceConfig.readEffectiveKey(this.#db, context.workspaceId, "PLURNK_SERVICE_READ_MAX_TOKENS");
+            if (rawCap !== undefined && rawCap.length > 0) {
+                const parsed = Number.parseInt(rawCap, 10);
+                if (Number.isSafeInteger(parsed) && parsed > 0) readCap = parsed;
+            }
+        }
+        const limit = remaining === null
+            ? readCap
+            : (readCap === null ? remaining : Math.min(remaining, readCap));
+        if (limit === null) return result;
         const tokens = await this.#rowTokens(context, statement, result);
-        if (tokens <= remaining) return result;
+        if (tokens <= limit) return result;
         const range = result.range === undefined ? undefined : Validator.assertRangeExtent(result.range);
         const size = resultSize({ range, content: result.content });
         const retained = statement.op === "read"
             ? { content: null, mimetype: null, channel: result.channel ?? null, ...(range === undefined ? {} : { range }) }
             : { ...(range === undefined ? {} : { range }), ...Object.fromEntries(["matchingPathCount", "matchLocationCount", "itemsWeightTotal"].flatMap((key) => key in result ? [[key, result[key]]] : [])) };
-        const receipt = (delivered: number): DispatchResult => unfitResult(retained, size, tokens, remaining, delivered);
+        const receipt = (delivered: number): DispatchResult => unfitResult(retained, size, tokens, limit, delivered);
         if (statement.op !== "read" || size.unit !== "line") return receipt(0);
         const whole: DispatchResult & { readonly content: string } = { ...result, content: result.content };
         const withPrefix = (count: number): DispatchResult => {
@@ -919,12 +932,14 @@ export default class Dispatcher {
                 .flatMap((key) => prefix[key] === undefined ? [] : [[key, prefix[key]]]));
             return { ...receipt(count), ...carried };
         };
-        // The longest prefix whose row, in its receipt shape, fits: the whole is known not to.
+        // Bound partial 413 delivery to at most one preview page so an oversized `range: "1,-1"`
+        // never stuffs the entire remaining session budget with stale head lines (#1696).
+        const previewLines = Math.max(1, Knob.integer("PLURNK_SERVICE_PREVIEW_LINES", 1));
         let fits = 0;
-        let bound = TextCoordinates.logicalLines(whole.content).length - 1;
+        let bound = Math.min(TextCoordinates.logicalLines(whole.content).length - 1, previewLines);
         while (fits < bound) {
             const probe = Math.ceil((fits + bound) / 2);
-            if (await this.#rowTokens(context, statement, withPrefix(probe)) <= remaining) fits = probe;
+            if (await this.#rowTokens(context, statement, withPrefix(probe)) <= limit) fits = probe;
             else bound = probe - 1;
         }
         return fits === 0 ? receipt(0) : withPrefix(fits);

@@ -40,13 +40,13 @@ RETURNING id;
 
 -- PREP: test_turn_items
 -- {§packet}: the items a turn's sections reference, in composition order.
-SELECT tsi.section, tsi.position, tsi.item_hash, pi.text
-FROM turn_section_items tsi JOIN packet_items pi ON pi.hash = tsi.item_hash
+SELECT tsi.section, tsi.position, c.hash AS item_hash, c.content AS text
+FROM turn_section_items tsi JOIN contents c ON c.id = tsi.content_id
 WHERE tsi.turn_id = $turn_id
 ORDER BY tsi.section, tsi.position;
 
 -- PREP: test_packet_item_count
-SELECT COUNT(*) AS n FROM packet_items;
+SELECT COUNT(*) AS n FROM contents;
 
 -- PREP: test_insert_operation_turn
 INSERT INTO turns (loop_id, sequence, producer, kind, status)

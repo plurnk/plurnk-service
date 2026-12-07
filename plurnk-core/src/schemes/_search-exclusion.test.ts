@@ -23,12 +23,16 @@ function withExclusions<T>(value: string | undefined, fn: () => T): T {
     }
 }
 
-test("{§persistent-search-index} #91: repository exclusions apply only to file identities", () => {
+test("{§persistent-search-index} #91: repository exclusions apply only to file identities while synthetic mcp/plurnk JSON schemas exclude symbol/FTS indexing (#1695)", () => {
     withExclusions("*/dist/*", () => {
         const pathname = "/repo/dist/index.json";
         assert.equal(matchSearchExclusion({ scheme: "file", pathname }), "*/dist/*");
         assert.equal(matchSearchExclusion({ scheme: "https", pathname }), undefined);
         assert.equal(matchSearchExclusion({ scheme: "session", pathname }), undefined);
+        assert.equal(matchSearchExclusion({ scheme: "mcp", pathname: "/plurnk/done.json" }), "generated-tool-schema");
+        assert.equal(matchSearchExclusion({ scheme: "plurnk", pathname: "/custom.json" }), "generated-tool-schema");
+        assert.equal(matchSearchExclusion({ scheme: "mcp", pathname: "/plurnk.md" }), undefined);
+        assert.equal(matchSearchExclusion({ scheme: "plurnk", pathname: "/AGENTS.md" }), undefined);
     });
 });
 

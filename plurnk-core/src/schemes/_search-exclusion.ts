@@ -18,6 +18,9 @@ function compile(raw: string): { source: string; regex: RegExp }[] {
 }
 
 export default function matchSearchExclusion({ scheme, pathname }: SearchIdentity): string | undefined {
+    if ((scheme === "mcp" || scheme === "plurnk") && pathname.endsWith(".json")) {
+        return "generated-tool-schema";
+    }
     if (scheme !== "file") return undefined;
     const raw = process.env.PLURNK_SERVICE_SEARCH_EXCLUDE;
     if (raw === undefined || raw.trim() === "") return undefined;

@@ -19,6 +19,7 @@ import { mcpMockTurn } from "./_mock.ts";
 import { assertContextFitEvidence, seedAttachmentFixture } from "./_context-fit.ts";
 import { Results } from "@plurnk/plurnk-schemes";
 import { clientRead } from "./_client-read.ts";
+import WorkspaceConfig from "../../src/core/WorkspaceConfig.ts";
 
 describe("cancellation-accounting", () => {
 for (const reported of [false, true]) {
@@ -522,5 +523,50 @@ for (const origin of ["client", "_plurnk"] as const) test(`{§tokenomics}: ${ori
         assert.equal(projected.find(({ id }) => id === inserted!.id)!.folded, "[]");
         assert.deepEqual(JSON.parse(projected.find(({ id }) => id === inserted!.id)!.rx), result);
     } finally { await db.close(); }
+});
+
+test("{§tokenomics} {§operator-config-workspace-settings}: PLURNK_SERVICE_READ_MAX_TOKENS caps model READs while leaving client READs whole, and 413 line prefixes stop at one preview page (#1696)", async () => {
+    const db = await openMigrated();
+    try {
+        const workspaceId = await insertWorkspace(db, `read-max-tokens-${crypto.randomUUID()}`);
+        const sessionId = await insertSession(db, workspaceId);
+        const loopId = await insertLoop(db, sessionId, 1, "Inspect history.");
+        const engine = new Engine({ db, schemes: new SchemeRegistry() });
+        // 300 lines × ~32 chars (~16 tokens/line) ≈ 4,800+ tokens; 100 preview lines ≈ 1,800 tokens < 3,500 ceiling.
+        const lines = Array.from({ length: 300 }, (_, i) => `msg ${String(i + 1).padStart(3, "0")}: chat turn payload entry`);
+        const content = lines.join("\n");
+        await seedEntryWithChannel(db, { workspaceId, pathname: "/history.jsonl", content });
+        await WorkspaceConfig.put(db, workspaceId, "PLURNK_SERVICE_READ_MAX_TOKENS", "3500");
+
+        // Client READ ignores PLURNK_SERVICE_READ_MAX_TOKENS and returns all 300 lines whole
+        const wholeClient = await clientRead(engine, db, {
+            statement: readStmt(urlPath("workspace", "/history.jsonl"), { marks: [1, -1] }),
+            workspaceId,
+            sessionId,
+        });
+        assert.equal((wholeClient as { status?: number }).status, 200);
+        assert.equal((wholeClient as { content?: string }).content, content);
+
+        // Model READ in a huge 200,000-token session window hits PLURNK_SERVICE_READ_MAX_TOKENS=3500 -> 413,
+        // and even though ~200 lines would fit inside 3,500 tokens, partial delivery caps at PLURNK_SERVICE_PREVIEW_LINES (100)!
+        const provider = providerAt(200_000, [
+            response(`await plurnk.read({"path":"workspace:///history.jsonl","range":"1,-1"});\n\n${continuing}`),
+        ]);
+        const turn = await engine.runTurn({ workspaceId, sessionId, loopId, messages, turnNumber: 1, provider });
+        const read = (await db.test_log_entries_by_turn.all<{ op: string; status_rx: number; rx: string }>({ turn_id: turn.turnId }))
+            .find((row) => row.op === "read" && !LogEntryProjection.isEmission(row))!;
+        assert.equal(read.status_rx, 413);
+        const stored = JSON.parse(read.rx) as {
+            content: string;
+            problem: { type: string; lines: number; tokens: number; remaining: number; delivered: number };
+            range?: { returned?: [number, number]; total: number };
+        };
+        assert.equal(stored.problem.type, "https://problems.plurnk.xyz/engine/context/result-exceeds-budget");
+        assert.equal(stored.problem.remaining, 3500, "the per-READ ceiling governs limit even when session room is huge");
+        assert.equal(stored.problem.delivered, 100, "partial 413 delivery stops at one preview page (100 lines) rather than stuffing 3,500 tokens");
+        assert.deepEqual(stored.range?.returned, [1, 100]);
+    } finally {
+        await db.close();
+    }
 });
 });

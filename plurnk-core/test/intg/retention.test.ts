@@ -61,6 +61,7 @@ const KEEP_ALL = {
     PLURNK_SERVICE_RETAIN_PACKET_MS: "-1",
     PLURNK_SERVICE_RETAIN_RESPONSE_TURNS: "-1",
     PLURNK_SERVICE_RETAIN_RESPONSE_MS: "-1",
+    PLURNK_SERVICE_RETAIN_PRESSURE_TURNS: "-1",
     PLURNK_SERVICE_RETAIN_STREAM_BYTES: "-1",
     PLURNK_SERVICE_RETAIN_STREAM_MS: "-1",
     PLURNK_SERVICE_STREAM_SEGMENT_BYTES: "65536",
@@ -102,8 +103,9 @@ test("{§content-store}: the shipped panel bounds transient data by count and ag
     const sevenDays = 7 * 24 * 60 * 60 * 1000;
     assert.equal(shipped.retainPacketMs, sevenDays, "packets are transient evidence, collected after seven days");
     assert.equal(shipped.retainResponseMs, sevenDays, "so are raw response bodies");
-    assert.equal(shipped.retainPacketTurns, 200, "and capped at the newest 200 turns per loop on default hardware");
+    assert.equal(shipped.retainPacketTurns, 200, "and capped at the newest 200 completed turns daemon-wide on default hardware");
     assert.equal(shipped.retainResponseTurns, 200);
+    assert.equal(shipped.retainPressureTurns, 16, "quota pressure tightens completed-turn forensic retention to 16 turns");
     assert.equal(shipped.retainStreamBytes, 67_108_864, "streams retain 64 MiB of segmented history by default");
     assert.equal(shipped.retainStreamMs, -1);
     assert.equal(shipped.streamSegmentBytes, 65_536);
@@ -116,6 +118,7 @@ test("{§content-store}: the keep-everything fixture retires nothing and refuses
         retainPacketMs: -1,
         retainResponseTurns: -1,
         retainResponseMs: -1,
+        retainPressureTurns: -1,
         retainStreamBytes: -1,
         retainStreamMs: -1,
         streamSegmentBytes: 65_536,
@@ -168,7 +171,8 @@ test("{§content-store}: a count policy keeps the newest packets of each loop; r
         assert.deepEqual(JSON.parse(assembled!.packet).sections, [], "a retired packet reads back with no sections");
 
         const again = await new Retention(db, retentionPolicy({ ...KEEP_ALL, PLURNK_SERVICE_RETAIN_PACKET_TURNS: "0" })).run();
-        assert.deepEqual(counts(again), { retiredPackets: 2, retiredResponses: 0, collectedItems: 4, collectedDerivations: 0 }, "keeping none retires the rest; the four records nothing cites now leave");
+        assert.deepEqual(counts(again), { retiredPackets: 2, retiredResponses: 0, collectedItems: 0, collectedDerivations: 0 }, "keeping none retires the rest; unified contents collects the four records nothing cites");
+        assert.equal(again.collectedContents, 4);
         assert.equal((await db.test_packet_item_count.get<{ n: number }>({}))!.n, 0);
         const keep = await new Retention(db, retentionPolicy({ ...KEEP_ALL, PLURNK_SERVICE_RETAIN_PACKET_TURNS: "0" })).run();
         assert.deepEqual(counts(keep), { retiredPackets: 0, retiredResponses: 0, collectedItems: 0, collectedDerivations: 0 }, "the open turn is never retired");
@@ -527,6 +531,100 @@ test("{§content-store}: stopping the daemon runs PRAGMA optimize on the writer,
         await db.close();
     }
     assert.ok(stat1(path) > 0, "shutdown analyzed the tables the writer planned against");
+});
+
+test("{§content-store} {§packet} {§machine-processes}: daemon-wide completed-turn retention and PLURNK_SERVICE_RETAIN_PRESSURE_TURNS retire 1-turn chat loops across sessions while preserving provider wire replay continuity across retirement and FORK (#1695)", async () => {
+    const db = await openMigrated();
+    try {
+        const sig = `sig_${"A".repeat(512)}`;
+        const turn1CallArgs = { server: "plurnk", tool: "done", aside: "", arguments: { text: "reply 1" } };
+        const provider = new Mock({
+            contextWindow: 100_000,
+            responses: [
+                {
+                    assistant: {
+                        content: "",
+                        reasoning: "Planning reply 1.",
+                        toolCalls: [
+                            { index: 0, id: "g_0", type: "function", name: "mcp", arguments: JSON.stringify(turn1CallArgs), thoughtSignature: sig },
+                        ],
+                    },
+                    assistantRaw: {
+                        content: "",
+                        wire: {
+                            replay: {
+                                api: "google-generative-ai",
+                                provider: "google",
+                                model: "gemini-4-hydrogen",
+                                thinking: [{ thinking: "Planning reply 1." }],
+                            },
+                            toolCalls: [
+                                { index: 0, id: "g_0", type: "function", name: "mcp", arguments: JSON.stringify(turn1CallArgs), thoughtSignature: sig },
+                            ],
+                        },
+                    },
+                },
+                mcpMockTurn('await plurnk.done({"text":"reply 2"});'),
+                mcpMockTurn('await plurnk.done({"text":"reply 3"});'),
+                mcpMockTurn('await plurnk.done({"text":"reply 4"});'),
+                mcpMockTurn('await plurnk.done({"text":"reply 5 after retirement"});'),
+                mcpMockTurn('await plurnk.done({"text":"reply 6 on fork"});'),
+            ],
+        });
+        const daemon = new Daemon({ db, provider, mimetypes: DEFAULT_MIMETYPES });
+        await daemon.start();
+        try {
+            const { workspaceId } = await daemon.createWorkspace({ name: "chat-daemon-wide-retention" });
+            const roomA = await namedModelSession(daemon, workspaceId, "room-a");
+            const roomB = await namedModelSession(daemon, workspaceId, "room-b");
+            const lifecycle = new LoopLifecycle(db);
+
+            // Run four 1-turn chat loops across two sessions (previously per-loop count saw 1 turn per loop -> 0 retired!)
+            for (const [idx, sid] of [[1, roomA], [2, roomB], [3, roomA], [4, roomB]] as const) {
+                const started = await daemon.runLoop({ workspaceId, sessionId: sid, prompt: `chat message ${idx}` });
+                await waitForDb(() => lifecycle.status(started.loopId), (s) => s === 200, { timeoutMs: 8_000 });
+            }
+
+            // Tighten pressure window to 2 completed turns across the daemon
+            const retention = new Retention(db, {
+                ...retentionPolicy(),
+                retainPacketTurns: 200,
+                retainPacketMs: -1,
+                retainResponseTurns: 200,
+                retainResponseMs: -1,
+                retainPressureTurns: 2,
+                retainStreamBytes: -1,
+                retainStreamMs: -1,
+                reclaimMinFreeBytes: 0,
+            });
+            const pass = await retention.run(Date.now(), { pressure: true, forceVacuum: true });
+            assert.ok(pass.retiredPackets > 0, "pressure pass retired older 1-turn chat loop packet sections daemon-wide");
+            assert.equal(pass.retiredResponses, 2, "oldest 2 of 4 completed 1-turn chat loops retired their response/request payloads");
+
+            // Even though Loop 1's `model_call_responses` row was deleted, its `thoughtSignature` & `replay`
+            // continuity survived onto `turns.packet` so Loop 3 on `roomA` AND a forked session still replay it!
+            const loop3 = await daemon.runLoop({ workspaceId, sessionId: roomA, prompt: "follow up after retirement" });
+            await waitForDb(() => lifecycle.status(loop3.loopId), (s) => s === 200, { timeoutMs: 8_000 });
+            const replayedInRoomA = provider.received[4]?.find((m) => m.role === "assistant" && m.toolCalls?.[0]?.thoughtSignature === sig);
+            assert.ok(replayedInRoomA, "provider wire thoughtSignature continuity survives response payload retirement");
+            assert.deepEqual(replayedInRoomA.replay, {
+                api: "google-generative-ai",
+                provider: "google",
+                model: "gemini-4-hydrogen",
+                thinking: [{ thinking: "Planning reply 1." }],
+            });
+
+            const forked = await daemon.forkSession({ workspaceId, sessionId: roomA, name: "room-a-fork" });
+            const forkLoop = await daemon.runLoop({ workspaceId, sessionId: forked.sessionId, prompt: "follow up on fork" });
+            await waitForDb(() => lifecycle.status(forkLoop.loopId), (s) => s === 200, { timeoutMs: 8_000 });
+            const replayedInFork = provider.received[5]?.find((m) => m.role === "assistant" && m.toolCalls?.[0]?.thoughtSignature === sig);
+            assert.ok(replayedInFork, "provider wire thoughtSignature continuity survives FORK");
+        } finally {
+            await daemon.stop();
+        }
+    } finally {
+        await db.close();
+    }
 });
 });
 

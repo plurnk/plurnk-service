@@ -531,6 +531,7 @@ export default class EntryOps {
                 lines: selectedMeta.lines,
                 mimetype: selectedMeta.mimetype,
                 lineMarker: effectiveMarker,
+                previewDirection: selectedMeta.state === "passive" ? "tail" : "head",
                 allowPastEndEmpty: streamPointer === null,
             });
             if (resolved.status >= 400) {

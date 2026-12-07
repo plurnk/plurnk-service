@@ -95,6 +95,7 @@ const WORKSPACE_KEYS = new Set<string>([
     "PLURNK_SERVICE_FILES_ITEMS",
     "PLURNK_SERVICE_MAX_COMMANDS",
     "PLURNK_SERVICE_MAX_TURNS",
+    "PLURNK_SERVICE_READ_MAX_TOKENS",
     "PLURNK_SERVICE_WORKSPACE_QUOTA_BYTES",
     "PLURNK_SERVICE_HOST_EFFECT_BURST_MAX",
     "PLURNK_SERVICE_HOST_EFFECT_BURST_WINDOW_SEC",
@@ -123,6 +124,7 @@ const CEILING_KEYS = new Set<string>([
     "PLURNK_SERVICE_FILE_CREATE_SCOPE",
     "PLURNK_SERVICE_MAX_COMMANDS",
     "PLURNK_SERVICE_MAX_TURNS",
+    "PLURNK_SERVICE_READ_MAX_TOKENS",
     "PLURNK_SERVICE_WORKSPACE_QUOTA_BYTES",
     "PLURNK_SERVICE_HOST_EFFECT_BURST_MAX",
 ]);
@@ -141,6 +143,11 @@ const INTEGER_MIN_MINUS_ONE_KEYS = new Set<string>([
     "PLURNK_SERVICE_FILES_ITEMS",
     "PLURNK_SERVICE_MAX_COMMANDS",
     "PLURNK_SERVICE_MAX_TURNS",
+    "PLURNK_SERVICE_RETAIN_PACKET_TURNS",
+    "PLURNK_SERVICE_RETAIN_PACKET_MS",
+    "PLURNK_SERVICE_RETAIN_RESPONSE_TURNS",
+    "PLURNK_SERVICE_RETAIN_RESPONSE_MS",
+    "PLURNK_SERVICE_RETAIN_PRESSURE_TURNS",
     "PLURNK_SERVICE_RETAIN_STREAM_MS",
 ]);
 
@@ -549,7 +556,7 @@ export default class ConfigPolicy {
             }
             return String(parsed);
         }
-        if (key === "PLURNK_SERVICE_HOST_EFFECT_BURST_MAX") {
+        if (key === "PLURNK_SERVICE_HOST_EFFECT_BURST_MAX" || key === "PLURNK_SERVICE_READ_MAX_TOKENS") {
             const parsed = parseStrictInteger(value);
             if (parsed === null || (parsed !== -1 && parsed < 1)) {
                 throw failConfig(400, "config-value-invalid", `${key} must be -1 or a positive integer; got ${JSON.stringify(value)}.`, { key });
@@ -597,6 +604,7 @@ export default class ConfigPolicy {
                     : outerValue;
             case "PLURNK_SERVICE_MAX_COMMANDS":
             case "PLURNK_SERVICE_MAX_TURNS":
+            case "PLURNK_SERVICE_READ_MAX_TOKENS":
             case "PLURNK_SERVICE_WORKSPACE_QUOTA_BYTES":
             case "PLURNK_SERVICE_HOST_EFFECT_BURST_MAX": {
                 const outer = parseStrictInteger(outerValue);

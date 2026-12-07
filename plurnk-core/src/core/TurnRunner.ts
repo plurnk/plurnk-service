@@ -1218,10 +1218,10 @@ export default class TurnRunner {
                 level: "warn",
             });
         }
-        // Attach the admitted inference evidence. The turn remains open until
-        // the producer-neutral admitted-turn executor settles every operation
-        // and its exact source artifact.
-        const packet = StoredPacket.admit(request.packet, packetAssistant, response.assistantRaw);
+        // Attach the admitted inference evidence. `ModelCall.observeResponse` already persisted
+        // `response.assistantRaw` in `model_call_responses`, so `turns.packet` stores `null` and
+        // `turn_packets` / `engine_emission_history` coalesce it without duplicating payloads (#1695).
+        const packet = StoredPacket.admit(request.packet, packetAssistant, null);
         await this.#recordInference({
             workspaceId, sessionId, loopId, turnId: request.turnId,
             evidence: {

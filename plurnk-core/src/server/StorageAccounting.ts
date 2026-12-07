@@ -928,6 +928,7 @@ export default class StorageAccounting {
                 forceVacuum: true,
                 waitForIdle: true,
                 aggressiveStreamTrim,
+                pressure: true,
                 ...(workspaceId === undefined ? {} : { workspaceId }),
                 onCollected: () => { this.#pendingContentCollection = false; },
             });
@@ -994,11 +995,13 @@ export default class StorageAccounting {
         if (
             options.autoReclaimOnPressure !== false
             && pressured
-            && (measured.freelistBytes > 0 || measured.walBytes > WAL_AUTO_RECLAIM_BYTES || this.#pendingContentCollection)
+            && (measured.freelistBytes > 0 || measured.walBytes > WAL_AUTO_RECLAIM_BYTES || this.#pendingContentCollection || this.#retention() !== null)
         ) {
+            const daemonPressured = measured.status.state === "pressure" || measured.status.state === "exceeded";
             const ran = await this.#coalescedAutoReclaim({
                 bypassCooldown: exceeded || this.#pendingContentCollection,
                 aggressiveStreamTrim: false,
+                ...(daemonPressured || options.workspaceId === undefined ? {} : { workspaceId: options.workspaceId }),
             });
             if (ran) {
                 measured = await this.#measure({ ...options, refresh: true });
@@ -1021,9 +1024,14 @@ export default class StorageAccounting {
             reclaimedPages: 0,
         };
         if (retention !== null) {
+            const underQuotaPressure =
+                before.status.state === "pressure"
+                || before.status.state === "exceeded"
+                || before.status.workspaces.some((w) => w.state === "pressure" || w.state === "exceeded");
             report = await retention.run(Date.now(), {
                 forceVacuum: true,
                 waitForIdle: true,
+                pressure: underQuotaPressure,
                 onCollected: () => { this.#pendingContentCollection = false; },
             });
         }

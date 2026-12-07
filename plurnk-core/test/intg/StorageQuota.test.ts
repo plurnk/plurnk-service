@@ -678,3 +678,113 @@ test("{§workspace-horizon} {§storage-quota} storage:/// and plurnk.storage con
         assert.equal(plurnkErr.type, "https://problems.plurnk.xyz/storage/quota-exceeded");
     });
 });
+
+test("{§storage-quota} {§content-store} {§session-initialization-entry} {§persistent-search-index}: multi-workspace chat workload deduplicates content store, excludes synthetic JSON tool schemas from symbol_defs, sheds pressure envelopes on reclaim, and frees pages on workspace.delete (#1695)", async () => {
+    const sandbox = await mkdtemp(join(tmpdir(), "plurnk-chat-dedup-"));
+    const stateDir = join(sandbox, "state");
+    const cacheDir = join(sandbox, "cache");
+    const configDir = join(sandbox, "config");
+    const dataDir = join(sandbox, "data");
+    await Promise.all([
+        mkdir(stateDir, { recursive: true }),
+        mkdir(cacheDir, { recursive: true }),
+        mkdir(configDir, { recursive: true }),
+        mkdir(dataDir, { recursive: true }),
+    ]);
+    const dbPath = join(dataDir, "plurnk.db");
+    const hostPaths = new HostPaths({
+        env: {
+            XDG_STATE_HOME: stateDir,
+            XDG_CACHE_HOME: cacheDir,
+            XDG_CONFIG_HOME: configDir,
+            XDG_DATA_HOME: dataDir,
+        },
+        home: sandbox,
+    });
+    const saved = new Map<string, string | undefined>();
+    const setEnv = (k: string, v: string) => {
+        if (!saved.has(k)) saved.set(k, process.env[k]);
+        process.env[k] = v;
+    };
+    setEnv("PLURNK_SERVICE_FILES_ITEMS", "-1");
+    setEnv("PLURNK_SERVICE_STORAGE_QUOTA_SCOPE", "state");
+    setEnv("PLURNK_SERVICE_STORAGE_QUOTA_BYTES", String(10 * 1024 * 1024));
+    setEnv("PLURNK_SERVICE_RETAIN_PRESSURE_TURNS", "2");
+    setEnv("PLURNK_SERVICE_RECLAIM_MIN_FREE_BYTES", "0");
+
+    const responses = Array.from({ length: 12 }, (_, idx) =>
+        makeMockResponse(`await plurnk.done({"text":${JSON.stringify(`Chat answer #${idx + 1}: ${"helpful concise reply ".repeat(25)}`)}});`, 80),
+    );
+    const provider = new Mock({ contextWindow: 65_536, responses });
+    const db = await openMigrated(dbPath);
+    const daemon = new Daemon({ db, dbPath, hostPaths, provider, mimetypes: DEFAULT_MIMETYPES });
+    try {
+        await daemon.start();
+        const roomA = await daemon.createWorkspace({ name: "chat-room-a" });
+        const roomB = await daemon.createWorkspace({ name: "chat-room-b" });
+        const { sessionId: sessA } = await daemon.createSession({ workspaceId: roomA.workspaceId, name: "bot" });
+        const { sessionId: sessB } = await daemon.createSession({ workspaceId: roomB.workspaceId, name: "bot" });
+
+        // Run 12 1-turn chat loops across the 2 chat tenants
+        for (let i = 0; i < 6; i += 1) {
+            const loopA = await daemon.runLoop({
+                workspaceId: roomA.workspaceId,
+                sessionId: sessA,
+                prompt: `User turn ${i + 1} in room A: ${"question text ".repeat(20)}`,
+            });
+            await waitForDb(
+                async () => (await daemon.listSessionLoops({ workspaceId: roomA.workspaceId, sessionId: sessA })).find((l) => l.id === loopA.loopId)?.status,
+                (s) => s === 200,
+                { timeoutMs: 8_000 },
+            );
+            const loopB = await daemon.runLoop({
+                workspaceId: roomB.workspaceId,
+                sessionId: sessB,
+                prompt: `User turn ${i + 1} in room B: ${"question text ".repeat(20)}`,
+            });
+            await waitForDb(
+                async () => (await daemon.listSessionLoops({ workspaceId: roomB.workspaceId, sessionId: sessB })).find((l) => l.id === loopB.loopId)?.status,
+                (s) => s === 200,
+                { timeoutMs: 8_000 },
+            );
+        }
+
+        // Verify synthetic mcp:///*.json tool schemas excluded from symbol_defs / FTS while mcp:///*.md stays indexed
+        const dispositions = await db.digest_channel_dispositions.all<{ scheme: string; pathname: string; disposition: string; reason: string | null }>({});
+        const mcpJsonExcluded = dispositions.filter((d) => d.scheme === "mcp" && d.pathname.endsWith(".json"));
+        assert.ok(mcpJsonExcluded.length > 0, "synthetic mcp:///*.json schemas are marked excluded");
+        assert.ok(mcpJsonExcluded.every((d) => d.disposition === "excluded" && d.reason === "generated-tool-schema"));
+
+        const statusBefore = await daemon.storageStatus({ refresh: true, readOnly: true });
+        assert.ok(
+            statusBefore.usedBytes < 4.5 * 1024 * 1024,
+            `expected deduplicated 2-workspace chat footprint (including uncheckpointed WAL) < 4.5 MiB, got ${statusBefore.usedBytes} B`,
+        );
+        assert.ok(statusBefore.breakdown.sessionsBytes > 0, "sessionsBytes accounts for unified session packets and logs");
+
+        // Enter quota pressure and run `reclaimStorage()` -> actively retires completed chat envelopes down to PLURNK_SERVICE_RETAIN_PRESSURE_TURNS (2) and frees pages!
+        setEnv("PLURNK_SERVICE_STORAGE_QUOTA_BYTES", String(Math.max(65_536, Math.floor(statusBefore.usedBytes * 1.05))));
+        const reclaimed = await daemon.reclaimStorage();
+        assert.ok(reclaimed.retiredPackets > 0, `expected pressure reclaim to retire old chat packets, got ${JSON.stringify(reclaimed)}`);
+        assert.equal(reclaimed.retiredResponses, 10, "10 of 12 completed 1-turn chat responses retired down to PLURNK_SERVICE_RETAIN_PRESSURE_TURNS=2");
+        assert.ok(reclaimed.reclaimedPages > 0, "incremental_vacuum returned freed SQLite pages to the OS");
+        assert.ok(reclaimed.reclaimedBytes > 0, "physical usedBytes shrank after pressure reclaim");
+        assert.ok(
+            reclaimed.bytesAfter < 1.5 * 1024 * 1024,
+            `expected post-reclaim physical footprint < 1.5 MiB across 2 chat tenants, got ${reclaimed.bytesAfter} B`,
+        );
+
+        // Deleting a chat workspace physically frees additional pages immediately instead of 0 B!
+        const deleted = await daemon.deleteWorkspace({ workspaceId: roomB.workspaceId });
+        assert.equal(deleted.id, roomB.workspaceId);
+        assert.ok(deleted.reclaimedBytes > 0, `expected workspace.delete to reclaim physical bytes > 0, got ${deleted.reclaimedBytes}`);
+    } finally {
+        await daemon.stop();
+        await db.close();
+        for (const [k, v] of saved) {
+            if (v === undefined) delete process.env[k];
+            else process.env[k] = v;
+        }
+        await rm(sandbox, { recursive: true, force: true });
+    }
+});

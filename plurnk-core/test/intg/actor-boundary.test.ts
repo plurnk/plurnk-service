@@ -156,7 +156,7 @@ test("{§session-initialization-entry} runtime-owned entry work is an ordinary a
     await writeFile(join(dir, "node_modules", "dep", "AGENTS.md"), "never seen", "utf8");
     try {
         const mock = new Mock({ contextWindow: 16384, responses: [makeMockResponse("await plurnk.done({\"text\":\"done\"});", 50)] });
-        await withDaemon(mock, async (db, _daemon, addr) => {
+        await withDaemon(mock, async (db, daemon, addr) => {
             const ws = await connect(addr);
             try {
                 const workspaceId = ((await rpcCall(ws, 1, "workspace.create", { name: "selfhost", projectRoot: dir })).result as { id: number }).id;
@@ -185,12 +185,26 @@ test("{§session-initialization-entry} runtime-owned entry work is an ordinary a
                 });
                 assert.equal(noise, undefined, "noise directories contribute no instructions");
 
+                const runtimeSessionId = await RuntimeSession.ensure(db, workspaceId);
+                const plurnkDocEntry = await db.crud_find_workspace_entry.get<{ id: number }>({
+                    workspace_id: workspaceId,
+                    scheme: "mcp",
+                    authority: "",
+                    pathname: "/plurnk.md",
+                });
+                assert.ok(plurnkDocEntry !== undefined, "mcp:///plurnk.md is reconciled into workspace entries");
+                const beforeMaintenance = await db.test_log_entries_by_session.all<{ id: number }>({ session_id: runtimeSessionId });
+                assert.equal(beforeMaintenance.length, 0, "silent LoopDocs projection records zero _plurnk log churn (#1695)");
+
+                await DispatchAsPlurnk.dispatch(daemon.engine, db, workspaceId, runtimeSessionId, [
+                    editStmt(urlPath("workspace", "/maintenance-witness.md"), "runtime note"),
+                ]);
                 const sessionLog = await db.test_log_entries_by_session.all<{
                     op: string | null; scheme: string | null; pathname: string; origin: string;
                     turn_id: number; status_rx: number;
-                }>({ session_id: await RuntimeSession.ensure(db, workspaceId) });
-                const matEdit = sessionLog.find((row) => row.op === "edit" && row.scheme === "mcp" && row.pathname === "/plurnk.md");
-                assert.ok(matEdit !== undefined, "the materialization is durable operation evidence, not a privileged write");
+                }>({ session_id: runtimeSessionId });
+                const matEdit = sessionLog.find((row) => row.op === "edit" && row.scheme === "workspace" && row.pathname === "/maintenance-witness.md");
+                assert.ok(matEdit !== undefined, "explicit runtime-owned entry work is durable operation evidence");
                 assert.equal(matEdit.origin, "_plurnk", "the runtime producer remains explicit");
 
                 const adminTurn = await db.test_get_turn.get<{
@@ -941,7 +955,7 @@ test("{§proposal-disposition}: reference publication is independent of invalid 
     assert.ok(entries.length > 0, "the real generated reference tree is available");
     const sessionId = await RuntimeSession.ensure(db, workspaceId);
     const loop = await db.test_get_loop_by_session.get<{ id: number }>({ session_id: sessionId });
-    assert.ok(loop);
+    assert.equal(loop, undefined, "silent LoopDocs projection records zero administrative loops or turns (#1695)");
     assert.deepEqual(await SessionOwners.read(db, sessionId), { address: "_plurnk", tools: [], interactive: false });
 });
 

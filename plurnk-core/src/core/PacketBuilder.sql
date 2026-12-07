@@ -215,7 +215,18 @@ WITH completed AS (
       AND t.completed_at IS NOT NULL
 )
 SELECT le.id, json_extract(le.rx, '$.content') AS content,
-    CASE WHEN p.packet IS NOT NULL THEN json_extract(p.packet, '$.assistantRaw') ELSE NULL END AS assistant_raw,
+    CASE
+        WHEN p.packet IS NOT NULL AND json_type(p.packet, '$.assistantRaw') = 'object'
+        THEN json_extract(p.packet, '$.assistantRaw')
+        ELSE (
+            SELECT json_extract(r.response, '$.assistantRaw')
+            FROM inference_calls ic
+            JOIN turn_attempts a ON a.model_call_id = ic.id AND a.accepted = 1
+            JOIN model_call_responses r ON r.id = ic.id
+            WHERE ic.turn_id = p.id AND ic.kind = 'emission'
+            ORDER BY ic.sequence DESC LIMIT 1
+        )
+    END AS assistant_raw,
     (SELECT json_group_array(DISTINCT runtime) FROM (
         SELECT json_extract(value, '$.runtime') AS runtime
         FROM json_each(CASE WHEN p.packet IS NOT NULL THEN p.packet ELSE '{}' END, '$.assistant.ops')

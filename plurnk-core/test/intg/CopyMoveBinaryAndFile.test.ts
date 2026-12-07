@@ -347,9 +347,9 @@ test("{§binary-parity} a stored binary supports the same destination splice and
 // The read side of the entry story, exercised directly: a binary channel stored in a DB entry keeps its
 // bytes base64 in TEXT content, and a default READ recovers them as the hex byte view — no byte source
 // handed in, synthesized from the stored content — exactly as a File member's #bytes reads.
-const binaryReadStmt = (pathname: string): ReadStatement => ({
+const binaryReadStmt = (pathname: string, fragment: string | null = null): ReadStatement => ({
     headers: null, op: "read", aside: null,
-    target: { kind: "url", raw: `workspace:///${pathname}`, scheme: "workspace", username: null, password: null, hostname: null, port: null, pathname: `/${pathname}`, query: null, fragment: null },
+    target: { kind: "url", raw: `workspace:///${pathname}${fragment === null ? "" : `#${fragment}`}`, scheme: "workspace", username: null, password: null, hostname: null, port: null, pathname: `/${pathname}`, query: null, fragment },
     lineMarker: null, matcher: null, body: null, position: { line: 1, column: 1 },
 });
 
@@ -372,7 +372,7 @@ test("{§scheme-operation-dispatch} bytes declared as text retain exact UTF-8 ra
     } finally { await db.close(); }
 });
 
-test("{§binary-parity} a binary entry stores its bytes base64 and READs back as the hex byte view", async () => {
+test("{§binary-parity} a binary entry stores its bytes base64, projects media facts on default READ, and READs back as the hex byte view on #bytes and non-media binaries (#1696)", async () => {
     const db = await openMigrated();
     try {
         const workspaceId = await insertWorkspace(db, `binentry-read-${crypto.randomUUID()}`);
@@ -385,12 +385,26 @@ test("{§binary-parity} a binary entry stores its bytes base64 and READs back as
         assert.equal(rows[0].mimetype, "image/png", "the binary mimetype is preserved");
         assert.equal(rows[0].content, PNG.toString("base64"), "the bytes are stored base64 in TEXT content");
 
-        const read = await readThroughScheme("workspace", null, binaryReadStmt("stash.png"), ctx);
-        assert.equal(read.status, 200, "a default READ of the binary entry succeeds");
+        const mediaRead = await readThroughScheme("workspace", null, binaryReadStmt("stash.png"), ctx);
+        assert.equal(mediaRead.status, 200, "a fragment-less default READ of a media binary entry succeeds");
+        assert.equal(mediaRead.mimetype, "text/markdown");
+        assert.equal(mediaRead.sourceMimetype, "image/png");
+        assert.match(mediaRead.content ?? "", /PNG image, 1×1 px, \d+ bytes/u);
+
+        const read = await readThroughScheme("workspace", null, binaryReadStmt("stash.png", "bytes"), ctx);
+        assert.equal(read.status, 200, "a #bytes READ of the binary entry succeeds");
         assert.equal(read.mimetype, "image/png", "the byte view never relabels the source mimetype");
         assert.equal(read.projection, "hex", "it projects as the hex byte view");
         assert.equal(read.startLine, 1, "the byte window starts at byte 1");
         assert.match(read.content ?? "", /^89\n50\n4e\n47\n/, "one hex octet per line, opening on the PNG signature 89 50 4e 47");
+
+        const rawBin = await EntryCrud.writeEntry({ authority: "", pathname: "/stash.bin" }, { channels: { body: { content: "", bytes: PNG, mimetype: "application/octet-stream" } } }, ctx, "workspace");
+        assert.equal(rawBin.status, 201);
+        const binRead = await readThroughScheme("workspace", null, binaryReadStmt("stash.bin"), ctx);
+        assert.equal(binRead.status, 200);
+        assert.equal(binRead.mimetype, "application/octet-stream");
+        assert.equal(binRead.projection, "hex");
+        assert.match(binRead.content ?? "", /^89\n50\n4e\n47\n/);
     } finally { await db.close(); }
 });
 
