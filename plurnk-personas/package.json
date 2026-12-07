@@ -1,6 +1,6 @@
 {
     "name": "@plurnk/plurnk-personas",
-    "version": "1.2.2",
+    "version": "1.2.3",
     "description": "Workspace persona discovery, Functionality family, and persona:// resource trees for Plurnk",
     "type": "module",
     "license": "MIT",

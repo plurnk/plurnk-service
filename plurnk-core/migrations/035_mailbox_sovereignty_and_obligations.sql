@@ -1,4 +1,5 @@
 -- MIGRATE: 35 mailbox sovereignty and sender loop obligations
+-- Released in 12.0.0 and frozen ({§db-migrations}).
 -- {§db-migrations} {§message-completion} {§loop-completion}
 -- Enforce recipient-session ownership on `message_completions.response_id` and expose `sender_loop_id` on `message_senders`.
 CREATE TEMP TABLE IF NOT EXISTS _support_floor_probe (id INTEGER);

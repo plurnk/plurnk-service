@@ -1,5 +1,11 @@
 # @plurnk/plurnk-meta
 
+## 4.3.1
+
+### Patch Changes
+
+- Retire `PLURNK_SERVICE_MEMBERS_MODEL_SCOPE` while auto-admitting explicit non-ignored model file reads (`#1681`), remove `@plurnk/plurnk-xr` from default `optionalDependencies` (`#1688`), keep `200` `log:///` `kill` receipts active (`{"retired": N}`, omitting `targets`) and refuse Turn-1 `_plurnk` `initialization` curation with `409 initialization-not-curatable` (`#1686`, `#1687`), detect idle-child `wait` deadlocks (`409 wait-deadlock`) and enforce OTP mailbox sovereignty and bilateral `send` completion (`#1674`, `#1687`), and coerce collision-free topic keys on model-tier `note` calls (`#1681`).
+
 ## 4.3.0
 
 ### Minor Changes

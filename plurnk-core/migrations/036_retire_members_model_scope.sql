@@ -1,4 +1,5 @@
 -- MIGRATE: 36 retire members model scope config rows
+-- Released in 12.0.0 and frozen ({§db-migrations}).
 -- {§db-migrations} {§operator-config-workspace-settings}
 CREATE TEMP TABLE IF NOT EXISTS _support_floor_probe (id INTEGER);
 CREATE TEMP TRIGGER _support_floor_guard BEFORE INSERT ON _support_floor_probe

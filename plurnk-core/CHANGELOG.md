@@ -1,5 +1,45 @@
 # @plurnk/plurnk-service
 
+## 12.0.0
+
+### Upgrade
+
+Upgrade `@plurnk/plurnk` (`12.0.0`), `@plurnk/plurnk-service` (`12.0.0`), and `@plurnk/plurnk-web` (`6.3.0`) together. Existing SQLite databases (`v8.0.0`+) upgrade automatically in place (schema versions 35–36).
+
+- **Removed configuration knob (`PLURNK_SERVICE_MEMBERS_MODEL_SCOPE`):** Explicit model `read` calls auto-admit non-ignored project files (`PLURNK_MEMBERS_AUTO_ADD=1`) while filesystem confinement remains governed by `PLURNK_SERVICE_PROJECT_ROOT_BASE` and `PLURNK_SERVICE_FILE_CREATE_SCOPE` (`#1681`). Existing `PLURNK_SERVICE_MEMBERS_MODEL_SCOPE` rows in `service_config` / `workspace_config` are cleaned up automatically during migration.
+- **Opt-in `@plurnk/plurnk-xr`:** `@plurnk/plurnk-xr` is no longer installed by default via `@plurnk/plurnk-service` `optionalDependencies` (`#1688`); install `@plurnk/plurnk-xr` explicitly when `/xr` is desired.
+- **Explicit workspace lifecycle on `_plurnk/action` (`@plurnk/plurnk-acp` `5.4.0`):** Workspace-scoped actions return `404 workspace-not-found` when targeting a workspace name that has not been created via `workspace.create` or `session/new`, rather than auto-vivifying empty workspaces (`#1676`).
+- **Log curation & diagnostic contract:** `200` `log:///` `kill` receipts remain active (`{"retired": N}`, omitting `targets`), Turn-1 `_plurnk` `initialization` entries refuse curation atomically with `409 initialization-not-curatable` (`#1686`, `#1687`), `404` and state/policy outcomes omit workflow `recovery` prose (`FILE_MISS_RECOVERY` retired), and `Notice.directive` separates model repair forms from `Notice.message` (`#1690`).
+- **Leanness:** System prompt `~35 tok` (`132 chars`), cold-start Turn-0 floor `~3,140 tok` (`plurnk-core` `report:floor`).
+
+### Major Changes
+
+- Retire `PLURNK_SERVICE_MEMBERS_MODEL_SCOPE` while auto-admitting explicit non-ignored model file reads (`#1681`), remove `@plurnk/plurnk-xr` from default `optionalDependencies` (`#1688`), keep `200` `log:///` `kill` receipts active (`{"retired": N}`, omitting `targets`) and refuse Turn-1 `_plurnk` `initialization` curation with `409 initialization-not-curatable` (`#1686`, `#1687`), detect idle-child `wait` deadlocks (`409 wait-deadlock`) and enforce OTP mailbox sovereignty and bilateral `send` completion (`#1674`, `#1687`), and coerce collision-free topic keys on model-tier `note` calls (`#1681`).
+
+### Minor Changes
+
+- Add Stage 1 `$XDG_CONFIG_HOME/plurnk/conf.d/*.{conf,env}` drop-ins, `mcp.d/*.json` drop-ins beneath `mcp.json`, opt-in `system` vendor roots (`$XDG_CONFIG_DIRS`), and `PLURNK_SERVICE_EXEC_ENV_INCLUDE` (`#1685`), add `*_API_KEY_FILE` credential indirection, `StartedModule.reload()`, and `SIGHUP` Watch broadcasts (`#1682`), add `ServiceUsageStatus`, `service.usage.status`, and offline `plurnk-service usage` (`#1683`), add capability-checked heterogeneous route chains and failover (`#1684`), add host-only schedule recurrence and count caps (`#1678`) and workspace host-effect burst circuit breakers (`#1671`), and stop auto-vivifying uncreated workspaces on `_plurnk/action` (`404 workspace-not-found`, `#1676`).
+
+### Patch Changes
+
+- Eradicate `404` and state/policy recovery bloviation (`FILE_MISS_RECOVERY`), tier-match parser working forms (`mcp(...)` vs `<server>.<tool>(...)`), separate `Notice.directive` from `Notice.message`, and eliminate `title` + `detail` stuttering (`#1690`), classify deterministic provider/skill/HTTP permafails (`retryable: false`) and strip internal operator recovery mechanics and host paths from model-facing diagnostics (`#1675`), and refresh `@opencode-ai/models` (`0.0.157`), `glob` (`^15.0.2`), and `music-metadata` (`^13.1.0`) (`#1677`, `#1680`).
+- Updated dependencies
+- Updated dependencies
+- Updated dependencies
+  - @plurnk/plurnk-contracts@12.3.0
+  - @plurnk/plurnk-meta@4.3.1
+  - @plurnk/plurnk-parser@6.2.1
+  - @plurnk/plurnk-acp@5.4.0
+  - @plurnk/plurnk-schemes@4.0.2
+  - @plurnk/plurnk-mcp@5.6.0
+  - @plurnk/plurnk-skills@3.3.3
+  - @plurnk/plurnk-personas@1.2.3
+  - @plurnk/plurnk-providers@7.3.0
+  - @plurnk/plurnk-models@4.2.1
+  - @plurnk/plurnk-mimetypes@3.2.2
+  - @plurnk/plurnk-schedule@4.2.0
+  - @plurnk/plurnk-modules@5.3.0
+
 ## 11.2.0
 
 ### Minor Changes
