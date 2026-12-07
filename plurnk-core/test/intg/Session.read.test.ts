@@ -777,7 +777,10 @@ test("{§skills-sources} live trees preserve authority isolation, pattern compos
         assert.equal((await find("workspace:///copied.bin"))[0]?.mimetype, "application/octet-stream");
         const copied = await dispatch(copyStmt(parsePath("skill://alpha/image.png")!, parsePath("workspace:///copied.png")!));
         assert.equal(copied.status, 201, JSON.stringify(copied));
-        const bytes = await dispatch(readStmt(parsePath("workspace:///copied.png"), { marks: [1, -1] }));
+        const mediaRead = await dispatch(readStmt(parsePath("workspace:///copied.png"), { marks: [1, -1] }));
+        assert.equal(mediaRead.status, 200);
+        assert.match(mediaRead.content ?? "", /PNG image, 1×1 px, \d+ bytes/u, "fragment-less media READ projects concise markdown facts (#1696)");
+        const bytes = await dispatch(readStmt(parsePath("workspace:///copied.png#bytes"), { marks: [1, -1] }));
         assert.equal(bytes.status, 200);
         assert.equal(bytes.content, [...PNG].map((byte) => byte.toString(16).padStart(2, "0")).join("\n"), "COPY preserves source bytes across schemes");
         assert.equal((await find("skill://alpha/binary.bin"))[0]?.mimetype, "application/octet-stream");

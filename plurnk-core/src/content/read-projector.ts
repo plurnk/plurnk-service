@@ -319,10 +319,19 @@ export default class ReadProjector {
             && rawMarker.marks[0] === 1
             && rawMarker.marks[1] === -1;
         const hasReadableSibling = Object.hasOwn(representation.channels, "readable");
+        const nativeMediaMimetype = selectedRepresentation.mimetype.startsWith("image/")
+            || selectedRepresentation.mimetype.startsWith("audio/")
+            || selectedRepresentation.mimetype.startsWith("video/")
+            || selectedRepresentation.mimetype === "application/pdf";
+        const sourceProjectionOverLimit = isRecord(representation.attributes?.sourceProjection)
+            && representation.attributes.sourceProjection.disposition === "input-limit";
         if (
             selected === manifest.defaultChannel
+            && statement.matcher === null
+            && nativeMediaMimetype
+            && !sourceProjectionOverLimit
+            && ((!hasReadableSibling && (rawMarker === null || wholeResourceRead)) || (hasReadableSibling && wholeResourceRead))
             && await MimetypeBinary.isBinaryMimetype(selectedRepresentation.mimetype, mimetypes)
-            && (!hasReadableSibling || wholeResourceRead)
         ) {
             const mediaSummary = projection !== null
                 ? projection.content
