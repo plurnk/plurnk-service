@@ -644,7 +644,19 @@ export default class ChannelSegments {
                     ...(window.range === undefined ? {} : { range: window.range }),
                 };
             }
-            if (window.start < firstLine) {
+            const negativeTailRequest = typeof lineMarker.marks[0] === "number"
+                && lineMarker.marks[0] < 0
+                && window.end >= firstLine;
+            const effectiveStart = negativeTailRequest
+                ? Math.max(firstLine, window.start)
+                : window.start;
+            const effectiveRange: RangeExtent | undefined = negativeTailRequest && window.range !== undefined
+                ? {
+                    ...window.range,
+                    ...(window.range.returned === undefined ? {} : { returned: [effectiveStart, window.end] }),
+                }
+                : window.range;
+            if (effectiveStart < firstLine) {
                 const reqFirst = typeof lineMarker.marks[0] === "number" ? lineMarker.marks[0] : window.start;
                 const reqSecond = typeof lineMarker.marks[1] === "number" ? lineMarker.marks[1] : reqFirst;
                 return ChannelSegments.#rotatedHeadFailure(
@@ -658,21 +670,21 @@ export default class ChannelSegments {
             const segments = await db.channel_read_segments_range.all<SegmentRow>({
                 entry_id: entryId,
                 channel,
-                first_line: window.start,
+                first_line: effectiveStart,
                 last_line: window.end,
             });
             if (segments.length === 0) {
                 return ChannelSegments.#rotatedHeadFailure(
-                    window.start,
+                    effectiveStart,
                     firstLine,
                     total,
-                    window.range?.requested ?? [window.start, window.end],
+                    effectiveRange?.requested ?? [effectiveStart, window.end],
                     mimetype,
                 );
             }
             const baseLine = segments[0].start_line;
             const combined = segments.map((seg) => seg.content).join("");
-            const localStart = window.start - baseLine + 1;
+            const localStart = effectiveStart - baseLine + 1;
             const localEnd = window.end - baseLine + 1;
             const sliced = Slicer.lines(combined, { marks: [localStart, localEnd] });
             if (sliced.status !== 200) {
@@ -682,7 +694,7 @@ export default class ChannelSegments {
                     mimetype,
                     ...(sliced.problem === undefined ? {} : { problem: sliced.problem }),
                     ...(sliced.problem?.detail === undefined ? {} : { reason: sliced.problem.detail }),
-                    ...(window.range === undefined ? {} : { range: window.range }),
+                    ...(effectiveRange === undefined ? {} : { range: effectiveRange }),
                 };
             }
             const shift = baseLine - 1;
@@ -698,9 +710,9 @@ export default class ChannelSegments {
                 status: text === "" ? 204 : 200,
                 content: text,
                 mimetype: TEXT_PRIMITIVE_MIMETYPE,
-                startLine: text === "" ? null : window.start,
+                startLine: text === "" ? null : effectiveStart,
                 ...(region === undefined ? {} : { region }),
-                ...(window.range === undefined ? {} : { range: window.range }),
+                ...(effectiveRange === undefined ? {} : { range: effectiveRange }),
             };
         }
 

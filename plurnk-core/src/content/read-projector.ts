@@ -286,7 +286,7 @@ export default class ReadProjector {
                 failure,
             )), defaultRepresentation);
         }
-        const selectedRepresentation = Object.hasOwn(representation.channels, selected) ? representation.channels[selected] : undefined;
+        let selectedRepresentation = Object.hasOwn(representation.channels, selected) ? representation.channels[selected] : undefined;
         if ((selected !== manifest.defaultChannel && !Object.hasOwn(manifest.channels, selected)) || selectedRepresentation === undefined) {
             // {§channel-selection} (#502) — a representation that names the stream its
             // item produced (a log execution item) points the miss at `<stream>#<channel>`, the way a
@@ -311,6 +311,34 @@ export default class ReadProjector {
             );
         }
 
+        const originalMimetype = selectedRepresentation.mimetype;
+        let mediaProjected = false;
+        const rawMarker = statement.lineMarker;
+        const wholeResourceRead = rawMarker !== null
+            && rawMarker.marks.length === 2
+            && rawMarker.marks[0] === 1
+            && rawMarker.marks[1] === -1;
+        const hasReadableSibling = Object.hasOwn(representation.channels, "readable");
+        if (
+            selected === manifest.defaultChannel
+            && await MimetypeBinary.isBinaryMimetype(selectedRepresentation.mimetype, mimetypes)
+            && (!hasReadableSibling || wholeResourceRead)
+        ) {
+            const mediaSummary = projection !== null
+                ? projection.content
+                : selectedRepresentation.mimetype.startsWith("video/") && bytes !== undefined
+                    ? `${selectedRepresentation.mimetype}, ${(await bytes.size()) ?? 0} bytes`
+                    : null;
+            if (mediaSummary !== null) {
+                selectedRepresentation = {
+                    ...selectedRepresentation,
+                    content: mediaSummary,
+                    mimetype: "text/markdown",
+                };
+                mediaProjected = true;
+            }
+        }
+
         if (await MimetypeBinary.isBinaryMimetype(selectedRepresentation.mimetype, mimetypes)) {
             // {§binary-parity} — a binary channel reads as its bytes; readable text is a separate channel.
             if (bytes !== undefined) {
@@ -333,7 +361,7 @@ export default class ReadProjector {
             );
         }
 
-        const { publishesLineAnchors } = opts;
+        const publishesLineAnchors = opts.publishesLineAnchors && !mediaProjected;
         let lineMarker: LineMarker | null;
         if (LineAnchors.hasAnchor(statement.lineMarker)) {
             if (!publishesLineAnchors) {
@@ -475,7 +503,7 @@ export default class ReadProjector {
         const projected = withAttachmentFacts({
             ...resolved,
             channel,
-            ...(resolved.mimetype === selectedRepresentation.mimetype ? {} : { sourceMimetype: selectedRepresentation.mimetype }),
+            ...(resolved.mimetype === originalMimetype ? {} : { sourceMimetype: originalMimetype }),
             ...(matched === undefined ? {} : { matched }),
             ...(matches === undefined ? {} : { matches: PatternEdits.visible(matches, resolved.lineOrdinals ?? [], resolved.region) }),
         });

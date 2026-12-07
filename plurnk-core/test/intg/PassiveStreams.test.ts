@@ -787,4 +787,82 @@ describe("{§stream} Passive streams & segmented forever streams", () => {
             await rm(sandbox, { recursive: true, force: true });
         }
     });
+
+    test("{§read} {§stream} {§packet}: markerless READ on passive streams previews the trailing page and negative tail scopes (-K,-1) clamp to first_line across head rotation (#1696)", async () => {
+        const saved = new Map<string, string | undefined>();
+        const setEnv = (k: string, v: string) => {
+            if (!saved.has(k)) saved.set(k, process.env[k]);
+            process.env[k] = v;
+        };
+        setEnv("PLURNK_SERVICE_STREAM_SEGMENT_BYTES", "512");
+        setEnv("PLURNK_SERVICE_RETAIN_STREAM_BYTES", "1200");
+        setEnv("PLURNK_SERVICE_PREVIEW_LINES", "10");
+
+        const db = await openMigrated();
+        const provider = new Mock({
+            contextWindow: viableWindow(),
+            responses: [
+                makeMockResponse([
+                    'await plurnk.read({"path":"telegram:///chats/room/messages.jsonl"});',
+                    'await plurnk.read({"path":"telegram:///chats/room/messages.jsonl","range":"-50,-1"});',
+                    'await plurnk.read({"path":"telegram:///chats/room/messages.jsonl","range":"1,3"});',
+                    'await plurnk.note({"text":"checked stream slices"});',
+                ].join("\n\n")),
+                makeMockResponse('await plurnk.done({"text":"tail slices verified"});'),
+            ],
+        });
+        const daemon = new Daemon({ db, provider });
+        try {
+            await daemon.start();
+            const { workspaceId } = await daemon.createWorkspace({ name: "passive-tail-clamp" });
+            const sessionId = await insertSession(db, workspaceId, null, "room-bot", "model");
+
+            // Append 40 JSONL messages (~60 bytes each = ~2,400 bytes across 5 segments; head segments rotate so first_line > 1 and < 40 lines remain)
+            let latest!: PassiveStreamResult;
+            for (let i = 1; i <= 40; i += 1) {
+                latest = await daemon.appendPassiveStream({
+                    workspaceId,
+                    target: "telegram:///chats/room/messages.jsonl",
+                    content: `{"seq":${i},"text":"chat message ordinal ${String(i).padStart(3, "0")}"}\n`,
+                });
+            }
+            assert.ok(latest.firstLine > 1, `expected rotated firstLine > 1, got ${latest.firstLine}`);
+
+            await waitLoopTerminated(daemon, () =>
+                daemon.runLoop({ workspaceId, sessionId, prompt: "Inspect passive chat room history." }),
+            );
+
+            const logs = (await daemon.readLog({ workspaceId, sessionId, limit: 50 }))
+                .filter((r) => r.origin === "model" && r.op === "read" && r.scheme === "telegram")
+                .toSorted((a, b) => a.sequence - b.sequence);
+            assert.equal(logs.length, 3);
+            const [unscopedRow, clampedRow, evictedRow] = logs;
+            assert.ok(unscopedRow && clampedRow && evictedRow);
+
+            // 1. Markerless READ on passive stream previews trailing PLURNK_SERVICE_PREVIEW_LINES (10): lines 31..40
+            const unscopedRx = unscopedRow.rx as { content?: string; startLine?: number; range?: { returned?: [number, number]; total?: number } };
+            assert.equal(unscopedRow.statusRx, 200);
+            assert.deepEqual(unscopedRx.range?.returned, [31, 40], "unscoped passive stream READ previews trailing page");
+            assert.equal(unscopedRx.startLine, 31);
+            assert.match(unscopedRx.content ?? "", /"seq":40/u);
+            assert.doesNotMatch(unscopedRx.content ?? "", /"seq":30/u);
+
+            // 2. Negative tail scope `-50,-1` clamps cleanly to `first_line..40` instead of failing 416 on rotated head!
+            const clampedRx = clampedRow.rx as { content?: string; startLine?: number; range?: { returned?: [number, number] } };
+            assert.equal(clampedRow.statusRx, 200, "negative tail scope -50,-1 clamps cleanly to retained first_line");
+            assert.equal(clampedRx.startLine, latest.firstLine);
+            assert.deepEqual(clampedRx.range?.returned, [latest.firstLine, 40]);
+            assert.match(clampedRx.content ?? "", /"seq":40/u);
+
+            // 3. Explicit positive range `1,3` addressing evicted head lines still fails 416 range-not-satisfiable
+            assert.equal(evictedRow.statusRx, 416, "explicit positive range addressing evicted head lines fails 416");
+        } finally {
+            await daemon.stop();
+            await db.close();
+            for (const [k, v] of saved) {
+                if (v === undefined) delete process.env[k];
+                else process.env[k] = v;
+            }
+        }
+    });
 });
