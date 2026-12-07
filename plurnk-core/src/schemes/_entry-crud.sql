@@ -7,13 +7,13 @@ CREATE TEMP TABLE IF NOT EXISTS _support_floor_probe (id INTEGER);
 CREATE TEMP TRIGGER _support_floor_guard BEFORE INSERT ON _support_floor_probe
 WHEN (EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'workspaces')
   AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'workspaces_project_root'))
-  OR (SELECT user_version FROM pragma_user_version) BETWEEN 38 AND 2147483646
+  OR (SELECT user_version FROM pragma_user_version) BETWEEN 39 AND 2147483646
 BEGIN
     SELECT CASE
         WHEN EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'workspaces')
          AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'workspaces_project_root')
         THEN RAISE(ABORT, 'database schema (version ' || (SELECT user_version FROM pragma_user_version) || ') precedes the 8.0.0 support floor (schema version 25); point PLURNK_SERVICE_DB_PATH at a new file or move the database and its -wal and -shm sidecars aside once every daemon holding it has stopped ({§db-migrations})')
-        ELSE RAISE(ABORT, 'database schema (version ' || (SELECT user_version FROM pragma_user_version) || ') is newer than this build (schema version 37); run the @plurnk/plurnk-service release that wrote it or point PLURNK_SERVICE_DB_PATH at another file ({§db-migrations})')
+        ELSE RAISE(ABORT, 'database schema (version ' || (SELECT user_version FROM pragma_user_version) || ') is newer than this build (schema version 38); run the @plurnk/plurnk-service release that wrote it or point PLURNK_SERVICE_DB_PATH at another file ({§db-migrations})')
     END;
 END;
 INSERT INTO _support_floor_probe (id) VALUES (1);
@@ -77,8 +77,12 @@ RETURNING (SELECT id FROM entries WHERE workspace_id = entry_publication.workspa
 -- PREP: crud_register_workspace_members
 -- {§membership} {§membership-auto-add}: the desired file members land as one set — $members is a JSON
 -- array of {pathname, origin} — with idempotent provenance update.
-INSERT INTO entries (workspace_id, scheme, authority, pathname, membership_origin)
-SELECT $workspace_id, 'file', '', json_extract(member.value, '$.pathname'), json_extract(member.value, '$.origin')
+INSERT INTO entries (id, workspace_id, scheme, authority, pathname, membership_origin)
+SELECT COALESCE(
+           (SELECT id FROM entries WHERE workspace_id = $workspace_id AND scheme = 'file' AND authority = '' AND pathname = json_extract(member.value, '$.pathname')),
+           MAX(COALESCE((SELECT MAX(id) FROM entries), 0), COALESCE((SELECT seq FROM entity_sequences WHERE name = 'entries'), 0)) + ROW_NUMBER() OVER (ORDER BY member.key)
+       ),
+       $workspace_id, 'file', '', json_extract(member.value, '$.pathname'), json_extract(member.value, '$.origin')
 FROM json_each($members) AS member
 WHERE EXISTS (SELECT 1 FROM workspaces WHERE id = $workspace_id)
 ON CONFLICT (workspace_id, scheme, authority, pathname)

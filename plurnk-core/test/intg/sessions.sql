@@ -2,23 +2,42 @@
 SELECT sql FROM sqlite_master WHERE name = 'sessions';
 
 -- PREP: test_sessions_insert
-INSERT INTO sessions (workspace_id, name) VALUES ($workspace_id, $name);
+INSERT INTO sessions (id, workspace_id, name)
+VALUES (
+    MAX(COALESCE((SELECT MAX(id) FROM sessions), 0), COALESCE((SELECT seq FROM entity_sequences WHERE name = 'sessions'), 0)) + 1,
+    $workspace_id, $name
+);
 
 -- PREP: test_sessions_insert_with_parent
-INSERT INTO sessions (workspace_id, name, parent_session_id) VALUES ($workspace_id, $name, $parent_session_id);
+INSERT INTO sessions (id, workspace_id, name, parent_session_id)
+VALUES (
+    MAX(COALESCE((SELECT MAX(id) FROM sessions), 0), COALESCE((SELECT seq FROM entity_sequences WHERE name = 'sessions'), 0)) + 1,
+    $workspace_id, $name, $parent_session_id
+);
 
 -- PREP: test_sessions_insert_with_parent_returning
-INSERT INTO sessions (workspace_id, name, parent_session_id) VALUES ($workspace_id, $name, $parent_session_id) RETURNING id;
+INSERT INTO sessions (id, workspace_id, name, parent_session_id)
+VALUES (
+    MAX(COALESCE((SELECT MAX(id) FROM sessions), 0), COALESCE((SELECT seq FROM entity_sequences WHERE name = 'sessions'), 0)) + 1,
+    $workspace_id, $name, $parent_session_id
+) RETURNING id;
 
 -- PREP: test_sessions_insert_returning
-INSERT INTO sessions (workspace_id, name) VALUES ($workspace_id, $name) RETURNING id;
+INSERT INTO sessions (id, workspace_id, name)
+VALUES (
+    MAX(COALESCE((SELECT MAX(id) FROM sessions), 0), COALESCE((SELECT seq FROM entity_sequences WHERE name = 'sessions'), 0)) + 1,
+    $workspace_id, $name
+) RETURNING id;
 
 -- PREP: test_sessions_get_provider_identity
 SELECT provider_identity FROM sessions WHERE id = $id;
 
 -- PREP: test_sessions_insert_provider_identity
-INSERT INTO sessions (workspace_id, name, provider_identity)
-VALUES ($workspace_id, $name, $provider_identity);
+INSERT INTO sessions (id, workspace_id, name, provider_identity)
+VALUES (
+    MAX(COALESCE((SELECT MAX(id) FROM sessions), 0), COALESCE((SELECT seq FROM entity_sequences WHERE name = 'sessions'), 0)) + 1,
+    $workspace_id, $name, $provider_identity
+);
 
 -- PREP: test_sessions_update_provider_identity
 UPDATE sessions SET provider_identity = $provider_identity WHERE id = $id;

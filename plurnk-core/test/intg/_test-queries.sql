@@ -1,8 +1,12 @@
 -- Test-only queries preserved outside runtime src/ ({§db-migrations}).
 
 -- PREP: crud_register_workspace_member
-INSERT INTO entries (workspace_id, scheme, authority, pathname, membership_origin)
-SELECT $workspace_id, $scheme, $authority, $pathname, $membership_origin
+INSERT INTO entries (id, workspace_id, scheme, authority, pathname, membership_origin)
+SELECT COALESCE(
+           (SELECT id FROM entries WHERE workspace_id = $workspace_id AND scheme = $scheme AND authority = $authority AND pathname = $pathname),
+           MAX(COALESCE((SELECT MAX(id) FROM entries), 0), COALESCE((SELECT seq FROM entity_sequences WHERE name = 'entries'), 0)) + 1
+       ),
+       $workspace_id, $scheme, $authority, $pathname, $membership_origin
 FROM workspaces WHERE id = $workspace_id
 ON CONFLICT (workspace_id, scheme, authority, pathname)
 DO UPDATE SET membership_origin = excluded.membership_origin

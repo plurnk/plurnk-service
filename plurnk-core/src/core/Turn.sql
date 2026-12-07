@@ -2,8 +2,9 @@
 -- container; model request/response evidence is an optional specialization.
 
 -- PREP: turn_open
-INSERT INTO turns (loop_id, sequence, producer, kind, status, completed_at)
-SELECT $loop_id,
+INSERT INTO turns (id, loop_id, sequence, producer, kind, status, completed_at)
+SELECT MAX(COALESCE((SELECT MAX(id) FROM turns), 0), COALESCE((SELECT seq FROM entity_sequences WHERE name = 'turns'), 0)) + 1,
+       $loop_id,
        COALESCE(MAX(sequence), 0) + 1,
        $producer,
        $kind,

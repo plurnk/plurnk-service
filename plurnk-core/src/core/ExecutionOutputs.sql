@@ -1,7 +1,13 @@
 -- {§execution-output-identity} A channel-less claim reserves the address before execution.
 -- PREP: execution_output_claim
-INSERT INTO entries (workspace_id, scheme, authority, pathname, output)
-VALUES ($workspace_id, 'exec', '', $pathname, 1)
+INSERT INTO entries (id, workspace_id, scheme, authority, pathname, output)
+VALUES (
+    COALESCE(
+        (SELECT id FROM entries WHERE workspace_id = $workspace_id AND scheme = 'exec' AND authority = '' AND pathname = $pathname),
+        MAX(COALESCE((SELECT MAX(id) FROM entries), 0), COALESCE((SELECT seq FROM entity_sequences WHERE name = 'entries'), 0)) + 1
+    ),
+    $workspace_id, 'exec', '', $pathname, 1
+)
 ON CONFLICT (workspace_id, scheme, authority, pathname) DO NOTHING
 RETURNING id;
 

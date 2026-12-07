@@ -5,8 +5,12 @@
 -- PREP: ops_insert_workspace_entry_if_absent
 -- edit creation claims identity without surfacing a uniqueness exception when
 -- another correct writer wins the same resource concurrently.
-INSERT INTO entries (workspace_id, scheme, authority, pathname)
-SELECT $workspace_id, $scheme, $authority, $pathname
+INSERT INTO entries (id, workspace_id, scheme, authority, pathname)
+SELECT COALESCE(
+           (SELECT id FROM entries WHERE workspace_id = $workspace_id AND scheme = $scheme AND authority = $authority AND pathname = $pathname),
+           MAX(COALESCE((SELECT MAX(id) FROM entries), 0), COALESCE((SELECT seq FROM entity_sequences WHERE name = 'entries'), 0)) + 1
+       ),
+       $workspace_id, $scheme, $authority, $pathname
 FROM workspaces WHERE id = $workspace_id
 ON CONFLICT (workspace_id, scheme, authority, pathname) DO NOTHING
 RETURNING id;

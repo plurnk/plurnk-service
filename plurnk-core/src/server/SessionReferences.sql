@@ -4,9 +4,14 @@ DROP TRIGGER IF EXISTS session_reference_allocate;
 CREATE TRIGGER session_reference_allocate
 INSTEAD OF INSERT ON session_reference_allocations
 BEGIN
-    INSERT INTO workspaces (name) VALUES (NEW.workspace_name);
-    INSERT INTO sessions (workspace_id, name, origin)
-    SELECT id, NEW.session_name, 'model' FROM workspaces WHERE name = NEW.workspace_name;
+    INSERT INTO workspaces (id, name) VALUES (
+        MAX(COALESCE((SELECT MAX(id) FROM workspaces), 0), COALESCE((SELECT seq FROM entity_sequences WHERE name = 'workspaces'), 0)) + 1,
+        NEW.workspace_name
+    );
+    INSERT INTO sessions (id, workspace_id, name, origin)
+    SELECT MAX(COALESCE((SELECT MAX(id) FROM sessions), 0), COALESCE((SELECT seq FROM entity_sequences WHERE name = 'sessions'), 0)) + 1,
+           id, NEW.session_name, 'model'
+    FROM workspaces WHERE name = NEW.workspace_name;
     INSERT INTO session_references (namespace, reference, session_id)
     SELECT NEW.namespace, NEW.reference, w.id
     FROM sessions w JOIN workspaces s ON s.id = w.workspace_id

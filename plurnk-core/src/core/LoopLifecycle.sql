@@ -217,10 +217,14 @@ AFTER UPDATE OF status ON loops
 WHEN NEW.status IN (200, 413, 429, 499, 500, 504, 508) AND OLD.status NOT IN (200, 413, 429, 499, 500, 504, 508)
 BEGIN
     INSERT INTO loops (
-        session_id, sequence, status, prompt, prompt_source,
+        id, session_id, sequence, status, prompt, prompt_source,
         model_route_id, child_model_route_id, effort, max_turns, orphan_source_loop_id
     )
-    SELECT NEW.session_id,
+    SELECT COALESCE(
+               (SELECT id FROM loops WHERE orphan_source_loop_id = NEW.id),
+               MAX(COALESCE((SELECT MAX(id) FROM loops), 0), COALESCE((SELECT seq FROM entity_sequences WHERE name = 'loops'), 0)) + 1
+           ),
+           NEW.session_id,
            (SELECT COALESCE(MAX(sequence), 0) + 1 FROM loops WHERE session_id = NEW.session_id),
            100, m.body, m.source,
            NEW.model_route_id, NEW.child_model_route_id, NEW.effort, NEW.max_turns, NEW.id
@@ -250,11 +254,12 @@ BEGIN
       AND EXISTS (SELECT 1 FROM loops WHERE orphan_source_loop_id = NEW.id AND status = 100);
 
     INSERT INTO ambient_events (
-        workspace_id, producer_session_id, recipient_session_id, workspace_broadcast,
+        id, workspace_id, producer_session_id, recipient_session_id, workspace_broadcast,
         kind, source_record_id, source, op,
         tx, mimetype_tx, rx, mimetype_rx, status_rx, state, attrs
     )
-    SELECT w.workspace_id, NEW.session_id, s.sender_session_id, 0,
+    SELECT MAX(COALESCE((SELECT MAX(id) FROM ambient_events), 0), COALESCE((SELECT seq FROM entity_sequences WHERE name = 'ambient_events'), 0)) + ROW_NUMBER() OVER (ORDER BY m.id, s.sender_session_id),
+           w.workspace_id, NEW.session_id, s.sender_session_id, 0,
            'reply', NEW.id, NULL, 'fail',
            json_object(
                'op', 'fail',

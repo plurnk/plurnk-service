@@ -20,8 +20,14 @@ WHERE e.workspace_id = $workspace_id
   AND ($pathname IS NULL OR e.pathname = $pathname);
 
 -- PREP: passive_stream_upsert_entry
-INSERT INTO entries (workspace_id, scheme, authority, pathname, default_channel, output)
-VALUES ($workspace_id, $scheme, $authority, $pathname, $default_channel, 0)
+INSERT INTO entries (id, workspace_id, scheme, authority, pathname, default_channel, output)
+VALUES (
+    COALESCE(
+        (SELECT id FROM entries WHERE workspace_id = $workspace_id AND scheme = $scheme AND authority = $authority AND pathname = $pathname),
+        MAX(COALESCE((SELECT MAX(id) FROM entries), 0), COALESCE((SELECT seq FROM entity_sequences WHERE name = 'entries'), 0)) + 1
+    ),
+    $workspace_id, $scheme, $authority, $pathname, $default_channel, 0
+)
 ON CONFLICT (workspace_id, scheme, authority, pathname) DO UPDATE SET
     updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 RETURNING id, default_channel;
@@ -62,11 +68,12 @@ WHERE id = $id;
 
 -- PREP: passive_stream_insert_ambient
 INSERT INTO ambient_events (
-    workspace_id, producer_session_id, recipient_session_id, workspace_broadcast,
+    id, workspace_id, producer_session_id, recipient_session_id, workspace_broadcast,
     kind, source_record_id, source,
     op, scheme, hostname, pathname, fragment,
     tx, mimetype_tx, rx, mimetype_rx, status_rx, state, attrs
 ) VALUES (
+    MAX(COALESCE((SELECT MAX(id) FROM ambient_events), 0), COALESCE((SELECT seq FROM entity_sequences WHERE name = 'ambient_events'), 0)) + 1,
     $workspace_id, $producer_session_id, $recipient_session_id, $workspace_broadcast,
     'activity', $entry_id, $source,
     'edit', $scheme, $hostname, $pathname, $fragment,

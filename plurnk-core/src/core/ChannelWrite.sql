@@ -114,8 +114,11 @@ WHERE entry_id = $entry_id AND name = $channel
 RETURNING name;
 
 -- PREP: open_subscription
-INSERT INTO subscriptions (session_id, entry_id, scheme, handle, published_channel, source)
-VALUES ($session_id, $entry_id, $scheme, $handle, $published_channel, $source)
+INSERT INTO subscriptions (id, session_id, entry_id, scheme, handle, published_channel, source)
+VALUES (
+    MAX(COALESCE((SELECT MAX(id) FROM subscriptions), 0), COALESCE((SELECT seq FROM entity_sequences WHERE name = 'subscriptions'), 0)) + 1,
+    $session_id, $entry_id, $scheme, $handle, $published_channel, $source
+)
 RETURNING id;
 
 -- PREP: close_subscription
@@ -317,8 +320,9 @@ DROP TRIGGER IF EXISTS subscriptions_seed_publications;
 CREATE TRIGGER subscriptions_seed_publications
 AFTER INSERT ON subscriptions
 BEGIN
-    INSERT INTO subscription_publications (subscription_id, channel)
-    SELECT NEW.id, ec.name
+    INSERT INTO subscription_publications (id, subscription_id, channel)
+    SELECT MAX(COALESCE((SELECT MAX(id) FROM subscription_publications), 0), COALESCE((SELECT seq FROM entity_sequences WHERE name = 'subscription_publications'), 0)) + ROW_NUMBER() OVER (ORDER BY ec.name),
+           NEW.id, ec.name
     FROM entry_channels ec
     WHERE ec.entry_id = NEW.entry_id
       AND (NEW.published_channel IS NULL OR ec.name = NEW.published_channel);

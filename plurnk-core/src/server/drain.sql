@@ -22,9 +22,12 @@ SELECT alias, provider, model, base_url FROM model_routes WHERE id = $id;
 
 -- PREP: drain_enqueue_loop
 -- Insert a loop at queued state. Sequence is per-session, 1-based.
-INSERT INTO loops (session_id, sequence, status, prompt, prompt_source, model_route_id, child_model_route_id, effort, max_turns, proposal_policy)
-VALUES ($session_id, (SELECT COALESCE(MAX(sequence), 0) + 1 FROM loops WHERE session_id = $session_id), 100,
-        $prompt, $prompt_source, $model_route_id, $child_model_route_id, $effort, $max_turns, $proposal_policy)
+INSERT INTO loops (id, session_id, sequence, status, prompt, prompt_source, model_route_id, child_model_route_id, effort, max_turns, proposal_policy)
+VALUES (
+    MAX(COALESCE((SELECT MAX(id) FROM loops), 0), COALESCE((SELECT seq FROM entity_sequences WHERE name = 'loops'), 0)) + 1,
+    $session_id, (SELECT COALESCE(MAX(sequence), 0) + 1 FROM loops WHERE session_id = $session_id), 100,
+    $prompt, $prompt_source, $model_route_id, $child_model_route_id, $effort, $max_turns, $proposal_policy
+)
 RETURNING id;
 
 -- PREP: drain_update_loop_proposal_policy
@@ -150,8 +153,9 @@ WITH RECURSIVE
         FROM seq
         WHERE q = 0
     )
-INSERT INTO loop_messages (loop_id, ordinal, message_key, source, body, open_paths, evidence, address, opened_turn_id, opened_sequence)
-SELECT $loop_id,
+INSERT INTO loop_messages (id, loop_id, ordinal, message_key, source, body, open_paths, evidence, address, opened_turn_id, opened_sequence)
+SELECT MAX(COALESCE((SELECT MAX(id) FROM loop_messages), 0), COALESCE((SELECT seq FROM entity_sequences WHERE name = 'loop_messages'), 0)) + 1,
+       $loop_id,
        (SELECT COALESCE(MAX(ordinal), 0) + 1 FROM loop_messages WHERE loop_id = $loop_id),
        (SELECT prefix || suffix FROM principal, encoded),
        $source, $body, $open_paths, $evidence, $address, $opened_turn_id, $opened_sequence

@@ -11,8 +11,11 @@ SELECT id, sequence,
 FROM loops WHERE id = $loop_id;
 
 -- PREP: engine_open_turn_attempt
-INSERT INTO turn_attempts (model_call_id)
-VALUES ($model_call_id)
+INSERT INTO turn_attempts (id, model_call_id)
+VALUES (
+    MAX(COALESCE((SELECT MAX(id) FROM turn_attempts), 0), COALESCE((SELECT seq FROM entity_sequences WHERE name = 'turn_attempts'), 0)) + 1,
+    $model_call_id
+)
 RETURNING id;
 
 -- PREP: engine_classify_turn_attempt_response
