@@ -11,6 +11,7 @@ import {
 } from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import { createWebSocketStream } from "@agentclientprotocol/sdk/experimental/ws-client";
 import {
+    Problems,
     Validator,
     isRecord,
     type AcpDiscovery,
@@ -2139,6 +2140,45 @@ describe("{§acp-action-binding} plurnk-acp actions & options", { concurrency: t
                 assert.equal(warmEnable.enabled, true);
                 assert.equal(invokeCalls, 1, "resident workspace runs passive MCP toggle");
                 assert.equal(noteActivityCalls, 0, "quiescent passive catalog actions must not bump noteActivity");
+            });
+        } finally {
+            await h.close();
+        }
+    });
+
+    test("{§acp-action-binding}: service.update preserves 403 update-disabled ProblemDetails when PLURNK_SERVICE_UPDATEABLE=0 (#1691)", async () => {
+        const h = await createHarness();
+        try {
+            h.port.updateService = async () => {
+                const problem = Problems.create(
+                    "daemon:update",
+                    "update-disabled",
+                    403,
+                    "Service update is disabled by operator policy.",
+                    { retryable: false },
+                );
+                throw Object.assign(new Error(problem.detail), {
+                    result: { status: 403, problem },
+                });
+            };
+            const stream = createWebSocketStream(h.wsUrl, { WebSocket: WsConstructor });
+            const app = createAcpClient();
+            await app.connectWith(stream, async (ctx) => {
+                await assert.rejects(
+                    () => ctx.request("_plurnk/action", { kind: "service.update", params: {} }),
+                    (err: unknown) => {
+                        assert.ok(isRecord(err));
+                        assert.equal(err.code, -32000);
+                        assert.equal(err.message, "Service update is disabled by operator policy.");
+                        assert.ok(isRecord(err.data));
+                        assert.equal(err.data.status, 403);
+                        assert.equal(err.data.type, "https://problems.plurnk.xyz/daemon/update/update-disabled");
+                        assert.ok(isRecord(err.data.problem));
+                        assert.equal(err.data.problem.status, 403);
+                        assert.equal(err.data.problem.detail, "Service update is disabled by operator policy.");
+                        return true;
+                    },
+                );
             });
         } finally {
             await h.close();

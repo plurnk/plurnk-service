@@ -25,6 +25,7 @@ import {
     parseSessionId,
     resolveWorkspace,
     throwSessionNotFound,
+    toRequestError,
     type AcpPeer,
 } from "../sessions.ts";
 import { buildDiscovery } from "./schemas.ts";
@@ -300,8 +301,7 @@ export const dispatchBuiltinAction = async (args: {
         try {
             return { handled: true, result: await seam.updateService() };
         } catch (err) {
-            const detail = err instanceof Error ? err.message : String(err);
-            throw RequestError.invalidParams({ detail });
+            throw toRequestError(err);
         }
     }
 
