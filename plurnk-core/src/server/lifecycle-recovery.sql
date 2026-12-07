@@ -12,8 +12,8 @@ DELETE FROM loops WHERE NOT EXISTS (SELECT 1 FROM sessions s WHERE s.id = loops.
 DELETE FROM turns WHERE NOT EXISTS (SELECT 1 FROM loops l WHERE l.id = turns.loop_id);
 DELETE FROM turn_source_rows WHERE NOT EXISTS (SELECT 1 FROM turns t WHERE t.id = turn_source_rows.turn_id) OR NOT EXISTS (SELECT 1 FROM contents c WHERE c.id = turn_source_rows.content_id);
 DELETE FROM turn_section_items
-WHERE EXISTS (SELECT 1 FROM turn_sections ts WHERE NOT EXISTS (SELECT 1 FROM turns t WHERE t.id = ts.turn_id))
-  AND NOT EXISTS (SELECT 1 FROM packet_items pi WHERE pi.hash = turn_section_items.item_hash);
+WHERE NOT EXISTS (SELECT 1 FROM turn_sections ts WHERE ts.turn_id = turn_section_items.turn_id AND ts.position = turn_section_items.section)
+   OR NOT EXISTS (SELECT 1 FROM contents c WHERE c.id = turn_section_items.content_id);
 DELETE FROM turn_sections WHERE NOT EXISTS (SELECT 1 FROM turns t WHERE t.id = turn_sections.turn_id);
 DELETE FROM log_entry_rows WHERE NOT EXISTS (SELECT 1 FROM sessions s WHERE s.id = log_entry_rows.session_id) OR NOT EXISTS (SELECT 1 FROM loops l WHERE l.id = log_entry_rows.loop_id) OR NOT EXISTS (SELECT 1 FROM turns t WHERE t.id = log_entry_rows.turn_id) OR NOT EXISTS (SELECT 1 FROM contents c WHERE c.id = log_entry_rows.tx_content_id) OR NOT EXISTS (SELECT 1 FROM contents c WHERE c.id = log_entry_rows.rx_content_id) OR (patch_content_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM contents c WHERE c.id = log_entry_rows.patch_content_id));
 DELETE FROM message_completions WHERE NOT EXISTS (SELECT 1 FROM loop_messages m WHERE m.id = message_completions.message_id);

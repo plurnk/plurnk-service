@@ -56,14 +56,45 @@ BEGIN
           'ops://' || (SELECT name FROM sessions WHERE id = COALESCE(NEW.fork_source_session_id, NEW.parent_session_id)) || '/' || sequence;
 
     -- Turns, loop remapped. Model calls, admission rows and provider requests stay with the
-    -- source ({§machine-processes}).
+    -- source ({§machine-processes}), while any `assistantRaw.wire` continuity metadata needed
+    -- for provider replay rides onto the forked turn's packet (#1695).
     INSERT INTO turns (
         loop_id, sequence, timestamp, producer, kind, status, completed_at,
         usage_curation_budget, packet, finish_reason, model, meta
     )
     SELECT nl.id, t.sequence, t.timestamp, t.producer, t.kind, t.status,
            COALESCE(t.completed_at, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-           t.usage_curation_budget, t.packet, t.finish_reason, t.model, t.meta
+           t.usage_curation_budget,
+           CASE
+               WHEN t.packet IS NOT NULL
+                AND json_type(t.packet, '$.assistant') = 'object'
+                AND json_type(t.packet, '$.assistantRaw') = 'null'
+                AND EXISTS (
+                    SELECT 1
+                    FROM inference_calls ic
+                    JOIN turn_attempts a ON a.model_call_id = ic.id AND a.accepted = 1
+                    JOIN model_call_responses r ON r.id = ic.id
+                    WHERE ic.turn_id = t.id AND ic.kind = 'emission'
+                      AND json_type(r.response, '$.assistantRaw.wire') = 'object'
+                )
+               THEN json_set(
+                   t.packet,
+                   '$.assistantRaw',
+                   (
+                       SELECT json_object(
+                           'content', COALESCE(json_extract(r.response, '$.assistantRaw.content'), ''),
+                           'wire', json(r.response -> '$.assistantRaw.wire')
+                       )
+                       FROM inference_calls ic
+                       JOIN turn_attempts a ON a.model_call_id = ic.id AND a.accepted = 1
+                       JOIN model_call_responses r ON r.id = ic.id
+                       WHERE ic.turn_id = t.id AND ic.kind = 'emission'
+                       ORDER BY ic.sequence DESC LIMIT 1
+                   )
+               )
+               ELSE t.packet
+           END,
+           t.finish_reason, t.model, t.meta
     FROM turns t
     JOIN loops ol ON ol.id = t.loop_id
     JOIN loops nl ON nl.session_id = NEW.id AND nl.sequence = ol.sequence
@@ -77,7 +108,7 @@ BEGIN
       )
     ORDER BY t.id;
 
-    -- {§packet}: a turn's composition is copied; the items are shared by hash.
+    -- {§packet}: a turn's composition is copied; the items are shared in contents.
     INSERT INTO turn_sections (turn_id, position, name, slot, header, weight)
     SELECT nt.id, ts.position, ts.name, ts.slot, ts.header, ts.weight
     FROM turn_sections ts
@@ -87,8 +118,8 @@ BEGIN
     JOIN turns nt ON nt.loop_id = nl.id AND nt.sequence = ot.sequence
     WHERE ol.session_id = COALESCE(NEW.fork_source_session_id, NEW.parent_session_id);
 
-    INSERT INTO turn_section_items (turn_id, section, position, item_hash)
-    SELECT nt.id, tsi.section, tsi.position, tsi.item_hash
+    INSERT INTO turn_section_items (turn_id, section, position, content_id)
+    SELECT nt.id, tsi.section, tsi.position, tsi.content_id
     FROM turn_section_items tsi
     JOIN turns ot ON ot.id = tsi.turn_id
     JOIN loops ol ON ol.id = ot.loop_id

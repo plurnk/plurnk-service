@@ -659,9 +659,7 @@ test("{§application-session-observation} maintenance preserves work lifecycle a
             const loops = await db.test_loop_queue_by_session.all<{ id: number }>({ session_id: sessionId });
             assert.deepEqual(loops.map(({ id }) => id), loopId === null ? [] : [loopId]);
             const maintenance = await db.test_get_loop_by_session.get<{ id: number }>({ session_id: await RuntimeSession.ensure(db, workspaceId) });
-            assert.ok(maintenance);
-            const turns = await db.test_list_turns_in_loop.all<{ kind: string }>({ loop_id: maintenance.id });
-            assert.deepEqual(turns.map(({ kind }) => kind), ["maintenance"], "maintenance remains ordinary durable history");
+            assert.equal(maintenance, undefined, "silent reference projection records zero administrative loops (#1695)");
         }
     } finally {
         await daemon.stop();
@@ -682,19 +680,11 @@ test("{§env-delta} generated child documentation is durable without publishing 
         await LoopDocs.materialize(engine, db, workspaceId);
         assert.equal(await db.test_get_loop_by_session.get({ session_id: childId }), undefined);
         const adminLoop = await db.test_get_loop_by_session.get<{ id: number }>({ session_id: await RuntimeSession.ensure(db, workspaceId) });
-        assert.ok(adminLoop);
-        assert.equal((await db.test_get_loop_status.get<{ status: number }>({ id: adminLoop.id }))?.status, 200,
-            "the real maintenance program concluded");
-        const turns = await db.test_list_turns_in_loop.all<{ id: number; producer: string; kind: string; status: number }>({ loop_id: adminLoop.id });
-        assert.deepEqual(turns.map(({ producer, kind, status }) => ({ producer, kind, status })), [
-            { producer: "_plurnk", kind: "maintenance", status: 200 },
-        ]);
+        assert.equal(adminLoop, undefined, "silent reference projection records zero administrative loops or turns (#1695)");
         const doc = await db.test_get_channel_by_pathname_scheme.get<{ content: string }>({
             pathname: "/tool.md", scheme: "plurnk", name: "body",
         });
         assert.equal(doc?.content, engine.documents[0].content, "the program actually materialized its resource");
-        const source = await db.test_log_sequencees_by_turn.all<{ op: string; status_rx: number }>({ turn_id: turns[0].id });
-        assert.ok(source.some(({ op, status_rx }) => op === "edit" && status_rx === 201), "the source operation receipt remains durable");
         assert.equal(await db.engine_session_has_undelivered_child_term.get({ session_id: parentId }), undefined,
             "housekeeping is not an unobserved child result that can wake waiting work or refuse completion");
 
@@ -804,13 +794,15 @@ test("{§tools-resource-materialization} an unchanged generated surface dispatch
         ];
         await LoopDocs.materialize(engine, db, workspaceId);
         const runtime = await db.session_resolve_by_name.get<{ id: number }>({ workspace_id: workspaceId, name: "_plurnk" });
-        assert.ok(runtime !== undefined, "maintenance has its actual runtime actor");
-        const before = await db.test_get_loop_by_session.get<{ id: number }>({ session_id: runtime.id });
-        assert.ok(before !== undefined, "initial materialization recorded a maintenance loop");
-
+        assert.equal(runtime, undefined, "silent reference projection does not instantiate _plurnk runtime session (#1695)");
+        let reconcileCalls = 0;
+        const origReconcile = engine.reconcileReferenceEntries.bind(engine);
+        engine.reconcileReferenceEntries = async (...args) => {
+            reconcileCalls += 1;
+            return origReconcile(...args);
+        };
         await LoopDocs.materialize(engine, db, workspaceId);
-        const after = await db.test_get_loop_by_session.get<{ id: number }>({ session_id: runtime.id });
-        assert.equal(after?.id, before?.id, "the unchanged surface re-dispatches nothing — no new _plurnk turn, no 304 churn");
+        assert.equal(reconcileCalls, 0, "the unchanged surface re-reconciles nothing");
     } finally {
         await db.close();
     }

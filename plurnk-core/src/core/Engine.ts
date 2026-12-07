@@ -48,7 +48,8 @@ export type WorkspaceTurnStarting = (args: {
 // Provider contract owned by @plurnk/plurnk-providers; engine is the consumer.
 import type { Provider, ProviderAccounting, ProviderCallAttribution, ProviderCallKind } from "@plurnk/plurnk-providers";
 import { aggregateProviderAccounting } from "@plurnk/plurnk-providers";
-import { OutputScheme, type RuntimeSchemeFacet } from "@plurnk/plurnk-schemes";
+import { OutputScheme, PathMimetype, TEXT_PRIMITIVE_MIMETYPE, type RuntimeSchemeFacet } from "@plurnk/plurnk-schemes";
+import EntryCrud from "../schemes/_entry-crud.ts";
 import LoopDriver from "./LoopDriver.ts";
 import ProviderInstantiate from "./ProviderInstantiate.ts";
 
@@ -521,6 +522,41 @@ export default class Engine {
     }
     referenceEntries(workspaceId: number): Promise<Array<{ scheme: "plurnk" | "mcp"; pathname: string; content: string }>> {
         return this.#packets.referenceEntries(workspaceId);
+    }
+
+    async reconcileReferenceEntries(
+        workspaceId: number,
+        writes: readonly { readonly scheme: "plurnk" | "mcp"; readonly pathname: string; readonly content: string }[],
+        deletes: readonly { readonly scheme: "plurnk" | "mcp"; readonly pathname: string }[],
+    ): Promise<void> {
+        if (writes.length === 0 && deletes.length === 0) return;
+        const ctx: PlurnkSchemeContext = {
+            db: this.#db,
+            workspaceId,
+            sessionId: 0,
+            loopId: 0,
+            turnId: 0,
+            writer: "_plurnk",
+            signal: undefined,
+            weigh: this.#weighContent,
+            mimetypes: this.#mimetypes,
+            defaultChannelFor: (s) => this.#schemes.defaultChannelFor(s),
+            pushNotice: (notice) => this.#notices.notify(workspaceId, null, 0, notice),
+        };
+        for (const { scheme, pathname } of deletes) {
+            await EntryCrud.deleteEntry({ authority: "", pathname }, ctx, scheme);
+        }
+        for (const { scheme, pathname, content } of writes) {
+            const mimetype = await PathMimetype.resolve(pathname, TEXT_PRIMITIVE_MIMETYPE, this.#mimetypes);
+            await EntryCrud.writeEntry(
+                { authority: "", pathname },
+                { channels: { body: { content, mimetype } } },
+                ctx,
+                scheme,
+                { defaultChannel: "body" },
+            );
+        }
+        await this.#queueWorkspaceWarm(ctx, true, false);
     }
 
     sessionCurationOverflow(sessionId: number, provider: Provider): ReturnType<PacketBuilder["sessionCurationOverflow"]> {

@@ -63,6 +63,13 @@ SELECT
                 JOIN loops l ON l.id = t.loop_id
                 JOIN sessions s ON s.id = l.session_id
                 WHERE s.workspace_id = w.id
+                UNION
+                SELECT DISTINCT tsi.content_id
+                FROM turn_section_items tsi
+                JOIN turns t ON t.id = tsi.turn_id
+                JOIN loops l ON l.id = t.loop_id
+                JOIN sessions s ON s.id = l.session_id
+                WHERE s.workspace_id = w.id
             )
         ), 0)
         + COALESCE((
@@ -76,16 +83,11 @@ SELECT
             )
         ), 0)
         + COALESCE((
-            SELECT SUM(length(CAST(pi.text AS BLOB)))
-            FROM packet_items pi
-            WHERE pi.hash IN (
-                SELECT DISTINCT tsi.item_hash
-                FROM turn_section_items tsi
-                JOIN turns t ON t.id = tsi.turn_id
-                JOIN loops l ON l.id = t.loop_id
-                JOIN sessions s ON s.id = l.session_id
-                WHERE s.workspace_id = w.id
-            )
+            SELECT SUM(length(CAST(t.packet AS BLOB)))
+            FROM sessions s
+            JOIN loops l ON l.session_id = s.id
+            JOIN turns t ON t.loop_id = l.id
+            WHERE s.workspace_id = w.id AND t.packet IS NOT NULL
         ), 0)
         + COALESCE((
             SELECT SUM(length(CAST(r.response AS BLOB)))
@@ -152,16 +154,11 @@ SELECT
             WHERE s.workspace_id = w.id
         ), 0)
         + COALESCE((
-            SELECT SUM(length(CAST(pi.text AS BLOB)))
-            FROM packet_items pi
-            WHERE pi.hash IN (
-                SELECT DISTINCT tsi.item_hash
-                FROM turn_section_items tsi
-                JOIN turns t ON t.id = tsi.turn_id
-                JOIN loops l ON l.id = t.loop_id
-                JOIN sessions s ON s.id = l.session_id
-                WHERE s.workspace_id = w.id
-            )
+            SELECT SUM(length(CAST(t.packet AS BLOB)))
+            FROM sessions s
+            JOIN loops l ON l.session_id = s.id
+            JOIN turns t ON t.loop_id = l.id
+            WHERE s.workspace_id = w.id AND t.packet IS NOT NULL
         ), 0)
         + COALESCE((
             SELECT SUM(length(nc.content))
@@ -195,6 +192,13 @@ SELECT
                 SELECT DISTINCT ts.content_id
                 FROM turn_source_rows ts
                 JOIN turns t ON t.id = ts.turn_id
+                JOIN loops l ON l.id = t.loop_id
+                JOIN sessions s ON s.id = l.session_id
+                WHERE s.workspace_id = w.id
+                UNION
+                SELECT DISTINCT tsi.content_id
+                FROM turn_section_items tsi
+                JOIN turns t ON t.id = tsi.turn_id
                 JOIN loops l ON l.id = t.loop_id
                 JOIN sessions s ON s.id = l.session_id
                 WHERE s.workspace_id = w.id
@@ -255,9 +259,9 @@ SELECT
             FROM loop_messages m
         ), 0)
         + COALESCE((
-            SELECT SUM(length(CAST(pi.text AS BLOB)))
-            FROM packet_items pi
-            WHERE pi.hash IN (SELECT DISTINCT item_hash FROM turn_section_items)
+            SELECT SUM(length(CAST(t.packet AS BLOB)))
+            FROM turns t
+            WHERE t.packet IS NOT NULL
         ), 0)
         + COALESCE((
             SELECT SUM(length(nc.content))
@@ -279,6 +283,8 @@ SELECT
                 SELECT DISTINCT patch_content_id FROM log_entry_rows WHERE patch_content_id IS NOT NULL
                 UNION
                 SELECT DISTINCT content_id FROM turn_source_rows
+                UNION
+                SELECT DISTINCT content_id FROM turn_section_items
             )
             AND c.id NOT IN (
                 SELECT DISTINCT ec.content_id
@@ -382,15 +388,11 @@ SELECT
             WHERE l.session_id IN (SELECT member_id FROM subtree WHERE root_id = s.id)
         ), 0)
         + COALESCE((
-            SELECT SUM(length(CAST(pi.text AS BLOB)))
-            FROM packet_items pi
-            WHERE pi.hash IN (
-                SELECT DISTINCT tsi.item_hash
-                FROM turn_section_items tsi
-                JOIN turns t ON t.id = tsi.turn_id
-                JOIN loops l ON l.id = t.loop_id
-                WHERE l.session_id IN (SELECT member_id FROM subtree WHERE root_id = s.id)
-            )
+            SELECT SUM(length(CAST(t.packet AS BLOB)))
+            FROM loops l
+            JOIN turns t ON t.loop_id = l.id
+            WHERE l.session_id IN (SELECT member_id FROM subtree WHERE root_id = s.id)
+              AND t.packet IS NOT NULL
         ), 0)
         + COALESCE((
             SELECT SUM(length(CAST(c.content AS BLOB)))
@@ -408,6 +410,11 @@ SELECT
                 UNION
                 SELECT DISTINCT ts.content_id FROM turn_source_rows ts
                 JOIN turns t ON t.id = ts.turn_id
+                JOIN loops l ON l.id = t.loop_id
+                WHERE l.session_id IN (SELECT member_id FROM subtree WHERE root_id = s.id)
+                UNION
+                SELECT DISTINCT tsi.content_id FROM turn_section_items tsi
+                JOIN turns t ON t.id = tsi.turn_id
                 JOIN loops l ON l.id = t.loop_id
                 WHERE l.session_id IN (SELECT member_id FROM subtree WHERE root_id = s.id)
             )
@@ -447,23 +454,11 @@ SELECT
             WHERE l.session_id IN (SELECT member_id FROM subtree WHERE root_id = s.id)
         ), 0)
         + COALESCE((
-            SELECT SUM(length(CAST(pi.text AS BLOB)))
-            FROM packet_items pi
-            WHERE pi.hash IN (
-                SELECT DISTINCT tsi.item_hash
-                FROM turn_section_items tsi
-                JOIN turns t ON t.id = tsi.turn_id
-                JOIN loops l ON l.id = t.loop_id
-                WHERE l.session_id IN (SELECT member_id FROM subtree WHERE root_id = s.id)
-            )
-            AND NOT EXISTS (
-                SELECT 1
-                FROM turn_section_items other_tsi
-                JOIN turns other_t ON other_t.id = other_tsi.turn_id
-                JOIN loops other_l ON other_l.id = other_t.loop_id
-                WHERE other_tsi.item_hash = pi.hash
-                  AND other_l.session_id NOT IN (SELECT member_id FROM subtree WHERE root_id = s.id)
-            )
+            SELECT SUM(length(CAST(t.packet AS BLOB)))
+            FROM loops l
+            JOIN turns t ON t.loop_id = l.id
+            WHERE l.session_id IN (SELECT member_id FROM subtree WHERE root_id = s.id)
+              AND t.packet IS NOT NULL
         ), 0)
         + COALESCE((
             SELECT SUM(length(CAST(c.content AS BLOB)))
@@ -483,6 +478,11 @@ SELECT
                 JOIN turns t ON t.id = ts.turn_id
                 JOIN loops l ON l.id = t.loop_id
                 WHERE l.session_id IN (SELECT member_id FROM subtree WHERE root_id = s.id)
+                UNION
+                SELECT DISTINCT tsi.content_id FROM turn_section_items tsi
+                JOIN turns t ON t.id = tsi.turn_id
+                JOIN loops l ON l.id = t.loop_id
+                WHERE l.session_id IN (SELECT member_id FROM subtree WHERE root_id = s.id)
             )
             AND NOT EXISTS (SELECT 1 FROM entry_channel_rows ec WHERE ec.content_id = c.id)
             AND NOT EXISTS (SELECT 1 FROM derivations d WHERE d.content_id = c.id)
@@ -497,6 +497,14 @@ SELECT
                 JOIN loops l ON l.id = t.loop_id
                 WHERE ts.content_id = c.id
                   AND l.session_id NOT IN (SELECT member_id FROM subtree WHERE root_id = s.id)
+            )
+            AND NOT EXISTS (
+                SELECT 1
+                FROM turn_section_items other_tsi
+                JOIN turns other_t ON other_t.id = other_tsi.turn_id
+                JOIN loops other_l ON other_l.id = other_t.loop_id
+                WHERE other_tsi.content_id = c.id
+                  AND other_l.session_id NOT IN (SELECT member_id FROM subtree WHERE root_id = s.id)
             )
         ), 0)
         + COALESCE((

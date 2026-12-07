@@ -2,42 +2,78 @@
 -- statements run by Retention on the daemon's cadence and at shutdown. Packet compositions and
 -- payloads expire independently of durable identities, decisions and accounting.
 
+-- INIT: turn_sections_retire_replay
+DROP TRIGGER IF EXISTS turn_sections_retire_replay;
+CREATE TRIGGER turn_sections_retire_replay
+AFTER DELETE ON turn_sections
+BEGIN
+    UPDATE turns
+    SET packet = json_remove(packet, '$.assistantReplay')
+    WHERE id = OLD.turn_id
+      AND packet IS NOT NULL
+      AND json_type(packet, '$.assistantReplay') IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM turn_sections ts WHERE ts.turn_id = OLD.turn_id);
+END;
+
 -- INIT: inference_payload_retirement
 DROP TRIGGER IF EXISTS inference_payload_retirement;
 CREATE TRIGGER inference_payload_retirement
 AFTER UPDATE OF payloads_retired_at ON inference_calls
 BEGIN
+    UPDATE turns
+    SET packet = json_set(
+        packet,
+        '$.assistantRaw',
+        json_object(
+            'content', COALESCE((SELECT json_extract(r.response, '$.assistantRaw.content') FROM model_call_responses r WHERE r.id = NEW.id), ''),
+            'wire', json((SELECT r.response -> '$.assistantRaw.wire' FROM model_call_responses r WHERE r.id = NEW.id))
+        )
+    )
+    WHERE id = NEW.turn_id
+      AND packet IS NOT NULL
+      AND json_type(packet, '$.assistantRaw') = 'null'
+      AND EXISTS (
+          SELECT 1 FROM model_call_responses r
+          JOIN turn_attempts a ON a.model_call_id = r.id AND a.accepted = 1
+          WHERE r.id = NEW.id AND json_type(r.response, '$.assistantRaw.wire') = 'object'
+      );
     DELETE FROM model_call_responses WHERE id = NEW.id;
     UPDATE provider_requests SET evidence = NULL
     WHERE inference_call_id = NEW.id AND evidence IS NOT NULL;
 END;
 
 -- PREP: retention_retire_packets
--- A completed turn older than the policy — beyond the newest $keep_turns packet-bearing turns of
--- its loop, or completed more than $keep_ms before $now_ms — loses its packet composition. The
--- turn, its bag, its log rows and its accounting stay; -1 on both disables the statement.
+-- A completed turn older than the policy — beyond the newest $keep_turns completed packet-bearing
+-- turns daemon-wide (or within $workspace_id), or completed more than $keep_ms before $now_ms —
+-- loses its packet composition. The turn, its bag, its log rows and its accounting stay; -1 on both disables.
+WITH ranked AS MATERIALIZED (
+    SELECT t.id, t.completed_at,
+           row_number() OVER (ORDER BY t.id DESC) AS ordinal
+    FROM turns t
+    JOIN loops l ON l.id = t.loop_id
+    JOIN sessions s ON s.id = l.session_id
+    WHERE ($keep_turns >= 0 OR $keep_ms >= 0)
+      AND t.completed_at IS NOT NULL
+      AND t.packet IS NOT NULL
+      AND ($workspace_id IS NULL OR s.workspace_id = $workspace_id)
+)
 DELETE FROM turn_sections
 WHERE ($keep_turns >= 0 OR $keep_ms >= 0)
   AND turn_id IN (
-      SELECT t.id FROM turns t
-      WHERE t.completed_at IS NOT NULL AND t.packet IS NOT NULL
-        AND (
-            ($keep_turns >= 0 AND (
-                SELECT COUNT(*) FROM turns newer
-                WHERE newer.loop_id = t.loop_id AND newer.packet IS NOT NULL AND newer.sequence > t.sequence
-            ) >= $keep_turns)
-            OR ($keep_ms >= 0 AND unixepoch(t.completed_at) * 1000 < $now_ms - $keep_ms)
-        )
+      SELECT id FROM ranked
+      WHERE ($keep_turns >= 0 AND ordinal > $keep_turns)
+         OR ($keep_ms >= 0 AND unixepoch(completed_at) * 1000 < $now_ms - $keep_ms)
   );
 
 -- PREP: retention_retire_responses
--- Rank logical calls, not physical retries. Already retired calls retain their place
--- in that chronology; failed-only captures count too. Open work never expires.
+-- Rank logical calls daemon-wide (or within $workspace_id), not per loop. Already retired calls
+-- retain their place in that chronology; failed-only captures count too. Open work never expires.
 WITH ranked AS MATERIALIZED (
     SELECT ic.id, ic.state, t.completed_at, ic.payloads_retired_at,
-           row_number() OVER (PARTITION BY t.loop_id ORDER BY t.sequence DESC, ic.sequence DESC) AS ordinal
+           row_number() OVER (ORDER BY t.id DESC, ic.sequence DESC) AS ordinal
     FROM inference_calls ic JOIN turns t ON t.id = ic.turn_id
     WHERE ($keep_turns >= 0 OR $keep_ms >= 0)
+      AND ($workspace_id IS NULL OR ic.workspace_id = $workspace_id)
       AND (ic.payloads_retired_at IS NOT NULL
            OR EXISTS (SELECT 1 FROM model_call_responses r WHERE r.id = ic.id)
            OR EXISTS (SELECT 1 FROM provider_requests pr WHERE pr.inference_call_id = ic.id AND pr.evidence IS NOT NULL))
@@ -64,11 +100,6 @@ WHERE ec.segmented = 1
   AND ($workspace_id IS NULL OR e.workspace_id = $workspace_id)
 ORDER BY s.created_at ASC, ec.entry_id ASC, ec.name ASC, s.seq ASC;
 
--- PREP: retention_collect_packet_items
--- {§packet}: an item no turn's composition references is transient data.
-DELETE FROM packet_items
-WHERE NOT EXISTS (SELECT 1 FROM turn_section_items tsi WHERE tsi.item_hash = packet_items.hash);
-
 -- PREP: retention_collect_derivations
 -- A derivation no channel, turn source, or log row cites is transient data; its symbols cascade
 -- and derivations_delete_fts drops its full-text shadow.
@@ -78,11 +109,12 @@ WHERE NOT EXISTS (SELECT 1 FROM entry_channel_rows c WHERE c.deep_hash = derivat
   AND NOT EXISTS (SELECT 1 FROM log_entry_rows le WHERE le.deep_hash = derivations.deep_hash);
 
 -- PREP: retention_collect_contents
--- {§content-store}: a body no channel, turn source, log row, or derivation holds is transient data.
+-- {§content-store} {§packet}: a body no channel, turn source, packet section item, log row, or derivation holds is transient data.
 -- Runs after the collectors above, which release what they held.
 DELETE FROM contents
 WHERE NOT EXISTS (SELECT 1 FROM entry_channel_rows r WHERE r.content_id = contents.id)
   AND NOT EXISTS (SELECT 1 FROM turn_source_rows s WHERE s.content_id = contents.id)
+  AND NOT EXISTS (SELECT 1 FROM turn_section_items tsi WHERE tsi.content_id = contents.id)
   AND NOT EXISTS (SELECT 1 FROM log_entry_rows le WHERE le.tx_content_id = contents.id)
   AND NOT EXISTS (SELECT 1 FROM log_entry_rows le WHERE le.rx_content_id = contents.id)
   AND NOT EXISTS (SELECT 1 FROM log_entry_rows le WHERE le.patch_content_id = contents.id)

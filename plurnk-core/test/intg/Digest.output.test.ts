@@ -519,8 +519,8 @@ test("{§share-packet-names}: pending, rejected and retired evidence remains dis
 
     const retiring = await openMigrated(dbPath);
     try {
-        await retiring.retention_retire_responses.run({ keep_turns: 0, keep_ms: -1, now_ms: Date.now() });
-        await retiring.retention_retire_packets.run({ keep_turns: 0, keep_ms: -1, now_ms: Date.now() });
+        await retiring.retention_retire_responses.run({ keep_turns: 0, keep_ms: -1, now_ms: Date.now(), workspace_id: null });
+        await retiring.retention_retire_packets.run({ keep_turns: 0, keep_ms: -1, now_ms: Date.now(), workspace_id: null });
     } finally { await retiring.close(); }
     const retiredDir = join(dir, "retired-digest");
     Digest.run({ openEvidence: EvidenceReader.open, dbPath, digestDir: retiredDir });
