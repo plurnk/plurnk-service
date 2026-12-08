@@ -8,6 +8,20 @@ Issue numbers (`#N`) reference our private development forge rather than public
 GitHub issues — our apologies for the opaque provenance; open public bug reports
 and questions on [GitHub issues](https://github.com/plurnk/plurnk-service/issues).
 
+## 12.2.0 — 2026-12-08
+
+Features:
+
+- personas: add PLURNK_PERSONA cascade default and detail.body (#1703)
+
+Fixes:
+
+- mcp: preserve redacted diagnostics on pre-construction failures (#1705, #1706)
+
+Documentation:
+
+- changelog: record v12.1.0 release (#1700)
+
 ## 12.1.0 — 2026-12-07
 
 Features:
