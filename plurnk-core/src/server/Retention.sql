@@ -160,6 +160,10 @@ SELECT (SELECT page_count FROM pragma_page_count()) AS pages,
 -- PREP: retention_incremental_vacuum
 PRAGMA incremental_vacuum;
 
+-- PREP: retention_optimize_fts
+-- {§content-store} Compact FTS5 inverted-index segments so deleted derivations' tombstones release pages.
+INSERT INTO derivation_fts (derivation_fts) VALUES ('optimize');
+
 -- PREP: retention_wal_truncate
 -- {§content-store} Reclaiming pages while the WAL stays at its high-water mark is half the
 -- job. With a reader still attached this reports busy and truncates on a later pass, never blocks.

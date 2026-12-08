@@ -154,6 +154,9 @@ export default class Retention {
             return { derivations: derivations.changes, contents: contents.changes + native.changes };
         });
         if (collected !== null) options.onCollected?.();
+        if ((collected?.derivations ?? 0) > 0 || options.forceVacuum === true) {
+            await this.#db.retention_optimize_fts.run({});
+        }
         const reclaimedPages = await this.#reclaim(options.forceVacuum === true);
         // `.run`, not `.all`: `.all` is served by a read-only reader, and a checkpoint there is an I/O error.
         await this.#db.retention_wal_truncate.run({});
