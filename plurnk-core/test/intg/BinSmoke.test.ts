@@ -249,21 +249,6 @@ test("{§acp-daemon-client} bin: spawns, the ACP listener answers HTTP on its bo
         } else {
             assert.equal(root.status, 404, "an incompatible optional web major is omitted cleanly");
         }
-        const xr = await fetch(new URL("/xr/", booted.url));
-        const xrInstalled = await (async () => {
-            try {
-                const manifestUrl = import.meta.resolve("@plurnk/plurnk-xr/package.json");
-                return await isCompatibleOptionalPackage(dirname(fileURLToPath(manifestUrl)), "@plurnk/plurnk-xr");
-            } catch {
-                return false;
-            }
-        })();
-        if (xrInstalled) {
-            assert.equal(xr.status, 200, "the bundled XR surface serves /xr/ by default");
-            assert.match(await xr.text(), /<!doctype html>/iu);
-        } else {
-            assert.equal(xr.status, 404, "an incompatible optional XR major is omitted cleanly");
-        }
     } finally {
         const { code, signal } = await stopDaemon(booted);
         assert.equal(code, 0, `the service handled SIGTERM and exited zero (signal=${signal})`);

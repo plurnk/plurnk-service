@@ -299,7 +299,7 @@ test("[{§auth-oauth}] {§client-oauth-pkce} /auth/callback and /auth/callback.j
 
     const hosted = await bootAuthModule({
         PLURNK_AUTH_ISSUER: idpOrigin,
-        PLURNK_AUTH_CLIENT_ID: "plurnk-xr-test",
+        PLURNK_AUTH_CLIENT_ID: "plurnk-web-test",
     }, { fetch: mockFetch });
     t.after(() => hosted.close());
 
@@ -355,7 +355,7 @@ test("[{§auth-oauth}] {§client-oauth-pkce} /auth/callback and /auth/callback.j
     try {
         let authRedirect = "";
         const started = await browserClient.recoverFromUnauthorized({
-            returnTo: "/xr/",
+            returnTo: "/status/",
             navigate: (url) => { authRedirect = url; },
         });
         assert.equal(started.status, "redirecting");
@@ -385,7 +385,7 @@ test("[{§auth-oauth}] {§client-oauth-pkce} /auth/callback and /auth/callback.j
             replace: (url) => { destination = url; },
         });
         assert.equal(outcome.ok, true);
-        assert.equal(destination, "/xr/");
+        assert.equal(destination, "/status/");
         assert.equal(sessionMap.has(OIDC_PKCE_STORAGE_KEY), false);
         assert.equal(localMap.has(OIDC_GRANT_STORAGE_KEY), true);
         assert.deepEqual(await browserClient.accessHeaders(), { Authorization: "Bearer hdr.callback-jwt.sig" });

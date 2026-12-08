@@ -40,6 +40,7 @@ export const INTERACTIVE_COMMANDS: readonly InteractiveCommandSpec[] = Object.fr
     { name: "persona", usage: "/persona [name|none]", summary: "Inspect, select, or clear this session's persona role.", settingsSection: "session" },
     { name: "mode", usage: "/mode [review|accept|reject]", summary: "Inspect or select this session's proposal review mode.", settingsSection: "session" },
     { name: "yolo", usage: "/yolo", summary: "Toggle proposal auto-accept (Shift-Tab)." },
+    { name: "theme", usage: "/theme [auto|dark|light]", summary: "Inspect or select the terminal color theme.", clientOnly: "term" },
     { name: "workspace", usage: "/workspace [name]", summary: "Open or create a workspace.", settingsSection: "workspace" },
     { name: "rename", usage: "/rename <name>", summary: "Rename this workspace's mutable handle.", settingsSection: "workspace" },
     { name: "share", usage: "/share <folder>", summary: "Write this workspace's share into <folder> for a bug report." },
@@ -479,6 +480,21 @@ export const completeInteractiveCommand = (
             ["status", "reclaim"],
             storageMatch[1],
             (v) => (v === "reclaim" ? "reclaim disposable caches and vacuum space" : "inspect storage footprint and quota"),
+        );
+    }
+
+    const themeMatch = /^\/theme\s+(\S*)$/u.exec(line);
+    if (surface !== "web" && themeMatch !== null) {
+        return filterPrefix(
+            ["auto", "dark", "light"],
+            themeMatch[1],
+            (v) => (
+                v === "dark"
+                    ? "dark-ground accent palette"
+                    : v === "light"
+                        ? "light-ground accent palette"
+                        : "follow terminal light/dark ground"
+            ),
         );
     }
 

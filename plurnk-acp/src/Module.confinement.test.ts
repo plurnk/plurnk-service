@@ -25,7 +25,7 @@ describe("{§acp-daemon-client} {§operator-config-workspace-settings} plurnk-ac
             const h = await createHarness();
             h.port.daemonPolicy = () => policy;
             const surfaces: readonly HttpModuleSurface[] = mode === "unrestricted"
-                ? [{ id: "xr", path: "/xr/", label: "Watch room", glyph: "🥽" }]
+                ? [{ id: "status", path: "/status/", label: "Status board", glyph: "◉" }]
                 : [];
             h.port.listHttpSurfaces = () => surfaces;
             try {

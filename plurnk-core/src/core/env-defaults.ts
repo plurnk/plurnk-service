@@ -77,7 +77,6 @@ export const satisfiesSemverRange = (range: string, actualVersion: string): bool
 const OPTIONAL_MODULE_MIN_MAJOR: Readonly<Record<string, number>> = Object.freeze({
     "@plurnk/plurnk-otel": 1,
     "@plurnk/plurnk-web": 4,
-    "@plurnk/plurnk-xr": 1,
 });
 
 export const isCompatibleOptionalPackage = async (dir: string, packageName: string): Promise<boolean> => {

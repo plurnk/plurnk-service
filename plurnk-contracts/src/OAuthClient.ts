@@ -609,7 +609,7 @@ const readBoundedJson = async (res: Response, deadlineSignal: AbortSignal): Prom
 
 /**
  * {§client-oauth-pkce} Shared browser OAuth 2.1 / OIDC PKCE grant manager across same-origin HTTP daemon modules
- * (`/`, `/xr/`, extension pages, and `/auth/callback`), coordinating token refresh across tabs via Web Locks
+ * (`/`, extension pages, and `/auth/callback`), coordinating token refresh across tabs via Web Locks
  * (`navigator.locks`) so one-time rotating refresh tokens never race across concurrent surfaces.
  */
 export class BrowserOAuthClient {
@@ -840,7 +840,7 @@ export class BrowserOAuthClient {
             const flightDeadline = createBoundedDeadline([this.#closeController.signal], timeoutMs);
             const executeRefresh = async (): Promise<OAuthStoredGrant | null> => {
                 if (flightDeadline.signal.aborted) return null;
-                // Re-read storage inside the lock: if a sibling tab (`/`, `/xr/`, etc.) already rotated
+                // Re-read storage inside the lock: if a sibling tab (`/`, extension surface, etc.) already rotated
                 // or cleared the grant while we waited on `navigator.locks`, adopt its result without
                 // re-submitting the already-consumed refresh_token.
                 const latest = this.readGrant(origin);

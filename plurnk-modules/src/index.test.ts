@@ -32,8 +32,8 @@ test("{§module-contract} an adapter that prepares no runtime and exposes no fac
 test("{§module-contract} what a family owns is not in the base slice", () => {
     const schemes: Assignable<ModuleSetupSeam, { registerScheme(name: string, handler: object): Promise<void> }> = false;
     const execs: Assignable<ModuleSetupSeam, { registerRuntimes(runtimes: readonly unknown[]): void }> = false;
-    const surface: HttpModuleSurface = { id: "xr", path: "/xr/", label: "Watch room", glyph: "🥽" };
-    const quiescence = (): ModuleQuiescence => ({ blockers: ["xr:connected"], nextWakeAt: null });
-    const mod: DaemonModule<NarrowSetup, NarrowStart> = { mounts: ["/xr"], surfaces: [surface], quiescence };
-    assert.deepEqual([schemes, execs, mod.surfaces?.[0]?.id, mod.quiescence?.()], [false, false, "xr", { blockers: ["xr:connected"], nextWakeAt: null }]);
+    const surface: HttpModuleSurface = { id: "status", path: "/status/", label: "Status board", glyph: "◉" };
+    const quiescence = (): ModuleQuiescence => ({ blockers: ["status:connected"], nextWakeAt: null });
+    const mod: DaemonModule<NarrowSetup, NarrowStart> = { mounts: ["/status"], surfaces: [surface], quiescence };
+    assert.deepEqual([schemes, execs, mod.surfaces?.[0]?.id, mod.quiescence?.()], [false, false, "status", { blockers: ["status:connected"], nextWakeAt: null }]);
 });
