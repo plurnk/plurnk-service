@@ -1,4 +1,5 @@
 -- MIGRATE: 38 monotonic entity and log sequence high-water marks across deletions
+-- Released in 12.1.0 and frozen ({§db-migrations}).
 -- {§db-migrations} {§log-history-projection}
 CREATE TEMP TABLE IF NOT EXISTS _support_floor_probe (id INTEGER);
 CREATE TEMP TRIGGER _support_floor_guard BEFORE INSERT ON _support_floor_probe

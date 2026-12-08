@@ -1,5 +1,11 @@
 # @plurnk/plurnk-contracts
 
+## 12.3.1
+
+### Patch Changes
+
+- Add `/theme [auto|dark|light]` (`clientOnly: "term"`) to `INTERACTIVE_COMMANDS` and replace retired `/xr/` OAuth client fixtures (`#1702`).
+
 ## 12.3.0
 
 ### Minor Changes

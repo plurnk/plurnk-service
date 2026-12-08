@@ -1,5 +1,11 @@
 # @plurnk/plurnk-mcp
 
+## 5.6.1
+
+### Patch Changes
+
+- Overhaul model-facing reference documentation under `MODEL_DOC_STYLE.md` (`#1701`) and ship package-level `MIT` `LICENSE` files (`#1693`).
+
 ## 5.6.0
 
 ### Minor Changes

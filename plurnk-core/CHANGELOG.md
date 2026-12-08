@@ -1,5 +1,28 @@
 # @plurnk/plurnk-service
 
+## 12.1.0
+
+### Minor Changes
+
+- **Unified Content Store, Storage Deduplication & Boot Reclamation:** Unify `packet_items` into SHA-256 reference-counted `contents` and deduplicate `turns.packet` `assistantRaw` payloads (`037`, `#1695`), enforce monotonic entity and log sequence IDs across deletions (`038`), and drain SQLite WAL/freelist pages on startup under storage pressure (`#1698`).
+- **Bounded Reads & Media Summary Projection:** Default `PLURNK_SERVICE_READ_MAX_TOKENS` to `65536`, clarify `413` range guidance, project deterministic media summaries on full-range `1,-1` native media reads, and bound open stream reads (`#1696`).
+- **Model-Facing Teaching Corpus, `$PLURNK_ENV` Receipts & Functionality Recovery:** Establish `MODEL_DOC_STYLE.md` and `scripts/model-doc-policy.mjs`, overhaul all 18 model-facing reference pages (exposing `skill://plurnk/configuration/notifications.md`), emit `"env": ["KEY"]` receipts on settled `exec:///` streams when `$PLURNK_ENV` mutates scope, and recover Functionality `definition` envelopes and selector-only `enabled` toggles (`#1701`).
+- **Multimodal Route-Chain Failover, OCI Packaging & Perimeter Alignment:** Probe compatible-endpoint `inputModalities` during heterogeneous route failover (`#1692`, `#1694`), ship official multi-arch OCI container packaging and detached GPG `SHA256SUMS.asc` release provenance (`#1693`), and retire `@plurnk/plurnk-xr` (`#1702`).
+
+### Patch Changes
+
+- Updated dependencies
+  - @plurnk/plurnk-acp@5.4.1
+  - @plurnk/plurnk-contracts@12.3.1
+  - @plurnk/plurnk-execs-common@3.0.10
+  - @plurnk/plurnk-mcp@5.6.1
+  - @plurnk/plurnk-meta@4.3.2
+  - @plurnk/plurnk-personas@1.2.4
+  - @plurnk/plurnk-providers@7.4.0
+  - @plurnk/plurnk-schedule@4.2.1
+  - @plurnk/plurnk-schemes-http@3.2.2
+  - @plurnk/plurnk-skills@3.3.4
+
 ## 12.0.0
 
 ### Upgrade

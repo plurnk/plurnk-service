@@ -1,5 +1,11 @@
 # @plurnk/plurnk-meta
 
+## 4.3.2
+
+### Patch Changes
+
+- Overhaul model-facing reference documentation under `MODEL_DOC_STYLE.md` (`#1701`) and ship package-level `MIT` `LICENSE` files (`#1693`).
+
 ## 4.3.1
 
 ### Patch Changes

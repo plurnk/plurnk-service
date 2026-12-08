@@ -1,5 +1,11 @@
 # @plurnk/plurnk-schedule
 
+## 4.2.1
+
+### Patch Changes
+
+- Overhaul model-facing reference documentation under `MODEL_DOC_STYLE.md` (`#1701`) and ship package-level `MIT` `LICENSE` files (`#1693`).
+
 ## 4.2.0
 
 ### Minor Changes

@@ -1,5 +1,11 @@
 # @plurnk/plurnk-personas
 
+## 1.2.4
+
+### Patch Changes
+
+- Overhaul model-facing reference documentation under `MODEL_DOC_STYLE.md` (`#1701`) and ship package-level `MIT` `LICENSE` files (`#1693`).
+
 ## 1.2.3
 
 ### Patch Changes
