@@ -90,8 +90,8 @@ test("{§skills-hotload} turn admission refreshes standalone skills mutated betw
                 assert.equal(await entry("review"), undefined);
 
                 assert.equal((await runLoopToTerminal(ws, 2, { prompt: "first", sessionId })).finalStatus, 200);
-                assert.notEqual(await entry("grep"), undefined, "first capability demand publishes the installed skill");
-
+                assert.match(provider.requests[0] ?? "", /skill:\/\/grep\/SKILL\.md/, "first capability demand lists the installed skill");
+                assert.equal(await entry("grep"), undefined, "path-only skill discovery does not persist SQLite entries");
                 // Between loops an ordinary Agent Skills installer has landed a project skill.
                 await mkdir(join(skills, "review"), { recursive: true });
                 await writeFile(join(skills, "review", "SKILL.md"), "---\nname: review\ndescription: Check diffs\n---\nReview diffs before committing.");

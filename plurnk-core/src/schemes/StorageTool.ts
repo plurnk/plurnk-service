@@ -33,7 +33,7 @@ import { OperationFailureError } from "../core/results.ts";
 export interface StorageToolPort {
     readonly db: Db;
     readonly hostPaths?: HostPaths;
-    readonly storageStatus: (args?: { readonly workspaceId?: number; readonly refresh?: boolean; readonly readOnly?: boolean }) => Promise<ServiceStorageStatus>;
+    readonly storageStatus: (args?: { readonly workspaceId?: number; readonly callerSessionId?: number; readonly refresh?: boolean; readonly readOnly?: boolean }) => Promise<ServiceStorageStatus>;
     readonly deleteSession: (args: { readonly workspaceId: number; readonly sessionId: number }) => Promise<ApplicationSessionDeletion>;
     readonly invalidateWorkspaceFs: (projectRoot?: string | null) => void;
     readonly collectAfterDeletion: (workspaceId?: number) => Promise<{ readonly reclaimedBytes: number; readonly status: ServiceStorageStatus }>;
@@ -53,7 +53,7 @@ const STORAGE_TOOL_SCHEMA = {
         session: {
             type: "string",
             minLength: 1,
-            description: "Quiescent model session name in this workspace to delete (for action='delete_session').",
+            description: "Quiescent child or fork session name spawned by this session to delete (for action='delete_session').",
         },
         path: {
             type: "string",
@@ -69,7 +69,7 @@ const STORAGE_TOOL_SCHEMA = {
 } as const satisfies JsonSchema;
 
 const STORAGE_SUMMARY = "Inspect storage usage or permanently remove unused project paths or sessions in this workspace.";
-const STORAGE_DETAILS = "Admitted even when storage quota is exceeded. `status` (`read`) runs without review; destructive actions (`remove_path`, `delete_session`) are `host` effects and propose for user confirmation. Use `kill` or `edit` to remove or trim Extended Storage entries (`workspace:///`, `session://`).";
+const STORAGE_DETAILS = "Admitted even when storage quota is exceeded. `status` (`read`) runs without review; destructive actions (`remove_path`, `delete_session`) are `host` effects and propose for user confirmation. Use `kill` or `edit` to remove or trim Extended Storage entries (`workspace:///`, `session://`) or `kill` to delete settled execution outputs (`exec:///`).";
 
 export const storageRegisteredTool: RuntimeRegisteredTool = {
     target: "storage",
@@ -249,7 +249,13 @@ export default class StorageTool extends BaseExecutor {
         try {
             switch (parsed.action) {
                 case "status": {
-                    const status = await this.#port.storageStatus({ workspaceId: this.#workspaceId, refresh: true, readOnly: true });
+                    const callerSessionId = this.#writer === "model" ? this.#sessionId : undefined;
+                    const status = await this.#port.storageStatus({
+                        workspaceId: this.#workspaceId,
+                        ...(callerSessionId === undefined ? {} : { callerSessionId }),
+                        refresh: true,
+                        readOnly: true,
+                    });
                     // {§workspace-horizon}: preserve host/service posture while confining workspaces and largest to this workspace.
                     return emit({
                         ...status,
@@ -271,6 +277,20 @@ export default class StorageTool extends BaseExecutor {
                     }
                     if (this.#sessionId !== undefined && row.id === this.#sessionId) {
                         return this.#fail(setState, "cannot-delete-current-session", 409, "A session cannot delete itself while running.");
+                    }
+                    if (this.#writer === "model" && this.#sessionId !== undefined) {
+                        const descendants = await this.#port.db.storage_session_descendants.all<{ id: number }>({
+                            workspace_id: this.#workspaceId,
+                            session_id: this.#sessionId,
+                        });
+                        if (!descendants.some((d) => d.id === row.id)) {
+                            return this.#fail(
+                                setState,
+                                "session-not-descendant",
+                                403,
+                                `Session '${sessionName}' is not a child or fork of the current session; a model session may only delete its own quiescent children and forks.`,
+                            );
+                        }
                     }
                     const deletion = await this.#port.deleteSession({
                         workspaceId: this.#workspaceId,

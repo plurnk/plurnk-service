@@ -327,6 +327,40 @@ WHERE e.workspace_id = $workspace_id
 ORDER BY bytes DESC, e.scheme ASC, e.authority ASC, e.pathname ASC
 LIMIT $limit;
 
+-- PREP: storage_workspace_exec_entries
+-- {§storage-quota} Settled execution output entries (`exec:///`) without open subscriptions for one workspace.
+SELECT
+    e.scheme,
+    e.authority,
+    e.pathname,
+    e.updated_at,
+    (
+        COALESCE((
+            SELECT SUM(ec.retained_bytes)
+            FROM entry_channel_rows ec
+            WHERE ec.entry_id = e.id AND ec.segmented = 1
+        ), 0)
+        + COALESCE((
+            SELECT SUM(length(CAST(c.content AS BLOB)))
+            FROM contents c
+            WHERE c.id IN (
+                SELECT DISTINCT ec.content_id
+                FROM entry_channel_rows ec
+                WHERE ec.entry_id = e.id AND ec.content_id IS NOT NULL
+            )
+        ), 0)
+    ) AS bytes
+FROM entries e
+WHERE e.workspace_id = $workspace_id
+  AND e.scheme = 'exec'
+  AND e.pathname <> ''
+  AND NOT EXISTS (
+      SELECT 1 FROM subscriptions sub
+      WHERE sub.entry_id = e.id AND sub.closed_at IS NULL
+  )
+ORDER BY bytes DESC, e.pathname ASC
+LIMIT $limit;
+
 -- PREP: storage_workspace_sessions
 -- Model-origin sessions of one workspace with total subtree bytes and exclusive bytes that
 -- deleting the session subtree + content GC will physically release.
@@ -525,6 +559,24 @@ SELECT
 FROM sessions s
 WHERE s.workspace_id = $workspace_id AND s.origin = 'model'
 ORDER BY exclusive_bytes DESC, total_bytes DESC, s.id ASC;
+
+-- PREP: storage_session_descendants
+-- {§storage-quota} Strict descendant model session IDs (`work` children, `fork` children, and deeper
+-- descendants) rooted under `$session_id` within `$workspace_id`, excluding `$session_id` itself.
+WITH RECURSIVE descendants(id) AS (
+    SELECT id
+    FROM sessions
+    WHERE workspace_id = $workspace_id
+      AND parent_session_id = $session_id
+      AND origin = 'model'
+    UNION
+    SELECT child.id
+    FROM sessions child
+    JOIN descendants d ON child.parent_session_id = d.id
+    WHERE child.workspace_id = $workspace_id
+      AND child.origin = 'model'
+)
+SELECT id FROM descendants;
 
 -- PREP: storage_delete_workspace_file_entries
 -- {§storage-quota} Remove file entries for an exact path or literal folder subtree deleted via plurnk.storage remove_path.

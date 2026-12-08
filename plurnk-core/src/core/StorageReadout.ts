@@ -39,6 +39,7 @@ export default class StorageReadout {
         status: ServiceStorageStatus | null | undefined,
         activeWorkspaceId: number,
         largestLimit?: number,
+        deletableSessionIds?: ReadonlySet<number>,
     ): string {
         if (status === null || status === undefined) return "";
         const daemonPressured = status.state === "pressure" || status.state === "exceeded";
@@ -48,13 +49,30 @@ export default class StorageReadout {
         const workspacePressured = activeWs !== undefined && (activeWs.state === "pressure" || activeWs.state === "exceeded");
         if (!daemonPressured && !workspacePressured) return "";
 
+        const activeSessionIds = new Set<number>();
+        const activeSessionNames = new Set<string>();
+        if (status.workspace?.id === activeWorkspaceId) {
+            for (const sess of status.workspace.sessions) {
+                if (sess.active) {
+                    activeSessionIds.add(sess.id);
+                    activeSessionNames.add(sess.name);
+                }
+            }
+        }
         const limit = largestLimit ?? status.largest.length;
-        // {§workspace-horizon}: never emit foreign workspaces or cross-workspace consumers to model sessions.
         const wsLargest = status.largest
-            .filter((item) => isActiveWorkspaceConsumer(item, activeWorkspaceId))
+            .filter((item): item is StorageConsumerItem & { readonly kind: PacketStorageConsumer["kind"] } => {
+                if (!isActiveWorkspaceConsumer(item, activeWorkspaceId)) return false;
+                if (item.kind !== "session") return true;
+                if (item.sessionId !== undefined && activeSessionIds.has(item.sessionId)) return false;
+                if (item.session !== undefined && activeSessionNames.has(item.session)) return false;
+                if (deletableSessionIds !== undefined) {
+                    return item.sessionId !== undefined && deletableSessionIds.has(item.sessionId);
+                }
+                return true;
+            })
             .slice(0, Math.max(0, limit))
             .map(projectConsumer);
-
         if (!daemonPressured && workspacePressured && activeWs !== undefined) {
             return JSON.stringify({
                 state: activeWs.state,

@@ -309,28 +309,54 @@ export default class Exec extends CoreSchemeAdapterBase implements Pick<SchemeHa
                 }
             }
         }
-        const terminal = scheme === Exec.manifest.name
-            ? await ChannelWrite.execTerminalStatus(core.db, {
-                workspaceId: core.workspaceId,
+        if (scheme === Exec.manifest.name) {
+            const existing = await core.db.crud_find_workspace_entry.get<{ id: number }>({
+                workspace_id: core.workspaceId,
                 scheme: Exec.manifest.name,
                 authority: "",
                 pathname,
-            })
-            : null;
-        const target = renderAddress({ scheme, authority: "", pathname });
-        if (terminal === null) {
-            const recovery = await Exec.nearMiss(core, pathname);
-            return Results.failure(
-                "scheme:exec",
-                "stream-not-found",
-                404,
-                `No stream exists at ${target}.`,
-                {},
-                { target, ...(recovery === undefined ? {} : { recovery }) },
-            );
+            });
+            if (existing !== undefined) {
+                const activeSub = await ChannelWrite.findActiveSubscription(core.db, { entryId: existing.id });
+                if (activeSub !== null) {
+                    if (core.writer === "model") this.liveSubscriptions().asked(activeSub.id, core.sessionId);
+                    if (await this.liveSubscriptions().cancel(activeSub.id)) {
+                        return { status: 200 };
+                    }
+                    const target = renderAddress({ scheme, authority: "", pathname });
+                    return Results.failure(
+                        "scheme:exec",
+                        "stream-active",
+                        409,
+                        `Stream ${target} is still active and cannot be deleted.`,
+                        {},
+                        { target, retryable: false },
+                    );
+                }
+                const terminal = await ChannelWrite.execTerminalStatus(core.db, {
+                    workspaceId: core.workspaceId,
+                    scheme: Exec.manifest.name,
+                    authority: "",
+                    pathname,
+                });
+                await core.db.crud_delete_entry.run({ entry_id: existing.id });
+                return {
+                    status: 200,
+                    deleted: true,
+                    ...(terminal === null ? {} : { terminalStatus: terminal }),
+                };
+            }
         }
-        // {§stream-control} — an already-terminated stream is a 204 mutation no-op naming its terminal status.
-        return { status: 204, terminalStatus: terminal, detail: `Stream ${target} already terminated (status ${terminal}); nothing changed.` };
+        const target = renderAddress({ scheme, authority: "", pathname });
+        const recovery = await Exec.nearMiss(core, pathname);
+        return Results.failure(
+            "scheme:exec",
+            "stream-not-found",
+            404,
+            `No stream exists at ${target}.`,
+            {},
+            { target, ...(recovery === undefined ? {} : { recovery }) },
+        );
     }
 
     // Execution handler — the model-facing entry point per plurnk.md.

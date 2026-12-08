@@ -8,14 +8,16 @@ import { join } from "node:path";
 import { Problems, Validator, type ProblemDetails, type ServiceStorageStatus } from "@plurnk/plurnk-contracts";
 import { PlurnkParser } from "@plurnk/plurnk-parser";
 import { Mock, chatMessageText } from "@plurnk/plurnk-providers";
+import ChannelWrite from "../../src/core/ChannelWrite.ts";
 import type { Db } from "../../src/core/Db.ts";
 import { contentHash } from "../../src/core/content-hash.ts";
 import HostPaths from "../../src/core/HostPaths.ts";
+import LoopLifecycle from "../../src/core/LoopLifecycle.ts";
 import RuntimeSession from "../../src/core/RuntimeSession.ts";
 import Daemon from "../../src/server/Daemon.ts";
 import DispatchAsPlurnk from "../../src/server/dispatch-as-plurnk.ts";
 import { makeMockResponse } from "./_mock.ts";
-import { openMigrated } from "./_db.ts";
+import { insertLoop, insertSession, openMigrated, seedEntryWithChannel } from "./_db.ts";
 import { waitForDb } from "./_rpc.ts";
 import { DEFAULT_MIMETYPES } from "./_scheme.ts";
 
@@ -134,10 +136,10 @@ test("{§storage-quota} storage:/// reads, ## Storage Quota packet gauge, 507 wr
                 'await plurnk.storage({"action":"status"});',
                 'await plurnk.storage({"action":"reclaim"});',
             ].join("\n")),
-            // Turn 4 (still exceeded): propose removing the large archive file and deleting an idle sibling session.
+            // Turn 4 (still exceeded): propose removing the large archive file and deleting an idle child fork.
             makeMockResponse([
                 'await plurnk.storage({"action":"remove_path","path":"heavy/archive.bin"});',
-                'await plurnk.storage({"action":"delete_session","session":"idle-sibling"});',
+                'await plurnk.storage({"action":"delete_session","session":"idle-child"});',
             ].join("\n")),
             // Turn 5 (recovered below quota!): growing edit now succeeds.
             makeMockResponse('await plurnk.edit({"path":"recovered.txt","content":"recovered after cleanup"});'),
@@ -156,7 +158,7 @@ test("{§storage-quota} storage:/// reads, ## Storage Quota packet gauge, 507 wr
         const ws = await daemon.createWorkspace({ name: "alpha", projectRoot: wsDir });
         await daemon.registerSessionOwner(ws.workspaceId, { address: "acp://operator", interactive: true, tools: ["request_approval", "question"] });
         const main = await daemon.createSession({ workspaceId: ws.workspaceId, name: "main", owner: "acp://operator" });
-        const sibling = await daemon.createSession({ workspaceId: ws.workspaceId, name: "idle-sibling", owner: "acp://operator" });
+        const child = await daemon.forkSession({ workspaceId: ws.workspaceId, sessionId: main.sessionId, name: "idle-child" });
 
         // Inspect storage:/// scheme via client read & find (zero DB writes!).
         const findParsed = PlurnkParser.parseStatements('await plurnk.find({"path":"storage:///*"});');
@@ -180,7 +182,7 @@ test("{§storage-quota} storage:/// reads, ## Storage Quota packet gauge, 507 wr
         assert.equal(readWs.status, 200);
         const readSessions = await daemon.readEntry({ workspaceId: ws.workspaceId, sessionId: main.sessionId, target: "storage:///sessions" });
         assert.equal(readSessions.status, 200);
-        assert.match(readSessions.entry?.channels.body?.content ?? "", /idle-sibling/);
+        assert.match(readSessions.entry?.channels.body?.content ?? "", /idle-child/);
 
         // 1. Normal state (generous quota): ## Storage Quota is omitted from model packets.
         const baseline = await daemon.storageStatus({ workspaceId: ws.workspaceId, refresh: true });
@@ -287,7 +289,7 @@ test("{§storage-quota} storage:/// reads, ## Storage Quota packet gauge, 507 wr
         assert.ok(recoveredEdit, "growing edit after cleanup succeeded with 200");
 
         assert.equal(await exists(join(wsDir, "heavy", "archive.bin")), false, "archive.bin removed on disk");
-        assert.equal(await daemon.readSession({ workspaceId: ws.workspaceId, identity: { id: sibling.sessionId } }), null, "idle-sibling deleted");
+        assert.equal(await daemon.readSession({ workspaceId: ws.workspaceId, identity: { id: child.sessionId } }), null, "idle-child deleted");
         assert.ok(storageEvents.length >= 1, "storage/changed event emitted on transition/reclaim");
 
         const afterStatus = await daemon.storageStatus({ workspaceId: ws.workspaceId, refresh: true });
@@ -883,4 +885,201 @@ test("{§content-store} {§storage-quota}: startup prepareStorage and quota-pres
         }
         await rm(sandbox, { recursive: true, force: true });
     }
+});
+
+test("{§storage-quota} {§stream-control} settled exec:/// entries surface in largest and unilateral plurnk.kill reclaims quota immediately while active exec:/// streams stay out of largest (#1711)", async () => {
+    const provider = new Mock({
+        contextWindow: 100_000,
+        responses: [
+            makeMockResponse('await plurnk.kill({"path":"exec:///sh/heavy001"});'),
+            makeMockResponse('await plurnk.edit({"path":"workspace:///recovered-after-exec-kill.md","content":"recovered cleanly"});'),
+            makeMockResponse('await plurnk.done({"text":"Cleared settled exec output and recovered quota."});'),
+        ],
+    });
+
+    await withFileDaemon({
+        provider,
+        env: { PLURNK_SERVICE_PROPOSALS: "accept" },
+    }, async ({ daemon, db }) => {
+        const ws = await daemon.createWorkspace({ name: "exec-quota", projectRoot: null });
+        const main = await daemon.createSession({ workspaceId: ws.workspaceId, name: "main" });
+        const worker = await daemon.createSession({ workspaceId: ws.workspaceId, name: "worker" });
+
+        // Seed a heavy settled exec:/// output (768 KiB segmented stdout, closed subscription).
+        const settledEntryId = await seedEntryWithChannel(db, {
+            workspaceId: ws.workspaceId,
+            scheme: "exec",
+            pathname: "/sh/heavy001",
+            channel: "stdout",
+            content: `${"x".repeat(768 * 1024)}\n`,
+            mimetype: "text/stream",
+            output: true,
+        });
+        const settledSubId = await ChannelWrite.openSubscription(db, {
+            sessionId: main.sessionId,
+            entryId: settledEntryId,
+            scheme: "exec",
+            handle: "sh: /sh/heavy001",
+        });
+        await ChannelWrite.closeSubscription(db, { subscriptionId: settledSubId, result: { status: 200 } });
+
+        // Seed a heavy ACTIVE exec:/// stream (open subscription on worker) — must stay excluded from largest.
+        const activeEntryId = await seedEntryWithChannel(db, {
+            workspaceId: ws.workspaceId,
+            scheme: "exec",
+            pathname: "/sh/live0001",
+            channel: "stdout",
+            content: `${"y".repeat(256 * 1024)}\n`,
+            mimetype: "text/stream",
+            output: true,
+        });
+        await ChannelWrite.openSubscription(db, {
+            sessionId: worker.sessionId,
+            entryId: activeEntryId,
+            scheme: "exec",
+            handle: "sh: /sh/live0001",
+        });
+
+        const baseline = await daemon.reclaimStorage();
+        const quota = baseline.bytesAfter - 128 * 1024;
+        assert.ok(quota > baseline.bytesAfter - 768 * 1024);
+        process.env.PLURNK_SERVICE_STORAGE_QUOTA_BYTES = String(quota);
+
+        const pre = await daemon.storageStatus({ workspaceId: ws.workspaceId, refresh: true });
+        assert.equal(pre.state, "exceeded");
+        assert.ok(
+            pre.largest.some((item) => item.kind === "entry" && item.path === "exec:///sh/heavy001"),
+            `expected settled exec:///sh/heavy001 in largest, got ${JSON.stringify(pre.largest)}`,
+        );
+        assert.equal(
+            pre.largest.some((item) => item.path === "exec:///sh/live0001"),
+            false,
+            "active exec:/// stream must not be listed in largest as a settled cleanup entry",
+        );
+
+        const loop = await daemon.runLoop({
+            workspaceId: ws.workspaceId,
+            sessionId: main.sessionId,
+            prompt: "Free space by deleting exec:///sh/heavy001 and write recovered note.",
+        });
+        await waitForDb(
+            () => daemon.listSessionLoops({ workspaceId: ws.workspaceId, sessionId: main.sessionId }),
+            (rows) => rows.some((r) => r.id === loop.loopId && r.status === 200),
+            { timeoutMs: 10_000 },
+        );
+
+        const turn1Packet = provider.received[0].map(chatMessageText).join("\n");
+        const quotaStart = turn1Packet.indexOf("## Storage Quota");
+        assert.ok(quotaStart >= 0, `expected ## Storage Quota in packet:\n${turn1Packet}`);
+        const quotaEnd = turn1Packet.indexOf("\n## ", quotaStart + 1);
+        const quotaSection = quotaEnd >= 0 ? turn1Packet.slice(quotaStart, quotaEnd) : turn1Packet.slice(quotaStart);
+        assert.ok(quotaSection.includes("exec:///sh/heavy001"), `expected exec:///sh/heavy001 in ## Storage Quota:\n${quotaSection}`);
+        assert.equal(quotaSection.includes("exec:///sh/live0001"), false, `active stream omitted from ## Storage Quota:\n${quotaSection}`);
+
+        const logs = await daemon.readLog({ workspaceId: ws.workspaceId, sessionId: main.sessionId, loopId: loop.loopId });
+        assert.equal(logs.some((r) => r.statusRx === 507), false, `unexpected 507 after settled exec:/// kill: ${JSON.stringify(logs)}`);
+        assert.ok(logs.some((r) => r.op === "kill" && r.statusRx === 200));
+        assert.ok(logs.some((r) => r.op === "edit" && (r.statusRx === 200 || r.statusRx === 201)));
+        const gone = await db.crud_find_workspace_entry.get<{ id: number }>({
+            workspace_id: ws.workspaceId,
+            scheme: "exec",
+            authority: "",
+            pathname: "/sh/heavy001",
+        });
+        assert.equal(gone, undefined, "settled exec:///sh/heavy001 deleted from entries");
+    });
+});
+
+test("{§storage-quota} model delete_session and largest confine session cleanup strictly to quiescent children, forks, and grandchildren — refusing self (409) and siblings/ancestors (403) (#1711)", async () => {
+    const provider = new Mock({
+        contextWindow: 100_000,
+        responses: [
+            // Turn 1 in `main`: inspect status, try deleting self (409) & sibling (403), then delete own grandchild & fork & child (200).
+            makeMockResponse([
+                'await plurnk.storage({"action":"status"});',
+                'await plurnk.storage({"action":"delete_session","session":"main"});',
+                'await plurnk.storage({"action":"delete_session","session":"sibling-room"});',
+                'await plurnk.storage({"action":"delete_session","session":"grandchild"});',
+                'await plurnk.storage({"action":"delete_session","session":"child-fork"});',
+                'await plurnk.storage({"action":"delete_session","session":"child-work"});',
+            ].join("\n")),
+            makeMockResponse('await plurnk.done({"text":"Lineage checked."});'),
+            // Turn 1 in `sibling-room`: verify cannot delete `main` (403).
+            makeMockResponse('await plurnk.storage({"action":"delete_session","session":"main"});'),
+            makeMockResponse('await plurnk.done({"text":"Sibling check done."});'),
+        ],
+    });
+
+    await withFileDaemon({
+        provider,
+        env: { PLURNK_SERVICE_PROPOSALS: "accept" },
+    }, async ({ daemon, db }) => {
+        const ws = await daemon.createWorkspace({ name: "lineage-ws", projectRoot: null });
+        const main = await daemon.createSession({ workspaceId: ws.workspaceId, name: "main" });
+        const sibling = await daemon.createSession({ workspaceId: ws.workspaceId, name: "sibling-room" });
+
+        // Give `main` and `sibling-room` real history weight, then create a child, a fork, and a grandchild under `main`.
+        const lifecycle = new LoopLifecycle(db);
+        const seedHistory = async (sessionId: number, label: string) => {
+            const loopId = await insertLoop(db, sessionId, 1, `${label} ${"h".repeat(16 * 1024)}`);
+            await lifecycle.finish(loopId, { status: 200 });
+        };
+        await seedHistory(main.sessionId, "main-history");
+        await seedHistory(sibling.sessionId, "sibling-history");
+
+        const childFork = await daemon.forkSession({ workspaceId: ws.workspaceId, sessionId: main.sessionId, name: "child-fork" });
+        const childWorkId = await insertSession(db, ws.workspaceId, main.sessionId, "child-work");
+        await seedHistory(childWorkId, "child-work-history");
+        const grandchildId = await insertSession(db, ws.workspaceId, childWorkId, "grandchild");
+        await seedHistory(grandchildId, "grandchild-history");
+
+        // Operator view (no callerSessionId) still sees main and sibling-room in largest.
+        const opStatus = await daemon.storageStatus({ workspaceId: ws.workspaceId, refresh: true });
+        const opSessionNames = opStatus.largest.filter((i) => i.kind === "session").map((i) => i.session);
+        assert.ok(opSessionNames.includes("sibling-room"), `operator status should still see sibling-room: ${JSON.stringify(opSessionNames)}`);
+
+        // Set quota into pressure so ## Storage Quota renders on main's turn 1.
+        const reclaimed = await daemon.reclaimStorage();
+        process.env.PLURNK_SERVICE_STORAGE_QUOTA_BYTES = String(Math.floor(reclaimed.bytesAfter / 0.88));
+
+        const loop1 = await daemon.runLoop({ workspaceId: ws.workspaceId, sessionId: main.sessionId, prompt: "Inspect and delete sessions." });
+        await waitForDb(
+            () => daemon.listSessionLoops({ workspaceId: ws.workspaceId, sessionId: main.sessionId }),
+            (rows) => rows.some((r) => r.id === loop1.loopId && r.status === 200),
+            { timeoutMs: 10_000 },
+        );
+
+        // Verify ## Storage Quota never baited self (`main`) or sibling (`sibling-room`), while surfacing descendants.
+        const turn1Packet = provider.received[0].map(chatMessageText).join("\n");
+        const qStart = turn1Packet.indexOf("## Storage Quota");
+        assert.ok(qStart >= 0, `expected ## Storage Quota in packet:\n${turn1Packet}`);
+        const qEnd = turn1Packet.indexOf("\n## ", qStart + 1);
+        const qJson = JSON.parse(turn1Packet.slice(qStart + "## Storage Quota\n".length, qEnd >= 0 ? qEnd : undefined)) as {
+            largest?: Array<{ kind: string; session?: string }>;
+        };
+        const modelLargestSessions = (qJson.largest ?? []).filter((i) => i.kind === "session").map((i) => i.session);
+        assert.equal(modelLargestSessions.includes("main"), false, `model largest must never include self: ${JSON.stringify(modelLargestSessions)}`);
+        assert.equal(modelLargestSessions.includes("sibling-room"), false, `model largest must never include sibling: ${JSON.stringify(modelLargestSessions)}`);
+        assert.ok(modelLargestSessions.includes("child-work"), `model largest should include quiescent child: ${JSON.stringify(modelLargestSessions)}`);
+
+        // Verify delete_session outcomes: self -> 409, sibling -> 403, descendants -> 200 & deleted.
+        const logs1 = await daemon.readLog({ workspaceId: ws.workspaceId, sessionId: main.sessionId, loopId: loop1.loopId });
+        assert.ok(logs1.some((r) => r.statusRx === 409 && JSON.stringify(r.rx).includes("cannot-delete-current-session")), `expected 409 on self delete: ${JSON.stringify(logs1)}`);
+        assert.ok(logs1.some((r) => r.statusRx === 403 && JSON.stringify(r.rx).includes("session-not-descendant")), `expected 403 on sibling delete: ${JSON.stringify(logs1)}`);
+        assert.ok(await daemon.readSession({ workspaceId: ws.workspaceId, identity: { id: sibling.sessionId } }) !== null, "sibling-room survived");
+        assert.equal(await daemon.readSession({ workspaceId: ws.workspaceId, identity: { id: grandchildId } }), null, "grandchild deleted");
+        assert.equal(await daemon.readSession({ workspaceId: ws.workspaceId, identity: { id: childFork.sessionId } }), null, "child-fork deleted");
+        assert.equal(await daemon.readSession({ workspaceId: ws.workspaceId, identity: { id: childWorkId } }), null, "child-work deleted");
+
+        // Verify sibling-room cannot delete main either (403).
+        const loop2 = await daemon.runLoop({ workspaceId: ws.workspaceId, sessionId: sibling.sessionId, prompt: "Try deleting sibling main." });
+        await waitForDb(
+            () => daemon.listSessionLoops({ workspaceId: ws.workspaceId, sessionId: sibling.sessionId }),
+            (rows) => rows.some((r) => r.id === loop2.loopId && r.status === 200),
+            { timeoutMs: 10_000 },
+        );
+        const logs2 = await daemon.readLog({ workspaceId: ws.workspaceId, sessionId: sibling.sessionId, loopId: loop2.loopId });
+        assert.ok(logs2.some((r) => r.statusRx === 403 && JSON.stringify(r.rx).includes("session-not-descendant")), `expected 403 on cross-sibling delete: ${JSON.stringify(logs2)}`);
+        assert.ok(await daemon.readSession({ workspaceId: ws.workspaceId, identity: { id: main.sessionId } }) !== null, "main survived");
+    });
 });

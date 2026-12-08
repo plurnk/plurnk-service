@@ -1,5 +1,5 @@
 import { errnoCode, PathSyntax, type FindStatement, type KillStatement, type ParsedPath } from "@plurnk/plurnk-contracts";
-import { MimetypeInputLimitError } from "@plurnk/plurnk-mimetypes/runtime";
+import { MimetypeDerivationError, MimetypeInputLimitError, TextCoordinates, isMimetypeInputError } from "@plurnk/plurnk-mimetypes/runtime";
 import {
     GeneratedByteSource,
     type ByteSource,
@@ -13,18 +13,26 @@ import {
     type SchemeHandler,
     type SchemeManifest,
     type SchemeResult,
+    type ResourceTree,
     type ResourceTreeSource,
 } from "@plurnk/plurnk-schemes";
 import { CoreSchemeAdapterBase, type CoreSchemeCallContext } from "../core/CoreSchemeServices.ts";
+import { contentWeight } from "../core/content-weight.ts";
 import type { PlurnkSchemeContext } from "../core/scheme-types.ts";
-import { entryCoordinateOf } from "../core/plurnk-uri.ts";
+import { entryCoordinateOf, missDetail, missExtensions } from "../core/plurnk-uri.ts";
 import FileMaterialization from "../core/file-materialization.ts";
 import MimetypeBinary from "../content/mimetype-binary.ts";
 import Results from "../core/results.ts";
 import EntryCrud from "./_entry-crud.ts";
-import EntryFind, { emptyFindFields, type FindResult } from "./_entry-find.ts";
-import { pathScope, pathScopeMatches } from "./_path-scope.ts";
-
+import EntryFind, {
+    emptyFindFields,
+    projectFindResult,
+    type CatalogScope,
+    type FindProjectionResource,
+    type FindResult,
+} from "./_entry-find.ts";
+import EntryManifest from "./_entry-manifest.ts";
+import { pathFolderSummaries, pathScope, pathScopeMatches, type PathScope } from "./_path-scope.ts";
 class SourceRefusal extends Error {
     readonly result: RepresentationPreparationResult;
 
@@ -101,7 +109,19 @@ export default class ResourceTreeScheme extends CoreSchemeAdapterBase implements
         catch (cause) { throw new SourceRefusal(this.#refusal(cause, address), cause); }
     }
 
-    async #materialize(address: EntryCoordinate, core: PlurnkSchemeContext): Promise<RepresentationPreparationResult> {
+    async #project(address: EntryCoordinate, core: PlurnkSchemeContext): Promise<
+        | {
+            readonly ok: true;
+            readonly content: string;
+            readonly mimetype: string;
+            readonly sourceMimetype: string;
+            readonly attributes: Readonly<Record<string, unknown>>;
+        }
+        | {
+            readonly ok: false;
+            readonly result: RepresentationPreparationResult;
+        }
+    > {
         try {
             const original = await this.#acquire(address, () => this.byteSource(address, core));
             const source: ByteSource = {
@@ -109,7 +129,7 @@ export default class ResourceTreeScheme extends CoreSchemeAdapterBase implements
                 read: (start, end) => this.#acquire(address, () => original.read(start, end)),
             };
             const size = await source.size();
-            if (size === null) return this.#refusal({ code: "ENOENT" }, address);
+            if (size === null) return { ok: false, result: this.#refusal({ code: "ENOENT" }, address) };
             const mimetypes = core.mimetypes;
             if (mimetypes === undefined) throw new Error("Resource trees require the configured mimetype registry.");
             const mimetype = await FileMaterialization.detectSourceMimetype(address.pathname, source, mimetypes);
@@ -134,19 +154,25 @@ export default class ResourceTreeScheme extends CoreSchemeAdapterBase implements
                 const materialization = FileMaterialization.classify(size);
                 if (materialization.disposition === "input-limit") {
                     const rejection = FileMaterialization.rejection(`${this.manifest.name}://${address.authority}${address.pathname}`, materialization);
-                    return Results.failure(`scheme:${this.manifest.name}`, rejection.code, rejection.status, rejection.detail, {}, rejection.extensions);
+                    return { ok: false, result: Results.failure(`scheme:${this.manifest.name}`, rejection.code, rejection.status, rejection.detail, {}, rejection.extensions) };
                 }
                 content = new TextDecoder().decode(await source.read(1, size));
             }
-            const written = await EntryCrud.writeEntry(address, {
-                channels: { body: { content, mimetype: outputMimetype } },
-                attributes,
-            }, core, this.manifest.name);
-            return written.status >= 400 ? written : { status: 200 };
+            return { ok: true, content, mimetype: outputMimetype, sourceMimetype: mimetype, attributes };
         } catch (cause) {
-            if (cause instanceof SourceRefusal) return cause.result;
+            if (cause instanceof SourceRefusal) return { ok: false, result: cause.result };
             throw cause;
         }
+    }
+
+    async #materialize(address: EntryCoordinate, core: PlurnkSchemeContext): Promise<RepresentationPreparationResult> {
+        const projected = await this.#project(address, core);
+        if (!projected.ok) return projected.result;
+        const written = await EntryCrud.writeEntry(address, {
+            channels: { body: { content: projected.content, mimetype: projected.mimetype } },
+            attributes: projected.attributes,
+        }, core, this.manifest.name);
+        return written.status >= 400 ? written : { status: 200 };
     }
 
     static async *#chunks(source: ByteSource, size: number): AsyncGenerator<Uint8Array> {
@@ -157,6 +183,129 @@ export default class ResourceTreeScheme extends CoreSchemeAdapterBase implements
 
     prepareRepresentation(request: RepresentationPreparationRequest, ctx: CoreSchemeCallContext): Promise<RepresentationPreparationResult> {
         return this.#materialize(request, this.coreContext(ctx));
+    }
+
+    async #findPathOnly(
+        statement: FindStatement,
+        core: PlurnkSchemeContext,
+        authorityScope: PathScope,
+        scope: PathScope,
+        inScope: (pathname: string) => boolean,
+        trees: ReadonlyMap<string, ResourceTree>,
+        multipleAuthorities: boolean,
+        coordinate: EntryCoordinate,
+    ): Promise<FindResult> {
+        const liveByAuthority = new Map<string, string[]>();
+        const available = new Set<string>();
+        for (const [authority, tree] of trees) {
+            if (!pathScopeMatches(authorityScope, authority)) continue;
+            try {
+                const paths = scope.kind === "exact"
+                    ? [scope.pathname.replace(/^\//u, "")]
+                    : await this.#acquire({ authority, pathname: coordinate.pathname }, () => tree.list());
+                const matched: string[] = [];
+                for (const relative of paths) {
+                    const pathname = `/${relative}`;
+                    // A shallow FIND also needs deeper names for its folder summaries.
+                    if (!inScope(pathname)) continue;
+                    matched.push(pathname);
+                    available.add(`${authority}\0${pathname}`);
+                }
+                if (matched.length > 0) liveByAuthority.set(authority, matched);
+            } catch (cause) {
+                if (cause instanceof SourceRefusal) return { ...emptyFindFields(), ...cause.result };
+                throw cause;
+            }
+        }
+        // {§resource-tree-scheme} Evict withdrawn authorities and absent cached paths without writing new entries.
+        const cached = await core.db.find_workspace_entry_candidate_ids.all<EntryCoordinate>({
+            workspace_id: core.workspaceId, scheme: this.manifest.name,
+            authority: null, scope_prefix: null, channel: "body",
+        });
+        for (const address of cached) {
+            if (!trees.has(address.authority)
+                || (pathScopeMatches(authorityScope, address.authority)
+                    && inScope(address.pathname)
+                    && !available.has(`${address.authority}\0${address.pathname}`))) {
+                await EntryCrud.deleteEntry(address, core, this.manifest.name);
+            }
+        }
+        const byPath = new Map((await EntryManifest.catalogRowsFor(
+            { ...core, defaultChannelFor: (name) => name === this.manifest.name ? this.manifest.defaultChannel : core.defaultChannelFor?.(name) ?? "body" },
+            this.manifest.name,
+            multipleAuthorities ? undefined : coordinate.authority,
+        )).map((row) => [row[0].path, row] as const));
+
+        const weigh = core.weigh ?? contentWeight;
+        const resources: FindProjectionResource[] = [];
+        const scopes: CatalogScope[] = [];
+        for (const [authority, pathnames] of [...liveByAuthority.entries()].toSorted(([a], [b]) => a.localeCompare(b))) {
+            const directPathnames = pathnames.filter((pathname) => pathScopeMatches(scope, pathname)).toSorted((a, b) => a.localeCompare(b));
+            for (const pathname of directPathnames) {
+                const path = EntryManifest.toPath(this.manifest.name, authority, pathname);
+                const cachedRow = byPath.get(path);
+                if (cachedRow !== undefined) {
+                    resources.push({ item: cachedRow, match: { pathname: path, matches: [] } });
+                    continue;
+                }
+                const projected = await this.#project({ authority, pathname }, core);
+                if (!projected.ok) {
+                    if (projected.result.status === 404) continue;
+                    return { ...emptyFindFields(), ...projected.result };
+                }
+                let summary: string | null = null;
+                if (core.mimetypes !== undefined) {
+                    try {
+                        const processed = await core.mimetypes.process(
+                            { content: projected.content, hint: projected.mimetype, path: pathname },
+                            { channels: [], summary: true },
+                        );
+                        summary = processed.summary ?? null;
+                    } catch (error) {
+                        if (!(error instanceof MimetypeDerivationError) && !isMimetypeInputError(error)) throw error;
+                    }
+                }
+                const aside = EntryManifest.catalogAside(summary, this.manifest.name, pathname);
+                const sourceMimetype = projected.sourceMimetype !== projected.mimetype ? projected.sourceMimetype : undefined;
+                resources.push({
+                    item: [{
+                        path,
+                        mimetype: projected.mimetype,
+                        ...(sourceMimetype === undefined ? {} : { sourceMimetype }),
+                        weight: weigh(projected.content),
+                        lines: TextCoordinates.lineCount(projected.content),
+                        ...(aside === undefined ? {} : { aside }),
+                    }],
+                    match: { pathname: path, matches: [] },
+                });
+            }
+            for (const folder of pathFolderSummaries(scope, pathnames)) {
+                let weight = 0;
+                for (const pathname of folder.pathnames) {
+                    const cachedRow = byPath.get(EntryManifest.toPath(this.manifest.name, authority, pathname));
+                    if (cachedRow !== undefined) {
+                        weight += cachedRow.reduce((sum, channel) => sum + channel.weight, 0);
+                    }
+                }
+                scopes.push({
+                    path: `${EntryManifest.toPath(this.manifest.name, authority, folder.selector.slice(0, -2))}**`,
+                    items: folder.pathnames.length,
+                    weight,
+                });
+            }
+        }
+        if (scope.kind === "exact" && !multipleAuthorities && resources.length === 0) {
+            const target = EntryManifest.toPath(this.manifest.name, coordinate.authority, scope.pathname);
+            return Results.failure(
+                `scheme:${this.manifest.name}`,
+                "entry-not-found",
+                404,
+                missDetail(this.manifest.name, target),
+                emptyFindFields(),
+                missExtensions(this.manifest.name, target),
+            );
+        }
+        return projectFindResult(statement, scope, resources, scopes, this.manifest.defaultChannel);
     }
 
     async find(statement: FindStatement, ctx: CoreSchemeCallContext): Promise<FindResult> {
@@ -184,6 +333,20 @@ export default class ResourceTreeScheme extends CoreSchemeAdapterBase implements
             ? pathname.startsWith(scope.shallowPrefix)
             : pathScopeMatches(scope, pathname);
         const trees = this.#source.trees(core.workspaceId);
+        // {§resource-tree-scheme} Path-only FIND lists matching live resources without persisting
+        // read-only tree projections into SQLite entries/contents/derivations (#1711).
+        if (effectiveStatement.matcher === null) {
+            return this.#findPathOnly(
+                effectiveStatement,
+                core,
+                authorityScope,
+                scope,
+                inScope,
+                trees,
+                PathSyntax.hasGlob(coordinate.authority),
+                coordinate,
+            );
+        }
         const available = new Set<string>();
         for (const [authority, tree] of trees) {
             if (!pathScopeMatches(authorityScope, authority)) continue;

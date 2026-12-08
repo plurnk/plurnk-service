@@ -754,6 +754,81 @@ test("{§content-store}: message admission and attachment-only replies retain by
         for (const hash of hashes) await assert.rejects(NativeContent.read(db, hash), /Missing immutable native content/);
     } finally { await daemon.stop(); }
 });
+
+test("{§content-store}: collection compacts FTS5 delete tombstones via optimize and reclaims physical pages (#1711)", async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), "plurnk-fts-optimize-"));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const dbPath = join(dir, "fts.db");
+    const db = await openMigrated(dbPath);
+    const retention = new Retention(db, retentionPolicy({
+        ...process.env,
+        PLURNK_SERVICE_AUTO_VACUUM: "incremental",
+        PLURNK_SERVICE_RECLAIM_MIN_FREE_BYTES: "0",
+    }));
+    const ftsBytes = (): number => {
+        const raw = new DatabaseSync(dbPath, { readOnly: true });
+        try {
+            const row = raw.prepare("SELECT COALESCE(SUM(length(block)), 0) AS bytes FROM derivation_fts_data").get() as { bytes: number };
+            return row.bytes;
+        } finally {
+            raw.close();
+        }
+    };
+    try {
+        await retention.prepareStorage();
+        const workspaceId = await insertWorkspace(db, "fts-optimize");
+        const entryIds: number[] = [];
+        for (let i = 0; i < 60; i += 1) {
+            const tokens = Array.from({ length: 400 }, (_, j) => `tok_${i}_${j}_alpha_${(i * 400 + j).toString(36)}`).join(" ");
+            const id = await seedEntryWithChannel(db, {
+                workspaceId,
+                scheme: "workspace",
+                pathname: `/doc-${i}.txt`,
+                channel: "body",
+                content: `${tokens}\n`,
+                mimetype: "text/plain",
+            });
+            entryIds.push(id);
+        }
+        await SearchIndex.maintain(makeSchemeCtx({ db, workspaceId }));
+        await db.retention_wal_truncate.run({});
+        const ftsBefore = ftsBytes();
+        const fileBefore = (await stat(dbPath)).size;
+        assert.ok(ftsBefore > 100_000, `expected substantial FTS5 index before deletion, got ${ftsBefore}`);
+
+        for (const entryId of entryIds.slice(1)) {
+            await db.crud_delete_entry.run({ entry_id: entryId });
+        }
+        const collected = await retention.collectAndReclaim({ forceVacuum: true });
+        assert.equal(collected.collectedDerivations, 59);
+        assert.ok(collected.reclaimedPages > 0, `expected physical page reclamation, got ${collected.reclaimedPages}`);
+
+        const ftsAfter = ftsBytes();
+        const fileAfter = (await stat(dbPath)).size;
+        assert.ok(
+            ftsAfter < ftsBefore * 0.1,
+            `expected FTS5 optimize to compact deleted tombstones (<10% of ${ftsBefore}), got ${ftsAfter}`,
+        );
+        assert.ok(
+            fileAfter < fileBefore * 0.55,
+            `expected physical db file to shrink after FTS5 optimize + incremental_vacuum (${fileBefore} -> ${fileAfter})`,
+        );
+        const candidates = await db.find_workspace_entry_candidate_ids.all<{ pathname: string; deep_hash: string | null }>({
+            workspace_id: workspaceId,
+            scheme: "workspace",
+            authority: "",
+            channel: "body",
+            scope_prefix: null,
+        });
+        assert.equal(candidates.length, 1);
+        assert.ok(candidates[0].deep_hash !== null);
+        const ranked = await EntryFts.rankCandidates(db, [{ key: candidates[0].pathname, deepHash: candidates[0].deep_hash }], "tok_0_0_alpha_0");
+        assert.equal(ranked.status, 200);
+        assert.equal(ranked.matches.length, 1, "surviving document remains searchable after FTS5 optimize");
+    } finally {
+        await db.close();
+    }
+});
 });
 
 describe("sqlite-durability", () => {

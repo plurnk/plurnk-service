@@ -72,7 +72,7 @@ export default class PacketBuilder {
     // published Functionality, reconciled with its other reference entries.
     #functionalityDocuments: (workspaceId: number) => Array<{ family: string; pathname: string; content: string }> = () => [];
     readonly #resolvePersona: ((workspaceId: number, personaName: string) => Promise<ApplicationPersonaProjection | null>) | undefined;
-    readonly #storageStatus: ((workspaceId: number) => Promise<ServiceStorageStatus | null>) | undefined;
+    readonly #storageStatus: ((workspaceId: number, callerSessionId?: number) => Promise<ServiceStorageStatus | null>) | undefined;
 
     constructor({ db, schemes, executors, hostPaths, resolvePersona, storageStatus }: {
         db: Db;
@@ -80,7 +80,7 @@ export default class PacketBuilder {
         executors: () => ExecutorRegistry | undefined;
         hostPaths?: HostPaths;
         resolvePersona?: (workspaceId: number, personaName: string) => Promise<ApplicationPersonaProjection | null>;
-        storageStatus?: (workspaceId: number) => Promise<ServiceStorageStatus | null>;
+        storageStatus?: (workspaceId: number, callerSessionId?: number) => Promise<ServiceStorageStatus | null>;
     }) {
         this.#db = db;
         this.#schemes = schemes;
@@ -356,7 +356,7 @@ export default class PacketBuilder {
         // is in `pressure` or `exceeded` state; empty content is omitted completely on the wire.
         const currentStorage = this.#storageStatus === undefined
             ? null
-            : await this.#storageStatus(workspaceId);
+            : await this.#storageStatus(workspaceId, sessionId);
         const storageGauge = StorageReadout.render(currentStorage, workspaceId);
         const defaults: PacketSectionDraft[] = [
             { name: "definition", slot: "system", header: null, content: system_definition },

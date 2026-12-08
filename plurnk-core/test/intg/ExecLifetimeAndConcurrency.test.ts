@@ -250,13 +250,15 @@ test("{§exec-lifetime}: KILL cancels queued work without invoking its executor"
             statement: killStatement("exec", pathname),
             workspaceId, sessionId, loopId, turnId, sequence: 4, origin: "model",
         });
-        // {§stream-control} — a KILL of an ended stream is a 204 mutation no-op reporting how it ended.
-        assert.equal(terminal.status, 204);
+        // {§stream-control} — a KILL of a settled exec:/// stream deletes its stored entry while reporting terminalStatus.
+        assert.equal(terminal.status, 200);
+        assert.equal((terminal as { deleted?: boolean }).deleted, true);
         assert.equal((terminal as { terminalStatus?: number }).terminalStatus, 200, "{§stream-control}: queued work its holder killed concludes as asked");
-        assert.equal(
-            (terminal as { detail?: string }).detail,
-            `Stream exec://${pathname} already terminated (status 200); nothing changed.`,
-        );
+        const afterDelete = await engine.dispatch({
+            statement: killStatement("exec", pathname),
+            workspaceId, sessionId, loopId, turnId, sequence: 5, origin: "model",
+        });
+        assert.equal(afterDelete.status, 404, "repeat kill after deleting settled exec:/// entry returns 404");
     } finally {
         executor.releaseAll();
         await exec.idle();

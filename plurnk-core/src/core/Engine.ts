@@ -162,7 +162,7 @@ export default class Engine {
         workspaceTurnStarting?: WorkspaceTurnStarting;
         weigh?: (text: string) => number;
         hostPaths?: HostPaths;
-        storageStatus?: (args?: { readonly workspaceId?: number; readonly refresh?: boolean; readonly autoReclaimOnPressure?: boolean; readonly readOnly?: boolean }) => Promise<ServiceStorageStatus>;
+        storageStatus?: (args?: { readonly workspaceId?: number; readonly callerSessionId?: number; readonly refresh?: boolean; readonly autoReclaimOnPressure?: boolean; readonly readOnly?: boolean }) => Promise<ServiceStorageStatus>;
         storageInvalidateFs?: (projectRoot?: string | null) => void;
         checkStorageAdmission?: StorageAdmissionCheck;
         noteStorageDeletion?: (args: { readonly workspaceId: number }) => Promise<void>;
@@ -195,7 +195,7 @@ export default class Engine {
             executors,
             ...(hostPaths === undefined ? {} : { hostPaths }),
             ...(notify.resolvePersona === undefined ? {} : { resolvePersona: notify.resolvePersona }),
-            ...(storageStatus === undefined ? {} : { storageStatus: (workspaceId) => storageStatus({ workspaceId }) }) });
+            ...(storageStatus === undefined ? {} : { storageStatus: (workspaceId, callerSessionId) => storageStatus({ workspaceId, ...(callerSessionId === undefined ? {} : { callerSessionId }) }) }) });
         this.#interactions = new ClientInteractions(db);
         const entryAddresses = new EntryAddressBinding();
         this.#proposals = new ProposalLifecycle({
