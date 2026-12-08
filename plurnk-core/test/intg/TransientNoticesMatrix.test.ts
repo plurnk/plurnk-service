@@ -702,10 +702,10 @@ test("{§log-history-projection} {§exec-stream} {§operation-results}: stateles
     }
 });
 
-test("{§stream-control} {§log-history-projection} {§operation-results}: plurnk.kill deletes a settled exec:/// entry (active=1) while a repeat kill returns 404 once in ## Notices", async () => {
+test("{§stream-control} {§log-history-projection} {§operation-results}: whole-address exec:/// kill on terminated stream returns 204 (active=0, once in ## Notices, output stays readable) while #stdout kill deletes output (200, active=1)", async () => {
     const db = await openMigrated();
     try {
-        const workspaceId = await insertWorkspace(db, `matrix-exec-kill-settled-${crypto.randomUUID()}`);
+        const workspaceId = await insertWorkspace(db, `matrix-exec-kill-204-${crypto.randomUUID()}`);
         const sessionId = await insertSession(db, workspaceId, null, "alice");
         const loopId = await insertLoop(db, sessionId, 1, "Clean up terminated stream.");
         const entryId = await seedEntryWithChannel(db, {
@@ -729,45 +729,51 @@ test("{§stream-control} {§log-history-projection} {§operation-results}: plurn
         const provider = new Mock({
             contextWindow: 100_000,
             responses: [
-                rawTurn("await plurnk.kill({\"path\":\"exec:///sh/31111111\"});\n\nawait plurnk.note({\"text\":\"deleted settled exec output\"});"),
-                rawTurn("await plurnk.kill({\"path\":\"exec:///sh/31111111\"});\n\nawait plurnk.note({\"text\":\"repeat kill after deletion\"});"),
-                rawTurn("await plurnk.note({\"text\":\"observed 404 notice\"});"),
+                rawTurn("await plurnk.kill({\"path\":\"exec:///sh/31111111\"});\n\nawait plurnk.note({\"text\":\"checked terminated exec\"});"),
+                rawTurn("await plurnk.kill({\"path\":\"exec:///sh/31111111#stdout\"});\n\nawait plurnk.note({\"text\":\"deleted settled stdout channel\"});"),
                 rawTurn("await plurnk.done({\"text\":\"clean\"});"),
             ],
         });
 
+        // Turn 1: whole-address kill on terminated stream returns 204 (active=0, surfaces once in ## Notices, entry survives).
         const t1 = await engine.runTurn({ provider, workspaceId, sessionId, loopId, messages: [] });
         assert.equal(t1.status, 102);
         const t1Rows = await db.test_log_entries_by_turn.all<{ id: number; op: string; status_rx: number }>({ turn_id: t1.turnId });
-        const killRow = t1Rows.find((r) => r.op === "kill");
-        assert.ok(killRow, "200 settled exec:/// kill remains durable in log_entries");
-        assert.equal(killRow.status_rx, 200);
-        const remaining = await db.crud_find_workspace_entry.get<{ id: number }>({
+        const kill204 = t1Rows.find((r) => r.op === "kill");
+        assert.ok(kill204);
+        assert.equal(kill204.status_rx, 204);
+        const stillThere = await db.crud_find_workspace_entry.get<{ id: number }>({
             workspace_id: workspaceId,
             scheme: "exec",
             authority: "",
             pathname: "/sh/31111111",
         });
-        assert.equal(remaining, undefined, "settled exec:/// entry was deleted from entries");
+        assert.ok(stillThere !== undefined, "whole-address 204 kill preserves settled exec:/// output");
 
+        // Turn 2: 204 surfaces once in ## Notices and stays retired from ## Log; #stdout kill deletes channel + prunes entry (200).
         const t2 = await engine.runTurn({ provider, workspaceId, sessionId, loopId, messages: [] });
         assert.equal(t2.status, 102);
         const p2 = await getPacket(db, t2.turnId);
-        assert.equal(logEntries(p2).filter((e) => e.logPath.endsWith("/kill")).length, 1, "200 settled exec:/// deletion stays active in ## Log");
-
-        const t3 = await engine.runTurn({ provider, workspaceId, sessionId, loopId, messages: [] });
-        assert.equal(t3.status, 102);
-        const p3 = await getPacket(db, t3.turnId);
-        const execKillNotices = JSON.parse(packetSection(p3, "notices")) as Array<{ kind: string; message?: string }>;
+        assert.equal(logEntries(p2).filter((e) => e.logPath.endsWith("/kill")).length, 0, "204 whole-address kill is retired from ## Log");
+        const notices2 = JSON.parse(packetSection(p2, "notices")) as Array<{ kind: string; message?: string }>;
         assert.ok(
-            execKillNotices.some((n) => n.kind === "stream-not-found" && (n.message ?? "").includes("404 kill (exec:///sh/31111111)")),
-            `404 repeat exec:/// kill surfaces once on T+1 ## Notices: ${JSON.stringify(execKillNotices)}`,
+            notices2.some((n) => (n.message ?? "").includes("204 kill (exec:///sh/31111111)")),
+            `204 terminated exec:/// kill surfaces once on T+1 ## Notices: ${JSON.stringify(notices2)}`,
         );
+        const pruned = await db.crud_find_workspace_entry.get<{ id: number }>({
+            workspace_id: workspaceId,
+            scheme: "exec",
+            authority: "",
+            pathname: "/sh/31111111",
+        });
+        assert.equal(pruned, undefined, "killing last channel #stdout pruned the exec:/// entry");
 
-        const t4 = await engine.runTurn({ provider, workspaceId, sessionId, loopId, messages: [] });
-        assert.equal(t4.status, 200);
-        const p4 = await getPacket(db, t4.turnId);
-        assert.doesNotMatch(packetSection(p4, "notices"), /exec:\/\/\/sh\/31111111/u, "404 exec:/// kill notice vanishes on T+2");
+        // Turn 3: 204 notice vanishes on T+2, while the 200 #stdout deletion stays active in ## Log.
+        const t3 = await engine.runTurn({ provider, workspaceId, sessionId, loopId, messages: [] });
+        assert.equal(t3.status, 200);
+        const p3 = await getPacket(db, t3.turnId);
+        assert.doesNotMatch(packetSection(p3, "notices"), /204 kill \(exec:\/\/\/sh\/31111111\)/u, "204 notice vanishes on T+2");
+        assert.equal(logEntries(p3).filter((e) => e.logPath.endsWith("/kill")).length, 1, "200 #stdout deletion stays active in ## Log");
     } finally {
         await db.close();
     }

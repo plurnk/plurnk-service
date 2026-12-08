@@ -5,9 +5,12 @@ import RuntimeSession from "../../src/core/RuntimeSession.ts";
 import Engine from "../../src/core/Engine.ts";
 import SchemeRegistry from "../../src/core/SchemeRegistry.ts";
 import Exec from "../../src/schemes/Exec.ts";
+import EntryCrud from "../../src/schemes/_entry-crud.ts";
 import { Results } from "@plurnk/plurnk-schemes";
 import { openMigrated, insertWorkspace, insertSession, seedEntryWithChannel, insertLoop, insertTurn, rootWorkspace } from "./_db.ts";
+import { contentHash } from "../../src/core/content-hash.ts";
 import { contentWeight } from "../../src/core/content-weight.ts";
+import { makeSchemeCtx } from "./_scheme.ts";
 import { rpcCall, subscribeNotifications, connect, withDaemon, waitForDb } from "./_rpc.ts";
 import { type KillStatement } from "@plurnk/plurnk-contracts";
 import { testExecutors, executionAddress } from "./_execs.ts";
@@ -611,27 +614,127 @@ test("{§stream-control} KILL settles cleanly on streams whose terminal state is
         };
 
         await close("/sh/31111111", { status: 200 });
-        // {§stream-control} — a process that already ended is deleted by KILL (200, deleted: true, terminalStatus),
-        // cascading its closed subscription and channels so a subsequent KILL returns 404.
+        // {§stream-control} — stop/exit race: whole-address KILL on a terminated exec:/// stream is a 204 no-op
+        // that preserves output readability.
         const closed = await exec.kill(killStmt(urlPath("exec", "/sh/31111111")), ctx);
         assert.deepEqual(closed, {
-            status: 200,
-            deleted: true,
+            status: 204,
             terminalStatus: 200,
         });
-        const closedAgain = await exec.kill(killStmt(urlPath("exec", "/sh/31111111")), ctx);
-        assert.equal(closedAgain.status, 404, "a deleted settled exec:/// entry returns 404 on repeat kill");
+        const stillReadable = await EntryCrud.readEntry({ authority: "", pathname: "/sh/31111111" }, ctx, "exec");
+        assert.equal(stillReadable.status, 200, "whole-address KILL on terminated stream leaves output readable");
 
         await close("/sh/31111112", Results.failure("executor:sh", "killed", 499, "killed"));
         const killed = await exec.kill(killStmt(urlPath("exec", "/sh/31111112")), ctx);
         assert.deepEqual(killed, {
-            status: 200,
-            deleted: true,
+            status: 204,
             terminalStatus: 499,
         });
 
         const unknown = await exec.kill(killStmt(urlPath("exec", "/sh/31111119")), ctx);
         assert.equal(unknown.status, 404, "a stream that never existed is still refused");
+    } finally { await db.close(); }
+});
+
+test("{§stream-control} address-granularity matrix: whole-address vs #channel, range, and pattern on live and terminated exec:/// streams (#1711)", async () => {
+    const db = await openMigrated();
+    try {
+        const workspaceId = await insertWorkspace(db, "exec-kill-granularity-matrix");
+        const sessionId = await insertSession(db, workspaceId, null, "main");
+        const ctx = makeSchemeCtx({ db, workspaceId, sessionId });
+        const exec = new Exec(undefined, () => { throw new Error("this test materializes nothing"); });
+
+        // 1. Live stream: scoped kills (#channel, range, pattern) refuse 409 stream-active with whole-address recovery.
+        const liveEntryId = await seedEntryWithChannel(db, {
+            workspaceId,
+            scheme: "exec",
+            pathname: "/sh/live0001",
+            channel: "stdout",
+            content: "alpha\nbeta\ngamma\n",
+            mimetype: "text/stream",
+            output: true,
+        });
+        await ChannelWrite.openSubscription(db, { sessionId, entryId: liveEntryId, scheme: "exec", handle: "sh: /sh/live0001" });
+
+        const scopedKills: KillStatement[] = [
+            killStmt({ ...urlPath("exec", "/sh/live0001"), fragment: "stdout" }),
+            { ...killStmt(urlPath("exec", "/sh/live0001")), lineMarker: { marks: [1, 1] } },
+            { ...killStmt(urlPath("exec", "/sh/live0001")), matcher: { dialect: "regex", raw: "/beta/", pattern: "beta", flags: "" } },
+        ];
+        for (const scoped of scopedKills) {
+            const refused = await exec.kill(scoped, ctx);
+            assert.equal(refused.status, 409, `live scoped kill must refuse 409: ${JSON.stringify(refused)}`);
+            assert.match(refused.problem?.type ?? "", /stream-active$/);
+            assert.match(refused.problem?.recovery ?? "", /exec:\/\/\/sh\/live0001/);
+        }
+        // whole-channel delete, and entry pruning when the last channel is deleted.
+        const settledEntryId = await seedEntryWithChannel(db, {
+            workspaceId,
+            scheme: "exec",
+            pathname: "/sh/settled1",
+            channel: "stdout",
+            content: "keep-1\nnoise-line\nkeep-2\ntail-3\n",
+            mimetype: "text/stream",
+            output: true,
+        });
+        await db.ops_insert_channel_if_absent.get({
+            entry_id: settledEntryId,
+            name: "stderr",
+            content: "warn-1\nwarn-2\n",
+            mimetype: "text/stream",
+            weight: 4,
+            content_hash: contentHash("warn-1\nwarn-2\n"),
+        });
+        const settledSubId = await ChannelWrite.openSubscription(db, { sessionId, entryId: settledEntryId, scheme: "exec", handle: "sh: /sh/settled1" });
+        await ChannelWrite.closeSubscription(db, { subscriptionId: settledSubId, result: { status: 200 } });
+
+        // Whole-address kill on terminated stream -> 204 no-op; both channels remain intact.
+        const wholeSettled = await exec.kill(killStmt(urlPath("exec", "/sh/settled1")), ctx);
+        assert.deepEqual(wholeSettled, { status: 204, terminalStatus: 200 });
+
+        // Pattern kill trims matching line on default channel (#stdout) and leaves remaining lines + #stderr intact.
+        const patternTrim = await exec.kill(
+            { ...killStmt(urlPath("exec", "/sh/settled1")), matcher: { dialect: "regex", raw: "/noise-line\\n/", pattern: "noise-line\\n", flags: "" } },
+            ctx,
+        );
+        assert.equal(patternTrim.status, 200, JSON.stringify(patternTrim));
+        const afterPattern = await EntryCrud.readEntry({ authority: "", pathname: "/sh/settled1" }, ctx, "exec");
+        assert.equal(afterPattern.entry?.channels.stdout?.content, "keep-1\nkeep-2\ntail-3\n");
+        assert.equal(afterPattern.entry?.channels.stderr?.content, "warn-1\nwarn-2\n");
+
+        // Range kill trims line 3 ("tail-3\n") on #stdout.
+        const rangeTrim = await exec.kill(
+            { ...killStmt({ ...urlPath("exec", "/sh/settled1"), fragment: "stdout" }), lineMarker: { marks: [3, 3] } },
+            ctx,
+        );
+        assert.equal(rangeTrim.status, 200, JSON.stringify(rangeTrim));
+        const afterRange = await EntryCrud.readEntry({ authority: "", pathname: "/sh/settled1" }, ctx, "exec");
+        assert.equal(afterRange.entry?.channels.stdout?.content, "keep-1\nkeep-2\n");
+
+        // Missing channel returns 404 channel-not-found listing available channels.
+        const missingChannel = await exec.kill(killStmt({ ...urlPath("exec", "/sh/settled1"), fragment: "bogus" }), ctx);
+        assert.equal(missingChannel.status, 404);
+        assert.match(missingChannel.problem?.type ?? "", /channel-not-found$/);
+
+        // Removing every remaining line of #stdout deletes #stdout while keeping #stderr and the entry row.
+        const emptyStdout = await exec.kill(
+            { ...killStmt({ ...urlPath("exec", "/sh/settled1"), fragment: "stdout" }), lineMarker: { marks: [1, -1] } },
+            ctx,
+        );
+        assert.equal(emptyStdout.status, 200);
+        assert.equal((emptyStdout as { deleted?: boolean }).deleted, true);
+        const afterStdoutGone = await EntryCrud.readEntry({ authority: "", pathname: "/sh/settled1" }, ctx, "exec");
+        assert.equal(afterStdoutGone.status, 200);
+        assert.equal(afterStdoutGone.entry?.channels.stdout, undefined, "#stdout pruned when emptied");
+        assert.equal(afterStdoutGone.entry?.channels.stderr?.content, "warn-1\nwarn-2\n");
+
+        // Whole-channel kill of the last remaining channel (#stderr) deletes the channel and prunes the entry row.
+        const deleteLastChannel = await exec.kill(killStmt({ ...urlPath("exec", "/sh/settled1"), fragment: "stderr" }), ctx);
+        assert.equal(deleteLastChannel.status, 200);
+        assert.equal((deleteLastChannel as { deleted?: boolean }).deleted, true);
+        assert.equal((deleteLastChannel as { entryDeleted?: boolean }).entryDeleted, true);
+        const entryGone = await EntryCrud.readEntry({ authority: "", pathname: "/sh/settled1" }, ctx, "exec");
+        assert.equal(entryGone.status, 404, "entry row pruned once its last channel is deleted");
     } finally { await db.close(); }
 });
 });

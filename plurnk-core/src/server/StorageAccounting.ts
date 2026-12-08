@@ -724,7 +724,7 @@ export default class StorageAccounting {
                         workspace_id: options.workspaceId,
                         limit: TOP_PATHS_LIMIT,
                     }),
-                    this.#db.storage_workspace_exec_entries.all<ExtendedEntryRow>({
+                    this.#db.storage_workspace_exec_entries.all<ExtendedEntryRow & { readonly channel: string }>({
                         workspace_id: options.workspaceId,
                         limit: TOP_PATHS_LIMIT,
                     }),
@@ -749,7 +749,7 @@ export default class StorageAccounting {
                 activeExecEntries = execRows
                     .filter((e) => (e.bytes || 0) > 0)
                     .map((e) => ({
-                        path: renderAddress({ scheme: e.scheme, authority: e.authority, pathname: e.pathname }),
+                        path: `${renderAddress({ scheme: e.scheme, authority: e.authority, pathname: e.pathname })}#${e.channel}`,
                         bytes: Math.max(0, e.bytes || 0),
                         updatedAt: e.updated_at,
                     }));

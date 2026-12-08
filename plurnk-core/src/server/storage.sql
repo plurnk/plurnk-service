@@ -328,29 +328,24 @@ ORDER BY bytes DESC, e.scheme ASC, e.authority ASC, e.pathname ASC
 LIMIT $limit;
 
 -- PREP: storage_workspace_exec_entries
--- {§storage-quota} Settled execution output entries (`exec:///`) without open subscriptions for one workspace.
+-- {§storage-quota} Non-empty channels of settled execution output entries (`exec:///`) without open subscriptions for one workspace.
 SELECT
     e.scheme,
     e.authority,
     e.pathname,
+    ec.name AS channel,
     e.updated_at,
-    (
-        COALESCE((
-            SELECT SUM(ec.retained_bytes)
-            FROM entry_channel_rows ec
-            WHERE ec.entry_id = e.id AND ec.segmented = 1
-        ), 0)
-        + COALESCE((
-            SELECT SUM(length(CAST(c.content AS BLOB)))
+    CASE
+        WHEN ec.segmented = 1 THEN ec.retained_bytes
+        WHEN ec.content_id IS NOT NULL THEN COALESCE((
+            SELECT length(CAST(c.content AS BLOB))
             FROM contents c
-            WHERE c.id IN (
-                SELECT DISTINCT ec.content_id
-                FROM entry_channel_rows ec
-                WHERE ec.entry_id = e.id AND ec.content_id IS NOT NULL
-            )
+            WHERE c.id = ec.content_id
         ), 0)
-    ) AS bytes
+        ELSE 0
+    END AS bytes
 FROM entries e
+JOIN entry_channel_rows ec ON ec.entry_id = e.id
 WHERE e.workspace_id = $workspace_id
   AND e.scheme = 'exec'
   AND e.pathname <> ''
@@ -358,7 +353,7 @@ WHERE e.workspace_id = $workspace_id
       SELECT 1 FROM subscriptions sub
       WHERE sub.entry_id = e.id AND sub.closed_at IS NULL
   )
-ORDER BY bytes DESC, e.pathname ASC
+ORDER BY bytes DESC, e.pathname ASC, ec.name ASC
 LIMIT $limit;
 
 -- PREP: storage_workspace_sessions

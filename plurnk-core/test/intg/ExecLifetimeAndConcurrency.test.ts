@@ -250,15 +250,9 @@ test("{§exec-lifetime}: KILL cancels queued work without invoking its executor"
             statement: killStatement("exec", pathname),
             workspaceId, sessionId, loopId, turnId, sequence: 4, origin: "model",
         });
-        // {§stream-control} — a KILL of a settled exec:/// stream deletes its stored entry while reporting terminalStatus.
-        assert.equal(terminal.status, 200);
-        assert.equal((terminal as { deleted?: boolean }).deleted, true);
+        // {§stream-control} — whole-address KILL on a settled exec:/// stream is a 204 no-op reporting terminalStatus.
+        assert.equal(terminal.status, 204);
         assert.equal((terminal as { terminalStatus?: number }).terminalStatus, 200, "{§stream-control}: queued work its holder killed concludes as asked");
-        const afterDelete = await engine.dispatch({
-            statement: killStatement("exec", pathname),
-            workspaceId, sessionId, loopId, turnId, sequence: 5, origin: "model",
-        });
-        assert.equal(afterDelete.status, 404, "repeat kill after deleting settled exec:/// entry returns 404");
     } finally {
         executor.releaseAll();
         await exec.idle();
