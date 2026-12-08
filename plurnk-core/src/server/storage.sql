@@ -327,6 +327,40 @@ WHERE e.workspace_id = $workspace_id
 ORDER BY bytes DESC, e.scheme ASC, e.authority ASC, e.pathname ASC
 LIMIT $limit;
 
+-- PREP: storage_workspace_exec_entries
+-- {§storage-quota} Settled execution output entries (`exec:///`) without open subscriptions for one workspace.
+SELECT
+    e.scheme,
+    e.authority,
+    e.pathname,
+    e.updated_at,
+    (
+        COALESCE((
+            SELECT SUM(ec.retained_bytes)
+            FROM entry_channel_rows ec
+            WHERE ec.entry_id = e.id AND ec.segmented = 1
+        ), 0)
+        + COALESCE((
+            SELECT SUM(length(CAST(c.content AS BLOB)))
+            FROM contents c
+            WHERE c.id IN (
+                SELECT DISTINCT ec.content_id
+                FROM entry_channel_rows ec
+                WHERE ec.entry_id = e.id AND ec.content_id IS NOT NULL
+            )
+        ), 0)
+    ) AS bytes
+FROM entries e
+WHERE e.workspace_id = $workspace_id
+  AND e.scheme = 'exec'
+  AND e.pathname <> ''
+  AND NOT EXISTS (
+      SELECT 1 FROM subscriptions sub
+      WHERE sub.entry_id = e.id AND sub.closed_at IS NULL
+  )
+ORDER BY bytes DESC, e.pathname ASC
+LIMIT $limit;
+
 -- PREP: storage_workspace_sessions
 -- Model-origin sessions of one workspace with total subtree bytes and exclusive bytes that
 -- deleting the session subtree + content GC will physically release.

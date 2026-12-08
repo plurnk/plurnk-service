@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { Problems, Validator, type ProblemDetails, type ServiceStorageStatus } from "@plurnk/plurnk-contracts";
 import { PlurnkParser } from "@plurnk/plurnk-parser";
 import { Mock, chatMessageText } from "@plurnk/plurnk-providers";
+import ChannelWrite from "../../src/core/ChannelWrite.ts";
 import type { Db } from "../../src/core/Db.ts";
 import { contentHash } from "../../src/core/content-hash.ts";
 import HostPaths from "../../src/core/HostPaths.ts";
@@ -15,7 +16,7 @@ import RuntimeSession from "../../src/core/RuntimeSession.ts";
 import Daemon from "../../src/server/Daemon.ts";
 import DispatchAsPlurnk from "../../src/server/dispatch-as-plurnk.ts";
 import { makeMockResponse } from "./_mock.ts";
-import { openMigrated } from "./_db.ts";
+import { openMigrated, seedEntryWithChannel } from "./_db.ts";
 import { waitForDb } from "./_rpc.ts";
 import { DEFAULT_MIMETYPES } from "./_scheme.ts";
 
@@ -883,4 +884,107 @@ test("{§content-store} {§storage-quota}: startup prepareStorage and quota-pres
         }
         await rm(sandbox, { recursive: true, force: true });
     }
+});
+
+test("{§storage-quota} {§stream-control} settled exec:/// entries surface in largest and unilateral plurnk.kill reclaims quota immediately while active exec:/// streams stay out of largest (#1711)", async () => {
+    const provider = new Mock({
+        contextWindow: 100_000,
+        responses: [
+            makeMockResponse('await plurnk.kill({"path":"exec:///sh/heavy001"});'),
+            makeMockResponse('await plurnk.edit({"path":"workspace:///recovered-after-exec-kill.md","content":"recovered cleanly"});'),
+            makeMockResponse('await plurnk.done({"text":"Cleared settled exec output and recovered quota."});'),
+        ],
+    });
+
+    await withFileDaemon({
+        provider,
+        env: { PLURNK_SERVICE_PROPOSALS: "accept" },
+    }, async ({ daemon, db }) => {
+        const ws = await daemon.createWorkspace({ name: "exec-quota", projectRoot: null });
+        const main = await daemon.createSession({ workspaceId: ws.workspaceId, name: "main" });
+        const worker = await daemon.createSession({ workspaceId: ws.workspaceId, name: "worker" });
+
+        // Seed a heavy settled exec:/// output (768 KiB segmented stdout, closed subscription).
+        const settledEntryId = await seedEntryWithChannel(db, {
+            workspaceId: ws.workspaceId,
+            scheme: "exec",
+            pathname: "/sh/heavy001",
+            channel: "stdout",
+            content: `${"x".repeat(768 * 1024)}\n`,
+            mimetype: "text/stream",
+            output: true,
+        });
+        const settledSubId = await ChannelWrite.openSubscription(db, {
+            sessionId: main.sessionId,
+            entryId: settledEntryId,
+            scheme: "exec",
+            handle: "sh: /sh/heavy001",
+        });
+        await ChannelWrite.closeSubscription(db, { subscriptionId: settledSubId, result: { status: 200 } });
+
+        // Seed a heavy ACTIVE exec:/// stream (open subscription on worker) — must stay excluded from largest.
+        const activeEntryId = await seedEntryWithChannel(db, {
+            workspaceId: ws.workspaceId,
+            scheme: "exec",
+            pathname: "/sh/live0001",
+            channel: "stdout",
+            content: `${"y".repeat(256 * 1024)}\n`,
+            mimetype: "text/stream",
+            output: true,
+        });
+        await ChannelWrite.openSubscription(db, {
+            sessionId: worker.sessionId,
+            entryId: activeEntryId,
+            scheme: "exec",
+            handle: "sh: /sh/live0001",
+        });
+
+        const baseline = await daemon.reclaimStorage();
+        const quota = baseline.bytesAfter - 128 * 1024;
+        assert.ok(quota > baseline.bytesAfter - 768 * 1024);
+        process.env.PLURNK_SERVICE_STORAGE_QUOTA_BYTES = String(quota);
+
+        const pre = await daemon.storageStatus({ workspaceId: ws.workspaceId, refresh: true });
+        assert.equal(pre.state, "exceeded");
+        assert.ok(
+            pre.largest.some((item) => item.kind === "entry" && item.path === "exec:///sh/heavy001"),
+            `expected settled exec:///sh/heavy001 in largest, got ${JSON.stringify(pre.largest)}`,
+        );
+        assert.equal(
+            pre.largest.some((item) => item.path === "exec:///sh/live0001"),
+            false,
+            "active exec:/// stream must not be listed in largest as a settled cleanup entry",
+        );
+
+        const loop = await daemon.runLoop({
+            workspaceId: ws.workspaceId,
+            sessionId: main.sessionId,
+            prompt: "Free space by deleting exec:///sh/heavy001 and write recovered note.",
+        });
+        await waitForDb(
+            () => daemon.listSessionLoops({ workspaceId: ws.workspaceId, sessionId: main.sessionId }),
+            (rows) => rows.some((r) => r.id === loop.loopId && r.status === 200),
+            { timeoutMs: 10_000 },
+        );
+
+        const turn1Packet = provider.received[0].map(chatMessageText).join("\n");
+        const quotaStart = turn1Packet.indexOf("## Storage Quota");
+        assert.ok(quotaStart >= 0, `expected ## Storage Quota in packet:\n${turn1Packet}`);
+        const quotaEnd = turn1Packet.indexOf("\n## ", quotaStart + 1);
+        const quotaSection = quotaEnd >= 0 ? turn1Packet.slice(quotaStart, quotaEnd) : turn1Packet.slice(quotaStart);
+        assert.ok(quotaSection.includes("exec:///sh/heavy001"), `expected exec:///sh/heavy001 in ## Storage Quota:\n${quotaSection}`);
+        assert.equal(quotaSection.includes("exec:///sh/live0001"), false, `active stream omitted from ## Storage Quota:\n${quotaSection}`);
+
+        const logs = await daemon.readLog({ workspaceId: ws.workspaceId, sessionId: main.sessionId, loopId: loop.loopId });
+        assert.equal(logs.some((r) => r.statusRx === 507), false, `unexpected 507 after settled exec:/// kill: ${JSON.stringify(logs)}`);
+        assert.ok(logs.some((r) => r.op === "kill" && r.statusRx === 200));
+        assert.ok(logs.some((r) => r.op === "edit" && (r.statusRx === 200 || r.statusRx === 201)));
+        const gone = await db.crud_find_workspace_entry.get<{ id: number }>({
+            workspace_id: ws.workspaceId,
+            scheme: "exec",
+            authority: "",
+            pathname: "/sh/heavy001",
+        });
+        assert.equal(gone, undefined, "settled exec:///sh/heavy001 deleted from entries");
+    });
 });

@@ -711,14 +711,19 @@ export default class StorageAccounting {
         let workspaceDetail: WorkspaceStorageDetail | undefined;
         let activeSessions: SessionStorageSummary[] = [];
         let activeTopEntries: StorageExtendedEntry[] = [];
+        let activeExecEntries: StorageExtendedEntry[] = [];
         if (options.workspaceId !== undefined) {
             const summary = workspaceSummaries.find((w) => w.id === options.workspaceId);
             if (summary !== undefined) {
-                const [sessionRows, entryRows] = await Promise.all([
+                const [sessionRows, entryRows, execRows] = await Promise.all([
                     this.#db.storage_workspace_sessions.all<SessionRow>({
                         workspace_id: options.workspaceId,
                     }),
                     this.#db.storage_workspace_extended_entries.all<ExtendedEntryRow>({
+                        workspace_id: options.workspaceId,
+                        limit: TOP_PATHS_LIMIT,
+                    }),
+                    this.#db.storage_workspace_exec_entries.all<ExtendedEntryRow>({
                         workspace_id: options.workspaceId,
                         limit: TOP_PATHS_LIMIT,
                     }),
@@ -740,6 +745,13 @@ export default class StorageAccounting {
                         bytes: Math.max(0, e.bytes || 0),
                         updatedAt: e.updated_at,
                     }));
+                activeExecEntries = execRows
+                    .filter((e) => (e.bytes || 0) > 0)
+                    .map((e) => ({
+                        path: renderAddress({ scheme: e.scheme, authority: e.authority, pathname: e.pathname }),
+                        bytes: Math.max(0, e.bytes || 0),
+                        updatedAt: e.updated_at,
+                    }));
                 const fsScan = fsScansByWorkspaceId.get(options.workspaceId);
                 workspaceDetail = {
                     ...summary,
@@ -752,8 +764,8 @@ export default class StorageAccounting {
 
         // Build ranked largest consumers.
         // Cross-workspace privacy invariant: when scoped to a workspaceId, expose file paths,
-        // Extended Storage entries, and sessions ONLY for that active workspace, and represent
-        // other workspaces solely as workspace-level rows.
+        // Extended Storage entries, settled exec outputs, and sessions ONLY for that active workspace,
+        // and represent other workspaces solely as workspace-level rows.
         const candidates: StorageConsumerItem[] = [];
         if (workspaceDetail !== undefined) {
             if (workspaceDetail.filesInScope) {
@@ -768,7 +780,7 @@ export default class StorageAccounting {
                     });
                 }
             }
-            for (const entry of activeTopEntries) {
+            for (const entry of [...activeTopEntries, ...activeExecEntries]) {
                 candidates.push({
                     kind: "entry",
                     workspaceId: workspaceDetail.id,

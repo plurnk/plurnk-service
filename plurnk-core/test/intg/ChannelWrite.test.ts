@@ -611,20 +611,23 @@ test("{§stream-control} KILL settles cleanly on streams whose terminal state is
         };
 
         await close("/sh/31111111", { status: 200 });
-        // {§stream-control} — a process that already ended returns 204 with terminalStatus and observation detail.
+        // {§stream-control} — a process that already ended is deleted by KILL (200, deleted: true, terminalStatus),
+        // cascading its closed subscription and channels so a subsequent KILL returns 404.
         const closed = await exec.kill(killStmt(urlPath("exec", "/sh/31111111")), ctx);
         assert.deepEqual(closed, {
-            status: 204,
+            status: 200,
+            deleted: true,
             terminalStatus: 200,
-            detail: "Stream exec:///sh/31111111 already terminated (status 200); nothing changed.",
         });
+        const closedAgain = await exec.kill(killStmt(urlPath("exec", "/sh/31111111")), ctx);
+        assert.equal(closedAgain.status, 404, "a deleted settled exec:/// entry returns 404 on repeat kill");
 
         await close("/sh/31111112", Results.failure("executor:sh", "killed", 499, "killed"));
         const killed = await exec.kill(killStmt(urlPath("exec", "/sh/31111112")), ctx);
         assert.deepEqual(killed, {
-            status: 204,
+            status: 200,
+            deleted: true,
             terminalStatus: 499,
-            detail: "Stream exec:///sh/31111112 already terminated (status 499); nothing changed.",
         });
 
         const unknown = await exec.kill(killStmt(urlPath("exec", "/sh/31111119")), ctx);
