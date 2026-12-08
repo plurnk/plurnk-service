@@ -275,7 +275,10 @@ export default class DataStatementRunner {
         const grant = await this.#lineAnchorGrant(bound);
         if (grant.refusal !== null) return grant.refusal;
         const coreRepresentation = coreRepresentationProvider(bound.handler);
-        if (coreRepresentation !== null) return this.#readCoreRepresentation(bound, statement, coreRepresentation, grant.publishesLineAnchors);
+        if (coreRepresentation !== null) {
+            const handled = await this.#readCoreRepresentation(bound, statement, coreRepresentation, grant.publishesLineAnchors);
+            if (handled !== null) return handled;
+        }
         if (bound.manifest.category === "data") return this.#readDataEntry(bound, statement, grant.publishesLineAnchors);
         return this.#runMethod(bound);
     }
@@ -309,7 +312,7 @@ export default class DataStatementRunner {
         statement: ReadStatement,
         coreRepresentation: NonNullable<ReturnType<typeof coreRepresentationProvider>>,
         publishesLineAnchors: boolean,
-    ): Promise<DispatchResult> {
+    ): Promise<DispatchResult | null> {
         const { manifest, schemeName, schemeCtx, ctx } = bound;
         const selectionNeutralTarget = statement.target?.kind === "url"
             ? {
@@ -319,6 +322,7 @@ export default class DataStatementRunner {
             }
             : statement.target;
         const resolved = await coreRepresentation.resolveCoreRepresentation(selectionNeutralTarget, schemeCtx);
+        if (resolved === null) return null;
         if ("result" in resolved) return Results.assertReadResult(resolved.result);
         if (selectionNeutralTarget === null) {
             throw new InvalidOperationResultError(
@@ -398,7 +402,7 @@ export default class DataStatementRunner {
             && !collectionTarget
             && !PathSyntax.hasGlob(authoredCoordinate.authority)
             && !PathSyntax.hasGlob(authoredCoordinate.pathname);
-        if (exactTarget && statement.target !== null) return this.#findExactEntry(bound, statement, statement.target);
+        if (exactTarget && statement.target !== null && coreRepresentationProvider(bound.handler) === null) return this.#findExactEntry(bound, statement, statement.target);
         const { handler, method, schemeCtx } = bound;
         if (typeof method === "function") {
             return Results.assert(await method.call(handler, statement, schemeCtx));

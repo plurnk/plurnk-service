@@ -1,4 +1,5 @@
 import { errnoCode } from "@plurnk/plurnk-contracts";
+import { createHash } from "node:crypto";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -54,6 +55,7 @@ export default class PlurnkSkill implements SkillTree {
         ["pattern.md", Paths.teachingSource(TEACHING_CORPUS.docs.pattern.source)],
         ["session.md", Paths.teachingSource(TEACHING_CORPUS.docs.session.source)],
     ]);
+    #contractsCache: Promise<ReadonlyMap<string, string>> | null = null;
 
     private constructor(document: SkillDocument, nodeModules: string) {
         this.document = document;
@@ -67,6 +69,27 @@ export default class PlurnkSkill implements SkillTree {
 
     async list(): Promise<string[]> {
         return [...this.#files.keys(), "configuration/.env.defaults", ...(await this.#contracts()).keys()].toSorted();
+    }
+
+    // {§host-resource-cache} Content-based deterministic fingerprint of every installed file backing
+    // skill://plurnk/** (independent of mtime so identical worktrees and container builds share host.db).
+    async fingerprint(): Promise<string> {
+        const digest = createHash("sha256");
+        const contracts = await this.#contracts();
+        const allStatic = new Map<string, string>([...this.#files, ...contracts]);
+        for (const pathname of [...allStatic.keys()].toSorted()) {
+            const abs = allStatic.get(pathname)!;
+            try {
+                const body = await readFile(abs);
+                digest.update(`${pathname}\0${body.byteLength}\0`).update(body).update("\n");
+            } catch (cause) {
+                if (errnoCode(cause) !== "ENOENT") throw cause;
+                digest.update(`${pathname}\0missing\n`);
+            }
+        }
+        const envFiles = await EnvDefaults.collect(Paths.packageRoot, this.#nodeModules);
+        digest.update("configuration/.env.defaults\0").update(EnvDefaults.renderCatalog(envFiles));
+        return digest.digest("hex");
     }
 
     resource(pathname: string): ByteSource {
@@ -83,7 +106,12 @@ export default class PlurnkSkill implements SkillTree {
     // The service's own contract, each installed ecosystem member's SPEC.md + dist/**/*.d.ts, and
     // the installed ACP v2 SDK declarations (`@agentclientprotocol/sdk`). The service's
     // declarations are its internals, not a contract.
-    async #contracts(): Promise<ReadonlyMap<string, string>> {
+    #contracts(): Promise<ReadonlyMap<string, string>> {
+        this.#contractsCache ??= this.#scanContracts();
+        return this.#contractsCache;
+    }
+
+    async #scanContracts(): Promise<ReadonlyMap<string, string>> {
         const candidates = await Meta.packageDirs(this.#nodeModules);
         const members = await EnvDefaults.compatibleMembers(candidates);
         const contracts = new Map<string, string>();

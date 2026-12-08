@@ -20,6 +20,7 @@ export default class Paths {
 
     static readonly packageRoot = Paths.#PACKAGE_ROOT;
     static migrations = resolve(Paths.#PACKAGE_ROOT, "migrations");
+    static hostCacheSql = resolve(Paths.#PACKAGE_ROOT, "host-cache-sql");
     static instructionsSystem = resolve(Paths.#CONTRACTS_ROOT, "plurnk.md");
     static sharedDefaults = resolve(Paths.#CONTRACTS_ROOT, ".env.defaults");
     static installGuide = resolve(Paths.#PACKAGE_ROOT, "INSTALL.md");

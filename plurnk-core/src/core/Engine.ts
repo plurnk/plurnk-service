@@ -26,6 +26,7 @@ import ClientInteractions, { type ClientInteractionPendingEvent, type Rehydratab
 import Exec from "../schemes/Exec.ts";
 import Dispatcher from "./Dispatcher.ts";
 import type { StorageAdmissionCheck } from "./DispatchAdmission.ts";
+import type HostResourceCache from "../server/HostResourceCache.ts";
 import EntryAddressBinding from "./EntryAddressBinding.ts";
 import type { ClientEntryAcquisition, DispatchContext, DispatchResult } from "./Dispatcher.ts";
 import TurnRunner from "./TurnRunner.ts";
@@ -154,7 +155,7 @@ export default class Engine {
     readonly #loopDriver: LoopDriver;
 
     // The daemon's callbacks arrive flat and travel as one bundle ({§session-loop-lifecycle}).
-    constructor({ db, lifecycle, schemes, mimetypes, withWorkspaceTurn, workspaceTurnStarting, weigh, hostPaths, storageStatus, storageInvalidateFs, checkStorageAdmission, noteStorageDeletion, isStoragePressured, ...notify }: {
+    constructor({ db, lifecycle, schemes, mimetypes, withWorkspaceTurn, workspaceTurnStarting, weigh, hostPaths, storageStatus, storageInvalidateFs, checkStorageAdmission, noteStorageDeletion, isStoragePressured, hostResourceCache, ...notify }: {
         db: Db;
         lifecycle?: LoopLifecycle;
         schemes: SchemeRegistry;
@@ -168,6 +169,7 @@ export default class Engine {
         checkStorageAdmission?: StorageAdmissionCheck;
         noteStorageDeletion?: (args: { readonly workspaceId: number }) => Promise<void>;
         isStoragePressured?: (workspaceId: number) => boolean;
+        hostResourceCache?: (scheme: string, authority: string, tree: unknown) => HostResourceCache | null;
     } & EngineNotifications) {
         this.#db = db;
         this.#lifecycle = lifecycle ?? new LoopLifecycle(db);
@@ -257,7 +259,8 @@ export default class Engine {
             ...(hostPaths === undefined ? {} : { hostPaths }),
             ...(storageStatus === undefined ? {} : { storageStatus }),
             ...(storageInvalidateFs === undefined ? {} : { storageInvalidateFs }),
-            ...(notify.fileChangedNotify === undefined ? {} : { fileChangedNotify: notify.fileChangedNotify }) });
+            ...(notify.fileChangedNotify === undefined ? {} : { fileChangedNotify: notify.fileChangedNotify }),
+            ...(hostResourceCache === undefined ? {} : { hostResourceCache }) });
         this.#loopDriver = new LoopDriver({
             loopSignals: this.#loopSignals,
             db: this.#db,

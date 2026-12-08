@@ -16,14 +16,15 @@ import {
     type ResourceTree,
     type ResourceTreeSource,
 } from "@plurnk/plurnk-schemes";
-import { CoreSchemeAdapterBase, type CoreSchemeCallContext } from "../core/CoreSchemeServices.ts";
+import { CoreSchemeAdapterBase, type CoreRepresentationResolution, type CoreSchemeCallContext } from "../core/CoreSchemeServices.ts";
+import SchemeCtxImpl from "../core/caps/SchemeCtxImpl.ts";
 import { contentWeight } from "../core/content-weight.ts";
 import type { PlurnkSchemeContext } from "../core/scheme-types.ts";
 import { entryCoordinateOf, missDetail, missExtensions } from "../core/plurnk-uri.ts";
 import FileMaterialization from "../core/file-materialization.ts";
 import MimetypeBinary from "../content/mimetype-binary.ts";
 import Results from "../core/results.ts";
-import EntryCrud from "./_entry-crud.ts";
+import EntryCrud, { type ReadEntryResult } from "./_entry-crud.ts";
 import EntryFind, {
     emptyFindFields,
     projectFindResult,
@@ -181,20 +182,76 @@ export default class ResourceTreeScheme extends CoreSchemeAdapterBase implements
         }
     }
 
-    prepareRepresentation(request: RepresentationPreparationRequest, ctx: CoreSchemeCallContext): Promise<RepresentationPreparationResult> {
-        return this.#materialize(request, this.coreContext(ctx));
+    async resolveCoreRepresentation(
+        target: ParsedPath | null,
+        ctx: CoreSchemeCallContext,
+    ): Promise<CoreRepresentationResolution | null> {
+        if (target === null || target.kind !== "url") return null;
+        const core = this.coreContext(ctx);
+        const address = this.#source.normalizeAddress !== undefined
+            ? this.#source.normalizeAddress(target)
+            : entryCoordinateOf(target, "resource");
+        const liveTree = this.#source.trees(core.workspaceId).get(address.authority);
+        if (liveTree === undefined) return null;
+        const cache = this.hostResourceCache(this.manifest.name, address.authority, liveTree);
+        if (cache === null) return null;
+        const read = await cache.readEntry(address.pathname, this.manifest.name, address.authority);
+        if (read.status !== 200 || read.entry === null) {
+            return {
+                result: {
+                    status: read.status,
+                    content: null,
+                    mimetype: null,
+                    channel: null,
+                    ...(read.problem === undefined ? {} : { problem: read.problem }),
+                },
+            };
+        }
+        return {
+            identity: EntryManifest.toPath(this.manifest.name, address.authority, address.pathname),
+            representation: read.entry,
+        };
     }
 
-    async #findPathOnly(
-        statement: FindStatement,
+    async prepareRepresentation(request: RepresentationPreparationRequest, ctx: CoreSchemeCallContext): Promise<RepresentationPreparationResult> {
+        const core = this.coreContext(ctx);
+        const liveTree = this.#source.trees(core.workspaceId).get(request.authority);
+        if (liveTree !== undefined) {
+            const cache = this.hostResourceCache(this.manifest.name, request.authority, liveTree);
+            if (cache !== null) {
+                if (await cache.has(request.pathname)) return { status: 200 };
+                return this.#refusal({ code: "ENOENT" }, request);
+            }
+        }
+        return this.#materialize(request, core);
+    }
+
+    async readEntry(pathname: string, ctx: CoreSchemeCallContext): Promise<ReadEntryResult> {
+        const core = this.coreContext(ctx);
+        const authority = SchemeCtxImpl.authorityOf(ctx);
+        const liveTree = this.#source.trees(core.workspaceId).get(authority);
+        if (liveTree !== undefined) {
+            const cache = this.hostResourceCache(this.manifest.name, authority, liveTree);
+            if (cache !== null) {
+                return cache.readEntry(pathname, this.manifest.name, authority);
+            }
+        }
+        return EntryCrud.readEntry({ authority, pathname }, core, this.manifest.name);
+    }
+
+    async #collectTenantPathOnly(
         core: PlurnkSchemeContext,
         authorityScope: PathScope,
         scope: PathScope,
         inScope: (pathname: string) => boolean,
         trees: ReadonlyMap<string, ResourceTree>,
+        allLiveTrees: ReadonlyMap<string, ResourceTree>,
         multipleAuthorities: boolean,
         coordinate: EntryCoordinate,
-    ): Promise<FindResult> {
+    ): Promise<
+        | { readonly ok: true; readonly resources: FindProjectionResource[]; readonly scopes: CatalogScope[] }
+        | { readonly ok: false; readonly result: FindResult }
+    > {
         const liveByAuthority = new Map<string, string[]>();
         const available = new Set<string>();
         for (const [authority, tree] of trees) {
@@ -213,7 +270,7 @@ export default class ResourceTreeScheme extends CoreSchemeAdapterBase implements
                 }
                 if (matched.length > 0) liveByAuthority.set(authority, matched);
             } catch (cause) {
-                if (cause instanceof SourceRefusal) return { ...emptyFindFields(), ...cause.result };
+                if (cause instanceof SourceRefusal) return { ok: false, result: { ...emptyFindFields(), ...cause.result } };
                 throw cause;
             }
         }
@@ -223,7 +280,10 @@ export default class ResourceTreeScheme extends CoreSchemeAdapterBase implements
             authority: null, scope_prefix: null, channel: "body",
         });
         for (const address of cached) {
-            if (!trees.has(address.authority)
+            const liveTree = allLiveTrees.get(address.authority);
+            const hostBacked = liveTree !== undefined && this.hostResourceCache(this.manifest.name, address.authority, liveTree) !== null;
+            if (hostBacked
+                || liveTree === undefined
                 || (pathScopeMatches(authorityScope, address.authority)
                     && inScope(address.pathname)
                     && !available.has(`${address.authority}\0${address.pathname}`))) {
@@ -243,15 +303,11 @@ export default class ResourceTreeScheme extends CoreSchemeAdapterBase implements
             const directPathnames = pathnames.filter((pathname) => pathScopeMatches(scope, pathname)).toSorted((a, b) => a.localeCompare(b));
             for (const pathname of directPathnames) {
                 const path = EntryManifest.toPath(this.manifest.name, authority, pathname);
-                const cachedRow = byPath.get(path);
-                if (cachedRow !== undefined) {
-                    resources.push({ item: cachedRow, match: { pathname: path, matches: [] } });
-                    continue;
-                }
+                // Always project live ByteSource in memory so on-disk mutations (including binary->text) are reflected immediately.
                 const projected = await this.#project({ authority, pathname }, core);
                 if (!projected.ok) {
                     if (projected.result.status === 404) continue;
-                    return { ...emptyFindFields(), ...projected.result };
+                    return { ok: false, result: { ...emptyFindFields(), ...projected.result } };
                 }
                 let summary: string | null = null;
                 if (core.mimetypes !== undefined) {
@@ -297,18 +353,7 @@ export default class ResourceTreeScheme extends CoreSchemeAdapterBase implements
                 });
             }
         }
-        if (scope.kind === "exact" && !multipleAuthorities && resources.length === 0) {
-            const target = EntryManifest.toPath(this.manifest.name, coordinate.authority, scope.pathname);
-            return Results.failure(
-                `scheme:${this.manifest.name}`,
-                "entry-not-found",
-                404,
-                missDetail(this.manifest.name, target),
-                emptyFindFields(),
-                missExtensions(this.manifest.name, target),
-            );
-        }
-        return projectFindResult(statement, scope, resources, scopes, this.manifest.defaultChannel);
+        return { ok: true, resources, scopes };
     }
 
     async find(statement: FindStatement, ctx: CoreSchemeCallContext): Promise<FindResult> {
@@ -332,27 +377,106 @@ export default class ResourceTreeScheme extends CoreSchemeAdapterBase implements
         const coordinate = entryCoordinateOf(effectiveStatement.target!, "resource");
         const authorityScope = pathScope(coordinate.authority, false);
         const scope = pathScope(coordinate.pathname, true);
+        const multipleAuthorities = PathSyntax.hasGlob(coordinate.authority);
         const inScope = (pathname: string): boolean => scope.kind === "glob" && scope.shallowPrefix !== null
             ? pathname.startsWith(scope.shallowPrefix)
             : pathScopeMatches(scope, pathname);
         const trees = this.#source.trees(core.workspaceId);
+
+        const hostAuthorities: Array<{ readonly authority: string; readonly tree: ResourceTree }> = [];
+        const tenantTrees = new Map<string, ResourceTree>();
+        for (const [authority, tree] of trees) {
+            if (!pathScopeMatches(authorityScope, authority)) continue;
+            if (this.hostResourceCache(this.manifest.name, authority, tree) !== null) {
+                hostAuthorities.push({ authority, tree });
+            } else {
+                tenantTrees.set(authority, tree);
+            }
+        }
+
+        // {§host-resource-cache} Route host-owned trees (e.g. built-in skill://plurnk/**) through the shared
+        // read-only host.db cache without writing entries/contents/derivations to tenant plurnk.db (#1712).
+        const hostResources: FindProjectionResource[] = [];
+        const hostScopes: CatalogScope[] = [];
+        for (const { authority, tree } of hostAuthorities.toSorted((a, b) => a.authority.localeCompare(b.authority))) {
+            const cache = this.hostResourceCache(this.manifest.name, authority, tree)!;
+            const found = await cache.find({
+                statement: effectiveStatement,
+                scheme: this.manifest.name,
+                authority,
+                scope,
+                inScope,
+            });
+            if (!found.ok) {
+                return { ...emptyFindFields(), status: found.status, ...(found.problem === undefined ? {} : { problem: found.problem }) };
+            }
+            hostResources.push(...found.resources);
+            hostScopes.push(...found.scopes);
+        }
+
         // {§resource-tree-scheme} Path-only FIND lists matching live resources without persisting
         // read-only tree projections into SQLite entries/contents/derivations (#1711).
         if (effectiveStatement.matcher === null) {
-            return this.#findPathOnly(
-                effectiveStatement,
+            const tenant = await this.#collectTenantPathOnly(
                 core,
                 authorityScope,
                 scope,
                 inScope,
+                tenantTrees,
                 trees,
-                PathSyntax.hasGlob(coordinate.authority),
+                multipleAuthorities,
                 coordinate,
             );
+            if (!tenant.ok) return tenant.result;
+            const resources = [...hostResources, ...tenant.resources].toSorted((a, b) => a.item[0].path.localeCompare(b.item[0].path));
+            const scopes = [...hostScopes, ...tenant.scopes].toSorted((a, b) => a.path.localeCompare(b.path));
+            if (scope.kind === "exact" && !multipleAuthorities && resources.length === 0) {
+                const target = EntryManifest.toPath(this.manifest.name, coordinate.authority, scope.pathname);
+                return Results.failure(
+                    `scheme:${this.manifest.name}`,
+                    "entry-not-found",
+                    404,
+                    missDetail(this.manifest.name, target),
+                    emptyFindFields(),
+                    missExtensions(this.manifest.name, target),
+                );
+            }
+            return projectFindResult(effectiveStatement, scope, resources, scopes, this.manifest.defaultChannel);
         }
+
+        // Content-matched FIND over host-only scope: answer 100% from host.db and evict any legacy tenant rows.
+        if (hostAuthorities.length > 0 && tenantTrees.size === 0) {
+            const cached = await core.db.find_workspace_entry_candidate_ids.all<EntryCoordinate>({
+                workspace_id: core.workspaceId, scheme: this.manifest.name,
+                authority: null, scope_prefix: null, channel: "body",
+            });
+            for (const address of cached) {
+                const liveTree = trees.get(address.authority);
+                const hostBacked = liveTree !== undefined && this.hostResourceCache(this.manifest.name, address.authority, liveTree) !== null;
+                if (hostBacked || liveTree === undefined) {
+                    await EntryCrud.deleteEntry(address, core, this.manifest.name);
+                }
+            }
+            if (scope.kind === "exact" && !multipleAuthorities && hostResources.length === 0) {
+                const target = EntryManifest.toPath(this.manifest.name, coordinate.authority, scope.pathname);
+                const liveTree = trees.get(coordinate.authority);
+                const cache = liveTree === undefined ? null : this.hostResourceCache(this.manifest.name, coordinate.authority, liveTree);
+                if (cache === null || !await cache.has(scope.pathname)) {
+                    return Results.failure(
+                        `scheme:${this.manifest.name}`,
+                        "entry-not-found",
+                        404,
+                        missDetail(this.manifest.name, target),
+                        emptyFindFields(),
+                        missExtensions(this.manifest.name, target),
+                    );
+                }
+            }
+            return projectFindResult(effectiveStatement, scope, hostResources, [], this.manifest.defaultChannel);
+        }
+
         const available = new Set<string>();
-        for (const [authority, tree] of trees) {
-            if (!pathScopeMatches(authorityScope, authority)) continue;
+        for (const [authority, tree] of tenantTrees) {
             try {
                 const paths = scope.kind === "exact"
                     ? [scope.pathname.replace(/^\//u, "")]
@@ -376,15 +500,44 @@ export default class ResourceTreeScheme extends CoreSchemeAdapterBase implements
             authority: null, scope_prefix: null, channel: "body",
         });
         for (const address of cached) {
-            if (!trees.has(address.authority)
+            const liveTree = trees.get(address.authority);
+            const hostBacked = liveTree !== undefined && this.hostResourceCache(this.manifest.name, address.authority, liveTree) !== null;
+            if (hostBacked
+                || liveTree === undefined
                 || (pathScopeMatches(authorityScope, address.authority)
                     && inScope(address.pathname)
                     && !available.has(`${address.authority}\0${address.pathname}`))) {
                 await EntryCrud.deleteEntry(address, core, this.manifest.name);
             }
         }
-        return EntryFind.findWorkspaceEntries(effectiveStatement, core, this.manifest, {
+        const tenantResult = await EntryFind.findWorkspaceEntries(effectiveStatement, core, this.manifest, {
             bytes: (pathname, authority) => this.byteSource({ authority, pathname }, core),
         });
+        if (hostResources.length === 0) return tenantResult;
+        if (tenantResult.status >= 400 && tenantResult.status !== 404) return tenantResult;
+        const tenantCatalog: FindProjectionResource[] = [];
+        if (Array.isArray(tenantResult.results)) {
+            for (const item of tenantResult.results) {
+                if (Array.isArray(item) && item.length > 0) {
+                    const [first, ...rest] = item;
+                    if (!("items" in first)) {
+                        tenantCatalog.push({
+                            item: [first, ...rest],
+                            match: {
+                                pathname: first.path,
+                                matches: first.region === undefined ? [] : [{ region: first.region, ...(first.locator === undefined ? {} : { locator: first.locator }) }],
+                            },
+                        });
+                    }
+                }
+            }
+        }
+        return projectFindResult(
+            effectiveStatement,
+            scope,
+            [...hostResources, ...tenantCatalog],
+            [],
+            this.manifest.defaultChannel,
+        );
     }
 }

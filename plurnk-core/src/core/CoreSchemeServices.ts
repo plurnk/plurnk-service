@@ -17,7 +17,7 @@ import type { SchemeAddressCtx, SchemeCtx, SchemeResult, StoredEntryData } from 
 import type LiveSubscriptions from "./LiveSubscriptions.ts";
 import type { EntryAddressResolution } from "./EntryAddressBinding.ts";
 import SchemeCtxImpl from "./caps/SchemeCtxImpl.ts";
-
+import type HostResourceCache from "../server/HostResourceCache.ts";
 export interface ExecSource {
     readonly result: SchemeResult;
     readonly nativePath: string | null;
@@ -50,6 +50,7 @@ export interface CoreSchemeServices {
     readonly storageStatus?: (args?: { readonly workspaceId?: number; readonly callerSessionId?: number; readonly refresh?: boolean; readonly autoReclaimOnPressure?: boolean; readonly readOnly?: boolean }) => Promise<ServiceStorageStatus>;
     readonly storageInvalidateFs?: (projectRoot?: string | null) => void;
     readonly fileChangedNotify?: (payload: WorkspaceFileChangedNotification) => void;
+    readonly hostResourceCache?: (scheme: string, authority: string, tree: unknown) => HostResourceCache | null;
 }
 
 export interface CoreSchemeAdapter {
@@ -71,7 +72,7 @@ export interface CoreRepresentationProvider {
     resolveCoreRepresentation(
         target: ParsedPath | null,
         ctx: CoreSchemeCallContext,
-    ): Promise<CoreRepresentationResolution>;
+    ): Promise<CoreRepresentationResolution | null>;
 }
 
 // A core adapter that resolves its own representation: the one hook, read where it is consumed.
@@ -172,5 +173,9 @@ export abstract class CoreSchemeAdapterBase implements CoreSchemeAdapter {
 
     protected notifyFileChanged(payload: WorkspaceFileChangedNotification): void {
         this.#services?.fileChangedNotify?.(payload);
+    }
+
+    protected hostResourceCache(scheme: string, authority: string, tree: unknown): HostResourceCache | null {
+        return this.#services?.hostResourceCache?.(scheme, authority, tree) ?? null;
     }
 }

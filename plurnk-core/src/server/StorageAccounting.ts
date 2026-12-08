@@ -532,6 +532,15 @@ export default class StorageAccounting {
             }
         }
 
+        // {§host-resource-cache} Shared read-only host caches (host.db, models.db) are host-wide
+        // rebuildable caches, never billed against an individual tenant's storage quota (#1712).
+        for (const sharedBase of [this.#hostPaths.hostCacheFile, this.#hostPaths.modelsCacheFile]) {
+            for (const candidate of [sharedBase, `${sharedBase}-wal`, `${sharedBase}-shm`]) {
+                const st = await safeLstat(candidate);
+                if (st !== null && st.isFile()) seenInodes.add(inodeKey(st));
+            }
+        }
+
         // Measure remaining daemon stateDir, cacheDir, and explicit/private execScratch (never global /tmp).
         const roots: string[] = [this.#hostPaths.stateDir, this.#hostPaths.cacheDir];
         const explicitScratch = env[ExecScratch.KNOB];

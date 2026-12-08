@@ -701,6 +701,7 @@ test("{§storage-quota} {§content-store} {§session-initialization-entry} {§pe
             XDG_CACHE_HOME: cacheDir,
             XDG_CONFIG_HOME: configDir,
             XDG_DATA_HOME: dataDir,
+            ...(process.env.PLURNK_SERVICE_HOST_CACHE_DB === undefined ? {} : { PLURNK_SERVICE_HOST_CACHE_DB: process.env.PLURNK_SERVICE_HOST_CACHE_DB }),
         },
         home: sandbox,
     });
@@ -811,6 +812,7 @@ test("{§content-store} {§storage-quota}: startup prepareStorage and quota-pres
             XDG_CACHE_HOME: cacheDir,
             XDG_CONFIG_HOME: configDir,
             XDG_DATA_HOME: dataDir,
+            ...(process.env.PLURNK_SERVICE_HOST_CACHE_DB === undefined ? {} : { PLURNK_SERVICE_HOST_CACHE_DB: process.env.PLURNK_SERVICE_HOST_CACHE_DB }),
         },
         home: sandbox,
     });

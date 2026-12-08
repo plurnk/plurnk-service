@@ -38,6 +38,7 @@
         "dist/**/*",
         "docs/**/*",
         "migrations/**/*.sql",
+        "host-cache-sql/**/*.sql",
         "README.md",
         "INSTALL.md",
         "plurnk.service",

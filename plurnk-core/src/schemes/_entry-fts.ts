@@ -96,13 +96,13 @@ export default class EntryFts {
                 status: 200,
                 matches: matchedRows.map(({ key, content, highlighted }) => ({
                     key,
-                    matches: EntryFts.#evidence(content, highlighted, open, close),
+                    matches: EntryFts.extractEvidence(content, highlighted, open, close),
                 })),
             };
         }
     }
 
-    static #evidence(content: string, highlighted: string, open: string, close: string): MatchEvidence[] {
+    static extractEvidence(content: string, highlighted: string, open: string, close: string): MatchEvidence[] {
         const coordinates = new TextCoordinates(content);
         const matches: MatchEvidence[] = [];
         let sourceOffset = 0, markedOffset = 0;
