@@ -15,6 +15,7 @@
   - @plurnk/plurnk-personas@1.3.0
   - @plurnk/plurnk-acp@5.4.2
   - @plurnk/plurnk-auth@2.2.3
+  - @plurnk/plurnk-mcp@5.6.2
   - @plurnk/plurnk-mimetypes-text-markdown@2.0.11
   - @plurnk/plurnk-models@4.2.2
 

@@ -2,7 +2,7 @@
 // errors or construct unavailable runtime executors (#1578).
 import { SdkHttpError, UnauthorizedError } from "@modelcontextprotocol/client";
 import type { McpAuthorization, McpServerDefinition } from "@plurnk/plurnk-contracts";
-import type { RuntimeRegistration } from "@plurnk/plurnk-execs";
+import { ErrorDetail, type RuntimeRegistration } from "@plurnk/plurnk-execs";
 import { GuardBlockedError, ResponseTooLargeError } from "@plurnk/plurnk-meta";
 import {
     OWNER,
@@ -20,6 +20,13 @@ import {
 } from "./client.ts";
 import { UnavailableServerExecutor, runtimeDecl, runtimeServerSummary } from "./McpExecutor.ts";
 import { OAuthSetupError } from "./oauth.ts";
+import PreparationDiagnostics, { type PreparationDiagnostic } from "./PreparationDiagnostics.ts";
+
+// {§mcp-module} Bounded, secret-redacted diagnostic fallback when ServerConnection fails before construction.
+export const describePreparationCause = (
+    cause: unknown,
+    redactValues: readonly string[] = [],
+): PreparationDiagnostic => new PreparationDiagnostics(redactValues, ErrorDetail.limit()).describe(cause);
 
 // {§mcp-configuration} An enabled server that cannot run still answers to its alias: a call to it is refused with
 // the state that keeps it from running, never as a name nothing registered.
