@@ -1,5 +1,11 @@
 # @plurnk/plurnk-mcp
 
+## 5.6.2
+
+### Patch Changes
+
+- Preserve bounded, secret-redacted `ProblemDetails.diagnostic` observations when MCP server preparation fails before `ServerConnection` construction (such as unset `${VAR}` references) (#1705, #1706).
+
 ## 5.6.1
 
 ### Patch Changes

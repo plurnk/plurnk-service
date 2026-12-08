@@ -14,7 +14,7 @@ export {
     runtimeServerSummary,
 } from "./McpExecutor.ts";
 export { default as McpResources } from "./McpResources.ts";
-export { preparationError, unavailableRuntime } from "./attachment-runtime.ts";
+export { describePreparationCause, preparationError, unavailableRuntime } from "./attachment-runtime.ts";
 export {
     beginOAuth,
     beginServiceOAuth,

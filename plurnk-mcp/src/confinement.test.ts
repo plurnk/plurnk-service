@@ -832,4 +832,28 @@ test("{§mcp-configuration} {§mcp-module} PLURNK_MCP_HTTPS_ONLY, PLURNK_MCP_HOS
         if (hTiny.snapshots.has(1)) await hTiny.teardown(1);
         await hTiny.module.stop();
     }
+
+    // 4. Pre-construction expansion errors (unset ${VAR}) retain bounded scrubbed diagnostic on 502 server-unavailable.
+    const hUnset = harness();
+    try {
+        await hUnset.setup();
+        const unsetDef: McpServerDefinition = {
+            ...httpServer("unset-auth", served.url),
+            authorization: { type: "bearer", token: "${MISSING_MCP_TOKEN}" },
+        };
+        const prep = await hUnset.lane(
+            1,
+            new Map([["unset-auth", unsetDef]]),
+            { failure: "publish-unavailable", origins: new Map([["unset-auth", "workspace"]]) },
+        );
+        const outcome = prep.outcomes.get("unset-auth");
+        assert.equal(outcome?.state, "unavailable");
+        if (outcome?.state === "unavailable") {
+            assert.equal(outcome.problem.status, 502);
+            assert.match(typeof outcome.problem.diagnostic === "string" ? outcome.problem.diagnostic : "", /MISSING_MCP_TOKEN/u);
+        }
+    } finally {
+        if (hUnset.snapshots.has(1)) await hUnset.teardown(1);
+        await hUnset.module.stop();
+    }
 });

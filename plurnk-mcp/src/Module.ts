@@ -649,6 +649,7 @@ export default class Module implements DaemonModule<SetupSeam> {
         }
         const rt = await this.#loadClientRuntime();
         let candidate = connection;
+        let redactValues: string[] = [];
         const started = performance.now();
         try {
             const environment = await this.#workspaceEnvironment(workspaceId);
@@ -686,6 +687,12 @@ export default class Module implements DaemonModule<SetupSeam> {
             const expansionEnv = Object.keys(serverSecrets).length === 0
                 ? baseExpansionEnv
                 : { ...baseExpansionEnv, ...serverSecrets };
+            const symbolic = JSON.stringify(definition);
+            redactValues = [
+                ...Object.values(serverSecrets),
+                ...Object.entries(expansionEnv).flatMap(([name, value]) =>
+                    value !== undefined && symbolic.includes(`\${${name}}`) ? [value] : []),
+            ];
             if (!operatorScoped) {
                 await assertWorkspaceDefinitionPolicy(this.#env, alias, definition);
             }
@@ -855,7 +862,9 @@ export default class Module implements DaemonModule<SetupSeam> {
             throw rt.preparationError(alias, definition, definition.type === "streamable-http" ? definition.authorization : undefined, cause, closeCause, {
                 elapsedMs,
                 timeoutMs: connectTimeoutMs(this.#env),
-                ...(rt.isClientCredentialsRejection(cause) ? {} : candidate?.preparationDiagnostic(cause)),
+                ...(rt.isClientCredentialsRejection(cause)
+                    ? {}
+                    : (candidate?.preparationDiagnostic(cause) ?? rt.describePreparationCause(cause, redactValues))),
             });
         }
     }
