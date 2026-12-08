@@ -514,6 +514,8 @@ export default class ChannelSegments {
             readonly lineMarker: LineMarker | null;
             readonly previewDirection?: "head" | "tail";
             readonly allowPastEndEmpty?: boolean;
+            readonly minLine?: number;
+            readonly maxLine?: number;
         },
     ): Promise<ReadSliceResult> {
         const {
@@ -525,21 +527,34 @@ export default class ChannelSegments {
             lineMarker,
             previewDirection = "head",
             allowPastEndEmpty = true,
+            minLine,
+            maxLine,
         } = args;
-        const total = ChannelSegments.monotonicExtent(firstLine, lines);
+        const currentTotal = ChannelSegments.monotonicExtent(firstLine, lines);
+        const total = maxLine !== undefined ? Math.min(currentTotal, maxLine) : currentTotal;
 
-        if (total === 0) {
+        if (total === 0 || total < firstLine) {
             return ReadResolve.resolve({ content: "", mimetype, lineMarker, previewDirection });
         }
 
         if (lineMarker === null) {
             const previewLines = Knob.integer("PLURNK_SERVICE_PREVIEW_LINES", 1);
+            const effectiveFloor = Math.max(firstLine, minLine ?? firstLine);
+            if (effectiveFloor > total) {
+                return {
+                    status: 204,
+                    content: "",
+                    mimetype,
+                    startLine: null,
+                    range: { unit: "line", total, requested: [effectiveFloor, effectiveFloor] },
+                };
+            }
             const windowStart = previewDirection === "tail"
-                ? Math.max(firstLine, total - previewLines + 1)
-                : firstLine;
+                ? Math.max(effectiveFloor, total - previewLines + 1)
+                : effectiveFloor;
             const windowEnd = previewDirection === "tail"
                 ? total
-                : Math.min(total, firstLine + previewLines - 1);
+                : Math.min(total, effectiveFloor + previewLines - 1);
 
             const segments = await db.channel_read_segments_range.all<SegmentRow>({
                 entry_id: entryId,
@@ -580,19 +595,32 @@ export default class ChannelSegments {
                     startLine: resolved.region.startLine + shift,
                     endLine: resolved.region.endLine + shift,
                 };
+            if (preview.marker.marks.length === 4) {
+                const text = resolved.text ?? "";
+                return {
+                    status: text === "" ? 204 : 200,
+                    content: text,
+                    mimetype,
+                    startLine: text === "" ? null : returnedStart,
+                    ...(region === undefined || text === "" ? {} : { region }),
+                };
+            }
             const returnedEnd = region?.endLine ?? returnedStart;
+            const bounded = minLine !== undefined || maxLine !== undefined;
             const requestedStart = preview.marker.marks[0];
             const requestedEnd = preview.marker.marks[1];
-            const requested: [number, number] = preview.marker.marks.length === 2 && requestedEnd !== undefined
-                ? [requestedStart + shift, requestedEnd + shift]
-                : [returnedStart, returnedEnd];
+            const requested: [number, number] = bounded
+                ? [windowStart, windowEnd]
+                : preview.marker.marks.length === 2 && requestedEnd !== undefined
+                    ? [requestedStart + shift, requestedEnd + shift]
+                    : [returnedStart, returnedEnd];
             const range: RangeExtent = {
                 unit: "line",
                 total,
                 requested,
                 ...(resolved.text === "" ? {} : { returned: [returnedStart, returnedEnd] }),
             };
-            const coversWhole = firstLine === 1 && Slicer.coversAvailable(range);
+            const coversWhole = firstLine === 1 && windowStart === 1 && total === currentTotal && Slicer.coversAvailable(range);
             const text = coversWhole ? combined : (resolved.text ?? "");
             return {
                 status: text === "" ? 204 : 200,

@@ -215,7 +215,7 @@ WITH observation AS (
     WHERE w.id = $session_id AND w.workspace_id = $workspace_id
 )
 SELECT o.cursor, o.boundary,
-       ae.id AS event_id, ae.producer_session_id, producer.name AS producer_session_name,
+       ae.id AS event_id, ae.source_record_id, ae.producer_session_id, producer.name AS producer_session_name,
        ae.kind, ae.source, ae.at,
        ae.op, ae.signal,
        ae.scheme, ae.username, ae.password, ae.hostname, ae.port,

@@ -361,6 +361,8 @@ describe("{§stream} Passive streams & segmented forever streams", () => {
 
         const packet0 = userText(mock.received[0] ?? []);
         assert.match(packet0, /telegram:\/\/\/\*/u, "Turn-0 catalog preview discovers external telegram:///* scheme");
+        assert.match(packet0, /1:\{"m":1\}/u, "First inference turn packet renders initial passive-stream lines OPEN");
+        assert.match(packet0, /2:\{"m":2\}/u, "First inference turn packet renders line 2 OPEN");
 
         const alphaLog1 = await daemon.readLog({ workspaceId, sessionId: sessionA, limit: 200 });
 
@@ -424,13 +426,24 @@ describe("{§stream} Passive streams & segmented forever streams", () => {
             daemon.runLoop({ workspaceId, sessionId: sessionA, prompt: "Observe burst." }),
         );
 
+        const packetAlpha2 = userText(mock.received[2] ?? []);
+        assert.match(packetAlpha2, /3:\{"m":3\}/u, "Loop 2 renders newly appended line 3 OPEN");
+        assert.match(packetAlpha2, /7:\{"m":7\}/u, "Loop 2 renders newly appended line 7 OPEN");
+        assert.match(packetAlpha2, /"dm":"secret-for-alpha"/u, "Loop 2 renders alpha-scoped passive stream OPEN");
+
         const alphaDeltas = (await daemon.readLog({ workspaceId, sessionId: sessionA, limit: 200 }))
-            .filter((r) => r.loopSeq === 2 && r.origin === "_plurnk" && r.source === "telegram" && r.op === "edit");
+            .filter((r) => r.loopSeq === 2 && r.origin === "_plurnk" && r.source === "telegram" && r.op === "read");
+        const alphaFeedDeltas = alphaDeltas.filter((r) => r.pathname === "/chats/general/messages.jsonl");
         assert.equal(
-            alphaDeltas.filter((r) => r.pathname === "/chats/general/messages.jsonl").length,
+            alphaFeedDeltas.length,
             1,
-            "sessionA receives exactly 1 coalesced delta row for feedUri",
+            "sessionA receives exactly 1 coalesced READ delta row for feedUri",
         );
+        const alphaFeedRx = alphaFeedDeltas[0]?.rx as { startLine?: number; content?: string; range?: { total?: number; returned?: [number, number] } } | undefined;
+        assert.equal(alphaFeedRx?.startLine, 3, "incremental delta starts after previously observed line 2");
+        assert.deepEqual(alphaFeedRx?.range?.returned, [3, 7]);
+        assert.equal(alphaFeedRx?.range?.total, 7);
+        assert.doesNotMatch(alphaFeedRx?.content ?? "", /"m":1/u, "incremental delta never duplicates already-observed lines");
         assert.equal(
             alphaDeltas.filter((r) => r.pathname === "/dms/alpha/messages.jsonl").length,
             1,
@@ -447,13 +460,19 @@ describe("{§stream} Passive streams & segmented forever streams", () => {
             daemon.runLoop({ workspaceId, sessionId: sessionB, prompt: "Observe staggered burst." }),
         );
 
+        const packetBeta1 = userText(mock.received[3] ?? []);
+        assert.match(packetBeta1, /1:\{"m":1\}/u);
+        assert.match(packetBeta1, /9:\{"m":9\}/u);
+        assert.doesNotMatch(packetBeta1, /secret-for-alpha/u);
+
         const betaDeltas = (await daemon.readLog({ workspaceId, sessionId: sessionB, limit: 200 }))
-            .filter((r) => r.origin === "_plurnk" && r.source === "telegram" && r.op === "edit");
+            .filter((r) => r.origin === "_plurnk" && r.source === "telegram" && r.op === "read");
         const betaFeedDeltas = betaDeltas.filter((r) => r.pathname === "/chats/general/messages.jsonl");
-        assert.equal(betaFeedDeltas.length, 1, "sessionB coalesces staggered ambient_events into 1 log row");
-        const betaReceipt = (betaFeedDeltas[0]?.rx as { receipt?: { before?: number; after?: number } } | undefined)?.receipt;
-        assert.equal(betaReceipt?.before, 0);
-        assert.equal(betaReceipt?.after, 9);
+        assert.equal(betaFeedDeltas.length, 1, "sessionB coalesces staggered ambient_events into 1 READ log row");
+        const betaRx = betaFeedDeltas[0]?.rx as { startLine?: number; range?: { total?: number; returned?: [number, number] } } | undefined;
+        assert.equal(betaRx?.startLine, 1);
+        assert.deepEqual(betaRx?.range?.returned, [1, 9]);
+        assert.equal(betaRx?.range?.total, 9);
         assert.equal(
             betaDeltas.filter((r) => r.pathname === "/dms/alpha/messages.jsonl").length,
             0,
@@ -864,5 +883,220 @@ describe("{§stream} Passive streams & segmented forever streams", () => {
                 else process.env[k] = v;
             }
         }
+    });
+
+    test("{§stream} {§env-delta} {§packet} {§tokenomics} {§child-orientation}: passive-stream observation matrix — pre-seeded sessions, incremental append, preview line/char tail bounds, log curation, replace shrink+append, fork cursor inheritance, and unfit born-folded degradation (#1708)", async (t) => {
+        serverProposals(t, "accept");
+        const saved = new Map<string, string | undefined>();
+        const setEnv = (k: string, v: string) => {
+            if (!saved.has(k)) saved.set(k, process.env[k]);
+            process.env[k] = v;
+        };
+        setEnv("PLURNK_SERVICE_FILES_ITEMS", "0");
+        setEnv("PLURNK_SERVICE_PREVIEW_LINES", "4");
+        setEnv("PLURNK_SERVICE_PREVIEW_CHARS", "400");
+        t.after(() => {
+            for (const [k, v] of saved) {
+                if (v === undefined) delete process.env[k];
+                else process.env[k] = v;
+            }
+        });
+
+        const db = await openMigrated();
+        const provider = new Mock({
+            contextWindow: viableWindow(),
+            responses: [
+                // 1. sessionPreNoPost: created AFTER stream lines 1..3, woken with NO post-creation append
+                makeMockResponse('await plurnk.done({"text":"saw pre-seeded 1..3"});'),
+                // 2. sessionRoomBot (live @plurnk_help repro): lines 1..3 pre-session + line 4 post-session before wake
+                makeMockResponse('await plurnk.done({"text":"saw 1..4 on first wake"});'),
+                // 3. sessionRoomBot Loop 2: sees lines 5..6 incrementally; curates Loop 1's log:/// handle via kill
+                makeMockResponse([
+                    'await plurnk.kill({"path":"log:///1/2/2/read"});',
+                    'await plurnk.done({"text":"curated initial slice"});',
+                ].join("\n")),
+                // 4. sessionRoomBot Loop 3: burst of 10 lines (7..16) clamps to trailing 4 lines (13..16), never re-delivering killed 1..4, plus single-line char bomb + replace shrink + append
+                makeMockResponse('await plurnk.done({"text":"saw clamped tail and char region"});'),
+                // 5. sessionRoomBot Loop 4: replace shrink (5 -> 2 lines)
+                makeMockResponse('await plurnk.done({"text":"saw shrunk replace"});'),
+                // 6. sessionRoomBot Loop 5: append after shrink (line 3 only)
+                makeMockResponse('await plurnk.done({"text":"saw post-shrink append"});'),
+                // 7. forkedRoomBot Loop 1 (no new stream writes): zero duplicate passive-stream delta!
+                makeMockResponse('await plurnk.done({"text":"fork had no duplicate"});'),
+                // 8. forkedRoomBot Loop 2 (line 17 appended): receives only line 17!
+                makeMockResponse('await plurnk.done({"text":"fork saw line 17"});'),
+            ],
+        });
+        const daemon = new Daemon({ db, provider });
+        t.after(async () => {
+            await daemon.stop();
+            await db.close();
+        });
+        await daemon.start();
+
+        const workspaceId = await insertWorkspace(db, `passive-matrix-${crypto.randomUUID()}`);
+        const roomUri = "telegram:///chats/help/messages.jsonl";
+        const watchUri = "sub:///resources/feed.json";
+        const bombUri = "telegram:///chats/help/bomb.txt";
+
+        // Seed 3 ambient room messages BEFORE any session exists in the workspace
+        await daemon.appendPassiveStream({
+            workspaceId,
+            target: roomUri,
+            content: [
+                '{"id":1391,"text":"ambient one"}',
+                '{"id":1392,"text":"ambient two"}',
+                '{"id":1393,"text":"Can you change my tag in here to Benevolent Dictator?"}',
+            ].join("\n") + "\n",
+        });
+
+        // Subcase 1: session created AFTER lines 1..3, woken directly with zero post-creation append (and FILES_ITEMS=0)
+        const sessionPreNoPost = await insertSession(db, workspaceId, null, "pre-no-post", "model");
+        await waitLoopTerminated(daemon, () =>
+            daemon.runLoop({ workspaceId, sessionId: sessionPreNoPost, prompt: "Wake without post-creation append." }),
+        );
+        const pktPre = userText(provider.received[0] ?? []);
+        assert.match(pktPre, /1:\{"id":1391,"text":"ambient one"\}/u, "pre-seeded stream renders OPEN even with PLURNK_SERVICE_FILES_ITEMS=0");
+        assert.match(pktPre, /3:\{"id":1393,"text":"Can you change my tag in here to Benevolent Dictator\?"\}/u);
+        assert.match(pktPre, /"streams":\[\]/u, "passive streams never appear as obligations in ## Open Work -> streams");
+
+        // Subcase 2 (@plurnk_help exact repro): session created AFTER lines 1..3, then mention line 4 appended before Loop 1
+        const sessionRoomBot = await insertSession(db, workspaceId, null, "room-bot", "model");
+        await daemon.appendPassiveStream({
+            workspaceId,
+            target: roomUri,
+            content: '{"id":1394,"text":"@plurnkbot please do that"}\n',
+        });
+        await waitLoopTerminated(daemon, () =>
+            daemon.runLoop({ workspaceId, sessionId: sessionRoomBot, prompt: "@plurnkbot please do that" }),
+        );
+        const pktRoom1 = userText(provider.received[1] ?? []);
+        assert.match(pktRoom1, /1:\{"id":1391/u, "first wake includes pre-session line 1");
+        assert.match(pktRoom1, /3:\{"id":1393,"text":"Can you change my tag in here to Benevolent Dictator\?"\}/u, "first wake includes unmentioned msg 1393");
+        assert.match(pktRoom1, /4:\{"id":1394,"text":"@plurnkbot please do that"\}/u, "first wake includes mention msg 1394 in one trailing window");
+
+        const roomLog1 = (await daemon.readLog({ workspaceId, sessionId: sessionRoomBot, limit: 50 }))
+            .filter((r) => r.origin === "_plurnk" && r.op === "read" && r.scheme === "telegram" && r.pathname === "/chats/help/messages.jsonl");
+        assert.deepEqual(
+            roomLog1.map((r) => `log:///${r.loopSeq}/${r.turnSeq}/${r.sequence}/read`),
+            ["log:///1/2/2/read"],
+        );
+
+        // Subcase 3: incremental append (lines 5..6) -> only 5..6 delivered on Loop 2; Loop 1 row remains OPEN until model kills `killHandle`
+        await daemon.appendPassiveStream({
+            workspaceId,
+            target: roomUri,
+            content: '{"id":1395,"text":"five"}\n{"id":1396,"text":"six"}\n',
+        });
+        await waitLoopTerminated(daemon, () =>
+            daemon.runLoop({ workspaceId, sessionId: sessionRoomBot, prompt: "Second wake." }),
+        );
+        const pktRoom2 = userText(provider.received[2] ?? []);
+        assert.match(pktRoom2, /1:\{"id":1391/u, "prior passive-stream row is NOT auto-folded behind the model's back (KV-cache stable)");
+        assert.match(pktRoom2, /"<5,6> of 6 lines"/u, "incremental append reports <5,6> of 6 lines");
+        assert.match(pktRoom2, /5:\{"id":1395,"text":"five"\}\n6:\{"id":1396,"text":"six"\}/u);
+
+        // Subcase 4: burst of 10 lines (7..16) with PREVIEW_LINES=4 + single-line char bomb (>400 chars) + replace stream (5 lines)
+        let burst = "";
+        for (let i = 7; i <= 16; i += 1) burst += `{"id":${1390 + i},"line":${i}}\n`;
+        await daemon.appendPassiveStream({ workspaceId, target: roomUri, content: burst });
+        await daemon.appendPassiveStream({ workspaceId, target: bombUri, content: `${"A".repeat(600)}TAIL_MARKER_END\n` });
+        await daemon.appendPassiveStream({
+            workspaceId,
+            target: watchUri,
+            content: "v1_1\nv1_2\nv1_3\nv1_4\nv1_5\n",
+            mode: "replace",
+        });
+
+        await waitLoopTerminated(daemon, () =>
+            daemon.runLoop({ workspaceId, sessionId: sessionRoomBot, prompt: "Third wake after burst." }),
+        );
+        const pktRoom3 = userText(provider.received[3] ?? []);
+        assert.doesNotMatch(pktRoom3, /1:\{"id":1391/u, "model-curated log:/// slice stays retired and is never re-delivered");
+        assert.match(pktRoom3, /"<13,16> of 16 lines"/u, "10-line burst clamps to trailing PLURNK_SERVICE_PREVIEW_LINES=4 (13..16)");
+        assert.doesNotMatch(pktRoom3, /"line":12/u);
+        assert.match(pktRoom3, /16:\{"id":1406,"line":16\}/u);
+        assert.match(pktRoom3, /TAIL_MARKER_END/u, "single-line char bomb preserves trailing characters");
+        assert.match(pktRoom3, /"<1,216,1,616>"/u, "single-line char bomb reports exact 4-mark trailing region");
+        assert.match(pktRoom3, /"<2,5> of 5 lines"/u, "initial replace previews trailing 4 of 5 lines");
+
+        // Subcase 5: replace shrinking watchUri from 5 lines -> 2 lines, followed by append of line 3
+        await daemon.appendPassiveStream({
+            workspaceId,
+            target: watchUri,
+            content: "v2_1\nv2_2\n",
+            mode: "replace",
+        });
+        await waitLoopTerminated(daemon, () =>
+            daemon.runLoop({ workspaceId, sessionId: sessionRoomBot, prompt: "Fourth wake after shrinking replace." }),
+        );
+        const pktRoom4 = userText(provider.received[4] ?? []);
+        assert.match(pktRoom4, /1:v2_1\n2:v2_2/u, "shrinking mode=replace delivers updated 2-line body");
+
+        await daemon.appendPassiveStream({
+            workspaceId,
+            target: watchUri,
+            content: "v2_3\n",
+            mode: "append",
+        });
+        await waitLoopTerminated(daemon, () =>
+            daemon.runLoop({ workspaceId, sessionId: sessionRoomBot, prompt: "Fifth wake after post-shrink append." }),
+        );
+        const pktRoom5 = userText(provider.received[5] ?? []);
+        assert.match(pktRoom5, /"<3> of 3 lines"/u, "post-shrink append resumes from latest streamLine=2, delivering only line 3");
+        assert.match(pktRoom5, /3:v2_3/u);
+
+        // Subcase 6: FORK inherits streamLine cursor -> zero duplicate on immediate wake, incremental slice on subsequent append
+        const forked = await daemon.forkSession({ workspaceId, sessionId: sessionRoomBot, name: "room-bot-fork" });
+        await waitLoopTerminated(daemon, () =>
+            daemon.runLoop({ workspaceId, sessionId: forked.sessionId, prompt: "Wake fork with no new stream lines." }),
+        );
+        const forkLoop1Reads = (await daemon.readLog({ workspaceId, sessionId: forked.sessionId, limit: 200 }))
+            .filter((r) => r.loopSeq === 6 && r.origin === "_plurnk" && r.op === "read" && (r.scheme === "telegram" || r.scheme === "sub"));
+        assert.equal(forkLoop1Reads.length, 0, "forked session emits zero duplicate passive-stream observations when unchanged");
+
+        await daemon.appendPassiveStream({ workspaceId, target: roomUri, content: '{"id":1407,"line":17}\n' });
+        await waitLoopTerminated(daemon, () =>
+            daemon.runLoop({ workspaceId, sessionId: forked.sessionId, prompt: "Wake fork after line 17." }),
+        );
+        const pktFork2 = userText(provider.received[7] ?? []);
+        assert.match(pktFork2, /"<17> of 17 lines"/u, "forked session observes only line 17");
+        assert.match(pktFork2, /17:\{"id":1407,"line":17\}/u);
+
+        // Subcase 7 ({§tokenomics}): tight contextWindow degrades oversized passive-stream observation to status=200 born-FOLDED + size (zero 413 error)
+        setEnv("PLURNK_SERVICE_PREVIEW_LINES", "200");
+        setEnv("PLURNK_SERVICE_PREVIEW_CHARS", "100000");
+        const tightMock = new Mock({
+            contextWindow: viableWindow() + 300,
+            responses: [
+                makeMockResponse('await plurnk.done({"text":"handled unfit passive stream cleanly"});'),
+            ],
+        });
+        const tightDb = await openMigrated();
+        const tightDaemon = new Daemon({ db: tightDb, provider: tightMock });
+        t.after(async () => {
+            await tightDaemon.stop();
+            await tightDb.close();
+        });
+        await tightDaemon.start();
+        const tightWs = await insertWorkspace(tightDb, `passive-unfit-${crypto.randomUUID()}`);
+        const tightSession = await insertSession(tightDb, tightWs, null, "tight-bot", "model");
+        const hugeLines = Array.from({ length: 160 }, (_, idx) => `{"seq":${idx + 1},"payload":"${"word ".repeat(60)}"}`).join("\n") + "\n";
+        await tightDaemon.appendPassiveStream({
+            workspaceId: tightWs,
+            target: "telegram:///chats/huge/messages.jsonl",
+            content: hugeLines,
+        });
+        await waitLoopTerminated(tightDaemon, () =>
+            tightDaemon.runLoop({ workspaceId: tightWs, sessionId: tightSession, prompt: "Wake under tight budget." }),
+        );
+        const pktTight = userText(tightMock.received[0] ?? []);
+        assert.match(pktTight, /"size":\{"lines":160,"tokens":\d+\}/u, "oversized passive stream degrades to born-folded size facts");
+        assert.doesNotMatch(pktTight, /"seq":1,"payload"/u, "oversized passive stream body is omitted when born-folded");
+        assert.doesNotMatch(pktTight, /result-exceeds-budget/u, "unasked passive stream never emits a 413 error notice");
+        const tightRows = (await tightDaemon.readLog({ workspaceId: tightWs, sessionId: tightSession, limit: 20 }))
+            .filter((r) => r.origin === "_plurnk" && r.op === "read" && r.scheme === "telegram");
+        assert.equal(tightRows.length, 1);
+        assert.equal(tightRows[0]?.statusRx, 200, "born-folded unfit passive observation remains status 200");
     });
 });

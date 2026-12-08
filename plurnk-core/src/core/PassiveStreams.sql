@@ -79,3 +79,76 @@ INSERT INTO ambient_events (
     'edit', $scheme, $hostname, $pathname, $fragment,
     '', 'text/plain', $rx, 'application/json', 200, 'resolved', '{"kind":"passive_stream"}'
 );
+
+-- PREP: passive_stream_channel_for_delta
+SELECT e.default_channel AS default_channel,
+       COALESCE($fragment, e.default_channel) AS channel,
+       ec.segmented AS segmented,
+       ec.first_line AS first_line,
+       ec.lines AS lines,
+       ec.retained_bytes AS retained_bytes,
+       ec.mimetype AS mimetype,
+       ec.state AS state
+FROM entries e
+JOIN entry_channel_rows ec ON ec.entry_id = e.id AND ec.name = COALESCE($fragment, e.default_channel)
+WHERE e.id = $entry_id
+  AND e.workspace_id = $workspace_id;
+
+-- PREP: passive_stream_last_observed_line
+SELECT CAST(json_extract(attrs, '$.streamLine') AS INTEGER) AS stream_line
+FROM log_entry_rows
+WHERE session_id = $session_id
+  AND op = 'read'
+  AND json_extract(attrs, '$.kind') = 'passive_stream'
+  AND json_extract(attrs, '$.entryId') = $entry_id
+  AND json_extract(attrs, '$.channel') = $channel
+ORDER BY id DESC
+LIMIT 1;
+
+-- PREP: passive_stream_unobserved_baseline
+SELECT ae.id AS event_id,
+       ae.source_record_id AS source_record_id,
+       ae.producer_session_id AS producer_session_id,
+       producer.name AS producer_session_name,
+       ae.source AS source,
+       ae.at AS at,
+       ae.scheme AS scheme,
+       ae.hostname AS hostname,
+       ae.pathname AS pathname,
+       ae.fragment AS fragment,
+       ae.rx AS rx,
+       ae.attrs AS attrs
+FROM ambient_events ae
+JOIN entries e ON e.id = ae.source_record_id AND e.workspace_id = ae.workspace_id
+JOIN entry_channel_rows ec ON ec.entry_id = e.id AND ec.name = COALESCE(ae.fragment, e.default_channel)
+LEFT JOIN sessions producer ON producer.id = ae.producer_session_id
+WHERE ae.workspace_id = $workspace_id
+  AND ae.id <= $cursor
+  AND ae.kind = 'activity'
+  AND ae.producer_session_id != $session_id
+  AND json_extract(ae.attrs, '$.kind') = 'passive_stream'
+  AND (ae.workspace_broadcast = 1 OR ae.recipient_session_id = $session_id)
+  AND ec.segmented = 1
+  AND ec.lines > 0
+  AND NOT EXISTS (
+      SELECT 1
+      FROM ambient_events newer
+      WHERE newer.workspace_id = $workspace_id
+        AND newer.id > ae.id
+        AND newer.id <= $boundary
+        AND newer.kind = 'activity'
+        AND newer.source_record_id = ae.source_record_id
+        AND COALESCE(newer.fragment, '') = COALESCE(ae.fragment, '')
+        AND json_extract(newer.attrs, '$.kind') = 'passive_stream'
+        AND (newer.workspace_broadcast = 1 OR newer.recipient_session_id = $session_id)
+  )
+  AND NOT EXISTS (
+      SELECT 1
+      FROM log_entry_rows ler
+      WHERE ler.session_id = $session_id
+        AND ler.op = 'read'
+        AND json_extract(ler.attrs, '$.kind') = 'passive_stream'
+        AND json_extract(ler.attrs, '$.entryId') = e.id
+        AND json_extract(ler.attrs, '$.channel') = ec.name
+  )
+ORDER BY ae.id ASC;
