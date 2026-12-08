@@ -199,7 +199,7 @@ test("{§operator-config-precedence} !pattern deny exclusions win regardless of 
 
 test("{§operator-config-precedence} scope enforcement isolates secrets to service scope and restricts workspace and session keys to their respective rings", () => {
     const env: NodeJS.ProcessEnv = {
-        PLURNK_SERVICE_CLIENT_CONFIG: "PLURNK_MODEL,PLURNK_MODEL_CHILD,PLURNK_PROVIDERS_EFFORT,PLURNK_SERVICE_PROPOSALS,PLURNK_SERVICE_WAIT_SEC,PLURNK_SERVICE_FILES_ITEMS,credentials",
+        PLURNK_SERVICE_CLIENT_CONFIG: "PLURNK_MODEL,PLURNK_MODEL_CHILD,PLURNK_PERSONA,PLURNK_PROVIDERS_EFFORT,PLURNK_SERVICE_PROPOSALS,PLURNK_SERVICE_WAIT_SEC,PLURNK_SERVICE_FILES_ITEMS,credentials",
     };
 
     const badName = ConfigPolicy.checkEditable("9INVALID", "service", env);
@@ -245,7 +245,7 @@ test("{§operator-config-precedence} scope enforcement isolates secrets to servi
         assert.equal(sessWsOnly.code, "config-scope-unsupported");
     }
 
-    for (const sessKey of ["PLURNK_MODEL", "PLURNK_MODEL_CHILD", "PLURNK_PROVIDERS_EFFORT", "PLURNK_SERVICE_PROPOSALS"]) {
+    for (const sessKey of ["PLURNK_MODEL", "PLURNK_MODEL_CHILD", "PLURNK_PERSONA", "PLURNK_PROVIDERS_EFFORT", "PLURNK_SERVICE_PROPOSALS"]) {
         assert.equal(ConfigPolicy.isSessionKey(sessKey), true, sessKey);
         assert.deepEqual(ConfigPolicy.checkEditable(sessKey, "session", env), { ok: true, secret: false });
     }
@@ -268,6 +268,12 @@ test("{§operator-config-precedence} validateValue enforces typed constraints at
 
     assert.equal(ConfigPolicy.validateValue("PLURNK_SERVICE_FILE_CREATE_SCOPE", "root"), "root");
     failsInvalid("PLURNK_SERVICE_FILE_CREATE_SCOPE", "everything");
+
+    assert.equal(ConfigPolicy.validateValue("PLURNK_PERSONA", ""), "");
+    assert.equal(ConfigPolicy.validateValue("PLURNK_PERSONA", "assistant"), "assistant");
+    assert.equal(ConfigPolicy.validateValue("PLURNK_PERSONA", "plurnk-help"), "plurnk-help");
+    failsInvalid("PLURNK_PERSONA", "Bad_Name");
+    failsInvalid("PLURNK_PERSONA", "with space");
 
     assert.equal(ConfigPolicy.validateValue("PLURNK_SERVICE_PROPOSALS", "accept"), "accept");
     failsInvalid("PLURNK_SERVICE_PROPOSALS", "auto");

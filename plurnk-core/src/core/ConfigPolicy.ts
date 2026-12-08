@@ -6,6 +6,7 @@
 import {
     EFFORTS,
     PROPOSAL_POLICIES,
+    SKILL_NAME,
     isClientConfigAllowlistWritable,
     isValidClientConfigSelector,
     matchesClientConfigAllowlist,
@@ -22,6 +23,7 @@ export type ConfigScope = "service" | "workspace" | "session";
 export type SessionConfigKey =
     | "PLURNK_MODEL"
     | "PLURNK_MODEL_CHILD"
+    | "PLURNK_PERSONA"
     | "PLURNK_PROVIDERS_EFFORT"
     | "PLURNK_SERVICE_PROPOSALS";
 
@@ -106,6 +108,7 @@ const WORKSPACE_KEYS = new Set<string>([
     "PLURNK_SERVICE_PROPOSALS",
     "PLURNK_MODEL",
     "PLURNK_MODEL_CHILD",
+    "PLURNK_PERSONA",
     "PLURNK_PROVIDERS_EFFORT",
 ]);
 
@@ -113,6 +116,7 @@ const WORKSPACE_KEYS = new Set<string>([
 const SESSION_KEYS = new Set<SessionConfigKey>([
     "PLURNK_MODEL",
     "PLURNK_MODEL_CHILD",
+    "PLURNK_PERSONA",
     "PLURNK_PROVIDERS_EFFORT",
     "PLURNK_SERVICE_PROPOSALS",
 ]);
@@ -191,6 +195,7 @@ const parseSessionKey = (key: string): SessionConfigKey | null => {
     switch (key) {
         case "PLURNK_MODEL":
         case "PLURNK_MODEL_CHILD":
+        case "PLURNK_PERSONA":
         case "PLURNK_PROVIDERS_EFFORT":
         case "PLURNK_SERVICE_PROPOSALS":
             return key;
@@ -486,6 +491,18 @@ export default class ConfigPolicy {
         }
         if (key === "PLURNK_SERVICE_PROPOSALS") {
             return ConfigPolicy.validateProposalPolicy(value);
+        }
+        if (key === "PLURNK_PERSONA") {
+            if (value.length === 0) return value;
+            if (!SKILL_NAME.test(value)) {
+                throw failConfig(
+                    400,
+                    "config-value-invalid",
+                    `${key} must be empty or a valid persona name (lowercase alphanumeric and single hyphens, 1..64 chars); got ${JSON.stringify(value)}.`,
+                    { key },
+                );
+            }
+            return value;
         }
         if (key === "PLURNK_PROVIDERS_EFFORT") {
             if (!(EFFORTS as readonly string[]).includes(value)) {

@@ -15,6 +15,7 @@ A Persona is a reusable operating identity (`name` and `description` frontmatter
 Environment definitions (`PLURNK_PERSONAS_<alias>`) override filesystem roots, and the `personas` tool or `edit` on `persona://` creates a workspace override above that:
 
 ```sh
+PLURNK_PERSONA=example-persona
 PLURNK_PERSONAS_example_file='{"source":"/srv/personas/example-file"}'
 PLURNK_PERSONAS_example_persona='{"description":"Concise persona summary.","body":"Standing instructions for sessions bound to this persona.","effort":"high"}'
 PLURNK_PERSONAS_ENABLED=1

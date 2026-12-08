@@ -79,6 +79,7 @@ export interface ConfigChangedEvent {
 export interface SessionConfigSnapshot {
     readonly modelSelector: string | null;
     readonly childSelector: string | null;
+    readonly persona: string | null;
     readonly explicitEffort: string | null;
     readonly proposalPolicy: ProposalPolicy | null;
 }
@@ -89,6 +90,8 @@ export interface SessionConfigDelegate {
     readonly unsetModel: (workspaceId: number, sessionId: number) => Promise<boolean>;
     readonly setChildModel: (workspaceId: number, sessionId: number, selector: string) => Promise<void>;
     readonly unsetChildModel: (workspaceId: number, sessionId: number) => Promise<boolean>;
+    readonly setPersona: (workspaceId: number, sessionId: number, persona: string) => Promise<void>;
+    readonly unsetPersona: (workspaceId: number, sessionId: number) => Promise<boolean>;
     readonly setEffort: (workspaceId: number, sessionId: number, effort: string) => Promise<void>;
     readonly unsetEffort: (workspaceId: number, sessionId: number) => Promise<boolean>;
     readonly setProposalPolicy: (workspaceId: number, sessionId: number, policy: ProposalPolicy) => Promise<void>;
@@ -576,6 +579,8 @@ export default class ConfigService {
                 return sessionState.modelSelector;
             case "PLURNK_MODEL_CHILD":
                 return sessionState.childSelector;
+            case "PLURNK_PERSONA":
+                return sessionState.persona;
             case "PLURNK_PROVIDERS_EFFORT":
                 return sessionState.explicitEffort;
             case "PLURNK_SERVICE_PROPOSALS":
@@ -670,6 +675,9 @@ export default class ConfigService {
             case "PLURNK_MODEL_CHILD":
                 await delegate.setChildModel(checkedWsId, checkedSessId, value);
                 break;
+            case "PLURNK_PERSONA":
+                await delegate.setPersona(checkedWsId, checkedSessId, value);
+                break;
             case "PLURNK_PROVIDERS_EFFORT":
                 await delegate.setEffort(checkedWsId, checkedSessId, value);
                 break;
@@ -707,6 +715,9 @@ export default class ConfigService {
                 break;
             case "PLURNK_MODEL_CHILD":
                 removed = await delegate.unsetChildModel(checkedWsId, checkedSessId);
+                break;
+            case "PLURNK_PERSONA":
+                removed = await delegate.unsetPersona(checkedWsId, checkedSessId);
                 break;
             case "PLURNK_PROVIDERS_EFFORT":
                 removed = await delegate.unsetEffort(checkedWsId, checkedSessId);

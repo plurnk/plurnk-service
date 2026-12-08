@@ -317,7 +317,20 @@ describe("@plurnk/plurnk-personas", () => {
             progress: () => {},
             retain: () => () => {},
         });
-        assert.equal(prepared.outcomes.get("professor")?.state, "active");
+        const bodyOf = (outcome: unknown): unknown => {
+            if (typeof outcome !== "object" || outcome === null || !("detail" in outcome)) return undefined;
+            const detail = (outcome as { detail?: unknown }).detail;
+            return typeof detail === "object" && detail !== null && "body" in detail ? detail.body : undefined;
+        };
+        const profOutcome = prepared.outcomes.get("professor");
+        const triageOutcome = prepared.outcomes.get("triage");
+        const mentorOutcome = prepared.outcomes.get("mentor");
+        assert.equal(profOutcome?.state, "active");
+        assert.equal(bodyOf(profOutcome), "Teach from invariants.");
+        assert.equal(triageOutcome?.state, "active");
+        assert.equal(bodyOf(triageOutcome), "Triage issues.");
+        assert.equal(mentorOutcome?.state, "active");
+        assert.equal(bodyOf(mentorOutcome), "Mentor engineers.");
         assert.equal(prepared.outcomes.get("missing-src")?.state, "unavailable");
 
         const undo = prepared.publish();

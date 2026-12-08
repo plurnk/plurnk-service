@@ -6,6 +6,7 @@ import SessionControlAddress from "./SessionControlAddress.ts";
 import Fork from "./fork.ts";
 import SessionOwners from "./SessionOwners.ts";
 import SessionCap from "./session-cap.ts";
+import WorkspaceConfig from "./WorkspaceConfig.ts";
 import type { PlurnkSchemeContext } from "./scheme-types.ts";
 import type { MessageOpener, SpawnGenerationOverride } from "./ChannelWrite.ts";
 import type { DispatchResult } from "./Dispatcher.ts";
@@ -162,6 +163,13 @@ export default class SessionControlHandler {
                         retryable: false,
                     },
                 );
+            }
+        } else if (statement.op === "work" && ctx.client !== undefined) {
+            // {§persona-discovery} {§operator-config-precedence}: client-originated `work` mints a root session
+            // and inherits PLURNK_PERSONA when enabled; model-spawned child `work` stays neutral.
+            const defaultPersona = (await WorkspaceConfig.readEffectiveKey(this.#db, ctx.workspaceId, "PLURNK_PERSONA"))?.trim() ?? "";
+            if (defaultPersona.length > 0 && defaultPersona !== "none") {
+                matchedPersona = (await this.#resolvePersona?.(ctx.workspaceId, defaultPersona)) ?? null;
             }
         }
 

@@ -29,6 +29,7 @@ import ConfigurationDiagnostics from "../../src/server/ConfigurationDiagnostics.
 import Daemon from "../../src/server/Daemon.ts";
 import { insertLoop, insertSession, insertTurn, openMigrated } from "./_db.ts";
 import { stdioEntry } from "./_mcp-config.ts";
+import { mcpMockTurn } from "./_mock.ts";
 import { namedModelSession } from "./_sessions.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -1011,7 +1012,7 @@ describe("service-tier-config-and-functionality", () => {
         const wsAlias = `ws-route-${crypto.randomUUID()}`;
         const sessAlias = `sess-route-${crypto.randomUUID()}`;
         const childAlias = `child-route-${crypto.randomUUID()}`;
-        const allowlistValue = "PLURNK_MODEL,PLURNK_MODEL_*,PLURNK_PROVIDERS_EFFORT,PLURNK_SERVICE_PROPOSALS,PLURNK_SERVICE_MAX_COMMANDS,credentials";
+        const allowlistValue = "PLURNK_MODEL,PLURNK_MODEL_*,PLURNK_PERSONA,PLURNK_PROVIDERS_EFFORT,PLURNK_SERVICE_PROPOSALS,PLURNK_SERVICE_MAX_COMMANDS,credentials";
 
         await withRestoredEnv({
             PLURNK_SERVICE_CLIENT_CONFIG: allowlistValue,
@@ -1061,6 +1062,7 @@ describe("service-tier-config-and-functionality", () => {
                     [
                         ["PLURNK_MODEL", "workspace", wsAlias, true],
                         ["PLURNK_MODEL_CHILD", "default", "", true],
+                        ["PLURNK_PERSONA", "default", "", true],
                         ["PLURNK_PROVIDERS_EFFORT", "host", "off", true],
                         ["PLURNK_SERVICE_PROPOSALS", "workspace", "reject", true],
                     ],
@@ -1628,6 +1630,150 @@ describe("service-tier-config-and-functionality", () => {
                     assert.equal(capturedAuth.length, 0, "required-auth cataloged route never sends host _API_KEY_FILE to service baseUrl");
                 } finally {
                     unsub();
+                    await daemon.stop();
+                    await db.close();
+                }
+            },
+        );
+    });
+
+    test("{§persona-discovery} {§operator-config-precedence} PLURNK_PERSONA cascades host -> service -> workspace -> session for root sessions, degrades cleanly when disabled, keeps child work neutral, and exposes detail.body", async (t) => {
+        const tmp = await mkdtemp(join(tmpdir(), "plurnk-default-persona-"));
+        t.after(() => rm(tmp, { recursive: true, force: true }));
+        const hostPaths = new HostPaths({
+            home: tmp,
+            env: {
+                XDG_CONFIG_HOME: join(tmp, "xdg"),
+                XDG_DATA_HOME: join(tmp, "data"),
+                XDG_STATE_HOME: join(tmp, "state"),
+            },
+        });
+        const hostPersonaFile = join(tmp, "host-guide.md");
+        await writeFile(
+            hostPersonaFile,
+            "---\nname: host-guide\ndescription: Host guide persona\neffort: adaptive\n---\nYou are the host guide persona.\n",
+        );
+
+        const personaAlias = `persona-mock-${crypto.randomUUID()}`;
+        await withRestoredEnv(
+            {
+                [`PLURNK_MODEL_${personaAlias}`]: "openai/persona-mock",
+                PLURNK_MODEL: personaAlias,
+                PLURNK_PROVIDERS_EFFORT: "off",
+                PLURNK_PERSONAS_ENABLED: "1",
+                PLURNK_PERSONAS_host_guide: JSON.stringify({ source: hostPersonaFile }),
+                PLURNK_PERSONA: "host-guide",
+                PLURNK_SERVICE_CLIENT_CONFIG: "PLURNK_PERSONA,PLURNK_MODEL,PLURNK_PROVIDERS_EFFORT",
+            },
+            async () => {
+                const provider = new Mock({
+                    contextWindow: 16_384,
+                    responses: [
+                        mcpMockTurn('await plurnk.work({ target: "session://child-worker", text: "Handle delegated subtask." });\nawait plurnk.fork({ target: "session://forked-root", text: "Branch from root." });\nawait plurnk.done({ text: "Root finished." });'),
+                        mcpMockTurn('await plurnk.done({ text: "Child finished." });'),
+                        mcpMockTurn('await plurnk.done({ text: "Fork finished." });'),
+                    ],
+                });
+                for (const effort of ["off", "adaptive"] as const) {
+                    ProviderInstantiate.registerInstance(provider, { alias: personaAlias, provider: "openai", model: "persona-mock" }, process.env, effort);
+                }
+                const db = await openMigrated();
+                const daemon = new Daemon({ db, hostPaths, provider });
+                await daemon.start();
+                try {
+                    const ws = await daemon.createWorkspace({ name: "persona-cascade-ws" });
+                    const wsCtx = { scope: "workspace" as const, workspaceId: ws.workspaceId };
+
+                    // 1. workspace.personas.list exposes detail.body for file-backed and inline personas alike.
+                    await daemon.invokeModuleAction("service.personas.add", {
+                        alias: "svc-helper",
+                        description: "Service helper persona",
+                        body: "You are the service helper persona.",
+                    }, { scope: "daemon" });
+                    await daemon.invokeModuleAction("workspace.personas.add", {
+                        alias: "ws-specialist",
+                        description: "Workspace specialist persona",
+                        body: "You are the workspace specialist persona.",
+                    }, wsCtx);
+
+                    const listed = await daemon.invokeModuleAction("workspace.personas.list", {}, wsCtx) as FunctionalityListResult;
+                    const detailBody = (alias: string): unknown => {
+                        const d = listed.definitions.find((entry) => entry.alias === alias)?.detail;
+                        return typeof d === "object" && d !== null && "body" in d ? d.body : undefined;
+                    };
+                    assert.equal(detailBody("host-guide"), "You are the host guide persona.");
+                    assert.equal(detailBody("ws-specialist"), "You are the workspace specialist persona.");
+
+                    // 2. Host PLURNK_PERSONA seeds new root sessions automatically (including persona effort default).
+                    const rootHost = await daemon.createSession({ workspaceId: ws.workspaceId, name: "root-host" });
+                    const rootHostRow = await daemon.readSession({ workspaceId: ws.workspaceId, identity: { id: rootHost.sessionId } });
+                    assert.equal(rootHostRow?.persona, "host-guide");
+                    const rootHostEffort = await daemon.readSessionEffort({ workspaceId: ws.workspaceId, sessionId: rootHost.sessionId });
+                    assert.equal(rootHostEffort.effort, "adaptive");
+
+                    // 3. Explicit persona: null opts out even when PLURNK_PERSONA is configured.
+                    const rootOptOut = await daemon.createSession({ workspaceId: ws.workspaceId, name: "root-opt-out", persona: null });
+                    const rootOptOutRow = await daemon.readSession({ workspaceId: ws.workspaceId, identity: { id: rootOptOut.sessionId } });
+                    assert.equal(rootOptOutRow?.persona, undefined);
+
+                    // 4. Explicit unknown persona still fails 404 persona-not-found.
+                    const badExplicit = await problemOf(() =>
+                        daemon.createSession({ workspaceId: ws.workspaceId, name: "root-bad", persona: "missing-persona" }),
+                    );
+                    assert.equal(badExplicit.status, 404);
+                    assert.equal(badExplicit.type, "https://problems.plurnk.xyz/daemon/persona/persona-not-found");
+
+                    // 5. Service-tier PLURNK_PERSONA overrides host default for new root sessions without mutating existing ones.
+                    await daemon.invokeModuleAction("service.config.set", { key: "PLURNK_PERSONA", value: "svc-helper" }, { scope: "daemon" });
+                    const rootSvc = await daemon.createSession({ workspaceId: ws.workspaceId, name: "root-svc" });
+                    assert.equal((await daemon.readSession({ workspaceId: ws.workspaceId, identity: { id: rootSvc.sessionId } }))?.persona, "svc-helper");
+                    assert.equal((await daemon.readSession({ workspaceId: ws.workspaceId, identity: { id: rootHost.sessionId } }))?.persona, "host-guide");
+
+                    // 6. Workspace-tier PLURNK_PERSONA overrides service default.
+                    await daemon.invokeModuleAction("workspace.config.set", { key: "PLURNK_PERSONA", value: "ws-specialist" }, wsCtx);
+                    const rootWs = await daemon.createSession({ workspaceId: ws.workspaceId, name: "root-ws" });
+                    assert.equal((await daemon.readSession({ workspaceId: ws.workspaceId, identity: { id: rootWs.sessionId } }))?.persona, "ws-specialist");
+
+                    // 7. Model-spawned child `work` stays neutral; `fork` copies donor's persona by value.
+                    const terminated = new Set<number>();
+                    let resolveSettled: (() => void) | null = null;
+                    const allSettled = new Promise<void>((res) => { resolveSettled = res; });
+                    const unsub = daemon.subscribeToEvents((wsId, event, data) => {
+                        if (wsId === ws.workspaceId && event === "loop/terminated" && typeof (data as { sessionId?: number }).sessionId === "number") {
+                            terminated.add((data as { sessionId: number }).sessionId);
+                            if (terminated.size >= 3) resolveSettled?.();
+                        }
+                    });
+                    t.after(unsub);
+                    await daemon.runLoop({ workspaceId: ws.workspaceId, sessionId: rootWs.sessionId, prompt: "Delegate and branch." });
+                    await allSettled;
+                    const childRow = await daemon.readSession({ workspaceId: ws.workspaceId, identity: { name: "child-worker" } });
+                    const forkRow = await daemon.readSession({ workspaceId: ws.workspaceId, identity: { name: "forked-root" } });
+                    assert.equal(childRow?.persona, undefined, "model-spawned child work stays neutral under PLURNK_PERSONA");
+                    assert.equal(forkRow?.persona, "ws-specialist", "fork copies donor persona by value");
+
+                    // 8. Session-ring config set/unset mutates sessions.persona cleanly.
+                    const sessCtx = { scope: "session" as const, workspaceId: ws.workspaceId, sessionId: rootOptOut.sessionId };
+                    const setSess = await daemon.invokeModuleAction("session.config.set", { key: "PLURNK_PERSONA", value: "svc-helper" }, sessCtx) as ConfigMutationResult;
+                    assert.equal(setSess.entry?.origin, "session");
+                    assert.equal(setSess.entry?.value, "svc-helper");
+                    assert.equal(setSess.entry?.shadows?.origin, "workspace");
+                    assert.equal(setSess.entry?.shadows?.value, "ws-specialist");
+                    const unsetSess = await daemon.invokeModuleAction("session.config.unset", { key: "PLURNK_PERSONA" }, sessCtx) as ConfigMutationResult;
+                    assert.equal(unsetSess.removed, true);
+                    assert.equal((await daemon.readSession({ workspaceId: ws.workspaceId, identity: { id: rootOptOut.sessionId } }))?.persona, undefined);
+
+                    // 9. Disabling the workspace default persona degrades new root sessions cleanly to null (never 404).
+                    await daemon.invokeModuleAction("workspace.personas.disable", { alias: "ws-specialist" }, wsCtx);
+                    const rootDisabled = await daemon.createSession({ workspaceId: ws.workspaceId, name: "root-disabled-default" });
+                    assert.equal((await daemon.readSession({ workspaceId: ws.workspaceId, identity: { id: rootDisabled.sessionId } }))?.persona, undefined);
+
+                    // 10. Workspace PLURNK_PERSONA="" explicitly clears inherited service/host default.
+                    await daemon.invokeModuleAction("workspace.personas.enable", { alias: "ws-specialist" }, wsCtx);
+                    await daemon.invokeModuleAction("workspace.config.set", { key: "PLURNK_PERSONA", value: "" }, wsCtx);
+                    const rootCleared = await daemon.createSession({ workspaceId: ws.workspaceId, name: "root-cleared-default" });
+                    assert.equal((await daemon.readSession({ workspaceId: ws.workspaceId, identity: { id: rootCleared.sessionId } }))?.persona, undefined);
+                } finally {
                     await daemon.stop();
                     await db.close();
                 }
