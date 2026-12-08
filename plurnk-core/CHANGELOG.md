@@ -1,5 +1,11 @@
 # @plurnk/plurnk-service
 
+## 12.3.0
+
+### Minor Changes
+
+- Surface unobserved passive-stream growth and pre-existing passive streams as initially visible `_plurnk` `READ` observations bounded by `PLURNK_SERVICE_PREVIEW_LINES` and `PLURNK_SERVICE_PREVIEW_CHARS` with `{§tokenomics}` arrival context-fit (#1708), bump `glob` to `^15.0.3` and `minimatch` to `^11.0.12` (#1709), and raise the optional `@plurnk/plurnk-web` floor to `^6.4.0` (#1705).
+
 ## 12.2.0
 
 ### Minor Changes
