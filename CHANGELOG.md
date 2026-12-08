@@ -8,6 +8,32 @@ Issue numbers (`#N`) reference our private development forge rather than public
 GitHub issues — our apologies for the opaque provenance; open public bug reports
 and questions on [GitHub issues](https://github.com/plurnk/plurnk-service/issues).
 
+## 12.1.0 — 2026-12-07
+
+Features:
+
+- core: default PLURNK_SERVICE_READ_MAX_TOKENS to 65536 and clarify 413 (#1696)
+- providers: probe compatible inputModalities and route multimodal chains (#1692)
+- release: add OCI container, signed SHA256SUMS, and workspace LICENSE policy (#1693)
+
+Fixes:
+
+- core: enforce monotonic entity IDs across deletes and reclaim boot WAL (#1698)
+- core: drop fork INIT trigger in 037 and gate booted release upgrades (#1695)
+- core: scope media summary projection to native media reads (#1696)
+- providers: normalize compound OpenRouter stop reasons in stream-forensics (#1694)
+- acp: preserve 403 update-disabled Problem in service.update (#1691)
+
+Performance:
+
+- core: unify content store and deduplicate session storage (#1695)
+- core: project media summaries on range 1,-1 and bound stream reads (#1696)
+
+Documentation:
+
+- teaching: establish MODEL_DOC_STYLE.md, doc-policy lint, and corpus overhaul (#1701)
+- changelog: record v12.0.0 release and bump web optional floor (#1689)
+
 ## 12.0.0 — 2026-12-07
 
 Features:
