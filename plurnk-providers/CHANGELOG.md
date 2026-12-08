@@ -1,5 +1,11 @@
 # @plurnk/plurnk-providers
 
+## 7.4.0
+
+### Minor Changes
+
+- Probe compatible-endpoint `inputModalities` during heterogeneous multimodal route-chain failover (`#1692`), normalize compound OpenRouter `stopReason` strings in `stream-forensics` (`#1694`), overhaul model-facing `docs/models.md` under `MODEL_DOC_STYLE.md` (`#1701`), and align package `LICENSE` (`#1693`).
+
 ## 7.3.0
 
 ### Minor Changes

@@ -1,5 +1,11 @@
 # @plurnk/plurnk-acp
 
+## 5.4.1
+
+### Patch Changes
+
+- Preserve `403 update-disabled` `ProblemDetails` in `service.update` (`#1691`) and upgrade `@agentclientprotocol/sdk` to `^2.13.0` (`#1702`).
+
 ## 5.4.0
 
 ### Minor Changes

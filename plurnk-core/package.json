@@ -1,6 +1,6 @@
 {
     "name": "@plurnk/plurnk-service",
-    "version": "12.0.0",
+    "version": "12.1.0",
     "description": "Plurnk agent runtime — the server / engine / core. Implements the @plurnk/plurnk-contracts contract.",
     "keywords": [
         "plurnk",
@@ -81,14 +81,14 @@
     },
     "dependencies": {
         "@opentelemetry/api": "^1.10.0",
-        "@plurnk/plurnk-acp": "5.4.0",
+        "@plurnk/plurnk-acp": "5.4.1",
         "@plurnk/plurnk-agent-skills": "2.1.2",
         "@plurnk/plurnk-auth": "2.2.2",
-        "@plurnk/plurnk-contracts": "12.3.0",
+        "@plurnk/plurnk-contracts": "12.3.1",
         "@plurnk/plurnk-digest": "4.0.4",
         "@plurnk/plurnk-execs": "5.0.2",
-        "@plurnk/plurnk-mcp": "5.6.0",
-        "@plurnk/plurnk-meta": "4.3.1",
+        "@plurnk/plurnk-mcp": "5.6.1",
+        "@plurnk/plurnk-meta": "4.3.2",
         "@plurnk/plurnk-mimetypes": "3.2.2",
         "@plurnk/plurnk-mimetypes-application-json": "2.0.4",
         "@plurnk/plurnk-mimetypes-text-diff": "2.0.4",
@@ -97,18 +97,18 @@
         "@plurnk/plurnk-models": "4.2.1",
         "@plurnk/plurnk-modules": "5.3.0",
         "@plurnk/plurnk-parser": "6.2.1",
-        "@plurnk/plurnk-personas": "1.2.3",
-        "@plurnk/plurnk-providers": "7.3.0",
-        "@plurnk/plurnk-schedule": "4.2.0",
+        "@plurnk/plurnk-personas": "1.2.4",
+        "@plurnk/plurnk-providers": "7.4.0",
+        "@plurnk/plurnk-schedule": "4.2.1",
         "@plurnk/plurnk-schemes": "4.0.2",
-        "@plurnk/plurnk-skills": "3.3.3",
+        "@plurnk/plurnk-skills": "3.3.4",
         "@possumtech/sqlrite": "^7.0.0",
         "diff": "^9.0.0",
         "glob": "^15.0.2",
         "minimatch": "^11.0.11"
     },
     "optionalDependencies": {
-        "@plurnk/plurnk-execs-common": "3.0.9",
+        "@plurnk/plurnk-execs-common": "3.0.10",
         "@plurnk/plurnk-mimetypes-application-ipynb": "2.0.5",
         "@plurnk/plurnk-mimetypes-application-jsonl": "2.0.4",
         "@plurnk/plurnk-mimetypes-application-pdf": "2.0.5",
@@ -146,8 +146,8 @@
         "@plurnk/plurnk-mimetypes-text-html": "2.0.10",
         "@plurnk/plurnk-mimetypes-text-ini": "2.0.5",
         "@plurnk/plurnk-otel": "1.0.5",
-        "@plurnk/plurnk-schemes-http": "3.2.1",
-        "@plurnk/plurnk-web": "^6.3.0"
+        "@plurnk/plurnk-schemes-http": "3.2.2",
+        "@plurnk/plurnk-web": "^6.3.1"
     },
     "devDependencies": {
         "@modelcontextprotocol/server": "2.4.0",
