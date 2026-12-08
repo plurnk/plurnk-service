@@ -96,7 +96,7 @@
         "@plurnk/plurnk-spec-check": "^0.3.0",
         "@possumtech/sqlrite": "^7.0.0",
         "@types/node": "^26.6.11",
-        "dependency-cruiser": "18.9.0",
+        "dependency-cruiser": "18.9.1",
         "jscpd": "5.4.3",
         "knip": "6.53.0",
         "markdownlint-cli2": "^0.24.2",
