@@ -1,5 +1,20 @@
 {
     "waivers": {
+        "@modelcontextprotocol/client": {
+            "reason": "owner-blessed temporary waiver: @modelcontextprotocol/{client,server}@2.5.0 depend on unpublished @modelcontextprotocol/core@2.5.0 (E404); stay on 2.4.0 until upstream settles 2.5.0",
+            "issue": "https://repo.possumtech.com/plurnk/plurnk-service/issues/1707",
+            "lane": "mcp"
+        },
+        "@modelcontextprotocol/core": {
+            "reason": "owner-blessed temporary waiver: paired with @modelcontextprotocol/{client,server}@2.5.0 temporary waiver while upstream settles 2.5.0",
+            "issue": "https://repo.possumtech.com/plurnk/plurnk-service/issues/1707",
+            "lane": "mcp"
+        },
+        "@modelcontextprotocol/server": {
+            "reason": "owner-blessed temporary waiver: @modelcontextprotocol/{client,server}@2.5.0 depend on unpublished @modelcontextprotocol/core@2.5.0 (E404); stay on 2.4.0 until upstream settles 2.5.0",
+            "issue": "https://repo.possumtech.com/plurnk/plurnk-service/issues/1707",
+            "lane": "mcp"
+        },
         "@modelcontextprotocol/conformance": {
             "reason": "npm's stable latest tag is the legacy 0.1 line; 0.2.0-alpha.12 is the exact current 2026-07-28 conformance referee",
             "issue": "https://repo.possumtech.com/plurnk/plurnk-service/issues/253",
@@ -13,10 +28,7 @@
     },
     "ownerVeto": [
         "@agentclientprotocol/sdk",
-        "@earendil-works/pi-ai",
-        "@modelcontextprotocol/client",
-        "@modelcontextprotocol/core",
-        "@modelcontextprotocol/server"
+        "@earendil-works/pi-ai"
     ],
     "watchedFamilies": [
         "@agentclientprotocol/",
