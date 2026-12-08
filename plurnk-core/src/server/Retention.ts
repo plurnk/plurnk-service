@@ -144,7 +144,7 @@ export default class Retention {
     // unified packet-section items) immediately after session/workspace deletion, return freed pages
     // via incremental_vacuum, and truncate WAL without expiring live turns' retention windows.
     async collectAndReclaim(
-        options: { readonly forceVacuum?: boolean; readonly waitForIdle?: boolean; readonly onCollected?: () => void } = {},
+        options: { readonly forceVacuum?: boolean; readonly pressure?: boolean; readonly waitForIdle?: boolean; readonly onCollected?: () => void } = {},
     ): Promise<{ collectedItems: number; collectedDerivations: number; collectedContents: number; reclaimedPages: number }> {
         const collectFn = options.waitForIdle === true ? ContentUse.collectWhenIdle : ContentUse.collect;
         const collected = await collectFn(this.#db, async () => {
@@ -154,8 +154,11 @@ export default class Retention {
             return { derivations: derivations.changes, contents: contents.changes + native.changes };
         });
         if (collected !== null) options.onCollected?.();
-        if ((collected?.derivations ?? 0) > 0 || options.forceVacuum === true) {
+        const collectedDerivations = collected?.derivations ?? 0;
+        if (options.forceVacuum === true || (options.pressure === true && collectedDerivations > 0)) {
             await this.#db.retention_optimize_fts.run({});
+        } else if (collectedDerivations > 0) {
+            await this.#db.retention_merge_fts.run({});
         }
         const reclaimedPages = await this.#reclaim(options.forceVacuum === true);
         // `.run`, not `.all`: `.all` is served by a read-only reader, and a checkpoint there is an I/O error.
@@ -163,7 +166,7 @@ export default class Retention {
         await this.#db.maintenance_shrink_memory.run({});
         return {
             collectedItems: 0,
-            collectedDerivations: collected?.derivations ?? 0,
+            collectedDerivations,
             collectedContents: collected?.contents ?? 0,
             reclaimedPages,
         };

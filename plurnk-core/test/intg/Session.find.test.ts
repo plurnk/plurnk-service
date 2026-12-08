@@ -148,7 +148,7 @@ test("{§find} a single-star path glob lists one level with actionable recursive
         const src = resources(root).find(([item]) => item.path === "workspace:///src/**");
         assert.ok(src !== undefined && "items" in src[0], "the directory is a one-element scope group, not a fake entry");
         assert.equal(src[0].items, 3, "the summary counts every descendant recursively, including dot entries");
-        assert.ok(src[0].weight > 0, "the summary reports the recursive subtree's READ weight");
+        assert.ok((src[0].weight ?? 0) > 0, "the summary reports the recursive subtree's READ weight");
         assert.equal(root.matchingPathCount, 2, "folder summaries never become matching resource paths");
 
         const drilled = await session.find(findStmt(url("src/*")), ctx);
