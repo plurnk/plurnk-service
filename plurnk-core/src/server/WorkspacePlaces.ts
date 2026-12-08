@@ -35,6 +35,7 @@ import Results from "../core/results.ts";
 import RuntimeSession from "../core/RuntimeSession.ts";
 import { SessionNameConflictError } from "../core/SessionName.ts";
 import SessionOwners from "../core/SessionOwners.ts";
+import WorkspaceConfig from "../core/WorkspaceConfig.ts";
 import { observed } from "../observe/spans.ts";
 import ClientInput from "./client-input.ts";
 import type { NotifyTarget } from "./Daemon.ts";
@@ -711,6 +712,13 @@ export default class WorkspacePlaces {
                         { workspaceId, persona: personaName, retryable: false },
                     );
                 }
+            }
+        } else if (args.persona === undefined && parentSessionId === undefined) {
+            // {§persona-discovery} {§operator-config-precedence}: seed root sessions from PLURNK_PERSONA when enabled;
+            // explicit `persona: null` opts out, and a disabled/removed default degrades cleanly to null.
+            const defaultPersona = (await WorkspaceConfig.readEffectiveKey(this.#db, workspaceId, "PLURNK_PERSONA"))?.trim() ?? "";
+            if (defaultPersona.length > 0 && defaultPersona !== "none") {
+                matchedPersona = (await this.#resolvePersona?.(workspaceId, defaultPersona)) ?? null;
             }
         }
         let session;

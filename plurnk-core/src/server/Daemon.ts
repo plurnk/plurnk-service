@@ -547,13 +547,15 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
             bridge: configBridge ?? null,
             sessionDelegate: {
                 read: async (workspaceId, sessionId) => {
-                    const [modelState, proposalState] = await Promise.all([
+                    const [modelState, proposalState, session] = await Promise.all([
                         this.#sessionModels.readSessionConfigOverrides({ workspaceId, sessionId }),
                         readSessionPolicy(this.#db, this.#sessionModels, workspaceId, sessionId),
+                        this.#places.readSession({ workspaceId, identity: { id: sessionId } }),
                     ]);
                     return {
                         modelSelector: modelState.modelSelector,
                         childSelector: modelState.childSelector,
+                        persona: session?.persona ?? null,
                         explicitEffort: modelState.explicitEffort,
                         proposalPolicy: proposalState.policy,
                     };
@@ -570,6 +572,19 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
                     const before = await this.#sessionModels.readSessionConfigOverrides({ workspaceId, sessionId });
                     if (before.childSelector === null) return false;
                     await this.setSessionChildModel({ workspaceId, sessionId, selector: null });
+                    return true;
+                },
+                setPersona: async (workspaceId, sessionId, persona) => {
+                    await this.setSessionPersona({
+                        workspaceId,
+                        sessionId,
+                        persona: persona.length === 0 || persona === "none" ? null : persona,
+                    });
+                },
+                unsetPersona: async (workspaceId, sessionId) => {
+                    const before = await this.#places.readSession({ workspaceId, identity: { id: sessionId } });
+                    if (before?.persona === undefined) return false;
+                    await this.setSessionPersona({ workspaceId, sessionId, persona: null });
                     return true;
                 },
                 setEffort: async (workspaceId, sessionId, effort) => {

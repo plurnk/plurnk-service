@@ -945,6 +945,7 @@ export default class PersonasFunctionality implements FunctionalityAdapter<never
                     state: "active",
                     detail: {
                         description: loaded.projection.description,
+                        body: loaded.projection.body,
                         ...(loaded.projection.model === undefined ? {} : { model: loaded.projection.model }),
                         ...(loaded.projection.effort === undefined ? {} : { effort: loaded.projection.effort }),
                     },
