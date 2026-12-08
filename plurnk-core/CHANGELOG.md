@@ -1,5 +1,23 @@
 # @plurnk/plurnk-service
 
+## 12.2.0
+
+### Minor Changes
+
+- d4ebe0a: Add `PLURNK_PERSONA` cascade default selector for new root sessions
+  (`host -> service -> workspace -> session`) and include resolved `detail.body`
+  on active workspace `personas` list projections (#1703).
+
+### Patch Changes
+
+- Updated dependencies [d4ebe0a]
+- Updated dependencies
+  - @plurnk/plurnk-personas@1.3.0
+  - @plurnk/plurnk-acp@5.4.2
+  - @plurnk/plurnk-auth@2.2.3
+  - @plurnk/plurnk-mimetypes-text-markdown@2.0.11
+  - @plurnk/plurnk-models@4.2.2
+
 ## 12.1.0
 
 ### Minor Changes
