@@ -1100,7 +1100,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         return this.#places.deleteWorkspace(args);
     }
 
-    storageStatus(args?: { readonly workspaceId?: number; readonly refresh?: boolean; readonly readOnly?: boolean }): Promise<ServiceStorageStatus> {
+    storageStatus(args?: { readonly workspaceId?: number; readonly callerSessionId?: number; readonly refresh?: boolean; readonly readOnly?: boolean }): Promise<ServiceStorageStatus> {
         if (args?.readOnly !== true) {
             this.#syncEnvironment();
         }
@@ -1109,6 +1109,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
             : ClientInput.assertId("service.storage.status", "workspaceId", args.workspaceId);
         return this.#storageAccounting.status({
             ...(workspaceId === undefined ? {} : { workspaceId }),
+            ...(args?.callerSessionId === undefined ? {} : { callerSessionId: args.callerSessionId }),
             ...(args?.refresh === undefined ? {} : { refresh: args.refresh }),
             ...(args?.readOnly === undefined ? {} : { readOnly: args.readOnly }),
         });

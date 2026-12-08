@@ -560,6 +560,24 @@ FROM sessions s
 WHERE s.workspace_id = $workspace_id AND s.origin = 'model'
 ORDER BY exclusive_bytes DESC, total_bytes DESC, s.id ASC;
 
+-- PREP: storage_session_descendants
+-- {§storage-quota} Strict descendant model session IDs (`work` children, `fork` children, and deeper
+-- descendants) rooted under `$session_id` within `$workspace_id`, excluding `$session_id` itself.
+WITH RECURSIVE descendants(id) AS (
+    SELECT id
+    FROM sessions
+    WHERE workspace_id = $workspace_id
+      AND parent_session_id = $session_id
+      AND origin = 'model'
+    UNION
+    SELECT child.id
+    FROM sessions child
+    JOIN descendants d ON child.parent_session_id = d.id
+    WHERE child.workspace_id = $workspace_id
+      AND child.origin = 'model'
+)
+SELECT id FROM descendants;
+
 -- PREP: storage_delete_workspace_file_entries
 -- {§storage-quota} Remove file entries for an exact path or literal folder subtree deleted via plurnk.storage remove_path.
 DELETE FROM entries

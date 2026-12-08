@@ -595,6 +595,7 @@ export default class StorageAccounting {
 
     async #measure(options: {
         readonly workspaceId?: number;
+        readonly callerSessionId?: number;
         readonly refresh?: boolean;
         readonly env?: NodeJS.ProcessEnv;
     } = {}): Promise<MeasuredStorage> {
@@ -790,7 +791,16 @@ export default class StorageAccounting {
                     updatedAt: entry.updatedAt,
                 });
             }
+            let descendantSessionIds: ReadonlySet<number> | null = null;
+            if (options.callerSessionId !== undefined) {
+                const descendantRows = await this.#db.storage_session_descendants.all<{ id: number }>({
+                    workspace_id: workspaceDetail.id,
+                    session_id: options.callerSessionId,
+                });
+                descendantSessionIds = new Set(descendantRows.map((row) => row.id));
+            }
             for (const sess of activeSessions) {
+                if (descendantSessionIds !== null && (sess.active || !descendantSessionIds.has(sess.id))) continue;
                 const sessionBytes = sess.exclusiveBytes > 0 ? sess.exclusiveBytes : sess.totalBytes;
                 if (sessionBytes <= 0) continue;
                 candidates.push({
@@ -985,6 +995,7 @@ export default class StorageAccounting {
 
     async status(options: {
         readonly workspaceId?: number;
+        readonly callerSessionId?: number;
         readonly refresh?: boolean;
         readonly autoReclaimOnPressure?: boolean;
         readonly readOnly?: boolean;

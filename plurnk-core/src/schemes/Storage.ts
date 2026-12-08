@@ -77,17 +77,30 @@ export default class StorageScheme extends CoreSchemeAdapterBase implements Core
 
     async #loadStatus(ctx: CoreSchemeCallContext): Promise<ServiceStorageStatus> {
         const core = this.coreContext(ctx);
+        const callerSessionId = core.writer === "model" ? core.sessionId : undefined;
         const bound = this.storageStatusReader();
         if (bound !== undefined) {
             // {§storage-quota}: storage:/// is a pure read-only zero-DB-write inspection surface.
-            return bound({ workspaceId: core.workspaceId, refresh: true, autoReclaimOnPressure: false, readOnly: true });
+            return bound({
+                workspaceId: core.workspaceId,
+                ...(callerSessionId === undefined ? {} : { callerSessionId }),
+                refresh: true,
+                autoReclaimOnPressure: false,
+                readOnly: true,
+            });
         }
         const fallback = new StorageAccounting({
             db: core.db,
             hostPaths: core.hostPaths ?? new HostPaths(),
             retention: () => null,
         });
-        return fallback.status({ workspaceId: core.workspaceId, refresh: true, autoReclaimOnPressure: false, readOnly: true });
+        return fallback.status({
+            workspaceId: core.workspaceId,
+            ...(callerSessionId === undefined ? {} : { callerSessionId }),
+            refresh: true,
+            autoReclaimOnPressure: false,
+            readOnly: true,
+        });
     }
 
     static #sanitizeForWorkspace(status: ServiceStorageStatus, workspaceId: number): ServiceStorageStatus {
