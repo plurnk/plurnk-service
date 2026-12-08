@@ -40,12 +40,15 @@ export default class TurnMaterialization {
 
     async materializeEnvironmentDeltas(args: {
         workspaceId: number; sessionId: number; loopId: number; turnId: number; fromSequence: number;
+        // {§tokenomics} — unasked passive-stream observations land whole when they fit, else born-folded with `attrs.unfit`.
+        fit?: ContextFit;
     }): Promise<number[]> {
-        const { workspaceId, sessionId, loopId, turnId, fromSequence } = args;
+        const { workspaceId, sessionId, loopId, turnId, fromSequence, fit } = args;
         const rows = await this.#db.engine_pull_ambient_events.all<{
             cursor: number;
             boundary: number;
             event_id: number | null;
+            source_record_id: number | null;
             producer_session_id: number | null;
             producer_session_name: string | null;
             kind: "activity" | "loop_termination" | "reply" | null;
@@ -75,10 +78,68 @@ export default class TurnMaterialization {
         const window = rows[0];
         if (window === undefined) throw new Error(`ambient pull: session ${sessionId} has no observation window`);
 
+        // {§stream} {§env-delta} — discover pre-existing passive streams (`ae.id <= cursor`) not yet
+        // observed by this session and not already superseded by a newer event in `(cursor, boundary]`.
+        const baselineRows: typeof rows = window.cursor > 0
+            ? (await this.#db.passive_stream_unobserved_baseline.all<{
+                event_id: number;
+                source_record_id: number;
+                producer_session_id: number;
+                producer_session_name: string | null;
+                source: string | null;
+                at: string;
+                scheme: string | null;
+                hostname: string | null;
+                pathname: string | null;
+                fragment: string | null;
+                rx: string;
+                attrs: string;
+            }>({
+                workspace_id: workspaceId,
+                session_id: sessionId,
+                cursor: window.cursor,
+                boundary: window.boundary,
+            })).map((b) => ({
+                cursor: window.cursor,
+                boundary: window.boundary,
+                event_id: b.event_id,
+                source_record_id: b.source_record_id,
+                producer_session_id: b.producer_session_id,
+                producer_session_name: b.producer_session_name,
+                kind: "activity",
+                source: b.source,
+                at: b.at,
+                op: "edit",
+                signal: null,
+                scheme: b.scheme,
+                username: null,
+                password: null,
+                hostname: b.hostname,
+                port: null,
+                pathname: b.pathname,
+                query: null,
+                fragment: b.fragment,
+                line_marker: null,
+                tx: "",
+                mimetype_tx: "text/plain",
+                rx: b.rx,
+                mimetype_rx: "application/json",
+                state: "resolved",
+                outcome: null,
+                attrs: b.attrs,
+                status_rx: 200,
+                terminated_by: null,
+            }))
+            : [];
+
         // {§env-delta} Coalesce multiple passive-stream epochs for the same channel within `(cursor, boundary]`
-        // into one metadata delta carrying `first.before -> latest.after` and anchored to the latest `event_id`.
-        const coalescedRows: typeof rows = [];
+        // into one delta carrying `first.before -> latest.after` and anchored to the latest `event_id`.
+        const coalescedRows: typeof rows = [...baselineRows];
         const passiveIndexByKey = new Map<string, number>();
+        for (const [idx, b] of baselineRows.entries()) {
+            const key = `${b.scheme ?? ""}:${b.hostname ?? ""}:${b.pathname ?? ""}:${b.fragment ?? ""}`;
+            passiveIndexByKey.set(key, idx);
+        }
         for (const row of rows) {
             if (row.event_id === null || row.attrs === null) {
                 coalescedRows.push(row);
@@ -149,9 +210,15 @@ export default class TurnMaterialization {
 
         const entryIds: number[] = [];
         for (const r of coalescedRows) {
-            if (r.event_id === null || r.producer_session_id === null || r.producer_session_name === null || r.kind === null
+            if (r.event_id === null || r.producer_session_id === null || r.kind === null
                 || r.at === null || r.op === null || r.tx === null || r.mimetype_tx === null
                 || r.rx === null || r.mimetype_rx === null || r.status_rx === null || r.state === null) continue;
+            const parsedAttrs = JSON.parse(r.attrs ?? "{}") as unknown;
+            if (!isRecord(parsedAttrs)) {
+                throw new TypeError(`ambient event ${r.event_id} attrs must be an object`);
+            }
+            const isPassiveStream = parsedAttrs.kind === "passive_stream";
+            if (!isPassiveStream && r.producer_session_name === null) continue;
             const termination = r.kind === "loop_termination";
             const terminal = termination
                 // {§db-migrations}: the ambient event's CHECK holds a termination's body as a JSON object with its status.
@@ -160,13 +227,157 @@ export default class TurnMaterialization {
             if (terminal !== null && terminal.status !== r.status_rx) {
                 throw new Error(`ambient loop-termination event ${r.event_id} status ${r.status_rx} does not match its terminal result status ${terminal.status}`);
             }
-            const parsedAttrs = JSON.parse(r.attrs ?? "{}") as unknown;
-            if (!isRecord(parsedAttrs)) {
-                throw new TypeError(`ambient event ${r.event_id} attrs must be an object`);
-            }
-            const isPassiveStream = parsedAttrs.kind === "passive_stream";
             // {§emission-history}: a producer's content ordinal belongs to the producer's emission, never the observer's turn.
             const { emissionIndex: _producerEmissionIndex, ...inherited } = parsedAttrs;
+            const effectiveSource = isPassiveStream && typeof r.source === "string" && r.source.length > 0
+                ? r.source
+                : SessionControlAddress.render(r.producer_session_name!);
+
+            if (isPassiveStream) {
+                const entryId = r.source_record_id;
+                if (entryId === null) continue;
+                const ch = await this.#db.passive_stream_channel_for_delta.get<{
+                    default_channel: string;
+                    channel: string;
+                    segmented: 0 | 1;
+                    first_line: number;
+                    lines: number;
+                    retained_bytes: number;
+                    mimetype: string;
+                    state: string;
+                }>({
+                    workspace_id: workspaceId,
+                    entry_id: entryId,
+                    fragment: r.fragment,
+                });
+                if (ch === undefined || ch.segmented !== 1) continue;
+                const parsedRx = JSON.parse(r.rx) as unknown;
+                const receipt = isRecord(parsedRx) && isRecord(parsedRx.receipt) ? parsedRx.receipt : null;
+                const receiptBefore = typeof receipt?.before === "number" ? receipt.before : 0;
+                const receiptAfter = typeof receipt?.after === "number" ? receipt.after : undefined;
+                const wasReplace = isRecord(receipt?.effect)
+                    && (receipt.effect.requested === "1,-1" || (receiptAfter !== undefined && receiptAfter < receiptBefore));
+
+                const priorRow = await this.#db.passive_stream_last_observed_line.get<{ stream_line: number | null }>({
+                    session_id: sessionId,
+                    entry_id: entryId,
+                    channel: ch.channel,
+                });
+                const priorStreamLine = typeof priorRow?.stream_line === "number" && priorRow.stream_line > 0
+                    ? priorRow.stream_line
+                    : 0;
+                const currentTotal = ChannelSegments.monotonicExtent(ch.first_line, ch.lines);
+                const targetAfter = receiptAfter !== undefined ? Math.min(currentTotal, receiptAfter) : currentTotal;
+                if (!wasReplace && (targetAfter <= priorStreamLine || targetAfter === 0)) continue;
+
+                const visibleFragment = ch.channel === ch.default_channel ? null : ch.channel;
+                const page = await ChannelSegments.readSlice(this.#db, {
+                    entryId,
+                    channel: ch.channel,
+                    firstLine: ch.first_line,
+                    lines: ch.lines,
+                    mimetype: ch.mimetype,
+                    lineMarker: null,
+                    previewDirection: "tail",
+                    ...(wasReplace || priorStreamLine === 0 ? {} : { minLine: priorStreamLine + 1 }),
+                    ...(targetAfter < currentTotal ? { maxLine: targetAfter } : {}),
+                });
+                const whole = Results.assert({
+                    status: page.status === 204 ? 204 : 200,
+                    content: page.content ?? "",
+                    mimetype: page.mimetype,
+                    ...(page.startLine === undefined || page.startLine === null ? {} : { startLine: page.startLine }),
+                    ...(page.range === undefined ? {} : { range: page.range }),
+                    ...(page.range !== undefined || page.region === undefined ? {} : { region: page.region }),
+                });
+                const wholeRx = JSON.stringify(whole);
+                const sequence = fromSequence + entryIds.length;
+                const baseAttrs: Record<string, unknown> = {
+                    ...inherited,
+                    kind: "passive_stream",
+                    entryId,
+                    channel: ch.channel,
+                    streamLine: targetAfter,
+                };
+                const unfit = await this.#unfit(workspaceId, loopId, turnId, fit, whole.content, (seqs) => ({
+                    id: null,
+                    loop_seq: seqs.loop_seq,
+                    turn_seq: seqs.turn_seq,
+                    sequence,
+                    origin: "_plurnk",
+                    op: "read",
+                    signal: null,
+                    scheme: r.scheme,
+                    username: r.username,
+                    password: r.password,
+                    hostname: r.hostname,
+                    port: r.port,
+                    pathname: r.pathname,
+                    query: r.query,
+                    fragment: visibleFragment,
+                    status_rx: whole.status,
+                    rx: wholeRx,
+                    mimetype_rx: "application/json",
+                    tx: "",
+                    mimetype_tx: "text/plain",
+                    initial_folded: LogVisibility.serialize(LogVisibility.OPEN),
+                    folded: LogVisibility.serialize(LogVisibility.OPEN),
+                    source: effectiveSource,
+                    attrs: JSON.stringify(baseAttrs),
+                    producer: "_plurnk",
+                }));
+                const passiveAttrsObject = unfit === null
+                    ? baseAttrs
+                    : { ...baseAttrs, unfit: { lines: unfit.facts.lines, tokens: unfit.tokens } };
+                const passiveAttrs = JSON.stringify(passiveAttrsObject);
+                const inserted = await this.#db.engine_insert_ambient_delta.get<{ id: number }>({
+                    session_id: sessionId,
+                    loop_id: loopId,
+                    turn_id: turnId,
+                    sequence,
+                    at: r.at,
+                    event_id: r.event_id,
+                    source: effectiveSource,
+                    op: "read",
+                    signal: null,
+                    scheme: r.scheme,
+                    username: r.username,
+                    password: r.password,
+                    hostname: r.hostname,
+                    port: r.port,
+                    pathname: r.pathname,
+                    query: r.query,
+                    fragment: visibleFragment,
+                    line_marker: null,
+                    tx: "",
+                    mimetype_tx: "text/plain",
+                    rx: wholeRx,
+                    mimetype_rx: "application/json",
+                    status: whole.status,
+                    weight: LogBody.weight({
+                        op: "read",
+                        attrs: passiveAttrsObject,
+                        tx: "",
+                        rx: wholeRx,
+                        mimetypeTx: "text/plain",
+                        mimetypeRx: "application/json",
+                    }, this.#weighContent),
+                    state: "resolved",
+                    outcome: null,
+                    folded: LogVisibility.serialize(unfit === null ? LogVisibility.OPEN : LogVisibility.FOLDED),
+                    attrs: passiveAttrs,
+                });
+                const materialized = inserted ?? await this.#db.engine_ambient_delta_id.get<{ id: number }>({
+                    session_id: sessionId,
+                    event_id: r.event_id,
+                });
+                if (materialized === undefined) {
+                    throw new Error(`ambient event ${r.event_id} has no observer log row after materialization`);
+                }
+                if (inserted !== undefined) entryIds.push(inserted.id);
+                continue;
+            }
+
             let attrs = JSON.stringify(inherited);
             let rx = r.rx;
             if (terminal !== null) {
@@ -189,9 +400,6 @@ export default class TurnMaterialization {
                     representation: TerminalResult.representation(outcome?.result ?? terminal, resource, r.terminated_by),
                 }));
             }
-            const effectiveSource = isPassiveStream && typeof r.source === "string" && r.source.length > 0
-                ? r.source
-                : SessionControlAddress.render(r.producer_session_name);
             const inserted = await this.#db.engine_insert_ambient_delta.get<{ id: number }>({
                 session_id: sessionId, loop_id: loopId, turn_id: turnId, sequence: fromSequence + entryIds.length,
                 at: r.at,

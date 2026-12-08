@@ -702,7 +702,7 @@ export default class TurnRunner {
         // {§env-delta} — materialize ambient observations before packet
         // composition and reserve their action indices. {§exec-stream} owns the
         // distinct byte-cursor path for this session's streams.
-        const ambientEntries = await this.#materialization.materializeEnvironmentDeltas({ workspaceId, sessionId, loopId, turnId, fromSequence: nextActionIndex });
+        const ambientEntries = await this.#materialization.materializeEnvironmentDeltas({ workspaceId, sessionId, loopId, turnId, fromSequence: nextActionIndex, fit });
         nextActionIndex += ambientEntries.length;
         const streamEntries = await this.#materialization.materializeStreamDeltas({ workspaceId, sessionId, loopId, turnId, fromSequence: nextActionIndex, fit });
         nextActionIndex += streamEntries.length;
