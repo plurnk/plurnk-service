@@ -47,27 +47,27 @@ type CatalogEntryState = {
     channels: CatalogChannel[];
 };
 
-// {§find} — prose is clipped so a row stays one line of orientation; a runtime
-// invocation witness or server tool-menu summary (`mcp:///<server>.md` / `Tools: ...`) is shown whole.
-const catalogAside = (value: string | null, scheme: string, pathname: string): string | undefined => {
-    if (value === null) return undefined;
-    if (
-        value.startsWith("await ")
-        || value.startsWith("plurnk.")
-        || value.startsWith("mcp.")
-        || (scheme === "mcp" && pathname.endsWith(".md") && !pathname.slice(1).includes("/"))
-        || /(?:^| )Tools: [^\n]+\.$/u.test(value)
-    ) {
-        return value.replaceAll("\\n", "\n");
-    }
-    const points = Array.from(value);
-    const shown = EntryManifest.summaryCodePoints();
-    return points.length <= shown
-        ? value
-        : `${points.slice(0, shown - 1).join("")}…`;
-};
-
 export default class EntryManifest {
+    // {§find} — prose is clipped so a row stays one line of orientation; a runtime
+    // invocation witness or server tool-menu summary (`mcp:///<server>.md` / `Tools: ...`) is shown whole.
+    static catalogAside(value: string | null, scheme: string, pathname: string): string | undefined {
+        if (value === null) return undefined;
+        if (
+            value.startsWith("await ")
+            || value.startsWith("plurnk.")
+            || value.startsWith("mcp.")
+            || (scheme === "mcp" && pathname.endsWith(".md") && !pathname.slice(1).includes("/"))
+            || /(?:^| )Tools: [^\n]+\.$/u.test(value)
+        ) {
+            return value.replaceAll("\\n", "\n");
+        }
+        const points = Array.from(value);
+        const shown = EntryManifest.summaryCodePoints();
+        return points.length <= shown
+            ? value
+            : `${points.slice(0, shown - 1).join("")}…`;
+    }
+
     // {§find} — the catalog shows a prose summary whole up to this many code points.
     static summaryCodePoints(): number { return Knob.integer("PLURNK_SERVICE_CATALOG_SUMMARY_CHARS", 1); }
 
@@ -123,7 +123,7 @@ export default class EntryManifest {
             const channelPath = row.channel === entry.defaultChannel
                 ? entry.path
                 : `${entry.path}#${PathSyntax.escapeTarget(row.channel)}`;
-            const aside = catalogAside(row.summary, row.scheme, row.pathname);
+            const aside = EntryManifest.catalogAside(row.summary, row.scheme, row.pathname);
             const sourceMimetype = row.channel === entry.defaultChannel
                 && row.source_mimetype !== null
                 && row.source_mimetype !== row.mimetype

@@ -124,6 +124,75 @@ test("{§resource-tree-scheme} recognized source failures retain their result th
     }
 });
 
+test("{§resource-tree-scheme} path-only FIND lists resources with tokens/lines/aside and folder summaries without persisting SQLite entries (#1711)", async (t) => {
+    const db = await openMigrated();
+    const daemon = new Daemon({ db, provider: null, mimetypes: DEFAULT_MIMETYPES });
+    t.after(async () => { await daemon.stop(); await db.close(); });
+    const files = new Map<string, string>([
+        ["SKILL.md", "---\ndescription: Index of test skill.\n---\n# Test Skill\nBody line.\n"],
+        ["nested/deep.ts", "export function helper(): number { return 42; }\n"],
+    ]);
+    daemon.registerModule({ async setup(seam: ResourceTreeRegistrationSeam) {
+        await seam.registerResourceTreeScheme("catalog", {
+            trees: () => new Map([["alpha", {
+                list: async () => [...files.keys()],
+                resource: (name) => new GeneratedByteSource(async () => {
+                    const value = files.get(name);
+                    return value === undefined ? null : new TextEncoder().encode(value);
+                }),
+            }]]),
+        });
+    } }, "@acme/catalog-lazy");
+    await daemon.start();
+    const { workspaceId } = await daemon.createWorkspace({ name: "resource-tree-lazy-find" });
+    const dispatch = async (statement: PlurnkStatement) =>
+        (await daemon.dispatchClientAction({ workspaceId, actor: TEST_OWNER, statements: [statement] }))[0];
+
+    const listed = await dispatch({ ...findStmt(parsePath("catalog://alpha/**"), null), lineMarker: { marks: [1, -1] } });
+    assert.equal(listed.status, 200, JSON.stringify(listed));
+    const items = (listed.results as Array<Array<{ path: string; weight?: number; lines?: number; aside?: string }>>).flat();
+    assert.deepEqual(items.map((i) => i.path), ["catalog://alpha/nested/deep.ts", "catalog://alpha/SKILL.md"]);
+    const skillRow = items.find((i) => i.path === "catalog://alpha/SKILL.md");
+    assert.ok((skillRow?.weight ?? 0) > 0);
+    assert.equal(skillRow?.lines, 5);
+
+    // Zero SQLite entries were persisted by path-only FIND!
+    const persistedAfterFind = await db.find_workspace_entry_candidate_ids.all({
+        workspace_id: workspaceId,
+        scheme: "catalog",
+        authority: null,
+        scope_prefix: null,
+        channel: "body",
+    });
+    assert.equal(persistedAfterFind.length, 0, "path-only FIND must not materialize read-only resource tree entries into SQLite");
+
+    // Shallow FIND still returns folder summaries with zero DB writes!
+    const shallow = await dispatch({ ...findStmt(parsePath("catalog://alpha/*"), null), lineMarker: { marks: [1, -1] } });
+    assert.equal(shallow.status, 200);
+    const shallowPaths = (shallow.results as Array<Array<{ path: string }>>).flat().map((i) => i.path);
+    assert.deepEqual(shallowPaths, ["catalog://alpha/nested/**", "catalog://alpha/SKILL.md"]);
+    const persistedAfterShallow = await db.find_workspace_entry_candidate_ids.all({
+        workspace_id: workspaceId,
+        scheme: "catalog",
+        authority: null,
+        scope_prefix: null,
+        channel: "body",
+    });
+    assert.equal(persistedAfterShallow.length, 0);
+
+    // Explicit READ materializes ONLY the one requested entry.
+    const read = await dispatch(readStmt(parsePath("catalog://alpha/SKILL.md")));
+    assert.equal(read.status, 200);
+    const persistedAfterRead = await db.find_workspace_entry_candidate_ids.all<{ pathname: string }>({
+        workspace_id: workspaceId,
+        scheme: "catalog",
+        authority: null,
+        scope_prefix: null,
+        channel: "body",
+    });
+    assert.deepEqual(persistedAfterRead.map((r) => r.pathname), ["/SKILL.md"]);
+});
+
 const setupRange = async () => {
     const db = await openMigrated();
     const workspaceId = await insertWorkspace(db, `range-${crypto.randomUUID()}`);
