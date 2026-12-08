@@ -8,6 +8,16 @@ Issue numbers (`#N`) reference our private development forge rather than public
 GitHub issues — our apologies for the opaque provenance; open public bug reports
 and questions on [GitHub issues](https://github.com/plurnk/plurnk-service/issues).
 
+## 12.3.0 — 2026-12-08
+
+Features:
+
+- stream: surface trailing preview window on passive stream observations (#1708)
+
+Documentation:
+
+- changelog: record v12.2.0 release and bump web optional floor (#1705)
+
 ## 12.2.0 — 2026-12-08
 
 Features:
