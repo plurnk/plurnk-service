@@ -1,6 +1,6 @@
 {
     "name": "@plurnk/plurnk-auth",
-    "version": "2.2.2",
+    "version": "2.2.3",
     "description": "OIDC / OAuth 2.1 resource server module for the Plurnk daemon.",
     "keywords": [
         "plurnk",

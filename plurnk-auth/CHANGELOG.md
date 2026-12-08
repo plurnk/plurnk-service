@@ -1,5 +1,11 @@
 # @plurnk/plurnk-auth
 
+## 2.2.3
+
+### Patch Changes
+
+- Upgrade runtime dependencies to registry latest: `@agentclientprotocol/sdk` (`^2.13.2`), `jose` (`^6.3.1`), `marked` (`^18.4.1`), and `@opencode-ai/models` (`^0.0.159`) (#1703, #1704).
+
 ## 2.2.2
 
 ### Patch Changes

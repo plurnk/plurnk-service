@@ -1,5 +1,11 @@
 # @plurnk/plurnk-mimetypes-text-markdown
 
+## 2.0.11
+
+### Patch Changes
+
+- Upgrade runtime dependencies to registry latest: `@agentclientprotocol/sdk` (`^2.13.2`), `jose` (`^6.3.1`), `marked` (`^18.4.1`), and `@opencode-ai/models` (`^0.0.159`) (#1703, #1704).
+
 ## 2.0.10
 
 ### Patch Changes
