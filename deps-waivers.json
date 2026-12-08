@@ -30,9 +30,9 @@
                 "plurnk-acp"
             ],
             "requirement": "caret",
-            "resolved": "2.13.0",
-            "verifiedLatest": "2.13.0",
-            "verifiedAt": "2026-12-07",
+            "resolved": "2.13.2",
+            "verifiedLatest": "2.13.2",
+            "verifiedAt": "2026-12-08",
             "budgetDays": 14,
             "why": "ACP v2 draft; wire protocol and TypeScript SDK surface may change in any release"
         },

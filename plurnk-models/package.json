@@ -57,6 +57,6 @@
         "@possumtech/sqlrite": "^7.0.0"
     },
     "devDependencies": {
-        "@opencode-ai/models": "^0.0.158"
+        "@opencode-ai/models": "^0.0.159"
     }
 }
