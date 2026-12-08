@@ -160,6 +160,33 @@ SELECT (SELECT page_count FROM pragma_page_count()) AS pages,
 -- PREP: retention_incremental_vacuum
 PRAGMA incremental_vacuum;
 
+-- PREP: retention_evict_entry_derivations
+-- {§content-store} {§storage-quota} Clear reproducible entry-channel derivation pointers under quota pressure.
+UPDATE entry_channel_rows
+SET deep_hash = NULL
+WHERE deep_hash IS NOT NULL
+  AND ($workspace_id IS NULL OR entry_id IN (SELECT id FROM entries WHERE workspace_id = $workspace_id));
+
+-- PREP: retention_evict_log_derivations
+-- {§content-store} {§storage-quota} Clear reproducible log derivation pointers under quota pressure.
+UPDATE log_entry_rows
+SET deep_hash = NULL
+WHERE deep_hash IS NOT NULL
+  AND ($workspace_id IS NULL OR session_id IN (SELECT id FROM sessions WHERE workspace_id = $workspace_id));
+
+-- PREP: retention_evict_turn_source_derivations
+-- {§content-store} {§storage-quota} Clear reproducible turn-source derivation pointers under quota pressure.
+UPDATE turn_source_rows
+SET deep_hash = NULL
+WHERE deep_hash IS NOT NULL
+  AND ($workspace_id IS NULL OR turn_id IN (
+      SELECT t.id
+      FROM turns t
+      JOIN loops l ON l.id = t.loop_id
+      JOIN sessions s ON s.id = l.session_id
+      WHERE s.workspace_id = $workspace_id
+  ));
+
 -- PREP: retention_optimize_fts
 -- {§content-store} Compact FTS5 inverted-index segments fully on pressure or explicit reclamation.
 INSERT INTO derivation_fts (derivation_fts) VALUES ('optimize');

@@ -540,7 +540,8 @@ export default class EntryFind {
                 visible: await address.visible!(candidate.pathname),
             })))).filter(({ visible }) => visible).map(({ candidate }) => candidate);
         }
-        if (ctx.settleDerivations !== undefined && candidates.some((candidate) => candidate.deep_hash === null)) {
+        const indexed = statement.matcher !== null && (statement.matcher.dialect === "fts" || statement.matcher.dialect === "graph");
+        if (indexed && ctx.settleDerivations !== undefined && candidates.some((candidate) => candidate.deep_hash === null)) {
             return { status: 503, matches: [], error: "Resource metadata is still being derived.", extensions: { stage: "search-index" } };
         }
         return candidates;

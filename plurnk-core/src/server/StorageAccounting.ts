@@ -965,6 +965,19 @@ export default class StorageAccounting {
         }
     }
 
+    // {§storage-quota} Fast in-memory check used by Engine to suppress proactive background
+    // SearchIndex warming while daemon or workspace storage is pressured/exceeded (#1712).
+    isPressured(workspaceId?: number): boolean {
+        const state = this.#lastObservedState;
+        if (state === null) return false;
+        if (state.state === "pressure" || state.state === "exceeded") return true;
+        if (workspaceId !== undefined) {
+            const ws = state.workspaceStates.get(workspaceId);
+            if (ws?.state === "pressure" || ws?.state === "exceeded") return true;
+        }
+        return false;
+    }
+
     // {§storage-quota} Note that a file or entry deletion may have orphaned content rows;
     // when a quota is active and usage is already pressured or exceeded, immediately collect
     // and broadcast the updated gauge so subsequent same-turn reads and writes see freed bytes.
@@ -1119,15 +1132,27 @@ export default class StorageAccounting {
             return null;
         }
 
-        // Trigger one emergency auto-reclaim pass before refusing with 507.
+        // Trigger one emergency auto-reclaim pass before refusing with 507:
+        // Step 1: expire forensic tails + evict cold reproducible derivations + compact FTS5/vacuum
+        //         (preserving sealed stream segments if freeing reproducible caches suffices; #1712).
+        // Step 2: only if still over quota, run aggressive sealed stream head-segment trim.
         const daemonExceeded = exceedsDaemon(measured.status);
+        const scopedWorkspace = daemonExceeded || check.workspaceId === undefined ? {} : { workspaceId: check.workspaceId };
         if (measured.freelistBytes > 0 || measured.walBytes > WAL_AUTO_RECLAIM_BYTES || this.#retention() !== null) {
             await this.#coalescedAutoReclaim({
                 bypassCooldown: true,
-                aggressiveStreamTrim: true,
-                ...(daemonExceeded || check.workspaceId === undefined ? {} : { workspaceId: check.workspaceId }),
+                aggressiveStreamTrim: false,
+                ...scopedWorkspace,
             });
             measured = await this.#measure({ workspaceId: check.workspaceId, refresh: true });
+            if (exceedsDaemon(measured.status) || exceedsWorkspace(measured.status)) {
+                await this.#coalescedAutoReclaim({
+                    bypassCooldown: true,
+                    aggressiveStreamTrim: true,
+                    ...scopedWorkspace,
+                });
+                measured = await this.#measure({ workspaceId: check.workspaceId, refresh: true });
+            }
         }
         this.#maybeEmitChange(measured.status, false);
 
