@@ -36,7 +36,7 @@ export interface Match { pathname: string; matches: MatchEvidence[]; }
 export type CatalogScope = {
     path: string;
     items: number;
-    weight: number;
+    weight?: number;
     matchLocationCount?: never;
     locator?: never;
     region?: never;
@@ -55,9 +55,11 @@ export type MatchLocation = MatchEvidence & {
 };
 export type MatchItem = CatalogResource | MatchLocation;
 
-const findItemWeight = (item: CatalogResource): number => "items" in item[0]
-    ? item[0].weight
-    : item.reduce((sum, channel) => sum + channel.weight, 0);
+const findItemWeight = (item: CatalogResource): number => {
+    const [head, ...rest] = item;
+    if ("items" in head) return head.weight ?? 0;
+    return head.weight + rest.reduce((sum, channel) => sum + channel.weight, 0);
+};
 
 export interface FindFields {
     readonly [field: string]: unknown;
@@ -128,12 +130,13 @@ const scoped = (key: string, value: unknown): unknown => key === "region" || key
 const renderFindContent = (items: readonly MatchItem[], defaultChannel: string | undefined): string => renderJsonResult(
     items.map((item) => Array.isArray(item)
         ? item.map((row) => {
-            if (!Object.hasOwn(row, "weight") || Object.hasOwn(row, "tokens")) {
+            const isScope = "items" in row;
+            if ((!isScope && !Object.hasOwn(row, "weight")) || Object.hasOwn(row, "tokens")) {
                 throw new TypeError("a FIND catalog row requires exactly one internal weight field");
             }
             return Object.fromEntries(
                 Object.entries(row)
-                    .filter(([key]) => key !== "mimetype")
+                    .filter(([key, value]) => key !== "mimetype" && !(key === "weight" && value === undefined))
                     .map(([key, value]) => [key === "weight" ? "tokens" : key, scoped(key, value)]),
             );
         })
@@ -164,7 +167,7 @@ export const projectFindResult = (
     const matchingPathCount = resources.length;
     const matchLocationCount = resources.reduce((sum, { match }) => sum + uniqueMatchLocations(match.matches).length, 0);
     const itemsWeightTotal = resources.reduce((sum, { item }) => sum + findItemWeight(item), 0)
-        + scopes.reduce((sum, item) => sum + item.weight, 0);
+        + scopes.reduce((sum, item) => sum + (item.weight ?? 0), 0);
     const fields = {
         content: null,
         mimetype: null,
@@ -986,17 +989,25 @@ export default class EntryFind {
             for (const folder of match.folders ?? []) {
                 let weight = 0;
                 let items = 0;
+                let allCached = true;
                 for (const pathname of folder.pathnames) {
                     const row = byPath.get(addressOf(pathname));
                     if (row === undefined) {
-                        if (match.ambient?.has(pathname)) items++;
+                        if (match.ambient?.has(pathname)) {
+                            items++;
+                            allCached = false;
+                        }
                         continue;
                     }
                     items++;
                     weight += row.reduce((sum, channel) => sum + channel.weight, 0);
                 }
                 if (items > 0) {
-                    scopes.push({ path: `${addressOf(folder.selector.slice(0, -2))}**`, items, weight });
+                    scopes.push({
+                        path: `${addressOf(folder.selector.slice(0, -2))}**`,
+                        items,
+                        ...(allCached ? { weight } : {}),
+                    });
                 }
             }
         }

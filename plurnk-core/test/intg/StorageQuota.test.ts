@@ -887,13 +887,16 @@ test("{§content-store} {§storage-quota}: startup prepareStorage and quota-pres
     }
 });
 
-test("{§storage-quota} {§stream-control} settled exec:/// entries surface in largest and unilateral plurnk.kill reclaims quota immediately while active exec:/// streams stay out of largest (#1711)", async () => {
+test("{§storage-quota} {§stream-control} settled exec:/// channels surface per-channel in largest and scoped #stdout kill reclaims quota immediately while whole-address kill is a 204 no-op (#1711)", async () => {
     const provider = new Mock({
         contextWindow: 100_000,
         responses: [
-            makeMockResponse('await plurnk.kill({"path":"exec:///sh/heavy001"});'),
+            makeMockResponse([
+                'await plurnk.kill({"path":"exec:///sh/heavy001"});',
+                'await plurnk.kill({"path":"exec:///sh/heavy001#stdout"});',
+            ].join("\n")),
             makeMockResponse('await plurnk.edit({"path":"workspace:///recovered-after-exec-kill.md","content":"recovered cleanly"});'),
-            makeMockResponse('await plurnk.done({"text":"Cleared settled exec output and recovered quota."});'),
+            makeMockResponse('await plurnk.done({"text":"Cleared settled exec output channel and recovered quota."});'),
         ],
     });
 
@@ -948,11 +951,11 @@ test("{§storage-quota} {§stream-control} settled exec:/// entries surface in l
         const pre = await daemon.storageStatus({ workspaceId: ws.workspaceId, refresh: true });
         assert.equal(pre.state, "exceeded");
         assert.ok(
-            pre.largest.some((item) => item.kind === "entry" && item.path === "exec:///sh/heavy001"),
-            `expected settled exec:///sh/heavy001 in largest, got ${JSON.stringify(pre.largest)}`,
+            pre.largest.some((item) => item.kind === "entry" && item.path === "exec:///sh/heavy001#stdout"),
+            `expected settled exec:///sh/heavy001#stdout in largest, got ${JSON.stringify(pre.largest)}`,
         );
         assert.equal(
-            pre.largest.some((item) => item.path === "exec:///sh/live0001"),
+            pre.largest.some((item) => (item.path ?? "").startsWith("exec:///sh/live0001")),
             false,
             "active exec:/// stream must not be listed in largest as a settled cleanup entry",
         );
@@ -960,7 +963,7 @@ test("{§storage-quota} {§stream-control} settled exec:/// entries surface in l
         const loop = await daemon.runLoop({
             workspaceId: ws.workspaceId,
             sessionId: main.sessionId,
-            prompt: "Free space by deleting exec:///sh/heavy001 and write recovered note.",
+            prompt: "Free space by deleting exec:///sh/heavy001#stdout and write recovered note.",
         });
         await waitForDb(
             () => daemon.listSessionLoops({ workspaceId: ws.workspaceId, sessionId: main.sessionId }),
@@ -973,12 +976,13 @@ test("{§storage-quota} {§stream-control} settled exec:/// entries surface in l
         assert.ok(quotaStart >= 0, `expected ## Storage Quota in packet:\n${turn1Packet}`);
         const quotaEnd = turn1Packet.indexOf("\n## ", quotaStart + 1);
         const quotaSection = quotaEnd >= 0 ? turn1Packet.slice(quotaStart, quotaEnd) : turn1Packet.slice(quotaStart);
-        assert.ok(quotaSection.includes("exec:///sh/heavy001"), `expected exec:///sh/heavy001 in ## Storage Quota:\n${quotaSection}`);
+        assert.ok(quotaSection.includes("exec:///sh/heavy001#stdout"), `expected exec:///sh/heavy001#stdout in ## Storage Quota:\n${quotaSection}`);
         assert.equal(quotaSection.includes("exec:///sh/live0001"), false, `active stream omitted from ## Storage Quota:\n${quotaSection}`);
 
         const logs = await daemon.readLog({ workspaceId: ws.workspaceId, sessionId: main.sessionId, loopId: loop.loopId });
         assert.equal(logs.some((r) => r.statusRx === 507), false, `unexpected 507 after settled exec:/// kill: ${JSON.stringify(logs)}`);
-        assert.ok(logs.some((r) => r.op === "kill" && r.statusRx === 200));
+        assert.ok(logs.some((r) => r.op === "kill" && r.statusRx === 204), "whole-address kill returned 204 no-op");
+        assert.ok(logs.some((r) => r.op === "kill" && r.statusRx === 200), "scoped #stdout kill deleted channel (200)");
         assert.ok(logs.some((r) => r.op === "edit" && (r.statusRx === 200 || r.statusRx === 201)));
         const gone = await db.crud_find_workspace_entry.get<{ id: number }>({
             workspace_id: ws.workspaceId,
@@ -986,19 +990,22 @@ test("{§storage-quota} {§stream-control} settled exec:/// entries surface in l
             authority: "",
             pathname: "/sh/heavy001",
         });
-        assert.equal(gone, undefined, "settled exec:///sh/heavy001 deleted from entries");
+        assert.equal(gone, undefined, "settled exec:///sh/heavy001 pruned after its last channel #stdout was deleted");
     });
 });
 
-test("{§storage-quota} model delete_session and largest confine session cleanup strictly to quiescent children, forks, and grandchildren — refusing self (409) and siblings/ancestors (403) (#1711)", async () => {
+test("{§storage-quota} model delete_session and largest confine session cleanup strictly to quiescent children, forks, and grandchildren — refusing self (409), active child (409), and siblings/detached forks (403) (#1711)", async () => {
     const provider = new Mock({
         contextWindow: 100_000,
         responses: [
-            // Turn 1 in `main`: inspect status, try deleting self (409) & sibling (403), then delete own grandchild & fork & child (200).
+            // Turn 1 in `main`: inspect status, try deleting self (409), active child (409), sibling (403), detached client fork (403),
+            // then delete own quiescent grandchild, attached fork, and child (200).
             makeMockResponse([
                 'await plurnk.storage({"action":"status"});',
                 'await plurnk.storage({"action":"delete_session","session":"main"});',
+                'await plurnk.storage({"action":"delete_session","session":"active-child"});',
                 'await plurnk.storage({"action":"delete_session","session":"sibling-room"});',
+                'await plurnk.storage({"action":"delete_session","session":"detached-fork"});',
                 'await plurnk.storage({"action":"delete_session","session":"grandchild"});',
                 'await plurnk.storage({"action":"delete_session","session":"child-fork"});',
                 'await plurnk.storage({"action":"delete_session","session":"child-work"});',
@@ -1018,22 +1025,52 @@ test("{§storage-quota} model delete_session and largest confine session cleanup
         const main = await daemon.createSession({ workspaceId: ws.workspaceId, name: "main" });
         const sibling = await daemon.createSession({ workspaceId: ws.workspaceId, name: "sibling-room" });
 
-        // Give `main` and `sibling-room` real history weight, then create a child, a fork, and a grandchild under `main`.
+        // Give `main` and `sibling-room` real history weight, then create attached fork, detached client fork,
+        // quiescent child, active child, and grandchild under `main`.
         const lifecycle = new LoopLifecycle(db);
-        const seedHistory = async (sessionId: number, label: string) => {
-            const loopId = await insertLoop(db, sessionId, 1, `${label} ${"h".repeat(16 * 1024)}`);
-            await lifecycle.finish(loopId, { status: 200 });
+        const seedHistory = async (sessionId: number, label: string, settle = true, sequence = 1) => {
+            const loopId = await insertLoop(db, sessionId, sequence, `${label} ${"h".repeat(16 * 1024)}`);
+            if (settle) await lifecycle.finish(loopId, { status: 200 });
+            return loopId;
         };
         await seedHistory(main.sessionId, "main-history");
         await seedHistory(sibling.sessionId, "sibling-history");
 
-        const childFork = await daemon.forkSession({ workspaceId: ws.workspaceId, sessionId: main.sessionId, name: "child-fork" });
+        // 1. Attached fork spawned by `main` using `sibling-room` as history donor (mirrors `plurnk.fork({ from: "session://sibling-room" })`).
+        const childFork = await db.session_name_claim.get<{ id: number }>({
+            workspace_id: ws.workspaceId,
+            name: "child-fork",
+            parent_session_id: main.sessionId,
+            fork_source_session_id: sibling.sessionId,
+            fork_through_log_entry_id: null,
+            fork_snapshot: 1,
+            owner: "_plurnk",
+            persona: null,
+        });
+        assert.ok(childFork !== undefined);
+        // 2. Sibling-owned fork that copied history from donor `main` (parent = sibling, donor = main) — must NOT be deletable by `main`.
+        const detachedFork = await db.session_name_claim.get<{ id: number }>({
+            workspace_id: ws.workspaceId,
+            name: "detached-fork",
+            parent_session_id: sibling.sessionId,
+            fork_source_session_id: main.sessionId,
+            fork_through_log_entry_id: null,
+            fork_snapshot: 1,
+            owner: "_plurnk",
+            persona: null,
+        });
+        assert.ok(detachedFork !== undefined);
+        await seedHistory(detachedFork.id, "detached-fork-history", true, 2);
+
         const childWorkId = await insertSession(db, ws.workspaceId, main.sessionId, "child-work");
         await seedHistory(childWorkId, "child-work-history");
+        const activeChildId = await insertSession(db, ws.workspaceId, main.sessionId, "active-child");
+        // Leave active-child's loop open (non-quiescent!).
+        const activeChildLoopId = await seedHistory(activeChildId, "active-child-history", false);
         const grandchildId = await insertSession(db, ws.workspaceId, childWorkId, "grandchild");
         await seedHistory(grandchildId, "grandchild-history");
 
-        // Operator view (no callerSessionId) still sees main and sibling-room in largest.
+        // Operator view (no callerSessionId) still sees main, sibling-room, and detached-fork in largest.
         const opStatus = await daemon.storageStatus({ workspaceId: ws.workspaceId, refresh: true });
         const opSessionNames = opStatus.largest.filter((i) => i.kind === "session").map((i) => i.session);
         assert.ok(opSessionNames.includes("sibling-room"), `operator status should still see sibling-room: ${JSON.stringify(opSessionNames)}`);
@@ -1043,13 +1080,20 @@ test("{§storage-quota} model delete_session and largest confine session cleanup
         process.env.PLURNK_SERVICE_STORAGE_QUOTA_BYTES = String(Math.floor(reclaimed.bytesAfter / 0.88));
 
         const loop1 = await daemon.runLoop({ workspaceId: ws.workspaceId, sessionId: main.sessionId, prompt: "Inspect and delete sessions." });
+        // Wait for Turn 1's storage actions to complete while active-child is still live, then settle active-child so main's loop can conclude 200.
+        await waitForDb(
+            () => daemon.readSession({ workspaceId: ws.workspaceId, identity: { id: childWorkId } }),
+            (row) => row === null,
+            { timeoutMs: 10_000 },
+        );
+        await lifecycle.finish(activeChildLoopId, { status: 200 });
         await waitForDb(
             () => daemon.listSessionLoops({ workspaceId: ws.workspaceId, sessionId: main.sessionId }),
             (rows) => rows.some((r) => r.id === loop1.loopId && r.status === 200),
             { timeoutMs: 10_000 },
         );
 
-        // Verify ## Storage Quota never baited self (`main`) or sibling (`sibling-room`), while surfacing descendants.
+        // Verify ## Storage Quota never baited self, active child, sibling, or sibling-owned fork, while surfacing quiescent descendants.
         const turn1Packet = provider.received[0].map(chatMessageText).join("\n");
         const qStart = turn1Packet.indexOf("## Storage Quota");
         assert.ok(qStart >= 0, `expected ## Storage Quota in packet:\n${turn1Packet}`);
@@ -1059,16 +1103,24 @@ test("{§storage-quota} model delete_session and largest confine session cleanup
         };
         const modelLargestSessions = (qJson.largest ?? []).filter((i) => i.kind === "session").map((i) => i.session);
         assert.equal(modelLargestSessions.includes("main"), false, `model largest must never include self: ${JSON.stringify(modelLargestSessions)}`);
+        assert.equal(modelLargestSessions.includes("active-child"), false, `model largest must never include active child: ${JSON.stringify(modelLargestSessions)}`);
         assert.equal(modelLargestSessions.includes("sibling-room"), false, `model largest must never include sibling: ${JSON.stringify(modelLargestSessions)}`);
+        assert.equal(modelLargestSessions.includes("detached-fork"), false, `model largest must never include sibling-owned fork: ${JSON.stringify(modelLargestSessions)}`);
         assert.ok(modelLargestSessions.includes("child-work"), `model largest should include quiescent child: ${JSON.stringify(modelLargestSessions)}`);
 
-        // Verify delete_session outcomes: self -> 409, sibling -> 403, descendants -> 200 & deleted.
+        // Verify delete_session outcomes: self -> 409, active-child -> 409 live-work, sibling & sibling-owned fork -> 403, quiescent descendants -> 200.
         const logs1 = await daemon.readLog({ workspaceId: ws.workspaceId, sessionId: main.sessionId, loopId: loop1.loopId });
         assert.ok(logs1.some((r) => r.statusRx === 409 && JSON.stringify(r.rx).includes("cannot-delete-current-session")), `expected 409 on self delete: ${JSON.stringify(logs1)}`);
-        assert.ok(logs1.some((r) => r.statusRx === 403 && JSON.stringify(r.rx).includes("session-not-descendant")), `expected 403 on sibling delete: ${JSON.stringify(logs1)}`);
+        assert.ok(logs1.some((r) => r.statusRx === 409 && JSON.stringify(r.rx).includes("live-work")), `expected 409 live-work on active child delete: ${JSON.stringify(logs1)}`);
+        assert.ok(
+            logs1.filter((r) => r.statusRx === 403 && JSON.stringify(r.rx).includes("session-not-descendant")).length >= 2,
+            `expected 403 session-not-descendant on both sibling-room and detached-fork: ${JSON.stringify(logs1)}`,
+        );
+        assert.ok(await daemon.readSession({ workspaceId: ws.workspaceId, identity: { id: activeChildId } }) !== null, "active-child survived");
         assert.ok(await daemon.readSession({ workspaceId: ws.workspaceId, identity: { id: sibling.sessionId } }) !== null, "sibling-room survived");
+        assert.ok(await daemon.readSession({ workspaceId: ws.workspaceId, identity: { id: detachedFork.id } }) !== null, "detached-fork survived");
         assert.equal(await daemon.readSession({ workspaceId: ws.workspaceId, identity: { id: grandchildId } }), null, "grandchild deleted");
-        assert.equal(await daemon.readSession({ workspaceId: ws.workspaceId, identity: { id: childFork.sessionId } }), null, "child-fork deleted");
+        assert.equal(await daemon.readSession({ workspaceId: ws.workspaceId, identity: { id: childFork.id } }), null, "child-fork deleted");
         assert.equal(await daemon.readSession({ workspaceId: ws.workspaceId, identity: { id: childWorkId } }), null, "child-work deleted");
 
         // Verify sibling-room cannot delete main either (403).

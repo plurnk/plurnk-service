@@ -169,8 +169,11 @@ test("{§resource-tree-scheme} path-only FIND lists resources with tokens/lines/
     // Shallow FIND still returns folder summaries with zero DB writes!
     const shallow = await dispatch({ ...findStmt(parsePath("catalog://alpha/*"), null), lineMarker: { marks: [1, -1] } });
     assert.equal(shallow.status, 200);
-    const shallowPaths = (shallow.results as Array<Array<{ path: string }>>).flat().map((i) => i.path);
-    assert.deepEqual(shallowPaths, ["catalog://alpha/nested/**", "catalog://alpha/SKILL.md"]);
+    const shallowItems = (shallow.results as Array<Array<{ path: string; weight?: number }>>).flat();
+    assert.deepEqual(shallowItems.map((i) => i.path), ["catalog://alpha/nested/**", "catalog://alpha/SKILL.md"]);
+    const nestedScope = shallowItems.find((i) => i.path === "catalog://alpha/nested/**");
+    assert.equal(nestedScope?.weight, undefined, "uncached folder summary omits weight instead of reporting 0");
+    assert.doesNotMatch(typeof shallow.content === "string" ? shallow.content : "", /"nested\/\*\*"[^}]*"tokens":0/, "serialized folder summary omits tokens when uncached");
     const persistedAfterShallow = await db.find_workspace_entry_candidate_ids.all({
         workspace_id: workspaceId,
         scheme: "catalog",

@@ -281,16 +281,19 @@ export default class ResourceTreeScheme extends CoreSchemeAdapterBase implements
             }
             for (const folder of pathFolderSummaries(scope, pathnames)) {
                 let weight = 0;
+                let allCached = true;
                 for (const pathname of folder.pathnames) {
                     const cachedRow = byPath.get(EntryManifest.toPath(this.manifest.name, authority, pathname));
-                    if (cachedRow !== undefined) {
-                        weight += cachedRow.reduce((sum, channel) => sum + channel.weight, 0);
+                    if (cachedRow === undefined) {
+                        allCached = false;
+                        continue;
                     }
+                    weight += cachedRow.reduce((sum, channel) => sum + channel.weight, 0);
                 }
                 scopes.push({
                     path: `${EntryManifest.toPath(this.manifest.name, authority, folder.selector.slice(0, -2))}**`,
                     items: folder.pathnames.length,
-                    weight,
+                    ...(allCached ? { weight } : {}),
                 });
             }
         }

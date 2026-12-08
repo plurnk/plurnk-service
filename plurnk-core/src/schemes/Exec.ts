@@ -1,13 +1,20 @@
 import { parsePath } from "@plurnk/plurnk-parser";
-import { PathSyntax, errnoCode, isExecutionOp, isRecord } from "@plurnk/plurnk-contracts";
-import { type ExecStatement, type FindStatement, type KillStatement } from "@plurnk/plurnk-contracts";
+import { PathSyntax, errnoCode, isExecutionOp, isRecord, type ExecStatement, type FindStatement, type KillStatement, type LineMarker } from "@plurnk/plurnk-contracts";
 import type { ChannelState, ExecResult as ExecutorResult, Executor, Effect } from "@plurnk/plurnk-execs";
 import {
     InvalidOperationResultError,
+    Slicer,
     type ProposalApplyRequest,
     type SchemeHandler,
     type WebMaterializer,
 } from "@plurnk/plurnk-schemes";
+import { EDIT_NOOP_DETAIL, EditCollision, LineAnchors, editReceipt } from "../content/index.ts";
+import PatternEdits from "../content/pattern-edits.ts";
+import { contentHash } from "../core/content-hash.ts";
+import { contentWeight } from "../core/content-weight.ts";
+import ChannelSegments from "../core/ChannelSegments.ts";
+import PatternSelection from "../core/PatternSelection.ts";
+import EntryManifest from "./_entry-manifest.ts";
 import FunctionalityManager from "../server/FunctionalityManager.ts";
 import EffectPolicy from "./EffectPolicy.ts";
 import type { SchemeManifest, PlurnkSchemeContext } from "../core/scheme-types.ts";
@@ -290,16 +297,35 @@ export default class Exec extends CoreSchemeAdapterBase implements Pick<SchemeHa
         return EntryCrud.execNearMiss(core, pathname);
     }
 
-    // {§stream-control} — active KILL routes through the live controller;
-    // terminal and missing outcomes resolve from the durable subscription.
+    // {§stream-control} — address granularity governs execution KILL:
+    //   - Whole address (`exec:///<runtime>/<id>`): stop live stream, or `204` no-op on terminated stream (output stays readable).
+    //   - Scoped (`#channel`, `range`, or `pattern`): `409 stream-active` while live; delete or trim output once terminated.
     async kill(statement: KillStatement, ctx: CoreSchemeCallContext): Promise<SchemeResultBase> {
         if (statement.target?.kind !== "url") throw new InvalidOperationResultError("Execution KILL requires a runtime URL.");
         const { scheme } = statement.target;
         const { pathname } = entryCoordinateOf(statement.target, "namespace");
         const core = this.coreContext(ctx);
+        const fragment = statement.target.fragment;
+        const hasOutputScope = fragment !== null || statement.lineMarker !== null || statement.matcher !== null;
+        const baseTarget = renderAddress({ scheme, authority: "", pathname });
+
+        const refuseActiveScoped = (): SchemeResultBase => Results.failure(
+            "scheme:exec",
+            "stream-active",
+            409,
+            `Stream ${baseTarget} is still active; stop it before deleting or trimming output.`,
+            {},
+            {
+                target: baseTarget,
+                recovery: `mcp({ server: "plurnk", tool: "kill", aside: "stop stream", arguments: { path: ${JSON.stringify(baseTarget)} } })`,
+                retryable: false,
+            },
+        );
+
         if (scheme === Exec.manifest.name) {
             for (const [subscriptionId, entry] of this.#activeAborts) {
                 if (entry.workspaceId === core.workspaceId && entry.pathname === pathname) {
+                    if (hasOutputScope) return refuseActiveScoped();
                     if (core.writer === "model") this.liveSubscriptions().asked(subscriptionId, core.sessionId);
                     entry.controller.abort(ExecAbort.killReason(null));
                     if (!await this.liveSubscriptions().cancel(subscriptionId)) {
@@ -310,7 +336,7 @@ export default class Exec extends CoreSchemeAdapterBase implements Pick<SchemeHa
             }
         }
         if (scheme === Exec.manifest.name) {
-            const existing = await core.db.crud_find_workspace_entry.get<{ id: number }>({
+            const existing = await core.db.crud_find_workspace_entry.get<{ id: number; default_channel: string }>({
                 workspace_id: core.workspaceId,
                 scheme: Exec.manifest.name,
                 authority: "",
@@ -319,44 +345,203 @@ export default class Exec extends CoreSchemeAdapterBase implements Pick<SchemeHa
             if (existing !== undefined) {
                 const activeSub = await ChannelWrite.findActiveSubscription(core.db, { entryId: existing.id });
                 if (activeSub !== null) {
+                    if (hasOutputScope) return refuseActiveScoped();
                     if (core.writer === "model") this.liveSubscriptions().asked(activeSub.id, core.sessionId);
                     if (await this.liveSubscriptions().cancel(activeSub.id)) {
                         return { status: 200 };
                     }
-                    const target = renderAddress({ scheme, authority: "", pathname });
-                    return Results.failure(
-                        "scheme:exec",
-                        "stream-active",
-                        409,
-                        `Stream ${target} is still active and cannot be deleted.`,
-                        {},
-                        { target, retryable: false },
-                    );
+                    return refuseActiveScoped();
                 }
-                const terminal = await ChannelWrite.execTerminalStatus(core.db, {
-                    workspaceId: core.workspaceId,
-                    scheme: Exec.manifest.name,
-                    authority: "",
-                    pathname,
-                });
-                await core.db.crud_delete_entry.run({ entry_id: existing.id });
-                return {
-                    status: 200,
-                    deleted: true,
-                    ...(terminal === null ? {} : { terminalStatus: terminal }),
-                };
+                if (!hasOutputScope) {
+                    const terminal = await ChannelWrite.execTerminalStatus(core.db, {
+                        workspaceId: core.workspaceId,
+                        scheme: Exec.manifest.name,
+                        authority: "",
+                        pathname,
+                    });
+                    return {
+                        status: 204,
+                        ...(terminal === null ? {} : { terminalStatus: terminal }),
+                    };
+                }
+                return this.#killSettledOutput(statement, core, existing, pathname, baseTarget);
             }
         }
-        const target = renderAddress({ scheme, authority: "", pathname });
         const recovery = await Exec.nearMiss(core, pathname);
         return Results.failure(
             "scheme:exec",
             "stream-not-found",
             404,
-            `No stream exists at ${target}.`,
+            `No stream exists at ${baseTarget}.`,
             {},
-            { target, ...(recovery === undefined ? {} : { recovery }) },
+            { target: baseTarget, ...(recovery === undefined ? {} : { recovery }) },
         );
+    }
+
+    async #killSettledOutput(
+        statement: KillStatement,
+        core: PlurnkSchemeContext,
+        existing: { readonly id: number; readonly default_channel: string },
+        pathname: string,
+        baseTarget: string,
+    ): Promise<SchemeResultBase> {
+        const meta = await EntryCrud.readEntryMeta({ authority: "", pathname }, core, Exec.manifest.name);
+        if (meta.status !== 200 || meta.entryId === null) {
+            return Results.failure("scheme:exec", "stream-not-found", 404, `No stream exists at ${baseTarget}.`, {}, { target: baseTarget });
+        }
+        const fragment = statement.target?.fragment ?? null;
+        const channelNames = Object.keys(meta.channels);
+        const channel = fragment ?? (existing.default_channel.length > 0
+            ? existing.default_channel
+            : (channelNames.length === 1 ? channelNames[0] : ""));
+        const channelMeta = channel.length > 0 ? meta.channels[channel] : undefined;
+        if (channelMeta === undefined) {
+            return Results.failure(
+                "scheme:exec",
+                "channel-not-found",
+                404,
+                `Channel #${fragment ?? channel} does not exist at ${baseTarget}.`,
+                {},
+                { target: baseTarget, requestedChannel: fragment ?? channel, availableChannels: channelNames, retryable: false },
+            );
+        }
+
+        // Whole-channel delete (`exec:///<runtime>/<id>#<channel>` with no range or pattern).
+        if (statement.lineMarker === null && statement.matcher === null) {
+            await core.db.crud_delete_channel.get<{ name: string }>({ entry_id: existing.id, name: channel });
+            const pruned = await core.db.crud_delete_empty_entry.run({ entry_id: existing.id });
+            return {
+                status: 200,
+                deleted: true,
+                channel,
+                ...(pruned.changes > 0 ? { entryDeleted: true } : {}),
+            };
+        }
+
+        // Scoped range and/or pattern trim on a terminated execution channel.
+        const originalContent = channelMeta.segmented === 1
+            ? await ChannelSegments.readRetainedContent(core.db, existing.id, channel)
+            : (channelMeta.content ?? "");
+        const receiptIdentity = EntryManifest.channelPath(
+            { scheme: Exec.manifest.name, authority: "", pathname },
+            channel,
+            existing.default_channel,
+        );
+
+        let resolvedMarker: LineMarker | null = null;
+        if (statement.lineMarker !== null) {
+            if (LineAnchors.hasAnchor(statement.lineMarker)) {
+                const anchors = LineAnchors.tokens(receiptIdentity, originalContent);
+                const resolved = LineAnchors.resolve(anchors, statement.lineMarker);
+                if (!resolved.ok) {
+                    return Results.failure(
+                        "scheme:exec",
+                        `line-anchor-${resolved.failure.kind}`,
+                        resolved.failure.kind === "invalid" ? 400 : 409,
+                        `Line anchor ${resolved.failure.anchor} could not be resolved on ${receiptIdentity}.`,
+                        {},
+                        { target: receiptIdentity, anchor: resolved.failure.anchor, retryable: false },
+                    );
+                }
+                resolvedMarker = resolved.marker;
+            } else {
+                resolvedMarker = statement.lineMarker as LineMarker;
+            }
+            if (channelMeta.segmented === 1 && channelMeta.firstLine > 1) {
+                const shift = channelMeta.firstLine - 1;
+                const mapped = resolvedMarker.marks.map((mark, index) => {
+                    const isLineSlot = resolvedMarker!.marks.length <= 2 || index === 0 || index === 2;
+                    return isLineSlot && mark > 0 ? Math.max(1, mark - shift) : mark;
+                });
+                const [first, ...rest] = mapped;
+                if (first !== undefined) resolvedMarker = { marks: [first, ...rest] };
+            }
+        }
+
+        let edits: Array<{ marker: LineMarker; body: string }>;
+        let patternEdit = false;
+        if (statement.matcher !== null) {
+            patternEdit = true;
+            if (PatternEdits.hasUnanchoredEmptyRegexMatch(statement.matcher)) {
+                return Results.failure(
+                    "scheme:exec",
+                    "pattern-empty-match",
+                    422,
+                    "The regex pattern matches the empty string at every character position; the output is unchanged.",
+                    {},
+                    { target: receiptIdentity, retryable: false },
+                );
+            }
+            const matched = await PatternSelection.match({
+                matcher: statement.matcher,
+                content: originalContent,
+                mimetype: channelMeta.mimetype,
+                target: statement.target!,
+                marks: resolvedMarker?.marks,
+                ctx: core,
+                scheme: Exec.manifest.name,
+                operation: "kill",
+            });
+            if ("result" in matched) return matched.result;
+            edits = PatternEdits.replacements(matched.spans, "", {
+                content: originalContent,
+                mimetype: channelMeta.mimetype,
+                dialect: statement.matcher.dialect,
+            });
+        } else {
+            edits = [{ marker: resolvedMarker!, body: "" }];
+        }
+
+        const applied = Slicer.lineMarkerEditBatch(originalContent, edits);
+        if (applied.status !== 200) {
+            return Results.assert({ ...applied, entryId: existing.id, channel });
+        }
+        const newContent = applied.result ?? "";
+        if (newContent === originalContent) {
+            return {
+                status: 304,
+                entryId: existing.id,
+                channel,
+                detail: EDIT_NOOP_DETAIL,
+                ...(applied.scopeNormalizations === undefined ? {} : { scopeNormalizations: applied.scopeNormalizations }),
+            };
+        }
+        const receiptEdits = applied.applied ?? edits;
+        if (newContent.length === 0) {
+            await core.db.crud_delete_channel.get<{ name: string }>({ entry_id: existing.id, name: channel });
+            const pruned = await core.db.crud_delete_empty_entry.run({ entry_id: existing.id });
+            return {
+                status: 200,
+                deleted: true,
+                ...(pruned.changes > 0 ? { entryDeleted: true } : {}),
+                entryId: existing.id,
+                channel,
+                editReceipt: editReceipt(originalContent, "", receiptEdits, undefined, receiptIdentity, patternEdit ? { boundaryOnly: true } : undefined),
+                ...(applied.scopeNormalizations === undefined ? {} : { scopeNormalizations: applied.scopeNormalizations }),
+                ...(applied.merges === undefined ? {} : { merges: applied.merges }),
+            };
+        }
+        const weigh = core.weigh ?? contentWeight;
+        const landed = await core.db.ops_update_channel_if_content.get<{ name: string }>({
+            entry_id: existing.id,
+            name: channel,
+            content: newContent,
+            mimetype: channelMeta.mimetype,
+            weight: weigh(newContent),
+            content_hash: contentHash(newContent),
+            expected_content: originalContent,
+        });
+        if (landed === undefined) {
+            return EditCollision.result(receiptIdentity, { entryId: existing.id, channel });
+        }
+        return {
+            status: 200,
+            entryId: existing.id,
+            channel,
+            editReceipt: editReceipt(originalContent, newContent, receiptEdits, undefined, receiptIdentity, patternEdit ? { boundaryOnly: true } : undefined),
+            ...(applied.scopeNormalizations === undefined ? {} : { scopeNormalizations: applied.scopeNormalizations }),
+            ...(applied.merges === undefined ? {} : { merges: applied.merges }),
+        };
     }
 
     // Execution handler — the model-facing entry point per plurnk.md.

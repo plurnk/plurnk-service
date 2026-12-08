@@ -290,6 +290,7 @@ test("{§log-kill-scope}: FIND prices retained bodies consistently in rows and f
     assert.ok("lines" in item[0]);
     assert.equal(item[0].lines, 3, "scope planning still uses the original physical line domain");
     assert.equal(item[0].weight, weigh("apple\npear"));
+    assert.ok(before !== undefined);
     assert.equal(await folderWeight(), before - weigh(content) + item[0].weight, "folder weight excludes the trimmed line too");
 });
 

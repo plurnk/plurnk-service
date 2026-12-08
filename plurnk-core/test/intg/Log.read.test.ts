@@ -619,7 +619,7 @@ test("{§find} a body-less FIND(log:///1/1) lists the turn's rows — the hierar
         assert.equal(Object.hasOwn(projected[0]?.[0] ?? {}, "weight"), false, "model projection translates internal weight once");
         assert.equal(r.content!.split("\n").length, r.results.length, "log FIND uses the same one-item-per-line rendering as entry FIND");
         assert.ok(paths(r).every((path) => /^log:\/\/\/1\/1\/\d+\//.test(path)), "each item carries log:///loop/turn/seq/OP");
-        assert.ok(resources(r).every(([item]) => item.weight >= 0), "each default channel carries internal curation weight");
+        assert.ok(resources(r).every(([item]) => (item.weight ?? -1) >= 0), "each default channel carries internal curation weight");
     } finally { await db.close(); }
 });
 
@@ -743,7 +743,7 @@ test("{§find} a single-star log FIND maps one coordinate level without crossing
         assert.equal(root.status, 200);
         assert.deepEqual(paths(root), ["log:///1/**"]);
         const loop = resources(root)[0]?.[0];
-        assert.ok(loop !== undefined && "items" in loop && loop.items === 3 && loop.weight >= 0, "the loop scope summarizes its recursive rows");
+        assert.ok(loop !== undefined && "items" in loop && loop.items === 3 && (loop.weight ?? -1) >= 0, "the loop scope summarizes its recursive rows");
         assert.equal(root.matchingPathCount, 0, "the summary is navigation metadata, not a hidden row match");
 
         const segmented = await log.find(findStmt(urlPath("log", "/*/*/*")), ctx);

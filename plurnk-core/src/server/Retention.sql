@@ -161,9 +161,12 @@ SELECT (SELECT page_count FROM pragma_page_count()) AS pages,
 PRAGMA incremental_vacuum;
 
 -- PREP: retention_optimize_fts
--- {§content-store} Compact FTS5 inverted-index segments so deleted derivations' tombstones release pages.
+-- {§content-store} Compact FTS5 inverted-index segments fully on pressure or explicit reclamation.
 INSERT INTO derivation_fts (derivation_fts) VALUES ('optimize');
 
+-- PREP: retention_merge_fts
+-- {§content-store} Bounded incremental FTS5 merge during routine unlimited retention sweeps.
+INSERT INTO derivation_fts (derivation_fts, rank) VALUES ('merge', 64);
 -- PREP: retention_wal_truncate
 -- {§content-store} Reclaiming pages while the WAL stays at its high-water mark is half the
 -- job. With a reader still attached this reports busy and truncates on a later pass, never blocks.

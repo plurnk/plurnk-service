@@ -95,7 +95,7 @@ export type EntryCatalogItem = readonly [EntryCatalogDefaultChannel, ...EntryCat
 export interface EntryCatalogScope {
     readonly path: string;
     readonly items: number;
-    readonly weight: number;
+    readonly weight?: number;
 }
 
 export type EntryCatalogScopeGroup = readonly [EntryCatalogScope];
