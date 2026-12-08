@@ -42,7 +42,11 @@ const AGENT_METHOD_POSTURE = {
     tool_call_cancel: "supported",
     terminal_cancel: "supported",
     auth_logout: "supported",
-} as const satisfies Record<keyof typeof AGENT_METHODS, "supported" | "config-option" | "oauth-out-of-band">;
+    quota_status: "unadvertised",
+} as const satisfies Record<
+    keyof typeof AGENT_METHODS,
+    "supported" | "config-option" | "oauth-out-of-band" | "unadvertised"
+>;
 
 const CLIENT_METHOD_POSTURE = {
     session_request_permission: "supported",
@@ -51,7 +55,8 @@ const CLIENT_METHOD_POSTURE = {
     elicitation_create: "supported",
     elicitation_complete: "supported",
     auth_status_update: "supported",
-} as const satisfies Record<keyof typeof CLIENT_METHODS, "supported">;
+    quota_status_update: "unadvertised",
+} as const satisfies Record<keyof typeof CLIENT_METHODS, "supported" | "unadvertised">;
 
 const SESSION_UPDATE_POSTURE = {
     isUserMessageChunk: "emitted",
@@ -132,6 +137,7 @@ test("{§acp-first-party-client-conformance}: stock @agentclientprotocol/sdk v2 
             assert.ok(init.response.capabilities?.session?.status);
             assert.ok(init.response.capabilities?.session?.title);
             assert.ok(init.response.capabilities?.auth?.status);
+            assert.equal(init.response.capabilities?.quota, undefined);
 
             const preSessionOptions = await ctx.request(methods.agent.session.options, {
                 cwd: "/workspace/uncreated-preview",

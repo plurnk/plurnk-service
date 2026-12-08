@@ -141,16 +141,7 @@ const isCompatibleWebInstalled = async (): Promise<boolean> => {
     }
 };
 
-const isCompatibleXrInstalled = async (): Promise<boolean> => {
-    try {
-        const manifestUrl = import.meta.resolve("@plurnk/plurnk-xr/package.json");
-        return await isCompatibleOptionalPackage(dirname(fileURLToPath(manifestUrl)), "@plurnk/plurnk-xr");
-    } catch {
-        return false;
-    }
-};
-
-test("{§module-contract} {§module-lifecycle} {§bundled-set} @plurnk/plurnk-web and @plurnk/plurnk-xr compose at their compatible majors and omit older majors cleanly", async (t) => {
+test("{§module-contract} {§module-lifecycle} {§bundled-set} @plurnk/plurnk-web composes at its compatible major and omits older majors cleanly", async (t) => {
     environment(t, {});
     const { daemon, get } = await boot(t, false);
     await daemon.start();
@@ -159,13 +150,6 @@ test("{§module-contract} {§module-lifecycle} {§bundled-set} @plurnk/plurnk-we
     } else {
         const httpPort = daemon.httpAddress().port;
         assert.equal((await fetch(`http://127.0.0.1:${httpPort}/`)).status, 404);
-    }
-    if (await isCompatibleXrInstalled()) {
-        assert.match(await get("/xr/"), /<!doctype html>/iu);
-        assert.equal(daemon.listHttpSurfaces().some(({ id, path }) => id === "xr" && path === "/xr/"), false);
-    } else {
-        const httpPort = daemon.httpAddress().port;
-        assert.equal((await fetch(`http://127.0.0.1:${httpPort}/xr/`)).status, 404);
     }
 });
 
@@ -182,7 +166,6 @@ test("{§module-contract} a daemon without a listener leaves out every module th
         [`module:${CLIENT_INTERFACE}`, "info"],
         ["module:@plurnk/plurnk-mcp", "info"],
         ...(await isCompatibleWebInstalled() ? [["module:@plurnk/plurnk-web", "info"]] : []),
-        ...(await isCompatibleXrInstalled() ? [["module:@plurnk/plurnk-xr", "info"]] : []),
         [`module:${WITNESS_A}`, "info"],
     ].toSorted(([a = ""], [b = ""]) => a.localeCompare(b));
     assert.deepEqual(
@@ -289,25 +272,25 @@ test("{§module-contract} {§module-lifecycle} {§extension-discovery} ServiceMo
     const pluginRoot = await mkdtemp(join(tmpdir(), "plurnk-module-plugin-"));
     t.after(() => rm(pluginRoot, { recursive: true, force: true }));
 
-    const xrDir = join(pluginRoot, "plurnk-xr");
+    const statusDir = join(pluginRoot, "plurnk-status");
     const staleDir = join(pluginRoot, "plurnk-stale");
-    await mkdir(xrDir, { recursive: true });
+    await mkdir(statusDir, { recursive: true });
     await mkdir(staleDir, { recursive: true });
 
-    await writeFile(join(xrDir, "package.json"), JSON.stringify({
-        name: "@plurnk/plurnk-xr",
+    await writeFile(join(statusDir, "package.json"), JSON.stringify({
+        name: "@plurnk/plurnk-status",
         version: "1.0.0",
         type: "module",
         peerDependencies: { "@plurnk/plurnk-modules": "^5.0.0" },
         exports: { "./module": "./module.js", "./package.json": "./package.json" },
         plurnk: { kind: "module" },
     }));
-    await writeFile(join(xrDir, "module.js"), [
+    await writeFile(join(statusDir, "module.js"), [
         "export default () => ({",
-        '    mounts: ["/xr"],',
-        '    surfaces: [{ id: "xr", path: "/xr/", label: "Watch room", glyph: "🥽" }],',
+        '    mounts: ["/status"],',
+        '    surfaces: [{ id: "status", path: "/status/", label: "Status board", glyph: "◉" }],',
         "    start(port) {",
-        '        port.registerHttpRoute("/xr", (_req, res) => { res.writeHead(200); res.end("xr-ok"); });',
+        '        port.registerHttpRoute("/status", (_req, res) => { res.writeHead(200); res.end("status-ok"); });',
         "    },",
         "});",
         "",
@@ -323,35 +306,35 @@ test("{§module-contract} {§module-lifecycle} {§extension-discovery} ServiceMo
     }));
     await writeFile(join(staleDir, "module.js"), "export default () => ({ mounts: ['/stale'] });\n");
 
-    assert.equal(await isCompatibleOptionalPackage(xrDir, "@plurnk/plurnk-xr"), true);
+    assert.equal(await isCompatibleOptionalPackage(statusDir, "@plurnk/plurnk-status"), true);
     assert.equal(await isCompatibleOptionalPackage(staleDir, "@plurnk/plurnk-stale"), false);
 
-    const composed = await ServiceModules.compose({ packageDirs: [xrDir, staleDir] });
-    assert.equal(composed.modules.some(({ owner }) => owner === "@plurnk/plurnk-xr"), true);
+    const composed = await ServiceModules.compose({ packageDirs: [statusDir, staleDir] });
+    assert.equal(composed.modules.some(({ owner }) => owner === "@plurnk/plurnk-status"), true);
     assert.equal(composed.modules.some(({ owner }) => owner === "@plurnk/plurnk-stale"), false);
 
     // Explicit registration under the same owner overrides discovered plugin.
     const overridden = await ServiceModules.compose({
-        registered: new Set(["@plurnk/plurnk-xr"]),
-        packageDirs: [xrDir],
+        registered: new Set(["@plurnk/plurnk-status"]),
+        packageDirs: [statusDir],
     });
-    assert.equal(overridden.modules.some(({ owner }) => owner === "@plurnk/plurnk-xr"), false);
+    assert.equal(overridden.modules.some(({ owner }) => owner === "@plurnk/plurnk-status"), false);
 
     // End-to-end surface registration, cover check, duplicate id rejection, and listenerless omission on Daemon:
     environment(t, {});
     const { daemon, get } = await boot(t, false);
-    const xrModule = composed.modules.find(({ owner }) => owner === "@plurnk/plurnk-xr")!.module;
-    daemon.registerModule(xrModule, "@plurnk/plurnk-xr");
+    const statusModule = composed.modules.find(({ owner }) => owner === "@plurnk/plurnk-status")!.module;
+    daemon.registerModule(statusModule, "@plurnk/plurnk-status");
     await daemon.start();
-    assert.equal(await get("/xr/"), "xr-ok");
+    assert.equal(await get("/status/"), "status-ok");
     assert.deepEqual(daemon.listHttpSurfaces(), [
-        { id: "xr", path: "/xr/", label: "Watch room", glyph: "🥽" },
+        { id: "status", path: "/status/", label: "Status board", glyph: "◉" },
     ]);
 
     // Listenerless daemon omits mounted modules and their surfaces.
     const headlessDb = await openMigrated();
     const headlessDaemon = new Daemon({ db: headlessDb, hostPaths, provider: new Mock({ contextWindow: 32_768, responses: [] }) });
-    headlessDaemon.registerModule(xrModule, "@plurnk/plurnk-xr");
+    headlessDaemon.registerModule(statusModule, "@plurnk/plurnk-status");
     t.after(async () => { await headlessDaemon.stop(); await headlessDb.close(); });
     await headlessDaemon.start();
     assert.deepEqual(headlessDaemon.listHttpSurfaces(), []);

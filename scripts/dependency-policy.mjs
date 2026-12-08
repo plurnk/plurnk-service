@@ -176,7 +176,7 @@ const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u;
 const CARET_SEMVER_RE = /^\^\d+\.\d+\.\d+$/u;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/u;
 const WATCHED_DEP_SECTIONS = ["dependencies", "devDependencies", "optionalDependencies"];
-const STANDALONE_SURFACE_MODULES = new Set(["@plurnk/plurnk-web", "@plurnk/plurnk-xr"]);
+const STANDALONE_SURFACE_MODULES = new Set(["@plurnk/plurnk-web"]);
 
 const hasValidWaiver = (waivers, ownerVeto, name) => {
     if (ownerVeto.has(name)) return false;

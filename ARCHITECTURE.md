@@ -82,9 +82,8 @@ flowchart LR
     core["plurnk-service<br/>composed daemon (:1066)"]
     core --> acp["plurnk-acp (/acp)"]
     core --> web["plurnk-web (/)"]
-    core --> xr["plurnk-xr (/xr)"]
     core --> notifications["GET /notifications SSE"]
-    acp & web & xr --> clients["CLI · Term · Browser · XR · IDEs"]
+    acp & web --> clients["CLI · Term · Browser · plurnkbot · IDEs"]
 ```
 
 [`plurnk-contracts/plurnk.md`](./plurnk-contracts/plurnk.md) is the session operating card; models emit
@@ -114,12 +113,23 @@ replayed as matched canonical tool calls and results ({§emission-history}).
 | Scheduled session messages | `@plurnk/plurnk-schedule` | [`plurnk-schedule/SPEC.md`](./plurnk-schedule/SPEC.md) |
 | OpenTelemetry SDK module | `@plurnk/plurnk-otel` | [`plurnk-otel/SPEC.md`](./plurnk-otel/SPEC.md) |
 | Forensic reports, snapshots, and interviews | `@plurnk/plurnk-digest` | [`plurnk-digest/SPEC.md`](./plurnk-digest/SPEC.md) |
-| CLI, Term (`@plurnk/plurnk`), browser UI (`@plurnk/plurnk-web`), and XR surface (`@plurnk/plurnk-xr`) | Separate client repositories | Consume ACP / Watch SSE (and `/` or `/xr` module seams); own presentation only. |
+| CLI, Term, and `stdio` bridge (`@plurnk/plurnk`), browser UI (`@plurnk/plurnk-web`), and messaging gateway (`plurnkbot`) | Separate client repositories | Consume `/acp` and `GET /notifications` SSE (plus `/` web module seam); own presentation and channel ingress/egress only. |
 
 Framework packages define extension contracts; first-party `@plurnk/*` extensions implement them; core
 composes them without absorbing domain logic. Frameworks never depend on extensions of their kind; the
 service manifest owns the default bundled set ({§bundled-set}). Protocol compatibility and version
 negotiation belong to the client-interface module publishing each protocol.
+
+### Project perimeter
+
+| Boundary | Scope | Integration contract |
+| --- | --- | --- |
+| **Daemon & VM platform** (`plurnk-service`) | Core VM, parser, contracts, protocol modules (`/acp`, `/mcp`, `/notifications`, OAuth 2.1, OTel, schedule, skills, personas), bundled extensions, and forensic digest | First-party monorepo (`@plurnk/*` packages and OCI container image) |
+| **Terminal & `stdio` client** (`@plurnk/plurnk`) | One-shot CLI, scrollback-native Plurnk Term (`pi-tui`), POSIX man/completions/desktop installer, and `plurnk acp` `stdio` NDJSON passthrough | First-party repository driving `/acp` over Streamable HTTP, WebSocket, or `AF_UNIX` |
+| **Web client** (`@plurnk/plurnk-web`) | Browser and installable PWA workbench mounted at `/` | First-party `DaemonModule` consuming `/acp` and `/notifications` |
+| **Messaging & webhook bridge** (`plurnkbot`) | Multi-channel chat and webhook ingress/egress gateway | First-party exterior client driving `/acp` and `/notifications` |
+| **Packaging & protocol registries** | `npm` packages, `ghcr.io` OCI images, `install.sh` / distro / Dev Container staging, and declarative ACP / MCP registry manifests (`agent.json`, `server.json`) | First-party release artifacts |
+| **Third-party IDEs, editors & switchboards** (Zed, JetBrains, VS Code, Neovim, Emacs, T3 Code, MCP hosts, custom dashboards) | Out of first-party scope: the project builds and maintains zero bespoke editor plugins, vendor harnesses, or auxiliary UI surfaces | Attach directly to `/acp` (or spawn `plurnk acp` over `stdio`), `/mcp`, and `GET /notifications` |
 
 ### Package principles
 

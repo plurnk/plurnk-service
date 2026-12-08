@@ -180,13 +180,13 @@ test("{§client-oauth-pkce} BrowserOAuthClient coordinates PKCE S256 login, /aut
     assert.equal(selectOAuthBearerToken({}), null);
 
     for (const [raw, expected] of [
-        ["/xr/?view=room#top", "/xr/?view=room#top"],
+        ["/status/?view=board#top", "/status/?view=board#top"],
         ["/~/workspace1#session1", "/~/workspace1#session1"],
         ["/auth/callback?code=1", "/"],
         ["/auth/callback.js", "/"],
         ["//evil.example/path", "/"],
         ["/\\evil.example", "/"],
-        ["https://evil.example/xr/", "/"],
+        ["https://evil.example/status/", "/"],
         ["", "/"],
     ] as const) {
         assert.equal(normalizeOAuthReturnTo(raw), expected);
@@ -268,7 +268,7 @@ test("{§client-oauth-pkce} BrowserOAuthClient coordinates PKCE S256 login, /aut
         fetch: idpFetch,
         now: () => clock,
     });
-    const tabXr = new BrowserOAuthClient({
+    const tabPeer = new BrowserOAuthClient({
         acpOrigin: "https://plurnk.example.com",
         webOrigin: "https://plurnk.example.com",
         localStorage: sharedLocal,
@@ -280,12 +280,12 @@ test("{§client-oauth-pkce} BrowserOAuthClient coordinates PKCE S256 login, /aut
 
     try {
         // 1. Loopback / signed-out fast path makes zero network calls.
-        assert.deepEqual(await tabXr.accessHeaders(), {});
+        assert.deepEqual(await tabPeer.accessHeaders(), {});
 
-        // 2. Cold 401 on /xr/ starts PKCE S256 login preserving returnTo="/xr/".
+        // 2. Cold 401 on /status/ starts PKCE S256 login preserving returnTo="/status/".
         let redirectedTo = "";
         const recovery = await tabWeb.recoverFromUnauthorized({
-            returnTo: "/xr/",
+            returnTo: "/status/",
             navigate: (url) => { redirectedTo = url; },
         });
         assert.equal(recovery.status, "redirecting");
@@ -297,31 +297,31 @@ test("{§client-oauth-pkce} BrowserOAuthClient coordinates PKCE S256 login, /aut
         const state = authUrl.searchParams.get("state") ?? "";
         assert.equal(tabASession.map.has(OIDC_PKCE_STORAGE_KEY), true);
 
-        // 3. /auth/callback exchanges code, clears sessionStorage PKCE, writes localStorage grant, and redirects to /xr/.
+        // 3. /auth/callback exchanges code, clears sessionStorage PKCE, writes localStorage grant, and redirects to /status/.
         let replacedTo = "";
         const completed = await tabWeb.completeCallback({
             search: `?code=auth-code-1&state=${encodeURIComponent(state)}`,
             replace: (url) => { replacedTo = url; },
         });
         assert.equal(completed.ok, true);
-        assert.equal(replacedTo, "/xr/");
+        assert.equal(replacedTo, "/status/");
         assert.equal(tabASession.map.has(OIDC_PKCE_STORAGE_KEY), false);
         assert.equal(sharedLocal.map.has(OIDC_GRANT_STORAGE_KEY), true);
 
-        // 4. /xr/ immediately observes the same-origin grant with zero extra login!
-        assert.deepEqual(await tabXr.accessHeaders(), { Authorization: "Bearer hdr.initial-jwt.sig" });
+        // 4. /status/ immediately observes the same-origin grant with zero extra login!
+        assert.deepEqual(await tabPeer.accessHeaders(), { Authorization: "Bearer hdr.initial-jwt.sig" });
 
-        // 5. Advance clock past expiry: concurrent refresh across tabWeb (`/`) and tabXr (`/xr/`)
+        // 5. Advance clock past expiry: concurrent refresh across tabWeb (`/`) and tabPeer (`/status/`)
         // serializes via Web Locks so ONLY ONE refresh_token POST hits the IdP and both tabs get the rotated JWT!
         clock = 75_000;
-        const [tokWeb, tokXr] = await Promise.all([
+        const [tokWeb, tokPeer] = await Promise.all([
             tabWeb.ensureValidAccessToken(),
-            tabXr.ensureValidAccessToken(),
+            tabPeer.ensureValidAccessToken(),
         ]);
         assert.equal(refreshCalls, 1);
         assert.equal(tokWeb, "hdr.refreshed-1.sig");
-        assert.equal(tokXr, "hdr.refreshed-1.sig");
-        assert.equal(tabXr.readGrant()?.refreshToken, "rt-rotated-1");
+        assert.equal(tokPeer, "hdr.refreshed-1.sig");
+        assert.equal(tabPeer.readGrant()?.refreshToken, "rt-rotated-1");
 
         // 6. State mismatch and OAuth error handling on /auth/callback.
         const badState = await tabWeb.completeCallback({ search: "?code=abc&state=wrong" });
@@ -393,34 +393,34 @@ test("{§client-oauth-pkce} BrowserOAuthClient coordinates PKCE S256 login, /aut
         hungClient.close();
     } finally {
         tabWeb.close();
-        tabXr.close();
+        tabPeer.close();
     }
 });
 
 test("{§mcp-server-definition} Validator.assertHttpModuleSurface enforces slug, origin-relative path, label, and glyph invariants", () => {
     const valid = Validator.assertHttpModuleSurface({
-        id: "xr",
-        path: "/xr/",
-        label: "Watch room",
-        glyph: "🥽",
+        id: "status",
+        path: "/status/",
+        label: "Status board",
+        glyph: "◉",
     });
-    assert.equal(valid.id, "xr");
-    assert.equal(valid.path, "/xr/");
+    assert.equal(valid.id, "status");
+    assert.equal(valid.path, "/status/");
     assert.equal(Validator.assertHttpModuleSurface({ id: "ops-2", path: "/ops", label: "Ops" }).glyph, undefined);
 
     for (const invalid of [
         null,
-        { id: "XR", path: "/xr/", label: "Watch" },
-        { id: "-bad", path: "/xr/", label: "Watch" },
-        { id: "xr", path: "//evil.example/xr", label: "Watch" },
-        { id: "xr", path: "/\\evil", label: "Watch" },
-        { id: "xr", path: "xr/", label: "Watch" },
-        { id: "xr", path: "/xr/?q=1", label: "Watch" },
-        { id: "xr", path: "/xr/#frag", label: "Watch" },
-        { id: "xr", path: "/xr/", label: "" },
-        { id: "xr", path: "/xr/", label: "Bad\nLabel" },
-        { id: "xr", path: "/xr/", label: "Watch", glyph: "" },
-        { id: "xr", path: "/xr/", label: "Watch", extra: true },
+        { id: "STATUS", path: "/status/", label: "Status" },
+        { id: "-bad", path: "/status/", label: "Status" },
+        { id: "status", path: "//evil.example/status", label: "Status" },
+        { id: "status", path: "/\\evil", label: "Status" },
+        { id: "status", path: "status/", label: "Status" },
+        { id: "status", path: "/status/?q=1", label: "Status" },
+        { id: "status", path: "/status/#frag", label: "Status" },
+        { id: "status", path: "/status/", label: "" },
+        { id: "status", path: "/status/", label: "Bad\nLabel" },
+        { id: "status", path: "/status/", label: "Status", glyph: "" },
+        { id: "status", path: "/status/", label: "Status", extra: true },
     ]) {
         assert.equal(Validator.validateHttpModuleSurface(invalid).valid, false);
         assert.throws(() => Validator.assertHttpModuleSurface(invalid));

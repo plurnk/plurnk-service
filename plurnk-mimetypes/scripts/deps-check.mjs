@@ -60,7 +60,7 @@ const isWaived = (name) => {
 
 const FIELDS = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"];
 const DIRECT_FIELDS = ["dependencies", "devDependencies", "optionalDependencies"];
-const SIBLING_REPOS = new Set(["plurnk", "plurnk-web", "plurnk-xr", "plurnk-bench"]);
+const SIBLING_REPOS = new Set(["plurnk", "plurnk-web", "plurnk-bench"]);
 
 const monorepoRootManifest = JSON.parse(readFileSync(path.join(monorepoRoot, "package.json"), "utf8"));
 const monorepoWorkspaceDirs = new Set(monorepoRootManifest.workspaces ?? []);
