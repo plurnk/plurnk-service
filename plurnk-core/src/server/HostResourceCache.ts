@@ -5,9 +5,9 @@
 
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, open as openFile, rename, rm, stat, watch } from "node:fs/promises";
+import { mkdir, open as openFile, readFile, rename, rm, stat, watch } from "node:fs/promises";
 import { availableParallelism } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import SqlRiteSync from "@possumtech/sqlrite/sync";
 import {
     MimetypeDerivationError,
@@ -153,10 +153,15 @@ export default class HostResourceCache {
     }
 
     async #expectedFingerprint(tree: FingerprintableResourceTree): Promise<string> {
-        const treeHash = await tree.fingerprint();
+        const [treeHash, relativePaths] = await Promise.all([tree.fingerprint(), tree.list()]);
         const digest = createHash("sha256");
         digest.update(`schema:${HOST_CACHE_SCHEMA_VERSION}\0tree:${treeHash}\0`);
-        for (const mime of ["text/markdown", "text/typescript", "application/json", "text/plain"]) {
+        const mimetypes = new Set<string>(["text/plain"]);
+        for (const rel of relativePaths) {
+            const detected = await this.#mimetypes.detect({ path: `/${rel}` });
+            if (detected !== null) mimetypes.add(detected);
+        }
+        for (const mime of [...mimetypes].toSorted()) {
             digest.update(`${mime}:${await this.#mimetypes.projectionIdentity(mime)}\0`);
         }
         return digest.digest("hex");
@@ -217,15 +222,39 @@ export default class HostResourceCache {
         this.#handle = { fingerprint, db: opened };
         return opened;
     }
+    static #isProcessAlive(pid: number): boolean {
+        if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+        try {
+            process.kill(pid, 0);
+            return true;
+        } catch (cause) {
+            return errnoCode(cause) !== "ESRCH";
+        }
+    }
+
+    static async #lockHolderIsStale(lockPath: string, maxAgeMs: number): Promise<boolean> {
+        try {
+            const [rawPid, st] = await Promise.all([readFile(lockPath, "utf8"), stat(lockPath)]);
+            const pid = Number.parseInt(rawPid.trim(), 10);
+            if (Number.isSafeInteger(pid) && pid > 0 && !HostResourceCache.#isProcessAlive(pid)) {
+                return true;
+            }
+            return Date.now() - st.mtimeMs > maxAgeMs;
+        } catch {
+            return false;
+        }
+    }
 
     async #buildAtomically(tree: FingerprintableResourceTree, fingerprint: string): Promise<void> {
         const dir = dirname(this.#dbPath);
         await mkdir(dir, { recursive: true });
         // {§host-resource-cache} Cross-process build lock prevents a multi-tenant thundering herd
+        // when many daemons start simultaneously after a package upgrade (#1712).
         const lockPath = `${this.#dbPath}.build.lock`;
-        const lockTimeoutMs = Knob.integer("PLURNK_SERVICE_DERIVE_PROGRESS_HEARTBEAT_MS", 1);
+        const waitTimeoutMs = Knob.integer("PLURNK_SERVICE_DERIVE_PROGRESS_HEARTBEAT_MS", 1);
+        const staleMaxAgeMs = waitTimeoutMs * 4;
         let lockHandle: Awaited<ReturnType<typeof openFile>> | null = null;
-        for (let attempt = 0; attempt < 16; attempt += 1) {
+        for (;;) {
             try {
                 lockHandle = await openFile(lockPath, "wx");
                 await lockHandle.writeFile(`${process.pid}\n`);
@@ -237,15 +266,11 @@ export default class HostResourceCache {
                     ready.close();
                     return;
                 }
-                // Reclaim a stale lock left by a crashed builder.
-                try {
-                    const st = await stat(lockPath);
-                    if (Date.now() - st.mtimeMs > lockTimeoutMs) {
-                        await rm(lockPath, { force: true }).catch(() => {});
-                        continue;
-                    }
-                } catch { /* lock released concurrently */ }
-                await HostResourceCache.#waitForCacheEvent(dir, this.#dbPath, fingerprint, lockTimeoutMs);
+                if (await HostResourceCache.#lockHolderIsStale(lockPath, staleMaxAgeMs)) {
+                    await rm(lockPath, { force: true }).catch(() => {});
+                    continue;
+                }
+                await HostResourceCache.#waitForCacheEvent(dir, this.#dbPath, lockPath, fingerprint, waitTimeoutMs);
             }
         }
         try {
@@ -256,14 +281,20 @@ export default class HostResourceCache {
             }
             await this.#writeAndPublish(dir, tree, fingerprint);
         } finally {
-            await lockHandle?.close().catch(() => {});
-            if (lockHandle !== null) {
-                await rm(lockPath, { force: true }).catch(() => {});
-            }
+            await lockHandle.close().catch(() => {});
+            await rm(lockPath, { force: true }).catch(() => {});
         }
     }
 
-    static async #waitForCacheEvent(dir: string, dbPath: string, fingerprint: string, timeoutMs: number): Promise<void> {
+    static async #waitForCacheEvent(
+        dir: string,
+        dbPath: string,
+        lockPath: string,
+        fingerprint: string,
+        timeoutMs: number,
+    ): Promise<void> {
+        const dbName = basename(dbPath);
+        const lockName = basename(lockPath);
         const controller = new AbortController();
         const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(timeoutMs)]);
         const watcher = watch(dir, { signal });
@@ -273,10 +304,25 @@ export default class HostResourceCache {
             controller.abort();
             return;
         }
+        if (!existsSync(lockPath)) {
+            controller.abort();
+            return;
+        }
         try {
-            for await (const _event of watcher) {
-                controller.abort();
-                return;
+            for await (const event of watcher) {
+                if (event.filename !== null && event.filename !== dbName && event.filename !== lockName) {
+                    continue;
+                }
+                const published = HostResourceCache.#readValidatedHandle(dbPath, fingerprint);
+                if (published !== null) {
+                    published.close();
+                    controller.abort();
+                    return;
+                }
+                if (!existsSync(lockPath)) {
+                    controller.abort();
+                    return;
+                }
             }
         } catch (cause) {
             if (cause instanceof Error && (cause.name === "AbortError" || cause.name === "TimeoutError")) return;

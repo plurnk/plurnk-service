@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { pathScope } from "../../src/schemes/_path-scope.ts";
 import { join } from "node:path";
@@ -220,4 +221,134 @@ test("{§host-resource-cache} HostResourceCache atomically rebuilds on fingerpri
     assert.equal(r3.status, 200);
     assert.match(r3.entry?.channels.body?.content ?? "", /betaHelper/);
     c3.close();
+});
+
+test("{§host-resource-cache} cross-authority pattern FIND preserves multi-hit matchLocationCount, pagination across host + tenant skills, and multi-authority exact-path matches (#1712)", async (t) => {
+    const sandbox = await mkdtemp(join(tmpdir(), "plurnk-host-cache-cross-auth-"));
+    const hostCacheFile = join(sandbox, "cache", "plurnk", "host.db");
+    const projectRoot = join(sandbox, "project");
+    const extraSkillDir = join(projectRoot, ".agents", "skills", "zextra");
+    await mkdir(extraSkillDir, { recursive: true });
+    // Put multiple occurrences of "Plurnk" in zextra/SKILL.md so matchLocationCount > 1 is exercised!
+    await writeFile(
+        join(extraSkillDir, "SKILL.md"),
+        "---\nname: zextra\ndescription: Extra workspace skill mentioning Plurnk.\n---\n# Plurnk Extra\nPlurnk line one.\nPlurnk line two.\nPlurnk line three.\n",
+    );
+
+    const dbPath = join(sandbox, "plurnk.db");
+    const db = await openMigrated(dbPath);
+    const hostPaths = new HostPaths({
+        env: {
+            ...process.env,
+            HOME: sandbox,
+            XDG_CACHE_HOME: join(sandbox, "cache"),
+            XDG_STATE_HOME: join(sandbox, "state"),
+            XDG_DATA_HOME: join(sandbox, "data"),
+            PLURNK_SERVICE_HOST_CACHE_DB: hostCacheFile,
+        },
+    });
+    const daemon = new Daemon({ db, dbPath, hostPaths, provider: null, mimetypes: DEFAULT_MIMETYPES });
+    t.after(async () => {
+        await daemon.stop();
+        await db.close();
+        await rm(sandbox, { recursive: true, force: true });
+    });
+
+    await daemon.start();
+    const { workspaceId } = await daemon.createWorkspace({ name: "cross-auth-ws", projectRoot });
+    const dispatch = async (statement: Parameters<typeof daemon.dispatchClientAction>[0]["statements"][number]) =>
+        (await daemon.dispatchClientAction({ workspaceId, actor: TEST_OWNER, statements: [statement] }))[0];
+
+    // 1. Multi-authority exact filename (`skill://*/SKILL.md /Plurnk/`): returns BOTH host `skill://plurnk/SKILL.md` AND tenant `skill://zextra/SKILL.md`, with exact multi-hit matchLocationCount!
+    const both = await dispatch({
+        ...findStmt(parsePath("skill://*/SKILL.md"), { dialect: "regex", raw: "/Plurnk/", pattern: "Plurnk", flags: "" }),
+        lineMarker: { marks: [1, -1] },
+    });
+    assert.equal(both.status, 200, JSON.stringify(both));
+    const bothItems = (both.results as Array<Array<{ path: string; matchLocationCount?: number }>>).flat();
+    assert.deepEqual(
+        bothItems.map((i) => i.path),
+        ["skill://plurnk/SKILL.md", "skill://zextra/SKILL.md"],
+        `expected both host and tenant SKILL.md hits: ${JSON.stringify(bothItems)}`,
+    );
+    const tenantRow = bothItems.find((i) => i.path === "skill://zextra/SKILL.md");
+    assert.ok(
+        (tenantRow?.matchLocationCount ?? 0) >= 4,
+        `expected multi-hit matchLocationCount >= 4 on tenant skill://zextra/SKILL.md, got ${JSON.stringify(tenantRow)}`,
+    );
+
+    // 2. Pagination (`range: "2,2"`) across merged host + tenant results returns page 2 (`skill://zextra/SKILL.md`) without double-slicing!
+    const page2 = await dispatch({
+        ...findStmt(parsePath("skill://*/SKILL.md"), { dialect: "regex", raw: "/Plurnk/", pattern: "Plurnk", flags: "" }),
+        lineMarker: { marks: [2, 2] },
+    });
+    assert.equal(page2.status, 200, JSON.stringify(page2));
+    const page2Items = (page2.results as Array<Array<{ path: string }>>).flat();
+    assert.deepEqual(page2Items.map((i) => i.path), ["skill://zextra/SKILL.md"], `page 2 must not be dropped by double pagination: ${JSON.stringify(page2Items)}`);
+});
+
+test("{§host-resource-cache} cross-process build lock prevents concurrent cold-start thundering herd and immediately reclaims dead-PID locks (#1712)", async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), "plurnk-host-cache-lock-"));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const dbPath = join(dir, "host.db");
+    const lockPath = `${dbPath}.build.lock`;
+
+    // 1. Dead-PID stale lockfile is reclaimed immediately without waiting for timeout.
+    await writeFile(lockPath, "99999999\n");
+    const docs = new Map<string, string>([["doc.md", "# Hello\nworld\n"]]);
+    const tree = (): FingerprintableResourceTree => ({
+        list: async () => [...docs.keys()],
+        resource: (name) => new GeneratedByteSource(async () => new TextEncoder().encode(docs.get(name))),
+        fingerprint: async () => "dead-pid-v1",
+    });
+    const startedAt = Date.now();
+    const cache = new HostResourceCache({ dbPath, loadTree: async () => tree(), mimetypes: DEFAULT_MIMETYPES });
+    const read = await cache.readEntry("/doc.md", "skill", "plurnk");
+    assert.equal(read.status, 200);
+    assert.ok(Date.now() - startedAt < 5_000, "dead-PID stale lock reclaimed immediately");
+    cache.close();
+
+    // 2. True concurrent cross-process cold start: two separate Node processes race to build the same host.db;
+    // verify the second waits on the filtered watch lock and both see the exact same final inode with only 1 build!
+    const raceDbPath = join(dir, "race-host.db");
+    const buildCountPath = join(dir, "builds.log");
+    const cacheModule = join(import.meta.dirname, "../../src/server/HostResourceCache.ts");
+    const schemeHelper = join(import.meta.dirname, "./_scheme.ts");
+    const workerCode = [
+        'import { appendFile, stat } from "node:fs/promises";',
+        'import { GeneratedByteSource } from "@plurnk/plurnk-schemes";',
+        `import HostResourceCache from ${JSON.stringify(cacheModule)};`,
+        `import { DEFAULT_MIMETYPES } from ${JSON.stringify(schemeHelper)};`,
+        `const dbPath = ${JSON.stringify(raceDbPath)};`,
+        `const buildCountPath = ${JSON.stringify(buildCountPath)};`,
+        "const cache = new HostResourceCache({",
+        "    dbPath,",
+        "    mimetypes: DEFAULT_MIMETYPES,",
+        "    loadTree: async () => ({",
+        '        list: async () => Array.from({ length: 20 }, (_, i) => `f-${i}.md`),',
+        "        resource: (name) => new GeneratedByteSource(async () => {",
+        '            if (name === "f-0.md") await appendFile(buildCountPath, `${process.pid}\\n`);',
+        "            await new Promise((r) => setTimeout(r, 15));",
+        "            return new TextEncoder().encode(`# ${name}\\ncontent\\n`);",
+        "        }),",
+        '        fingerprint: async () => "race-v1",',
+        "    }),",
+        "});",
+        'const res = await cache.readEntry("/f-0.md", "skill", "plurnk");',
+        "cache.close();",
+        'if (res.status !== 200) throw new Error(`unexpected status ${res.status}`);',
+        "const st = await stat(dbPath);",
+        'console.log(JSON.stringify({ pid: process.pid, ino: st.ino }));',
+    ].join("\n");
+
+    const runWorker = () => new Promise<{ pid: number; ino: number }>((resolveWorker, rejectWorker) => {
+        execFile(process.execPath, ["--conditions=plurnk-dev", "--input-type=module", "-e", workerCode], { env: process.env, cwd: process.cwd() }, (err, stdout, stderr) => {
+            if (err) return rejectWorker(new Error(`worker failed: ${err.message}\n${stderr}`));
+            resolveWorker(JSON.parse(stdout.trim()) as { pid: number; ino: number });
+        });
+    });
+    const [a, b] = await Promise.all([runWorker(), runWorker()]);
+    assert.equal(a.ino, b.ino, "both concurrent processes opened the exact same published host.db inode");
+    const builders = (await readFile(buildCountPath, "utf8")).trim().split("\n").filter(Boolean);
+    assert.equal(builders.length, 1, `expected single builder under cross-process lock, got ${builders.length} (${builders.join(", ")})`);
 });
