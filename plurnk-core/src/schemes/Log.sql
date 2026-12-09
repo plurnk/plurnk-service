@@ -44,9 +44,8 @@ WHERE l.session_id = $session_id
   AND ($max_id IS NULL OR le.id <= $max_id);
 
 -- PREP: log_retired_by_coordinate
--- Resolve an already-retired log:/// coordinate within the session for near-miss recovery.
--- Only rows retired by curation qualify; stateless refusals and no-op mutations born inactive were never in the log.
-SELECT le.id, le.origin, le.op, le.attrs, le.tx
+-- Resolve an already-retired or purged log:/// coordinate within the session.
+SELECT le.id, le.origin, le.op, le.attrs, le.tx, le.payloads_purged_at
 FROM log_entries le
 JOIN log_entry_projections p ON p.log_entry_id = le.id
 JOIN turns t ON t.id = le.turn_id
@@ -56,12 +55,14 @@ WHERE l.session_id = $session_id
   AND t.sequence = $turn_seq
   AND le.sequence = $sequence
   AND p.active = 0
-  AND EXISTS (
-      SELECT 1 FROM log_curation_effects c
-      WHERE c.target_log_entry_id = le.id AND c.active_after = 0
+  AND (
+      le.payloads_purged_at IS NOT NULL
+      OR EXISTS (
+          SELECT 1 FROM log_curation_effects c
+          WHERE c.target_log_entry_id = le.id AND c.active_after = 0
+      )
   )
   AND ($max_id IS NULL OR le.id <= $max_id);
-
 -- PREP: log_match_coordinates
 -- Return the literal-prefix candidate superset in the durable three-part
 -- coordinate tree. TypeScript appends the canonical projected OP and applies
@@ -166,6 +167,7 @@ JOIN turns t ON t.id = le.turn_id
 JOIN loops l ON l.id = t.loop_id
 WHERE w.workspace_id = $workspace_id
   AND le.deep_hash IS NULL
+  AND le.payloads_purged_at IS NULL
 ORDER BY le.id;
 
 -- PREP: log_set_deep_hash

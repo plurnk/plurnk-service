@@ -116,6 +116,7 @@ export interface LogRow {
     op: string | null; scheme: string | null; hostname: string | null; port: number | null;
     pathname: string | null; query: string | null; fragment: string | null;
     rx: string | null; mimetype_rx: string; status_rx: number; state: string; outcome: string | null;
+    payloads_purged_at?: string | null;
     initial_folded: string; projection_active: 0 | 1; projection_folded: string;
     proposalDecision?: {
         decision: "accept" | "reject" | "cancel";
