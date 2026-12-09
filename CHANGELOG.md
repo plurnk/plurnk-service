@@ -8,6 +8,33 @@ Issue numbers (`#N`) reference our private development forge rather than public
 GitHub issues — our apologies for the opaque provenance; open public bug reports
 and questions on [GitHub issues](https://github.com/plurnk/plurnk-service/issues).
 
+## 12.4.0 — 2026-12-08
+
+Features:
+
+- storage: evict legacy host-cache rows at boot and add host-cache CLI (#1712)
+- storage: add hidden log recycle bin, live accounting, and purge ladder (#1713)
+- db: add migration 039 for hidden log recycle bin and 410 tombstones (#1713)
+- storage: serve skill://plurnk from shared read-only host.db (#1712)
+- storage: evict cold reproducible derivations under quota pressure (#1712)
+- storage: govern exec:/// kill by address granularity and expand matrix (#1711)
+- storage: delete settled exec:/// entries on kill and surface in largest (#1711)
+
+Fixes:
+
+- storage: fix cross-authority pattern FIND merge and host.db build lock (#1712)
+- storage: omit uncached folder weights, deduplicate readout, gate FTS optimize (#1711)
+- storage: restrict model delete_session and largest to quiescent descendants (#1711)
+- retention: compact derivation_fts tombstones via optimize on reclaim (#1711)
+
+Performance:
+
+- schemes: avoid SQLite materialization on path-only ResourceTreeScheme find (#1711)
+
+Documentation:
+
+- changelog: record v12.3.0 release (#1710)
+
 ## 12.3.0 — 2026-12-08
 
 Features:
