@@ -1,5 +1,49 @@
 # @plurnk/plurnk-service
 
+## 12.4.0
+
+### Minor Changes
+
+- 963c691: Compact FTS5 delete tombstones during storage reclamation (`optimize` on forced
+  or pressured sweeps, bounded `merge` on routine sweeps), govern `plurnk.kill`
+  on `exec:///` by address granularity (whole address stops live streams or
+  returns `204` on terminated streams leaving output readable; `#channel`,
+  `range`, or `pattern` deletes or trims terminated output and surfaces settled
+  channels in `largest`), confine model `plurnk.storage` `delete_session` and
+  model-facing `largest` sessions strictly to quiescent descendants (own children
+  and forks), and avoid SQLite entry materialization (and omit unknown folder
+  weights) on path-only `ResourceTreeScheme` `find` queries (#1711).
+- 0da79ea: Serve immutable host-owned read-only projections (`skill://plurnk/**`,
+  including installed `@plurnk/*` `SPEC.md` and `.d.ts` declarations plus prebuilt
+  FTS5 and symbol indexes) from a rebuildable, host-shared, read-only SQLite
+  cache (`$XDG_CACHE_HOME/plurnk/host.db`, overridable via
+  `PLURNK_SERVICE_HOST_CACHE_DB`, prebuildable offline via
+  `plurnk-service host-cache`) excluded from tenant storage quotas, evict legacy
+  tenant `skill://plurnk/**` rows during startup storage preparation on upgraded
+  databases, and evict cold reproducible search `derivations` under quota pressure
+  (before aggressive stream trimming or `507`) with transparent on-demand
+  re-derivation for `~` and `&` queries while keeping unlimited workstations eager
+  (#1712).
+- 9f5ddfa: Add migration `039_log_recycle_bin.sql` and a model-invisible hidden recycle bin
+  for curated (`active = 0`) log history under tight storage quotas: model
+  surfaces (`## Storage Quota`, `plurnk.storage status`, `storage:///`) report
+  live bytes excluding exclusive recycle-bin payloads, operator surfaces report
+  physical bytes plus optional exclusive `binBytes`, writes under a hard physical
+  ceiling run a staged purge ladder (expired forensics + cold reproducible
+  derivations → oldest-killed `active = 0` log & unreferenced `ops`/`reasoning`
+  turn-source bin → aggressive sealed-stream trim → `507` only on live bytes),
+  reading purged coordinates returns deterministic `410 payload-purged`, unlimited
+  workstations (`quota = -1`) never purge the bin, and `FORK` and `plurnk-digest`
+  preserve purged tombstones cleanly (#1713).
+
+### Patch Changes
+
+- Updated dependencies [963c691]
+- Updated dependencies [9f5ddfa]
+  - @plurnk/plurnk-schemes@4.0.3
+  - @plurnk/plurnk-contracts@12.4.0
+  - @plurnk/plurnk-digest@4.0.5
+
 ## 12.3.0
 
 ### Minor Changes

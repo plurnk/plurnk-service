@@ -932,7 +932,7 @@ const V12_0_0_MAILBOX_SOVEREIGNTY: BaselineChapter = Object.freeze({ version: 35
 const V12_0_0_RETIRE_MEMBERS_SCOPE: BaselineChapter = Object.freeze({ version: 36, label: "12.0.0 retire members model scope config rows", shape: "2188fa029fcf0670a8c3120a41399c8715ab7ccfaec6776d31b8259c1ceea76d" });
 const V12_1_0_UNIFIED_CONTENT_STORE: BaselineChapter = Object.freeze({ version: 37, label: "12.1.0 unified content store and deduplicated packet assistantRaw", shape: "ede8d0f33febede78e2d634a19bede1324cf6f0b124ed91a88a3306f61699a16" });
 const V12_1_0_MONOTONIC_ENTITY_IDS: BaselineChapter = Object.freeze({ version: 38, label: "12.1.0 monotonic entity and log sequence high-water marks", shape: "3f025f7f69c7afc84cf2a2daae03c007c5bc5f5b7fbd8bc242b6e196e28849f1" });
-const V12_2_0_LOG_RECYCLE_BIN: BaselineChapter = Object.freeze({ version: 39, label: "12.2.0 hidden recycle bin payload purging on retired log and turn source rows", shape: "7434a4f0c0f420262a3a1b2bbf2e17a0b2e456238d2d87675fa927579f3267f7" });
+const V12_4_0_LOG_RECYCLE_BIN: BaselineChapter = Object.freeze({ version: 39, label: "12.4.0 hidden recycle bin payload purging on retired log and turn source rows", shape: "7434a4f0c0f420262a3a1b2bbf2e17a0b2e456238d2d87675fa927579f3267f7" });
 
 const REPO_ROOT = resolve(dirname(MIGRATIONS_DIR), "..");
 
@@ -1077,7 +1077,7 @@ test("{§db-migrations}: a database from before the 8.0.0 support floor or from 
         );
     }
     for (const futureVersion of [40, 99]) {
-        const newerPath = await baseline(t, V12_2_0_LOG_RECYCLE_BIN);
+        const newerPath = await baseline(t, V12_4_0_LOG_RECYCLE_BIN);
         const raw = new DatabaseSync(newerPath);
         try { raw.exec(`PRAGMA user_version = ${futureVersion};`); }
         finally { raw.close(); }
@@ -1091,7 +1091,7 @@ test("{§db-migrations}: a database from before the 8.0.0 support floor or from 
 test("{§db-migrations}: versions are consecutive from the 8.0.0 baseline and a fresh database lands on the last", async () => {
     const versions = SqlRiteCore.loadChunks({ dir: MIGRATIONS_DIR }).MIGRATE.map(({ version }) => version);
     assert.deepEqual(versions, versions.map((_, index) => index + V8_0_0_BASELINE.version), "versions are numbered consecutively from the 8.0.0 baseline with no gaps");
-    assert.equal(versions.at(-1), V12_2_0_LOG_RECYCLE_BIN.version, "the latest chapter version is present");
+    assert.equal(versions.at(-1), V12_4_0_LOG_RECYCLE_BIN.version, "the latest chapter version is present");
     const db = await openMigrated();
     try {
         const row = await db.test_schema_version.get<{ v: number }>({});
@@ -1148,7 +1148,7 @@ test("{§db-migrations} {§execution-output-identity}: tagged 8.0.0 (v25) keeps 
 
     const after = new DatabaseSync(path);
     try {
-        assert.equal((after.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, V12_2_0_LOG_RECYCLE_BIN.version);
+        assert.equal((after.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, V12_4_0_LOG_RECYCLE_BIN.version);
         assert.deepEqual(after.prepare("PRAGMA foreign_key_check").all(), []);
         assert.ok(after.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'workspaces_project_root'").get(), "workspaces_project_root index added");
         assert.deepEqual(
@@ -1185,7 +1185,7 @@ for (const release of [V7_0_0, V6_1_0, V6_0_0, V5_3_0, V5_2_0, V5_0_0, V4_3_3, V
     });
 }
 
-for (const chapter of [V8_0_0_BASELINE, V9_0_0_EXEC_STREAMS, V9_0_0_PROPOSAL_POLICY, V9_0_0_SCHEDULE_RULES, V9_0_0_CHILD_MODEL, V9_0_0, V10_0_0, V11_0_0_FORK_DONOR, V11_0_0_ACTIVE_LOOPS, V11_0_0_PASSIVE_STREAMS, V12_0_0_MAILBOX_SOVEREIGNTY, V12_0_0_RETIRE_MEMBERS_SCOPE, V12_1_0_UNIFIED_CONTENT_STORE, V12_1_0_MONOTONIC_ENTITY_IDS, V12_2_0_LOG_RECYCLE_BIN]) {
+for (const chapter of [V8_0_0_BASELINE, V9_0_0_EXEC_STREAMS, V9_0_0_PROPOSAL_POLICY, V9_0_0_SCHEDULE_RULES, V9_0_0_CHILD_MODEL, V9_0_0, V10_0_0, V11_0_0_FORK_DONOR, V11_0_0_ACTIVE_LOOPS, V11_0_0_PASSIVE_STREAMS, V12_0_0_MAILBOX_SOVEREIGNTY, V12_0_0_RETIRE_MEMBERS_SCOPE, V12_1_0_UNIFIED_CONTENT_STORE, V12_1_0_MONOTONIC_ENTITY_IDS, V12_4_0_LOG_RECYCLE_BIN]) {
     test(`{§db-migrations}: versions 25-${chapter.version} keep the ${chapter.label} shape`, async (t) => {
         assert.equal(shape(await baseline(t, chapter)), chapter.shape, `a baseline migration changed shape; add the next MIGRATE version instead of editing versions 25-${chapter.version}`);
     });
@@ -1211,7 +1211,7 @@ test("{§db-migrations} {§schedule-rule}: chapter 028 migrates persisted rule:n
 
     const after = new DatabaseSync(path);
     try {
-        assert.equal((after.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, V12_2_0_LOG_RECYCLE_BIN.version);
+        assert.equal((after.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, V12_4_0_LOG_RECYCLE_BIN.version);
         const row = after.prepare("SELECT state FROM workspace_module_state WHERE workspace_id = 1 AND namespace_owner = '@plurnk/plurnk-schedule'").get() as { state: string };
         const parsed = JSON.parse(row.state) as {
             version: number;
@@ -1249,7 +1249,7 @@ test("{§db-migrations} {§session-model-selection}: chapter 029 renames child-m
 
     const after = new DatabaseSync(path);
     try {
-        assert.equal((after.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, V12_2_0_LOG_RECYCLE_BIN.version);
+        assert.equal((after.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, V12_4_0_LOG_RECYCLE_BIN.version);
         assert.deepEqual(after.prepare("PRAGMA foreign_key_check").all(), []);
         assert.deepEqual(
             { ...(after.prepare("SELECT child_model_route_id FROM sessions WHERE id = 1").get() as Record<string, unknown>) },
@@ -1285,7 +1285,7 @@ test("{§db-migrations} {§persona-discovery}: chapter 030 migrates persisted wo
 
     const after = new DatabaseSync(path);
     try {
-        assert.equal((after.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, V12_2_0_LOG_RECYCLE_BIN.version);
+        assert.equal((after.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, V12_4_0_LOG_RECYCLE_BIN.version);
         const row = after.prepare("SELECT state FROM workspace_module_state WHERE workspace_id = 1 AND namespace_owner = '@plurnk/plurnk-personas'").get() as { state: string } | undefined;
         assert.ok(row !== undefined);
         assert.match(row.state, /"professor"/u);
@@ -1324,7 +1324,7 @@ test("{§db-migrations} {§operator-config-workspace-settings} {§functionality-
 
     const after = new DatabaseSync(path);
     try {
-        assert.equal((after.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, V12_2_0_LOG_RECYCLE_BIN.version);
+        assert.equal((after.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, V12_4_0_LOG_RECYCLE_BIN.version);
         assert.deepEqual(after.prepare("PRAGMA foreign_key_check").all(), []);
         const cfgRows = after.prepare("SELECT key, value FROM workspace_config WHERE workspace_id = 1 ORDER BY key").all() as Array<{ key: string; value: string }>;
         assert.deepEqual(cfgRows.map((r) => ({ ...r })), [
@@ -1377,7 +1377,7 @@ test("{§db-migrations} {§machine-processes}: chapter 032 upgrades v31 database
     try {
         await SqlRiteCore.registerFunctions(raw, sqlFunctionPaths);
         raw.exec("PRAGMA foreign_keys = ON;");
-        assert.equal((raw.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, V12_2_0_LOG_RECYCLE_BIN.version);
+        assert.equal((raw.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, V12_4_0_LOG_RECYCLE_BIN.version);
         assert.throws(
             () => raw.exec("INSERT INTO sessions (workspace_id, name, origin, fork_source_session_id) VALUES (1, 'bad-nonfork', 'model', 2);"),
             /fork source must be a model session in the same workspace and fork cut requires a fork session/,
@@ -1435,7 +1435,7 @@ test("{§db-migrations} {§service-quiescence}: chapter 033 upgrades v32 databas
     }
     const raw = new DatabaseSync(path);
     try {
-        assert.equal((raw.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, V12_2_0_LOG_RECYCLE_BIN.version);
+        assert.equal((raw.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, V12_4_0_LOG_RECYCLE_BIN.version);
         assert.ok(raw.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'loops_active_status'").get());
     } finally {
         raw.close();
@@ -1556,7 +1556,7 @@ test("{§db-migrations} {§stream}: chapter 034 upgrades initialized v10.0.1 (v3
 
     const after = new DatabaseSync(path);
     try {
-        assert.equal((after.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, V12_2_0_LOG_RECYCLE_BIN.version);
+        assert.equal((after.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, V12_4_0_LOG_RECYCLE_BIN.version);
         assert.deepEqual(after.prepare("PRAGMA foreign_key_check").all(), []);
         const segments = after.prepare("SELECT entry_id, name, seq, start_line, lines, content FROM entry_channel_segments").all();
         assert.deepEqual(segments.map((row) => ({ ...row })), [
@@ -1617,7 +1617,7 @@ test("{§db-migrations} {§message-completion} {§loop-completion}: chapter 035 
     try {
         await SqlRiteCore.registerFunctions(after, sqlFunctionPaths);
         after.exec("PRAGMA foreign_keys = ON;");
-        assert.equal((after.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, V12_2_0_LOG_RECYCLE_BIN.version);
+        assert.equal((after.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, V12_4_0_LOG_RECYCLE_BIN.version);
         assert.deepEqual(after.prepare("PRAGMA foreign_key_check").all(), []);
         const completions = after.prepare("SELECT message_id, response_id, status FROM message_completions ORDER BY message_id").all();
         assert.deepEqual(completions.map((row) => ({ ...row })), [
@@ -1668,7 +1668,7 @@ test("{§db-migrations} {§operator-config-workspace-settings}: chapter 036 remo
 
     const after = new DatabaseSync(path);
     try {
-        assert.equal((after.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, V12_2_0_LOG_RECYCLE_BIN.version);
+        assert.equal((after.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, V12_4_0_LOG_RECYCLE_BIN.version);
         assert.deepEqual(
             after.prepare("SELECT key, value FROM service_config ORDER BY key").all().map((row) => ({ ...row })),
             [{ key: "PLURNK_SERVICE_FILE_CREATE_SCOPE", value: "root" }],
@@ -1760,7 +1760,7 @@ test("{§db-migrations} {§content-store} {§packet}: chapter 037 upgrades boote
 
     const after = new DatabaseSync(path);
     try {
-        assert.equal((after.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, V12_2_0_LOG_RECYCLE_BIN.version);
+        assert.equal((after.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, V12_4_0_LOG_RECYCLE_BIN.version);
         assert.deepEqual(after.prepare("PRAGMA foreign_key_check").all(), []);
         assert.equal(after.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'packet_items'").get(), undefined, "packet_items table dropped");
         assert.equal((after.prepare("SELECT COUNT(*) AS n FROM contents").get() as { n: number }).n, 2, "shared item deduplicated with existing contents row; unique item merged");
@@ -1824,7 +1824,7 @@ for (const tag of ["v8.0.0", "v9.0.0", "v10.0.1", "v11.0.0", "v12.0.0"] as const
 
         const after = new DatabaseSync(path, { readOnly: true });
         try {
-            assert.equal((after.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, V12_2_0_LOG_RECYCLE_BIN.version);
+            assert.equal((after.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, V12_4_0_LOG_RECYCLE_BIN.version);
             assert.deepEqual(after.prepare("PRAGMA foreign_key_check").all(), []);
             assert.deepEqual(after.prepare("PRAGMA integrity_check").all().map((r) => ({ ...r })), [{ integrity_check: "ok" }]);
         } finally {
