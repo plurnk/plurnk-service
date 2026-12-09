@@ -1,4 +1,5 @@
 -- MIGRATE: 39 hidden recycle bin payload purging for curated (active=0) log history
+-- Released in 12.4.0 and frozen ({§db-migrations}).
 -- {§db-migrations} {§content-store} {§storage-quota} (#1713)
 CREATE TEMP TABLE IF NOT EXISTS _support_floor_probe (id INTEGER);
 CREATE TEMP TRIGGER _support_floor_guard BEFORE INSERT ON _support_floor_probe
