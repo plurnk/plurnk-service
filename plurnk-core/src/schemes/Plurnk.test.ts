@@ -262,7 +262,7 @@ describe("Plurnk scheme core representation", () => {
             parsePath("plurnk:///status.json"),
             makeContext({ sessionId: 1, client: { contextSessionId: null } }),
         );
-        assert.ok("result" in unaddressed);
+        assert.ok(unaddressed !== null && "result" in unaddressed);
         assert.equal(unaddressed.result.status, 404);
         assert.equal(unaddressed.result.problem?.type, "https://problems.plurnk.xyz/scheme/plurnk/session-unaddressed");
 
@@ -270,7 +270,7 @@ describe("Plurnk scheme core representation", () => {
             parsePath("plurnk:///status.json"),
             makeContext({ sessionId: 1, client: { contextSessionId: 2 } }),
         );
-        assert.ok("representation" in statusResolved);
+        assert.ok(statusResolved !== null && "representation" in statusResolved);
         assert.equal(statusResolved.representation.channels.body.mimetype, "application/json");
         const statusJson = JSON.parse(statusResolved.representation.channels.body.content) as {
             workspaceId: number;
@@ -293,7 +293,7 @@ describe("Plurnk scheme core representation", () => {
             parsePath("plurnk:///recent.json"),
             makeContext({ sessionId: 2 }),
         );
-        assert.ok("representation" in recentResolved);
+        assert.ok(recentResolved !== null && "representation" in recentResolved);
         const recentJson = JSON.parse(recentResolved.representation.channels.body.content) as {
             entries: Array<{ coordinate: string }>;
             runtimeEntries: Array<{ coordinate: string }>;
@@ -318,21 +318,21 @@ describe("Plurnk scheme core representation", () => {
             parsePath("plurnk:///AGENTS.md"),
             makeContext(),
         );
-        assert.ok("representation" in agents);
+        assert.ok(agents !== null && "representation" in agents);
         assert.equal(agents.representation.channels.body?.content, "# Standing Policy\n\nFollow invariants.\n");
 
         const local = await plurnk.resolveCoreRepresentation!(
             parsePath("plurnk:///AGENTS.local.md"),
             makeContext(),
         );
-        assert.ok("representation" in local);
+        assert.ok(local !== null && "representation" in local);
         assert.equal(local.representation.channels.body?.content, "# Local Policy\n");
 
         const hidden = await plurnk.resolveCoreRepresentation!(
             parsePath("plurnk:///AGENTS.local.md"),
             makeContext({ visible: (p) => p !== "/AGENTS.local.md" }),
         );
-        assert.ok("result" in hidden);
+        assert.ok(hidden !== null && "result" in hidden);
         assert.equal(hidden.result.status, 404);
     });
 

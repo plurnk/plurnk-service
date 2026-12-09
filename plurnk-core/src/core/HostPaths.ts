@@ -32,6 +32,7 @@ export default class HostPaths {
     readonly dataDir: string;
     readonly stateDir: string;
     readonly cacheDir: string;
+    readonly hostCacheDir: string;
     readonly runtimeDir: string | null;
     readonly configFile: string;
     readonly localConfigFile: string;
@@ -44,6 +45,7 @@ export default class HostPaths {
     readonly policyFiles: readonly string[];
     readonly databaseFile: string;
     readonly modelsCacheFile: string;
+    readonly hostCacheFile: string;
     readonly xdgAgentsDir: string;
     readonly globalAgentsDir: string;
     readonly plurnkSkillsDir: string;
@@ -81,10 +83,12 @@ export default class HostPaths {
 
         // Configuration is operator input and is never moved under a state root.
         this.configHome = base("XDG_CONFIG_HOME", ".config");
+        let xdgCacheHome: string;
         if (this.stateRoot === null) {
             this.dataHome = base("XDG_DATA_HOME", join(".local", "share"));
             this.stateHome = base("XDG_STATE_HOME", join(".local", "state"));
-            this.cacheHome = base("XDG_CACHE_HOME", ".cache");
+            xdgCacheHome = base("XDG_CACHE_HOME", ".cache");
+            this.cacheHome = xdgCacheHome;
             const runtime = env.XDG_RUNTIME_DIR;
             if (runtime === undefined || runtime.length === 0) {
                 this.runtimeHome = null;
@@ -99,6 +103,7 @@ export default class HostPaths {
             this.stateHome = join(this.stateRoot, "state");
             this.cacheHome = join(this.stateRoot, "cache");
             this.runtimeHome = join(this.stateRoot, "runtime");
+            xdgCacheHome = base("XDG_CACHE_HOME", ".cache");
         }
         this.invalidXdg = Object.freeze(invalid);
 
@@ -116,6 +121,9 @@ export default class HostPaths {
         this.dataDir = join(this.dataHome, APP_DIRECTORY);
         this.stateDir = join(this.stateHome, APP_DIRECTORY);
         this.cacheDir = join(this.cacheHome, APP_DIRECTORY);
+        // {§host-resource-cache} — host-shared read-only cache stays under XDG_CACHE_HOME even when
+        // PLURNK_SERVICE_STATE_ROOT isolates a private tenant daemon, so services on one host share one file.
+        this.hostCacheDir = join(xdgCacheHome, APP_DIRECTORY);
         this.runtimeDir = this.runtimeHome === null ? null : join(this.runtimeHome, APP_DIRECTORY);
         this.configFile = join(this.configDir, ".env");
         this.localConfigFile = join(this.configDir, ".env.local");
@@ -124,6 +132,16 @@ export default class HostPaths {
         this.databaseFile = join(this.dataDir, "plurnk.db");
         // {§model-catalog-cache} {§startup-admission} — cached models.dev SQLite catalog under the cache home.
         this.modelsCacheFile = join(this.cacheDir, "models.db");
+        const configuredHostCache = env.PLURNK_SERVICE_HOST_CACHE_DB;
+        if (configuredHostCache !== undefined && configuredHostCache.length > 0) {
+            const expanded = this.expandUserPath(configuredHostCache);
+            if (!isAbsolute(expanded)) {
+                throw new Error(`PLURNK_SERVICE_HOST_CACHE_DB must be an absolute path (a leading ~/ expands); got ${JSON.stringify(configuredHostCache)}`);
+            }
+            this.hostCacheFile = resolve(expanded);
+        } else {
+            this.hostCacheFile = join(this.hostCacheDir, "host.db");
+        }
         // {§skills-module} — plurnk-only skills are configuration; the shared
         // roots are shared across agents under XDG config and the user home,
         // independent of any state root: a private daemon still reads the user's skills.

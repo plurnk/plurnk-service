@@ -93,6 +93,7 @@ export default class Retention {
             readonly aggressiveStreamTrim?: boolean;
             readonly pressure?: boolean;
             readonly workspaceId?: number;
+            readonly evictDerivations?: boolean;
             readonly onCollected?: () => void;
         } = {},
     ): Promise<{ retiredPackets: number; retiredResponses: number; evictedStreamSegments: number; collectedItems: number; collectedDerivations: number; collectedContents: number; reclaimedPages: number }> {
@@ -131,7 +132,10 @@ export default class Retention {
             nowMs: now,
             ...(options.workspaceId === undefined ? {} : { workspaceId: options.workspaceId }),
         });
-        const collected = await this.collectAndReclaim(options);
+        const collected = await this.collectAndReclaim({
+            ...options,
+            ...(options.pressure === true && options.evictDerivations === undefined ? { evictDerivations: true } : {}),
+        });
         return {
             retiredPackets: packets.changes,
             retiredResponses: responses.changes,
@@ -144,10 +148,23 @@ export default class Retention {
     // unified packet-section items) immediately after session/workspace deletion, return freed pages
     // via incremental_vacuum, and truncate WAL without expiring live turns' retention windows.
     async collectAndReclaim(
-        options: { readonly forceVacuum?: boolean; readonly pressure?: boolean; readonly waitForIdle?: boolean; readonly onCollected?: () => void } = {},
+        options: {
+            readonly forceVacuum?: boolean;
+            readonly pressure?: boolean;
+            readonly evictDerivations?: boolean;
+            readonly workspaceId?: number;
+            readonly waitForIdle?: boolean;
+            readonly onCollected?: () => void;
+        } = {},
     ): Promise<{ collectedItems: number; collectedDerivations: number; collectedContents: number; reclaimedPages: number }> {
         const collectFn = options.waitForIdle === true ? ContentUse.collectWhenIdle : ContentUse.collect;
         const collected = await collectFn(this.#db, async () => {
+            if (options.evictDerivations === true) {
+                const scope = { workspace_id: options.workspaceId ?? null };
+                await this.#db.retention_evict_entry_derivations.run(scope);
+                await this.#db.retention_evict_log_derivations.run(scope);
+                await this.#db.retention_evict_turn_source_derivations.run(scope);
+            }
             const derivations = await this.#db.retention_collect_derivations.run({});
             const contents = await this.#db.retention_collect_contents.run({});
             const native = await this.#db.retention_collect_native_contents.run({});

@@ -19,7 +19,8 @@ import DispatchAsPlurnk from "../../src/server/dispatch-as-plurnk.ts";
 import { makeMockResponse } from "./_mock.ts";
 import { insertLoop, insertSession, openMigrated, seedEntryWithChannel } from "./_db.ts";
 import { waitForDb } from "./_rpc.ts";
-import { DEFAULT_MIMETYPES } from "./_scheme.ts";
+import SearchIndex from "../../src/schemes/_search-index.ts";
+import { DEFAULT_MIMETYPES, makeSchemeCtx } from "./_scheme.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -700,6 +701,7 @@ test("{§storage-quota} {§content-store} {§session-initialization-entry} {§pe
             XDG_CACHE_HOME: cacheDir,
             XDG_CONFIG_HOME: configDir,
             XDG_DATA_HOME: dataDir,
+            ...(process.env.PLURNK_SERVICE_HOST_CACHE_DB === undefined ? {} : { PLURNK_SERVICE_HOST_CACHE_DB: process.env.PLURNK_SERVICE_HOST_CACHE_DB }),
         },
         home: sandbox,
     });
@@ -810,6 +812,7 @@ test("{§content-store} {§storage-quota}: startup prepareStorage and quota-pres
             XDG_CACHE_HOME: cacheDir,
             XDG_CONFIG_HOME: configDir,
             XDG_DATA_HOME: dataDir,
+            ...(process.env.PLURNK_SERVICE_HOST_CACHE_DB === undefined ? {} : { PLURNK_SERVICE_HOST_CACHE_DB: process.env.PLURNK_SERVICE_HOST_CACHE_DB }),
         },
         home: sandbox,
     });
@@ -1133,5 +1136,134 @@ test("{§storage-quota} model delete_session and largest confine session cleanup
         const logs2 = await daemon.readLog({ workspaceId: ws.workspaceId, sessionId: sibling.sessionId, loopId: loop2.loopId });
         assert.ok(logs2.some((r) => r.statusRx === 403 && JSON.stringify(r.rx).includes("session-not-descendant")), `expected 403 on cross-sibling delete: ${JSON.stringify(logs2)}`);
         assert.ok(await daemon.readSession({ workspaceId: ws.workspaceId, identity: { id: main.sessionId } }) !== null, "main survived");
+    });
+});
+
+test("{§storage-quota} {§content-store} pressure evicts cold reproducible derivations before stream trimming or 507, suppresses rebuild treadmill while pressured, transparently re-derives on ~fts and &symbol queries, and never evicts when unlimited (#1712)", async () => {
+    const provider = new Mock({
+        contextWindow: 100_000,
+        responses: [
+            // Loop 0 (warmup, unlimited): initializes session + LoopDocs once so Turn-1 baseline is stable.
+            makeMockResponse('await plurnk.done({"text":"Warmed up."});'),
+            // Loop 1 (while pressured): growing edit + path-only find + literal find -> zero background re-derivation!
+            makeMockResponse('await plurnk.edit({"path":"workspace:///saved-after-evict.md","content":"saved without 507"});'),
+            makeMockResponse([
+                'await plurnk.find({"path":"workspace:///**"});',
+                'await plurnk.find({"path":"workspace:///**","pattern":"computeAlpha0"});',
+            ].join("\n")),
+            makeMockResponse('await plurnk.done({"text":"Non-indexed operations succeeded while pressured."});'),
+            // Loop 2 (still pressured): explicit ~fts and &symbol queries transparently re-derive on demand!
+            makeMockResponse([
+                'await plurnk.find({"path":"workspace:///**","pattern":"~computeAlpha0"});',
+                'await plurnk.find({"path":"workspace:///**","pattern":"&computeAlpha0"});',
+            ].join("\n")),
+            makeMockResponse('await plurnk.done({"text":"Indexed queries transparently re-derived."});'),
+        ],
+    });
+
+    await withFileDaemon({
+        provider,
+        env: { PLURNK_SERVICE_PROPOSALS: "accept" },
+    }, async ({ daemon, db }) => {
+        const ws = await daemon.createWorkspace({ name: "deriv-evict", projectRoot: null });
+        const main = await daemon.createSession({ workspaceId: ws.workspaceId, name: "main" });
+
+        // Loop 0 warmup under unlimited quota so LoopDocs & Turn-1 initialization are already in the baseline.
+        const warmup = await daemon.runLoop({ workspaceId: ws.workspaceId, sessionId: main.sessionId, prompt: "Warm up." });
+        await waitForDb(
+            () => daemon.listSessionLoops({ workspaceId: ws.workspaceId, sessionId: main.sessionId }),
+            (rows) => rows.some((r) => r.id === warmup.loopId && r.status === 200),
+            { timeoutMs: 10_000 },
+        );
+
+        // Seed 35 substantial TypeScript modules so derivations + FTS5 + symbol_defs/symbol_refs carry real disk weight.
+        for (let i = 0; i < 35; i += 1) {
+            const lines = Array.from({ length: 40 }, (_, j) =>
+                `export function computeAlpha${i}_${j}(val_${j}: number): number { return val_${j} + ${i * 100 + j}; }`,
+            );
+            lines.unshift(`export function computeAlpha${i}(x: number): number { return computeAlpha${i}_0(x); }`);
+            await seedEntryWithChannel(db, {
+                workspaceId: ws.workspaceId,
+                scheme: "workspace",
+                pathname: `/mod-${i}.ts`,
+                channel: "body",
+                content: `${lines.join("\n")}\n`,
+                mimetype: "text/typescript",
+            });
+        }
+
+        // Warm once (unlimited quota = -1) so all 35 modules are eagerly derived.
+        await SearchIndex.maintain(makeSchemeCtx({ db, workspaceId: ws.workspaceId }));
+        const countDerived = async (): Promise<number> => {
+            const rows = await db.find_workspace_entry_candidate_ids.all<{ deep_hash: string | null }>({
+                workspace_id: ws.workspaceId,
+                scheme: "workspace",
+                authority: "",
+                channel: "body",
+                scope_prefix: null,
+            });
+            return rows.filter((r) => r.deep_hash !== null).length;
+        };
+        assert.equal(await countDerived(), 35, "eager derivation indexed all 35 workspace modules under unlimited quota");
+
+        // 1. Unlimited workstation invariant: reclaimStorage() NEVER evicts derivations when quota = -1.
+        const unlimitedReclaim = await daemon.reclaimStorage();
+        assert.equal(unlimitedReclaim.collectedDerivations, 0, "unlimited quota never evicts reproducible derivations");
+        assert.equal(await countDerived(), 35, "all 35 derivations remain intact on unlimited workstation");
+
+        // 2. Activate a tight quota so the indexed DB exceeds quota -> pressure auto-reclaim evicts derivations + compacts FTS5!
+        const beforeEvictBytes = unlimitedReclaim.bytesAfter;
+        process.env.PLURNK_SERVICE_STORAGE_QUOTA_BYTES = String(Math.floor(beforeEvictBytes * 0.90));
+        const pressuredStatus = await daemon.storageStatus({ workspaceId: ws.workspaceId, refresh: true });
+        assert.equal(await countDerived(), 0, "quota pressure evicted cold reproducible derivations");
+        assert.ok(
+            pressuredStatus.usedBytes < beforeEvictBytes - 100 * 1024,
+            `expected derivation eviction + FTS5 optimize to free >100 KiB (${beforeEvictBytes} -> ${pressuredStatus.usedBytes})`,
+        );
+
+        // Keep quota right above post-eviction size (in pressure band ~82%) to prove zero rebuild treadmill across Loop 1!
+        const pressureQuota = Math.floor(pressuredStatus.usedBytes / 0.82);
+        process.env.PLURNK_SERVICE_STORAGE_QUOTA_BYTES = String(pressureQuota);
+        const nowPressured = await daemon.storageStatus({ workspaceId: ws.workspaceId, refresh: true });
+        assert.equal(nowPressured.state, "pressure");
+
+        const loop1 = await daemon.runLoop({
+            workspaceId: ws.workspaceId,
+            sessionId: main.sessionId,
+            prompt: "Edit under pressure and run path/literal finds without triggering derivation rebuild.",
+        });
+        await waitForDb(
+            () => daemon.listSessionLoops({ workspaceId: ws.workspaceId, sessionId: main.sessionId }),
+            (rows) => rows.some((r) => r.id === loop1.loopId && r.status === 200),
+            { timeoutMs: 15_000 },
+        );
+        const logs1 = await daemon.readLog({ workspaceId: ws.workspaceId, sessionId: main.sessionId, loopId: loop1.loopId });
+        assert.equal(logs1.some((r) => r.statusRx === 507), false, `unexpected 507: ${JSON.stringify(logs1)}`);
+        assert.ok(logs1.some((r) => r.op === "edit" && (r.statusRx === 200 || r.statusRx === 201)), "edit admitted under pressure");
+        const finds1 = logs1.filter((r) => r.op === "find");
+        assert.equal(finds1.length, 2);
+        for (const f of finds1) assert.equal(f.statusRx, 200, JSON.stringify(f));
+        assert.equal(await countDerived(), 0, "no background derivation rebuild treadmill while pressured");
+
+        // 3. Loop 2 (still pressured): explicit ~fts and &symbol queries transparently re-derive on demand and return exact hits!
+        const loop2 = await daemon.runLoop({
+            workspaceId: ws.workspaceId,
+            sessionId: main.sessionId,
+            prompt: "Run indexed ~fts and &symbol queries.",
+        });
+        await waitForDb(
+            () => daemon.listSessionLoops({ workspaceId: ws.workspaceId, sessionId: main.sessionId }),
+            (rows) => rows.some((r) => r.id === loop2.loopId && r.status === 200),
+            { timeoutMs: 15_000 },
+        );
+        const logs2 = await daemon.readLog({ workspaceId: ws.workspaceId, sessionId: main.sessionId, loopId: loop2.loopId });
+        const finds2 = logs2.filter((r) => r.op === "find");
+        assert.equal(finds2.length, 2);
+        for (const f of finds2) assert.equal(f.statusRx, 200, JSON.stringify(f));
+        const ftsFind = finds2.find((f) => JSON.stringify(f.tx).includes("~computeAlpha0"));
+        const graphFind = finds2.find((f) => JSON.stringify(f.tx).includes("&computeAlpha0"));
+        assert.match(JSON.stringify(ftsFind?.rx), /workspace:\/\/\/mod-0\.ts/, "on-demand ~fts transparently re-derived and matched mod-0.ts");
+        assert.match(JSON.stringify(graphFind?.rx), /workspace:\/\/\/mod-0\.ts/, "on-demand &symbol transparently re-derived and matched mod-0.ts");
+        assert.equal(await countDerived(), 0, "subsequent pressured turn boundary cleanly re-evicts cold derivations after indexed search completes");
     });
 });

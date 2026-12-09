@@ -19,6 +19,7 @@ export default class WorkspaceDerivations {
     readonly #workspaceWarms = new Map<number, {
         dirty: boolean;
         materialize: boolean;
+        derive: boolean;
         ctx: PlurnkSchemeContext;
         abort: AbortController;
         promise: Promise<void>;
@@ -26,7 +27,7 @@ export default class WorkspaceDerivations {
     readonly #workspaceWarmStatus = new Map<number, WorkspaceDerivationStatus>();
     #cancelled: { readonly reason: unknown } | null = null;
 
-    queue(ctx: PlurnkSchemeContext, invalidate = true, materialize = true): Promise<void> {
+    queue(ctx: PlurnkSchemeContext, invalidate = true, materialize = true, skipSearchIndex = false): Promise<void> {
         if (this.#cancelled !== null) {
             return Promise.reject(this.#cancelled.reason);
         }
@@ -35,16 +36,21 @@ export default class WorkspaceDerivations {
         if (existing !== undefined) {
             if (invalidate) existing.dirty = true;
             if (materialize) existing.materialize = true;
+            if (!skipSearchIndex) existing.derive = true;
             existing.ctx = ctx;
             return existing.promise;
         }
         if (!invalidate && this.#workspaceWarmStatus.get(workspaceId)?.phase === "complete") {
             return Promise.resolve();
         }
+        if (skipSearchIndex && !materialize) {
+            return Promise.resolve();
+        }
 
         const state = {
             dirty: false,
             materialize,
+            derive: !skipSearchIndex,
             ctx,
             abort: new AbortController(),
             promise: Promise.resolve(),
@@ -63,7 +69,9 @@ export default class WorkspaceDerivations {
             do {
                 state.dirty = false;
                 const shouldMaterialize = state.materialize;
+                const shouldDerive = state.derive;
                 state.materialize = false;
+                state.derive = false;
                 const current = state.ctx;
                 let terminalPublished = false;
                 try {
@@ -72,6 +80,7 @@ export default class WorkspaceDerivations {
                         : AbortSignal.any([current.signal, state.abort.signal]);
                     const cancellable = { ...current, signal };
                     if (shouldMaterialize) await GitMembership.indexGitMembership(cancellable);
+                    if (!shouldDerive) continue;
                     await SearchIndex.maintain({
                         ...cancellable,
                         pushNotice: (notice) => {

@@ -391,7 +391,10 @@ export default class ResourceSelector {
         fileRevision?: string;
     } | { result: DispatchResult }> {
         const provider = coreRepresentationProvider(handler);
-        if (provider !== null) return provider.resolveCoreRepresentation(selection.target, ctx);
+        if (provider !== null) {
+            const resolved = await provider.resolveCoreRepresentation(selection.target, ctx);
+            if (resolved !== null) return resolved;
+        }
         const prepared = await this.#prepareDataRepresentation({
             target: selection.target,
             headers: selection.headers,

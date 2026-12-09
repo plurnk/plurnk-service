@@ -46,6 +46,7 @@ const fixture = {
     // The Mock tier's fixtures are small: a result fits the fixture budget or lands as its size
     // ({§tokenomics}); the shipped panel is asserted by shipped-defaults.test.ts.
     PLURNK_SERVICE_DB_PATH: join(testArtifactPath(LANE), "plurnk.test.db"),
+    PLURNK_SERVICE_HOST_CACHE_DB: join(testArtifactPath(LANE), "host.test.db"),
     // Retained module files belong with this tier's database evidence, in the run's own
     // directory under PLURNK_BENCHMARKS ({§test-artifact-retention}).
     XDG_STATE_HOME: join(testArtifactPath(LANE), "host-state"),

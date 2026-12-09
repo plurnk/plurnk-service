@@ -24,6 +24,7 @@ interface SchemeCtxOptions {
 
 export default class SchemeCtxImpl implements SchemeCtx {
     readonly #coreCtx: PlurnkSchemeContext;
+    readonly #authority: string;
     readonly #editPrecondition: LineAnchorPrecondition | null;
     readonly #patternEdit: boolean;
     readonly workspaceId: number;
@@ -59,6 +60,7 @@ export default class SchemeCtxImpl implements SchemeCtx {
         this.#editPrecondition = options.editPrecondition ?? null;
         this.#patternEdit = options.patternEdit === true;
         const authority = options.authority ?? "";
+        this.#authority = authority;
         this.projection = new DbProjectionCaps(ctx);
         this.messages = new DbMessageCaps(ctx, scheme);
         this.interactions = new CoreInteractionCaps(ctx);
@@ -100,6 +102,10 @@ export default class SchemeCtxImpl implements SchemeCtx {
 
     static coreContextOf(ctx: SchemeAddressCtx | SchemeCtx | PlurnkSchemeContext): PlurnkSchemeContext | undefined {
         return ctx instanceof SchemeCtxImpl ? ctx.#coreCtx : "db" in ctx ? ctx : undefined;
+    }
+
+    static authorityOf(ctx: SchemeAddressCtx | SchemeCtx | PlurnkSchemeContext): string {
+        return ctx instanceof SchemeCtxImpl ? ctx.#authority : "";
     }
 
     static editPreconditionOf(ctx: SchemeAddressCtx | SchemeCtx | PlurnkSchemeContext): LineAnchorPrecondition | null {

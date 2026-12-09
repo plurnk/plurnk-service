@@ -174,6 +174,7 @@ import type {
 import NotificationHub, { type NotifyTarget } from "./NotificationHub.ts";
 import NotificationsEndpoint from "./NotificationsEndpoint.ts";
 import PlurnkSkill from "./PlurnkSkill.ts";
+import HostResourceCache from "./HostResourceCache.ts";
 import QuiescenceEndpoint from "./QuiescenceEndpoint.ts";
 import type Retention from "./Retention.ts";
 import SessionModels, { type EffortSource } from "./SessionModels.ts";
@@ -227,6 +228,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
     #db: Db;
     readonly #dbPath: string | undefined;
     readonly #hostPaths: HostPaths;
+    readonly #hostResourceCache: HostResourceCache;
     #engine: Engine;
     #workspaceGate: WorkspaceGate;
     #lifecycle: LoopLifecycle;
@@ -410,6 +412,12 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
             residency: this.#residency,
             functionality: this.#functionality,
         });
+        this.#hostResourceCache = new HostResourceCache({
+            dbPath: this.#hostPaths.hostCacheFile,
+            loadTree: () => PlurnkSkill.load(this.#nodeModulesPath),
+            mimetypes: this.#mimetypes,
+            weigh: contentWeight,
+        });
         this.#engine = new Engine({
             db,
             lifecycle: this.#lifecycle,
@@ -421,6 +429,8 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
             storageInvalidateFs: (projectRoot) => this.#storageAccounting.invalidateWorkspaceFs(projectRoot),
             checkStorageAdmission: (args) => this.#storageAccounting.checkWriteAdmission(args),
             noteStorageDeletion: (args) => this.#storageAccounting.noteContentDeletion(args),
+            isStoragePressured: (workspaceId) => this.#storageAccounting.isPressured(workspaceId),
+            hostResourceCache: (scheme, authority, tree) => (scheme === "skill" && authority === "plurnk" && tree instanceof PlurnkSkill ? this.#hostResourceCache : null),
             streamEventNotify: (workspaceId, event) => this.notifyStreamEvent(workspaceId, event),
             operationSettledNotify: (workspaceId, logEntryId) => this.#drains.operationSettled(workspaceId, logEntryId),
             reasoningEventNotify: (workspaceId, event) => this.notifyReasoningEvent(workspaceId, event),
@@ -1492,6 +1502,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
             retention: this.#retention,
             deadline,
         });
+        this.#hostResourceCache.close();
         this.#configService.restoreStandalone();
     }
 

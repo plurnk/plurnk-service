@@ -26,6 +26,7 @@ import ClientInteractions, { type ClientInteractionPendingEvent, type Rehydratab
 import Exec from "../schemes/Exec.ts";
 import Dispatcher from "./Dispatcher.ts";
 import type { StorageAdmissionCheck } from "./DispatchAdmission.ts";
+import type HostResourceCache from "../server/HostResourceCache.ts";
 import EntryAddressBinding from "./EntryAddressBinding.ts";
 import type { ClientEntryAcquisition, DispatchContext, DispatchResult } from "./Dispatcher.ts";
 import TurnRunner from "./TurnRunner.ts";
@@ -117,11 +118,12 @@ export default class Engine {
     // therefore never overtake or replace an earlier concurrent arrival.
     #messageWriteLocks = new Map<number, Promise<unknown>>();
     readonly #derivations = new WorkspaceDerivations();
+    readonly #isStoragePressured: ((workspaceId: number) => boolean) | undefined;
 
-    #queueWorkspaceWarm(ctx: PlurnkSchemeContext, invalidate = true, materialize = true): Promise<void> {
-        return this.#derivations.queue(ctx, invalidate, materialize);
+    #queueWorkspaceWarm(ctx: PlurnkSchemeContext, invalidate = true, materialize = true, force = false): Promise<void> {
+        const skipSearchIndex = !force && this.#isStoragePressured?.(ctx.workspaceId) === true;
+        return this.#derivations.queue(ctx, invalidate, materialize, skipSearchIndex);
     }
-
     workspaceDerivationStatus(workspaceId: number): WorkspaceDerivationStatus | null {
         return this.#derivations.status(workspaceId);
     }
@@ -153,7 +155,7 @@ export default class Engine {
     readonly #loopDriver: LoopDriver;
 
     // The daemon's callbacks arrive flat and travel as one bundle ({§session-loop-lifecycle}).
-    constructor({ db, lifecycle, schemes, mimetypes, withWorkspaceTurn, workspaceTurnStarting, weigh, hostPaths, storageStatus, storageInvalidateFs, checkStorageAdmission, noteStorageDeletion, ...notify }: {
+    constructor({ db, lifecycle, schemes, mimetypes, withWorkspaceTurn, workspaceTurnStarting, weigh, hostPaths, storageStatus, storageInvalidateFs, checkStorageAdmission, noteStorageDeletion, isStoragePressured, hostResourceCache, ...notify }: {
         db: Db;
         lifecycle?: LoopLifecycle;
         schemes: SchemeRegistry;
@@ -166,6 +168,8 @@ export default class Engine {
         storageInvalidateFs?: (projectRoot?: string | null) => void;
         checkStorageAdmission?: StorageAdmissionCheck;
         noteStorageDeletion?: (args: { readonly workspaceId: number }) => Promise<void>;
+        isStoragePressured?: (workspaceId: number) => boolean;
+        hostResourceCache?: (scheme: string, authority: string, tree: unknown) => HostResourceCache | null;
     } & EngineNotifications) {
         this.#db = db;
         this.#lifecycle = lifecycle ?? new LoopLifecycle(db);
@@ -204,13 +208,14 @@ export default class Engine {
             liveSubscriptions: this.#liveSubscriptions,
             interactions: this.#interactions,
             entryAddresses });
+        this.#isStoragePressured = isStoragePressured;
         this.#dispatcher = new Dispatcher({
             db, lifecycle: this.#lifecycle, schemes, mimetypes: this.#mimetypes,
             weigh: this.#weighContent,
             notices: this.#notices, proposals: this.#proposals,
             interactions: this.#interactions,
             executors, loopSignal,
-            settleDerivations: (context) => this.#queueWorkspaceWarm(context, true, false),
+            settleDerivations: (context) => this.#queueWorkspaceWarm(context, true, false, true),
             notify,
             liveSubscriptions: this.#liveSubscriptions,
             entryAddresses,
@@ -245,7 +250,7 @@ export default class Engine {
             injectSession: notify.injectSession,
             pushNotice: (workspaceId, sessionId, loopId, notice) => this.#notices.push(workspaceId, sessionId, loopId, notice),
             defaultChannelFor: (scheme, workspaceId) => schemes.defaultChannelFor(scheme, workspaceId),
-            settleDerivations: (context) => this.#queueWorkspaceWarm(context, true, false),
+            settleDerivations: (context) => this.#queueWorkspaceWarm(context, true, false, true),
             resolveEntryAddress: (target, ctx) => this.#dispatcher.bindEntryAddress(target, ctx),
             readExecSource: (statement, ctx) => this.#dispatcher.readExecSource(statement, ctx),
             referenceVisibility: (ctx) => this.#dispatcher.referenceVisibility(ctx),
@@ -254,7 +259,8 @@ export default class Engine {
             ...(hostPaths === undefined ? {} : { hostPaths }),
             ...(storageStatus === undefined ? {} : { storageStatus }),
             ...(storageInvalidateFs === undefined ? {} : { storageInvalidateFs }),
-            ...(notify.fileChangedNotify === undefined ? {} : { fileChangedNotify: notify.fileChangedNotify }) });
+            ...(notify.fileChangedNotify === undefined ? {} : { fileChangedNotify: notify.fileChangedNotify }),
+            ...(hostResourceCache === undefined ? {} : { hostResourceCache }) });
         this.#loopDriver = new LoopDriver({
             loopSignals: this.#loopSignals,
             db: this.#db,

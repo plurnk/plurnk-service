@@ -251,8 +251,10 @@ export default class EntryRepresentation {
                 const computing = coreRepresentationProvider(binding.handler);
                 if (computing !== null) {
                     const resolved = await computing.resolveCoreRepresentation(neutral, ctx);
-                    if ("result" in resolved) return resolved.result.status >= 400 ? { kind: "refused", result: resolved.result } : null;
-                    return { kind: "computed", target: resolved.identity ?? renderAuthoredTarget(neutral), channels: this.#computedChannels(resolved) };
+                    if (resolved !== null) {
+                        if ("result" in resolved) return resolved.result.status >= 400 ? { kind: "refused", result: resolved.result } : null;
+                        return { kind: "computed", target: resolved.identity ?? renderAuthoredTarget(neutral), channels: this.#computedChannels(resolved) };
+                    }
                 }
                 if (binding.manifest.category !== "data") return null;
                 const handler = binding.handler;
