@@ -297,6 +297,123 @@ SELECT
         ), 0)
     ) AS sessions_bytes;
 
+-- PREP: storage_recycle_bin_bytes
+-- {§storage-quota} Exclusive bytes held only by unpurged retired (active=0) log rows and their
+WITH bin_log_rows AS MATERIALIZED (
+    SELECT le.id, le.session_id, le.tx_content_id, le.rx_content_id, le.patch_content_id, le.native_content_hash, s.workspace_id
+    FROM log_entry_rows le
+    JOIN log_entry_projections p ON p.log_entry_id = le.id
+    JOIN turns t ON t.id = le.turn_id
+    JOIN loops l ON l.id = le.loop_id
+    JOIN sessions s ON s.id = le.session_id
+    WHERE le.payloads_purged_at IS NULL
+      AND p.active = 0
+      AND t.completed_at IS NOT NULL
+      AND (l.status <> 102 OR le.id <= l.notice_log_cursor)
+),
+bin_turn_sources AS MATERIALIZED (
+    SELECT ts.content_id, s.workspace_id
+    FROM turn_source_rows ts
+    JOIN turns t ON t.id = ts.turn_id
+    JOIN loops l ON l.id = t.loop_id
+    JOIN sessions s ON s.id = l.session_id
+    WHERE ts.payloads_purged_at IS NULL
+      AND ts.kind IN ('ops', 'reasoning')
+      AND t.completed_at IS NOT NULL
+      AND NOT EXISTS (
+          SELECT 1 FROM log_entry_rows le
+          JOIN log_entry_projections p ON p.log_entry_id = le.id
+          WHERE le.turn_id = ts.turn_id
+            AND p.active = 1
+            AND COALESCE(json_extract(le.attrs, '$.kind'), '') <> 'emission'
+      )
+),
+live_content_ids AS MATERIALIZED (
+    SELECT content_id AS id FROM entry_channel_rows WHERE content_id IS NOT NULL
+    UNION
+    SELECT content_id AS id FROM turn_section_items
+    UNION
+    SELECT le.tx_content_id AS id
+    FROM log_entry_rows le
+    JOIN log_entry_projections p ON p.log_entry_id = le.id
+    JOIN turns t ON t.id = le.turn_id
+    WHERE p.active = 1 OR t.completed_at IS NULL
+    UNION
+    SELECT le.rx_content_id AS id
+    FROM log_entry_rows le
+    JOIN log_entry_projections p ON p.log_entry_id = le.id
+    JOIN turns t ON t.id = le.turn_id
+    WHERE p.active = 1 OR t.completed_at IS NULL
+    UNION
+    SELECT le.patch_content_id AS id
+    FROM log_entry_rows le
+    JOIN log_entry_projections p ON p.log_entry_id = le.id
+    JOIN turns t ON t.id = le.turn_id
+    WHERE le.patch_content_id IS NOT NULL AND (p.active = 1 OR t.completed_at IS NULL)
+    UNION
+    SELECT ts.content_id AS id
+    FROM turn_source_rows ts
+    JOIN turns t ON t.id = ts.turn_id
+    WHERE ts.payloads_purged_at IS NULL
+      AND (
+          ts.kind NOT IN ('ops', 'reasoning')
+          OR t.completed_at IS NULL
+          OR EXISTS (
+              SELECT 1 FROM log_entry_rows le
+              JOIN log_entry_projections p ON p.log_entry_id = le.id
+              WHERE le.turn_id = ts.turn_id
+                AND p.active = 1
+                AND COALESCE(json_extract(le.attrs, '$.kind'), '') <> 'emission'
+          )
+      )
+),
+live_native_hashes AS MATERIALIZED (
+    SELECT DISTINCT le.native_content_hash AS hash
+    FROM log_entry_rows le
+    JOIN log_entry_projections p ON p.log_entry_id = le.id
+    JOIN turns t ON t.id = le.turn_id
+    WHERE le.native_content_hash IS NOT NULL AND (p.active = 1 OR t.completed_at IS NULL)
+),
+scoped_bin_content_ids AS (
+    SELECT tx_content_id AS id FROM bin_log_rows WHERE $workspace_id IS NULL OR workspace_id = $workspace_id
+    UNION
+    SELECT rx_content_id AS id FROM bin_log_rows WHERE $workspace_id IS NULL OR workspace_id = $workspace_id
+    UNION
+    SELECT patch_content_id AS id FROM bin_log_rows WHERE patch_content_id IS NOT NULL AND ($workspace_id IS NULL OR workspace_id = $workspace_id)
+    UNION
+    SELECT content_id AS id FROM bin_turn_sources WHERE $workspace_id IS NULL OR workspace_id = $workspace_id
+),
+other_ws_bin_content_ids AS (
+    SELECT tx_content_id AS id FROM bin_log_rows WHERE $workspace_id IS NOT NULL AND workspace_id <> $workspace_id
+    UNION
+    SELECT rx_content_id AS id FROM bin_log_rows WHERE $workspace_id IS NOT NULL AND workspace_id <> $workspace_id
+    UNION
+    SELECT patch_content_id AS id FROM bin_log_rows WHERE patch_content_id IS NOT NULL AND $workspace_id IS NOT NULL AND workspace_id <> $workspace_id
+    UNION
+    SELECT content_id AS id FROM bin_turn_sources WHERE $workspace_id IS NOT NULL AND workspace_id <> $workspace_id
+)
+SELECT
+    COALESCE((
+        SELECT SUM(length(CAST(c.content AS BLOB)))
+        FROM contents c
+        WHERE c.id IN (SELECT id FROM scoped_bin_content_ids)
+          AND c.id NOT IN (SELECT id FROM live_content_ids)
+          AND c.id NOT IN (SELECT id FROM other_ws_bin_content_ids)
+    ), 0)
+    + COALESCE((
+        SELECT SUM(length(nc.content))
+        FROM native_contents nc
+        WHERE nc.hash IN (
+            SELECT DISTINCT native_content_hash FROM bin_log_rows
+            WHERE native_content_hash IS NOT NULL AND ($workspace_id IS NULL OR workspace_id = $workspace_id)
+        )
+          AND nc.hash NOT IN (SELECT hash FROM live_native_hashes)
+          AND nc.hash NOT IN (
+              SELECT DISTINCT native_content_hash FROM bin_log_rows
+              WHERE native_content_hash IS NOT NULL AND $workspace_id IS NOT NULL AND workspace_id <> $workspace_id
+          )
+    ), 0) AS bin_bytes;
+
 -- PREP: storage_workspace_extended_entries
 -- Top Extended Storage entries (`workspace:///` and `session://<name>/*`) for one workspace.
 SELECT

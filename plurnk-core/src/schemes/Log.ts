@@ -388,6 +388,23 @@ export default class Log extends CoreSchemeAdapterBase implements CoreRepresenta
         }>({ session_id: sessionId, loop_seq: coord.loopSeq, turn_seq: coord.turnSeq, sequence: coord.sequence });
 
         if (row === undefined || !LogEntryProjection.accepts(coord.op, row)) {
+            if (row === undefined) {
+                const purged = await db.log_retired_by_coordinate.get<Pick<CoordinateRow, "id" | "origin" | "op" | "attrs" | "tx"> & { payloads_purged_at: string | null }>({
+                    session_id: sessionId,
+                    loop_seq: coord.loopSeq,
+                    turn_seq: coord.turnSeq,
+                    sequence: coord.sequence,
+                    max_id: null,
+                });
+                if (purged !== undefined && purged.payloads_purged_at !== null && LogEntryProjection.accepts(coord.op, purged)) {
+                    return failure(
+                        "payload-purged",
+                        410,
+                        `Log entry log:///${pathname} was retired and its payload has been purged.`,
+                        { target: `log:///${pathname}`, purgedAt: purged.payloads_purged_at, retryable: false },
+                    );
+                }
+            }
             const recovery = await nearMissRecovery(coord, { db, sessionId }, null);
             return failure("entry-not-found", 404, `No log entry exists at log:///${pathname}.`, {
                 target: `log:///${pathname}`,

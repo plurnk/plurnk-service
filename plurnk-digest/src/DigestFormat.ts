@@ -74,6 +74,14 @@ const operationResult = (raw: unknown, subject: string): OperationResult => {
 };
 
 export const rowProblem = (row: LogRow): ProblemDetails => {
+    if (row.payloads_purged_at != null) {
+        return {
+            type: "https://problems.plurnk.xyz/scheme/log/payload-purged",
+            title: "Payload purged",
+            status: row.status_rx ?? 410,
+            detail: `Log entry ${row.id} payload was purged at ${row.payloads_purged_at}.`,
+        };
+    }
     const result = operationResult(row.rx, `failed log entry ${row.id}`);
     if (result.problem === undefined) {
         throw new Error(`failed log entry ${row.id} does not contain Problem Details`);

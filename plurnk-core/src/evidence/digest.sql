@@ -16,8 +16,8 @@ SELECT * FROM loops ORDER BY session_id, sequence;
 -- PREP: digest_turns
 SELECT t.id, t.loop_id, t.sequence, t.producer, t.kind, t.status, t.completed_at,
        t.packet IS NOT NULL AS has_packet, t.finish_reason, t.model, t.meta, t.timestamp,
-       EXISTS (SELECT 1 FROM turn_sources WHERE turn_id = t.id AND kind = 'reasoning') AS has_reasoning,
-       (SELECT content FROM turn_sources WHERE turn_id = t.id AND kind = 'ops') AS program,
+       EXISTS (SELECT 1 FROM turn_sources WHERE turn_id = t.id AND kind = 'reasoning' AND payloads_purged_at IS NULL) AS has_reasoning,
+       (SELECT CASE WHEN payloads_purged_at IS NULL THEN content ELSE NULL END FROM turn_sources WHERE turn_id = t.id AND kind = 'ops') AS program,
        COALESCE(
            (SELECT json_extract(r.response, '$.assistant.content')
             FROM inference_calls ic
@@ -30,7 +30,7 @@ SELECT t.id, t.loop_id, t.sequence, t.producer, t.kind, t.status, t.completed_at
 FROM turns t ORDER BY t.loop_id, t.sequence;
 
 -- PREP: digest_turn_reasoning
-SELECT content FROM turn_sources WHERE turn_id = $turn_id AND kind = 'reasoning';
+SELECT CASE WHEN payloads_purged_at IS NULL THEN content ELSE NULL END AS content FROM turn_sources WHERE turn_id = $turn_id AND kind = 'reasoning';
 
 -- PREP: digest_turn_packet
 -- {§packet}: only the requested packet is assembled; retain its exact bag on validation failure.
@@ -98,10 +98,11 @@ SELECT id, session_id, loop_id, turn_id, sequence, at, origin, source, model_cal
        inherited_history, ambient_event_id,
        op, signal,
        scheme, hostname, port, pathname, query, fragment,
-       CASE WHEN scheme IS NULL AND mimetype_tx = 'application/json'
+       CASE WHEN le.payloads_purged_at IS NULL AND scheme IS NULL AND mimetype_tx = 'application/json' AND json_valid(tx)
             THEN coalesce(json_extract(tx, '$.source.target'), json_extract(tx, '$.target')) END AS target_tx,
-       rx, status_rx, mimetype_rx,
+       CASE WHEN le.payloads_purged_at IS NULL THEN rx ELSE NULL END AS rx, status_rx, mimetype_rx,
        state, outcome, attrs, initial_folded,
+       le.payloads_purged_at,
        projection.active AS projection_active,
        projection.folded AS projection_folded
 FROM log_entries le

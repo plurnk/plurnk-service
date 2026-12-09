@@ -13,14 +13,13 @@ RETURNING turn_id;
 -- PREP: turn_source_read
 -- {§turn-source-resources} The turn decides existence, the source decides content: no row is
 -- a turn that does not exist (404); a NULL content is an existing turn with no source of this
--- kind, which reads empty rather than absent.
-SELECT s.content
+-- kind, which reads empty rather than absent; a non-null payloads_purged_at returns 410 payload-purged.
+SELECT s.content, s.payloads_purged_at
 FROM turns t JOIN loops l ON l.id = t.loop_id JOIN sessions w ON w.id = l.session_id
 LEFT JOIN turn_sources s ON s.turn_id = t.id AND s.kind = $kind AND s.sequence = $sequence
 WHERE w.workspace_id = $workspace_id AND w.name = $session_name
   AND l.sequence = $loop_seq AND t.sequence = $turn_seq
   AND ($kind != 'note' OR s.turn_id IS NOT NULL);
-
 -- PREP: turn_source_loop_answer
 -- {§message-completion} A loop's answer is the latest reply its own loop gave to its originating message
 -- (ordinal 1). The loop's status says whether an
@@ -48,6 +47,7 @@ JOIN loops l ON l.id = t.loop_id JOIN sessions w ON w.id = l.session_id
 WHERE w.workspace_id = $workspace_id
   AND ($authority IS NULL OR w.name = $authority)
   AND s.kind = $kind
+  AND s.payloads_purged_at IS NULL
   AND ($scope_prefix IS NULL
        OR substr('/' || l.sequence || '/' || t.sequence || CASE WHEN s.kind = 'note' THEN '/' || s.sequence ELSE '' END, 1, length($scope_prefix)) = $scope_prefix)
 UNION ALL
@@ -75,7 +75,8 @@ SELECT s.turn_id, s.kind, s.sequence,
 FROM turn_sources s JOIN turns t ON t.id = s.turn_id
 JOIN loops l ON l.id = t.loop_id JOIN sessions w ON w.id = l.session_id
 WHERE w.workspace_id = $workspace_id
-  AND s.deep_hash IS NULL;
+  AND s.deep_hash IS NULL
+  AND s.payloads_purged_at IS NULL;
 
 -- PREP: turn_source_attach_derivation
 UPDATE turn_sources SET deep_hash = $deep_hash

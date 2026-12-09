@@ -141,6 +141,7 @@ JOIN turns t ON t.id = le.turn_id
 JOIN loops l ON l.id = le.loop_id
 WHERE le.loop_id = $loop_id
   AND le.id > l.notice_log_cursor
+  AND le.payloads_purged_at IS NULL
   AND NOT (le.status_rx = 202 AND le.state = 'proposed')
   AND NOT (le.origin = '_plurnk' AND COALESCE(le.source, '') = 'provider')
   AND NOT (

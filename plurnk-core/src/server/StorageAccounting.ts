@@ -93,6 +93,10 @@ interface MeasuredStorage {
     readonly status: ServiceStorageStatus;
     readonly freelistBytes: number;
     readonly walBytes: number;
+    readonly binBytes: number;
+    readonly physicalUsedBytes: number;
+    readonly physicalState: StorageQuotaState;
+    readonly physicalWorkspaceState?: StorageQuotaState;
 }
 
 interface SessionRow {
@@ -698,16 +702,31 @@ export default class StorageAccounting {
             }
         }
 
-        const usedBytes =
+        const physicalUsedBytes =
             dbMetrics.databaseBytes
             + dbMetrics.freelistBytes
             + dbMetrics.walBytes
             + totalStateBytes
             + filesBytes;
-        const nonFileBytes = Math.max(0, usedBytes - filesBytes);
-        const extendedBytes = Math.min(Math.max(0, daemonBuckets?.extended_bytes ?? 0), nonFileBytes);
-        const sessionsBytes = Math.min(Math.max(0, daemonBuckets?.sessions_bytes ?? 0), Math.max(0, nonFileBytes - extendedBytes));
-        const otherBytes = Math.max(0, nonFileBytes - extendedBytes - sessionsBytes);
+        const physicalNonFileBytes = Math.max(0, physicalUsedBytes - filesBytes);
+        const extendedBytes = Math.min(Math.max(0, daemonBuckets?.extended_bytes ?? 0), physicalNonFileBytes);
+        const physicalSessionsBytes = Math.min(Math.max(0, daemonBuckets?.sessions_bytes ?? 0), Math.max(0, physicalNonFileBytes - extendedBytes));
+        const physicalOtherBytes = Math.max(0, physicalNonFileBytes - extendedBytes - physicalSessionsBytes);
+
+        // {§storage-quota} Hidden recycle bin (#1713): exclusive bytes held only by retired (active=0)
+        // completed-turn log rows and unreferenced ops/reasoning turn sources. Invisible on model views;
+        // exposed as optional `binBytes` on operator surfaces.
+        const binRow = await this.#db.storage_recycle_bin_bytes.get<{ bin_bytes: number }>({ workspace_id: null });
+        const daemonBinBytes = Math.min(Math.max(0, binRow?.bin_bytes ?? 0), physicalNonFileBytes);
+        const isModelView = options.callerSessionId !== undefined;
+        const usedBytes = isModelView ? Math.max(0, physicalUsedBytes - daemonBinBytes) : physicalUsedBytes;
+        const liveNonFileBytes = Math.max(0, usedBytes - filesBytes);
+        const sessionsBytes = isModelView
+            ? Math.min(Math.max(0, physicalSessionsBytes - daemonBinBytes), Math.max(0, liveNonFileBytes - extendedBytes))
+            : physicalSessionsBytes;
+        const otherBytes = isModelView
+            ? Math.max(0, liveNonFileBytes - extendedBytes - sessionsBytes)
+            : physicalOtherBytes;
         const breakdown: StorageBreakdown = {
             filesBytes,
             extendedBytes,
@@ -715,9 +734,38 @@ export default class StorageAccounting {
             otherBytes,
         };
         const quotaBytes = policy.quotaBytes > 0 ? policy.quotaBytes : null;
-        const { state, percent } = classifyStorageState(usedBytes, quotaBytes, policy.pressureThreshold);
+        const physicalClass = classifyStorageState(physicalUsedBytes, quotaBytes, policy.pressureThreshold);
+        const { state, percent } = isModelView
+            ? classifyStorageState(usedBytes, quotaBytes, policy.pressureThreshold)
+            : physicalClass;
         const reclaimableBytes = dbMetrics.freelistBytes + (dbMetrics.walBytes > WAL_AUTO_RECLAIM_BYTES ? dbMetrics.walBytes : 0);
-
+        let physicalWorkspaceState: StorageQuotaState | undefined;
+        if (options.workspaceId !== undefined) {
+            const wsIndex = workspaceSummaries.findIndex((w) => w.id === options.workspaceId);
+            if (wsIndex >= 0) {
+                const wsSummary = workspaceSummaries[wsIndex];
+                physicalWorkspaceState = wsSummary.state;
+                if (isModelView) {
+                    const wsBinRow = await this.#db.storage_recycle_bin_bytes.get<{ bin_bytes: number }>({ workspace_id: options.workspaceId });
+                    const wsBinBytes = Math.min(Math.max(0, wsBinRow?.bin_bytes ?? 0), Math.max(0, wsSummary.totalBytes - (wsSummary.filesInScope ? wsSummary.filesBytes : 0)));
+                    if (wsBinBytes > 0) {
+                        const liveWsTotal = Math.max(0, wsSummary.totalBytes - wsBinBytes);
+                        const liveWsNonFile = Math.max(0, liveWsTotal - (wsSummary.filesInScope ? wsSummary.filesBytes : 0));
+                        const liveWsSessions = Math.min(Math.max(0, wsSummary.sessionsBytes - wsBinBytes), Math.max(0, liveWsNonFile - wsSummary.extendedBytes));
+                        const liveWsOther = Math.max(0, liveWsNonFile - wsSummary.extendedBytes - liveWsSessions);
+                        const liveWsClass = classifyStorageState(liveWsTotal, wsSummary.quotaBytes, policy.pressureThreshold);
+                        workspaceSummaries[wsIndex] = {
+                            ...wsSummary,
+                            sessionsBytes: liveWsSessions,
+                            otherBytes: liveWsOther,
+                            totalBytes: liveWsTotal,
+                            state: liveWsClass.state,
+                            percent: liveWsClass.percent,
+                        };
+                    }
+                }
+            }
+        }
         let workspaceDetail: WorkspaceStorageDetail | undefined;
         let activeSessions: SessionStorageSummary[] = [];
         let activeTopEntries: StorageExtendedEntry[] = [];
@@ -864,6 +912,7 @@ export default class StorageAccounting {
             usedBytes,
             percent,
             reclaimableBytes,
+            ...(isModelView ? {} : { binBytes: daemonBinBytes }),
             breakdown,
             workspaces: sortedWorkspaces,
             largest,
@@ -875,6 +924,10 @@ export default class StorageAccounting {
             status,
             freelistBytes: dbMetrics.freelistBytes,
             walBytes: dbMetrics.walBytes,
+            binBytes: daemonBinBytes,
+            physicalUsedBytes,
+            physicalState: physicalClass.state,
+            ...(physicalWorkspaceState === undefined ? {} : { physicalWorkspaceState }),
         };
     }
 
@@ -937,33 +990,35 @@ export default class StorageAccounting {
     }
 
     async #coalescedAutoReclaim(options: {
-        readonly bypassCooldown: boolean;
-        readonly aggressiveStreamTrim: boolean;
+        readonly bypassCooldown?: boolean;
+        readonly aggressiveStreamTrim?: boolean;
+        readonly emergencyForensicDrain?: boolean;
         readonly workspaceId?: number;
-    }): Promise<boolean> {
-        const retention = this.#retention();
-        if (retention === null) return false;
-        const { bypassCooldown, aggressiveStreamTrim, workspaceId } = options;
-        const now = Date.now();
-        if (!bypassCooldown && now - this.#lastAutoReclaimMs < AUTO_RECLAIM_COOLDOWN_MS) return false;
+    } = {}): Promise<boolean> {
+        const bypassCooldown = options.bypassCooldown === true;
+        const aggressiveStreamTrim = options.aggressiveStreamTrim === true;
+        const emergencyForensicDrain = options.emergencyForensicDrain === true;
         if (this.#inFlightReclaim !== null) {
             await this.#inFlightReclaim;
-            if (!aggressiveStreamTrim) return true;
-            while (this.#inFlightReclaim !== null) {
-                await this.#inFlightReclaim;
-            }
+            if (!bypassCooldown && !aggressiveStreamTrim && !emergencyForensicDrain) return true;
         }
-        this.#lastAutoReclaimMs = Date.now();
+        const now = Date.now();
+        if (!bypassCooldown && now - this.#lastAutoReclaimMs < AUTO_RECLAIM_COOLDOWN_MS) {
+            return false;
+        }
+        const retention = this.#retention();
+        if (retention === null) return false;
         const run = (async () => {
-            await retention.run(Date.now(), {
+            this.#lastAutoReclaimMs = Date.now();
+            await retention.run(undefined, {
                 forceVacuum: true,
-                waitForIdle: true,
+                waitForIdle: false,
                 aggressiveStreamTrim,
                 pressure: true,
-                ...(workspaceId === undefined ? {} : { workspaceId }),
+                emergencyForensicDrain,
+                ...(options.workspaceId === undefined ? {} : { workspaceId: options.workspaceId }),
                 onCollected: () => { this.#pendingContentCollection = false; },
             });
-            this.#fsCache.clear();
         })();
         this.#inFlightReclaim = run;
         try {
@@ -973,8 +1028,6 @@ export default class StorageAccounting {
             if (this.#inFlightReclaim === run) this.#inFlightReclaim = null;
         }
     }
-
-    // {§storage-quota} Fast in-memory check used by Engine to suppress proactive background
     // SearchIndex warming while daemon or workspace storage is pressured/exceeded (#1712).
     isPressured(workspaceId?: number): boolean {
         const state = this.#lastObservedState;
@@ -1030,11 +1083,17 @@ export default class StorageAccounting {
         if (options.readOnly === true) {
             return measured.status;
         }
+        const physicalExceeded =
+            measured.physicalState === "exceeded"
+            || measured.physicalWorkspaceState === "exceeded";
         const exceeded =
-            measured.status.state === "exceeded"
+            physicalExceeded
+            || measured.status.state === "exceeded"
             || measured.status.workspace?.state === "exceeded";
         const pressured =
             exceeded
+            || measured.physicalState === "pressure"
+            || measured.physicalWorkspaceState === "pressure"
             || measured.status.state === "pressure"
             || measured.status.workspace?.state === "pressure";
         if (
@@ -1042,14 +1101,36 @@ export default class StorageAccounting {
             && pressured
             && (measured.freelistBytes > 0 || measured.walBytes > WAL_AUTO_RECLAIM_BYTES || this.#pendingContentCollection || this.#retention() !== null)
         ) {
-            const daemonPressured = measured.status.state === "pressure" || measured.status.state === "exceeded";
+            const daemonPressured =
+                measured.physicalState === "pressure"
+                || measured.physicalState === "exceeded"
+                || measured.status.state === "pressure"
+                || measured.status.state === "exceeded";
+            const scopedWs = daemonPressured || options.workspaceId === undefined ? {} : { workspaceId: options.workspaceId };
             const ran = await this.#coalescedAutoReclaim({
                 bypassCooldown: exceeded || this.#pendingContentCollection,
                 aggressiveStreamTrim: false,
-                ...(daemonPressured || options.workspaceId === undefined ? {} : { workspaceId: options.workspaceId }),
+                ...scopedWs,
             });
             if (ran) {
                 measured = await this.#measure({ ...options, refresh: true });
+            }
+            // {§storage-quota} If physical bytes still exceed the hard ceiling and retired rows sit in
+            // the hidden recycle bin, purge oldest-killed bin rows proactively without trimming streams (#1713).
+            const stillPhysicalExceeded =
+                measured.physicalState === "exceeded"
+                || measured.physicalWorkspaceState === "exceeded";
+            const retention = this.#retention();
+            if (stillPhysicalExceeded && measured.binBytes > 0 && retention !== null) {
+                const purged = await retention.purgeRecycleBin({
+                    limit: 64,
+                    waitForIdle: false,
+                    ...scopedWs,
+                    onCollected: () => { this.#pendingContentCollection = false; },
+                });
+                if (purged.purgedLogs > 0 || purged.purgedSources > 0) {
+                    measured = await this.#measure({ ...options, refresh: true });
+                }
             }
         }
         this.#maybeEmitChange(measured.status, false);
@@ -1141,19 +1222,36 @@ export default class StorageAccounting {
             return null;
         }
 
-        // Trigger one emergency auto-reclaim pass before refusing with 507:
-        // Step 1: expire forensic tails + evict cold reproducible derivations + compact FTS5/vacuum
-        //         (preserving sealed stream segments if freeing reproducible caches suffices; #1712).
-        // Step 2: only if still over quota, run aggressive sealed stream head-segment trim.
+        // {§storage-quota} Unified physical-ceiling purge ladder before refusing with 507 (#1712, #1713):
+        //   Step 1: expire forensic tails + evict cold reproducible derivations + FTS5 optimize/vacuum.
+        //   Step 2: purge oldest-killed hidden recycle-bin rows (active=0 log rows + unreferenced ops/reasoning)
+        //           in FIFO kill order until physical bytes fit or the bin empties.
+        //   Step 3: only if still over quota, run aggressive sealed-stream head-segment trim.
+        //   Step 4: refuse 507 only when live bytes still exceed the ceiling.
         const daemonExceeded = exceedsDaemon(measured.status);
         const scopedWorkspace = daemonExceeded || check.workspaceId === undefined ? {} : { workspaceId: check.workspaceId };
-        if (measured.freelistBytes > 0 || measured.walBytes > WAL_AUTO_RECLAIM_BYTES || this.#retention() !== null) {
+        const retention = this.#retention();
+        if (measured.freelistBytes > 0 || measured.walBytes > WAL_AUTO_RECLAIM_BYTES || retention !== null) {
             await this.#coalescedAutoReclaim({
                 bypassCooldown: true,
                 aggressiveStreamTrim: false,
+                emergencyForensicDrain: true,
                 ...scopedWorkspace,
             });
             measured = await this.#measure({ workspaceId: check.workspaceId, refresh: true });
+            if ((exceedsDaemon(measured.status) || exceedsWorkspace(measured.status)) && retention !== null) {
+                for (let pass = 0; pass < 32; pass += 1) {
+                    if (!exceedsDaemon(measured.status) && !exceedsWorkspace(measured.status)) break;
+                    const purged = await retention.purgeRecycleBin({
+                        limit: 64,
+                        waitForIdle: false,
+                        ...scopedWorkspace,
+                        onCollected: () => { this.#pendingContentCollection = false; },
+                    });
+                    if (purged.purgedLogs === 0 && purged.purgedSources === 0) break;
+                    measured = await this.#measure({ workspaceId: check.workspaceId, refresh: true });
+                }
+            }
             if (exceedsDaemon(measured.status) || exceedsWorkspace(measured.status)) {
                 await this.#coalescedAutoReclaim({
                     bypassCooldown: true,

@@ -56,12 +56,24 @@ export default class TurnSource extends CoreSchemeAdapterBase implements CoreRep
         if (!this.#named(target) || coordinate === null) return { result: this.#failure(
             400, "coordinate-malformed", `Expected ${this.#kind}://<session>/<loop>/<turn>${this.#kind === "note" ? "/<item>" : ""}, without userinfo, a port, or a query.`,
         ) };
-        const row = await db.turn_source_read.get<{ content: string | null }>({
+        const row = await db.turn_source_read.get<{ content: string | null; payloads_purged_at: string | null }>({
             workspace_id: workspaceId, session_name: target.hostname,
             loop_seq: Number(coordinate[1]), turn_seq: Number(coordinate[2]), kind: this.#kind,
             sequence: Number(coordinate[3] ?? 0),
         });
         if (row === undefined) return { result: this.#failure(404, "entry-not-found", `No ${this.#kind} source exists at ${target.raw}.`) };
+        if (row.payloads_purged_at !== null) {
+            return {
+                result: Results.failure(
+                    `scheme:${this.#kind}`,
+                    "payload-purged",
+                    410,
+                    `Turn source ${target.raw} was purged after its turn was retired.`,
+                    {},
+                    { target: target.raw, purgedAt: row.payloads_purged_at, retryable: false },
+                ),
+            };
+        }
         // An existing turn without a source of this kind is empty, not missing: the coordinate is
         // real, the provider simply returned nothing there.
         return {
