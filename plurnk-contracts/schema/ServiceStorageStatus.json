@@ -28,6 +28,7 @@
         "usedBytes": { "type": "integer", "minimum": 0 },
         "percent": { "type": ["integer", "null"], "minimum": 0 },
         "reclaimableBytes": { "type": "integer", "minimum": 0 },
+        "binBytes": { "type": "integer", "minimum": 0 },
         "breakdown": { "$ref": "#/$defs/StorageBreakdown" },
         "workspaces": {
             "type": "array",

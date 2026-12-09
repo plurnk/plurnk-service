@@ -92,6 +92,7 @@ export default class Retention {
             readonly waitForIdle?: boolean;
             readonly aggressiveStreamTrim?: boolean;
             readonly pressure?: boolean;
+            readonly emergencyForensicDrain?: boolean;
             readonly workspaceId?: number;
             readonly evictDerivations?: boolean;
             readonly onCollected?: () => void;
@@ -106,13 +107,16 @@ export default class Retention {
             retainStreamBytes,
             retainStreamMs,
         } = this.#policy;
-        const tighten = options.pressure === true && retainPressureTurns >= 0;
-        const keepPacketTurns = tighten
-            ? (retainPacketTurns < 0 ? retainPressureTurns : Math.min(retainPacketTurns, retainPressureTurns))
-            : retainPacketTurns;
-        const keepResponseTurns = tighten
-            ? (retainResponseTurns < 0 ? retainPressureTurns : Math.min(retainResponseTurns, retainPressureTurns))
-            : retainResponseTurns;
+        const keepPacketTurns = options.emergencyForensicDrain === true
+            ? 0
+            : options.pressure === true && retainPressureTurns >= 0
+                ? (retainPacketTurns < 0 ? retainPressureTurns : Math.min(retainPacketTurns, retainPressureTurns))
+                : retainPacketTurns;
+        const keepResponseTurns = options.emergencyForensicDrain === true
+            ? 0
+            : options.pressure === true && retainPressureTurns >= 0
+                ? (retainResponseTurns < 0 ? retainPressureTurns : Math.min(retainResponseTurns, retainPressureTurns))
+                : retainResponseTurns;
         const workspaceScope = options.workspaceId ?? null;
         const packets = await this.#db.retention_retire_packets.run({
             keep_turns: keepPacketTurns,
@@ -126,6 +130,11 @@ export default class Retention {
             now_ms: now,
             workspace_id: workspaceScope,
         });
+        if (options.pressure === true || options.emergencyForensicDrain === true) {
+            await this.#db.retention_collect_consumed_ambient_events.run({
+                workspace_id: workspaceScope,
+            });
+        }
         const streams = await ChannelSegments.rotateByPolicy(this.#db, {
             maxBytes: options.aggressiveStreamTrim === true ? 0 : retainStreamBytes,
             maxAgeMs: retainStreamMs,
@@ -185,6 +194,51 @@ export default class Retention {
             collectedItems: 0,
             collectedDerivations,
             collectedContents: collected?.contents ?? 0,
+            reclaimedPages,
+        };
+    }
+
+    // {§content-store} {§storage-quota} Purge payloads of oldest-killed retired (active=0) log rows
+    // and unreferenced completed-turn ops/reasoning sources from the hidden recycle bin under a hard
+    // physical quota ceiling, then GC orphaned contents/derivations, compact FTS5, and vacuum (#1713).
+    async purgeRecycleBin(options: {
+        readonly limit?: number;
+        readonly workspaceId?: number;
+        readonly waitForIdle?: boolean;
+        readonly onCollected?: () => void;
+    } = {}): Promise<{ readonly purgedLogs: number; readonly purgedSources: number; readonly collectedContents: number; readonly reclaimedPages: number }> {
+        const limit = Math.max(1, Math.floor(options.limit ?? 64));
+        const scope = { workspace_id: options.workspaceId ?? null, limit };
+        const collectFn = options.waitForIdle === true ? ContentUse.collectWhenIdle : ContentUse.collect;
+        const purged = await collectFn(this.#db, async () => {
+            await this.#db.retention_ensure_empty_content.run({});
+            const logs = await this.#db.retention_purge_log_bin.run(scope);
+            const sources = await this.#db.retention_purge_turn_source_bin.run(scope);
+            const packets = await this.#db.retention_purge_retired_turn_packets.run({ workspace_id: options.workspaceId ?? null });
+            const derivations = await this.#db.retention_collect_derivations.run({});
+            const contents = await this.#db.retention_collect_contents.run({});
+            const native = await this.#db.retention_collect_native_contents.run({});
+            return {
+                purgedLogs: logs.changes,
+                purgedSources: sources.changes + packets.changes,
+                collectedDerivations: derivations.changes,
+                collectedContents: contents.changes + native.changes,
+            };
+        });
+        if (purged === null) {
+            return { purgedLogs: 0, purgedSources: 0, collectedContents: 0, reclaimedPages: 0 };
+        }
+        options.onCollected?.();
+        if (purged.collectedDerivations > 0 || purged.purgedLogs > 0 || purged.purgedSources > 0) {
+            await this.#db.retention_optimize_fts.run({});
+        }
+        const reclaimedPages = await this.#reclaim(true);
+        await this.#db.retention_wal_truncate.run({});
+        await this.#db.maintenance_shrink_memory.run({});
+        return {
+            purgedLogs: purged.purgedLogs,
+            purgedSources: purged.purgedSources,
+            collectedContents: purged.collectedContents,
             reclaimedPages,
         };
     }
