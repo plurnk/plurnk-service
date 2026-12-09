@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { pathScope } from "../../src/schemes/_path-scope.ts";
 import { join } from "node:path";
@@ -11,9 +12,10 @@ import { createHash } from "node:crypto";
 import Daemon from "../../src/server/Daemon.ts";
 import HostPaths from "../../src/core/HostPaths.ts";
 import HostResourceCache, { type FingerprintableResourceTree } from "../../src/server/HostResourceCache.ts";
-import { openMigrated, seedEntryWithChannel } from "./_db.ts";
+import { insertWorkspace, openMigrated, seedEntryWithChannel } from "./_db.ts";
 import { copyStmt, findStmt, readStmt } from "./_dsl.ts";
-import { DEFAULT_MIMETYPES } from "./_scheme.ts";
+import SearchIndex from "../../src/schemes/_search-index.ts";
+import { DEFAULT_MIMETYPES, makeSchemeCtx } from "./_scheme.ts";
 
 const TEST_OWNER = "acp://operator";
 
@@ -351,4 +353,232 @@ test("{§host-resource-cache} cross-process build lock prevents concurrent cold-
     assert.equal(a.ino, b.ino, "both concurrent processes opened the exact same published host.db inode");
     const builders = (await readFile(buildCountPath, "utf8")).trim().split("\n").filter(Boolean);
     assert.equal(builders.length, 1, `expected single builder under cross-process lock, got ${builders.length} (${builders.join(", ")})`);
+});
+
+test("{§host-resource-cache} {§storage-quota} startup prepareStorage evicts legacy skill://plurnk rows across all workspaces without FIND and reclaims pages before quota evaluation (#1712)", async (t) => {
+    const sandbox = await mkdtemp(join(tmpdir(), "plurnk-host-cache-upgrade-"));
+    const prevEnv: Record<string, string | undefined> = {
+        PLURNK_SERVICE_STORAGE_QUOTA_BYTES: process.env.PLURNK_SERVICE_STORAGE_QUOTA_BYTES,
+        PLURNK_SERVICE_STORAGE_QUOTA_SCOPE: process.env.PLURNK_SERVICE_STORAGE_QUOTA_SCOPE,
+        PLURNK_SERVICE_HOST_CACHE_DB: process.env.PLURNK_SERVICE_HOST_CACHE_DB,
+    };
+    const dbPath = join(sandbox, "data", "plurnk", "plurnk.db");
+    const hostCacheFile = join(sandbox, "cache", "plurnk", "host.db");
+    await mkdir(join(sandbox, "data", "plurnk"), { recursive: true });
+    const db = await openMigrated(dbPath);
+
+    // Seed two pre-upgrade workspaces with heavy legacy skill://plurnk/** entries + FTS/symbol derivations
+    // plus one legitimate workspace:/// entry that must survive startup eviction untouched.
+    const wsActive = await insertWorkspace(db, "ws-active");
+    const wsIdle = await insertWorkspace(db, "ws-idle");
+    for (const [label, wsId] of [["active", wsActive], ["idle", wsIdle]] as const) {
+        for (let i = 0; i < 40; i += 1) {
+            const body = Array.from({ length: 60 }, (_, j) =>
+                `export function legacyPlurnk_${label}_${i}_${j}(arg: number): number { return arg + ${i * 100 + j}; }`,
+            ).join("\n") + "\n";
+            await seedEntryWithChannel(db, {
+                workspaceId: wsId,
+                scheme: "skill",
+                authority: "plurnk",
+                pathname: `/packages/legacy-${label}-${i}.d.ts`,
+                channel: "body",
+                content: body,
+                mimetype: "text/typescript",
+            });
+        }
+        await SearchIndex.maintain(makeSchemeCtx({ db, workspaceId: wsId }));
+    }
+    await seedEntryWithChannel(db, {
+        workspaceId: wsIdle,
+        scheme: "workspace",
+        authority: "",
+        pathname: "/keep.md",
+        channel: "body",
+        content: "# Keep me\n",
+        mimetype: "text/markdown",
+    });
+    await db.retention_wal_truncate.run({});
+    const beforeBytes = (await stat(dbPath)).size;
+
+    // Set a quota BELOW the pre-upgrade DB size so booting without startup eviction would land in exceeded.
+    const tightQuota = Math.floor(beforeBytes * 0.85);
+    process.env.PLURNK_SERVICE_STORAGE_QUOTA_BYTES = String(tightQuota);
+    process.env.PLURNK_SERVICE_STORAGE_QUOTA_SCOPE = "state";
+    process.env.PLURNK_SERVICE_HOST_CACHE_DB = hostCacheFile;
+
+    const hostPaths = new HostPaths({
+        env: {
+            ...process.env,
+            HOME: sandbox,
+            XDG_CACHE_HOME: join(sandbox, "cache"),
+            XDG_STATE_HOME: join(sandbox, "state"),
+            XDG_DATA_HOME: join(sandbox, "data"),
+            PLURNK_SERVICE_DB_PATH: dbPath,
+            PLURNK_SERVICE_HOST_CACHE_DB: hostCacheFile,
+        },
+    });
+    const daemon = new Daemon({ db, dbPath, hostPaths, provider: null, mimetypes: DEFAULT_MIMETYPES });
+    t.after(async () => {
+        await daemon.stop();
+        await db.close();
+        for (const [key, value] of Object.entries(prevEnv)) {
+            if (value === undefined) delete process.env[key];
+            else process.env[key] = value;
+        }
+        await rm(sandbox, { recursive: true, force: true });
+    });
+
+    await daemon.start();
+
+    // Without running ANY FIND, both workspaces must have zero legacy skill://plurnk entries.
+    for (const wsId of [wsActive, wsIdle]) {
+        const remaining = await db.find_workspace_entry_candidate_ids.all({
+            workspace_id: wsId,
+            scheme: "skill",
+            authority: "plurnk",
+            scope_prefix: null,
+            channel: "body",
+        });
+        assert.equal(remaining.length, 0, `expected zero legacy skill://plurnk rows in workspace ${wsId}`);
+    }
+
+    // Legitimate workspace:/// entries remain intact.
+    const kept = await db.find_workspace_entry_candidate_ids.all({
+        workspace_id: wsIdle,
+        scheme: "workspace",
+        authority: "",
+        scope_prefix: null,
+        channel: "body",
+    });
+    assert.equal(kept.length, 1, "non-host-cached workspace entry survived startup eviction");
+
+    // Freed pages were vacuumed and WAL truncated before initial quota evaluation.
+    const afterBytes = (await stat(dbPath)).size;
+    assert.ok(afterBytes < beforeBytes - 100 * 1024, `expected startup eviction to shrink DB (${beforeBytes} -> ${afterBytes})`);
+    const status = await daemon.storageStatus({ workspaceId: wsActive, refresh: true, readOnly: true });
+    assert.equal(status.state, "normal", `upgraded DB should boot normal under tight quota: ${JSON.stringify(status)}`);
+});
+
+test("{§host-resource-cache} prebuilt host.db serves strictly read-only mounts and missing or stale read-only mounts fail with actionable diagnostics (#1712)", async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), "plurnk-host-cache-ro-"));
+    const dbPath = join(dir, "host.db");
+    t.after(async () => {
+        await chmod(dir, 0o700).catch(() => {});
+        await chmod(dbPath, 0o600).catch(() => {});
+        await rm(dir, { recursive: true, force: true });
+    });
+
+    let revision = "ro-v1";
+    const tree = (): FingerprintableResourceTree => ({
+        list: async () => ["guide.md", "api.ts"],
+        resource: (name) => new GeneratedByteSource(async () => new TextEncoder().encode(
+            name === "guide.md" ? "# Read Only Guide\nroSearchToken\n" : "export function roSymbol(): number { return 7; }\n",
+        )),
+        fingerprint: async () => createHash("sha256").update(revision).digest("hex"),
+    });
+
+    const isRoot = process.getuid?.() === 0;
+    if (!isRoot) {
+        // 1. Missing cache on a read-only mount fails loudly with the prebuild command + env knob.
+        await chmod(dir, 0o555);
+        const missingCache = new HostResourceCache({ dbPath, loadTree: async () => tree(), mimetypes: DEFAULT_MIMETYPES });
+        await assert.rejects(
+            () => missingCache.readEntry("/guide.md", "skill", "plurnk"),
+            /plurnk-service host-cache.*PLURNK_SERVICE_HOST_CACHE_DB/u,
+        );
+        missingCache.close();
+        await chmod(dir, 0o700);
+    }
+
+    // 2. Prebuild via warm() on writable mount, then lock down directory + file read-only.
+    const builder = new HostResourceCache({ dbPath, loadTree: async () => tree(), mimetypes: DEFAULT_MIMETYPES });
+    const warmed = await builder.warm();
+    assert.equal(warmed.rebuilt, true);
+    assert.equal(warmed.resources, 2);
+    assert.ok(warmed.bytes > 0);
+    const secondWarm = await builder.warm();
+    assert.equal(secondWarm.rebuilt, false);
+    builder.close();
+
+    await chmod(dbPath, 0o444);
+    await chmod(dir, 0o555);
+
+    const reader = new HostResourceCache({ dbPath, loadTree: async () => tree(), mimetypes: DEFAULT_MIMETYPES });
+    const read = await reader.readEntry("/guide.md", "skill", "plurnk");
+    assert.equal(read.status, 200);
+    assert.match(read.entry?.channels.body?.content ?? "", /roSearchToken/);
+    const fts = await reader.find({
+        statement: findStmt(parsePath("skill://plurnk/**"), { dialect: "fts", raw: "~roSearchToken" }),
+        scheme: "skill",
+        authority: "plurnk",
+        scope: pathScope("/**", true),
+        inScope: () => true,
+    });
+    assert.equal(fts.ok, true);
+    if (fts.ok) assert.equal(fts.resources.length, 1);
+    reader.close();
+
+    if (!isRoot) {
+        // 3. Stale fingerprint on a read-only mount fails loudly rather than silently falling back.
+        revision = "ro-v2";
+        const staleReader = new HostResourceCache({ dbPath, loadTree: async () => tree(), mimetypes: DEFAULT_MIMETYPES });
+        await assert.rejects(
+            () => staleReader.readEntry("/guide.md", "skill", "plurnk"),
+            /plurnk-service host-cache.*PLURNK_SERVICE_HOST_CACHE_DB/u,
+        );
+        staleReader.close();
+    }
+});
+
+test("{§host-resource-cache} plurnk-service host-cache prebuilds offline with PLURNK_SERVICE_UPDATEABLE=0 without creating plurnk.db (#1712)", async (t) => {
+    const sandbox = await mkdtemp(join(tmpdir(), "plurnk-host-cache-cli-"));
+    t.after(() => rm(sandbox, { recursive: true, force: true }));
+    const hostCacheFile = join(sandbox, "shared", "host.db");
+    const dbPath = join(sandbox, "never-created", "plurnk.db");
+    const serviceBin = join(import.meta.dirname, "../../src/service.ts");
+    const env: NodeJS.ProcessEnv = {
+        ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("PLURNK_"))),
+        HOME: sandbox,
+        XDG_CONFIG_HOME: join(sandbox, "config"),
+        XDG_DATA_HOME: join(sandbox, "data"),
+        XDG_STATE_HOME: join(sandbox, "state"),
+        XDG_CACHE_HOME: join(sandbox, "cache"),
+        PLURNK_SERVICE_DB_PATH: dbPath,
+        PLURNK_SERVICE_UPDATEABLE: "0",
+    };
+
+    const runCli = (args: readonly string[]) => new Promise<{ stdout: string; stderr: string }>((resolveCli, rejectCli) => {
+        execFile(
+            process.execPath,
+            ["--conditions=plurnk-dev", serviceBin, ...args],
+            { env, cwd: process.cwd(), timeout: 30_000 },
+            (err, stdout, stderr) => {
+                if (err) return rejectCli(new Error(`CLI failed (${err.message}):\n${stderr}`));
+                resolveCli({ stdout, stderr });
+            },
+        );
+    });
+
+    // 1. Cold build with --json succeeds offline with PLURNK_SERVICE_UPDATEABLE=0.
+    const first = await runCli([`--service-host-cache-db=${hostCacheFile}`, "host-cache", "--json"]);
+    const parsed = JSON.parse(first.stdout) as {
+        dbPath: string;
+        fingerprint: string;
+        bytes: number;
+        resources: number;
+        rebuilt: boolean;
+    };
+    assert.equal(parsed.dbPath, hostCacheFile);
+    assert.equal(parsed.rebuilt, true);
+    assert.ok(parsed.resources >= 20, `expected full PlurnkSkill corpus, got ${parsed.resources}`);
+    assert.ok(parsed.bytes > 500 * 1024, `expected substantial host.db, got ${parsed.bytes}`);
+    assert.equal(existsSync(dbPath), false, "host-cache must not create or open plurnk.db");
+    const firstStat = await stat(hostCacheFile);
+
+    // 2. Second invocation is idempotent (up-to-date, same inode) in plain text mode.
+    const second = await runCli([`--service-host-cache-db=${hostCacheFile}`, "host-cache"]);
+    assert.match(second.stdout, /^host-cache: .* \(up-to-date, \d+ resources, \d+ bytes, fingerprint=[0-9a-f]{12}\)\n$/u);
+    const secondStat = await stat(hostCacheFile);
+    assert.equal(secondStat.ino, firstStat.ino, "idempotent host-cache kept existing inode");
+    assert.equal(existsSync(dbPath), false, "host-cache must not create plurnk.db");
 });
