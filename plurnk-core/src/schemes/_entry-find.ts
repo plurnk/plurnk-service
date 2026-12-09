@@ -904,12 +904,25 @@ export default class EntryFind {
     // FIND result = the scheme's default-first channel groups, filtered to the matched
     // entries and kept in match order. FIND is the filtered, navigable slice of that
     // catalog, rendered as a JSON array (application/json). {§find-result-projection}
-    static async findWorkspaceEntries(
+    // Unpaginated raw selection shared by `findWorkspaceEntries` and cross-authority merges
+    // (`ResourceTreeScheme.find`, #1712) so `projectFindResult` runs exactly once.
+    static async findWorkspaceEntriesRaw(
         statement: FindStatement,
         ctx: PlurnkSchemeContext,
         manifest: SchemeManifest,
         address: FindAddress,
-    ): Promise<FindResult> {
+    ): Promise<
+        | {
+            readonly ok: true;
+            readonly scheme: string;
+            readonly authority: string;
+            readonly scope: PathScope;
+            readonly resources: FindProjectionResource[];
+            readonly scopes: CatalogScope[];
+            readonly match: MatchOutcome;
+        }
+        | { readonly ok: false; readonly result: FindResult }
+    > {
         const scheme = EntryCrud.identityScheme(manifest);
         const visible = address.visible ?? ((scheme === "mcp" || scheme === "plurnk" || scheme === "workspace")
             ? await ctx.referenceVisibility?.()
@@ -924,26 +937,32 @@ export default class EntryFind {
         }
         const empty = emptyFindFields();
         // {§membership-auto-add} — the FIND proposes the admission of the candidates its pattern matched.
-        if (match.status === 202 && match.proposal !== undefined) return { ...empty, ...match.proposal };
+        if (match.status === 202 && match.proposal !== undefined) return { ok: false, result: { ...empty, ...match.proposal } };
         if (match.status !== 200) {
             if (match.problem !== undefined) {
-                return Results.assert({
-                    status: match.status,
-                    problem: match.problem,
-                    ...empty,
-                });
+                return {
+                    ok: false,
+                    result: Results.assert({
+                        status: match.status,
+                        problem: match.problem,
+                        ...empty,
+                    }),
+                };
             }
             if (match.error === undefined) {
                 throw new Error(`EntryFind selection failed with status ${match.status} without Problem Details or a diagnostic.`);
             }
-            return Results.failure(
-                `scheme:${manifest.name}`,
-                match.code ?? (match.status === 404 ? "entry-not-found" : match.status === 416 ? "range-not-satisfiable" : "find-failed"),
-                match.status,
-                match.error,
-                empty,
-                match.extensions,
-            );
+            return {
+                ok: false,
+                result: Results.failure(
+                    `scheme:${manifest.name}`,
+                    match.code ?? (match.status === 404 ? "entry-not-found" : match.status === 416 ? "range-not-satisfiable" : "find-failed"),
+                    match.status,
+                    match.error,
+                    empty,
+                    match.extensions,
+                ),
+            };
         }
         const projectRoot = scheme === "file" ? await FileAddress.projectRoot(ctx) : null;
         const authoredCoordinate = EntryFind.#scopeCoordinateOf(statement, manifest);
@@ -1013,7 +1032,19 @@ export default class EntryFind {
             }
         }
         if (match.scope === undefined) throw new Error("FIND selection succeeded without a path scope");
-        const projected = projectFindResult(statement, match.scope, resources, scopes, manifest.defaultChannel);
+        return { ok: true, scheme, authority, scope: match.scope, resources, scopes, match };
+    }
+
+    static async findWorkspaceEntries(
+        statement: FindStatement,
+        ctx: PlurnkSchemeContext,
+        manifest: SchemeManifest,
+        address: FindAddress,
+    ): Promise<FindResult> {
+        const raw = await EntryFind.findWorkspaceEntriesRaw(statement, ctx, manifest, address);
+        if (!raw.ok) return raw.result;
+        const { scheme, authority, scope, resources, scopes, match } = raw;
+        const projected = projectFindResult(statement, scope, resources, scopes, manifest.defaultChannel);
         // {§membership-auto-add} — a listed candidate has no stored representation to consume.
         if (address.pathname === undefined || match.ambient?.has(address.pathname)) return projected;
 

@@ -510,32 +510,30 @@ export default class ResourceTreeScheme extends CoreSchemeAdapterBase implements
                 await EntryCrud.deleteEntry(address, core, this.manifest.name);
             }
         }
-        const tenantResult = await EntryFind.findWorkspaceEntries(effectiveStatement, core, this.manifest, {
+        if (hostResources.length === 0) {
+            return EntryFind.findWorkspaceEntries(effectiveStatement, core, this.manifest, {
+                bytes: (pathname, authority) => this.byteSource({ authority, pathname }, core),
+            });
+        }
+        const tenantRaw = await EntryFind.findWorkspaceEntriesRaw(effectiveStatement, core, this.manifest, {
             bytes: (pathname, authority) => this.byteSource({ authority, pathname }, core),
         });
-        if (hostResources.length === 0) return tenantResult;
-        if (tenantResult.status >= 400 && tenantResult.status !== 404) return tenantResult;
-        const tenantCatalog: FindProjectionResource[] = [];
-        if (Array.isArray(tenantResult.results)) {
-            for (const item of tenantResult.results) {
-                if (Array.isArray(item) && item.length > 0) {
-                    const [first, ...rest] = item;
-                    if (!("items" in first)) {
-                        tenantCatalog.push({
-                            item: [first, ...rest],
-                            match: {
-                                pathname: first.path,
-                                matches: first.region === undefined ? [] : [{ region: first.region, ...(first.locator === undefined ? {} : { locator: first.locator }) }],
-                            },
-                        });
-                    }
-                }
-            }
+        const tenantResources: FindProjectionResource[] = [];
+        if (tenantRaw.ok) {
+            tenantResources.push(...tenantRaw.resources);
+        } else if (tenantRaw.result.status >= 400 && tenantRaw.result.status !== 404) {
+            return tenantRaw.result;
         }
+        const mergedResources = effectiveStatement.matcher?.dialect === "fts"
+            ? [...hostResources, ...tenantResources]
+            : [...hostResources, ...tenantResources].toSorted((a, b) => a.item[0].path.localeCompare(b.item[0].path));
+        const projectionScope: PathScope = multipleAuthorities && scope.kind === "exact"
+            ? pathScope("/**", true)
+            : scope;
         return projectFindResult(
             effectiveStatement,
-            scope,
-            [...hostResources, ...tenantCatalog],
+            projectionScope,
+            mergedResources,
             [],
             this.manifest.defaultChannel,
         );
