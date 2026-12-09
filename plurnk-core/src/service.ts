@@ -39,6 +39,7 @@ import {
     runConfigSet,
     runConfigStatus,
     runConfigUnset,
+    runHostCacheCli,
     runRequiemCli,
     runShareCli,
     runUsageCli,
@@ -1007,7 +1008,7 @@ export default class Service {
         const action = typeof positionals[1] === "string" ? positionals[1] : null;
         // {§startup-admission}: `start` must win the HTTP listener before touching SQLite;
         // Daemon.start() hydrates persisted service overrides after binding the port and opening the DB.
-        const initialServiceEntries = command === "start"
+        const initialServiceEntries = command === "start" || command === "host-cache"
             ? new Map<string, ServiceConfigOverride>()
             : Service.#loadPersistedServiceEntriesSync(Service.#databasePath());
         const cascade = new OperatorEnvCascade({
@@ -1053,6 +1054,13 @@ export default class Service {
                 const result = await ServiceUpdater.run({ hostPaths: Service.#hostPaths, buildInfo });
                 process.stdout.write(`${ServiceUpdater.formatReport(result)}\n`);
             };
+        } else if (command === "host-cache") {
+            if (positionals.length > 1) Service.#die(64, `unexpected arguments: ${positionals.slice(1).join(" ")}`);
+            handler = () => runHostCacheCli({
+                dbPath: Service.#hostPaths.hostCacheFile,
+                nodeModulesPath: Service.#installedNodeModules(),
+                json: values.json === true,
+            });
         } else if (command === "config") {
             name = action === null ? "config" : `config ${action}`;
             if (action === "set") {

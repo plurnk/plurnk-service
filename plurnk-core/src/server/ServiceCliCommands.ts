@@ -2,7 +2,8 @@
 // `plurnk-service` CLI subcommands for configuration inspection/mutation, forensic share, and requiem interviews.
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
+import { Mimetypes } from "@plurnk/plurnk-mimetypes/runtime";
 import { SqlRiteSync } from "@possumtech/sqlrite";
 import { parseAliasesFromEnv, resolveActiveRoute, resolveChildRoute, type ProviderSpec } from "@plurnk/plurnk-providers";
 import ConfigPolicy from "../core/ConfigPolicy.ts";
@@ -24,6 +25,9 @@ import {
     inspectSystemdUnits,
     staleOperatorFiles,
 } from "./ServiceSupervision.ts";
+import { contentWeight } from "../core/content-weight.ts";
+import HostResourceCache from "./HostResourceCache.ts";
+import PlurnkSkill from "./PlurnkSkill.ts";
 import { formatServiceUsageReport, readOfflineUsageStatus } from "./ServiceUsage.ts";
 
 export interface ResolvedCliConfigEntry {
@@ -423,5 +427,35 @@ export const runUsageCli = async (args: {
         process.stdout.write(`${JSON.stringify(status, null, 2)}\n`);
     } else {
         process.stdout.write(`${formatServiceUsageReport(status)}\n`);
+    }
+};
+
+// {§host-resource-cache} Offline operator prebuild/validation for the shared read-only host.db cache (#1712).
+export const runHostCacheCli = async (args: {
+    readonly dbPath: string;
+    readonly nodeModulesPath: string;
+    readonly json: boolean;
+}): Promise<void> => {
+    const mimetypes = new Mimetypes({ discoverOptions: { cwd: dirname(args.nodeModulesPath) } });
+    const cache = new HostResourceCache({
+        dbPath: args.dbPath,
+        loadTree: () => PlurnkSkill.load(args.nodeModulesPath),
+        mimetypes,
+        weigh: contentWeight,
+    });
+    try {
+        await mimetypes.ready();
+        const result = await cache.warm();
+        if (args.json) {
+            process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+        } else {
+            const state = result.rebuilt ? "built" : "up-to-date";
+            process.stdout.write(
+                `host-cache: ${result.dbPath} (${state}, ${result.resources} resources, ${result.bytes} bytes, fingerprint=${result.fingerprint.slice(0, 12)})\n`,
+            );
+        }
+    } finally {
+        cache.close();
+        await mimetypes.dispose();
     }
 };

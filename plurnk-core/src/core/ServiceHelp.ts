@@ -13,6 +13,7 @@ export default class ServiceHelp {
 
     static format(flags: FlagDescriptor[]): string {
         return `usage: plurnk-service [options] [start|stop|reload|migrate|update]
+       plurnk-service [options] host-cache [--json]
        plurnk-service [options] config [show|edit|defaults|check|set|unset] [--json]
        plurnk-service [options] usage [--days=<n>] [--workspace=<name>] [--tz=<iana>] [--json]
        plurnk-service [options] share [<file.db>] [<folder>] [--workspace=<id>] [--requiem]
@@ -25,12 +26,13 @@ ${EnvFlags.formatFlagsHelp(flags)}
   --config=<path>              layer additional env from <path>
   --days=<n>                   calendar window in days (1..366) for usage (default: PLURNK_SERVICE_USAGE_DAYS)
   --tz=<iana>                  IANA time zone or UTC for usage daily bucketing (default: host local)
-  --json                       emit machine-readable JSON for config, config show, and usage
+  --json                       emit machine-readable JSON for config, config show, usage, and host-cache
   start                        start the daemon (default when no subcommand is given)
   stop                         stop the service that holds the configured database, and wait for it to exit
   reload                       validate configuration and reload operator .env files in the running daemon
   migrate                      apply pending database schema migrations, preserving existing data
   update                       update the cached model catalog and print package upgrade instructions (requires PLURNK_SERVICE_UPDATEABLE=1)
+  host-cache                   prebuild or validate the shared read-only host resource cache (PLURNK_SERVICE_HOST_CACHE_DB) offline
   config                       show daemon status, active sources, overrides, and template paths
   config show                  print every resolved configuration key, effective value, and source
   config set <KEY> [<VALUE>]   store a service-tier configuration value (reads value from stdin if omitted; secrets stay encrypted outside plurnk.db)

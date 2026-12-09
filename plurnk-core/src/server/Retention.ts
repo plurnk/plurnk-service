@@ -60,22 +60,35 @@ export default class Retention {
 
     get policy(): RetentionPolicy { return this.#policy; }
 
-    // {§content-store} — once per open: convert auto-vacuum mode when policy differs, and reclaim
-    // any freelist pages + checkpoint/truncate startup or migration `-wal` before serving (#1698).
-    async prepareStorage(): Promise<{ converted: boolean; pagesBefore: number; pagesAfter: number }> {
+    // {§content-store} {§host-resource-cache} — once per open: evict any legacy tenant rows for
+    // host-backed read-only projections (`skill://plurnk/**`), convert auto-vacuum mode when policy
+    // differs, and reclaim any freelist pages + checkpoint/truncate startup or migration `-wal` before serving (#1698, #1712).
+    async prepareStorage(): Promise<{ converted: boolean; pagesBefore: number; pagesAfter: number; evictedHostEntries: number }> {
         const before = await this.#pages();
+        const evictedHostEntries = await ContentUse.collect(this.#db, async () => {
+            const evicted = await this.#db.retention_evict_host_cached_entries.run({});
+            if (evicted.changes > 0) {
+                await this.#db.retention_collect_derivations.run({});
+                await this.#db.retention_collect_contents.run({});
+                await this.#db.retention_collect_native_contents.run({});
+            }
+            return evicted.changes;
+        }) ?? 0;
+        if (evictedHostEntries > 0) {
+            await this.#db.retention_optimize_fts.run({});
+        }
         const mode = await this.#db.retention_auto_vacuum_mode.get<{ auto_vacuum: number }>({});
         if (mode?.auto_vacuum === AUTO_VACUUM_CODE[this.#policy.autoVacuum]) {
             await this.#reclaim(true);
             await this.#db.retention_wal_truncate.run({});
             const after = await this.#pages();
-            return { converted: false, pagesBefore: before.pages, pagesAfter: after.pages };
+            return { converted: false, pagesBefore: before.pages, pagesAfter: after.pages, evictedHostEntries };
         }
         if (this.#policy.autoVacuum === "incremental") await this.#db.retention_convert_incremental({});
         else await this.#db.retention_convert_none({});
         await this.#db.retention_wal_truncate.run({});
         const after = await this.#pages();
-        return { converted: true, pagesBefore: before.pages, pagesAfter: after.pages };
+        return { converted: true, pagesBefore: before.pages, pagesAfter: after.pages, evictedHostEntries };
     }
 
     async #pages(): Promise<{ pages: number; free: number; pageSize: number }> {

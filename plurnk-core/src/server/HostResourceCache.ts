@@ -101,6 +101,14 @@ export interface FingerprintableResourceTree extends ResourceTree {
     fingerprint(): Promise<string>;
 }
 
+export interface HostCacheWarmResult {
+    readonly dbPath: string;
+    readonly fingerprint: string;
+    readonly bytes: number;
+    readonly resources: number;
+    readonly rebuilt: boolean;
+}
+
 const openReadHandle = (dbPath: string): HostCacheReadHandle =>
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- SqlRiteSync binds statements from host-cache-sql/read
     new SqlRiteSync({ path: dbPath, dir: READ_SQL_DIR, readOnly: true }) as unknown as HostCacheReadHandle;
@@ -185,10 +193,27 @@ export default class HostResourceCache {
         }
     }
 
+    async warm(): Promise<HostCacheWarmResult> {
+        const { db, fingerprint, rebuilt } = await this.#ensureReaderWithMeta();
+        const resources = db.host_list_catalog.all({}).length;
+        const { size: bytes } = await stat(this.#dbPath);
+        return {
+            dbPath: this.#dbPath,
+            fingerprint,
+            bytes,
+            resources,
+            rebuilt,
+        };
+    }
+
     async #ensureReader(): Promise<HostCacheReadHandle> {
+        return (await this.#ensureReaderWithMeta()).db;
+    }
+
+    async #ensureReaderWithMeta(): Promise<{ readonly db: HostCacheReadHandle; readonly fingerprint: string; readonly rebuilt: boolean }> {
         if (this.#closed) throw new Error("HostResourceCache is closed");
         if (this.#handle !== null) {
-            return this.#handle.db;
+            return { db: this.#handle.db, fingerprint: this.#handle.fingerprint, rebuilt: false };
         }
         const tree = await this.#loadTree();
         const fingerprint = await this.#expectedFingerprint(tree);
@@ -196,7 +221,7 @@ export default class HostResourceCache {
         const existing = HostResourceCache.#readValidatedHandle(this.#dbPath, fingerprint);
         if (existing !== null) {
             this.#handle = { fingerprint, db: existing };
-            return existing;
+            return { db: existing, fingerprint, rebuilt: false };
         }
 
         const buildKey = `${this.#dbPath}\0${fingerprint}`;
@@ -220,7 +245,7 @@ export default class HostResourceCache {
             throw new Error("HostResourceCache is closed");
         }
         this.#handle = { fingerprint, db: opened };
-        return opened;
+        return { db: opened, fingerprint, rebuilt: true };
     }
     static #isProcessAlive(pid: number): boolean {
         if (!Number.isSafeInteger(pid) || pid <= 0) return false;
@@ -245,9 +270,25 @@ export default class HostResourceCache {
         }
     }
 
+    #rethrowWriteError(cause: unknown, fingerprint: string): never {
+        const code = errnoCode(cause);
+        if (code === "EROFS" || code === "EACCES" || code === "EPERM") {
+            throw new Error(
+                `Host resource cache at ${this.#dbPath} (fingerprint ${fingerprint.slice(0, 12)}) could not be written (${code}). `
+                + "Prebuild it on a writable mount with `plurnk-service host-cache` or point PLURNK_SERVICE_HOST_CACHE_DB to a writable path.",
+                { cause },
+            );
+        }
+        throw cause;
+    }
+
     async #buildAtomically(tree: FingerprintableResourceTree, fingerprint: string): Promise<void> {
         const dir = dirname(this.#dbPath);
-        await mkdir(dir, { recursive: true });
+        try {
+            await mkdir(dir, { recursive: true });
+        } catch (cause) {
+            this.#rethrowWriteError(cause, fingerprint);
+        }
         // {§host-resource-cache} Cross-process build lock prevents a multi-tenant thundering herd
         // when many daemons start simultaneously after a package upgrade (#1712).
         const lockPath = `${this.#dbPath}.build.lock`;
@@ -260,7 +301,7 @@ export default class HostResourceCache {
                 await lockHandle.writeFile(`${process.pid}\n`);
                 break;
             } catch (cause) {
-                if (errnoCode(cause) !== "EEXIST") throw cause;
+                if (errnoCode(cause) !== "EEXIST") this.#rethrowWriteError(cause, fingerprint);
                 const ready = HostResourceCache.#readValidatedHandle(this.#dbPath, fingerprint);
                 if (ready !== null) {
                     ready.close();
@@ -279,7 +320,11 @@ export default class HostResourceCache {
                 alreadyBuilt.close();
                 return;
             }
-            await this.#writeAndPublish(dir, tree, fingerprint);
+            try {
+                await this.#writeAndPublish(dir, tree, fingerprint);
+            } catch (cause) {
+                this.#rethrowWriteError(cause, fingerprint);
+            }
         } finally {
             await lockHandle.close().catch(() => {});
             await rm(lockPath, { force: true }).catch(() => {});
