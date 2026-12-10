@@ -219,8 +219,24 @@ export default class AdmittedTurnExecutor {
         const editSequence = hasMultiEdit || scheduled.some((statement) =>
             (statement.op === "edit" || statement.op === "kill") && LineAnchors.hasAnchor(statement.lineMarker))
             ? new EditSequence() : undefined;
-        const numericBatches = await this.#dispatcher.planNumericEditBatches(scheduled, workspaceId, sessionId, maxCommands);
+        const numericBatches = new Map(await this.#dispatcher.planNumericEditBatches(scheduled, workspaceId, sessionId, maxCommands));
         const batchLeadResults = new Map<PlurnkStatement, DispatchResult>();
+        const recordLeadOutcome = (lead: PlurnkStatement, members: readonly PlurnkStatement[], leadResult: DispatchResult): void => {
+            if (lead.op !== "edit") return;
+            if (this.#dispatcher.didBatchSettle(lead)) {
+                batchLeadResults.set(lead, leadResult);
+                return;
+            }
+            const remaining = members.slice(1).filter((m): m is typeof lead => m.op === "edit");
+            if (remaining.length >= 2) {
+                const nextLead = remaining[0];
+                for (const [idx, member] of remaining.entries()) {
+                    numericBatches.set(member, { lead: nextLead, index: idx, members: remaining });
+                }
+            } else if (remaining.length === 1) {
+                numericBatches.delete(remaining[0]);
+            }
+        };
         let bareResults: ReadonlyMap<BareStatement, BareBatchResult> = new Map();
         const outcomes: StrikeOutcome[] = [];
         let progressed = false;
@@ -410,7 +426,7 @@ export default class AdmittedTurnExecutor {
                             });
                         ({ result: dispatchResult, commandsExecuted: executedCount, commandsOmitted: omittedCount } = execution);
                         if (batchInfo !== undefined && batchInfo.index === 0) {
-                            batchLeadResults.set(batchInfo.lead, dispatchResult);
+                            recordLeadOutcome(batchInfo.lead, batchInfo.members, dispatchResult);
                         }
                     }
                     span.setAttribute("status", dispatchResult.status);
@@ -570,8 +586,24 @@ export default class AdmittedTurnExecutor {
         const editSequence = hasMultiEdit || scheduled.some((statement) =>
             (statement.op === "edit" || statement.op === "kill") && LineAnchors.hasAnchor(statement.lineMarker))
             ? new EditSequence() : undefined;
-        const numericBatches = await this.#dispatcher.planNumericEditBatches(scheduled, workspaceId, sessionId, maxCommands);
+        const numericBatches = new Map(await this.#dispatcher.planNumericEditBatches(scheduled, workspaceId, sessionId, maxCommands));
         const batchLeadResults = new Map<PlurnkStatement, DispatchResult>();
+        const recordLeadOutcome = (lead: PlurnkStatement, members: readonly PlurnkStatement[], leadResult: DispatchResult): void => {
+            if (lead.op !== "edit") return;
+            if (this.#dispatcher.didBatchSettle(lead)) {
+                batchLeadResults.set(lead, leadResult);
+                return;
+            }
+            const remaining = members.slice(1).filter((m): m is typeof lead => m.op === "edit");
+            if (remaining.length >= 2) {
+                const nextLead = remaining[0];
+                for (const [idx, member] of remaining.entries()) {
+                    numericBatches.set(member, { lead: nextLead, index: idx, members: remaining });
+                }
+            } else if (remaining.length === 1) {
+                numericBatches.delete(remaining[0]);
+            }
+        };
 
         const hasActiveTurnSpawns = (): boolean => {
             const execHandler = this.#schemes.get("exec");
@@ -770,7 +802,7 @@ export default class AdmittedTurnExecutor {
                         });
                     ({ result: dispatchResult, commandsExecuted, commandsOmitted } = execution);
                     if (batchInfo !== undefined && batchInfo.index === 0) {
-                        batchLeadResults.set(batchInfo.lead, dispatchResult);
+                        recordLeadOutcome(batchInfo.lead, batchInfo.members, dispatchResult);
                     }
                 }
                 outcomes.push({ op: writtenOp(statement), status: dispatchResult.status, problemType: dispatchResult.problem?.type ?? null });
