@@ -45,22 +45,23 @@ export default class AmbientMembers {
             }
             return out;
         };
-        // A key the members scope refused in this dispatch is proposed no further: the operation run again
-        // after that refusal misses as a non-member, as it would with no universe at all.
-        const refused = new Set<string>();
+        // {§membership-auto-add} (#1717): a key already attempted in this dispatch (whether admitted or
+        // refused) is proposed no further — a rerun that still misses settles as an honest 404 Problem
+        // instead of returning a second unsettled 202.
+        const attempted = new Set<string>();
         return {
             candidates: (prefix) => GitMembership.ambientCandidates(db, workspaceId, prefix, signal),
             // The review material is the definition the acceptance admits, as a `plurnk.members(...)` body reads.
             propose: async (keys) => {
-                const files = (await eligible(keys)).filter((key) => !refused.has(key));
+                const files = (await eligible(keys)).filter((key) => !attempted.has(key));
                 if (files.length === 0) return null;
                 const proposal: AdmissionProposal = { status: 202, body: JSON.stringify({ files }), attrs: { effect: "read", admission: { files } } };
                 return proposal;
             },
             admit: async (keys) => {
+                for (const key of keys) attempted.add(key);
                 const candidates = await eligible(keys);
                 const admitted = [...await args.admit(candidates)];
-                for (const key of candidates) if (!admitted.includes(key)) refused.add(key);
                 for (const key of admitted) {
                     args.notice({ source: "scheme:file", kind: "member_added", level: "info", message: `'${key}' is now a member of this workspace.` });
                 }

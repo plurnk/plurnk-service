@@ -1,3 +1,4 @@
+import { isAbsolute, posix, resolve } from "node:path";
 import { globIterate } from "glob";
 import { escape, minimatch } from "minimatch";
 
@@ -17,21 +18,30 @@ export default class PathGlob {
         return minimatch(pathname, pattern, options);
     }
 
-    static iterate(pattern: string, cwd: string, staticDir?: string): AsyncIterableIterator<string> {
-        return globIterate(pattern, {
+    // {§find} {§membership-auto-add} (#1717): when a relative pattern crosses filesystem root `/`,
+    // `glob` emits an absolute pathname. Convert it back to its canonical `cwd`-relative POSIX key
+    // so traversal and matching always agree on the same key spelling.
+    static async *iterate(pattern: string, cwd: string, staticDir?: string): AsyncIterableIterator<string> {
+        const base = resolve(cwd).replaceAll("\\", "/");
+        const patternIsAbsolute = isAbsolute(pattern);
+        for await (const entry of globIterate(pattern, {
             ...options,
             cwd,
             ...(staticDir === undefined ? {} : {
                 ignore: {
                     ignored: () => false,
-                    childrenIgnored: (entry) => {
-                        if (entry.name !== ".git" && entry.name !== "node_modules") return false;
-                        const full = entry.fullpath();
+                    childrenIgnored: (node) => {
+                        if (node.name !== ".git" && node.name !== "node_modules") return false;
+                        const full = node.fullpath();
                         return staticDir !== full && !staticDir.startsWith(`${full}/`);
                     },
                 },
             }),
-        });
+        })) {
+            yield !patternIsAbsolute && isAbsolute(entry)
+                ? posix.relative(base, entry.replaceAll("\\", "/"))
+                : entry;
+        }
     }
 
     static escape(literal: string): string {

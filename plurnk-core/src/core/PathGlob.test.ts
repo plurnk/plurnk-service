@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import PathGlob from "./PathGlob.ts";
 
 test("{§find} traversal and matching select the same literal names and shell patterns", async () => {
@@ -50,4 +50,23 @@ test("{§find} traversal and matching select the same literal names and shell pa
             assert.deepEqual(names.filter((candidate) => PathGlob.matches(candidate, escaped)), [name], `literal match ${name}`);
         }
     } finally { await rm(temporary, { recursive: true, force: true }); }
+});
+
+test("{§find} {§membership-auto-add} relative traversal crossing filesystem root yields canonical relative keys matching PathGlob.matches (#1717)", async () => {
+    const temporary = await mkdtemp(join(tmpdir(), "plurnk-root-cross-"));
+    const targetFile = join(temporary, "probe.log");
+    await writeFile(targetFile, "ok\n");
+    try {
+        const cwd = process.cwd();
+        const exactPattern = relative(cwd, targetFile).replaceAll("\\", "/");
+        const globPattern = relative(cwd, join(temporary, "*.log")).replaceAll("\\", "/");
+        for (const pattern of [exactPattern, globPattern]) {
+            const found: string[] = [];
+            for await (const entry of PathGlob.iterate(pattern, cwd)) found.push(entry);
+            assert.deepEqual(found, [exactPattern], `pattern ${pattern} must emit canonical cwd-relative key`);
+            assert.equal(PathGlob.matches(found[0], pattern), true, `PathGlob.matches agrees with PathGlob.iterate for ${pattern}`);
+        }
+    } finally {
+        await rm(temporary, { recursive: true, force: true });
+    }
 });
