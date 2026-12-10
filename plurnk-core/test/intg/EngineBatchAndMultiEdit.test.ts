@@ -245,9 +245,11 @@ await plurnk.note({"text":"editing"});`, 50)] }).generate(args);
                 const second = await runLoopToTerminal(ws, 3, { prompt: "edit" });
                 assert.equal(second.result.status, 200);
                 const edits = editRows(await db.test_log_entries_by_loop.all<Row>({ loop_id: second.loopId }));
-                assert.deepEqual(edits.map(({ status }) => status), [200, 200], JSON.stringify(edits.map(({ rx }) => rx.problem ?? null)));
+                assert.deepEqual(edits.map(({ status }) => status), [304, 200], JSON.stringify(edits.map(({ rx }) => rx.problem ?? null)));
                 assert.deepEqual(edits[0].rx.merged, [{ rule: "rendered-prefix-stripped", lines: 2, source: "current" }]);
                 assert.deepEqual(edits[1].rx.merged, [{ rule: "rendered-prefix-unverified", lines: 1 }]);
+                const activeEdits = editRows(await db.engine_render_log.all<Row>({ session_id: second.modelSessionId! }));
+                assert.deepEqual(activeEdits.map(({ status }) => status), [200], "the 304 no-op leaves active_log_entries for transient ## Notices");
                 assert.equal(await readFile(join(root, "f.go"), "utf8"), "var x int\n\nfunc requireFn(a int) int {\n\treturn a\n}\n\n7<@zzzzz>func other() { /* kept */ }\n", "verified prefixes stripped; the look-alike written verbatim");
             } finally { ws.close(); }
         });

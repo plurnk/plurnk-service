@@ -37,6 +37,22 @@ export default class EditSequence {
         this.#snapshots.delete(identity);
     }
 
+    // {§op-methods-op-dispatch} (#1715): an intervening READ observes current line numbers,
+    // resetting the numeric-range coordinate baseline while preserving carried `@hash` anchors.
+    resetNumericBaseline(identity: string): void {
+        const prior = this.#snapshots.get(identity);
+        if (prior === undefined) return;
+        const lineCount = TextCoordinates.logicalLines(prior.content).length;
+        this.#snapshots.set(identity, {
+            ...prior,
+            initialLineCount: lineCount,
+            turnStartToCurrent: new Map(Array.from({ length: lineCount }, (_, i) => [i + 1, i + 1] as const)),
+            hasPriorMutation: false,
+            touchedStart: false,
+            touchedEnd: false,
+        });
+    }
+
     observe(identity: string, content: string): EditSnapshot {
         content = EditSequence.#lines(content);
         const prior = this.#snapshots.get(identity);

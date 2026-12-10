@@ -4,7 +4,7 @@ import type SchemeRegistry from "./SchemeRegistry.ts";
 import type LiveSubscriptions from "./LiveSubscriptions.ts";
 import { schemeNameOf } from "./plurnk-uri.ts";
 import type { SchemeManifest, WriterTier, PlurnkSchemeContext } from "./scheme-types.ts";
-import { assertEditBatchReceipt, EditCollision, LineAnchors, projectEditReceipt, type EditBatchReceipt, type LineAnchorCheck, type LineAnchorPrecondition } from "../content/index.ts";
+import { assertEditBatchReceipt, EDIT_NOOP_DETAIL, EditCollision, LineAnchors, projectEditReceipt, type EditBatchReceipt, type LineAnchorCheck, type LineAnchorPrecondition } from "../content/index.ts";
 import SchemeCtxImpl from "./caps/SchemeCtxImpl.ts";
 import Results from "./results.ts";
 import type EntryAddressBinding from "./EntryAddressBinding.ts";
@@ -34,6 +34,9 @@ export default class EditMutations {
         readonly resolvedBatch?: readonly ResolvedEditStatement[];
         readonly sequence?: EditSequence;
         batchReceipt?: EditBatchReceipt;
+        readonly batchSettled?: boolean;
+        readonly batchEffectIndex?: number;
+        readonly individualResult?: DispatchResult;
     }>();
 
     // {§op-methods-op-dispatch} {§parse-recovery} (#1715): overlapping same-turn numeric ranges
@@ -560,25 +563,40 @@ export default class EditMutations {
             resolvedBatch.push(resolvedStmt);
         }
         if (priorConflicts.length > 0) {
+            this.#preparedEdits.set(lead, { merged: perStatementMerged[0], batchSettled: true });
+            for (let i = 1; i < statements.length; i += 1) {
+                this.#preparedEdits.set(statements[i], { merged: perStatementMerged[i] });
+            }
             return EditMutations.#numericOverlapFailure(identity, statements.length, priorConflicts, []);
         }
 
-        // Strict disjointness check against the snapshot before any scheme mutation:
-        // overlapping pairs (duplicate, shared-endpoint, containment, partial overlap,
-        // whole-resource mixed with another, or identical zero-width insertion points) refuse
-        // the entire batch with 409 overlapping-edits and working @anchor recovery.
-        const replacements: Array<{ readonly start: number; readonly end: number; readonly startLine: number; readonly endLine: number; readonly marks: readonly (number | string)[] }> = [];
-        for (const stmt of resolvedBatch) {
+        // Validate each statement's range against the snapshot: out-of-range hunks (416) fail
+        // individually without rolling back valid disjoint siblings, while any overlapping valid
+        // pair refuses the entire batch with 409 overlapping-edits and working @anchor recovery.
+        const replacements: Array<{
+            readonly statementIndex: number;
+            readonly start: number;
+            readonly end: number;
+            readonly startLine: number;
+            readonly endLine: number;
+            readonly marks: readonly (number | string)[];
+            readonly isNoop: boolean;
+        }> = [];
+        const individualResults = new Map<number, DispatchResult>();
+        for (const [statementIndex, stmt] of resolvedBatch.entries()) {
             const rep = Slicer.textReplacement(content, stmt.lineMarker!, stmt.body ?? "");
             if ("error" in rep) {
-                return Results.assert(Slicer.lineMarkerEdit(content, stmt.lineMarker!, stmt.body ?? ""));
+                individualResults.set(statementIndex, Results.assert(Slicer.lineMarkerEdit(content, stmt.lineMarker!, stmt.body ?? "")));
+                continue;
             }
             replacements.push({
+                statementIndex,
                 start: rep.start,
                 end: rep.end,
                 startLine: rep.startLine,
                 endLine: rep.endLine,
                 marks: stmt.lineMarker!.marks,
+                isNoop: content.slice(rep.start, rep.end) === rep.body,
             });
         }
         const conflicts: Array<{ readonly regions: [readonly (number | string)[], readonly (number | string)[]]; readonly relation: string }> = [];
@@ -621,10 +639,39 @@ export default class EditMutations {
         }
         if (conflicts.length > 0) {
             const cleanRegions = replacements.flatMap((r, index) => conflicted.has(index) ? [] : [r.marks]);
+            this.#preparedEdits.set(lead, { merged: perStatementMerged[0], batchSettled: true });
+            for (let i = 1; i < statements.length; i += 1) {
+                this.#preparedEdits.set(statements[i], {
+                    merged: perStatementMerged[i],
+                    ...(individualResults.has(i) ? { individualResult: individualResults.get(i) } : {}),
+                });
+            }
             return EditMutations.#numericOverlapFailure(identity, statements.length, conflicts, cleanRegions);
         }
 
-        const result = Results.assert(await handler.editBatch(resolvedBatch, new SchemeCtxImpl(
+        for (const rep of replacements) {
+            if (rep.isNoop) {
+                individualResults.set(rep.statementIndex, Results.assert({ status: 304, detail: EDIT_NOOP_DETAIL }));
+            }
+        }
+        // If the lead statement itself failed range validation (416) or is a no-op (304), return
+        // its own result without mutating siblings so the remaining statements execute cleanly
+        // (or abort immediately when failOnOperationError=true).
+        const leadIndividual = individualResults.get(0);
+        if (leadIndividual !== undefined) {
+            this.#preparedEdits.set(lead, { merged: perStatementMerged[0], batchSettled: false });
+            return this.withMergeFacts(lead, leadIndividual);
+        }
+
+        const effectiveIndices: number[] = [];
+        const effectiveBatch: ResolvedEditStatement[] = [];
+        for (let i = 0; i < resolvedBatch.length; i += 1) {
+            if (individualResults.has(i)) continue;
+            effectiveIndices.push(i);
+            effectiveBatch.push(resolvedBatch[i]);
+        }
+
+        const result = Results.assert(await handler.editBatch(effectiveBatch, new SchemeCtxImpl(
             ctx,
             addressedScheme ?? schemeName,
             manifest,
@@ -636,8 +683,8 @@ export default class EditMutations {
                 patternEdit: false,
             },
         )));
-        const expectedNormalizations = statements.reduce(
-            (sum, s) => sum + (s.lineMarker?.marks.length === 3 ? 1 : 0),
+        const expectedNormalizations = effectiveIndices.reduce(
+            (sum, i) => sum + (statements[i].lineMarker?.marks.length === 3 ? 1 : 0),
             0,
         );
         if (result.status < 400 && (result.scopeNormalizations?.length ?? 0) !== expectedNormalizations) {
@@ -645,17 +692,26 @@ export default class EditMutations {
                 `EDIT normalized ${result.scopeNormalizations?.length ?? 0} scope(s), expected ${expectedNormalizations}.`,
             );
         }
+        const effectIndexByStatement = new Map<number, number>(effectiveIndices.map((stmtIdx, effectIdx) => [stmtIdx, effectIdx]));
         this.#preparedEdits.set(lead, {
             merged: perStatementMerged[0],
             snapshot,
-            resolvedBatch,
+            resolvedBatch: effectiveBatch,
             sequence,
+            batchSettled: true,
+            batchEffectIndex: 0,
             ...(result.editReceipt !== undefined && result.editReceipt !== null ? { batchReceipt: assertEditBatchReceipt(result.editReceipt) } : {}),
         });
         for (let i = 1; i < statements.length; i += 1) {
-            this.#preparedEdits.set(statements[i], { merged: perStatementMerged[i] });
+            const effectIndex = effectIndexByStatement.get(i);
+            const indiv = individualResults.get(i);
+            this.#preparedEdits.set(statements[i], {
+                merged: perStatementMerged[i],
+                ...(effectIndex === undefined ? {} : { batchEffectIndex: effectIndex }),
+                ...(indiv === undefined ? {} : { individualResult: indiv }),
+            });
         }
-        return this.withMergeFacts(lead, MutationEffects.projectEdit(result, statements.length));
+        return this.withMergeFacts(lead, MutationEffects.projectEdit(result, effectiveBatch.length));
     }
 
     // {§edit-pattern} {§op-invariants} — read the resource once, match, and expand into a batch of
@@ -737,12 +793,20 @@ export default class EditMutations {
         }
     }
 
+    didBatchSettle(lead: EditStatement): boolean {
+        return this.#preparedEdits.get(lead)?.batchSettled !== false;
+    }
+
     siblingResult(
         lead: EditStatement,
         sibling: EditStatement,
         memberIndex: number,
         leadResult: DispatchResult,
     ): DispatchResult {
+        const siblingPrepared = this.#preparedEdits.get(sibling);
+        if (siblingPrepared?.individualResult !== undefined) {
+            return this.withMergeFacts(sibling, siblingPrepared.individualResult);
+        }
         if (leadResult.status >= 400) {
             return this.withMergeFacts(sibling, leadResult);
         }
@@ -753,7 +817,8 @@ export default class EditMutations {
             }));
         }
         const batchReceipt = this.#preparedEdits.get(lead)?.batchReceipt;
-        const receipt = batchReceipt === undefined ? undefined : projectEditReceipt(batchReceipt, memberIndex);
+        const effectIndex = siblingPrepared?.batchEffectIndex ?? memberIndex;
+        const receipt = batchReceipt === undefined ? undefined : projectEditReceipt(batchReceipt, effectIndex);
         return this.withMergeFacts(sibling, Results.assert({
             status: leadResult.status,
             ...(receipt === undefined ? {} : { receipt }),

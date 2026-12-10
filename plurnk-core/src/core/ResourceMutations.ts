@@ -70,6 +70,10 @@ export default class ResourceMutations {
         return this.#edits.siblingResult(...args);
     }
 
+    didBatchSettle(...args: Parameters<EditMutations["didBatchSettle"]>): ReturnType<EditMutations["didBatchSettle"]> {
+        return this.#edits.didBatchSettle(...args);
+    }
+
     withMergeFacts(...args: Parameters<EditMutations["withMergeFacts"]>): ReturnType<EditMutations["withMergeFacts"]> {
         return this.#edits.withMergeFacts(...args);
     }

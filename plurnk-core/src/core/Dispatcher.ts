@@ -423,14 +423,14 @@ export default class Dispatcher {
                 flush();
                 continue;
             }
-            if (statement.op === "kill") {
+            if (statement.op === "read" || statement.op === "find" || statement.op === "kill") {
                 if (statement.target !== null && !Dispatcher.#globTarget(statement.target)) {
-                    const killIdentity = await this.#editTargetIdentity(
+                    const targetIdentity = await this.#editTargetIdentity(
                         { op: "edit", aside: null, target: statement.target, headers: null, lineMarker: null, matcher: null, body: null, position: statement.position },
                         workspaceId,
                         sessionId,
                     );
-                    if (killIdentity !== null) flush(killIdentity);
+                    if (targetIdentity !== null) flush(targetIdentity);
                 } else {
                     flush();
                 }
@@ -462,6 +462,10 @@ export default class Dispatcher {
         }
         flush();
         return result;
+    }
+
+    didBatchSettle(lead: EditStatement): boolean {
+        return this.#resourceMutations.didBatchSettle(lead);
     }
 
     // {§op-methods-op-dispatch} (#1715): record a sibling edit row belonging to an already-settled
@@ -570,6 +574,14 @@ export default class Dispatcher {
             }
         }
         let { result } = execution;
+        if (context.statement.op === "read" && result.status < 300 && context.editSequence !== undefined && context.statement.target !== null && !Dispatcher.#globTarget(context.statement.target)) {
+            const readIdentity = await this.#editTargetIdentity(
+                { op: "edit", aside: null, target: context.statement.target, headers: null, lineMarker: null, matcher: null, body: null, position: context.statement.position },
+                context.workspaceId,
+                context.sessionId,
+            );
+            if (readIdentity !== null) context.editSequence.resetNumericBaseline(readIdentity);
+        }
         const edit = context.statement.op === "edit"
             ? context.statement
             : context.statement.op === "kill" ? this.#scopedEntryEdits.get(context.statement) : undefined;

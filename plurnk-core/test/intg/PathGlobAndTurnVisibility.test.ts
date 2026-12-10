@@ -1332,7 +1332,7 @@ test("{§op-methods-op-dispatch}: FIND observes an entry created by EDIT in the 
     });
 });
 
-test("{§op-methods-op-dispatch}: each EDIT records its own revision; an earlier READ retains its snapshot", async (approvalContext) => {
+test("{§op-methods-op-dispatch}: same-turn numeric EDIT batch commits one atomic revision while an earlier READ retains its snapshot (#1715)", async (approvalContext) => {
     serverProposals(approvalContext, "accept");
     const mock = new Mock({ contextWindow: 16384, responses: [
         makeMockResponse("await plurnk.edit({\"path\":\"workspace:///mode.md\",\"content\":\"one\\ntwo\\nthree\\nfour\"});\n\nawait plurnk.note({\"text\":\"fixture created\"});", 10),
@@ -1358,11 +1358,11 @@ test("{§op-methods-op-dispatch}: each EDIT records its own revision; an earlier
                 .filter((row) => row.receipt?.effect?.requested === "<2>" || row.receipt?.effect?.requested === "<4>");
             assert.equal(edits.length, 2);
             assert.match(edits[0].receipt?.revision ?? "", /^[a-f0-9]{64}$/);
-            assert.notEqual(edits[0].receipt?.revision, edits[1].receipt?.revision, "each EDIT identifies its own committed revision");
+            assert.equal(edits[0].receipt?.revision, edits[1].receipt?.revision, "same-turn numeric batch commits one atomic revision");
             const unanchored = (context: unknown): string => String(context).replace(/^ *(\d+)<@[0-9A-Za-z]{5}>/gm, "$1:");
             assert.deepEqual(edits.map((row) => ({ ...row.receipt?.effect, context: unanchored((row.receipt?.effect as { context?: unknown } | undefined)?.context) })), [
-                // {§edit-result-receipt-projection} — four lines of boundary context (the shipped default) reach the whole file here.
-                { requested: "<4>", source: "<4>", result: "<4>", removed: 1, inserted: 1, context: "1:one\n2:two\n3:three\n4:FOUR" },
+                // {§edit-result-receipt-projection} — both hunks project against the final atomic state.
+                { requested: "<4>", source: "<4>", result: "<5>", removed: 1, inserted: 1, context: "1:one\n2:TWO\n3:2.5\n4:three\n5:FOUR" },
                 { requested: "<2>", source: "<2>", result: "<2,3>", removed: 1, inserted: 2, context: "1:one\n2:TWO\n3:2.5\n4:three\n5:FOUR" },
             ]);
             for (const row of edits) assert.match(String((row.receipt?.effect as { context?: unknown } | undefined)?.context), /^ *[1-9]\d*<@[0-9A-Za-z]{5}>/, "{§edit-result-receipt-projection}");
@@ -1370,7 +1370,7 @@ test("{§op-methods-op-dispatch}: each EDIT records its own revision; an earlier
     });
 });
 
-test("{§op-methods-op-dispatch}: overlapping numeric EDITs apply to successive resource states", async (approvalContext) => {
+test("{§op-methods-op-dispatch}: overlapping same-turn numeric EDITs refuse atomically before any mutation (#1715)", async (approvalContext) => {
     serverProposals(approvalContext, "accept");
     const mock = new Mock({ contextWindow: 16384, responses: [
         makeMockResponse("await plurnk.edit({\"path\":\"workspace:///atomic.md\",\"content\":\"one\\ntwo\\nthree\"});\n\nawait plurnk.note({\"text\":\"fixture\"});", 10),
@@ -1384,11 +1384,11 @@ test("{§op-methods-op-dispatch}: overlapping numeric EDITs apply to successive 
             const result = await runLoopToTerminal(ws, 2, { prompt: "go" });
             assert.equal(result.result.status, 200);
             const rows = await db.test_log_entries_by_loop.all<{ op: string; origin: string; rx: string }>({ loop_id: result.loopId });
-            const failedEdits = rows.filter((row) => row.op === "edit" && row.origin === "model"
-                && (JSON.parse(row.rx) as { status?: number }).status === 200);
-            assert.equal(failedEdits.length, 2);
+            const refusedEdits = rows.filter((row) => row.op === "edit" && row.origin === "model"
+                && (JSON.parse(row.rx) as { status?: number }).status === 409);
+            assert.equal(refusedEdits.length, 2);
             const read = rows.find((row) => row.op === "read" && row.origin === "model");
-            assert.equal((JSON.parse(read?.rx ?? "{}") as { content?: string }).content, "changed\nalso changed");
+            assert.equal((JSON.parse(read?.rx ?? "{}") as { content?: string }).content, "one\ntwo\nthree");
         } finally { ws.close(); }
     });
 });
