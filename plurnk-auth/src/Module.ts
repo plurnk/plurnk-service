@@ -84,6 +84,7 @@ export default class Module implements DaemonModule<AuthSetupSeam, AuthPort> {
             seam.credentials.publish({
                 issuer: (req) => this.#resourceOrigin(req),
                 authorizationServer: this.#opts.issuer,
+                scopesSupported: this.#opts.scopes,
                 verify: async (token) => (await this.#loadVerifier()).verify(token),
             });
         }

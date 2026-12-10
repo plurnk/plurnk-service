@@ -659,10 +659,10 @@ test("{§mcp-http-server} credential authority enforces bearer tokens and browse
         auth: {
             tokens: {
                 "valid-mcp": { subject: "alice", scopes: ["openid"] },
+                "files-only": { subject: "bob", scopes: ["openid", "files:write:1"] },
             },
         },
     });
-
     // 1. Missing token -> 401 bearer-token-required
     const noToken = await fetch(`${baseUrl}/mcp`, { method: "POST", body: "{}" });
     assert.equal(noToken.status, 401);
@@ -698,8 +698,17 @@ test("{§mcp-http-server} credential authority enforces bearer tokens and browse
     t.after(() => client.close());
     const { tools } = await client.listTools();
     assert.equal(tools.length, 4);
-});
 
+    // 5. Capability-limited files-only token is denied 403 insufficient_scope on /mcp
+    const filesOnlyRes = await fetch(`${baseUrl}/mcp`, {
+        method: "POST",
+        headers: { authorization: "Bearer files-only", "content-type": "application/json" },
+        body: "{}",
+    });
+    assert.equal(filesOnlyRes.status, 403);
+    assert.match(filesOnlyRes.headers.get("www-authenticate") ?? "", /error="insufficient_scope", scope="acp"/u);
+    assert.equal(((await filesOnlyRes.json()) as { code: string }).code, "mcp/http/insufficient-scope");
+});
 test("{§mcp-http-server} execution verbs settle via stream/concluded and surface errors", async (t) => {
     let mode: "settled-sh" | "settled-result-channel" | "failed-op" = "settled-sh";
     const { baseUrl, emitEvent } = await createHarness(t, {

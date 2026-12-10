@@ -1,6 +1,7 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { Readable } from "node:stream";
+import { methods } from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import { createWebSocketStream } from "@agentclientprotocol/sdk/experimental/ws-client";
 import {
     Problems,
@@ -395,6 +396,215 @@ describe("{§workspace-files} plurnk-acp workspace.files actions and HTTP file r
                 body: Buffer.alloc(100, 7),
             });
             assert.equal(bigPut.status, 413);
+        } finally {
+            await h.close();
+        }
+    });
+
+    test("{§credential-authority} {§workspace-files} {§acp-http-authorization}: files-only principal enforces allowlist, non-enumerable 404, policy reflection, and actor attribution", async () => {
+        const h = await createHarness({
+            authMode: "oauth",
+            scopesSupported: ["openid", "acp", "files:read", "files:write"],
+            extraWorkspaces: [
+                {
+                    id: 2,
+                    name: "beta",
+                    projectRoot: "/workspace/beta",
+                    projectLabel: "beta",
+                    createdAt: "2026-10-25T00:00:00.000Z",
+                    archivedAt: null,
+                },
+                {
+                    id: 3,
+                    name: "headless",
+                    projectRoot: null,
+                    projectLabel: null,
+                    createdAt: "2026-10-25T00:00:00.000Z",
+                    archivedAt: null,
+                },
+            ],
+        });
+        try {
+            const actorsSeen: Array<string | undefined> = [];
+            h.port.listWorkspaceFiles = async ({ workspaceId }) => ({
+                projectRootKind: "project",
+                total: 1,
+                offset: 0,
+                items: [
+                    {
+                        path: `ws${workspaceId}.md`,
+                        sizeBytes: 5,
+                        mimetype: "text/markdown",
+                        editable: true,
+                        writable: true,
+                        origin: "members",
+                        mtimeMs: 1_733_000_000_000,
+                        revision: { hash: "h1", fingerprint: "1:5:1" },
+                    },
+                ],
+            });
+            h.port.readWorkspaceFile = async ({ workspaceId, path }) => ({
+                path,
+                mimetype: "text/markdown",
+                sizeBytes: 5,
+                writable: true,
+                revision: { hash: "h1", fingerprint: "1:5:1" },
+                content: `ws${workspaceId}\n`,
+            });
+            h.port.writeWorkspaceFile = async ({ path, actor }) => {
+                actorsSeen.push(actor);
+                return {
+                    path,
+                    created: false,
+                    sizeBytes: 5,
+                    mimetype: "text/markdown",
+                    revision: { hash: "h2", fingerprint: "2:5:1" },
+                };
+            };
+            h.port.openWorkspaceFileDownload = async ({ workspaceId, path }) => ({
+                path,
+                sizeBytes: 5,
+                mimetype: "text/plain",
+                revision: { hash: "h1", fingerprint: "1:5:1" },
+                openStream: () => Readable.from([Buffer.from(`dl-${workspaceId}`)]),
+            });
+            h.port.uploadWorkspaceFile = async ({ path, actor }) => {
+                actorsSeen.push(actor);
+                return {
+                    path,
+                    created: false,
+                    sizeBytes: 3,
+                    mimetype: "text/plain",
+                    revision: { hash: "h3", fingerprint: "3:3:1" },
+                };
+            };
+
+            const connectWithToken = (token: string) =>
+                createWebSocketStream(h.wsUrl, {
+                    WebSocket: class extends (WsConstructor as unknown as new (url: string | URL, protocols?: string | string[]) => WebSocket) {
+                        constructor(url: string | URL) {
+                            super(url, ["acp", `bearer.${token}`]);
+                        }
+                    } as unknown as typeof WsConstructor,
+                });
+
+            // 1. Read-only ws1 principal: reduced initialize policy, scoped workspace.list, read allowed, write/non-file/session denied, ws2 non-enumerable 404.
+            await createAcpClient().connectWith(connectWithToken("files-ro-ws1-token"), async (ctx) => {
+                const init = await ctx.initialized;
+                const meta = (init.response._meta as { plurnk?: { policy?: Record<string, unknown> } } | undefined)?.plurnk;
+                assert.deepEqual(meta?.policy?.capabilities, { acp: false, files: "read" });
+                assert.deepEqual(meta?.policy?.families, []);
+                assert.deepEqual(init.response.capabilities, {});
+
+                const listRes: unknown = await ctx.request("_plurnk/action", {
+                    kind: "workspace.list",
+                    params: {},
+                });
+                const workspaces = (listRes as { workspaces: Array<{ id: number; capabilities?: string[] }> }).workspaces;
+                assert.deepEqual(
+                    workspaces.map((w) => ({ id: w.id, capabilities: w.capabilities })),
+                    [{ id: 1, capabilities: ["files:read"] }],
+                );
+
+                const readRes: unknown = await ctx.request("_plurnk/action", {
+                    kind: "workspace.files.read",
+                    params: { workspaceId: 1, path: "ws1.md" },
+                });
+                assert.equal((readRes as { content: string }).content, "ws1\n");
+
+                await assert.rejects(
+                    () =>
+                        ctx.request("_plurnk/action", {
+                            kind: "workspace.files.write",
+                            params: { workspaceId: 1, path: "ws1.md", content: "x" },
+                        }),
+                    (err: unknown) => {
+                        const problem = Problems.fromError(err);
+                        assert.equal(problem?.status, 403);
+                        assert.equal(problem?.code, "acp/insufficient-scope");
+                        return true;
+                    },
+                );
+
+                await assert.rejects(
+                    () =>
+                        ctx.request("_plurnk/action", {
+                            kind: "workspace.files.read",
+                            params: { workspaceId: 2, path: "ws2.md" },
+                        }),
+                    (err: unknown) => {
+                        const problem = Problems.fromError(err);
+                        assert.equal(problem?.status, 404);
+                        assert.equal(problem?.code, "core/workspace-not-found");
+                        return true;
+                    },
+                );
+
+                await assert.rejects(
+                    () => ctx.request("_plurnk/action", { kind: "workspace.create", params: { name: "x" } }),
+                    (err: unknown) => Problems.fromError(err)?.status === 403,
+                );
+                await assert.rejects(
+                    () => ctx.request(methods.agent.session.new, { cwd: "/workspace/alpha", mcpServers: [] }),
+                    (err: unknown) => Problems.fromError(err)?.status === 403,
+                );
+                await assert.rejects(
+                    () => ctx.request(methods.agent.auth.status, {}),
+                    (err: unknown) => Problems.fromError(err)?.status === 403,
+                );
+            });
+
+            // 2. HTTP /files, /entry, and /messages under files-ro and files-rw tokens.
+            assert.equal(
+                (await fetch(`${h.baseUrl}/1/files?path=ws1.md`, { headers: { authorization: "Bearer files-ro-ws1-token" } })).status,
+                200,
+            );
+            assert.equal(
+                (await fetch(`${h.baseUrl}/2/files?path=ws2.md`, { headers: { authorization: "Bearer files-ro-ws1-token" } })).status,
+                404,
+            );
+            const roPut = await fetch(`${h.baseUrl}/1/files?path=ws1.md`, {
+                method: "PUT",
+                headers: { authorization: "Bearer files-ro-ws1-token" },
+                body: "abc",
+            });
+            assert.equal(roPut.status, 403);
+            assert.match(roPut.headers.get("www-authenticate") ?? "", /error="insufficient_scope", scope="files:write:1"/u);
+
+            const rwPut = await fetch(`${h.baseUrl}/1/files?path=ws1.md`, {
+                method: "PUT",
+                headers: { authorization: "Bearer files-rw-ws1-token" },
+                body: "abc",
+            });
+            assert.equal(rwPut.status, 200);
+
+            assert.equal(
+                (await fetch(`${h.baseUrl}/1/1/entry?target=log:///1/1/1`, { headers: { authorization: "Bearer files-rw-ws1-token" } })).status,
+                403,
+            );
+            assert.equal(
+                (await fetch(`${h.baseUrl}/1/1/messages`, { headers: { authorization: "Bearer files-rw-ws1-token" } })).status,
+                403,
+            );
+
+            // 3. Read/write ws1 principal forwards actor on ACP write; acp-full receives byte-identical full policy.
+            await createAcpClient().connectWith(connectWithToken("files-rw-ws1-token"), async (ctx) => {
+                const init = await ctx.initialized;
+                const meta = (init.response._meta as { plurnk?: { policy?: Record<string, unknown> } } | undefined)?.plurnk;
+                assert.deepEqual(meta?.policy?.capabilities, { acp: false, files: "write" });
+                await ctx.request("_plurnk/action", {
+                    kind: "workspace.files.write",
+                    params: { workspaceId: 1, path: "ws1.md", content: "hello" },
+                });
+            });
+            assert.deepEqual(actorsSeen, ["editor", "editor"]);
+
+            await createAcpClient().connectWith(connectWithToken("acp-full-token"), async (ctx) => {
+                const init = await ctx.initialized;
+                const meta = (init.response._meta as { plurnk?: { policy?: Record<string, unknown> } } | undefined)?.plurnk;
+                assert.equal(Object.hasOwn(meta?.policy ?? {}, "capabilities"), false);
+                assert.ok(init.response.capabilities?.session);
+            });
         } finally {
             await h.close();
         }

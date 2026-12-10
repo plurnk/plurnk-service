@@ -10,12 +10,17 @@ import {
 } from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import type { WebSocketConstructor } from "@agentclientprotocol/sdk/experimental/ws-client";
 import {
+    effectiveWorkspaceFileAccess,
+    evaluatePrincipalCapabilities,
+    globalFilesAccessCeiling,
     isApplicationRuntimeStreamEvent,
     isDefaultExteriorActor,
     isRecord,
     isRuntimeTelemetryNotice,
+    listGrantedWorkspaceFileCapabilities,
     resolvePublicOrigin,
     toDaemonNotification,
+    type ApplicationDaemonPolicy,
     type ApplicationEventHandler,
     type ApplicationInboxMessage,
     type ApplicationLoopProjection,
@@ -183,6 +188,8 @@ export interface Harness {
 export const createHarness = async (options?: {
     authMode?: "none" | "oauth";
     issuer?: string;
+    scopesSupported?: readonly string[];
+    extraWorkspaces?: Harness["port"]["workspaces"];
     env?: Record<string, string>;
 }): Promise<Harness> => {
     const routes = new Map<string, (req: http.IncomingMessage, res: http.ServerResponse) => void | Promise<void>>();
@@ -200,6 +207,7 @@ export const createHarness = async (options?: {
             createdAt: "2026-10-25T00:00:00.000Z",
             archivedAt: null,
         },
+        ...(options?.extraWorkspaces ?? []),
     ];
     const sessions: Harness["port"]["sessions"] = [
         {
@@ -307,11 +315,36 @@ export const createHarness = async (options?: {
                 expiresAt: Date.now() + 60_000,
             };
         }
+        if (token === "files-ro-ws1-token") {
+            return {
+                subject: "collab-ro",
+                handle: "viewer",
+                scopes: ["openid", "files:read:1"],
+                expiresAt: Date.now() + 60_000,
+            };
+        }
+        if (token === "files-rw-ws1-token") {
+            return {
+                subject: "collab-rw",
+                handle: "editor",
+                name: "Editor User",
+                scopes: ["openid", "files:write:1"],
+                expiresAt: Date.now() + 60_000,
+            };
+        }
+        if (token === "acp-full-token") {
+            return {
+                subject: "owner-acp",
+                scopes: ["openid", "acp"],
+                expiresAt: Date.now() + 60_000,
+            };
+        }
         return null;
     };
 
     const oauthFace: CredentialFace = {
         issuer: (req) => options?.issuer ?? resolvePublicOrigin(req ?? { headers: {} }, port.httpAddress()),
+        ...(options?.scopesSupported === undefined ? {} : { scopesSupported: options.scopesSupported }),
         verify: verifyToken,
     };
 
@@ -891,10 +924,54 @@ export const createHarness = async (options?: {
             }
             return out.toSorted();
         },
-        listWorkspaces: async (query) =>
-            workspaces.filter((w) =>
+        daemonPolicy: (args) => {
+            const basePolicy: ApplicationDaemonPolicy = {
+                projectRoot: "unrestricted",
+                families: ["env", "mcp", "members", "personas", "schedule", "skills"],
+                familyScopes: {
+                    env: ["service", "workspace", "session"],
+                    mcp: ["service", "workspace"],
+                    members: ["workspace"],
+                    personas: ["service", "workspace"],
+                    schedule: ["service", "workspace"],
+                    skills: ["service", "workspace"],
+                },
+            };
+            const evaluated = evaluatePrincipalCapabilities(args?.scopes, {
+                scopesSupported: oauthFace.scopesSupported,
+            });
+            if (!evaluated.ok || evaluated.capabilities.acp || evaluated.capabilities.fullAuthority) {
+                return basePolicy;
+            }
+            const filesCeiling = globalFilesAccessCeiling(evaluated.capabilities, basePolicy.projectRoot);
+            return {
+                projectRoot: basePolicy.projectRoot,
+                capabilities: { acp: false, files: filesCeiling },
+                families: [],
+                familyScopes: {},
+            };
+        },
+        listWorkspaces: async (query) => {
+            const base = workspaces.filter((w) =>
                 query?.archived === undefined ? true : query.archived ? w.archivedAt !== null : w.archivedAt === null,
-            ),
+            );
+            const evaluated = evaluatePrincipalCapabilities(query?.scopes, {
+                scopesSupported: oauthFace.scopesSupported,
+            });
+            if (!evaluated.ok || evaluated.capabilities.acp || evaluated.capabilities.fullAuthority) {
+                return base;
+            }
+            return base
+                .filter(
+                    (w) =>
+                        w.projectRoot !== null &&
+                        effectiveWorkspaceFileAccess(evaluated.capabilities, w.id) !== "none",
+                )
+                .map((w) => ({
+                    ...w,
+                    capabilities: listGrantedWorkspaceFileCapabilities(evaluated.capabilities, w.id),
+                }));
+        },
         listSessions: async (workspaceId, query) =>
             sessions.filter(
                 (w) =>

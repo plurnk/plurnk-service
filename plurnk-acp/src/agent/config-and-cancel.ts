@@ -18,7 +18,13 @@ import {
     type SetSessionTitleResponse,
     type StateUpdate,
 } from "@agentclientprotocol/sdk/experimental/v2/unstable";
-import { Problems, isRecord, lifecycleOfLoopStatus, selectSessionLoop } from "@plurnk/plurnk-contracts";
+import {
+    Problems,
+    evaluatePrincipalCapabilities,
+    isRecord,
+    lifecycleOfLoopStatus,
+    selectSessionLoop,
+} from "@plurnk/plurnk-contracts";
 import { handlePlurnkAction } from "../actions.ts";
 import { broadcastConfigOptionsUpdate } from "../events.ts";
 import { attrRecord, readAllLogEntries } from "../log-entry-projection.ts";
@@ -41,7 +47,6 @@ import {
     tryListProviders,
 } from "../sessions.ts";
 import type { AgentPeerRuntime } from "./context.ts";
-
 export const registerConfigAndCancelHandlers = (app: AgentApp, rt: AgentPeerRuntime): void => {
     const { peer, serviceVersion, actionCallbacks, notifyWorkspaceCommandsChanged } = rt;
     const {
@@ -54,6 +59,7 @@ export const registerConfigAndCancelHandlers = (app: AgentApp, rt: AgentPeerRunt
         requestSubject,
         requestHandle,
         requestName,
+        requestScopes,
         requestCanDelegateActor,
         requestPassive,
         notifyPeerSession,
@@ -68,8 +74,16 @@ export const registerConfigAndCancelHandlers = (app: AgentApp, rt: AgentPeerRunt
             isRecord(ctx.params.capabilities.session.commands) &&
             isRecord(ctx.params.capabilities.session.commands.skill);
         peers.add(peer);
-        const policy = seam.daemonPolicy?.();
-        const surfaces = seam.listHttpSurfaces?.() ?? [];
+        const activeScopes = requestScopes ? requestScopes(peer.scopes) : peer.scopes;
+        const evaluated = evaluatePrincipalCapabilities(activeScopes, {
+            scopesSupported: seam.credentials.face()?.scopesSupported,
+        });
+        const fullAuthority =
+            evaluated.ok && (evaluated.capabilities.acp || evaluated.capabilities.fullAuthority);
+        const policy = seam.daemonPolicy?.(
+            activeScopes !== undefined ? { scopes: activeScopes } : undefined,
+        );
+        const surfaces = fullAuthority ? (seam.listHttpSurfaces?.() ?? []) : [];
         const plurnkMeta = {
             ...(policy !== undefined ? { policy } : {}),
             ...(surfaces.length > 0 ? { surfaces } : {}),
@@ -81,27 +95,29 @@ export const registerConfigAndCancelHandlers = (app: AgentApp, rt: AgentPeerRunt
                 title: "PLURNK Service",
                 version: serviceVersion,
             },
-            capabilities: {
-                session: {
-                    prompt: {
-                        image: {},
-                        audio: {},
-                        embeddedContext: {},
-                        skill: { inline: {} },
-                    },
-                    mcp: { acp: {} },
-                    archive: {},
-                    delete: {},
-                    fork: {},
-                    options: {},
-                    status: {},
-                    title: {},
-                    ...(policy?.projectRoot === "none" ? {} : { additionalDirectories: {} }),
-                    systemPrompt: {},
-                },
-                auth: { status: {} },
-                providers: {},
-            },
+            capabilities: fullAuthority
+                ? {
+                      session: {
+                          prompt: {
+                              image: {},
+                              audio: {},
+                              embeddedContext: {},
+                              skill: { inline: {} },
+                          },
+                          mcp: { acp: {} },
+                          archive: {},
+                          delete: {},
+                          fork: {},
+                          options: {},
+                          status: {},
+                          title: {},
+                          ...(policy?.projectRoot === "none" ? {} : { additionalDirectories: {} }),
+                          systemPrompt: {},
+                      },
+                      auth: { status: {} },
+                      providers: {},
+                  }
+                : {},
             ...(Object.keys(plurnkMeta).length > 0 ? { _meta: { plurnk: plurnkMeta } } : {}),
         };
     });
@@ -156,11 +172,12 @@ export const registerConfigAndCancelHandlers = (app: AgentApp, rt: AgentPeerRunt
                     peer,
                     notifyPeerSession,
                     actionCallbacks,
-                    requestSubject?.() ?? peer.subject ?? null,
-                    requestCanDelegateActor?.() ?? peer.canDelegateActor ?? false,
-                    requestHandle?.() ?? peer.handle,
-                    requestName?.() ?? peer.name,
+                    requestSubject ? requestSubject(peer.subject) : (peer.subject ?? null),
+                    (requestCanDelegateActor ? requestCanDelegateActor(peer.canDelegateActor) : peer.canDelegateActor) === true,
+                    requestHandle ? requestHandle(peer.handle) : peer.handle,
+                    requestName ? requestName(peer.name) : peer.name,
                     requestPassive?.() === true,
+                    requestScopes ? requestScopes(peer.scopes) : peer.scopes,
                 );
             } catch (err) {
                 throw toRequestError(err);
@@ -520,6 +537,13 @@ export const registerConfigAndCancelHandlers = (app: AgentApp, rt: AgentPeerRunt
     });
 
     app.onNotification(methods.agent.session.cancel, async (ctx) => {
+        const activeScopes = requestScopes ? requestScopes(peer.scopes) : peer.scopes;
+        const evaluated = evaluatePrincipalCapabilities(activeScopes, {
+            scopesSupported: seam.credentials.face()?.scopesSupported,
+        });
+        if (!evaluated.ok || (!evaluated.capabilities.acp && !evaluated.capabilities.fullAuthority)) {
+            return;
+        }
         const plurnkMeta = extractPlurnkMeta(ctx.params._meta);
         const bound = peer.sessions.get(ctx.params.sessionId)
             ?? (await resolveSessionBinding(

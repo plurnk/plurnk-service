@@ -565,6 +565,7 @@ export default class WorkspaceFiles {
         readonly content: string;
         readonly expectedRevision?: WorkspaceFileRevision;
         readonly createOnly?: boolean;
+        readonly actor?: string;
         readonly signal?: AbortSignal;
     }): Promise<WorkspaceFileWriteResult> {
         const { root, realRoot, policy } = await this.#requireProjectRoot(args.workspaceId);
@@ -704,6 +705,7 @@ export default class WorkspaceFiles {
                 paths: [resolved.rel],
                 source: "client",
                 event: "write",
+                ...(args.actor !== undefined && args.actor.length > 0 ? { actor: args.actor } : {}),
             });
             return Validator.assertWorkspaceFileWriteResult({
                 path: resolved.rel,
@@ -720,6 +722,7 @@ export default class WorkspaceFiles {
         readonly from: string;
         readonly to: string;
         readonly expectedRevision?: WorkspaceFileRevision;
+        readonly actor?: string;
         readonly signal?: AbortSignal;
     }): Promise<WorkspaceFileMoveResult> {
         const { root, realRoot, policy } = await this.#requireProjectRoot(args.workspaceId);
@@ -808,6 +811,7 @@ export default class WorkspaceFiles {
                 paths: [fromResolved.rel, toResolved.rel],
                 source: "client",
                 event: "move",
+                ...(args.actor !== undefined && args.actor.length > 0 ? { actor: args.actor } : {}),
             });
             return Validator.assertWorkspaceFileMoveResult({
                 from: fromResolved.rel,
@@ -830,6 +834,7 @@ export default class WorkspaceFiles {
         readonly workspaceId: number;
         readonly path: string;
         readonly expectedRevision?: WorkspaceFileRevision;
+        readonly actor?: string;
         readonly signal?: AbortSignal;
     }): Promise<WorkspaceFileDeleteResult> {
         const { root, realRoot, policy } = await this.#requireProjectRoot(args.workspaceId);
@@ -869,6 +874,7 @@ export default class WorkspaceFiles {
                 paths: [resolved.rel],
                 source: "client",
                 event: "delete",
+                ...(args.actor !== undefined && args.actor.length > 0 ? { actor: args.actor } : {}),
             });
             return Validator.assertWorkspaceFileDeleteResult({
                 path: resolved.rel,
@@ -881,6 +887,7 @@ export default class WorkspaceFiles {
     async untrack(args: {
         readonly workspaceId: number;
         readonly path: string;
+        readonly actor?: string;
         readonly signal?: AbortSignal;
     }): Promise<WorkspaceFileUntrackResult> {
         const { root, realRoot, policy } = await this.#requireProjectRoot(args.workspaceId);
@@ -963,6 +970,7 @@ export default class WorkspaceFiles {
             paths: [resolved.rel],
             source: "client",
             event: "untrack",
+            ...(args.actor !== undefined && args.actor.length > 0 ? { actor: args.actor } : {}),
         });
         return Validator.assertWorkspaceFileUntrackResult({
             path: resolved.rel,
@@ -998,6 +1006,7 @@ export default class WorkspaceFiles {
         readonly stream: AsyncIterable<Uint8Array>;
         readonly expectedHash?: string;
         readonly createOnly?: boolean;
+        readonly actor?: string;
         readonly signal?: AbortSignal;
     }): Promise<WorkspaceFileWriteResult> {
         const { root, realRoot, policy } = await this.#requireProjectRoot(args.workspaceId);
@@ -1145,6 +1154,7 @@ export default class WorkspaceFiles {
                 paths: [resolved.rel],
                 source: "client",
                 event: "write",
+                ...(args.actor !== undefined && args.actor.length > 0 ? { actor: args.actor } : {}),
             });
             return Validator.assertWorkspaceFileWriteResult({
                 path: resolved.rel,

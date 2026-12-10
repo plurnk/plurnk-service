@@ -11,7 +11,10 @@ import {
     resolvePublicOrigin,
 } from "./HttpOrigin.ts";
 
-const makeAuthority = (resourceOrigin: string | null): CredentialAuthority => {
+const makeAuthority = (
+    resourceOrigin: string | null,
+    scopesSupported?: readonly string[],
+): CredentialAuthority => {
     const verify = async (token: string) => {
         if (token === "valid-jwt") {
             return {
@@ -20,6 +23,34 @@ const makeAuthority = (resourceOrigin: string | null): CredentialAuthority => {
                 name: "Alice Smith",
                 email: "alice@example.com",
                 scopes: ["openid", "profile", "email"],
+                expiresAt: 9_999_999_999_999,
+            };
+        }
+        if (token === "unscoped-jwt") {
+            return {
+                subject: "owner|1",
+                expiresAt: 9_999_999_999_999,
+            };
+        }
+        if (token === "files-ro-jwt") {
+            return {
+                subject: "collab|2",
+                handle: "bob",
+                scopes: ["openid", "files:read:12"],
+                expiresAt: 9_999_999_999_999,
+            };
+        }
+        if (token === "bad-cap-jwt") {
+            return {
+                subject: "collab|3",
+                scopes: ["openid", "files:read:workspace-alpha"],
+                expiresAt: 9_999_999_999_999,
+            };
+        }
+        if (token === "acp-jwt") {
+            return {
+                subject: "owner|2",
+                scopes: ["openid", "acp"],
                 expiresAt: 9_999_999_999_999,
             };
         }
@@ -36,7 +67,14 @@ const makeAuthority = (resourceOrigin: string | null): CredentialAuthority => {
     return {
         verify,
         publish: () => {},
-        face: () => (resourceOrigin === null ? null : { issuer: () => resourceOrigin, verify }),
+        face: () =>
+            resourceOrigin === null
+                ? null
+                : {
+                      issuer: () => resourceOrigin,
+                      ...(scopesSupported === undefined ? {} : { scopesSupported }),
+                      verify,
+                  },
     };
 };
 
@@ -74,7 +112,11 @@ test("{§credential-authority} {§http-host} admitBearerRequest admits unconfigu
 
     assert.deepEqual(
         await admitBearerRequest(active, { headers: { authorization: "Bearer valid-jwt" } }),
-        { ok: true, subject: "auth0|507f1f77", handle: "alice", name: "Alice Smith" },
+        { ok: true, subject: "auth0|507f1f77", handle: "alice", name: "Alice Smith", scopes: ["openid", "profile", "email"] },
+    );
+    assert.deepEqual(
+        await admitBearerRequest(active, { headers: { authorization: "Bearer unscoped-jwt" } }),
+        { ok: true, subject: "owner|1" },
     );
     assert.deepEqual(
         await admitBearerRequest(
@@ -82,7 +124,7 @@ test("{§credential-authority} {§http-host} admitBearerRequest admits unconfigu
             { headers: { "sec-websocket-protocol": "acp, bearer.valid-jwt" }, url: "/acp" },
             { allowQueryToken: true },
         ),
-        { ok: true, subject: "auth0|507f1f77", handle: "alice", name: "Alice Smith" },
+        { ok: true, subject: "auth0|507f1f77", handle: "alice", name: "Alice Smith", scopes: ["openid", "profile", "email"] },
     );
     assert.deepEqual(
         await admitBearerRequest(
@@ -90,14 +132,93 @@ test("{§credential-authority} {§http-host} admitBearerRequest admits unconfigu
             { headers: {}, url: "/acp?access_token=valid-jwt" },
             { allowQueryToken: true },
         ),
-        { ok: true, subject: "auth0|507f1f77", handle: "alice", name: "Alice Smith" },
+        { ok: true, subject: "auth0|507f1f77", handle: "alice", name: "Alice Smith", scopes: ["openid", "profile", "email"] },
     );
     assert.deepEqual(
         await admitBearerRequest(active, { headers: { authorization: "Bearer delegate-jwt" } }),
-        { ok: true, subject: "plurnkbot", canDelegateActor: true },
+        { ok: true, subject: "plurnkbot", scopes: ["openid"], canDelegateActor: true },
+    );
+
+    // Narrowed scopes are forwarded; malformed capability scopes refuse 403 even when capability scopes are unset.
+    assert.deepEqual(
+        await admitBearerRequest(active, { headers: { authorization: "Bearer files-ro-jwt" } }),
+        { ok: true, subject: "collab|2", handle: "bob", scopes: ["openid", "files:read:12"] },
+    );
+    const malformed = await admitBearerRequest(
+        active,
+        { headers: { authorization: "Bearer bad-cap-jwt" } },
+        { domain: "acp:http", codePrefix: "acp/http" },
+    );
+    assert.equal(malformed.ok, false);
+    if (!malformed.ok) {
+        assert.equal(malformed.problem.status, 403);
+        assert.equal(malformed.problem.code, "acp/http/capability-scope-malformed");
+        assert.equal(malformed.problem.stage, "authorization");
+        assert.equal(malformed.problem.retryable, false);
+        assert.match(malformed.challenge, /error="insufficient_scope"/u);
+        assert.match(malformed.challenge, /scope="acp files:read files:write"/u);
+    }
+
+    // Malformed scope containing CRLF / control chars must be sanitized in WWW-Authenticate so setHeader never throws ERR_INVALID_CHAR.
+    const crlfAuthority: CredentialAuthority = {
+        verify: async () => ({ subject: "evil|1", scopes: ["files:read:bad\r\nX-Injected: 1\u2028"] }),
+        publish: () => {},
+        face: () => ({
+            issuer: () => "https://plurnk.example.com",
+            verify: async () => null,
+        }),
+    };
+    const crlfRefusal = await admitBearerRequest(
+        crlfAuthority,
+        { headers: { authorization: "Bearer crlf-jwt" } },
+        { domain: "acp:http", codePrefix: "acp/http" },
+    );
+    assert.equal(crlfRefusal.ok, false);
+    if (!crlfRefusal.ok) {
+        assert.equal(crlfRefusal.problem.status, 403);
+        assert.equal(crlfRefusal.problem.code, "acp/http/capability-scope-malformed");
+        assert.match(crlfRefusal.challenge, /^[\x20-\x7e]+$/u);
+    }
+
+    // Required scope shortfall refuses 403 insufficient_scope.
+    const shortfall = await admitBearerRequest(
+        active,
+        { headers: { authorization: "Bearer files-ro-jwt" } },
+        { domain: "acp:http", codePrefix: "acp/http", requiredScopes: ["files:write:12"] },
+    );
+    assert.equal(shortfall.ok, false);
+    if (!shortfall.ok) {
+        assert.equal(shortfall.problem.status, 403);
+        assert.equal(shortfall.problem.code, "acp/http/insufficient-scope");
+        assert.equal(shortfall.problem.stage, "authorization");
+        assert.equal(shortfall.problem.retryable, false);
+        assert.match(shortfall.challenge, /error="insufficient_scope"/u);
+        assert.match(shortfall.challenge, /scope="files:write:12"/u);
+    }
+
+    // When face advertises capability scopes, tokens without a recognized capability scope fail closed with 403.
+    const scopedActive = makeAuthority("https://plurnk.example.com", ["openid", "acp", "files:read"]);
+    for (const token of ["unscoped-jwt", "valid-jwt", "delegate-jwt"]) {
+        const failClosed = await admitBearerRequest(
+            scopedActive,
+            { headers: { authorization: `Bearer ${token}` } },
+            { domain: "acp:http", codePrefix: "acp/http" },
+        );
+        assert.equal(failClosed.ok, false);
+        if (!failClosed.ok) {
+            assert.equal(failClosed.problem.status, 403);
+            assert.equal(failClosed.problem.code, "acp/http/capability-scope-missing");
+            assert.equal(failClosed.problem.stage, "authorization");
+            assert.equal(failClosed.problem.retryable, false);
+            assert.match(failClosed.problem.detail, /no recognized capability scope/u);
+            assert.match(failClosed.challenge, /error="insufficient_scope", scope="acp files:read"/u);
+        }
+    }
+    assert.deepEqual(
+        await admitBearerRequest(scopedActive, { headers: { authorization: "Bearer acp-jwt" } }),
+        { ok: true, subject: "owner|2", scopes: ["openid", "acp"] },
     );
 });
-
 test("{§http-host} admitBrowserOrigin blocks cross-site CSRF, cross-site WebSockets, and loopback DNS rebinding while admitting CLI, same-origin, proxied, and CORS-allowed callers", () => {
     const loopback = { host: "127.0.0.1", port: 1066 };
 

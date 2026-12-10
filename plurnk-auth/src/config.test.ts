@@ -129,4 +129,16 @@ test("[{§auth-configuration}] explicit ModuleOptions override environment value
         () => resolveModuleOptions({ env: FLOOR, delegates: 123 as unknown as string }),
         /PLURNK_AUTH_DELEGATES must be a comma-separated string or string array/u,
     );
+    assert.throws(
+        () => resolveModuleOptions({ env: { ...FLOOR, PLURNK_AUTH_SCOPES: "openid files:read:workspace-alpha" } }),
+        /PLURNK_AUTH_SCOPES contains malformed capability scope\(s\): files:read:workspace-alpha/u,
+    );
+    assert.throws(
+        () => resolveModuleOptions({ env: FLOOR, scopes: ["acp:read", "files:bad"] }),
+        /PLURNK_AUTH_SCOPES contains malformed capability scope\(s\): acp:read, files:bad/u,
+    );
+    assert.deepEqual(
+        resolveModuleOptions({ env: { ...FLOOR, PLURNK_AUTH_SCOPES: "openid acp files:read files:write:12" } }).scopes,
+        ["openid", "acp", "files:read", "files:write:12"],
+    );
 });

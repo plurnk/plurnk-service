@@ -132,6 +132,7 @@ export default class StorageEndpoint implements DaemonModule {
             allowQueryToken: false,
             domain: "daemon:storage",
             codePrefix: "daemon/storage",
+            requiredScopes: ["acp"],
         });
         if (!admitted.ok) {
             writeHttpProblem(res, admitted.problem, { "www-authenticate": admitted.challenge });

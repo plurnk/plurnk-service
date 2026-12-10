@@ -68,9 +68,16 @@ export interface ApplicationConfigPolicy {
     readonly writable: boolean;
 }
 
+/** {§credential-authority} {§workspace-files} Effective capability ceiling reflected to a principal in `initialize`. */
+export interface ApplicationPrincipalCapabilities {
+    readonly acp: boolean;
+    readonly files: "none" | "read" | "write";
+}
+
 /** {§operator-config-workspace-settings} Operator-enforced daemon policy advertised to clients. */
 export interface ApplicationDaemonPolicy {
     readonly projectRoot: ProjectRootConfinement;
+    readonly capabilities?: ApplicationPrincipalCapabilities;
     readonly families?: readonly string[];
     readonly familyScopes?: Readonly<Record<string, readonly FunctionalityScope[]>>;
     readonly config?: ApplicationConfigPolicy;
@@ -78,7 +85,6 @@ export interface ApplicationDaemonPolicy {
     readonly skills?: ApplicationSkillsPolicy;
     readonly schedule?: ApplicationSchedulePolicy;
 }
-
 export interface ApplicationOwnerIdentity {
     readonly workspaceId: number;
     readonly address: string;
@@ -1139,6 +1145,7 @@ export interface VerifiedBearerClaims {
 export interface CredentialFace {
     readonly issuer: (req?: RequestHeaders) => string;
     readonly authorizationServer?: string;
+    readonly scopesSupported?: readonly string[];
     readonly verify: (token: string) => Promise<VerifiedBearerClaims | null> | VerifiedBearerClaims | null;
 }
 
@@ -1155,7 +1162,6 @@ export interface CredentialAuthority {
     /** The published face, or null when no authentication module is active. */
     face(): CredentialFace | null;
 }
-
 export interface ApplicationPersonaProjection {
     readonly name: string;
     readonly description: string;

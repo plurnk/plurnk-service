@@ -135,6 +135,7 @@ export const admitRequest = (
     admitBearerRequest(credentials, req, {
         domain: "mcp:http",
         codePrefix: "mcp/http",
+        requiredScopes: ["acp"],
     });
 
 export const parseRouteSegments = (pathname: string): ScopedRouteParseResult =>

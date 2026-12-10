@@ -1689,6 +1689,15 @@ test("{§workspace-files} WorkspaceFile* and workspace/file-changed schemas vali
         },
     };
     assert.equal(Validator.validateDaemonNotification(fileChanged).valid, true);
+    const clientFileChanged = {
+        ...fileChanged,
+        data: { ...fileChanged.data, source: "client" as const, actor: "alice" },
+    };
+    assert.equal(Validator.validateDaemonNotification(clientFileChanged).valid, true);
+    assert.throws(
+        () => Validator.assertDaemonNotification({ ...fileChanged, data: { ...fileChanged.data, actor: "" } }),
+        TypeError,
+    );
     assert.throws(
         () => Validator.assertDaemonNotification({ ...fileChanged, data: { ...fileChanged.data, paths: [] } }),
         TypeError,

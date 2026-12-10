@@ -447,7 +447,8 @@
                     "items": { "type": "string", "minLength": 1 }
                 },
                 "source": { "type": "string", "enum": ["model", "client", "external"] },
-                "event": { "type": "string", "enum": ["write", "move", "delete", "untrack"] }
+                "event": { "type": "string", "enum": ["write", "move", "delete", "untrack"] },
+                "actor": { "type": "string", "minLength": 1, "maxLength": 256 }
             }
         },
         "StorageChanged": {

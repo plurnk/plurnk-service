@@ -310,6 +310,7 @@ export const handleWorkspaceFileUploadRoute = async (
     res: ServerResponse,
     workspaceId: number,
     url: URL,
+    actor?: string,
 ): Promise<void> => {
     if (typeof seam.uploadWorkspaceFile !== "function") {
         writeHttpProblem(res, httpProblem("route-not-found", 404, "Workspace file upload is not supported by this daemon."));
@@ -381,6 +382,7 @@ export const handleWorkspaceFileUploadRoute = async (
             stream: req,
             ...(expectedHash === undefined ? {} : { expectedHash }),
             ...(createOnly ? { createOnly: true } : {}),
+            ...(actor !== undefined && actor.length > 0 ? { actor } : {}),
             signal: ac.signal,
         });
         const body = Buffer.from(JSON.stringify(result), "utf8");

@@ -144,6 +144,7 @@ export default class ShareEndpoint implements DaemonModule {
             allowQueryToken: true,
             domain: "daemon:share",
             codePrefix: "daemon/share",
+            requiredScopes: ["acp"],
         });
         if (!admitted.ok) {
             writeHttpProblem(res, admitted.problem, { "www-authenticate": admitted.challenge });

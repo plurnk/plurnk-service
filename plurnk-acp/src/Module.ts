@@ -12,7 +12,15 @@ import { WebSocketServer, type WebSocket } from "ws";
 import { AcpServer } from "@agentclientprotocol/sdk/experimental/server";
 import { createNodeHttpHandler } from "@agentclientprotocol/sdk/experimental/node";
 import { methods, type SessionUpdate } from "@agentclientprotocol/sdk/experimental/v2/unstable";
-import { isRecord, resolvePublicOrigin, type ProblemDetails } from "@plurnk/plurnk-contracts";
+import {
+    Problems,
+    createInsufficientScopeRefusal,
+    evaluatePrincipalCapabilities,
+    isRecord,
+    resolvePublicOrigin,
+    satisfiesCapabilityScope,
+    type ProblemDetails,
+} from "@plurnk/plurnk-contracts";
 import { InFlightTracker, attachSseKeepAlive, type ApplicationPort } from "@plurnk/plurnk-contracts/port";
 import { MessageScheme, type SchemeRegistrationSeam } from "@plurnk/plurnk-schemes";
 import type { DaemonModule, ModuleQuiescence, ModuleSetupSeam } from "@plurnk/plurnk-modules";
@@ -49,6 +57,7 @@ interface RequestConnectionContext {
     readonly subject: string | null;
     readonly handle?: string;
     readonly name?: string;
+    readonly scopes?: readonly string[];
     readonly canDelegateActor: boolean;
     readonly origin: string;
     readonly passive?: boolean;
@@ -155,6 +164,7 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                     subject: ctx?.subject ?? null,
                     ...(ctx?.handle !== undefined ? { handle: ctx.handle } : {}),
                     ...(ctx?.name !== undefined ? { name: ctx.name } : {}),
+                    ...(ctx?.scopes !== undefined ? { scopes: ctx.scopes } : {}),
                     canDelegateActor: ctx?.canDelegateActor === true,
                     ...(ctx?.passive === true
                         ? {
@@ -264,10 +274,26 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
             gates: this.#gates,
             optionSync: this.#optionSync,
             httpOrigin: () => this.#requestContext.getStore()?.origin ?? defaultOrigin ?? this.#httpOrigin(),
-            requestSubject: () => this.#requestContext.getStore()?.subject ?? null,
-            requestHandle: () => this.#requestContext.getStore()?.handle,
-            requestName: () => this.#requestContext.getStore()?.name,
-            requestCanDelegateActor: () => this.#requestContext.getStore()?.canDelegateActor,
+            requestSubject: (fallback?: string | null) => {
+                const store = this.#requestContext.getStore();
+                return store !== undefined ? store.subject : (fallback ?? null);
+            },
+            requestHandle: (fallback?: string) => {
+                const store = this.#requestContext.getStore();
+                return store !== undefined ? store.handle : fallback;
+            },
+            requestName: (fallback?: string) => {
+                const store = this.#requestContext.getStore();
+                return store !== undefined ? store.name : fallback;
+            },
+            requestScopes: (fallback?: readonly string[]) => {
+                const store = this.#requestContext.getStore();
+                return store !== undefined ? store.scopes : fallback;
+            },
+            requestCanDelegateActor: (fallback?: boolean) => {
+                const store = this.#requestContext.getStore();
+                return store !== undefined ? store.canDelegateActor : fallback;
+            },
             requestPassive: () => this.#requestContext.getStore()?.passive,
             withQuiescenceProbe: async <T>(run: () => Promise<T>): Promise<T> => {
                 const store = this.#requestContext.getStore();
@@ -348,7 +374,23 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
             return;
         }
 
+        const evaluated = evaluatePrincipalCapabilities(admission.scopes, {
+            scopesSupported: this.#seam.credentials.face()?.scopesSupported,
+        });
+        const fullAuthority = evaluated.ok && (evaluated.capabilities.acp || evaluated.capabilities.fullAuthority);
+
         if (isEntryRead && entryMatch !== null) {
+            if (!fullAuthority) {
+                const refusal = createInsufficientScopeRefusal({
+                    domain: "acp:http",
+                    codePrefix: "acp/http",
+                    resourceOrigin: this.#httpOrigin(req),
+                    requiredScopes: ["acp"],
+                });
+                res.setHeader("www-authenticate", refusal.challenge);
+                writeHttpProblem(res, refusal.problem);
+                return;
+            }
             this.#trackHttpRequest(res);
             await handleEntryRoute(
                 this.#seam,
@@ -361,33 +403,75 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
             return;
         }
 
-        if (isFileDownload && filesMatch !== null) {
+        if ((isFileDownload || isFileUpload) && filesMatch !== null) {
+            const workspaceId = Number(filesMatch[1]);
+            if (!fullAuthority) {
+                const granted = await this.#seam.listWorkspaces({ scopes: admission.scopes });
+                if (!granted.some((w) => w.id === workspaceId)) {
+                    writeHttpProblem(
+                        res,
+                        Problems.create(
+                            "core",
+                            "workspace-not-found",
+                            404,
+                            `Workspace ${workspaceId} does not exist.`,
+                            { code: "core/workspace-not-found" },
+                        ),
+                    );
+                    return;
+                }
+                if (
+                    isFileUpload &&
+                    (!evaluated.ok || !satisfiesCapabilityScope(evaluated.capabilities, `files:write:${workspaceId}`))
+                ) {
+                    const refusal = createInsufficientScopeRefusal({
+                        domain: "acp:http",
+                        codePrefix: "acp/http",
+                        resourceOrigin: this.#httpOrigin(req),
+                        requiredScopes: [`files:write:${workspaceId}`],
+                    });
+                    res.setHeader("www-authenticate", refusal.challenge);
+                    writeHttpProblem(res, refusal.problem);
+                    return;
+                }
+            }
             this.#trackHttpRequest(res);
-            await handleWorkspaceFileDownloadRoute(
-                this.#seam,
-                req,
-                res,
-                Number(filesMatch[1]),
-                url,
-                req.method === "HEAD" ? "HEAD" : "GET",
-            );
-            return;
-        }
-
-        if (isFileUpload && filesMatch !== null) {
-            this.#trackHttpRequest(res);
-            await handleWorkspaceFileUploadRoute(
-                this.#seam,
-                req,
-                res,
-                Number(filesMatch[1]),
-                url,
-            );
+            if (isFileDownload) {
+                await handleWorkspaceFileDownloadRoute(
+                    this.#seam,
+                    req,
+                    res,
+                    workspaceId,
+                    url,
+                    req.method === "HEAD" ? "HEAD" : "GET",
+                );
+            } else {
+                const fileActor = admission.handle ?? admission.name;
+                await handleWorkspaceFileUploadRoute(
+                    this.#seam,
+                    req,
+                    res,
+                    workspaceId,
+                    url,
+                    fileActor,
+                );
+            }
             return;
         }
 
         const messagesMatch = /^\/acp\/([1-9]\d*)\/([1-9]\d*)\/messages$/.exec(url.pathname);
         if (messagesMatch !== null && req.method === "GET") {
+            if (!fullAuthority) {
+                const refusal = createInsufficientScopeRefusal({
+                    domain: "acp:http",
+                    codePrefix: "acp/http",
+                    resourceOrigin: this.#httpOrigin(req),
+                    requiredScopes: ["acp"],
+                });
+                res.setHeader("www-authenticate", refusal.challenge);
+                writeHttpProblem(res, refusal.problem);
+                return;
+            }
             this.#trackHttpRequest(res);
             await handleMessagesRoute(
                 this.#seam,
@@ -461,6 +545,7 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                     subject: admission.subject,
                     ...(admission.handle !== undefined ? { handle: admission.handle } : {}),
                     ...(admission.name !== undefined ? { name: admission.name } : {}),
+                    ...(admission.scopes !== undefined ? { scopes: admission.scopes } : {}),
                     canDelegateActor: admission.canDelegateActor === true,
                     origin: this.#httpOrigin(req),
                     passive: parsedPassive.passive,
@@ -521,6 +606,7 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
             subject: admission.subject,
             ...(admission.handle !== undefined ? { handle: admission.handle } : {}),
             ...(admission.name !== undefined ? { name: admission.name } : {}),
+            ...(admission.scopes !== undefined ? { scopes: admission.scopes } : {}),
             canDelegateActor: admission.canDelegateActor === true,
             closeTransport: () => closeWs?.(),
             ...(parsedPassive.passive
@@ -537,6 +623,7 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                                       subject: admission.subject,
                                       ...(admission.handle !== undefined ? { handle: admission.handle } : {}),
                                       ...(admission.name !== undefined ? { name: admission.name } : {}),
+                                      ...(admission.scopes !== undefined ? { scopes: admission.scopes } : {}),
                                       canDelegateActor: admission.canDelegateActor === true,
                                       origin: wsOrigin,
                                       passive: true,

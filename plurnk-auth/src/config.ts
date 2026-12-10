@@ -1,4 +1,4 @@
-import { isLoopbackHost } from "@plurnk/plurnk-contracts";
+import { isLoopbackHost, isMalformedCapabilityScope } from "@plurnk/plurnk-contracts";
 import { ConfigurationError, Knob } from "@plurnk/plurnk-meta";
 
 export { isLoopbackHost };
@@ -95,6 +95,8 @@ const readStringOption = (
     return explicit;
 };
 
+const RFC6749_SCOPE_TOKEN = /^[\x21\x23-\x5B\x5D-\x7E]+$/u;
+
 const parseScopes = (raw: readonly string[] | string): readonly string[] => {
     const items = typeof raw === "string"
         ? raw.split(/[\s,]+/u)
@@ -104,7 +106,22 @@ const parseScopes = (raw: readonly string[] | string): readonly string[] => {
     if (items === null) {
         throw new ConfigurationError("PLURNK_AUTH_SCOPES", `PLURNK_AUTH_SCOPES must be a string or string array; got ${JSON.stringify(raw)}.`);
     }
-    return Object.freeze([...new Set(items.map((s) => s.trim()).filter((s) => s.length > 0))]);
+    const normalized = Object.freeze([...new Set(items.map((s) => s.trim()).filter((s) => s.length > 0))]);
+    const invalidTokens = normalized.filter((s) => !RFC6749_SCOPE_TOKEN.test(s));
+    if (invalidTokens.length > 0) {
+        throw new ConfigurationError(
+            "PLURNK_AUTH_SCOPES",
+            `PLURNK_AUTH_SCOPES contains invalid RFC 6749 scope token(s): ${invalidTokens.map((s) => JSON.stringify(s)).join(", ")}.`,
+        );
+    }
+    const malformed = normalized.filter((s) => isMalformedCapabilityScope(s));
+    if (malformed.length > 0) {
+        throw new ConfigurationError(
+            "PLURNK_AUTH_SCOPES",
+            `PLURNK_AUTH_SCOPES contains malformed capability scope(s): ${malformed.join(", ")}.`,
+        );
+    }
+    return normalized;
 };
 
 const parseCommaList = (raw: readonly string[] | string, key: string): readonly string[] => {

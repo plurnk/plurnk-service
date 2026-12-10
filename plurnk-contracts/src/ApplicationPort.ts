@@ -21,6 +21,7 @@ import type {
     WorkspaceFileWriteResult,
 } from "./types.generated.ts";
 import type { ExteriorActorProfile } from "./ActorIdentity.ts";
+import type { GrantedFileCapability } from "./Capabilities.ts";
 import type { ApplicationInboxMessage, ApplicationMessage, MessageResource } from "./MessageResource.ts";
 import type { ApplicationStream } from "./ApplicationStream.ts";
 import type {
@@ -128,7 +129,7 @@ export interface ApplicationPort extends HttpHost {
     readonly serviceVersion?: string;
     readonly credentials: CredentialAuthority;
     /** {§operator-config-workspace-settings} Operator-enforced daemon confinement policy. */
-    daemonPolicy?(): ApplicationDaemonPolicy;
+    daemonPolicy?(args?: { readonly scopes?: readonly string[] }): ApplicationDaemonPolicy;
     /** {§module-contract} User-facing HTTP entry surfaces mounted by active daemon modules. */
     listHttpSurfaces?(): readonly HttpModuleSurface[];
     /** {§application-session-observation} Read-only daemon quiescence and next-wake projection across all activity planes. */
@@ -262,7 +263,7 @@ export interface ApplicationPort extends HttpHost {
     /** {§session-external-reference} Inspect the adapter's retained references to this session. */
     listSessionReferences(args: { readonly workspaceId: number; readonly sessionId: number; readonly namespace: string }): Promise<string[]>;
     /** {§machine-processes} Omitted `archived` lists every workspace; true only archived ones, false only unarchived ones. */
-    listWorkspaces(query?: { readonly archived?: boolean }): Promise<Array<{
+    listWorkspaces(query?: { readonly archived?: boolean; readonly scopes?: readonly string[] }): Promise<Array<{
         readonly id: number;
         readonly name: string;
         readonly projectRoot: string | null;
@@ -271,6 +272,7 @@ export interface ApplicationPort extends HttpHost {
         readonly createdAt: string;
         /** {§machine-processes} When the workspace was archived, or null while it is unarchived. */
         readonly archivedAt: string | null;
+        readonly capabilities?: readonly GrantedFileCapability[];
     }>>;
     listSessions(
         workspaceId: number,
@@ -492,6 +494,7 @@ export interface ApplicationPort extends HttpHost {
         readonly content: string;
         readonly expectedRevision?: WorkspaceFileRevision;
         readonly createOnly?: boolean;
+        readonly actor?: string;
     }): Promise<WorkspaceFileWriteResult>;
     /** {§workspace-files} Move or rename a writable workspace member project file. */
     moveWorkspaceFile?(args: {
@@ -499,17 +502,20 @@ export interface ApplicationPort extends HttpHost {
         readonly from: string;
         readonly to: string;
         readonly expectedRevision?: WorkspaceFileRevision;
+        readonly actor?: string;
     }): Promise<WorkspaceFileMoveResult>;
     /** {§workspace-files} Permanently delete a writable workspace member project file (exempt from 507 write gate). */
     deleteWorkspaceFile?(args: {
         readonly workspaceId: number;
         readonly path: string;
         readonly expectedRevision?: WorkspaceFileRevision;
+        readonly actor?: string;
     }): Promise<WorkspaceFileDeleteResult>;
     /** {§workspace-files} Remove a file from workspace membership without modifying disk or Git. */
     untrackWorkspaceFile?(args: {
         readonly workspaceId: number;
         readonly path: string;
+        readonly actor?: string;
     }): Promise<WorkspaceFileUntrackResult>;
     /** {§workspace-files} Open a streaming binary download of one workspace member file without session binding. */
     openWorkspaceFileDownload?(args: {
@@ -524,6 +530,7 @@ export interface ApplicationPort extends HttpHost {
         readonly expectedHash?: string;
         readonly createOnly?: boolean;
         readonly signal?: AbortSignal;
+        readonly actor?: string;
     }): Promise<WorkspaceFileWriteResult>;
     /** {§share} Prepare a consistent WAL-safe whole-database or workspace export archive for streaming download. */
     openShareExport?(args: {
