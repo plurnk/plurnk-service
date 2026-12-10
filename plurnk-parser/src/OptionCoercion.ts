@@ -840,16 +840,16 @@ const toRangeString = (value: unknown, pos: Position): string | null => {
         'range: "1,50"');
 };
 
-export const toLineMarker = (value: unknown, pos: Position, rangeMode = false): LineMarker | null => {
+export const toLineMarker = (value: unknown, pos: Position, rangeMode = false, modelTier = false): LineMarker | null => {
     const raw = toRangeString(value, pos);
     if (raw === null) return null;
-    return rangeMode ? parseRangeMarker(raw, pos) : parseLineMarker(raw, pos);
+    return rangeMode ? parseRangeMarker(raw, pos, modelTier) : parseLineMarker(raw, pos, modelTier);
 };
 
-export const toTextLineMarker = (value: unknown, pos: Position): TextLineMarker | null => {
+export const toTextLineMarker = (value: unknown, pos: Position, modelTier = false): TextLineMarker | null => {
     const raw = toRangeString(value, pos);
     if (raw === null) return null;
-    return parseTextLineMarker(raw, pos);
+    return parseTextLineMarker(raw, pos, modelTier);
 };
 
 const escapeRegexLiteral = (literal: string): string =>
@@ -969,7 +969,7 @@ export const parseSelectionInput = (
         if (target === null) {
             throw new PlurnkParseError(pos.line, pos.column, "parser", `${op} requires a non-empty '${role}' target.`, "error", recovery);
         }
-        const lineMarker = toTextLineMarker(input.range ?? input.lines ?? input.line ?? input.scope, pos);
+        const lineMarker = toTextLineMarker(input.range ?? input.lines ?? input.line ?? input.scope, pos, allowCommentaryKeys);
         const matcher = toMatcherBody(
             input.pattern ?? input.matcher ?? input.query,
             op,

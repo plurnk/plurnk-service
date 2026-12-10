@@ -1134,4 +1134,63 @@ describe("PlurnkParser MCP IR and statements", () => {
             assert.equal(refused.items.some((item) => item.kind === "error"), true, JSON.stringify(refusedArgs));
         }
     });
+
+    test("{§parse-recovery} {§parser-lowering}: recovers trailing closing-brace transposition on model-tier range operands while keeping statements tier and malformed braces strict (#1723)", () => {
+        for (const [tool, rawRange, expectedRange, extra] of [
+            ["read", "200,250}", "200,250", { path: "a.ts" }],
+            ["read", "200,250}}", "200,250", { path: "a.ts" }],
+            ["read", "1,-1}", "1,-1", { path: "a.ts" }],
+            ["read", "42} ", "42", { path: "a.ts" }],
+            ["read", "@abcde}", "@abcde", { path: "a.ts" }],
+            ["read", "@abcde,@fghij}", "@abcde,@fghij", { path: "a.ts" }],
+            ["read", "@abcde+2}", "@abcde+2", { path: "a.ts" }],
+            ["find", "1,25}", "1,25", { path: "**" }],
+            ["edit", "10,12}", "10,12", { path: "a.ts", text: "updated" }],
+            ["edit", "@abcde}", "@abcde", { path: "a.ts", text: "updated" }],
+            ["kill", "5,8}", "5,8", { path: "a.ts" }],
+        ] as const) {
+            const stmt = singleStatement(PlurnkParser.lowerMcpCall({
+                name: "mcp",
+                arguments: { server: "plurnk", tool, arguments: { ...extra, range: rawRange } },
+            }));
+            const replayed = PlurnkParser.toMcpCall(stmt);
+            assert.equal(replayed.arguments.range, expectedRange, `${tool} range=${JSON.stringify(rawRange)}`);
+        }
+
+        const copyRecovered = singleStatement(PlurnkParser.lowerMcpCall({
+            name: "mcp",
+            arguments: {
+                server: "plurnk",
+                tool: "copy",
+                arguments: { from: { path: "a.ts", range: "1,5}" }, to: { path: "b.ts", range: "@abcde}" } },
+            },
+        }));
+        assert.deepEqual(PlurnkParser.toMcpCall(copyRecovered).arguments, {
+            from: { path: "a.ts", range: "1,5" },
+            to: { path: "b.ts", range: "@abcde" },
+        });
+
+        // Interior, trailing-garbage, balanced-brace, or non-range strings stay refused even on model tier
+        for (const malformed of ["200}250", "200,250}foo", "{200,250}", "abc}", "}", "}}"]) {
+            const res = PlurnkParser.lowerMcpCall({
+                name: "mcp",
+                arguments: { server: "plurnk", tool: "read", arguments: { path: "a.ts", range: malformed } },
+            });
+            assert.equal(res.items.length, 1, malformed);
+            assert.equal(res.items[0].kind, "error", `expected refusal for ${JSON.stringify(malformed)}`);
+            if (res.items[0].kind === "error") {
+                assert.match(res.items[0].error.message, new RegExp(JSON.stringify(malformed).replace(/[.*+?^${}()|[\]\\]/gu, "\\$&"), "u"));
+            }
+        }
+
+        // Statements tier stays strict
+        for (const source of [
+            'await plurnk.read({ path: "a.ts", range: "200,250}" });',
+            'await plurnk.edit({ path: "a.ts", range: "@abcde}", text: "x" });',
+            'await plurnk.find({ path: "**", range: "1,10}" });',
+        ]) {
+            const strict = PlurnkParser.parseStatements(source);
+            assert.equal(strict.items.some((item) => item.kind === "error"), true, `statements tier must reject ${source}`);
+        }
+    });
 });

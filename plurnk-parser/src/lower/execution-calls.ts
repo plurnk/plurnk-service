@@ -88,7 +88,7 @@ export const buildPlurnkTool = (
         runtime: "plurnk",
         aside: ctx.resolveAside(second),
         target,
-        lineMarker: toLineMarker(second?.range ?? second?.lines ?? second?.line ?? second?.scope, pos),
+        lineMarker: toLineMarker(second?.range ?? second?.lines ?? second?.line ?? second?.scope, pos, false, ctx.tier === "model"),
         body,
         position: pos,
     });
@@ -125,7 +125,7 @@ export const buildStandaloneExec = (
             runtime,
             aside: ctx.resolveAside(third),
             target,
-            lineMarker: toLineMarker(third?.range ?? third?.lines ?? third?.line ?? third?.scope, pos),
+            lineMarker: toLineMarker(third?.range ?? third?.lines ?? third?.line ?? third?.scope, pos, false, ctx.tier === "model"),
             body,
             position: pos,
         });
@@ -155,7 +155,7 @@ export const buildStandaloneExec = (
                 runtime,
                 aside: ctx.resolveAside(second),
                 target: null,
-                lineMarker: toLineMarker(second?.range ?? second?.lines ?? second?.line ?? second?.scope, pos),
+                lineMarker: toLineMarker(second?.range ?? second?.lines ?? second?.line ?? second?.scope, pos, false, ctx.tier === "model"),
                 body: Object.keys(first).length === 0 ? null : JSON.stringify(first),
                 position: pos,
             });
@@ -176,7 +176,7 @@ export const buildStandaloneExec = (
         const rawTarget = hasBothCwdAndScript ? rawScript : (rawCwd ?? rawScript);
         const target = typeof rawTarget === "string" && rawTarget.length > 0 ? parsePath(rawTarget, pos) : null;
         const cwd = hasBothCwdAndScript ? rawCwd : undefined;
-        const lineMarker = toLineMarker(first.range ?? first.lines ?? first.line ?? first.scope, pos);
+        const lineMarker = toLineMarker(first.range ?? first.lines ?? first.line ?? first.scope, pos, false, ctx.tier === "model");
         let body: string | null = null;
         const rawBody = promoteBodyToScript ? undefined : initialBody;
         if (rawBody !== undefined && rawBody !== null && rawBody !== "") {
@@ -276,7 +276,7 @@ export const buildMcpCall = (
         runtime,
         aside: ctx.resolveAside(second),
         target,
-        lineMarker: toLineMarker(second?.range ?? second?.lines ?? second?.line ?? second?.scope, pos),
+        lineMarker: toLineMarker(second?.range ?? second?.lines ?? second?.line ?? second?.scope, pos, false, ctx.tier === "model"),
         body,
         position: pos,
     });
