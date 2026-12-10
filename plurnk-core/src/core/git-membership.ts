@@ -959,8 +959,10 @@ export default class GitMembership {
                 }
             }
             const staticDir = staticPrefix.length === 0 ? root : resolve(root, staticPrefix);
-            for await (const rel of PathGlob.iterate(pattern, root, staticDir)) {
+            for await (const rawRel of PathGlob.iterate(pattern, root, staticDir)) {
                 if (signal?.aborted) return [...matches];
+                const rel = Namespace.canonicalize(rawRel, root);
+                if (rel === null) continue;
                 if (policy.mode === "confined") {
                     if (GitMembership.#isOutsidePattern(rel)) continue;
                     if (!(await ProjectRootPolicy.isWithinDirectory(root, resolve(root, rel)))) continue;

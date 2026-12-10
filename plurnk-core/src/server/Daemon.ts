@@ -461,11 +461,22 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
                 return [];
             },
             cancelSession: async (sessionId, reason) => this.#drains.cancelSessionTree(sessionId, reason),
-            // {§membership-auto-add}
+            // {§membership-auto-add} (#1717): announce only files that actually materialized as workspace members.
             admitMembers: async (identity, files) => {
                 try {
                     const result = await this.#functionality.invoke("members", "add", { files }, identity, "operation");
-                    return result.status < 400 ? files : [];
+                    if (result.status >= 400) return [];
+                    const materialized: string[] = [];
+                    for (const file of files) {
+                        const member = await db.crud_get_member_sig.get<{ synced_sig: string | null }>({
+                            workspace_id: identity.workspaceId,
+                            scheme: "file",
+                            authority: "",
+                            pathname: file,
+                        });
+                        if (member !== undefined) materialized.push(file);
+                    }
+                    return materialized;
                 } catch (cause) {
                     if (cause instanceof OperationFailureError && cause.result.status < 500) return [];
                     throw cause;

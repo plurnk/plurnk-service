@@ -17,9 +17,10 @@ import { openMigrated, insertWorkspace, insertSession, insertLoop, insertTurn, r
 import { parseDsl, fixtureExecutors, makeMockResponse } from "./_mock.ts";
 import { sendStmt, urlPath, localPath } from "./_dsl.ts";
 import { type ProposalApplyRequest } from "@plurnk/plurnk-schemes";
-import { mkdtemp, readFile, rm, mkdir, readdir, realpath, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, mkdir, readdir, realpath, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, dirname } from "node:path";
+import { join, dirname, relative } from "node:path";
+import Namespace from "../../src/core/namespace.ts";
 import { Digest } from "@plurnk/plurnk-digest";
 import { HARNESS_WAIT_MS, waitForDb, withDaemon } from "./_rpc.ts";
 import { packetSection } from "./_packet.ts";
@@ -1237,6 +1238,68 @@ test("{§membership-auto-add} a client's READ never admits on the Session's beha
     assert.equal(read.status, 404);
     assert.equal(await h.member("loose.md"), false);
     assert.equal(h.notices.length, 0);
+});
+
+test("{§membership-auto-add} READ across filesystem root auto-admits under canonical relative key and never returns bare 202 (#1717)", { timeout: 60_000 }, async (t) => {
+    const h = await harness(t, {});
+    // Workspace root lives under tmpdir(); package.json in process.cwd() crosses `/` (LCA is `/`).
+    const externalFile = join(process.cwd(), "package.json");
+    const canonicalKey = Namespace.canonicalize(externalFile, h.root);
+    assert.ok(canonicalKey !== null && canonicalKey.startsWith("../"), `expected relative outside-root key, got ${String(canonicalKey)}`);
+
+    const first = await h.model(`await plurnk.read(${JSON.stringify({ path: externalFile, range: "1,5" })});`) as { status: number; content?: string; problem?: unknown };
+    assert.equal(first.status, 200, JSON.stringify(first));
+    assert.match(String(first.content), /@plurnk\/plurnk-service|workspaces/u);
+    assert.equal(await h.member(canonicalKey), true, "stored under canonical relative key");
+    assert.equal(await h.member(externalFile), false, "never stored under non-canonical absolute key");
+
+    // Repeated reads stay 200 (never regress to bare 202)
+    const second = await h.model(`await plurnk.read(${JSON.stringify({ path: externalFile, range: "1,5" })});`) as { status: number; content?: string };
+    assert.equal(second.status, 200, JSON.stringify(second));
+    assert.equal(second.content, first.content);
+});
+
+test("{§membership-auto-add} READ x wait liveness matrix: unresolvable relative, outside-root nonexistent, dangling symlink, and raced-delete settle as Problem without bare 202 (#1717)", { timeout: 60_000 }, async (t) => {
+    const h = await harness(t, {});
+    await symlink(join(tmpdir(), `plurnk-dangling-${crypto.randomUUID()}.log`), join(h.root, "dangling.log"));
+    const missingOutside = join(process.cwd(), `plurnk-no-such-${crypto.randomUUID()}.log`);
+
+    for (const [label, target] of [
+        ["unresolvable relative", "no-such-file.txt"],
+        ["outside-root nonexistent absolute", missingOutside],
+        ["dangling symlink", "dangling.log"],
+    ] as const) {
+        const read = await h.model(`await plurnk.read(${JSON.stringify({ path: target })});`) as { status: number; problem?: { type?: string; detail?: string } };
+        assert.equal(read.status, 404, `${label}: ${JSON.stringify(read)}`);
+        assert.ok(read.problem?.type, `${label}: expected RFC 9457 Problem`);
+        const waitRes = await h.model('await plurnk.wait({ seconds: 1 });') as { status: number };
+        assert.notEqual(waitRes.status, 202, `${label}: wait agrees nothing is in flight`);
+    }
+
+    // Raced delete between proposal and acceptance: file disappears while review is pending.
+    await h.attend();
+    const racedPath = join(h.root, "raced.txt");
+    await writeFile(racedPath, "ephemeral\n");
+    const proposalPromise = new Promise<{ logEntryId: number }>((resolve) => {
+        const unsub = h.daemon.subscribeToEvents((_ws, method, params) => {
+            if (method === "loop/proposal") {
+                unsub();
+                resolve(params as { logEntryId: number });
+            }
+        });
+    });
+    const pending = h.model('await plurnk.read({"path":"raced.txt"});');
+    const prop = await proposalPromise;
+    await rm(racedPath, { force: true });
+    await h.daemon.engine.resolveProposal(prop.logEntryId, { decision: "accept" }, TEST_OWNER);
+    const racedResult = await pending as { status: number; problem?: { type?: string } };
+    assert.equal(racedResult.status, 404, `raced delete must settle as 404 Problem, not bare 202: ${JSON.stringify(racedResult)}`);
+    assert.match(racedResult.problem?.type ?? "", /\/entry-not-found$/u);
+    assert.equal(await h.member("raced.txt"), false);
+    assert.equal(h.notices.length, 0, "no lying member_added notice when file disappeared before materialization");
+    const waitAfterRace = await h.model('await plurnk.wait({ seconds: 1 });') as { status: number };
+    assert.notEqual(waitAfterRace.status, 202, "wait agrees nothing is in flight after raced-delete refusal");
+    assert.ok(relative(h.root, missingOutside).startsWith(".."));
 });
 });
 

@@ -1190,7 +1190,15 @@ export default class Dispatcher {
         return ResourceBindings.using(this.#schemes, schemeCtx, async (boundCtx) => {
             // What the members scope refuses stays unadmitted, and the operation run again misses it as a non-member.
             if (boundCtx.ambientMembers !== undefined) await boundCtx.ambientMembers.admit(admission);
-            const rerun = await this.#fitResult(context, statement, await this.#dataRun.run(schemeNameOf(statement.target), statement, boundCtx));
+            // {§membership-auto-add} (#1717): the rerun after an accepted admission settles immediately
+            // and never proposes a second unsettled 202.
+            const rerunCtx: PlurnkSchemeContext = boundCtx.ambientMembers === undefined
+                ? boundCtx
+                : { ...boundCtx, ambientMembers: { ...boundCtx.ambientMembers, propose: async () => null } };
+            const rerun = await this.#fitResult(context, statement, await this.#dataRun.run(schemeNameOf(statement.target), statement, rerunCtx));
+            if (rerun.status === 202) {
+                throw new InvalidOperationResultError(`${statement.op} returned an unsettled 202 after admission settlement.`);
+            }
             // {§proposal-projection} — the accepted row is composed from `resolution.result`: the operation's own
             // payload rides there, and a failed run again is the applied result as it stands.
             const { status: _status, problem: _problem, error: _error, ...payload } = rerun as Record<string, unknown>;
