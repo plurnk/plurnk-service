@@ -311,12 +311,17 @@ export default class MutationEffects {
     }
 
 
-    static projectEdit(result: DispatchResult): DispatchResult {
+    static projectEdit(result: DispatchResult, batchSize = 1): DispatchResult {
         const { editReceipt, merges: _merges, applied: _applied, ...fields } = result as DispatchResult & { merges?: unknown; applied?: unknown };
         if (editReceipt === undefined || editReceipt === null) return fields;
         const receipt = assertEditBatchReceipt(editReceipt);
-        if (("disposition" in receipt ? receipt.superseded : receipt.effects).length !== 1) {
-            throw new InvalidOperationResultError("An individual EDIT returned multiple effects.");
+        const count = ("disposition" in receipt ? receipt.superseded : receipt.effects).length;
+        if (count !== batchSize) {
+            throw new InvalidOperationResultError(
+                batchSize === 1
+                    ? "An individual EDIT returned multiple effects."
+                    : `An EDIT batch of ${batchSize} returned ${count} effects.`,
+            );
         }
         return { ...fields, receipt: projectEditReceipt(receipt, 0) };
     }

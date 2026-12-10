@@ -36,7 +36,7 @@ import { clientRead } from "./_client-read.ts";
 describe("File.reviewed-batch", () => {
 const execFileP = promisify(execFile);
 
-test("{§capability-ctx} {§edit-result-receipt-projection} {§op-methods-op-dispatch}: reviewer replacement supersedes only its EDIT; the next scope addresses the landed content", async () => {
+test("{§capability-ctx} {§edit-result-receipt-projection} {§op-methods-op-dispatch}: reviewer replacement supersedes the atomic same-turn numeric EDIT batch cleanly (#1715)", async () => {
     const root = await mkdtemp(join(tmpdir(), "plurnk-reviewed-batch-"));
     try {
         await execFileP("git", ["init", "-q"], { cwd: root, env: hermeticGitEnv() });
@@ -116,7 +116,7 @@ test("{§capability-ctx} {§edit-result-receipt-projection} {§op-methods-op-dis
                     }));
                 assert.equal(edits.length, 2);
                 assert.deepEqual(edits.map(({ tx }) => tx.lineMarker?.marks), [[2], [4]]);
-                assert.deepEqual(edits.map(({ rx }) => rx.status), [200, 416], "the second EDIT independently rejects line 4 of the two-line replacement");
+                assert.deepEqual(edits.map(({ rx }) => rx.status), [200, 200], "both hunks belong to the one reviewed atomic batch");
                 assert.deepEqual(
                     edits.map(({ rx }) => ({
                         disposition: rx.receipt?.disposition,
@@ -124,15 +124,15 @@ test("{§capability-ctx} {§edit-result-receipt-projection} {§op-methods-op-dis
                     })),
                     [
                         { disposition: "superseded", requested: "<2>" },
-                        { disposition: undefined, requested: undefined },
+                        { disposition: "superseded", requested: "<4>" },
                     ],
                 );
                 const { context: replacementContext, ...replacement } = edits[0]?.rx.receipt?.replacement ?? {};
                 assert.deepEqual(replacement, { requested: "<1,-1>", source: "<1,4>", result: "<1,2>", removed: 4, inserted: 2 });
                 assert.match(String(replacementContext), /^1<@[0-9A-Za-z]{5}>reviewer\n2<@[0-9A-Za-z]{5}>replacement$/, "{§edit-result-receipt-projection} the landed context is anchored");
                 assert.equal(edits[1]?.rx.receipt?.replacement, undefined);
-                assert.equal(edits[1]?.rx.receipt, undefined, "a rejected operation has no landed effect receipt");
                 assert.equal(edits[0]?.rx.editReceipt, undefined);
+                assert.equal(edits[1]?.rx.editReceipt, undefined);
                 assert.equal(edits[1]?.rx.editReceipt, undefined);
             } finally {
                 ws.close();

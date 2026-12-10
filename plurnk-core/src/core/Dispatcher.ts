@@ -48,6 +48,13 @@ import DispatchAdmission, { type StorageAdmissionCheck } from "./DispatchAdmissi
 import TurnSourceWriter from "./TurnSourceWriter.ts";
 import { detectWaitDeadlock, pendingCompletionEvidence, respondToMessage } from "./MessageResponseAndPending.ts";
 import { normalizeModelStatements } from "./StatementNormalization.ts";
+import { LineAnchors } from "../content/index.ts";
+
+export interface NumericEditBatchEntry {
+    readonly lead: EditStatement;
+    readonly index: number;
+    readonly members: readonly EditStatement[];
+}
 
 
 export type DispatchContext = {
@@ -67,6 +74,9 @@ export type DispatchContext = {
     // execution. Direct single-operation dispatch captures its own boundary.
     logSelectionMaxId?: number;
     editSequence?: EditSequence;
+    // {§op-methods-op-dispatch} (#1715): same-turn numeric-range edits targeting one resource,
+    // passed on the lead statement so they validate and apply atomically bottom-up.
+    editBatchMembers?: readonly EditStatement[];
     // Durable identity is available before a proposal can be resolved; the
     // terminal row becomes externally visible only after that proposal settles.
     onDispatch?: (logEntryId: number) => void;
@@ -375,6 +385,115 @@ export default class Dispatcher {
         },
     ): Promise<readonly PlurnkStatement[]> {
         return normalizeModelStatements(this.#db, statements, context);
+    }
+
+    // {§op-methods-op-dispatch} (#1715): group same-turn bare-numeric-range `edit` statements targeting
+    // the same text-editable resource into atomic batches (broken by runtime executors or non-edit
+    // mutations to the same target).
+    async planNumericEditBatches(
+        statements: readonly PlurnkStatement[],
+        workspaceId: number,
+        sessionId: number,
+        maxCommands: number,
+    ): Promise<ReadonlyMap<EditStatement, NumericEditBatchEntry>> {
+        const result = new Map<EditStatement, NumericEditBatchEntry>();
+        const openGroups = new Map<string, EditStatement[]>();
+        const flush = (identity?: string): void => {
+            const entries = identity === undefined ? [...openGroups.entries()] : [[identity, openGroups.get(identity)] as const];
+            for (const [key, members] of entries) {
+                openGroups.delete(key);
+                if (members === undefined || members.length < 2) continue;
+                const lead = members[0];
+                for (const [index, member] of members.entries()) {
+                    result.set(member, { lead, index, members });
+                }
+            }
+        };
+        let admittedCommands = 0;
+        for (const statement of statements) {
+            if (!TurnDisposition.is(statement)) {
+                if (admittedCommands >= maxCommands) break;
+                admittedCommands += 1;
+            }
+            if ("runtime" in statement && statement.runtime !== "plurnk") {
+                flush();
+                continue;
+            }
+            if (statement.op === "copy" || statement.op === "move") {
+                flush();
+                continue;
+            }
+            if (statement.op === "kill") {
+                if (statement.target !== null && !Dispatcher.#globTarget(statement.target)) {
+                    const killIdentity = await this.#editTargetIdentity(
+                        { op: "edit", aside: null, target: statement.target, headers: null, lineMarker: null, matcher: null, body: null, position: statement.position },
+                        workspaceId,
+                        sessionId,
+                    );
+                    if (killIdentity !== null) flush(killIdentity);
+                } else {
+                    flush();
+                }
+                continue;
+            }
+            if (statement.op !== "edit" || statement.target === null || Dispatcher.#globTarget(statement.target)) continue;
+            const schemeName = schemeNameOf(statement.target);
+            if (schemeName === null) continue;
+            const manifest = this.#schemes.manifestAt(schemeName, statement.target, workspaceId);
+            if (manifest?.textEditScopes !== true) continue;
+            const identity = await this.#editTargetIdentity(statement, workspaceId, sessionId);
+            if (identity === null) continue;
+            const isNumericRangeEdit = statement.matcher === null
+                && statement.lineMarker !== null
+                && !LineAnchors.hasAnchor(statement.lineMarker);
+            if (!isNumericRangeEdit) {
+                // An anchored, pattern, or markerless edit on this target breaks any open numeric
+                // batch before it (anchors keep live per-edit resolution; later numeric edits form
+                // their own batch or remap against EditSequence).
+                flush(identity);
+                continue;
+            }
+            let group = openGroups.get(identity);
+            if (group === undefined) {
+                group = [];
+                openGroups.set(identity, group);
+            }
+            group.push(statement);
+        }
+        flush();
+        return result;
+    }
+
+    // {§op-methods-op-dispatch} (#1715): record a sibling edit row belonging to an already-settled
+    // atomic same-turn numeric-range batch without re-mutating disk or creating a second proposal.
+    async recordBatchedEditSibling(
+        context: DispatchContext,
+        lead: EditStatement,
+        memberIndex: number,
+        leadResult: DispatchResult,
+    ): Promise<DispatchExecution> {
+        if (context.statement.op !== "edit") {
+            throw new TypeError(`recordBatchedEditSibling expected edit, got ${context.statement.op}`);
+        }
+        await this.#noticeFilePaths(context);
+        const siblingResult = this.#resourceMutations.siblingResult(lead, context.statement, memberIndex, leadResult);
+        const fitted = await this.#fitResult(context, context.statement, siblingResult);
+        const logged = await this.#logWriter.writeDispatchedLog({
+            statement: context.statement,
+            emissionIndex: context.emissionIndex,
+            result: fitted,
+            workspaceId: context.workspaceId,
+            sessionId: context.sessionId,
+            loopId: context.loopId,
+            turnId: context.turnId,
+            sequence: context.sequence,
+            origin: context.origin,
+            curationPlan: null,
+            modelCallId: null,
+        });
+        context.onDispatch?.(logged.id);
+        await this.#notifySettled(context, logged.id);
+        return Dispatcher.#singleExecution(logged.result);
     }
 
     async dispatch(context: DispatchContext): Promise<DispatchExecution> {
@@ -688,7 +807,9 @@ export default class Dispatcher {
                 } else if (selection !== null) {
                     result = selection.result;
                 } else if (statement.op === "edit") {
-                    result = await this.#resourceMutations.edit(statement, schemeCtx, context.editSequence);
+                    result = context.editBatchMembers !== undefined && context.editBatchMembers.length > 1
+                        ? await this.#resourceMutations.editBatch(context.editBatchMembers, schemeCtx, context.editSequence)
+                        : await this.#resourceMutations.edit(statement, schemeCtx, context.editSequence);
                 } else if (statement.op === "done" || statement.op === "fail" || (statement.op === "send" && statement.target === null)) {
                     result = await this.#respond(statement, schemeCtx, loopId);
                 } else if (statement.op === "note") {

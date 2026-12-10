@@ -125,7 +125,7 @@ const CORE_OPERATION_SPECS: readonly CoreOperationToolSpec[] = [
                 { path: "src/**/*.js", pattern: "/foo/", text: "bar" },
             ],
         },
-        details: "Read prefixes editable lines with an N<@a1b2c> gutter (read-only lines with N:); line and column numbers start at 1 immediately after >.",
+        details: "Read prefixes editable lines with an N<@a1b2c> gutter (read-only lines with N:); line and column numbers start at 1 immediately after >. @hash anchors track line identity live across edits; numeric ranges on one resource in the same turn resolve against the turn-start snapshot and apply atomically bottom-up (overlapping numeric ranges refuse the batch).",
     },
     {
         op: "copy",
