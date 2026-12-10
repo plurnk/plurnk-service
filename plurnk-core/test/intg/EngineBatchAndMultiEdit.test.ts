@@ -165,29 +165,46 @@ type Row = { op: string; origin: string; status_rx: number; rx: string };
 const editRows = (rows: Row[]): Array<{ status: number; rx: Record<string, unknown> }> =>
     rows.filter(({ op }) => op === "edit").map(({ status_rx, rx }) => ({ status: status_rx, rx: JSON.parse(rx) }));
 
-test("{§op-methods-op-dispatch} separate numeric EDITs never negotiate a shared endpoint", async (approvalContext) => {
+test("{§op-methods-op-dispatch} {§parse-recovery} overlapping same-turn numeric EDITs refuse the whole batch with @anchor recovery before any mutation (#1715)", async (approvalContext) => {
     serverProposals(approvalContext, "accept");
-    const root = await mkdtemp(join(tmpdir(), "plurnk-merge-"));
-    try {
-        await seeded(root);
-        const mock = new Mock({ contextWindow: 32768, responses: [
-            makeMockResponse("await plurnk.edit({\"path\":\"f.go\",\"range\":\"2,3\",\"content\":\"func resolve() string {\\n\\treturn \\\"\\\"\\n}\\n\"});\n\nawait plurnk.edit({\"path\":\"f.go\",\"range\":\"3,5\",\"content\":\"func requireFn(a int) int {\\n\\treturn a + 1\\n}\"});\n\nawait plurnk.note({\"text\":\"editing\"});", 50),
-            makeMockResponse("await plurnk.done({\"text\":\"done\"});", 50),
-        ] });
-        await withDaemon(mock, async (db, _daemon, addr) => {
-            const ws = await connect(addr);
-            try {
-                await rpcCall(ws, 1, "workspace.create", { name: "merge", projectRoot: root });
-                const result = await runLoopToTerminal(ws, 2, { prompt: "edit" });
-                assert.equal(result.result.status, 200);
-                const edits = editRows(await db.engine_render_log.all<Row>({ session_id: result.modelSessionId! }));
-                assert.deepEqual(edits.map(({ status }) => status), [200, 200], JSON.stringify(edits.map(({ rx }) => rx.problem ?? null)));
-                assert.equal(edits[0].rx.merged, undefined, "the requested region is not silently shrunk");
-                assert.equal(edits[1].rx.merged, undefined, "the claiming row is an ordinary applied edit");
-                assert.equal(await readFile(join(root, "f.go"), "utf8"), "var x int\nfunc resolve() string {\nfunc requireFn(a int) int {\n\treturn a + 1\n}\n}\n\nfunc other() {}\n", "numeric coordinates name the current content, without reinterpretation");
-            } finally { ws.close(); }
-        });
-    } finally { await rm(root, { recursive: true, force: true }); }
+    const cases: Array<[label: string, firstRange: string, firstBody: string, secondRange: string, secondBody: string]> = [
+        ["shared endpoint", "2,3", 'func resolve() string {\n\treturn ""\n}\n', "3,5", "func requireFn(a int) int {\n\treturn a + 1\n}"],
+        ["duplicate range", "1", "var x int64", "1", "var x int64"],
+        ["containment", "3,5", "func requireFn(a int, debug bool) int {\n\treturn a\n}", "4", "\treturn a * 2"],
+        ["shortened containment", "3,5", "func requireFn(a int) int { return a }", "4", "\treturn a * 2"],
+        ["partial overlap", "2,4", "// a\n// b\n// c", "3,5", "// x\n// y\n// z"],
+        ["whole-resource mixed with hunk", "1,-1", "package main\n", "4", "\treturn a * 2"],
+    ];
+    for (const [label, r1, b1, r2, b2] of cases) {
+        const root = await mkdtemp(join(tmpdir(), "plurnk-merge-"));
+        try {
+            await seeded(root);
+            const mock = new Mock({ contextWindow: 32768, responses: [
+                makeMockResponse(
+                    `await plurnk.edit(${JSON.stringify({ path: "f.go", range: r1, content: b1 })});\n\nawait plurnk.edit(${JSON.stringify({ path: "f.go", range: r2, content: b2 })});\n\nawait plurnk.note({"text":"editing"});`,
+                    50,
+                ),
+                makeMockResponse('await plurnk.done({"text":"done"});', 50),
+            ] });
+            await withDaemon(mock, async (db, _daemon, addr) => {
+                const ws = await connect(addr);
+                try {
+                    await rpcCall(ws, 1, "workspace.create", { name: "overlap", projectRoot: root });
+                    const result = await runLoopToTerminal(ws, 2, { prompt: "edit" });
+                    assert.equal(result.result.status, 200, label);
+                    const edits = editRows(await db.test_log_entries_by_loop.all<Row>({ loop_id: result.loopId }));
+                    assert.deepEqual(edits.map(({ status }) => status), [409, 409], `${label}: ${JSON.stringify(edits)}`);
+                    for (const row of edits) {
+                        const problem = row.rx.problem as { type?: string; recovery?: string; applied?: number } | undefined;
+                        assert.match(problem?.type ?? "", /\/overlapping-edits$/u, label);
+                        assert.equal(problem?.applied, 0, label);
+                        assert.match(problem?.recovery ?? "", /range:\s*"@start,@end"/u, `${label}: recovery names @anchor form`);
+                    }
+                    assert.equal(await readFile(join(root, "f.go"), "utf8"), SOURCE, `${label}: file must remain untouched`);
+                } finally { ws.close(); }
+            });
+        } finally { await rm(root, { recursive: true, force: true }); }
+    }
 });
 
 test("{§op-methods-op-dispatch} a READ rendering pasted back as a body is stripped only when its anchors verify; a look-alike is written as authored", async (approvalContext) => {
@@ -228,11 +245,9 @@ await plurnk.note({"text":"editing"});`, 50)] }).generate(args);
                 const second = await runLoopToTerminal(ws, 3, { prompt: "edit" });
                 assert.equal(second.result.status, 200);
                 const edits = editRows(await db.test_log_entries_by_loop.all<Row>({ loop_id: second.loopId }));
-                assert.deepEqual(edits.map(({ status }) => status), [304, 200], JSON.stringify(edits.map(({ rx }) => rx.problem ?? null)));
+                assert.deepEqual(edits.map(({ status }) => status), [200, 200], JSON.stringify(edits.map(({ rx }) => rx.problem ?? null)));
                 assert.deepEqual(edits[0].rx.merged, [{ rule: "rendered-prefix-stripped", lines: 2, source: "current" }]);
                 assert.deepEqual(edits[1].rx.merged, [{ rule: "rendered-prefix-unverified", lines: 1 }]);
-                const activeEdits = editRows(await db.engine_render_log.all<Row>({ session_id: second.modelSessionId! }));
-                assert.deepEqual(activeEdits.map(({ status }) => status), [200], "the 304 no-op leaves active_log_entries for transient ## Notices");
                 assert.equal(await readFile(join(root, "f.go"), "utf8"), "var x int\n\nfunc requireFn(a int) int {\n\treturn a\n}\n\n7<@zzzzz>func other() { /* kept */ }\n", "verified prefixes stripped; the look-alike written verbatim");
             } finally { ws.close(); }
         });
@@ -282,14 +297,15 @@ await plurnk.note({"text":"editing"});`, 50)] }).generate(args);
     } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-test("{§op-methods-op-dispatch} an identical subsequent EDIT reports its own ordinary no-change result", async (approvalContext) => {
+test("{§op-methods-op-dispatch} a no-op EDIT returns 304 and leaves active_log_entries for transient Notices", async (approvalContext) => {
     serverProposals(approvalContext, "accept");
     const root = await mkdtemp(join(tmpdir(), "plurnk-merge-"));
     try {
         await seeded(root);
         const mock = new Mock({ contextWindow: 32768, responses: [
-            makeMockResponse("await plurnk.edit({\"path\":\"f.go\",\"range\":\"1\",\"content\":\"var x int64\"});\n\nawait plurnk.edit({\"path\":\"f.go\",\"range\":\"1\",\"content\":\"var x int64\"});\n\nawait plurnk.note({\"text\":\"editing\"});", 50),
-            makeMockResponse("await plurnk.done({\"text\":\"done\"});", 50),
+            makeMockResponse('await plurnk.edit({"path":"f.go","range":"1","content":"var x int64"});\n\nawait plurnk.note({"text":"first"});', 50),
+            makeMockResponse('await plurnk.edit({"path":"f.go","range":"1","content":"var x int64"});\n\nawait plurnk.note({"text":"noop"});', 50),
+            makeMockResponse('await plurnk.done({"text":"done"});', 50),
         ] });
         await withDaemon(mock, async (db, _daemon, addr) => {
             const ws = await connect(addr);
@@ -300,8 +316,7 @@ test("{§op-methods-op-dispatch} an identical subsequent EDIT reports its own or
                 const edits = editRows(await db.test_log_entries_by_loop.all<Row>({ loop_id: result.loopId }));
                 assert.deepEqual(edits.map(({ status }) => status), [200, 304]);
                 assert.ok(edits[0].rx.receipt !== undefined, "the first row carries the effect");
-                assert.equal(edits[1].rx.merged, undefined);
-                assert.equal(edits[1].rx.receipt, undefined, "the twin applied nothing and claims no effect");
+                assert.equal(edits[1].rx.receipt, undefined, "the no-op applied nothing and claims no effect");
                 const activeEdits = editRows(await db.engine_render_log.all<Row>({ session_id: result.modelSessionId! }));
                 assert.deepEqual(activeEdits.map(({ status }) => status), [200], "only the applied edit remains in active_log_entries");
                 assert.match(await readFile(join(root, "f.go"), "utf8"), /^var x int64\n\nfunc requireFn/);
@@ -310,50 +325,85 @@ test("{§op-methods-op-dispatch} an identical subsequent EDIT reports its own or
     } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-test("{§op-methods-op-dispatch} a numeric EDIT can modify content introduced by an earlier EDIT", async (approvalContext) => {
+test("{§op-methods-op-dispatch} same-turn numeric-range matrix: disjoint, adjacent, line-count-changing, multi-file, and atomic review (#1715)", async (approvalContext) => {
     serverProposals(approvalContext, "accept");
-    const root = await mkdtemp(join(tmpdir(), "plurnk-merge-"));
+    const root = await mkdtemp(join(tmpdir(), "plurnk-batch-matrix-"));
     try {
         await seeded(root);
-        // The outer rewrites requireFn but keeps its return line verbatim; the inner edits that line.
+        await writeFile(join(root, "g.go"), "package main\n\nfunc alpha() {}\nfunc beta() {}\nfunc gamma() {}\n");
+        await execFileP("git", ["add", "g.go"], { cwd: root, env: hermeticGitEnv() });
+        await execFileP("git", ["-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "commit", "--no-verify", "-q", "-m", "add g"], { cwd: root, env: hermeticGitEnv() });
+        // Turn 1:
+        //   - f.go: line-count-changing top edit (line 1 -> 3 lines, +2 shift) + disjoint bottom edit (line 7) + adjacent middle edit (lines 3,5)
+        //     Interleaved with g.go adjacent edits (line 3 -> 2 lines, line 4 -> 1 line)
+        const turn1 = [
+            'await plurnk.edit({"path":"f.go","range":"1","content":"package main\\n\\nvar x int64"});',
+            'await plurnk.edit({"path":"g.go","range":"3","content":"func alpha() {\\n\\tprintln(1)\\n}"});',
+            'await plurnk.edit({"path":"f.go","range":"3,5","content":"func requireFn(a int) int {\\n\\treturn a + 1\\n}"});',
+            'await plurnk.edit({"path":"g.go","range":"4","content":"func beta() { println(2) }"});',
+            'await plurnk.edit({"path":"f.go","range":"7","content":"func other() { _ = x }"});',
+            'await plurnk.note({"text":"editing"});',
+        ].join("\n\n");
         const mock = new Mock({ contextWindow: 32768, responses: [
-            makeMockResponse("await plurnk.edit({\"path\":\"f.go\",\"range\":\"3,5\",\"content\":\"func requireFn(a int, debug bool) int {\\n\\treturn a\\n}\"});\n\nawait plurnk.edit({\"path\":\"f.go\",\"range\":\"4\",\"content\":\"\\treturn a * 2\"});\n\nawait plurnk.note({\"text\":\"editing\"});", 50),
-            makeMockResponse("await plurnk.done({\"text\":\"done\"});", 50),
+            makeMockResponse(turn1, 50),
+            makeMockResponse('await plurnk.done({"text":"done"});', 50),
         ] });
         await withDaemon(mock, async (db, _daemon, addr) => {
             const ws = await connect(addr);
             try {
-                await rpcCall(ws, 1, "workspace.create", { name: "relocate", projectRoot: root });
-                const result = await runLoopToTerminal(ws, 2, { prompt: "edit" });
+                await rpcCall(ws, 1, "workspace.create", { name: "matrix", projectRoot: root });
+                const result = await runLoopToTerminal(ws, 2, { prompt: "edit both files" });
                 assert.equal(result.result.status, 200);
-                const edits = editRows(await db.engine_render_log.all<Row>({ session_id: result.modelSessionId! }));
-                assert.deepEqual(edits.map(({ status }) => status), [200, 200], JSON.stringify(edits.map(({ rx }) => rx.problem ?? null)));
-                assert.equal(edits[1].rx.merged, undefined);
-                assert.ok(edits[1].rx.receipt !== undefined, "the later EDIT owns its own effect");
-                assert.equal(await readFile(join(root, "f.go"), "utf8"), "var x int\n\nfunc requireFn(a int, debug bool) int {\n\treturn a * 2\n}\n\nfunc other() {}\n", "the inner change landed inside the rewritten function");
+                const edits = editRows(await db.test_log_entries_by_loop.all<Row>({ loop_id: result.loopId }));
+                assert.deepEqual(edits.map(({ status }) => status), [200, 200, 200, 200, 200], JSON.stringify(edits));
+                for (const row of edits) assert.ok(row.rx.receipt !== undefined, "every batched edit row carries its own projected receipt");
+                assert.equal(
+                    await readFile(join(root, "f.go"), "utf8"),
+                    "package main\n\nvar x int64\n\nfunc requireFn(a int) int {\n\treturn a + 1\n}\n\nfunc other() { _ = x }\n",
+                    "f.go: +2 line shift on line 1 never corrupted lines 3-5 or line 7",
+                );
+                assert.equal(
+                    await readFile(join(root, "g.go"), "utf8"),
+                    "package main\n\nfunc alpha() {\n\tprintln(1)\n}\nfunc beta() { println(2) }\nfunc gamma() {}\n",
+                    "g.go: adjacent edits (line 3 and line 4) applied atomically bottom-up without shift corruption",
+                );
             } finally { ws.close(); }
         });
     } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-test("{§op-methods-op-dispatch} a shortened region does not secretly relocate a later numeric EDIT", async (approvalContext) => {
-    serverProposals(approvalContext, "accept");
-    const root = await mkdtemp(join(tmpdir(), "plurnk-merge-"));
+test("{§op-methods-op-dispatch} {§proposal} same-turn numeric-range batch proposes once under review and rejects atomically with zero partial write (#1715)", async (approvalContext) => {
+    serverProposals(approvalContext, "review");
+    const root = await mkdtemp(join(tmpdir(), "plurnk-batch-review-"));
     try {
         await seeded(root);
+        const turn1 = [
+            'await plurnk.edit({"path":"f.go","range":"1","content":"var x int64"});',
+            'await plurnk.edit({"path":"f.go","range":"7","content":"func other() { _ = x }"});',
+            'await plurnk.note({"text":"proposed"});',
+        ].join("\n\n");
         const mock = new Mock({ contextWindow: 32768, responses: [
-            makeMockResponse("await plurnk.edit({\"path\":\"f.go\",\"range\":\"3,5\",\"content\":\"func requireFn(a int) int { return a }\"});\n\nawait plurnk.edit({\"path\":\"f.go\",\"range\":\"4\",\"content\":\"\\treturn a * 2\"});\n\nawait plurnk.note({\"text\":\"editing\"});", 50),
-            makeMockResponse("await plurnk.done({\"text\":\"done\"});", 50),
+            makeMockResponse(turn1, 50),
+            makeMockResponse('await plurnk.done({"text":"done"});', 50),
         ] });
-        await withDaemon(mock, async (db, _daemon, addr) => {
+        await withDaemon(mock, async (db, daemon, addr) => {
             const ws = await connect(addr);
             try {
-                await rpcCall(ws, 1, "workspace.create", { name: "contain", projectRoot: root });
+                await rpcCall(ws, 1, "workspace.create", { name: "review-batch", projectRoot: root });
+                const proposals: number[] = [];
+                daemon.subscribeToEvents((_wsId, method, params) => {
+                    if (method === "loop/proposal") {
+                        const { logEntryId } = params as { logEntryId: number };
+                        proposals.push(logEntryId);
+                        void rpcCall(ws, 10 + proposals.length, "loop.resolve", { logEntryId, decision: "reject" });
+                    }
+                });
                 const result = await runLoopToTerminal(ws, 2, { prompt: "edit" });
                 assert.equal(result.result.status, 200);
-                const edits = editRows(await db.engine_render_log.all<Row>({ session_id: result.modelSessionId! }));
-                assert.deepEqual(edits.map(({ status }) => status), [200, 200]);
-                assert.equal(await readFile(join(root, "f.go"), "utf8"), "var x int\n\nfunc requireFn(a int) int { return a }\n\treturn a * 2\nfunc other() {}\n", "the second EDIT names current line 4, not a former line inside the rewritten region");
+                assert.equal(proposals.length, 1, "the entire numeric batch is ONE atomic proposal");
+                const edits = editRows(await db.test_log_entries_by_loop.all<Row>({ loop_id: result.loopId }));
+                assert.deepEqual(edits.map(({ status }) => status), [400, 400], "both statements reflect the rejected batch");
+                assert.equal(await readFile(join(root, "f.go"), "utf8"), SOURCE, "zero partial application on rejection");
             } finally { ws.close(); }
         });
     } finally { await rm(root, { recursive: true, force: true }); }
@@ -915,10 +965,16 @@ const COHERENT: Case[] = [
         debug: (d) => { set(d, 23, EXCEPT_404); set(d, 7, "from django.conf import settings", "import logging"); },
     },
     {
-        name: "hash insertion above, then a numeric scope below: numbers address current coordinates ({§op-methods-op-dispatch})",
-        frames: (a) => [edit(DEBUG, a(7), "from django.conf import settings\nimport logging"), edit(DEBUG, "23", "        resolver_match = resolve(request.path_info)")],
-        outcomes: [[200, "<7,8>"], [200, "<23>"]],
-        debug: (d) => { set(d, 22, "        resolver_match = resolve(request.path_info)"); set(d, 7, "from django.conf import settings", "import logging"); },
+        name: "hash insertion above, then a numeric scope below: numeric range resolves against turn-start snapshot ({§op-methods-op-dispatch}, #1715)",
+        frames: (a) => [edit(DEBUG, a(7), "from django.conf import settings\nimport logging"), edit(DEBUG, "23", EXCEPT_404)],
+        outcomes: [[200, "<7,8>"], [200, "<24>"]],
+        debug: (d) => { set(d, 23, EXCEPT_404); set(d, 7, "from django.conf import settings", "import logging"); },
+    },
+    {
+        name: "mixed numeric batch then anchor below: numeric edits apply atomically bottom-up and anchor shifts cleanly ({§op-methods-op-dispatch}, #1715)",
+        frames: (a) => [edit(DEBUG, "7", "from django.conf import settings\nimport logging"), edit(DEBUG, "11", URLS_IMPORT), edit(DEBUG, a(23), EXCEPT_404)],
+        outcomes: [[200, "<7,8>"], [200, "<12>"], [200, "<24>"]],
+        debug: (d) => { set(d, 23, EXCEPT_404); set(d, 11, URLS_IMPORT); set(d, 7, "from django.conf import settings", "import logging"); },
     },
     {
         name: "an offset anchor whose base line's neighbour was edited earlier: the base carries, the offset applies ({§op-methods-op-dispatch})",
@@ -941,10 +997,10 @@ const COHERENT: Case[] = [
         unresolved: () => [null, [{ anchor: "@451ok", kind: "missing" }], null],
     },
     {
-        name: "the same line twice: the second edit addresses it by current coordinate",
+        name: "the same line twice (anchor then overlapping numeric): numeric edit refuses with 409 without clobbering (#1715)",
         frames: (a) => [edit(DEBUG, a(11), URLS_IMPORT), edit(DEBUG, "11", `${URLS_IMPORT}  # confirmed`)],
-        outcomes: [[200, "<11>"], [200, "<11>"]],
-        debug: (d) => { set(d, 11, `${URLS_IMPORT}  # confirmed`); },
+        outcomes: [[200, "<11>"], [409, null]],
+        debug: (d) => { set(d, 11, URLS_IMPORT); },
     },
     {
         name: "a twin neighbourhood created by this program does not detach the original line's anchor",

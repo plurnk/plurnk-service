@@ -9,6 +9,7 @@ import type EntryAddressBinding from "./EntryAddressBinding.ts";
 import type { BoundEntryAddress } from "./EntryAddressBinding.ts";
 import type { DispatchResult, ProposalIds } from "./mutation-types.ts";
 import MutationEffects from "./MutationEffects.ts";
+import { assertEditBatchReceipt } from "../content/index.ts";
 import EditMutations from "./EditMutations.ts";
 import type ResourceSelector from "./ResourceSelector.ts";
 import ResourceTransfers from "./ResourceTransfers.ts";
@@ -61,6 +62,14 @@ export default class ResourceMutations {
         return this.#edits.edit(...args);
     }
 
+    editBatch(...args: Parameters<EditMutations["editBatch"]>): ReturnType<EditMutations["editBatch"]> {
+        return this.#edits.editBatch(...args);
+    }
+
+    siblingResult(...args: Parameters<EditMutations["siblingResult"]>): ReturnType<EditMutations["siblingResult"]> {
+        return this.#edits.siblingResult(...args);
+    }
+
     withMergeFacts(...args: Parameters<EditMutations["withMergeFacts"]>): ReturnType<EditMutations["withMergeFacts"]> {
         return this.#edits.withMergeFacts(...args);
     }
@@ -101,6 +110,9 @@ export default class ResourceMutations {
         // {§op-methods-op-dispatch} — the applied result is what the row records; the statement's
         // merge facts ride it here, whichever route settled the proposal.
         const editStatement = statement.op === "edit" ? statement : null;
+        if (editStatement !== null && settledMove.applied?.editReceipt !== undefined && settledMove.applied.editReceipt !== null) {
+            this.#edits.recordBatchReceipt(editStatement, assertEditBatchReceipt(settledMove.applied.editReceipt));
+        }
         const facts = editStatement === null ? [] : (this.#edits.mergeFacts(editStatement));
         const effective: ProposalSettlement = editStatement === null || facts.length === 0
             ? settledMove

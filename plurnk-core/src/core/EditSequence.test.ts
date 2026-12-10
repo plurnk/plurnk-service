@@ -104,3 +104,15 @@ test("{§op-methods-op-dispatch}: retained bindings never cross resource identit
         ok: false, failure: { kind: "missing", anchor: hash },
     });
 });
+
+test("{§op-methods-op-dispatch}: remapNumericMarker translates untouched turn-start ranges across prior shifts and flags overlaps (#1715)", () => {
+    const sequence = new EditSequence();
+    const first = apply(sequence, original, { marks: [2] }, "TWO\nextra");
+    const snapshot = sequence.observe(identity, first);
+    assert.deepEqual(EditSequence.remapNumericMarker(snapshot, { marks: [1] }), { ok: true, marker: { marks: [1] } });
+    assert.deepEqual(EditSequence.remapNumericMarker(snapshot, { marks: [4, 5] }), { ok: true, marker: { marks: [5, 6] } });
+    assert.deepEqual(EditSequence.remapNumericMarker(snapshot, { marks: [4, 1, 4, 1] }), { ok: true, marker: { marks: [5, 1, 5, 1] } });
+    assert.deepEqual(EditSequence.remapNumericMarker(snapshot, { marks: [2] }), { ok: false, conflict: true });
+    assert.deepEqual(EditSequence.remapNumericMarker(snapshot, { marks: [1, 3] }), { ok: false, conflict: true });
+    assert.deepEqual(EditSequence.remapNumericMarker(snapshot, { marks: [1, -1] }), { ok: false, conflict: true });
+});

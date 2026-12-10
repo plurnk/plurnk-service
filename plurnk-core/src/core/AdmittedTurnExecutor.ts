@@ -214,9 +214,13 @@ export default class AdmittedTurnExecutor {
         if (logSelectionMaxId === undefined) {
             throw new Error(`log selection boundary could not be resolved for session ${sessionId}`);
         }
-        const editSequence = scheduled.some((statement) =>
+        const hasMultiEdit = scheduled.filter((statement) =>
+            statement.op === "edit" || (statement.op === "kill" && statement.lineMarker !== null)).length >= 2;
+        const editSequence = hasMultiEdit || scheduled.some((statement) =>
             (statement.op === "edit" || statement.op === "kill") && LineAnchors.hasAnchor(statement.lineMarker))
             ? new EditSequence() : undefined;
+        const numericBatches = await this.#dispatcher.planNumericEditBatches(scheduled, workspaceId, sessionId, maxCommands);
+        const batchLeadResults = new Map<PlurnkStatement, DispatchResult>();
         let bareResults: ReadonlyMap<BareStatement, BareBatchResult> = new Map();
         const outcomes: StrikeOutcome[] = [];
         let progressed = false;
@@ -362,24 +366,52 @@ export default class AdmittedTurnExecutor {
                             onSettled,
                         }, bareResult.result, bareResult.modelCallId);
                     } else {
-                        const execution = await this.#dispatcher.dispatch({
-                            statement,
-                            emissionIndex,
-                            workspaceId,
-                            sessionId,
-                            loopId,
-                            turnId,
-                            sequence: rowSequence,
-                            origin,
-                            logSelectionMaxId,
-                            editSequence,
-                            remainingCommands: maxCommands - realCommands,
-                            failOnOperationError,
-                            ...(fit === undefined ? {} : { fit: reserved(fit, scheduled.length - index - 1) }),
-                            onDispatch,
-                            onSettled,
-                        });
+                        const batchInfo = statement.op === "edit" ? numericBatches.get(statement) : undefined;
+                        const execution = batchInfo !== undefined && batchInfo.index > 0 && batchLeadResults.has(batchInfo.lead)
+                            ? await this.#dispatcher.recordBatchedEditSibling(
+                                {
+                                    statement,
+                                    emissionIndex,
+                                    workspaceId,
+                                    sessionId,
+                                    loopId,
+                                    turnId,
+                                    sequence: rowSequence,
+                                    origin,
+                                    logSelectionMaxId,
+                                    editSequence,
+                                    remainingCommands: maxCommands - realCommands,
+                                    failOnOperationError,
+                                    ...(fit === undefined ? {} : { fit: reserved(fit, scheduled.length - index - 1) }),
+                                    onDispatch,
+                                    onSettled,
+                                },
+                                batchInfo.lead,
+                                batchInfo.index,
+                                batchLeadResults.get(batchInfo.lead)!,
+                            )
+                            : await this.#dispatcher.dispatch({
+                                statement,
+                                emissionIndex,
+                                workspaceId,
+                                sessionId,
+                                loopId,
+                                turnId,
+                                sequence: rowSequence,
+                                origin,
+                                logSelectionMaxId,
+                                editSequence,
+                                ...(batchInfo !== undefined && batchInfo.index === 0 ? { editBatchMembers: batchInfo.members } : {}),
+                                remainingCommands: maxCommands - realCommands,
+                                failOnOperationError,
+                                ...(fit === undefined ? {} : { fit: reserved(fit, scheduled.length - index - 1) }),
+                                onDispatch,
+                                onSettled,
+                            });
                         ({ result: dispatchResult, commandsExecuted: executedCount, commandsOmitted: omittedCount } = execution);
+                        if (batchInfo !== undefined && batchInfo.index === 0) {
+                            batchLeadResults.set(batchInfo.lead, dispatchResult);
+                        }
                     }
                     span.setAttribute("status", dispatchResult.status);
                     recordCounter(OPS_DISPATCHED, { op: writtenOp(statement), status: dispatchResult.status });
@@ -533,9 +565,13 @@ export default class AdmittedTurnExecutor {
         const logSelectionMaxId = (await this.#db.engine_log_selection_high_water.get<{ max_id: number }>({
             session_id: sessionId,
         }))?.max_id ?? 0;
-        const editSequence = scheduled.some((statement) =>
+        const hasMultiEdit = scheduled.filter((statement) =>
+            statement.op === "edit" || (statement.op === "kill" && statement.lineMarker !== null)).length >= 2;
+        const editSequence = hasMultiEdit || scheduled.some((statement) =>
             (statement.op === "edit" || statement.op === "kill") && LineAnchors.hasAnchor(statement.lineMarker))
             ? new EditSequence() : undefined;
+        const numericBatches = await this.#dispatcher.planNumericEditBatches(scheduled, workspaceId, sessionId, maxCommands);
+        const batchLeadResults = new Map<PlurnkStatement, DispatchResult>();
 
         const hasActiveTurnSpawns = (): boolean => {
             const execHandler = this.#schemes.get("exec");
@@ -596,6 +632,10 @@ export default class AdmittedTurnExecutor {
                 proposalRow.id,
                 resolution,
             );
+            const leadBatchInfo = proposedStatement.op === "edit" ? numericBatches.get(proposedStatement) : undefined;
+            if (leadBatchInfo !== undefined && leadBatchInfo.index === 0) {
+                batchLeadResults.set(leadBatchInfo.lead, settledFirst.result);
+            }
             outcomes.push({
                 op: writtenOp(proposedStatement),
                 status: settledFirst.result.status,
@@ -686,24 +726,52 @@ export default class AdmittedTurnExecutor {
                         onSettled,
                     }, bareResult.result, bareResult.modelCallId);
                 } else {
-                    const execution = await this.#dispatcher.dispatch({
-                        statement,
-                        emissionIndex: nextEmissionIndex,
-                        workspaceId,
-                        sessionId,
-                        loopId,
-                        turnId,
-                        sequence: rowSequence,
-                        origin: "model",
-                        logSelectionMaxId,
-                        editSequence,
-                        remainingCommands: maxCommands - realCommands,
-                        failOnOperationError: false,
-                        ...(fit === undefined ? {} : { fit: reserved(fit, scheduled.length - index - 1) }),
-                        onDispatch,
-                        onSettled,
-                    });
+                    const batchInfo = statement.op === "edit" ? numericBatches.get(statement) : undefined;
+                    const execution = batchInfo !== undefined && batchInfo.index > 0 && batchLeadResults.has(batchInfo.lead)
+                        ? await this.#dispatcher.recordBatchedEditSibling(
+                            {
+                                statement,
+                                emissionIndex: nextEmissionIndex,
+                                workspaceId,
+                                sessionId,
+                                loopId,
+                                turnId,
+                                sequence: rowSequence,
+                                origin: "model",
+                                logSelectionMaxId,
+                                editSequence,
+                                remainingCommands: maxCommands - realCommands,
+                                failOnOperationError: false,
+                                ...(fit === undefined ? {} : { fit: reserved(fit, scheduled.length - index - 1) }),
+                                onDispatch,
+                                onSettled,
+                            },
+                            batchInfo.lead,
+                            batchInfo.index,
+                            batchLeadResults.get(batchInfo.lead)!,
+                        )
+                        : await this.#dispatcher.dispatch({
+                            statement,
+                            emissionIndex: nextEmissionIndex,
+                            workspaceId,
+                            sessionId,
+                            loopId,
+                            turnId,
+                            sequence: rowSequence,
+                            origin: "model",
+                            logSelectionMaxId,
+                            editSequence,
+                            ...(batchInfo !== undefined && batchInfo.index === 0 ? { editBatchMembers: batchInfo.members } : {}),
+                            remainingCommands: maxCommands - realCommands,
+                            failOnOperationError: false,
+                            ...(fit === undefined ? {} : { fit: reserved(fit, scheduled.length - index - 1) }),
+                            onDispatch,
+                            onSettled,
+                        });
                     ({ result: dispatchResult, commandsExecuted, commandsOmitted } = execution);
+                    if (batchInfo !== undefined && batchInfo.index === 0) {
+                        batchLeadResults.set(batchInfo.lead, dispatchResult);
+                    }
                 }
                 outcomes.push({ op: writtenOp(statement), status: dispatchResult.status, problemType: dispatchResult.problem?.type ?? null });
                 progressed ||= isProgress(statement, dispatchResult.status);
