@@ -18,10 +18,11 @@ export interface ConnectionAgentContext {
     readonly gates: GateTracker;
     readonly optionSync: OptionSyncTracker;
     readonly httpOrigin: () => string;
-    readonly requestSubject?: () => string | null;
-    readonly requestHandle?: () => string | undefined;
-    readonly requestName?: () => string | undefined;
-    readonly requestCanDelegateActor?: () => boolean | undefined;
+    readonly requestSubject?: (fallback?: string | null) => string | null;
+    readonly requestHandle?: (fallback?: string) => string | undefined;
+    readonly requestName?: (fallback?: string) => string | undefined;
+    readonly requestScopes?: (fallback?: readonly string[]) => readonly string[] | undefined;
+    readonly requestCanDelegateActor?: (fallback?: boolean) => boolean | undefined;
     readonly requestPassive?: () => boolean | undefined;
     readonly withQuiescenceProbe?: <T>(run: () => Promise<T>) => Promise<T>;
     readonly notifyPeerSession: (peer: AcpPeer, sessionId: string, update: SessionUpdate) => void;

@@ -49,6 +49,7 @@ export interface AcpPeer {
     readonly subject?: string | null;
     readonly handle?: string;
     readonly name?: string;
+    readonly scopes?: readonly string[];
     readonly canDelegateActor?: boolean;
     readonly sessions: Map<string, BoundSession>;
     client: AgentContext | null;
@@ -58,7 +59,6 @@ export interface AcpPeer {
     closeTransport?: () => void;
     closeWithProblem(problem: ProblemDetails): Promise<void>;
 }
-
 export const formatSessionId = (workspaceId: number, sessionName: string): string => `${workspaceId}#${sessionName}`;
 
 export const parseSessionId = (

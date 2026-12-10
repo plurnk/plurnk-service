@@ -183,6 +183,12 @@ import StorageAccounting from "./StorageAccounting.ts";
 import StorageEndpoint from "./StorageEndpoint.ts";
 import WorkspacePlaces from "./WorkspacePlaces.ts";
 import WorkspaceResidency from "./WorkspaceResidency.ts";
+import {
+    evaluatePrincipalFromCredentials,
+    filterWorkspacesForPrincipal,
+    normalizeFileChangeActor,
+    reflectDaemonPolicyForPrincipal,
+} from "./PrincipalAuthorization.ts";
 import WorkspaceFiles from "./WorkspaceFiles.ts";
 import WorkspaceStorage from "./WorkspaceStorage.ts";
 
@@ -954,8 +960,17 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         return listDaemonClientDisplayCapabilities(this.#schemes, this.#mimetypes);
     }
 
-    listWorkspaces(query: { readonly archived?: boolean } = {}): ReturnType<ApplicationPort["listWorkspaces"]> {
-        return this.#places.listWorkspaces(query);
+    async listWorkspaces(
+        query: { readonly archived?: boolean; readonly scopes?: readonly string[] } = {},
+    ): ReturnType<ApplicationPort["listWorkspaces"]> {
+        const rows = await this.#places.listWorkspaces(
+            query.archived === undefined ? {} : { archived: query.archived },
+        );
+        if (!("scopes" in query)) {
+            return rows;
+        }
+        const capabilities = evaluatePrincipalFromCredentials(query.scopes, this.credentials);
+        return await filterWorkspacesForPrincipal(rows, capabilities, { home: this.#hostPaths.home });
     }
 
     async listPersonas(args: { readonly workspaceId: number }): Promise<readonly ApplicationPersonaProjection[]> {
@@ -1058,9 +1073,14 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
     }
 
     // {§operator-config-workspace-settings}
-    daemonPolicy(): ApplicationDaemonPolicy {
+    daemonPolicy(args?: { readonly scopes?: readonly string[] }): ApplicationDaemonPolicy {
         this.#syncEnvironment();
-        return computeDaemonPolicy(this.#hostPaths, this.#functionality, this.#configService);
+        const base = computeDaemonPolicy(this.#hostPaths, this.#functionality, this.#configService);
+        if (args === undefined || !("scopes" in args)) {
+            return base;
+        }
+        const capabilities = evaluatePrincipalFromCredentials(args.scopes, this.credentials);
+        return reflectDaemonPolicyForPrincipal(base, capabilities);
     }
 
     createWorkspace(args: { name?: string; projectRoot?: string | null; config?: Readonly<Record<string, string>>; client?: string }): Promise<ClientEnvelope> {
@@ -1168,10 +1188,16 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         readonly content: string;
         readonly expectedRevision?: WorkspaceFileRevision;
         readonly createOnly?: boolean;
+        readonly actor?: string;
     }): Promise<WorkspaceFileWriteResult> {
         this.#syncEnvironment();
         const workspaceId = ClientInput.assertId("workspace.files.write", "workspaceId", args.workspaceId);
-        return this.#workspaceFiles.write({ ...args, workspaceId });
+        const actor = normalizeFileChangeActor(args.actor);
+        return this.#workspaceFiles.write({
+            ...args,
+            workspaceId,
+            ...(actor === undefined ? {} : { actor }),
+        });
     }
 
     moveWorkspaceFile(args: {
@@ -1179,29 +1205,47 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         readonly from: string;
         readonly to: string;
         readonly expectedRevision?: WorkspaceFileRevision;
+        readonly actor?: string;
     }): Promise<WorkspaceFileMoveResult> {
         this.#syncEnvironment();
         const workspaceId = ClientInput.assertId("workspace.files.move", "workspaceId", args.workspaceId);
-        return this.#workspaceFiles.move({ ...args, workspaceId });
+        const actor = normalizeFileChangeActor(args.actor);
+        return this.#workspaceFiles.move({
+            ...args,
+            workspaceId,
+            ...(actor === undefined ? {} : { actor }),
+        });
     }
 
     deleteWorkspaceFile(args: {
         readonly workspaceId: number;
         readonly path: string;
         readonly expectedRevision?: WorkspaceFileRevision;
+        readonly actor?: string;
     }): Promise<WorkspaceFileDeleteResult> {
         this.#syncEnvironment();
         const workspaceId = ClientInput.assertId("workspace.files.delete", "workspaceId", args.workspaceId);
-        return this.#workspaceFiles.delete({ ...args, workspaceId });
+        const actor = normalizeFileChangeActor(args.actor);
+        return this.#workspaceFiles.delete({
+            ...args,
+            workspaceId,
+            ...(actor === undefined ? {} : { actor }),
+        });
     }
 
     untrackWorkspaceFile(args: {
         readonly workspaceId: number;
         readonly path: string;
+        readonly actor?: string;
     }): Promise<WorkspaceFileUntrackResult> {
         this.#syncEnvironment();
         const workspaceId = ClientInput.assertId("workspace.files.untrack", "workspaceId", args.workspaceId);
-        return this.#workspaceFiles.untrack({ workspaceId, path: args.path });
+        const actor = normalizeFileChangeActor(args.actor);
+        return this.#workspaceFiles.untrack({
+            workspaceId,
+            path: args.path,
+            ...(actor === undefined ? {} : { actor }),
+        });
     }
 
     openWorkspaceFileDownload(args: {
@@ -1220,10 +1264,16 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         readonly expectedHash?: string;
         readonly createOnly?: boolean;
         readonly signal?: AbortSignal;
+        readonly actor?: string;
     }): Promise<WorkspaceFileWriteResult> {
         this.#syncEnvironment();
         const workspaceId = ClientInput.assertId("workspace.files.upload", "workspaceId", args.workspaceId);
-        return this.#workspaceFiles.upload({ ...args, workspaceId });
+        const actor = normalizeFileChangeActor(args.actor);
+        return this.#workspaceFiles.upload({
+            ...args,
+            workspaceId,
+            ...(actor === undefined ? {} : { actor }),
+        });
     }
 
     setSessionArchived(args: { readonly workspaceId: number; readonly sessionId: number; readonly archived: boolean }): Promise<ApplicationSessionArchiving> {

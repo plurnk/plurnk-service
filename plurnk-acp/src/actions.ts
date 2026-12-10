@@ -4,6 +4,9 @@ import { RequestError, methods, type SessionUpdate } from "@agentclientprotocol/
 import {
     Problems,
     Validator,
+    createInsufficientScopeRefusal,
+    evaluatePrincipalCapabilities,
+    isAllowedFilesOnlyAcpAction,
     isRecord,
     parseExteriorActor,
 } from "@plurnk/plurnk-contracts";
@@ -41,6 +44,7 @@ export const handlePlurnkAction = async (
     handle?: string,
     name?: string,
     passive = false,
+    scopes?: readonly string[],
 ): Promise<unknown> => {
     if (!isRecord(rawParams) || typeof rawParams.kind !== "string") {
         throw RequestError.invalidParams({ detail: "_plurnk/action requires a string 'kind'." });
@@ -48,6 +52,7 @@ export const handlePlurnkAction = async (
     const verifiedSubject = subject ?? peer?.subject ?? null;
     const verifiedHandle = handle ?? peer?.handle;
     const verifiedName = name ?? peer?.name;
+    const verifiedScopes = scopes ?? peer?.scopes;
     const delegationEnabled = canDelegateActor || peer?.canDelegateActor === true;
     const callerActor =
         typeof verifiedSubject === "string" && verifiedSubject.trim().length > 0
@@ -55,6 +60,31 @@ export const handlePlurnkAction = async (
               `acp://${encodeURIComponent(verifiedSubject.trim())}`)
             : OWNER_ADDRESS;
     const kind = rawParams.kind;
+    const evaluatedCaps = evaluatePrincipalCapabilities(verifiedScopes, {
+        scopesSupported: seam.credentials.face()?.scopesSupported,
+    });
+    if (!evaluatedCaps.ok) {
+        throw toRequestError({
+            problem: createInsufficientScopeRefusal({
+                domain: "acp",
+                codePrefix: "acp",
+                requiredScopes: evaluatedCaps.requiredScopes,
+            }).problem,
+        });
+    }
+    if (
+        !evaluatedCaps.capabilities.acp &&
+        !evaluatedCaps.capabilities.fullAuthority &&
+        !isAllowedFilesOnlyAcpAction(kind)
+    ) {
+        throw toRequestError({
+            problem: createInsufficientScopeRefusal({
+                domain: "acp",
+                codePrefix: "acp",
+                requiredScopes: ["acp"],
+            }).problem,
+        });
+    }
     const params = isRecord(rawParams.params) ? rawParams.params : {};
     const sessionHint = typeof rawParams.sessionId === "string" && rawParams.sessionId.length > 0
         ? rawParams.sessionId
@@ -83,6 +113,7 @@ export const handlePlurnkAction = async (
         verifiedHandle,
         verifiedName,
         delegationEnabled,
+        ...(verifiedScopes !== undefined ? { verifiedScopes } : {}),
     });
     if (builtinOutcome.handled) {
         return builtinOutcome.result;

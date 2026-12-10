@@ -5,6 +5,8 @@ import {
     Problems,
     Validator,
     actorsMatch,
+    createInsufficientScopeRefusal,
+    evaluatePrincipalCapabilities,
     excerptOf,
     formatExteriorActorInput,
     isDefaultExteriorActor,
@@ -12,6 +14,8 @@ import {
     isSafeInteger,
     lifecycleOfLoopStatus,
     parseExteriorActor,
+    requiredWorkspaceCapabilityForFileAction,
+    satisfiesCapabilityScope,
     type PlurnkStatement,
 } from "@plurnk/plurnk-contracts";
 import type { ApplicationPort } from "@plurnk/plurnk-contracts/port";
@@ -118,6 +122,7 @@ export const dispatchBuiltinAction = async (args: {
     readonly verifiedHandle: string | undefined;
     readonly verifiedName: string | undefined;
     readonly delegationEnabled: boolean;
+    readonly verifiedScopes?: readonly string[];
 }): Promise<{ readonly handled: true; readonly result: unknown } | { readonly handled: false }> => {
     const {
         seam,
@@ -134,6 +139,7 @@ export const dispatchBuiltinAction = async (args: {
         verifiedHandle,
         verifiedName,
         delegationEnabled,
+        verifiedScopes,
     } = args;
 
     if (kind === "ping") {
@@ -314,6 +320,7 @@ export const dispatchBuiltinAction = async (args: {
                   : false;
         const workspaces = await seam.listWorkspaces({
             ...(archived !== undefined ? { archived } : {}),
+            ...(verifiedScopes !== undefined ? { scopes: verifiedScopes } : {}),
         });
         return { handled: true, result: { workspaces } };
     }
@@ -383,104 +390,187 @@ export const dispatchBuiltinAction = async (args: {
         };
     }
 
-    if (kind === "workspace.files.list") {
-        if (typeof seam.listWorkspaceFiles !== "function") {
-            throw RequestError.internalError({ detail: "workspace.files.list is not supported by this daemon." });
+    if (
+        kind === "workspace.files.list" ||
+        kind === "workspace.files.read" ||
+        kind === "workspace.files.write" ||
+        kind === "workspace.files.move" ||
+        kind === "workspace.files.delete" ||
+        kind === "workspace.files.untrack"
+    ) {
+        const evaluated = evaluatePrincipalCapabilities(verifiedScopes, {
+            scopesSupported: seam.credentials.face()?.scopesSupported,
+        });
+        if (!evaluated.ok) {
+            throw toRequestError({
+                problem: createInsufficientScopeRefusal({
+                    domain: "acp",
+                    codePrefix: "acp",
+                    requiredScopes: evaluated.requiredScopes,
+                }).problem,
+            });
         }
-        const target = await resolveActionTarget(seam, rawParams, params, false);
-        return {
-            handled: true,
-            result: await seam.listWorkspaceFiles({
-                workspaceId: target.workspaceId,
-                ...(typeof params.prefix === "string" ? { prefix: params.prefix } : {}),
-                ...(typeof params.query === "string" ? { query: params.query } : {}),
-                ...(typeof params.offset === "number" ? { offset: params.offset } : {}),
-                ...(typeof params.limit === "number" ? { limit: params.limit } : {}),
-            }),
-        };
-    }
-
-    if (kind === "workspace.files.read") {
-        if (typeof seam.readWorkspaceFile !== "function") {
-            throw RequestError.internalError({ detail: "workspace.files.read is not supported by this daemon." });
+        const fullAuthority = evaluated.capabilities.acp || evaluated.capabilities.fullAuthority;
+        let workspaceId: number;
+        if (fullAuthority) {
+            const target = await resolveActionTarget(seam, rawParams, params, false);
+            workspaceId = target.workspaceId;
+        } else {
+            const granted = await seam.listWorkspaces({ scopes: verifiedScopes });
+            const targetSessionHint = typeof rawParams.sessionId === "string"
+                ? rawParams.sessionId
+                : typeof params.sessionId === "string"
+                  ? params.sessionId
+                  : undefined;
+            const parsedSession = targetSessionHint !== undefined ? parseSessionId(targetSessionHint) : null;
+            const explicitWsId = typeof rawParams.workspaceId === "number"
+                ? rawParams.workspaceId
+                : typeof params.workspaceId === "number"
+                  ? params.workspaceId
+                  : parsedSession?.workspaceId;
+            const workspaceHint = typeof rawParams.workspace === "string"
+                ? rawParams.workspace
+                : typeof params.workspace === "string"
+                  ? params.workspace
+                  : parsedSession?.workspaceName;
+            const cwdHint = typeof rawParams.cwd === "string"
+                ? rawParams.cwd
+                : typeof params.cwd === "string"
+                  ? params.cwd
+                  : undefined;
+            const matched = explicitWsId !== undefined
+                ? granted.find((w) => w.id === explicitWsId)
+                : workspaceHint !== undefined && workspaceHint.length > 0
+                  ? granted.find((w) => w.name === workspaceHint)
+                  : cwdHint !== undefined && cwdHint.length > 0 && cwdHint !== "/"
+                    ? granted.find((w) => w.projectRoot === cwdHint)
+                    : granted.find((w) => w.name === "default");
+            if (matched === undefined) {
+                throw toRequestError({
+                    problem: Problems.create(
+                        "core",
+                        "workspace-not-found",
+                        404,
+                        explicitWsId !== undefined
+                            ? `Workspace ${explicitWsId} does not exist.`
+                            : `Workspace ${JSON.stringify(workspaceHint ?? cwdHint ?? "default")} does not exist.`,
+                        { code: "core/workspace-not-found" },
+                    ),
+                });
+            }
+            workspaceId = matched.id;
+            const requiredCap = requiredWorkspaceCapabilityForFileAction(kind);
+            if (
+                requiredCap === "files:write" &&
+                !satisfiesCapabilityScope(evaluated.capabilities, `files:write:${workspaceId}`)
+            ) {
+                throw toRequestError({
+                    problem: createInsufficientScopeRefusal({
+                        domain: "acp",
+                        codePrefix: "acp",
+                        requiredScopes: [`files:write:${workspaceId}`],
+                    }).problem,
+                });
+            }
         }
-        const target = await resolveActionTarget(seam, rawParams, params, false);
-        return {
-            handled: true,
-            result: await seam.readWorkspaceFile({
-                workspaceId: target.workspaceId,
-                path: typeof params.path === "string" ? params.path : "",
-            }),
-        };
-    }
+        const fileActor = verifiedHandle ?? verifiedName;
+        const actorExt = fileActor !== undefined && fileActor.length > 0 ? { actor: fileActor } : {};
 
-    if (kind === "workspace.files.write") {
-        if (typeof seam.writeWorkspaceFile !== "function") {
-            throw RequestError.internalError({ detail: "workspace.files.write is not supported by this daemon." });
+        if (kind === "workspace.files.list") {
+            if (typeof seam.listWorkspaceFiles !== "function") {
+                throw RequestError.internalError({ detail: "workspace.files.list is not supported by this daemon." });
+            }
+            return {
+                handled: true,
+                result: await seam.listWorkspaceFiles({
+                    workspaceId,
+                    ...(typeof params.prefix === "string" ? { prefix: params.prefix } : {}),
+                    ...(typeof params.query === "string" ? { query: params.query } : {}),
+                    ...(typeof params.offset === "number" ? { offset: params.offset } : {}),
+                    ...(typeof params.limit === "number" ? { limit: params.limit } : {}),
+                }),
+            };
         }
-        const target = await resolveActionTarget(seam, rawParams, params, false);
-        const expectedRevision = isRecord(params.expectedRevision)
-            ? Validator.assertWorkspaceFileRevision(params.expectedRevision)
-            : undefined;
-        return {
-            handled: true,
-            result: await seam.writeWorkspaceFile({
-                workspaceId: target.workspaceId,
-                path: typeof params.path === "string" ? params.path : "",
-                content: typeof params.content === "string" ? params.content : "",
-                ...(expectedRevision === undefined ? {} : { expectedRevision }),
-                ...(typeof params.createOnly === "boolean" ? { createOnly: params.createOnly } : {}),
-            }),
-        };
-    }
 
-    if (kind === "workspace.files.move") {
-        if (typeof seam.moveWorkspaceFile !== "function") {
-            throw RequestError.internalError({ detail: "workspace.files.move is not supported by this daemon." });
+        if (kind === "workspace.files.read") {
+            if (typeof seam.readWorkspaceFile !== "function") {
+                throw RequestError.internalError({ detail: "workspace.files.read is not supported by this daemon." });
+            }
+            return {
+                handled: true,
+                result: await seam.readWorkspaceFile({
+                    workspaceId,
+                    path: typeof params.path === "string" ? params.path : "",
+                }),
+            };
         }
-        const target = await resolveActionTarget(seam, rawParams, params, false);
-        const expectedRevision = isRecord(params.expectedRevision)
-            ? Validator.assertWorkspaceFileRevision(params.expectedRevision)
-            : undefined;
-        return {
-            handled: true,
-            result: await seam.moveWorkspaceFile({
-                workspaceId: target.workspaceId,
-                from: typeof params.from === "string" ? params.from : "",
-                to: typeof params.to === "string" ? params.to : "",
-                ...(expectedRevision === undefined ? {} : { expectedRevision }),
-            }),
-        };
-    }
 
-    if (kind === "workspace.files.delete") {
-        if (typeof seam.deleteWorkspaceFile !== "function") {
-            throw RequestError.internalError({ detail: "workspace.files.delete is not supported by this daemon." });
+        if (kind === "workspace.files.write") {
+            if (typeof seam.writeWorkspaceFile !== "function") {
+                throw RequestError.internalError({ detail: "workspace.files.write is not supported by this daemon." });
+            }
+            const expectedRevision = isRecord(params.expectedRevision)
+                ? Validator.assertWorkspaceFileRevision(params.expectedRevision)
+                : undefined;
+            return {
+                handled: true,
+                result: await seam.writeWorkspaceFile({
+                    workspaceId,
+                    path: typeof params.path === "string" ? params.path : "",
+                    content: typeof params.content === "string" ? params.content : "",
+                    ...(expectedRevision === undefined ? {} : { expectedRevision }),
+                    ...(typeof params.createOnly === "boolean" ? { createOnly: params.createOnly } : {}),
+                    ...actorExt,
+                }),
+            };
         }
-        const target = await resolveActionTarget(seam, rawParams, params, false);
-        const expectedRevision = isRecord(params.expectedRevision)
-            ? Validator.assertWorkspaceFileRevision(params.expectedRevision)
-            : undefined;
-        return {
-            handled: true,
-            result: await seam.deleteWorkspaceFile({
-                workspaceId: target.workspaceId,
-                path: typeof params.path === "string" ? params.path : "",
-                ...(expectedRevision === undefined ? {} : { expectedRevision }),
-            }),
-        };
-    }
 
-    if (kind === "workspace.files.untrack") {
+        if (kind === "workspace.files.move") {
+            if (typeof seam.moveWorkspaceFile !== "function") {
+                throw RequestError.internalError({ detail: "workspace.files.move is not supported by this daemon." });
+            }
+            const expectedRevision = isRecord(params.expectedRevision)
+                ? Validator.assertWorkspaceFileRevision(params.expectedRevision)
+                : undefined;
+            return {
+                handled: true,
+                result: await seam.moveWorkspaceFile({
+                    workspaceId,
+                    from: typeof params.from === "string" ? params.from : "",
+                    to: typeof params.to === "string" ? params.to : "",
+                    ...(expectedRevision === undefined ? {} : { expectedRevision }),
+                    ...actorExt,
+                }),
+            };
+        }
+
+        if (kind === "workspace.files.delete") {
+            if (typeof seam.deleteWorkspaceFile !== "function") {
+                throw RequestError.internalError({ detail: "workspace.files.delete is not supported by this daemon." });
+            }
+            const expectedRevision = isRecord(params.expectedRevision)
+                ? Validator.assertWorkspaceFileRevision(params.expectedRevision)
+                : undefined;
+            return {
+                handled: true,
+                result: await seam.deleteWorkspaceFile({
+                    workspaceId,
+                    path: typeof params.path === "string" ? params.path : "",
+                    ...(expectedRevision === undefined ? {} : { expectedRevision }),
+                    ...actorExt,
+                }),
+            };
+        }
+
         if (typeof seam.untrackWorkspaceFile !== "function") {
             throw RequestError.internalError({ detail: "workspace.files.untrack is not supported by this daemon." });
         }
-        const target = await resolveActionTarget(seam, rawParams, params, false);
         return {
             handled: true,
             result: await seam.untrackWorkspaceFile({
-                workspaceId: target.workspaceId,
+                workspaceId,
                 path: typeof params.path === "string" ? params.path : "",
+                ...actorExt,
             }),
         };
     }

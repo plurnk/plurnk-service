@@ -14,12 +14,20 @@ import type { ApplicationPort } from "@plurnk/plurnk-contracts/port";
 import HttpListener from "./HttpListener.ts";
 import NotificationsEndpoint from "./NotificationsEndpoint.ts";
 
-const makeCredentials = (oauth: boolean): CredentialAuthority => {
+const makeCredentials = (oauth: boolean, scopesSupported?: readonly string[]): CredentialAuthority => {
     const verify = async (token: string) => {
         if (token === "notifications-token" || token === "acp-token") {
             return {
                 subject: "operator",
-                scopes: ["openid"],
+                scopes: ["openid", "acp"],
+                expiresAt: 9_999_999_999_999,
+            };
+        }
+        if (token === "files-ws1-token") {
+            return {
+                subject: "collab-1",
+                handle: "bob",
+                scopes: ["openid", "files:read:1"],
                 expiresAt: 9_999_999_999_999,
             };
         }
@@ -28,7 +36,14 @@ const makeCredentials = (oauth: boolean): CredentialAuthority => {
     return {
         verify: (token) => (oauth ? verify(token) : null),
         publish: () => {},
-        face: () => (oauth ? { issuer: () => "https://plurnk.example.com", verify } : null),
+        face: () =>
+            oauth
+                ? {
+                      issuer: () => "https://plurnk.example.com",
+                      ...(scopesSupported === undefined ? {} : { scopesSupported }),
+                      verify,
+                  }
+                : null,
     };
 };
 
@@ -52,7 +67,6 @@ const startEndpoint = async (options?: {
     let latestId = options?.latestId ?? 12;
     const handlers = new Set<{ handler: ApplicationEventHandler; filter?: NotificationFilter }>();
     const credentials = makeCredentials(options?.oauth ?? false);
-
     const seam = {
         credentials,
         httpAddress: () => listener.httpAddress(),
@@ -62,6 +76,31 @@ const startEndpoint = async (options?: {
         },
         registerHttpRoute: (prefix: string, handler: Parameters<HttpListener["registerHttpRoute"]>[1]) => {
             listener.registerHttpRoute(prefix, handler);
+        },
+        listWorkspaces: async (query?: { readonly archived?: boolean; readonly scopes?: readonly string[] }) => {
+            const all = [
+                {
+                    id: 1,
+                    name: "alpha",
+                    projectRoot: "/tmp/alpha",
+                    projectLabel: "alpha",
+                    createdAt: "2026-12-10T00:00:00Z",
+                    archivedAt: null,
+                },
+                {
+                    id: 2,
+                    name: "beta",
+                    projectRoot: "/tmp/beta",
+                    projectLabel: "beta",
+                    createdAt: "2026-12-10T00:00:00Z",
+                    archivedAt: null,
+                },
+            ];
+            if (query?.scopes?.includes("files:read:1") && !query.scopes.includes("acp")) {
+                const alpha = all[0];
+                return alpha === undefined ? [] : [{ ...alpha, capabilities: ["files:read"] }];
+            }
+            return all;
         },
         readSessionOverview: async () =>
             options?.overview ?? {
@@ -293,4 +332,134 @@ test("{§notifications} {§http-host} PLURNK_SERVICE_NOTIFICATIONS_ALLOW_ORIGIN 
     assert.equal(disabledPreflight.headers.get("access-control-allow-origin"), null);
     assert.equal(disabledPreflight.headers.get("access-control-allow-methods"), null);
     assert.equal(disabledPreflight.headers.get("access-control-allow-headers"), null);
+});
+
+test("{§notifications} {§credential-authority} {§workspace-files} files-only principal sees only granted workspace file/storage/hibernation events and receives non-enumerable 404 or 403", async (t) => {
+    const replayEvents = [
+        toDaemonNotification(10, 1, "workspace/file-changed", {
+            workspaceId: 1,
+            paths: ["a.md"],
+            source: "client",
+            event: "write",
+            actor: "alice",
+        }),
+        toDaemonNotification(11, 2, "workspace/file-changed", {
+            workspaceId: 2,
+            paths: ["secret.md"],
+            source: "client",
+            event: "write",
+        }),
+        toDaemonNotification(12, 1, "session/replied", {
+            workspaceId: 1,
+            sessionId: 1,
+            workspaceName: "alpha",
+            sessionName: "session1",
+            loopId: 1,
+            loopSeq: 1,
+            op: "done",
+            uri: "log:///1/1/1/done",
+            reply: {
+                id: 1,
+                coordinate: "1/1/1",
+                completion: 200,
+                at: 1_700_000_000_000,
+                excerpt: "secret",
+                continued: false,
+            },
+        }),
+    ];
+    const fx = await startEndpoint({
+        oauth: true,
+        latestId: 12,
+        replay: () => ({ status: "ok", epoch: "a1b2c3d4e5f60718", events: replayEvents, latestId: 12 }),
+    });
+    t.after(() => fx.close());
+
+    const baseUrl = `http://127.0.0.1:${fx.port}/notifications`;
+    const authHeaders = { authorization: "Bearer files-ws1-token" };
+
+    // 1. Ungranted workspace returns non-enumerable 404
+    const ungranted = await fetch(`${baseUrl}/beta`, { method: "HEAD", headers: authHeaders });
+    assert.equal(ungranted.status, 404);
+    const ungrantedBody = await fetch(`${baseUrl}/2`, { headers: authHeaders });
+    assert.equal(ungrantedBody.status, 404);
+    assert.equal(((await ungrantedBody.json()) as { code?: string }).code, "daemon/notifications/workspace-not-found");
+
+    // 2. Session-scoped path refuses 403 insufficient_scope
+    const sessionRoute = await fetch(`${baseUrl}/alpha/session1`, { headers: authHeaders });
+    assert.equal(sessionRoute.status, 403);
+    assert.match(sessionRoute.headers.get("www-authenticate") ?? "", /error="insufficient_scope"/u);
+    assert.equal(((await sessionRoute.json()) as { code?: string }).code, "daemon/notifications/insufficient-scope");
+
+    // 3. Snapshot lists only granted workspace and omits sessions/proposals/interactions; live stream hides ungranted/session events
+    const decoder = new TextDecoder();
+    const ac = new AbortController();
+    t.after(() => ac.abort());
+    const sse = await fetch(baseUrl, { headers: authHeaders, signal: ac.signal });
+    assert.equal(sse.status, 200);
+    let sseText = "";
+    let sentLive = false;
+    for await (const chunk of sse.body!) {
+        sseText += decoder.decode(chunk, { stream: true });
+        if (!sentLive && sseText.includes("event: notifications/snapshot")) {
+            sentLive = true;
+            fx.emit(toDaemonNotification(13, 2, "workspace/file-changed", {
+                workspaceId: 2,
+                paths: ["leak.md"],
+                source: "client",
+                event: "write",
+            }));
+            fx.emit(toDaemonNotification(14, 1, "session/created", {
+                workspaceId: 1,
+                workspaceName: "alpha",
+                projectRoot: "/tmp/alpha",
+                projectLabel: "alpha",
+                id: 9,
+                name: "s9",
+                parentSessionId: null,
+                origin: "model",
+                kind: "root",
+                lifecycle: "idle",
+            }));
+            fx.emit(toDaemonNotification(15, 1, "workspace/file-changed", {
+                workspaceId: 1,
+                paths: ["ok.md"],
+                source: "client",
+                event: "write",
+                actor: "bob",
+            }));
+        }
+        if (sseText.includes("ok.md")) break;
+    }
+    ac.abort();
+    assert.match(sseText, /"workspaces":\[\{"id":1,"name":"alpha"/u);
+    assert.doesNotMatch(sseText, /beta|secret\.md|leak\.md|session\/created/u);
+    assert.match(sseText, /"actor":"bob"/u);
+
+    // 4. Replay with Last-Event-ID filters out ungranted workspace and session events
+    const acReplay = new AbortController();
+    t.after(() => acReplay.abort());
+    const replayRes = await fetch(baseUrl, {
+        headers: { ...authHeaders, "last-event-id": `${fx.epoch}:9` },
+        signal: acReplay.signal,
+    });
+    assert.equal(replayRes.status, 200);
+    let replayText = "";
+    let sentAfterReplay = false;
+    for await (const chunk of replayRes.body!) {
+        replayText += decoder.decode(chunk, { stream: true });
+        if (!sentAfterReplay && replayText.includes("a.md")) {
+            sentAfterReplay = true;
+            fx.emit(toDaemonNotification(16, 1, "workspace/file-changed", {
+                workspaceId: 1,
+                paths: ["done.md"],
+                source: "client",
+                event: "write",
+            }));
+        }
+        if (replayText.includes("done.md")) break;
+    }
+    acReplay.abort();
+    assert.match(replayText, /a\.md/u);
+    assert.doesNotMatch(replayText, /secret\.md|session\/replied/u);
 });

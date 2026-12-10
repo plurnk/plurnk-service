@@ -130,6 +130,7 @@ export default class QuiescenceEndpoint implements DaemonModule {
             allowQueryToken: false,
             domain: "daemon:quiescence",
             codePrefix: "daemon/quiescence",
+            requiredScopes: ["acp"],
         });
         if (!admitted.ok) {
             writeHttpProblem(res, admitted.problem, { "www-authenticate": admitted.challenge });

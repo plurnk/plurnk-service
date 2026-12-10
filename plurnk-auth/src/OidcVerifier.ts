@@ -141,11 +141,17 @@ export default class OidcVerifier {
             if (!subAdmitted && !emailAdmitted) return null;
         }
 
-        const scopes = typeof payload.scope === "string"
-            ? payload.scope.split(/\s+/u).filter((s) => s.length > 0)
-            : Array.isArray(payload.scp)
-                ? payload.scp.filter((s): s is string => typeof s === "string" && s.length > 0)
-                : undefined;
+        const rawScope = payload.scope;
+        const rawScp = payload.scp;
+        const scopeTokens = typeof rawScope === "string"
+            ? rawScope.split(/\s+/u).filter((s) => s.length > 0)
+            : null;
+        const scpTokens = Array.isArray(rawScp)
+            ? rawScp.filter((s): s is string => typeof s === "string" && s.length > 0)
+            : null;
+        const scopes = scopeTokens !== null || scpTokens !== null
+            ? [...new Set([...(scopeTokens ?? []), ...(scpTokens ?? [])])]
+            : undefined;
 
         const name = typeof payload.name === "string" ? sanitizeActorDisplayName(payload.name) : undefined;
         const emailLocalPart =

@@ -1,4 +1,8 @@
 import type { CredentialAuthority } from "./Application.ts";
+import {
+    evaluatePrincipalCapabilities,
+    satisfiesAnyCapabilityScope,
+} from "./Capabilities.ts";
 import { isLoopbackHost } from "./guards.ts";
 import Problems from "./Problems.ts";
 import type { ProblemDetails } from "./types.generated.ts";
@@ -337,6 +341,8 @@ export interface BearerAdmissionOptions {
     readonly allowQueryToken?: boolean;
     readonly domain?: string;
     readonly codePrefix?: string;
+    readonly scopesSupported?: readonly string[];
+    readonly requiredScopes?: readonly string[];
 }
 
 export type BearerAdmission =
@@ -345,9 +351,82 @@ export type BearerAdmission =
           readonly subject: string | null;
           readonly handle?: string;
           readonly name?: string;
+          readonly scopes?: readonly string[];
           readonly canDelegateActor?: boolean;
       }
     | { readonly ok: false; readonly problem: ProblemDetails; readonly challenge: string };
+
+export interface InsufficientScopeOptions {
+    readonly domain?: string;
+    readonly codePrefix?: string;
+    readonly slug?: string;
+    readonly requiredScopes: readonly string[];
+    readonly detail?: string;
+    readonly recovery?: string;
+    readonly resourceOrigin?: string;
+}
+
+export interface InsufficientScopeRefusal {
+    readonly ok: false;
+    readonly problem: ProblemDetails;
+    readonly challenge: string;
+}
+
+// RFC 6750 §3 restricts `error_description` / `scope` auth-params to printable US-ASCII;
+// stripping CTLs and non-ASCII prevents header injection and Node ERR_INVALID_CHAR crashes.
+const sanitizeHeaderValue = (value: string): string =>
+    value.replace(/[^\x20-\x7E]+/gu, " ").trim();
+
+const quoteAuthParam = (value: string): string =>
+    sanitizeHeaderValue(value).replace(/\\/gu, "\\\\").replace(/"/gu, '\\"');
+
+const formatBearerChallenge = (resourceOrigin: string | undefined, parameters: string): string => {
+    const metadata =
+        resourceOrigin !== undefined && resourceOrigin.length > 0
+            ? `, resource_metadata="${quoteAuthParam(resourceOrigin)}/.well-known/oauth-protected-resource"`
+            : "";
+    return `Bearer realm="plurnk"${parameters}${metadata}`;
+};
+
+/**
+ * {§credential-authority} {§http-admission} Builds an RFC 6750 §3.1 `403 insufficient_scope`
+ * `WWW-Authenticate` challenge and non-retryable RFC 9457 Problem (`stage: "authorization"`).
+ */
+export const createInsufficientScopeRefusal = (
+    options: InsufficientScopeOptions,
+): InsufficientScopeRefusal => {
+    const domain = options.domain ?? "daemon:http";
+    const codePrefix = options.codePrefix;
+    const slug = options.slug ?? "insufficient-scope";
+    const scopeList = options.requiredScopes.map((s) => s.trim()).filter((s) => s.length > 0);
+    const scopeText = scopeList.join(" ");
+    const detail =
+        options.detail ??
+        (scopeText.length > 0
+            ? `The bearer token lacks the required capability scope (${scopeText}).`
+            : "The bearer token lacks the required capability scope.");
+    const recovery =
+        options.recovery ??
+        (scopeText.length > 0
+            ? `Obtain an access token carrying ${scopeList.map((s) => `\`${s}\``).join(" or ")}.`
+            : "Obtain an access token with the required capability scope.");
+    const scopeParam = scopeText.length > 0 ? `, scope="${quoteAuthParam(scopeText)}"` : "";
+    const challenge = formatBearerChallenge(
+        options.resourceOrigin,
+        `, error="insufficient_scope"${scopeParam}, error_description="${quoteAuthParam(detail)}"`,
+    );
+    return {
+        ok: false,
+        challenge,
+        problem: Problems.create(domain, slug, 403, detail, {
+            ...(codePrefix === undefined ? {} : { code: `${codePrefix}/${slug}` }),
+            stage: "authorization",
+            ...(scopeText.length > 0 ? { requiredScopes: scopeList } : {}),
+            recovery,
+            retryable: false,
+        }),
+    };
+};
 
 const extractWsProtocolBearer = (rawProtocol: string | readonly string[] | undefined): string | null => {
     const joined = typeof rawProtocol === "string" ? rawProtocol : Array.isArray(rawProtocol) ? rawProtocol.join(",") : "";
@@ -364,7 +443,7 @@ const extractWsProtocolBearer = (rawProtocol: string | readonly string[] | undef
 /**
  * {§credential-authority} {§http-host} {§http-admission} Verifies an HTTP/WebSocket request against the daemon's
  * `CredentialAuthority` using `Authorization: Bearer <token>` (or `Sec-WebSocket-Protocol: bearer.<token>` /
- * `?access_token=<token>` when `allowQueryToken` is set), returning the admitted principal `subject`
+ * `?access_token=<token>` when `allowQueryToken` is set), returning the admitted principal `subject` and `scopes`,
  * or an RFC 9457 Problem and RFC 6750 / RFC 9728 `WWW-Authenticate` challenge.
  */
 export const admitBearerRequest = async (
@@ -387,8 +466,7 @@ export const admitBearerRequest = async (
         });
 
     const header = firstHeader(req.headers.authorization);
-    const challenge = (parameters: string): string =>
-        `Bearer realm="plurnk"${parameters}, resource_metadata="${resourceOrigin}/.well-known/oauth-protected-resource"`;
+    const challenge = (parameters: string): string => formatBearerChallenge(resourceOrigin, parameters);
     let token: string | null = null;
     if (header !== undefined) {
         const match = /^Bearer(?:\s+(.*))?$/iu.exec(header);
@@ -427,11 +505,54 @@ export const admitBearerRequest = async (
             }),
         };
     }
+
+    const scopesSupported = options.scopesSupported ?? face.scopesSupported;
+    const evaluated = evaluatePrincipalCapabilities(claims.scopes, { scopesSupported });
+    if (!evaluated.ok) {
+        if (evaluated.reason === "malformed-capability-scope") {
+            const safeMalformed = evaluated.malformedScopes
+                .slice(0, 8)
+                .map((s) => sanitizeHeaderValue(s).slice(0, 64))
+                .filter((s) => s.length > 0);
+            const suffix = safeMalformed.length > 0 ? `: ${safeMalformed.join(", ")}` : "";
+            return createInsufficientScopeRefusal({
+                domain,
+                codePrefix,
+                slug: "capability-scope-malformed",
+                resourceOrigin,
+                requiredScopes: evaluated.requiredScopes,
+                detail: `The bearer token carried malformed capability scope(s)${suffix}.`,
+                recovery: `Obtain an access token using valid capability scopes (${evaluated.requiredScopes.map((s) => `\`${s}\``).join(", ")}).`,
+            });
+        }
+        return createInsufficientScopeRefusal({
+            domain,
+            codePrefix,
+            slug: "capability-scope-missing",
+            resourceOrigin,
+            requiredScopes: evaluated.requiredScopes,
+            detail: "The bearer token carried no recognized capability scope, and this server requires one because capability scopes are configured.",
+            recovery: `Configure the issuer to emit a recognized capability scope (${evaluated.requiredScopes.map((s) => `\`${s}\``).join(", ")}) or clear \`PLURNK_AUTH_SCOPES\` capability entries.`,
+        });
+    }
+
+    if (options.requiredScopes !== undefined && options.requiredScopes.length > 0) {
+        if (!satisfiesAnyCapabilityScope(evaluated.capabilities, options.requiredScopes)) {
+            return createInsufficientScopeRefusal({
+                domain,
+                codePrefix,
+                resourceOrigin,
+                requiredScopes: options.requiredScopes,
+            });
+        }
+    }
+
     return {
         ok: true,
         subject: claims.subject,
         ...(claims.handle !== undefined ? { handle: claims.handle } : {}),
         ...(claims.name !== undefined ? { name: claims.name } : {}),
+        ...(claims.scopes !== undefined ? { scopes: claims.scopes } : {}),
         ...(claims.canDelegateActor === true ? { canDelegateActor: true } : {}),
     };
 };

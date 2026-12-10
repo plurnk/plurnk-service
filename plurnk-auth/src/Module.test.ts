@@ -162,6 +162,16 @@ test("[{§auth-oauth}] {§auth-configuration} OidcVerifier verifies ES256 JWKS t
     assert.equal(verifiedEmail.name, undefined);
     assert.deepEqual(verifiedEmail.scopes, ["openid", "email"]);
 
+    // 3a-bis. Both `scope` string and `scp` array present on one JWT merge symmetrically without dropping either.
+    const bothScopesToken = await idp.sign({
+        sub: "sub-allowed",
+        aud: "plurnk-cli",
+        scope: "openid files:read:12",
+        scp: ["files:read:12", "files:write:15"],
+    });
+    const verifiedBothScopes = await hosted.credentials.verify(bothScopesToken);
+    assert.ok(verifiedBothScopes !== null);
+    assert.deepEqual(verifiedBothScopes.scopes, ["openid", "files:read:12", "files:write:15"]);
     // 3b. OIDC profile claims (`preferred_username`, `name`) project handle and display name while keeping sub canonical, and unverified email never derives a fallback handle.
     const profileToken = await idp.sign({
         sub: "sub-allowed",
@@ -395,4 +405,126 @@ test("[{§auth-oauth}] {§client-oauth-pkce} /auth/callback and /auth/callback.j
 
     hosted.module.stop();
     assert.equal((await fetch(`${hosted.base}/auth/callback`)).status, 503);
+});
+
+test("[{§auth-oauth}] {§auth-configuration} {§credential-authority} {§http-admission} admitBearerRequest matrix distinguishes unscoped, identity-only, malformed, fail-closed, and narrowed scopes across scope and scp", async (t) => {
+    const { admitBearerRequest } = await import("@plurnk/plurnk-contracts");
+    const idp = await startMockOidcProvider("/realms/plurnk");
+    t.after(() => idp.close());
+
+    const unsetHosted = await bootAuthModule({
+        PLURNK_AUTH_ISSUER: idp.issuer,
+        PLURNK_AUTH_CLIENT_ID: "plurnk-cli",
+    });
+    t.after(() => unsetHosted.close());
+
+    const emptyToken = await idp.sign({ sub: "user-1", aud: "plurnk-cli" });
+    const identityToken = await idp.sign({ sub: "user-1", aud: "plurnk-cli", scope: "openid profile email" });
+    const unknownToken = await idp.sign({ sub: "user-1", aud: "plurnk-cli", scope: "custom:role" });
+    const malformedToken = await idp.sign({ sub: "user-1", aud: "plurnk-cli", scope: "openid files:read:workspace-alpha" });
+    const filesScopeToken = await idp.sign({ sub: "user-1", aud: "plurnk-cli", scope: "openid files:read:12" });
+    const filesScpToken = await idp.sign({ sub: "user-1", aud: "plurnk-cli", scp: ["openid", "files:write:12"] });
+    const acpToken = await idp.sign({ sub: "user-1", aud: "plurnk-cli", scope: "openid acp" });
+
+    assert.deepEqual(
+        await admitBearerRequest(unsetHosted.credentials, { headers: { authorization: `Bearer ${emptyToken}` } }),
+        { ok: true, subject: "user-1" },
+    );
+    assert.deepEqual(
+        await admitBearerRequest(unsetHosted.credentials, { headers: { authorization: `Bearer ${identityToken}` } }),
+        { ok: true, subject: "user-1", scopes: ["openid", "profile", "email"] },
+    );
+    assert.deepEqual(
+        await admitBearerRequest(unsetHosted.credentials, { headers: { authorization: `Bearer ${unknownToken}` } }),
+        { ok: true, subject: "user-1", scopes: ["custom:role"] },
+    );
+    assert.deepEqual(
+        await admitBearerRequest(unsetHosted.credentials, { headers: { authorization: `Bearer ${filesScopeToken}` } }),
+        { ok: true, subject: "user-1", scopes: ["openid", "files:read:12"] },
+    );
+
+    const unsetMalformed = await admitBearerRequest(
+        unsetHosted.credentials,
+        { headers: { authorization: `Bearer ${malformedToken}` } },
+        { domain: "acp:http", codePrefix: "acp/http" },
+    );
+    assert.equal(unsetMalformed.ok, false);
+    if (!unsetMalformed.ok) {
+        assert.equal(unsetMalformed.problem.status, 403);
+        assert.equal(unsetMalformed.problem.code, "acp/http/capability-scope-malformed");
+        assert.equal(unsetMalformed.problem.stage, "authorization");
+        assert.equal(unsetMalformed.problem.retryable, false);
+        assert.match(unsetMalformed.challenge, /error="insufficient_scope"/u);
+    }
+
+    const configuredHosted = await bootAuthModule({
+        PLURNK_AUTH_ISSUER: idp.issuer,
+        PLURNK_AUTH_CLIENT_ID: "plurnk-cli",
+        PLURNK_AUTH_SCOPES: "openid profile acp files:read files:write",
+    });
+    t.after(() => configuredHosted.close());
+
+    for (const tok of [emptyToken, identityToken, unknownToken]) {
+        const res = await admitBearerRequest(
+            configuredHosted.credentials,
+            { headers: { authorization: `Bearer ${tok}` } },
+            { domain: "acp:http", codePrefix: "acp/http" },
+        );
+        assert.equal(res.ok, false);
+        if (!res.ok) {
+            assert.equal(res.problem.status, 403);
+            assert.equal(res.problem.code, "acp/http/capability-scope-missing");
+            assert.match(res.problem.detail, /no recognized capability scope/u);
+            assert.match(res.challenge, /error="insufficient_scope", scope="acp files:read files:write"/u);
+        }
+    }
+
+    const cfgMalformed = await admitBearerRequest(
+        configuredHosted.credentials,
+        { headers: { authorization: `Bearer ${malformedToken}` } },
+    );
+    assert.equal(cfgMalformed.ok, false);
+    if (!cfgMalformed.ok) assert.equal(cfgMalformed.problem.status, 403);
+
+    const cfgInvalid = await admitBearerRequest(
+        configuredHosted.credentials,
+        { headers: { authorization: "Bearer invalid-sig" } },
+    );
+    assert.equal(cfgInvalid.ok, false);
+    if (!cfgInvalid.ok) {
+        assert.equal(cfgInvalid.problem.status, 401);
+        assert.match(cfgInvalid.challenge, /error="invalid_token"/u);
+    }
+
+    assert.deepEqual(
+        await admitBearerRequest(configuredHosted.credentials, { headers: { authorization: `Bearer ${filesScpToken}` } }),
+        { ok: true, subject: "user-1", scopes: ["openid", "files:write:12"] },
+    );
+    assert.deepEqual(
+        await admitBearerRequest(configuredHosted.credentials, { headers: { authorization: `Bearer ${acpToken}` } }),
+        { ok: true, subject: "user-1", scopes: ["openid", "acp"] },
+    );
+
+    // Simultaneous `scope` string + `scp` array merge symmetrically; empty string `scope: ""` is distinct from absent.
+    const bothClaimsToken = await idp.sign({ sub: "user-1", aud: "plurnk-cli", scope: "openid files:read:12", scp: ["files:read:12", "files:write:15"] });
+    assert.deepEqual(
+        await admitBearerRequest(configuredHosted.credentials, { headers: { authorization: `Bearer ${bothClaimsToken}` } }),
+        { ok: true, subject: "user-1", scopes: ["openid", "files:read:12", "files:write:15"] },
+    );
+    const emptyStringScopeToken = await idp.sign({ sub: "user-1", aud: "plurnk-cli", scope: "" });
+    assert.deepEqual(
+        await admitBearerRequest(unsetHosted.credentials, { headers: { authorization: `Bearer ${emptyStringScopeToken}` } }),
+        { ok: true, subject: "user-1", scopes: [] },
+    );
+    const wsEmbeddedScpToken = await idp.sign({ sub: "user-1", aud: "plurnk-cli", scp: ["openid files:read:12"] });
+    const wsEmbeddedRes = await admitBearerRequest(
+        unsetHosted.credentials,
+        { headers: { authorization: `Bearer ${wsEmbeddedScpToken}` } },
+        { domain: "acp:http", codePrefix: "acp/http" },
+    );
+    assert.equal(wsEmbeddedRes.ok, false);
+    if (!wsEmbeddedRes.ok) {
+        assert.equal(wsEmbeddedRes.problem.status, 403);
+        assert.equal(wsEmbeddedRes.problem.code, "acp/http/capability-scope-malformed");
+    }
 });

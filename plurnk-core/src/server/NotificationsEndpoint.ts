@@ -7,8 +7,10 @@ import {
     admitBearerRequest,
     admitBrowserOrigin,
     buildCorsHeaders,
+    createInsufficientScopeRefusal,
     hydrateWatchState,
     isDaemonNotificationEvent,
+    isRecord,
     isSafeInteger,
     matchesNotificationFilter,
     parseScopedRoute,
@@ -25,8 +27,14 @@ import {
 import { attachSseKeepAlive, writeHttpProblem, type ApplicationPort } from "@plurnk/plurnk-contracts/port";
 import { Knob } from "@plurnk/plurnk-meta";
 import type { DaemonModule, ModuleQuiescence } from "@plurnk/plurnk-modules";
+import ProjectRootPolicy from "../core/ProjectRootPolicy.ts";
 import { OperationFailureError } from "../core/results.ts";
-
+import {
+    evaluatePrincipalFromCredentials,
+    isPrincipalFullAuthority,
+    isPrincipalNotificationVisible,
+    type ListedWorkspaceSummary,
+} from "./PrincipalAuthorization.ts";
 interface ActiveConnection {
     readonly res: ServerResponse;
     readonly passive: boolean;
@@ -209,10 +217,30 @@ export default class NotificationsEndpoint implements DaemonModule {
             return;
         }
 
+        const capabilities = evaluatePrincipalFromCredentials(admitted.scopes, this.#seam.credentials);
+        const fullAuthority = isPrincipalFullAuthority(capabilities);
+        if (!fullAuthority && parsedRoute.sessionSegment !== undefined) {
+            const refusal = createInsufficientScopeRefusal({
+                domain: "daemon:notifications",
+                codePrefix: "daemon/notifications",
+                requiredScopes: ["acp"],
+                resourceOrigin: this.#seam.credentials.face()?.issuer(req),
+                detail: "Session-scoped notification streams require the 'acp' capability scope.",
+            });
+            writeProblem(res, refusal.problem, { "www-authenticate": refusal.challenge });
+            return;
+        }
+
+        const grantedWorkspaces: readonly ListedWorkspaceSummary[] | null = fullAuthority
+            ? null
+            : await this.#seam.listWorkspaces({ scopes: admitted.scopes });
+        const grantedWorkspaceIds = new Set(grantedWorkspaces?.map((w) => w.id) ?? []);
+
         const parsedFilter = await this.#parseFilter(
             parsedRoute.workspaceSegment,
             parsedRoute.sessionSegment,
             url.searchParams,
+            grantedWorkspaces,
         );
         if (!parsedFilter.ok) {
             writeProblem(res, parsedFilter.problem);
@@ -257,9 +285,35 @@ export default class NotificationsEndpoint implements DaemonModule {
         const buffered: DaemonNotification[] = [];
         const hydrationSourceFilter: NotificationFilter | undefined =
             parsedFilter.workspaceId === undefined ? undefined : { workspaceId: parsedFilter.workspaceId };
+        const isNotificationAllowed = (notification: DaemonNotification): boolean => {
+            if (fullAuthority) return true;
+            if (
+                notification.event === "workspace/created" &&
+                capabilities.filesAll !== "none" &&
+                notification.workspaceId !== null &&
+                isRecord(notification.data) &&
+                typeof notification.data.projectRoot === "string"
+            ) {
+                let rootPolicyMode: "unrestricted" | "confined" | "none" = "none";
+                try {
+                    rootPolicyMode = ProjectRootPolicy.mode(process.env);
+                } catch {
+                    rootPolicyMode = "none";
+                }
+                if (rootPolicyMode !== "none") {
+                    grantedWorkspaceIds.add(notification.workspaceId);
+                }
+            }
+            const visible = isPrincipalNotificationVisible(capabilities, notification, grantedWorkspaceIds);
+            if (notification.event === "workspace/deleted" && notification.workspaceId !== null) {
+                grantedWorkspaceIds.delete(notification.workspaceId);
+            }
+            return visible;
+        };
 
         const unsubscribe = this.#seam.subscribeToEvents((_workspaceId, _method, _params, notification) => {
             if (closed || res.writableEnded || res.destroyed) return;
+            if (!isNotificationAllowed(notification)) return;
             if (!streaming) {
                 buffered.push(notification);
                 return;
@@ -296,6 +350,7 @@ export default class NotificationsEndpoint implements DaemonModule {
             for (const item of buffered) {
                 if (closed || res.writableEnded || res.destroyed) break;
                 if (item.id <= liveWatermark) continue;
+                if (!isNotificationAllowed(item)) continue;
                 if (!matchesNotificationFilter(item, parsedFilter.filter)) continue;
                 liveWatermark = item.id;
                 writeEnvelope(item);
@@ -321,6 +376,7 @@ export default class NotificationsEndpoint implements DaemonModule {
             });
             if (replay.status === "ok") {
                 for (const notification of replay.events) {
+                    if (!isNotificationAllowed(notification)) continue;
                     writeEnvelope(notification);
                 }
                 flushLiveFrom(replay.latestId);
@@ -351,16 +407,34 @@ export default class NotificationsEndpoint implements DaemonModule {
         const excerptChars = NotificationsEndpoint.excerptChars();
 
         let overview;
-        try {
-            overview = await this.#seam.readSessionOverview({
-                ...(parsedFilter.workspaceId === undefined ? {} : { workspaceId: parsedFilter.workspaceId }),
-                ...(parsedFilter.sessionId === undefined ? {} : { sessionId: parsedFilter.sessionId }),
-                limit: sessionsLimit,
-                excerptChars,
-            });
-        } catch (error) {
-            if (!closed) conn.close();
-            throw error;
+        if (fullAuthority) {
+            try {
+                overview = await this.#seam.readSessionOverview({
+                    ...(parsedFilter.workspaceId === undefined ? {} : { workspaceId: parsedFilter.workspaceId }),
+                    ...(parsedFilter.sessionId === undefined ? {} : { sessionId: parsedFilter.sessionId }),
+                    limit: sessionsLimit,
+                    excerptChars,
+                });
+            } catch (error) {
+                if (!closed) conn.close();
+                throw error;
+            }
+        } else {
+            const activeGranted = (grantedWorkspaces ?? []).filter(
+                (ws) => ws.archivedAt === null && (parsedFilter.workspaceId === undefined || ws.id === parsedFilter.workspaceId),
+            );
+            overview = {
+                workspaces: activeGranted.map((ws) => ({
+                    id: ws.id,
+                    name: ws.name,
+                    projectRoot: ws.projectRoot,
+                    projectLabel: ws.projectLabel,
+                })),
+                sessions: [],
+                proposals: [],
+                interactions: [],
+                omitted: 0,
+            };
         }
 
         if (closed || res.writableEnded || res.destroyed) return;
@@ -380,6 +454,7 @@ export default class NotificationsEndpoint implements DaemonModule {
         );
         for (const item of buffered) {
             if (item.id > postSeq) continue;
+            if (!isNotificationAllowed(item)) continue;
             if (
                 parsedFilter.sessionId !== undefined &&
                 item.sessionId !== null &&
@@ -415,6 +490,7 @@ export default class NotificationsEndpoint implements DaemonModule {
         workspaceSegment: string | undefined,
         sessionSegment: string | undefined,
         params: URLSearchParams,
+        grantedWorkspaces: readonly ListedWorkspaceSummary[] | null,
     ): Promise<
         | {
               readonly ok: true;
@@ -510,20 +586,45 @@ export default class NotificationsEndpoint implements DaemonModule {
         let workspaceId: number | undefined;
         if (workspaceSegment !== undefined) {
             const rawWorkspace = workspaceSegment.trim();
-            try {
-                const env = /^[1-9]\d*$/u.test(rawWorkspace) && isSafeInteger(Number(rawWorkspace))
-                    ? await this.#seam.attachWorkspace({ workspaceId: Number(rawWorkspace) })
-                    : await this.#seam.attachWorkspace({ name: rawWorkspace });
-                workspaceId = env.workspaceId;
-            } catch (error) {
-                if (error instanceof OperationFailureError) {
-                    return { ok: false, problem: error.result.problem };
+            const isNumeric = /^[1-9]\d*$/u.test(rawWorkspace) && isSafeInteger(Number(rawWorkspace));
+            if (grantedWorkspaces !== null) {
+                const matched = isNumeric
+                    ? grantedWorkspaces.find((ws) => ws.id === Number(rawWorkspace))
+                    : grantedWorkspaces.find((ws) => ws.name === rawWorkspace);
+                if (matched === undefined) {
+                    return {
+                        ok: false,
+                        problem: notificationsProblem(
+                            "workspace-not-found",
+                            404,
+                            isNumeric
+                                ? `Workspace ${Number(rawWorkspace)} does not exist.`
+                                : `Workspace ${JSON.stringify(rawWorkspace)} does not exist.`,
+                            {
+                                ...(isNumeric ? { workspaceId: Number(rawWorkspace) } : { name: rawWorkspace }),
+                                stage: "routing",
+                                retryable: false,
+                            },
+                        ),
+                    };
                 }
-                const problem = Problems.fromError(error);
-                if (problem !== null) {
-                    return { ok: false, problem };
+                workspaceId = matched.id;
+            } else {
+                try {
+                    const env = isNumeric
+                        ? await this.#seam.attachWorkspace({ workspaceId: Number(rawWorkspace) })
+                        : await this.#seam.attachWorkspace({ name: rawWorkspace });
+                    workspaceId = env.workspaceId;
+                } catch (error) {
+                    if (error instanceof OperationFailureError) {
+                        return { ok: false, problem: error.result.problem };
+                    }
+                    const problem = Problems.fromError(error);
+                    if (problem !== null) {
+                        return { ok: false, problem };
+                    }
+                    throw error;
                 }
-                throw error;
             }
         }
 

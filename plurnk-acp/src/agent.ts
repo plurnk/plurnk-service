@@ -9,13 +9,19 @@ import {
     methods,
     type AgentApp,
 } from "@agentclientprotocol/sdk/experimental/v2/unstable";
-import { isRecord, type ProblemDetails } from "@plurnk/plurnk-contracts";
+import {
+    createInsufficientScopeRefusal,
+    evaluatePrincipalCapabilities,
+    isAllowedFilesOnlyAcpAction,
+    isRecord,
+    type ProblemDetails,
+} from "@plurnk/plurnk-contracts";
 import { registerConfigAndCancelHandlers } from "./agent/config-and-cancel.ts";
 import type { AgentPeerRuntime, ConnectionAgentContext } from "./agent/context.ts";
 import { registerSessionPromptHandler } from "./agent/prompt.ts";
 import { registerSessionLifecycleHandlers } from "./agent/session-lifecycle.ts";
 import { applyWorkspaceRenamed, broadcastWorkspaceCommandsUpdate } from "./events.ts";
-import { buildAuthStatus, type AcpPeer } from "./sessions.ts";
+import { buildAuthStatus, toRequestError, type AcpPeer } from "./sessions.ts";
 
 export type { ConnectionAgentContext };
 
@@ -25,6 +31,7 @@ export const createConnectionAgent = (
         readonly subject?: string | null;
         readonly handle?: string;
         readonly name?: string;
+        readonly scopes?: readonly string[];
         readonly canDelegateActor?: boolean;
         readonly closeTransport?: () => void;
         readonly onRpcRequest?: <T>(method: string, params: unknown, run: () => Promise<T>) => Promise<T>;
@@ -35,8 +42,13 @@ export const createConnectionAgent = (
     const notifyAuthStatusChanged = (): void => {
         const status = buildAuthStatus(seam);
         const json = JSON.stringify(status);
+        const scopesSupported = seam.credentials.face()?.scopesSupported;
         for (const p of peers) {
             if (p.client === null || p.lastAuthStatusJson === json) continue;
+            const peerEval = evaluatePrincipalCapabilities(p.scopes, { scopesSupported });
+            if (!peerEval.ok || (!peerEval.capabilities.acp && !peerEval.capabilities.fullAuthority)) {
+                continue;
+            }
             p.lastAuthStatusJson = json;
             void p.client.notify(methods.client.auth.statusUpdate, status).catch(() => undefined);
         }
@@ -66,6 +78,7 @@ export const createConnectionAgent = (
         subject: connInfo.subject ?? null,
         ...(connInfo.handle !== undefined ? { handle: connInfo.handle } : {}),
         ...(connInfo.name !== undefined ? { name: connInfo.name } : {}),
+        ...(connInfo.scopes !== undefined ? { scopes: connInfo.scopes } : {}),
         canDelegateActor: connInfo.canDelegateActor === true,
         sessions: new Map(),
         client: null,
@@ -112,7 +125,7 @@ export const createConnectionAgent = (
     const mcpBridge = new McpOverAcpHttpBridge(mcpCaller);
 
     const app = agent({ name: "@plurnk/plurnk-service" });
-    if (connInfo.onRpcRequest !== undefined) {
+    {
         const origOnRequest: (...a: unknown[]) => unknown = app.onRequest.bind(app);
         const wrapRpc = connInfo.onRpcRequest;
         const wrappedOnRequest = (...args: unknown[]): AgentApp => {
@@ -121,19 +134,63 @@ export const createConnectionAgent = (
             if (typeof rawHandler !== "function") {
                 throw new TypeError(`Invalid ACP request handler for '${method}'.`);
             }
-            const wrappedHandler = (ctx: unknown): Promise<unknown> =>
-                wrapRpc(
-                    method,
-                    isRecord(ctx) ? ctx.params : undefined,
-                    () => Promise.resolve(Reflect.apply(rawHandler, undefined, [ctx])),
-                );
+            const wrappedHandler = async (ctx: unknown): Promise<unknown> => {
+                const params = isRecord(ctx) ? ctx.params : undefined;
+                if (method !== methods.agent.initialize) {
+                    const activeScopes = host.requestScopes ? host.requestScopes(peer.scopes) : peer.scopes;
+                    const evaluated = evaluatePrincipalCapabilities(activeScopes, {
+                        scopesSupported: seam.credentials.face()?.scopesSupported,
+                    });
+                    if (!evaluated.ok) {
+                        throw toRequestError({
+                            problem: createInsufficientScopeRefusal({
+                                domain: "acp",
+                                codePrefix: "acp",
+                                requiredScopes: evaluated.requiredScopes,
+                            }).problem,
+                        });
+                    }
+                    if (!evaluated.capabilities.acp && !evaluated.capabilities.fullAuthority) {
+                        if (method === "_plurnk/action") {
+                            const kind = isRecord(params) && typeof params.kind === "string" ? params.kind : "";
+                            if (!isAllowedFilesOnlyAcpAction(kind)) {
+                                throw toRequestError({
+                                    problem: createInsufficientScopeRefusal({
+                                        domain: "acp",
+                                        codePrefix: "acp",
+                                        requiredScopes: ["acp"],
+                                    }).problem,
+                                });
+                            }
+                        } else {
+                            throw toRequestError({
+                                problem: createInsufficientScopeRefusal({
+                                    domain: "acp",
+                                    codePrefix: "acp",
+                                    requiredScopes: ["acp"],
+                                }).problem,
+                            });
+                        }
+                    }
+                }
+                const invoke = () => Promise.resolve(Reflect.apply(rawHandler, undefined, [ctx]));
+                return wrapRpc !== undefined ? wrapRpc(method, params, invoke) : invoke();
+            };
             origOnRequest(...args.slice(0, -1), wrappedHandler);
             return app;
         };
         Reflect.set(app, "onRequest", wrappedOnRequest);
     }
-
-    app.onNotification(methods.agent.mcp.message, mcpCaller.handleNotification);
+    app.onNotification(methods.agent.mcp.message, (ctx) => {
+        const activeScopes = host.requestScopes ? host.requestScopes(peer.scopes) : peer.scopes;
+        const evaluated = evaluatePrincipalCapabilities(activeScopes, {
+            scopesSupported: seam.credentials.face()?.scopesSupported,
+        });
+        if (!evaluated.ok || (!evaluated.capabilities.acp && !evaluated.capabilities.fullAuthority)) {
+            return;
+        }
+        return mcpCaller.handleNotification(ctx);
+    });
 
     app.onConnect((conn) => {
         peer.client = conn.client;
