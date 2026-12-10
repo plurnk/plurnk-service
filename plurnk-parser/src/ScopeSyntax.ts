@@ -16,6 +16,14 @@ const isDigit = (c: string | undefined): boolean => c !== undefined && c >= "0" 
 const stripBoundaryCommas = (s: string): string =>
     s.replace(/^,+|,+$/gu, "").trim();
 
+// {§parse-recovery} (#1723): model-tier JSON closing-brace transposition inside range strings (`"200,250}"`).
+const stripTrailingModelBraces = (raw: string, modelTier: boolean): string => {
+    if (!modelTier) return raw;
+    const trimmed = raw.trim();
+    if (trimmed.includes("{") || !/\}+$/u.test(trimmed)) return raw;
+    return trimmed.replace(/\}+$/u, "").trim();
+};
+
 const wrapScope = (raw: string): string => {
     const trimmed = raw.trim();
     const pythonTailSlice = /^\[?\s*(-[1-9][0-9]*)\s*:\s*\]?$/u.exec(trimmed);
@@ -70,8 +78,9 @@ const unwrapScope = (text: string): string =>
 // Scans range coordinates into ordered numeric components. Separators are `,`
 // (with an optional space) or `-`; a `-` immediately starting a component is its
 // sign, not a separator. The operation owner assigns roles. {§matcher-prefix-claims}
-export const parseLineMarker = (raw: string, position: Position = { line: 0, column: 0 }): LineMarker => {
-    const text = wrapScope(raw);
+export const parseLineMarker = (raw: string, position: Position = { line: 0, column: 0 }, modelTier = false): LineMarker => {
+    const candidate = stripTrailingModelBraces(raw, modelTier);
+    const text = wrapScope(candidate);
     if (!VALID_NUMERIC_SCOPE.test(text)) {
         throw new PlurnkParseError(position.line, position.column, "visitor",
             `Invalid range ${JSON.stringify(raw)}.`, "error", scopeRecovery(raw));
@@ -103,8 +112,9 @@ export const parseLineMarker = (raw: string, position: Position = { line: 0, col
 };
 
 // {§matcher-prefix-claims}: normalize authored numeric ranges before anchors resolve.
-export const parseRangeMarker = (raw: string, position: Position = { line: 0, column: 0 }): LineMarker => {
-    const text = wrapScope(raw);
+export const parseRangeMarker = (raw: string, position: Position = { line: 0, column: 0 }, modelTier = false): LineMarker => {
+    const candidate = stripTrailingModelBraces(raw, modelTier);
+    const text = wrapScope(candidate);
     const inner = unwrapScope(text);
     const relative = VALID_RELATIVE_SCOPE.exec(text);
     if (relative === null && (text.includes("+") || !VALID_NUMERIC_SCOPE.test(text))) {
@@ -149,10 +159,11 @@ export const parseRangeMarker = (raw: string, position: Position = { line: 0, co
     return { marks: [start, last] };
 };
 
-export const parseTextLineMarker = (raw: string, position: Position = { line: 0, column: 0 }): TextLineMarker => {
-    let marker = wrapScope(raw);
-    if (!VALID_TEXT_SCOPE.test(marker) && /(?:<@[0-9A-Za-z]{5}(?:[+-][0-9]+)?>?|@[0-9A-Za-z]{5}(?:[+-][0-9]+)?>)/u.test(raw)) {
-        const stripped = raw.trim().replace(/(?:[1-9][0-9]*)?<?(@[0-9A-Za-z]{5}(?:[+-][0-9]+)?)>?/gu, "$1");
+export const parseTextLineMarker = (raw: string, position: Position = { line: 0, column: 0 }, modelTier = false): TextLineMarker => {
+    const candidate = stripTrailingModelBraces(raw, modelTier);
+    let marker = wrapScope(candidate);
+    if (!VALID_TEXT_SCOPE.test(marker) && /(?:<@[0-9A-Za-z]{5}(?:[+-][0-9]+)?>?|@[0-9A-Za-z]{5}(?:[+-][0-9]+)?>)/u.test(candidate)) {
+        const stripped = candidate.trim().replace(/(?:[1-9][0-9]*)?<?(@[0-9A-Za-z]{5}(?:[+-][0-9]+)?)>?/gu, "$1");
         marker = wrapScope(stripped);
     }
     if (!VALID_TEXT_SCOPE.test(marker)) {

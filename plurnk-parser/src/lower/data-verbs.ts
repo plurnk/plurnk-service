@@ -85,7 +85,7 @@ export const buildReadOrFind = (
             op: "read",
             aside,
             target,
-            lineMarker: toTextLineMarker(second?.range ?? second?.lines ?? second?.line ?? second?.scope, pos),
+            lineMarker: toTextLineMarker(second?.range ?? second?.lines ?? second?.line ?? second?.scope, pos, tier === "model"),
             matcher,
             headers,
             body: null,
@@ -94,7 +94,7 @@ export const buildReadOrFind = (
             op: "find",
             aside,
             target,
-            lineMarker: toLineMarker(second?.range ?? second?.lines ?? second?.line ?? second?.scope ?? second?.limit, pos, true),
+            lineMarker: toLineMarker(second?.range ?? second?.lines ?? second?.line ?? second?.scope ?? second?.limit, pos, true, tier === "model"),
             matcher,
             headers,
             body: null,
@@ -135,7 +135,7 @@ export const buildReadOrFind = (
                             op: "read",
                             aside,
                             target,
-                            lineMarker: toTextLineMarker(first.range ?? first.lines ?? first.line ?? first.scope, pos),
+                            lineMarker: toTextLineMarker(first.range ?? first.lines ?? first.line ?? first.scope, pos, tier === "model"),
                             matcher,
                             headers,
                             body: null,
@@ -144,7 +144,7 @@ export const buildReadOrFind = (
                             op: "find",
                             aside,
                             target,
-                            lineMarker: toLineMarker(first.range ?? first.lines ?? first.line ?? first.scope ?? first.limit, pos, true),
+                            lineMarker: toLineMarker(first.range ?? first.lines ?? first.line ?? first.scope ?? first.limit, pos, true, tier === "model"),
                             matcher,
                             headers,
                             body: null,
@@ -176,7 +176,7 @@ export const buildReadOrFind = (
             op: "read",
             aside,
             target,
-            lineMarker: toTextLineMarker(first.range ?? first.lines ?? first.line ?? first.scope ?? first.region, pos),
+            lineMarker: toTextLineMarker(first.range ?? first.lines ?? first.line ?? first.scope ?? first.region, pos, tier === "model"),
             matcher,
             headers,
             body: null,
@@ -185,7 +185,7 @@ export const buildReadOrFind = (
             op: "find",
             aside,
             target,
-            lineMarker: toLineMarker(first.range ?? first.lines ?? first.line ?? first.scope ?? first.region ?? first.limit, pos, true),
+            lineMarker: toLineMarker(first.range ?? first.lines ?? first.line ?? first.scope ?? first.region ?? first.limit, pos, true, tier === "model"),
             matcher,
             headers,
             body: null,
@@ -251,7 +251,7 @@ export const buildEdit = (
                     throw new PlurnkParseError(pos.line, pos.column, "visitor", "Each entry in `edits` must be an object.", "error", recovery);
                 }
                 ctx.checkKeys(item, EDIT_ITEM_KEYS, "plurnk.edit.edits", recovery, pos);
-                const itemLineMarker = toTextLineMarker(item.range ?? item.lines ?? item.line ?? item.scope ?? first.range ?? first.lines ?? first.line ?? first.scope, pos);
+                const itemLineMarker = toTextLineMarker(item.range ?? item.lines ?? item.line ?? item.scope ?? first.range ?? first.lines ?? first.line ?? first.scope, pos, tier === "model");
                 const rawItemOld = item.oldText ?? item.old_string ?? item.old_text ?? item.old ?? item.find ?? item.original;
                 const itemMatcher = typeof rawItemOld === "string"
                     ? oldTextToMatcher(rawItemOld, pos)
@@ -275,7 +275,7 @@ export const buildEdit = (
         return statements;
     }
 
-    const explicitLineMarker = toTextLineMarker(first.range ?? first.lines ?? first.line ?? first.scope, pos);
+    const explicitLineMarker = toTextLineMarker(first.range ?? first.lines ?? first.line ?? first.scope, pos, tier === "model");
     const rawOld = first.oldText ?? first.old_string ?? first.old_text ?? first.old ?? first.find ?? first.original;
     const matcher = typeof rawOld === "string"
         ? oldTextToMatcher(rawOld, pos)
@@ -330,13 +330,13 @@ export const buildTransfer = (
     const destBase = parseSelectionInput(rawTo, op, "to", pos, tier === "model");
     const source: ResourceSelection = {
         target: sourceBase.target,
-        lineMarker: sourceBase.lineMarker ?? toTextLineMarker(first.range ?? first.lines ?? first.line ?? first.scope ?? first.sourceRange ?? first.fromRange, pos),
+        lineMarker: sourceBase.lineMarker ?? toTextLineMarker(first.range ?? first.lines ?? first.line ?? first.scope ?? first.sourceRange ?? first.fromRange, pos, tier === "model"),
         matcher: sourceBase.matcher ?? ctx.resolveMatcher(first.pattern ?? first.matcher ?? first.sourcePattern ?? first.fromPattern, op, pos),
         headers: sourceBase.headers ?? toHeaders(first.headers ?? first.sourceHeaders ?? first.fromHeaders, pos),
     };
     const destination: ResourceSelection = {
         target: destBase.target,
-        lineMarker: destBase.lineMarker ?? toTextLineMarker(first.toRange ?? first.destinationRange ?? first.destRange, pos),
+        lineMarker: destBase.lineMarker ?? toTextLineMarker(first.toRange ?? first.destinationRange ?? first.destRange, pos, tier === "model"),
         matcher: destBase.matcher ?? ctx.resolveMatcher(first.toPattern ?? first.destinationPattern, op, pos),
         headers: destBase.headers ?? toHeaders(first.toHeaders ?? first.destinationHeaders, pos),
     };
@@ -378,7 +378,7 @@ export const buildKill = (ctx: LoweringContext, args: readonly unknown[]): KillS
         if (parsed === null) {
             throw new PlurnkParseError(pos.line, pos.column, "parser", "kill requires a target.", "error", recovery);
         }
-        const lineMarker = toTextLineMarker(second?.range ?? second?.lines ?? second?.line ?? second?.scope, pos);
+        const lineMarker = toTextLineMarker(second?.range ?? second?.lines ?? second?.line ?? second?.scope, pos, tier === "model");
         const matcher = ctx.resolveMatcher(second?.pattern ?? second?.matcher, "kill", pos);
         const remote = toRemote(second?.remote, pos);
         const headers = toHeaders(second?.headers, pos);
@@ -419,7 +419,7 @@ export const buildKill = (ctx: LoweringContext, args: readonly unknown[]): KillS
             && /^(?:workspace|file|log|session|skill|mcp|ops|reasoning|message):\/\//u.test(patternCandidate.trim());
         const rawPaths = patternAsPath ? patternCandidate.trim() : baseRawPaths;
         const aside = ctx.resolveAside(first);
-        const lineMarker = toTextLineMarker(first.range ?? first.lines ?? first.line ?? first.scope, pos);
+        const lineMarker = toTextLineMarker(first.range ?? first.lines ?? first.line ?? first.scope, pos, tier === "model");
         const matcher = patternAsPath ? null : ctx.resolveMatcher(patternCandidate, "kill", pos);
         const remote = toRemote(first.remote, pos);
         const headers = toHeaders(first.headers, pos);
