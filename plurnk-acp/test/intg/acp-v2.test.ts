@@ -32,6 +32,7 @@ const AGENT_METHOD_POSTURE = {
     session_list: "supported",
     session_delete: "supported",
     session_fork: "supported",
+    session_rewind: "unadvertised", // tracked in #1728
     session_archive: "supported",
     session_unarchive: "supported",
     session_options: "supported",
@@ -85,6 +86,7 @@ const SESSION_UPDATE_POSTURE = {
     isSessionMessageChunk: "message-upserted",
     isPromptSuggestionsUpdate: "no-unasked-inference",
     isCursorUpdate: "coordinate-addressed",
+    isSessionRewound: "unadvertised", // tracked in #1728
     isCustom: "unused",
 } as const satisfies Record<keyof typeof SessionUpdate, string>;
 

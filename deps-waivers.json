@@ -1,20 +1,5 @@
 {
     "waivers": {
-        "@modelcontextprotocol/client": {
-            "reason": "owner-blessed temporary waiver: @modelcontextprotocol/{client,server}@2.5.0 depend on unpublished @modelcontextprotocol/core@2.5.0 (E404); stay on 2.4.0 until upstream settles 2.5.0",
-            "issue": "https://repo.possumtech.com/plurnk/plurnk-service/issues/1707",
-            "lane": "mcp"
-        },
-        "@modelcontextprotocol/core": {
-            "reason": "owner-blessed temporary waiver: paired with @modelcontextprotocol/{client,server}@2.5.0 temporary waiver while upstream settles 2.5.0",
-            "issue": "https://repo.possumtech.com/plurnk/plurnk-service/issues/1707",
-            "lane": "mcp"
-        },
-        "@modelcontextprotocol/server": {
-            "reason": "owner-blessed temporary waiver: @modelcontextprotocol/{client,server}@2.5.0 depend on unpublished @modelcontextprotocol/core@2.5.0 (E404); stay on 2.4.0 until upstream settles 2.5.0",
-            "issue": "https://repo.possumtech.com/plurnk/plurnk-service/issues/1707",
-            "lane": "mcp"
-        },
         "@modelcontextprotocol/conformance": {
             "reason": "npm's stable latest tag is the legacy 0.1 line; 0.2.0-alpha.12 is the exact current 2026-07-28 conformance referee",
             "issue": "https://repo.possumtech.com/plurnk/plurnk-service/issues/253",
@@ -28,7 +13,10 @@
     },
     "ownerVeto": [
         "@agentclientprotocol/sdk",
-        "@earendil-works/pi-ai"
+        "@earendil-works/pi-ai",
+        "@modelcontextprotocol/client",
+        "@modelcontextprotocol/core",
+        "@modelcontextprotocol/server"
     ],
     "watchedFamilies": [
         "@agentclientprotocol/",
@@ -42,9 +30,9 @@
                 "plurnk-acp"
             ],
             "requirement": "caret",
-            "resolved": "2.13.2",
-            "verifiedLatest": "2.13.2",
-            "verifiedAt": "2026-12-08",
+            "resolved": "2.15.0",
+            "verifiedLatest": "2.15.0",
+            "verifiedAt": "2026-12-12",
             "budgetDays": 14,
             "why": "ACP v2 draft; wire protocol and TypeScript SDK surface may change in any release"
         },
@@ -54,9 +42,9 @@
                 "plurnk-providers"
             ],
             "requirement": "exact",
-            "resolved": "1.9.0",
-            "verifiedLatest": "1.9.0",
-            "verifiedAt": "2026-12-10",
+            "resolved": "1.10.0",
+            "verifiedLatest": "1.10.0",
+            "verifiedAt": "2026-12-12",
             "budgetDays": 14,
             "why": "rapid-cadence multi-provider LLM substrate with no shipped changelog; pinned exact across plurnk-providers"
         },
@@ -66,9 +54,9 @@
                 "plurnk-mcp"
             ],
             "requirement": "exact",
-            "resolved": "2.4.0",
-            "verifiedLatest": "2.4.0",
-            "verifiedAt": "2026-12-07",
+            "resolved": "2.5.0",
+            "verifiedLatest": "2.5.0",
+            "verifiedAt": "2026-12-12",
             "budgetDays": 14,
             "why": "MCP v2 client SDK; pinned exact across the monorepo"
         },
@@ -78,9 +66,9 @@
                 "plurnk-mcp"
             ],
             "requirement": "exact",
-            "resolved": "2.4.0",
-            "verifiedLatest": "2.4.0",
-            "verifiedAt": "2026-12-07",
+            "resolved": "2.5.0",
+            "verifiedLatest": "2.5.0",
+            "verifiedAt": "2026-12-12",
             "budgetDays": 14,
             "why": "MCP v2 core protocol types and transport primitives; pinned exact across the monorepo"
         },
@@ -91,9 +79,9 @@
                 "plurnk-mcp"
             ],
             "requirement": "exact",
-            "resolved": "2.4.0",
-            "verifiedLatest": "2.4.0",
-            "verifiedAt": "2026-12-07",
+            "resolved": "2.5.0",
+            "verifiedLatest": "2.5.0",
+            "verifiedAt": "2026-12-12",
             "budgetDays": 14,
             "why": "MCP v2 server SDK; pinned exact across plurnk-core and plurnk-mcp"
         },
@@ -106,7 +94,7 @@
             "resolved": "0.2.0-alpha.12",
             "verifiedLatest": "0.2.0-alpha.12",
             "trackPrefix": "0.2.",
-            "verifiedAt": "2026-12-07",
+            "verifiedAt": "2026-12-12",
             "budgetDays": 14,
             "why": "MCP v2 conformance referee; npm latest dist-tag points to legacy 0.1.x so 0.2.x is tracked explicitly"
         }

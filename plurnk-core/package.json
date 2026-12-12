@@ -106,7 +106,7 @@
         "@possumtech/sqlrite": "^7.0.0",
         "diff": "^9.0.0",
         "glob": "^15.0.3",
-        "minimatch": "^11.0.12"
+        "minimatch": "^11.0.13"
     },
     "optionalDependencies": {
         "@plurnk/plurnk-execs-common": "3.0.10",
@@ -151,7 +151,7 @@
         "@plurnk/plurnk-web": "^6.4.0"
     },
     "devDependencies": {
-        "@modelcontextprotocol/server": "2.4.0",
+        "@modelcontextprotocol/server": "2.5.0",
         "@opentelemetry/sdk-trace": "^3.1.2",
         "marked": "^18.4.1",
         "zod": "^4.6.7"
