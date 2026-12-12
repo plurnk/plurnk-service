@@ -39,6 +39,7 @@ const isSubscribableMcpResourceUri = (uri: string): boolean => {
         return true;
     }
     if (uri.startsWith("workspace:///") && uri.length > "workspace:///".length) return true;
+    if (uri.startsWith("skill://") && uri.length > "skill://".length) return true;
     if (/^mcp:\/\/\/plurnk\/[^/]+\.json$/u.test(uri)) return true;
     if (/^log:\/\/\/\d+\/\d+\/\d+\/[^/]+$/u.test(uri)) return true;
     return false;

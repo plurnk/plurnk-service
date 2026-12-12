@@ -28,7 +28,7 @@ npm test
 | `npm run build` | Build every publishable workspace from a clean `dist`. |
 | `npm test` | One build of the platform, then the deterministic lint, unit and integration gate, cross-repo client conformance when `../plurnk` (or `PLURNK_CLIENT_CHECKOUT`) is present (unconditional on canonical `main` pushes), and offline `deps:check` (plus live `deps:drift` on canonical `main` pushes). |
 | `npm run deps:check` | Hermetic offline check of watched dependency age budgets, `deps-waivers.json` rules, and manifest/lockfile invariants. |
-| `npm run deps:drift` | Live npm registry and upstream git release freshness gate ({§release-candidate-graph}). |
+| `npm run deps:drift` | Live npm registry and upstream git release freshness gate ({§release-candidate-graph}). `ownerVeto` protocol SDK updates (`@agentclientprotocol/sdk`, `@modelcontextprotocol/*`) require diffing new protocol surfaces and adopting or filing concrete Forge issues rather than bumping versions passively. |
 | `npm run test:<tier>` | Run one canonical `lint`, `unit`, or `intg` tier. |
 | `npm run test:live` | Real-model live smoke and digest witness; the full `live` and `demo` corpora live in `plurnk-bench/tiers/`. |
 | `npm run changelog` | Print the notes pending since the last release tag. `CHANGELOG.md` is generated from tags (`-- --write`) and gated by `--check`, never edited by hand. |
@@ -90,7 +90,7 @@ line of at most 100 characters citing its issue as `(#N)`, with no body or trail
 | Real-model tier outcome | `~/benchmarks/tier-<live\|demo>-<stamp>/census.md`: one row per specimen with its verdict, skip reason, evidence directories and cost, and the aliases that would satisfy each unmet requirement ({§test-artifact-retention}). |
 | Runtime state/telemetry | [`plurnk-core/README.md`](./plurnk-core/README.md) for database, digest, and OpenTelemetry surfaces. |
 | Candidate/model forensics | `candidate` prints its retained artifact directory; `npm run share -- <plurnk.db> [folder]` writes any database's digest from a consistent copy ([`plurnk-core/SPEC.md`](./plurnk-core/SPEC.md) {§share}). |
-| Published type resolution | `npm run packages:types` (or `-- --only plurnk-contracts`): pinned ATTW 0.18.5 checks actual packed packages, invoking their normal prepack builds; also runs beside publint in `release:gate` ({§packed-projection}). |
+| Published type resolution | `npm run packages:types` (or `-- --only plurnk-contracts`): pinned ATTW 0.18.6 checks actual packed packages, invoking their normal prepack builds; also runs beside publint in `release:gate` ({§packed-projection}). |
 
 The type-resolution audit uses ATTW's `esm-only` profile and leaves its findings
 visible. The checker is an exact-pinned root

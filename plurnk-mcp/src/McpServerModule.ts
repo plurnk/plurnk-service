@@ -38,6 +38,7 @@ import {
 import type { LegacyMcpSession } from "./server/ResourceSurface.ts";
 import { resolveMcpRouteTarget } from "./server/RouteTarget.ts";
 import type * as ServerRuntimeModule from "./server/ServerRuntime.ts";
+import type { CatalogSkillCache } from "./server/SkillCatalog.ts";
 import type { CatalogToolCache } from "./server/ToolCatalog.ts";
 import { StreamCompletionTracker, executeMcpToolCall } from "./server/ToolDispatch.ts";
 
@@ -45,6 +46,7 @@ interface LoadedServerRuntime {
     readonly module: typeof ServerRuntimeModule;
     readonly mcpHandler: McpHttpHandler;
     readonly catalogTools: CatalogToolCache;
+    readonly catalogSkills: CatalogSkillCache;
 }
 
 export interface McpServerModuleOptions {
@@ -85,8 +87,9 @@ export default class McpServerModule implements DaemonModule<never> {
         if (this.#runtimePromise === null) {
             const pending = import("./server/ServerRuntime.ts").then((mod): LoadedServerRuntime => {
                 const catalogTools = new mod.CatalogToolCache();
+                const catalogSkills = new mod.CatalogSkillCache();
                 const mcpHandler = mod.createMcpHandler((ctx) => this.#buildServer(ctx.era), { bus: this.#eventBus });
-                const loaded: LoadedServerRuntime = { module: mod, mcpHandler, catalogTools };
+                const loaded: LoadedServerRuntime = { module: mod, mcpHandler, catalogTools, catalogSkills };
                 this.#runtime = loaded;
                 return loaded;
             }).catch((error: unknown) => {
@@ -127,6 +130,7 @@ export default class McpServerModule implements DaemonModule<never> {
     stop(): void {
         this.#stopped = true;
         this.#runtime?.catalogTools.clear();
+        this.#runtime?.catalogSkills.clear();
     }
 
     async close(): Promise<void> {
@@ -142,6 +146,7 @@ export default class McpServerModule implements DaemonModule<never> {
         this.#runtime = null;
         this.#runtimePromise = null;
         runtime?.catalogTools.clear();
+        runtime?.catalogSkills.clear();
         const closingSessions = [...this.#legacySessions.values()];
         this.#legacySessions.clear();
         await Promise.allSettled(closingSessions.map((session) => session.close()));
@@ -188,6 +193,9 @@ export default class McpServerModule implements DaemonModule<never> {
                 const scope: PublishScope = { workspaceId: resolvedWorkspaceId, sessionId };
                 if (family === "mcp" || family === "skills") {
                     runtime.catalogTools.invalidate(resolvedWorkspaceId, sessionId);
+                    if (family === "skills") {
+                        runtime.catalogSkills.invalidate(resolvedWorkspaceId);
+                    }
                     this.#eventBus.publishScoped({ kind: "tools_list_changed" }, scope);
                     this.#eventBus.publishScoped({ kind: "resource_updated", uri: "mcp:///plurnk.md" }, scope);
                     this.#eventBus.publishScoped({ kind: "resource_updated", uri: "mcp:///plurnk.json" }, scope);
@@ -624,6 +632,7 @@ export default class McpServerModule implements DaemonModule<never> {
             },
         );
         await this.#syncTools(runtime, server, target, fallbackClaims, legacySession?.registeredTools);
+        runtime.catalogSkills.attachServerSkills({ seam: this.#seam, server, target });
         runtime.module.registerMcpResources({ server, seam: this.#seam, target, era, legacySession });
         return server;
     }

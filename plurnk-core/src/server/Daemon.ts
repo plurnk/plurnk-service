@@ -2,6 +2,7 @@
 // the transport-free module seam ({§rpc}).
 
 import { dirname, resolve } from "node:path";
+import { errnoCode } from "@plurnk/plurnk-contracts";
 import type {
     ApplicationDaemonPolicy,
     ApplicationEventHandler,
@@ -256,6 +257,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
     readonly #functionality: Functionality; // {§functionality-coordinator}
     #retention: Retention | null = null; // {§content-store}
     #personaReader: ((workspaceId: number) => Promise<readonly ApplicationPersonaProjection[]>) | null = null;
+    #skillTreeSource: ResourceTreeSource | null = null;
     readonly #providerMetadataContributors: ProviderMetadataContributor[] = [];
     readonly #members: MembersFunctionality; // {§tools-resource-materialization}
     readonly #notifications = new NotificationHub();
@@ -1332,6 +1334,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
     }
 
     registerResourceTreeScheme(name: string, source: ResourceTreeSource): Promise<void> {
+        if (name === "skill") this.#skillTreeSource = source;
         return this.registerScheme(name, new ResourceTreeScheme(name, source));
     }
 
@@ -1636,6 +1639,61 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
 
     async findEntries(...args: Parameters<ClientReads["findEntries"]>): ReturnType<ClientReads["findEntries"]> {
         return this.#reads.findEntries(...args);
+    }
+
+    async readSkillTrees(args: {
+        readonly workspaceId: number;
+    }): Promise<ReadonlyArray<{ readonly alias: string; readonly paths: readonly string[] }>> {
+        const workspaceId = ClientInput.assertId("skills.trees", "workspaceId", args.workspaceId);
+        const source = this.#skillTreeSource;
+        if (source === null) return [];
+        const release = await this.#residency.acquire(workspaceId);
+        try {
+            await this.#residency.reconcile(workspaceId);
+            const trees = source.trees(workspaceId);
+            const sorted = [...trees.entries()].toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+            const out: Array<{ readonly alias: string; readonly paths: readonly string[] }> = [];
+            for (const [alias, tree] of sorted) {
+                const paths = await tree.list();
+                out.push({ alias, paths });
+            }
+            return out;
+        } finally {
+            release();
+        }
+    }
+
+    async readSkillFileBytes(args: {
+        readonly workspaceId: number;
+        readonly alias: string;
+        readonly path: string;
+    }): Promise<Uint8Array | null> {
+        const workspaceId = ClientInput.assertId("skills.read", "workspaceId", args.workspaceId);
+        const source = this.#skillTreeSource;
+        if (source === null || args.alias.length === 0) return null;
+        const relPath = args.path.replace(/^\/+/u, "");
+        if (relPath.length === 0 || relPath.split("/").some((seg) => seg === "." || seg === "..")) {
+            return null;
+        }
+        const release = await this.#residency.acquire(workspaceId);
+        try {
+            await this.#residency.reconcile(workspaceId);
+            const tree = source.trees(workspaceId).get(args.alias);
+            if (tree === undefined) return null;
+            const byteSource = tree.resource(relPath);
+            const size = await byteSource.size();
+            if (size === null) return null;
+            if (size === 0) return new Uint8Array(0);
+            return await byteSource.read(1, size);
+        } catch (cause) {
+            if (errnoCode(cause) === "ENOENT") return null;
+            if (source.refusal?.(cause, { authority: args.alias, pathname: `/${relPath}` }) != null) {
+                return null;
+            }
+            throw cause;
+        } finally {
+            release();
+        }
     }
 
     async readStreams(...args: Parameters<ClientReads["readStreams"]>): ReturnType<ClientReads["readStreams"]> {

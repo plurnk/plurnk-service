@@ -11,6 +11,11 @@ import {
     StreamableHTTPClientTransport,
 } from "@modelcontextprotocol/client";
 import {
+    DIRECTORY_MIME_TYPE,
+    SKILLS_EXTENSION_ID,
+    SkillsClient,
+} from "@modelcontextprotocol/client/ext/skills";
+import {
     Problems,
     Validator,
     type CredentialAuthority,
@@ -61,6 +66,7 @@ interface FakeHarnessOptions {
     readonly allowOrigin?: string;
     readonly openStreams?: ReadonlyArray<{ readonly target: string; readonly channels: ReadonlyArray<{ readonly name: string; readonly state: "active" | "completed" | "errored" }> }>;
     readonly logRows?: ReadonlyArray<Record<string, unknown>>;
+    readonly skillsByWorkspace?: Readonly<Record<number, Readonly<Record<string, Readonly<Record<string, string | Uint8Array>>>>>>;
 }
 
 const createHarness = async (t: TestContext, options: FakeHarnessOptions = {}) => {
@@ -88,6 +94,27 @@ const createHarness = async (t: TestContext, options: FakeHarnessOptions = {}) =
     const cancelledLoops: Array<{ workspaceId: number; loopId: number; reason: string }> = [];
     const dispatched: Array<Parameters<ApplicationPort["dispatchClientAction"]>[0]> = [];
     let routeHandler: HttpRouteHandler | null = null;
+    const workspaceSkills = new Map<number, Map<string, Map<string, Uint8Array>>>();
+    const putWorkspaceSkills = (
+        workspaceId: number,
+        skillsRecord: Readonly<Record<string, Readonly<Record<string, string | Uint8Array>>>>,
+    ): void => {
+        const aliasMap = new Map<string, Map<string, Uint8Array>>();
+        for (const [alias, files] of Object.entries(skillsRecord)) {
+            const fileMap = new Map<string, Uint8Array>();
+            for (const [relPath, content] of Object.entries(files)) {
+                fileMap.set(
+                    relPath.replace(/^\/+/u, ""),
+                    typeof content === "string" ? new TextEncoder().encode(content) : content,
+                );
+            }
+            aliasMap.set(alias, fileMap);
+        }
+        workspaceSkills.set(workspaceId, aliasMap);
+    };
+    for (const [wsIdStr, skillsRecord] of Object.entries(options.skillsByWorkspace ?? {})) {
+        putWorkspaceSkills(Number(wsIdStr), skillsRecord);
+    }
 
     let catalogJson = JSON.stringify({
         tools: options.catalogTools ?? [
@@ -421,6 +448,27 @@ const createHarness = async (t: TestContext, options: FakeHarnessOptions = {}) =
         readInbox: async () => [],
         pendingProposals: async () => [],
         pendingClientInteractions: async () => [],
+        readSkillTrees: async ({ workspaceId }: { workspaceId: number }) => {
+            const aliasMap = workspaceSkills.get(workspaceId);
+            if (aliasMap === undefined) return [];
+            return [...aliasMap.entries()]
+                .toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+                .map(([alias, files]) => ({
+                    alias,
+                    paths: [...files.keys()].toSorted(),
+                }));
+        },
+        readSkillFileBytes: async ({
+            workspaceId,
+            alias,
+            path: relPath,
+        }: {
+            workspaceId: number;
+            alias: string;
+            path: string;
+        }) => {
+            return workspaceSkills.get(workspaceId)?.get(alias)?.get(relPath.replace(/^\/+/u, "")) ?? null;
+        },
     } as unknown as ApplicationPort;
 
     const mod = McpServerModule.create(
@@ -467,6 +515,13 @@ const createHarness = async (t: TestContext, options: FakeHarnessOptions = {}) =
         catalogJson = JSON.stringify({ tools: nextTools });
     };
 
+    const setWorkspaceSkills = (
+        workspaceId: number,
+        skillsRecord: Readonly<Record<string, Readonly<Record<string, string | Uint8Array>>>>,
+    ): void => {
+        putWorkspaceSkills(workspaceId, skillsRecord);
+    };
+
     return {
         mod,
         seam,
@@ -479,6 +534,7 @@ const createHarness = async (t: TestContext, options: FakeHarnessOptions = {}) =
         emitEvent,
         setProposalPolicy,
         setCatalogTools,
+        setWorkspaceSkills,
     };
 };
 
@@ -539,6 +595,7 @@ test("{§mcp-http-server} Streamable HTTP client lists tools, reads resources, a
     assert.deepEqual(
         resourceTemplates.map((rt) => rt.uriTemplate),
         [
+            "skill://{+path}",
             "log:///{loopSeq}/{turnSeq}/{sequence}/{op}",
             "mcp:///plurnk/{tool}.json",
             "workspace:///{+path}",
@@ -2023,4 +2080,142 @@ test("{§mcp-http-server} McpServerModule.close() flushes graceful subscriptions
 
     await h.mod.close();
     assert.equal(await sub.closed, "graceful");
+});
+
+test("{§mcp-http-server} /mcp[/<workspace>] exposes SEP-2640 io.modelcontextprotocol/skills with SHA-256 verification, directory reads, workspace isolation, and live invalidation", { timeout: 10_000 }, async (t) => {
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0xff]);
+    const h = await createHarness(t, {
+        initialWorkspaces: [
+            { id: 1, name: "alpha", archived: false },
+            { id: 2, name: "beta", archived: false },
+        ],
+        initialSessions: [
+            { workspaceId: 1, id: 1, name: "_plurnk", origin: "system" },
+            { workspaceId: 1, id: 2, name: "user", origin: "model" },
+            { workspaceId: 2, id: 3, name: "_plurnk", origin: "system" },
+            { workspaceId: 2, id: 4, name: "user", origin: "model" },
+        ],
+        skillsByWorkspace: {
+            1: {
+                plurnk: {
+                    "SKILL.md": "---\nname: plurnk\ndescription: Built-in Plurnk reference.\n---\n# Plurnk\n",
+                    "configuration/.env.defaults": "PLURNK_PORT=1066\n",
+                },
+                triage: {
+                    "SKILL.md": "---\nname: triage\ndescription: Triage build failures.\n---\n# Triage\nCheck logs first.\n",
+                    "references/guide.md": "## Guide\nRun tests.\n",
+                    "assets/diagram.png": pngBytes,
+                },
+            },
+            2: {
+                deploy: {
+                    "SKILL.md": "---\nname: deploy\ndescription: Deploy staging.\n---\n# Deploy\n",
+                },
+            },
+        },
+    });
+
+    const connectSkillsClient = async (routePath: string) => {
+        const client = new Client(
+            { name: "sep-2640-probe", version: "1.0.0" },
+            {
+                capabilities: { extensions: { [SKILLS_EXTENSION_ID]: {} } },
+                versionNegotiation: { mode: "auto" },
+            },
+        );
+        await client.connect(new StreamableHTTPClientTransport(new URL(`${h.baseUrl}${routePath}`)));
+        t.after(async () => {
+            await client.close();
+        });
+        return { client, skills: new SkillsClient(client) };
+    };
+
+    const alpha = await connectSkillsClient("/mcp/alpha");
+    const beta = await connectSkillsClient("/mcp/beta");
+
+    assert.equal(alpha.skills.supported, true);
+    assert.equal(alpha.skills.directoryRead, true);
+
+    const alphaListing = await alpha.skills.list();
+    assert.deepEqual(alphaListing.invalid, []);
+    assert.deepEqual(
+        alphaListing.skills.map((s) => s.uri),
+        ["skill://plurnk/SKILL.md", "skill://triage/SKILL.md"],
+    );
+
+    const betaListing = await beta.skills.list();
+    assert.deepEqual(
+        betaListing.skills.map((s) => s.uri),
+        ["skill://deploy/SKILL.md"],
+        "SEP-2640 skills/list stays strictly isolated per workspace route",
+    );
+
+    const { resources: alphaResources } = await alpha.client.listResources();
+    assert.ok(alphaResources.some((r) => r.uri === "skill://triage/SKILL.md" && r.name === "triage"));
+
+    const { skill: triage } = await alpha.skills.get("skill://triage/SKILL.md");
+    assert.equal(triage.frontmatter.name, "triage");
+    assert.equal(triage.frontmatter.description, "Triage build failures.");
+
+    const manifest = await alpha.skills.read(triage);
+    assert.equal(manifest.verified, true);
+    assert.equal(manifest.frontmatter?.name, "triage");
+    assert.match(manifest.body ?? "", /Check logs first/u);
+
+    const guide = await alpha.skills.read(triage, "references/guide.md");
+    assert.equal(guide.verified, true);
+    assert.equal(guide.text, "## Guide\nRun tests.\n");
+
+    const binaryAsset = await alpha.skills.read(triage, "assets/diagram.png");
+    assert.equal(binaryAsset.verified, true);
+    assert.equal(Buffer.from(binaryAsset.bytes).equals(Buffer.from(pngBytes)), true);
+
+    const rootDir = await alpha.skills.readDirectory("skill://triage");
+    assert.deepEqual(
+        rootDir.resources.map((r) => ({ uri: r.uri, name: r.name, mimeType: r.mimeType })),
+        [
+            { uri: "skill://triage/SKILL.md", name: "SKILL.md", mimeType: "text/markdown" },
+            { uri: "skill://triage/assets", name: "assets", mimeType: DIRECTORY_MIME_TYPE },
+            { uri: "skill://triage/references", name: "references", mimeType: DIRECTORY_MIME_TYPE },
+        ],
+    );
+    const refsDir = await alpha.skills.readDirectory("skill://triage/references");
+    assert.deepEqual(
+        refsDir.resources.map((r) => r.uri),
+        ["skill://triage/references/guide.md"],
+    );
+
+    // Live `functionality/changed` (`skills`) invalidates workspace skill cache and notifies subscribers.
+    const listChanged = Promise.withResolvers<void>();
+    alpha.client.setNotificationHandler("notifications/resources/list_changed", () => {
+        listChanged.resolve();
+    });
+    const sub = await alpha.client.listen({ resourcesListChanged: true });
+    t.after(async () => {
+        await sub.close();
+    });
+
+    h.setWorkspaceSkills(1, {
+        plurnk: {
+            "SKILL.md": "---\nname: plurnk\ndescription: Built-in Plurnk reference.\n---\n# Plurnk\n",
+            "configuration/.env.defaults": "PLURNK_PORT=1066\n",
+        },
+        triage: {
+            "SKILL.md": "---\nname: triage\ndescription: Triage build failures.\n---\n# Triage\nCheck logs first.\n",
+            "references/guide.md": "## Guide\nRun tests.\n",
+            "assets/diagram.png": pngBytes,
+        },
+        audit: {
+            "SKILL.md": "---\nname: audit\ndescription: Security audit workflow.\n---\n# Audit\n",
+        },
+    });
+    h.emitEvent(1, "functionality/changed", { workspaceId: 1, family: "skills" });
+
+    await listChanged.promise;
+
+    const updatedAlphaListing = await alpha.skills.list();
+    assert.deepEqual(
+        updatedAlphaListing.skills.map((s) => s.uri),
+        ["skill://audit/SKILL.md", "skill://plurnk/SKILL.md", "skill://triage/SKILL.md"],
+    );
 });
