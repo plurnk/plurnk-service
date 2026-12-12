@@ -55,7 +55,7 @@
             },
             {
                 "name": "audio/mpeg",
-                "revision": "1",
+                "revision": "2",
                 "glyph": "🎵",
                 "extensions": [
                     ".mp3"
