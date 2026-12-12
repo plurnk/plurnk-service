@@ -379,6 +379,21 @@ export interface ApplicationPort extends HttpHost {
         readonly pattern?: string;
         readonly limit?: number;
     }): Promise<ClientEntryFindResult>;
+    /** {§mcp-http-server} {§skills-module} Enumerate active workspace `skill://` trees and their relative file paths. */
+    readSkillTrees?(args: {
+        readonly workspaceId: number;
+    }): Promise<
+        ReadonlyArray<{
+            readonly alias: string;
+            readonly paths: readonly string[];
+        }>
+    >;
+    /** {§mcp-http-server} {§skills-module} Read raw bytes of a file inside an active workspace `skill://` tree. */
+    readSkillFileBytes?(args: {
+        readonly workspaceId: number;
+        readonly alias: string;
+        readonly path: string;
+    }): Promise<Uint8Array | null>;
     /** {§stream} {§methods} Idempotently append or replace content on an external producer passive stream under `<scheme>://` without waking sessions or resetting daemon quiescence. */
     appendPassiveStream?(args: {
         readonly workspaceId: number;

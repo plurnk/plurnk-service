@@ -220,6 +220,13 @@ frameworks) or orthogonal to the protocol (`ARCHITECTURE.md` § Standards and su
 a concept, it drives a maximal rename across `plurnk-contracts`, `plurnk-core`, SQLite, `plurnk-acp`,
 and the client so the codebase reads as if that was always our name and model for it.
 
+**Active leadership on emerging standards.** PLURNK leads on community agent standards (ACPv2, MCP and
+its official extensions, Agent Skills, OAuth 2.1 / workload authorization) across both client/host and
+agent/server faces (`ARCHITECTURE.md` § Standards and substrate). Never treat an `ownerVeto` protocol SDK update
+(`deps-waivers.json`) as a passive version bump: diff every new method, capability flag, extension, and
+union variant on arrival, adopt applicable surfaces symmetrically (retiring any superseded
+bridge action), or file a concrete Forge issue immediately.
+
 **A rename is total.** When a concept's name changes, it changes everywhere that names the concept, in
 one landing: types, schema, methods, Problems, knobs, wire actions, spec tags, tests, fixtures and docs.
 A surface-only rename, a new flag over old internals, is a defect, not a first step.

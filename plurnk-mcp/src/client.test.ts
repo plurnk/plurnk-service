@@ -124,7 +124,7 @@ test("{§mcp-host-composition} concurrent callers share one launch and one conne
 
 test("{§mcp-authority} protocol authority pins the MCP revision, SDK version, and static client capabilities", () => {
     assert.equal(MCP_PROTOCOL_VERSION, "2026-07-28");
-    assert.equal(packageJson.dependencies["@modelcontextprotocol/client"], "2.4.0");
+    assert.equal(packageJson.dependencies["@modelcontextprotocol/client"], "2.5.0");
     assert.equal(packageJson.devDependencies["@modelcontextprotocol/conformance"], "0.2.0-alpha.12");
     assert.deepEqual(staticClientCapabilities(), {
         elicitation: { form: {}, url: {} },

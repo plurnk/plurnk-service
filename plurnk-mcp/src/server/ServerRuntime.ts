@@ -7,4 +7,5 @@ export {
     isLegacyRequest,
 } from "@modelcontextprotocol/server";
 export { registerMcpResources } from "./ResourceSurface.ts";
+export { CatalogSkillCache } from "./SkillCatalog.ts";
 export { CatalogToolCache } from "./ToolCatalog.ts";

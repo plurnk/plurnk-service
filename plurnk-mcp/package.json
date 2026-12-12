@@ -61,9 +61,9 @@
         "prepublishOnly": "npm audit --audit-level=moderate && npm test"
     },
     "dependencies": {
-        "@modelcontextprotocol/client": "2.4.0",
-        "@modelcontextprotocol/core": "2.4.0",
-        "@modelcontextprotocol/server": "2.4.0",
+        "@modelcontextprotocol/client": "2.5.0",
+        "@modelcontextprotocol/core": "2.5.0",
+        "@modelcontextprotocol/server": "2.5.0",
         "@plurnk/plurnk-meta": "^4.3.0",
         "@plurnk/plurnk-contracts": "^12.3.0",
         "@plurnk/plurnk-parser": "^6.2.0"

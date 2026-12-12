@@ -58,7 +58,7 @@
         "prepack": "npm run build"
     },
     "dependencies": {
-        "@lezer/xml": "^1.0.6",
+        "@lezer/xml": "^1.0.7",
         "@xmldom/xmldom": "^0.9.12",
         "xpath": "^0.1.0"
     },

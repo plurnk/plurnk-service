@@ -55,7 +55,7 @@
             },
             {
                 "name": "audio/mpeg",
-                "revision": "1",
+                "revision": "2",
                 "glyph": "🎵",
                 "extensions": [
                     ".mp3"
@@ -123,7 +123,7 @@
         "prepublishOnly": "npm audit --audit-level=moderate && npm test"
     },
     "dependencies": {
-        "music-metadata": "^13.2.2"
+        "music-metadata": "^13.4.0"
     },
     "peerDependencies": {
         "@plurnk/plurnk-mimetypes": "^3.0.0"
