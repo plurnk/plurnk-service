@@ -6,8 +6,10 @@ import {
     Validator,
     createInsufficientScopeRefusal,
     evaluatePrincipalCapabilities,
+    hasAnySessionAccess,
     isAllowedFilesOnlyAcpAction,
     isRecord,
+    isWorkspaceFullAuthority,
     parseExteriorActor,
 } from "@plurnk/plurnk-contracts";
 import type { ApplicationPort } from "@plurnk/plurnk-contracts/port";
@@ -78,16 +80,26 @@ export const handlePlurnkAction = async (
     }
     if (
         !evaluatedCaps.capabilities.acp &&
-        !evaluatedCaps.capabilities.fullAuthority &&
-        !isAllowedFilesOnlyAcpAction(kind)
+        !evaluatedCaps.capabilities.fullAuthority
     ) {
-        throw toRequestError({
-            problem: createInsufficientScopeRefusal({
-                domain: "acp",
-                codePrefix: "acp",
-                requiredScopes: ["acp"],
-            }).problem,
-        });
+        if (!hasAnySessionAccess(evaluatedCaps.capabilities) && !isAllowedFilesOnlyAcpAction(kind)) {
+            throw toRequestError({
+                problem: createInsufficientScopeRefusal({
+                    domain: "acp",
+                    codePrefix: "acp",
+                    requiredScopes: ["acp"],
+                }).problem,
+            });
+        }
+        if (kind === "workspace.create" || kind.startsWith("service.")) {
+            throw toRequestError({
+                problem: createInsufficientScopeRefusal({
+                    domain: "acp",
+                    codePrefix: "acp",
+                    requiredScopes: ["acp"],
+                }).problem,
+            });
+        }
     }
     const params = isRecord(rawParams.params) ? rawParams.params : {};
     const sessionHint = typeof rawParams.sessionId === "string" && rawParams.sessionId.length > 0
@@ -187,6 +199,15 @@ export const handlePlurnkAction = async (
     }
 
     if (registered.scope === "daemon") {
+        if (!evaluatedCaps.capabilities.acp && !evaluatedCaps.capabilities.fullAuthority) {
+            throw toRequestError({
+                problem: createInsufficientScopeRefusal({
+                    domain: "acp",
+                    codePrefix: "acp",
+                    requiredScopes: ["acp"],
+                }).problem,
+            });
+        }
         const actionResult = await seam.invokeModuleAction(kind, actionParams, { scope: "daemon" });
         if (peer !== undefined && peer.client !== null) {
             const elicitationSessionId = sessionHint ?? [...peer.sessions.values()][0]?.acpSessionId;
@@ -234,6 +255,15 @@ export const handlePlurnkAction = async (
     }
 
     const target = await resolveActionTarget(seam, rawParams, params, false);
+    if (!isWorkspaceFullAuthority(evaluatedCaps.capabilities, target.workspaceId)) {
+        throw toRequestError({
+            problem: createInsufficientScopeRefusal({
+                domain: "acp",
+                codePrefix: "acp",
+                requiredScopes: [`acp:${target.workspaceId}`],
+            }).problem,
+        });
+    }
     if (
         passive &&
         (kind === "workspace.mcp.enable" || kind === "workspace.mcp.disable") &&
@@ -360,6 +390,7 @@ export const executeSlashCommand = (
     subject?: string | null,
     handle?: string,
     name?: string,
+    scopes?: readonly string[],
 ): Promise<string> => {
     const verifiedSubject = subject ?? peer?.subject ?? null;
     const callerActor =
@@ -368,7 +399,21 @@ export const executeSlashCommand = (
               `acp://${encodeURIComponent(verifiedSubject.trim())}`)
             : OWNER_ADDRESS;
     return runSlashCommand(
-        (action) => handlePlurnkAction(seam, origin, action, peer, notifyPeerSession, callbacks, subject, false, handle, name),
+        (action) =>
+            handlePlurnkAction(
+                seam,
+                origin,
+                action,
+                peer,
+                notifyPeerSession,
+                callbacks,
+                subject,
+                false,
+                handle,
+                name,
+                false,
+                scopes,
+            ),
         bound,
         cmd,
         rest,

@@ -924,4 +924,186 @@ describe("{§acp-http-authorization} plurnk-acp HTTP & auth", { concurrency: tru
             await h.close();
         }
     });
+
+    test("{§acp-http-authorization} {§session-capability-scope}: attenuated session[:<wsId>] and acp:<wsId> principals enforce capability ceilings, _meta.plurnk.scopes attenuation, slash-subject handles, and stateless HTTP isolation", async () => {
+        const h = await createHarness({
+            authMode: "oauth",
+            scopesSupported: ["openid", "acp", "session", "files:read", "files:write", "exec", "mcp", "net"],
+        });
+        try {
+            // Create workspace 2 as full operator and bind 1#session1 on the shared stateless HTTP peer
+            await h.port.createWorkspace({ name: "ws-two", projectRoot: "/tmp/ws-two" });
+
+            const withHttpToken = async <T>(
+                token: string,
+                fn: (ctx: {
+                    readonly initCaps: Record<string, unknown>;
+                    readonly clientCtx: Parameters<Parameters<ReturnType<typeof createAcpClient>["connectWith"]>[1]>[0];
+                }) => Promise<T>,
+            ): Promise<T> => {
+                const stream = createHttpStream(h.baseUrl, {
+                    headers: { authorization: `Bearer ${token}` },
+                });
+                return createAcpClient().connectWith(stream, async (ctx) => {
+                    const init = await ctx.initialized;
+                    return fn({
+                        initCaps: init.response.capabilities ?? {},
+                        clientCtx: ctx,
+                    });
+                });
+            };
+
+            const expectProblemStatus = async (promise: Promise<unknown>, expectedStatus: number): Promise<void> => {
+                let caught: unknown;
+                try {
+                    await promise;
+                } catch (err) {
+                    caught = err;
+                }
+                assert.ok(isRecord(caught), `expected RequestError (${expectedStatus})`);
+                const data = isRecord(caught.data) ? caught.data : {};
+                const problem = isRecord(data.problem) ? data.problem : data;
+                assert.equal(problem.status, expectedStatus);
+            };
+
+            // Full operator binds unattenuated 1#session1 over HTTP first
+            await withHttpToken("acp-full-token", async ({ initCaps, clientCtx }) => {
+                assert.ok(isRecord(initCaps.session));
+                await clientCtx.request(methods.agent.session.resume, { cwd: "/", sessionId: "1#session1" });
+            });
+
+            // Attenuated WAG peer (`session:1 files:read:1 exec:python3`, sub = `agent/7f3d9as3`)
+            await withHttpToken("wag-session-ws1-token", async ({ initCaps, clientCtx }) => {
+                assert.ok(isRecord(initCaps.session), "session:1 peer advertises session capabilities");
+                assert.equal(initCaps.session.mcp, undefined);
+                assert.equal(initCaps.session.additionalDirectories, undefined);
+
+                // Cannot resume, prompt, fork, or read /entry of the unattenuated 1#session1
+                await expectProblemStatus(
+                    clientCtx.request(methods.agent.session.resume, { cwd: "/", sessionId: "1#session1" }),
+                    403,
+                );
+                await expectProblemStatus(
+                    clientCtx.request(methods.agent.session.prompt, {
+                        sessionId: "1#session1",
+                        prompt: [{ type: "text", text: "hijack" }],
+                    }),
+                    403,
+                );
+                await expectProblemStatus(
+                    clientCtx.request(methods.agent.session.fork, { cwd: "/", sessionId: "1#session1" }),
+                    403,
+                );
+                const hijackEntry = await fetch(
+                    `${h.baseUrl}/1/1/entry?target=${encodeURIComponent("log:///1/1/1/done")}`,
+                    { headers: { authorization: "Bearer wag-session-ws1-token" } },
+                );
+                assert.equal(hijackEntry.status, 403);
+
+                // Cannot target workspace 2 or auto-create a new workspace
+                await expectProblemStatus(
+                    clientCtx.request(methods.agent.session.new, {
+                        cwd: "/tmp/ws-two",
+                        _meta: { plurnk: { workspaceId: 2, sessionName: "intrude" } },
+                    }),
+                    403,
+                );
+                await expectProblemStatus(
+                    clientCtx.request("_plurnk/action" as never, {
+                        kind: "workspace.create",
+                        params: { name: "illegal-ws" },
+                    } as never),
+                    403,
+                );
+
+                // Rejects malformed _meta.plurnk.scopes (400) and escalated _meta.plurnk.scopes (403)
+                await expectProblemStatus(
+                    clientCtx.request(methods.agent.session.new, {
+                        cwd: "/",
+                        _meta: { plurnk: { workspaceId: 1, sessionName: "bad", scopes: ["bogus:scope"] } },
+                    }),
+                    400,
+                );
+                await expectProblemStatus(
+                    clientCtx.request(methods.agent.session.new, {
+                        cwd: "/",
+                        _meta: { plurnk: { workspaceId: 1, sessionName: "esc", scopes: ["files:write"] } },
+                    }),
+                    403,
+                );
+
+                // Rejects additionalDirectories on session/new without acp[:1]
+                await expectProblemStatus(
+                    clientCtx.request(methods.agent.session.new, {
+                        cwd: "/",
+                        additionalDirectories: ["/tmp/extra"],
+                        _meta: { plurnk: { workspaceId: 1, sessionName: "dirs-blocked" } },
+                    }),
+                    403,
+                );
+
+                // Creates attenuated session with _meta.plurnk.scopes: ["files:read"]
+                const created = await clientCtx.request(methods.agent.session.new, {
+                    cwd: "/",
+                    _meta: { plurnk: { workspaceId: 1, sessionName: "scoped-worker", scopes: ["files:read"] } },
+                });
+                assert.equal(created.sessionId, "1#scoped-worker");
+                const createdMeta = ((created._meta as Record<string, unknown>)?.plurnk as Record<string, unknown>)
+                    ?.session as Record<string, unknown>;
+                assert.deepEqual(createdMeta?.capabilityScope, ["files:read"]);
+
+                // Prompting from hierarchical WAG subject `agent/7f3d9as3` sanitizes handle to `agent_7f3d9as3`
+                await clientCtx.request(methods.agent.session.prompt, {
+                    sessionId: "1#scoped-worker",
+                    prompt: [{ type: "text", text: "inspect readme" }],
+                });
+                const lastLoop = h.port.runLoopCalls.at(-1);
+                assert.equal(lastLoop?.actor?.id, "agent/7f3d9as3");
+                assert.equal(lastLoop?.actor?.handle, "agent_7f3d9as3");
+
+                // Forking inherits/attenuates capabilityScope
+                const forked = await clientCtx.request(methods.agent.session.fork, {
+                    cwd: "/",
+                    sessionId: "1#scoped-worker",
+                    _meta: { plurnk: { sessionName: "hermetic-fork", scopes: [] } },
+                });
+                const forkMeta = (forked._meta as Record<string, unknown>)?.plurnk as Record<string, unknown>;
+                assert.deepEqual(forkMeta?.capabilityScope, []);
+
+                // op.exec forwards derived ceiling ["exec:python3", "files:read"] to dispatchClientAction
+                await clientCtx.request("_plurnk/action" as never, {
+                    kind: "op.exec",
+                    params: { workspaceId: 1, session: "scoped-worker", text: 'await plurnk.read("workspace:///a.txt");' },
+                } as never);
+                assert.deepEqual(h.port.dispatchClientActionCalls.at(-1)?.capabilityScope, [
+                    "exec:python3",
+                    "files:read",
+                ]);
+
+                // session/list filters out workspace 2 for session:1 peer
+                const listed = await clientCtx.request(methods.agent.session.list, {});
+                const listedMeta = (listed._meta as Record<string, unknown>)?.plurnk as {
+                    workspaces: Array<{ id: number }>;
+                };
+                assert.deepEqual(
+                    listedMeta.workspaces.map((w) => w.id),
+                    [1],
+                );
+            });
+
+            // acp:1 workspace admin can manage workspace 1 sessions (including unattenuated 1#session1) but not workspace 2
+            await withHttpToken("acp-ws1-token", async ({ clientCtx }) => {
+                await clientCtx.request(methods.agent.session.resume, { cwd: "/", sessionId: "1#session1" });
+                await expectProblemStatus(
+                    clientCtx.request(methods.agent.session.new, {
+                        cwd: "/tmp/ws-two",
+                        _meta: { plurnk: { workspaceId: 2, sessionName: "nope" } },
+                    }),
+                    403,
+                );
+            });
+        } finally {
+            await h.close();
+        }
+    });
 });

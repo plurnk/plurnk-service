@@ -12,6 +12,7 @@ import { Problems, isRecord, type ModelRoute } from "@plurnk/plurnk-contracts";
 import type { ApplicationPort } from "@plurnk/plurnk-contracts/port";
 import { buildAvailableCommands } from "./session-commands.ts";
 import {
+    assertPeerWorkspaceCeiling,
     extractPlurnkMeta,
     extractProblemFromError,
     lookupSessionTarget,
@@ -368,7 +369,7 @@ export const applyInitialConfigOptions = async (
 export const resolveSessionOptions = async (
     seam: ApplicationPort,
     params: SessionOptionsRequest,
-    options?: { readonly includeSkills?: boolean },
+    options?: { readonly includeSkills?: boolean; readonly scopes?: readonly string[] },
 ): Promise<SessionOptionsResponse> => {
     if (!isRecord(params) || typeof params.cwd !== "string" || !isAbsolute(params.cwd)) {
         throw RequestError.invalidParams({
@@ -391,7 +392,7 @@ export const resolveSessionOptions = async (
                 detail: "session/options 'sessionId' must be a non-empty string when provided.",
             });
         }
-        const target = await lookupSessionTarget(seam, params.sessionId, params.cwd, params._meta);
+        const target = await lookupSessionTarget(seam, params.sessionId, params.cwd, params._meta, options?.scopes);
         const [configOptions, availableCommands] = await Promise.all([
             buildConfigOptions(seam, target.workspaceId, target.session.id),
             buildAvailableCommands(seam, target.workspaceId, options),
@@ -414,6 +415,9 @@ export const resolveSessionOptions = async (
             plurnkMeta.projectRoot,
         );
         existingWorkspaceId = resolved.workspaceId;
+        if (options?.scopes !== undefined) {
+            assertPeerWorkspaceCeiling(seam, options.scopes, existingWorkspaceId);
+        }
     } catch (err) {
         const problem = extractProblemFromError(err);
         if (problem === null || problem.status !== 404) {

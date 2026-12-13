@@ -8,6 +8,7 @@ import {
 } from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import {
     Problems,
+    hasWorkspaceSessionAccess,
     isRecord,
     isSafeInteger,
     type ApplicationOverviewWorkspace,
@@ -15,7 +16,7 @@ import {
 } from "@plurnk/plurnk-contracts";
 import type { ApplicationPort } from "@plurnk/plurnk-contracts/port";
 import type { ResolvedModuleOptions } from "./config.ts";
-import { formatSessionId } from "./sessions.ts";
+import { evaluatePeerCapabilities, formatSessionId, throwAcpInsufficientScope } from "./sessions.ts";
 
 export interface OverviewRequestOptions {
     readonly cwd?: string | null;
@@ -113,12 +114,17 @@ export const listSessionsOverview = async (
     opts: ResolvedModuleOptions,
     origin: string,
     query: OverviewRequestOptions = {},
+    activeScopes?: readonly string[],
 ): Promise<ListSessionsResponse> => {
     const effectiveLimit = query.limit ?? opts.overviewSessions;
     const effectiveExcerptChars = query.excerptChars ?? opts.excerptChars;
     const archiveFilter = query.archived ?? "exclude";
+    const peerCaps = evaluatePeerCapabilities(seam, activeScopes);
+    const fullGlobalAuthority = peerCaps.acp || peerCaps.fullAuthority;
+    const canViewWorkspace = (wsId: number): boolean =>
+        fullGlobalAuthority || hasWorkspaceSessionAccess(peerCaps, wsId);
 
-    const rawWorkspaces = await seam.listWorkspaces({ archived: false });
+    const rawWorkspaces = (await seam.listWorkspaces({ archived: false })).filter((w) => canViewWorkspace(w.id));
     let resolvedWorkspaceId = query.workspaceId;
     if (resolvedWorkspaceId === undefined && query.workspaceName !== undefined) {
         const allWs = await seam.listWorkspaces();
@@ -134,6 +140,9 @@ export const listSessionsOverview = async (
             throw new RequestError(-32002, `${problem.detail} (workspace-not-found)`, { ...problem, problem });
         }
         resolvedWorkspaceId = foundWs.id;
+    }
+    if (resolvedWorkspaceId !== undefined && !canViewWorkspace(resolvedWorkspaceId)) {
+        throwAcpInsufficientScope([`acp:${resolvedWorkspaceId}`, `session:${resolvedWorkspaceId}`]);
     }
 
     const [overview, recentOverview] = await Promise.all([
@@ -160,14 +169,18 @@ export const listSessionsOverview = async (
         });
     }
     for (const ws of overview.workspaces) {
-        wsById.set(ws.id, ws);
-    }
-    if (recentOverview !== null) {
-        for (const ws of recentOverview.workspaces) {
+        if (canViewWorkspace(ws.id)) {
             wsById.set(ws.id, ws);
         }
     }
-    if (resolvedWorkspaceId !== undefined && !wsById.has(resolvedWorkspaceId)) {
+    if (recentOverview !== null) {
+        for (const ws of recentOverview.workspaces) {
+            if (canViewWorkspace(ws.id)) {
+                wsById.set(ws.id, ws);
+            }
+        }
+    }
+    if (resolvedWorkspaceId !== undefined && canViewWorkspace(resolvedWorkspaceId) && !wsById.has(resolvedWorkspaceId)) {
         const allWs = await seam.listWorkspaces();
         const foundWs = allWs.find((w) => w.id === resolvedWorkspaceId);
         if (foundWs !== undefined) {
@@ -270,6 +283,7 @@ export const listSessionsOverview = async (
             ? []
             : overview.sessions
                   .filter((s) => {
+                      if (!canViewWorkspace(s.workspaceId)) return false;
                       if (!query.cwd) return true;
                       const ws = wsById.get(s.workspaceId);
                       return ws?.projectRoot === query.cwd;
@@ -323,16 +337,28 @@ export const listSessionsOverview = async (
 
     const sessions = [...unarchivedSessions, ...archivedSessions].slice(0, effectiveLimit);
 
-    const recentSessions = recentOverview !== null ? recentOverview.sessions.map((s) => mapSession(s, false)) : undefined;
+    const recentSessions =
+        recentOverview !== null
+            ? recentOverview.sessions
+                  .filter((s) => canViewWorkspace(s.workspaceId))
+                  .map((s) => mapSession(s, false))
+            : undefined;
 
+    const allowedSessionIds = new Set(
+        overview.sessions.filter((s) => canViewWorkspace(s.workspaceId)).map((s) => s.id),
+    );
     return {
         sessions,
         _meta: {
             plurnk: {
                 scope: resolvedWorkspaceId !== undefined ? { workspaceId: resolvedWorkspaceId } : null,
                 workspaces: [...wsById.values()],
-                proposals: overview.proposals,
-                interactions: overview.interactions,
+                proposals: fullGlobalAuthority
+                    ? overview.proposals
+                    : overview.proposals.filter((p) => allowedSessionIds.has(p.sessionId)),
+                interactions: fullGlobalAuthority
+                    ? overview.interactions
+                    : overview.interactions.filter((i) => allowedSessionIds.has(i.sessionId)),
                 omitted: overview.omitted,
                 ...(recentSessions !== undefined && recentOverview !== null
                     ? {
