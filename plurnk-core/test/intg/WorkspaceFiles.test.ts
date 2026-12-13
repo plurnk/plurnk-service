@@ -155,31 +155,59 @@ const withWorkspaceDaemon = async (
     });
 };
 
-test("{§workspace-files} validateConfiguration enforces upload and edit byte bounds", () => {
-    const valid = WorkspaceFiles.validateConfiguration({
+test("{§workspace-files} validateConfiguration enforces upload, edit, and live-room timer bounds", () => {
+    const baseEnv = {
         PLURNK_SERVICE_FILE_UPLOAD_MAX_BYTES: "1024",
         PLURNK_SERVICE_FILE_EDIT_MAX_BYTES: "512",
+        PLURNK_SERVICE_FILE_ROOM_FLUSH_MS: "1500",
+        PLURNK_SERVICE_FILE_ROOM_IDLE_MS: "300000",
+    };
+    const valid = WorkspaceFiles.validateConfiguration(baseEnv);
+    assert.deepEqual(valid, {
+        uploadMaxBytes: 1024,
+        editMaxBytes: 512,
+        roomFlushMs: 1500,
+        roomIdleMs: 300000,
     });
-    assert.deepEqual(valid, { uploadMaxBytes: 1024, editMaxBytes: 512 });
 
     const unbounded = WorkspaceFiles.validateConfiguration({
         PLURNK_SERVICE_FILE_UPLOAD_MAX_BYTES: "-1",
         PLURNK_SERVICE_FILE_EDIT_MAX_BYTES: "-1",
+        PLURNK_SERVICE_FILE_ROOM_FLUSH_MS: "0",
+        PLURNK_SERVICE_FILE_ROOM_IDLE_MS: "-1",
     });
-    assert.deepEqual(unbounded, { uploadMaxBytes: -1, editMaxBytes: -1 });
+    assert.deepEqual(unbounded, {
+        uploadMaxBytes: -1,
+        editMaxBytes: -1,
+        roomFlushMs: 0,
+        roomIdleMs: -1,
+    });
 
-    for (const key of ["PLURNK_SERVICE_FILE_UPLOAD_MAX_BYTES", "PLURNK_SERVICE_FILE_EDIT_MAX_BYTES"] as const) {
+    for (const key of [
+        "PLURNK_SERVICE_FILE_UPLOAD_MAX_BYTES",
+        "PLURNK_SERVICE_FILE_EDIT_MAX_BYTES",
+        "PLURNK_SERVICE_FILE_ROOM_IDLE_MS",
+    ] as const) {
         for (const bad of ["0", "-2", "not-a-number"]) {
             assert.throws(
                 () => WorkspaceFiles.validateConfiguration({
-                    PLURNK_SERVICE_FILE_UPLOAD_MAX_BYTES: "1024",
-                    PLURNK_SERVICE_FILE_EDIT_MAX_BYTES: "512",
+                    ...baseEnv,
                     [key]: bad,
                 }),
                 (err: unknown) => err instanceof ConfigurationError && err.key === key,
                 `expected ConfigurationError for ${key}=${bad}`,
             );
         }
+    }
+    for (const bad of ["-1", "not-a-number"]) {
+        assert.throws(
+            () => WorkspaceFiles.validateConfiguration({
+                ...baseEnv,
+                PLURNK_SERVICE_FILE_ROOM_FLUSH_MS: bad,
+            }),
+            (err: unknown) => err instanceof ConfigurationError && err.key === "PLURNK_SERVICE_FILE_ROOM_FLUSH_MS",
+            `expected ConfigurationError for PLURNK_SERVICE_FILE_ROOM_FLUSH_MS=${bad}`,
+        );
     }
 });
 

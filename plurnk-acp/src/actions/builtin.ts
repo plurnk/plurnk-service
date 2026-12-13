@@ -528,12 +528,16 @@ export const dispatchBuiltinAction = async (args: {
             if (typeof seam.readWorkspaceFile !== "function") {
                 throw RequestError.internalError({ detail: "workspace.files.read is not supported by this daemon." });
             }
+            const readRes = await seam.readWorkspaceFile({
+                workspaceId,
+                path: typeof params.path === "string" ? params.path : "",
+            });
             return {
                 handled: true,
-                result: await seam.readWorkspaceFile({
-                    workspaceId,
-                    path: typeof params.path === "string" ? params.path : "",
-                }),
+                result: {
+                    ...readRes,
+                    live: readRes.writable && typeof seam.openWorkspaceFileLiveSession === "function",
+                },
             };
         }
 

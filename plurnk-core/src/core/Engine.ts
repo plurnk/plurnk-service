@@ -155,7 +155,7 @@ export default class Engine {
     readonly #loopDriver: LoopDriver;
 
     // The daemon's callbacks arrive flat and travel as one bundle ({§session-loop-lifecycle}).
-    constructor({ db, lifecycle, schemes, mimetypes, withWorkspaceTurn, workspaceTurnStarting, weigh, hostPaths, storageStatus, storageInvalidateFs, checkStorageAdmission, noteStorageDeletion, isStoragePressured, hostResourceCache, ...notify }: {
+    constructor({ db, lifecycle, schemes, mimetypes, withWorkspaceTurn, workspaceTurnStarting, weigh, hostPaths, storageStatus, storageInvalidateFs, checkStorageAdmission, noteStorageDeletion, isStoragePressured, beforeWorkspaceOperation, afterWorkspaceExec, hostResourceCache, ...notify }: {
         db: Db;
         lifecycle?: LoopLifecycle;
         schemes: SchemeRegistry;
@@ -169,6 +169,8 @@ export default class Engine {
         checkStorageAdmission?: StorageAdmissionCheck;
         noteStorageDeletion?: (args: { readonly workspaceId: number }) => Promise<void>;
         isStoragePressured?: (workspaceId: number) => boolean;
+        beforeWorkspaceOperation?: (workspaceId: number) => Promise<(() => void) | void>;
+        afterWorkspaceExec?: (workspaceId: number) => Promise<void>;
         hostResourceCache?: (scheme: string, authority: string, tree: unknown) => HostResourceCache | null;
     } & EngineNotifications) {
         this.#db = db;
@@ -220,7 +222,9 @@ export default class Engine {
             liveSubscriptions: this.#liveSubscriptions,
             entryAddresses,
             ...(checkStorageAdmission === undefined ? {} : { checkStorageAdmission }),
-            ...(noteStorageDeletion === undefined ? {} : { noteStorageDeletion }) });
+            ...(noteStorageDeletion === undefined ? {} : { noteStorageDeletion }),
+            ...(beforeWorkspaceOperation === undefined ? {} : { beforeWorkspaceOperation }),
+            ...(afterWorkspaceExec === undefined ? {} : { afterWorkspaceExec }) });
         this.#turnRunner = new TurnRunner({
             db,
             schemes,

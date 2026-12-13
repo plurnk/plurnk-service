@@ -55,6 +55,8 @@ export interface WorkspaceFilesDeps {
 
 const UPLOAD_MAX_KEY = "PLURNK_SERVICE_FILE_UPLOAD_MAX_BYTES";
 const EDIT_MAX_KEY = "PLURNK_SERVICE_FILE_EDIT_MAX_BYTES";
+const ROOM_FLUSH_MS_KEY = "PLURNK_SERVICE_FILE_ROOM_FLUSH_MS";
+const ROOM_IDLE_MS_KEY = "PLURNK_SERVICE_FILE_ROOM_IDLE_MS";
 
 const fail = (
     status: number,
@@ -153,22 +155,51 @@ export default class WorkspaceFiles {
         return value;
     }
 
+    static roomFlushMs(env: NodeJS.ProcessEnv = process.env): number {
+        return Knob.integer(ROOM_FLUSH_MS_KEY, 0, env);
+    }
+
+    static roomIdleMs(env: NodeJS.ProcessEnv = process.env): number {
+        const value = Knob.integer(ROOM_IDLE_MS_KEY, -1, env);
+        if (value === 0) {
+            throw new ConfigurationError(
+                ROOM_IDLE_MS_KEY,
+                `${ROOM_IDLE_MS_KEY} must be -1 or a positive safe integer duration in ms; got ${value}.`,
+            );
+        }
+        return value;
+    }
+
     static validateConfiguration(env: NodeJS.ProcessEnv = process.env): {
         readonly uploadMaxBytes: number;
         readonly editMaxBytes: number;
+        readonly roomFlushMs: number;
+        readonly roomIdleMs: number;
     } {
         return {
             uploadMaxBytes: WorkspaceFiles.uploadMaxBytes(env),
             editMaxBytes: WorkspaceFiles.editMaxBytes(env),
+            roomFlushMs: WorkspaceFiles.roomFlushMs(env),
+            roomIdleMs: WorkspaceFiles.roomIdleMs(env),
         };
     }
 
-    #effectiveEditMaxBytes(): number {
+    effectiveEditMaxBytes(): number {
         const editMax = WorkspaceFiles.editMaxBytes();
         const materializeMax = FileMaterialization.maximumBytes();
         if (editMax < 0) return materializeMax;
         if (materializeMax < 0) return editMax;
         return Math.min(editMax, materializeMax);
+    }
+
+    async resolveCanonicalPath(workspaceId: number, path: string): Promise<string | null> {
+        try {
+            const { root, realRoot, policy } = await this.#requireProjectRoot(workspaceId);
+            const resolved = await this.#resolvePath(root, realRoot, policy, path);
+            return resolved.canonical;
+        } catch {
+            return null;
+        }
     }
 
     #rootPolicy(): ParsedProjectRootPolicy {
@@ -430,7 +461,7 @@ export default class WorkspaceFiles {
 
         const offset = Math.max(0, Math.floor(args.offset ?? 0));
         const limit = args.limit === undefined ? 200 : Math.min(1000, Math.max(1, Math.floor(args.limit)));
-        const editMax = this.#effectiveEditMaxBytes();
+        const editMax = this.effectiveEditMaxBytes();
 
         const [observedCandidates, knownRows] = await Promise.all([
             mapParallel(filtered, async (rel) => {
@@ -517,7 +548,7 @@ export default class WorkspaceFiles {
         if (!observed.stats.isFile()) {
             throw fail(404, "path-is-directory", `'${resolved.rel}' is not a regular file.`, { path: resolved.rel });
         }
-        const editMax = this.#effectiveEditMaxBytes();
+        const editMax = this.effectiveEditMaxBytes();
         const sizeBytes = Number(observed.stats.size);
         if (editMax >= 0 && sizeBytes > editMax) {
             throw fail(413, "file-edit-limit", `File '${resolved.rel}' (${sizeBytes} bytes) exceeds the ${editMax}-byte inline editor limit.`, {
@@ -571,7 +602,7 @@ export default class WorkspaceFiles {
         const { root, realRoot, policy } = await this.#requireProjectRoot(args.workspaceId);
         const resolved = await this.#resolvePath(root, realRoot, policy, args.path);
         const bytes = Buffer.from(args.content, "utf8");
-        const editMax = this.#effectiveEditMaxBytes();
+        const editMax = this.effectiveEditMaxBytes();
         if (editMax >= 0 && bytes.length > editMax) {
             throw fail(413, "file-edit-limit", `Content for '${resolved.rel}' (${bytes.length} bytes) exceeds the ${editMax}-byte inline editor limit.`, {
                 path: resolved.rel,

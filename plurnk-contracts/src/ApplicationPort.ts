@@ -112,6 +112,25 @@ export interface WorkspaceFileDownload {
     readonly openStream: () => Readable;
 }
 
+/** {§workspace-files} Outbound frame sink for a connected live collaborative file room peer. */
+export interface WorkspaceFileLivePeer {
+    sendBinary(frame: Uint8Array): void;
+    sendText(frame: string): void;
+    close(code: number, reason: string): void;
+}
+
+/** {§workspace-files} Transport-neutral live collaborative session over an ephemeral UTF-8 workspace file room. */
+export interface WorkspaceFileLiveSession {
+    readonly epoch: string;
+    readonly path: string;
+    readonly mimetype: string;
+    readonly revision: WorkspaceFileRevision;
+    readonly actor: string | null;
+    receiveBinary(frame: Uint8Array): void;
+    receiveText(frame: string): void;
+    close(): Promise<void>;
+}
+
 /** {§share} Supported archive formats for authenticated HTTP `GET /share` exports. */
 export type ShareExportFormat = "sqlite" | "digest-tar";
 
@@ -556,6 +575,14 @@ export interface ApplicationPort extends HttpHost {
         readonly signal?: AbortSignal;
         readonly actor?: string;
     }): Promise<WorkspaceFileWriteResult>;
+    /** {§workspace-files} Attach a write-capable peer to an ephemeral UTF-8 Yjs collaborative file room. */
+    openWorkspaceFileLiveSession?(args: {
+        readonly workspaceId: number;
+        readonly path: string;
+        readonly actor?: string;
+        readonly authenticated?: boolean;
+        readonly peer: WorkspaceFileLivePeer;
+    }): Promise<WorkspaceFileLiveSession>;
     /** {§share} Prepare a consistent WAL-safe whole-database or workspace export archive for streaming download. */
     openShareExport?(args: {
         readonly format: ShareExportFormat;

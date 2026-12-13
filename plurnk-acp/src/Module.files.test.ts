@@ -1,6 +1,7 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { Readable } from "node:stream";
+import { WebSocket } from "ws";
 import { methods } from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import { createWebSocketStream } from "@agentclientprotocol/sdk/experimental/ws-client";
 import {
@@ -478,6 +479,27 @@ describe("{§workspace-files} plurnk-acp workspace.files actions and HTTP file r
                     revision: { hash: "h3", fingerprint: "3:3:1" },
                 };
             };
+            const liveReceived: Array<{ readonly kind: "binary" | "text"; readonly value: string; readonly actor?: string }> = [];
+            h.port.openWorkspaceFileLiveSession = async ({ path, actor, authenticated, peer }) => {
+                assert.equal(authenticated, true);
+                actorsSeen.push(actor);
+                peer.sendText(JSON.stringify({ type: "ready", epoch: "ep-1", path, actor: actor ?? null }));
+                peer.sendBinary(new Uint8Array([0, 2, 1, 65]));
+                return {
+                    epoch: "ep-1",
+                    path,
+                    mimetype: "text/markdown",
+                    revision: { hash: "h1", fingerprint: "1:5:1" },
+                    actor: actor ?? null,
+                    receiveBinary(frame) {
+                        liveReceived.push({ kind: "binary", value: Buffer.from(frame).toString("hex"), ...(actor ? { actor } : {}) });
+                    },
+                    receiveText(frame) {
+                        liveReceived.push({ kind: "text", value: frame, ...(actor ? { actor } : {}) });
+                    },
+                    async close() {},
+                };
+            };
 
             const connectWithToken = (token: string) =>
                 createWebSocketStream(h.wsUrl, {
@@ -605,6 +627,71 @@ describe("{§workspace-files} plurnk-acp workspace.files actions and HTTP file r
                 assert.equal(Object.hasOwn(meta?.policy ?? {}, "capabilities"), false);
                 assert.ok(init.response.capabilities?.session);
             });
+
+            // 4. Live collaborative WebSocket (/acp/:workspaceId/files/live) capability & passive quiescence matrix.
+            const expectWsUpgradeStatus = (targetPath: string, token: string): Promise<number> =>
+                new Promise((resolve, reject) => {
+                    const ws = new WebSocket(`${h.wsUrl}${targetPath}`, [`bearer.${token}`]);
+                    ws.once("unexpected-response", (_req, res) => {
+                        const code = res.statusCode ?? 0;
+                        res.resume();
+                        resolve(code);
+                    });
+                    ws.once("open", () => {
+                        ws.close();
+                        reject(new Error(`Expected upgrade refusal on ${targetPath}, but socket opened`));
+                    });
+                    ws.once("error", () => {
+                        /* handled via unexpected-response */
+                    });
+                });
+
+            assert.equal(await expectWsUpgradeStatus("/1/files/live?path=ws1.md", "files-ro-ws1-token"), 403);
+            assert.equal(await expectWsUpgradeStatus("/2/files/live?path=ws2.md", "files-rw-ws1-token"), 404);
+            assert.equal(await expectWsUpgradeStatus("/1/files/live", "files-rw-ws1-token"), 400);
+            assert.equal(await expectWsUpgradeStatus("/1/files/live?path=ws1.md&extra=1", "files-rw-ws1-token"), 400);
+
+            const inboundFrames: Array<{ readonly binary: boolean; readonly payload: string }> = [];
+            await new Promise<void>((resolve, reject) => {
+                const ws = new WebSocket(`${h.wsUrl}/1/files/live?path=ws1.md`, ["bearer.files-rw-ws1-token"]);
+                ws.on("message", (data, isBinary) => {
+                    const buf = Array.isArray(data)
+                        ? Buffer.concat(data)
+                        : data instanceof ArrayBuffer
+                            ? Buffer.from(data)
+                            : data;
+                    inboundFrames.push({
+                        binary: isBinary,
+                        payload: isBinary ? buf.toString("hex") : buf.toString("utf8"),
+                    });
+                    if (inboundFrames.length === 2) {
+                        try {
+                            assert.deepEqual(h.acpModule.quiescence().blockers, []);
+                            ws.send(new Uint8Array([1, 2, 3]), { binary: true });
+                            ws.send(JSON.stringify({ type: "flush" }), { binary: false });
+                            setTimeout(() => ws.close(), 20);
+                        } catch (err) {
+                            ws.close();
+                            reject(err instanceof Error ? err : new Error(String(err)));
+                        }
+                    }
+                });
+                ws.once("close", () => resolve());
+                ws.once("error", reject);
+            });
+            assert.equal(inboundFrames.length, 2);
+            assert.deepEqual(JSON.parse(inboundFrames[0].payload), {
+                type: "ready",
+                epoch: "ep-1",
+                path: "ws1.md",
+                actor: "editor",
+            });
+            assert.equal(inboundFrames[1].binary, true);
+            assert.equal(inboundFrames[1].payload, "00020141");
+            assert.deepEqual(liveReceived, [
+                { kind: "binary", value: "010203", actor: "editor" },
+                { kind: "text", value: '{"type":"flush"}', actor: "editor" },
+            ]);
         } finally {
             await h.close();
         }

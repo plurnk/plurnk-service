@@ -192,8 +192,10 @@ export default class Dispatcher {
     readonly #admission: DispatchAdmission;
     readonly #turnSources: TurnSourceWriter;
     readonly #noteStorageDeletion: ((args: { readonly workspaceId: number }) => Promise<void>) | undefined;
+    readonly #beforeWorkspaceOperation: ((workspaceId: number) => Promise<(() => void) | void>) | undefined;
+    readonly #afterWorkspaceExec: ((workspaceId: number) => Promise<void>) | undefined;
 
-    constructor({ db, lifecycle, schemes, mimetypes, weigh, notices, proposals, interactions, executors, loopSignal, settleDerivations, notify, liveSubscriptions, entryAddresses, checkStorageAdmission, noteStorageDeletion }: {
+    constructor({ db, lifecycle, schemes, mimetypes, weigh, notices, proposals, interactions, executors, loopSignal, settleDerivations, notify, liveSubscriptions, entryAddresses, checkStorageAdmission, noteStorageDeletion, beforeWorkspaceOperation, afterWorkspaceExec }: {
         db: Db;
         lifecycle: LoopLifecycle;
         schemes: SchemeRegistry;
@@ -210,6 +212,8 @@ export default class Dispatcher {
         entryAddresses: EntryAddressBinding;
         checkStorageAdmission?: StorageAdmissionCheck;
         noteStorageDeletion?: (args: { readonly workspaceId: number }) => Promise<void>;
+        beforeWorkspaceOperation?: (workspaceId: number) => Promise<(() => void) | void>;
+        afterWorkspaceExec?: (workspaceId: number) => Promise<void>;
     }) {
         this.#db = db;
         this.#schemes = schemes;
@@ -226,6 +230,8 @@ export default class Dispatcher {
         this.#entryAddresses = entryAddresses;
         this.#lifecycle = lifecycle;
         this.#noteStorageDeletion = noteStorageDeletion;
+        this.#beforeWorkspaceOperation = beforeWorkspaceOperation;
+        this.#afterWorkspaceExec = afterWorkspaceExec;
         this.#admission = new DispatchAdmission({
             db,
             schemes,
@@ -378,7 +384,7 @@ export default class Dispatcher {
 
     // {§op-methods-op-dispatch} {§parse-recovery} — normalize published `@hash` anchors in `pattern` to `range`
     // and self-session payload-bearing `send` to canonical targetless `done` (or targetless `send`).
-    normalizeAnchorPatterns(
+    async normalizeAnchorPatterns(
         statements: readonly PlurnkStatement[],
         context: {
             readonly workspaceId: number;
@@ -387,6 +393,7 @@ export default class Dispatcher {
             readonly origin: WriterTier;
         },
     ): Promise<readonly PlurnkStatement[]> {
+        await this.#beforeWorkspaceOperation?.(context.workspaceId);
         return normalizeModelStatements(this.#db, statements, context);
     }
 
@@ -504,14 +511,19 @@ export default class Dispatcher {
     }
 
     async dispatch(context: DispatchContext): Promise<DispatchExecution> {
-        const effectiveContext = context.emissionIndex === undefined
-            ? {
-                ...context,
-                statement: (await this.normalizeAnchorPatterns([context.statement], context))[0],
-            }
-            : context;
-        await this.#noticeFilePaths(effectiveContext);
-        return this.#dispatch(effectiveContext);
+        const finishWorkspaceOp = await this.#beforeWorkspaceOperation?.(context.workspaceId);
+        try {
+            const effectiveContext = context.emissionIndex === undefined
+                ? {
+                    ...context,
+                    statement: (await this.normalizeAnchorPatterns([context.statement], context))[0],
+                }
+                : context;
+            await this.#noticeFilePaths(effectiveContext);
+            return await this.#dispatch(effectiveContext);
+        } finally {
+            finishWorkspaceOp?.();
+        }
     }
 
     // {§fs-namespace} Authored operands, once, before internal fan-out: an absolute or home spelling
@@ -601,6 +613,9 @@ export default class Dispatcher {
             && result.status < 300
         ) {
             await this.#noteStorageDeletion?.({ workspaceId: context.workspaceId });
+        }
+        if (isExecution(context.statement)) {
+            await this.#afterWorkspaceExec?.(context.workspaceId);
         }
         return { ...execution, result };
     }
@@ -1028,6 +1043,9 @@ export default class Dispatcher {
             && result.status < 300
         ) {
             await this.#noteStorageDeletion?.({ workspaceId: context.workspaceId });
+        }
+        if (isExecution(context.statement)) {
+            await this.#afterWorkspaceExec?.(context.workspaceId);
         }
         return { ...execution, result };
     }
