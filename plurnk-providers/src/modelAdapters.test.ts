@@ -253,7 +253,7 @@ test("{§provider-configuration}: routeReadiness validates configured model rout
         { ready: true, causes: [] },
     );
     assert.deepEqual(
-        routeReadiness({ alias: "fast", provider: "openai", model: "gpt-5" }, {}),
+        routeReadiness({ alias: "fast", provider: "openai", model: "gpt-5.4" }, {}),
         {
             ready: false,
             causes: [{
@@ -1018,7 +1018,7 @@ test("{§model-fact-resolution} API_KEY_FILE matrix: cataloged, compatible, llam
     const deepseekSdk = createProviderModel("deepseek", "deepseek-v4-flash", deepseekEnv);
     assert.deepEqual(deepseekSdk?.compatible?.headers, { Authorization: "Bearer sk-file-token-123" });
 
-    const openAiSdk = createProviderModel("openai", "gpt-5", {
+    const openAiSdk = createProviderModel("openai", "gpt-5.4", {
         PLURNK_PROVIDERS_PROVIDER_OPENAI_API_KEY_FILE: validKeyPath,
     });
     assert.equal(openAiSdk?.providerModel?.apiKey, "sk-file-token-123");
