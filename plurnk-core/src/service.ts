@@ -327,7 +327,7 @@ export default class Service {
             const baseline = /precedes the 8\.0\.0 support floor|is newer than this build/.test(diagnosis)
                 ? ` — ${diagnosis}`
                 : /^no such (?:column|table)\b|\bhas no column named\b/.test(diagnosis)
-                    ? ` — the database shape disagrees with its schema version: point PLURNK_SERVICE_DB_PATH at a new file or move the database and its -wal and -shm sidecars aside once every daemon holding it has stopped ({§db-migrations})`
+                    ? " — the database shape disagrees with its schema version: point PLURNK_SERVICE_DB_PATH at a new file or move the database and its -wal and -shm sidecars aside once every daemon holding it has stopped"
                     : "";
             throw new Error(`open ${dbPath} failed${hint}${baseline}`, { cause });
         }
@@ -558,8 +558,7 @@ export default class Service {
             const invalidModel = activeRoute === null && Boolean(process.env.PLURNK_MODEL);
             if (activeRoute === null && !invalidModel) {
                 process.stderr.write(
-                    `plurnk-service: no model configured — choose a profile in ${Service.#hostPaths.configFile}; `
-                    + "run plurnk-service config defaults for every installed option. Loops fail legibly until then.\n",
+                    `plurnk-service: no model configured — run plurnk-service config set <KEY> or edit ${Service.#hostPaths.configFile} (plurnk-service config defaults)\n`,
                 );
             }
             const routeText = invalidModel ? "invalid model configuration" : activeRoute === null ? "no model" : Service.#formatModelRoute(activeRoute);

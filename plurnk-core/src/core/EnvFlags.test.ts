@@ -160,6 +160,30 @@ test("{§operator-config-precedence} formatFlagsHelp: described flag shows descr
     const help = EnvFlags.formatFlagsHelp(flags);
     assert.match(help, /SQLite path\s+\(PLURNK_SERVICE_DB_PATH=\.\/db\)/);
 });
+
+test("{§operator-config-precedence} parseEnvDefaultsContent: strips internal spec citations from CLI descriptions", () => {
+    const content = [
+        "# Storage ceiling, bytes ({§storage-quota}); -1 = unlimited.",
+        "PLURNK_SERVICE_STORAGE_QUOTA_BYTES=-1",
+        "# Upload cap (PUT /acp/:workspaceId/files; -1 = unbounded; {§workspace-files}).",
+        "PLURNK_SERVICE_FILE_UPLOAD_MAX_BYTES=26214400",
+    ].join("\n");
+    const flags = EnvFlags.parseEnvDefaultsContent(content);
+    assert.equal(flags[0].description, "Storage ceiling, bytes; -1 = unlimited.");
+    assert.equal(flags[1].description, "Upload cap (PUT /acp/:workspaceId/files; -1 = unbounded).");
+});
+
+test("{§operator-config-precedence} formatFlagsHelp: truncates oversized default values while keeping short defaults verbatim", () => {
+    const longCsv = "PLURNK_MODEL,PLURNK_MODEL_*,PLURNK_PERSONA,PLURNK_BASEURL_*,PLURNK_PROVIDERS_*,OPENAI_BASE_URL";
+    const flags = [
+        { flagName: "--short", envName: "PLURNK_SHORT", defaultValue: "./db", description: "Short path" },
+        { flagName: "--long", envName: "PLURNK_LONG", defaultValue: longCsv, description: "Editable keys" },
+    ];
+    const help = EnvFlags.formatFlagsHelp(flags);
+    assert.match(help, /Short path\s+\(PLURNK_SHORT=\.\/db\)/);
+    assert.ok(help.includes(`(PLURNK_LONG=${longCsv.slice(0, 60)}…)`));
+    assert.ok(!help.includes(longCsv));
+});
 });
 
 describe("flag-parity", () => {
@@ -174,6 +198,7 @@ test("{§operator-config-precedence} every shipped service flag has an adjacent 
     assert.deepEqual(flags.filter(({ description }) => description === null).map(({ envName }) => envName), [],
         "active knobs need a local explanation, not just a distant section introduction");
     const help = EnvFlags.formatFlagsHelp(flags);
+    assert.doesNotMatch(help, /\{§/u, "raw spec citations never leak into CLI --help");
     for (const { flagName, envName } of flags) {
         assert.ok(help.includes(flagName), `${envName} must remain discoverable in help`);
     }

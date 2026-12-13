@@ -17,6 +17,8 @@ test("{§operator-config-precedence} the seed is one dotenv front door with exac
     const seed = OperatorConfig.renderSeed();
     assert.match(seed, /^# Plurnk user configuration\./);
     assert.match(seed, /Full installed options: plurnk-service config defaults/);
+    assert.match(seed, /plurnk-service config set OPENROUTER_API_KEY/);
+    assert.doesNotMatch(seed, /OPENROUTER_API_KEY=/);
     assert.match(seed, /PLURNK_MODEL_openrouter="openrouter\/qwen\/qwen3-coder"/);
     assert.match(seed, /PLURNK_MODEL_local="openai\/qwen"/);
     assert.match(seed, /MCP SERVERS — complete definitions/);
