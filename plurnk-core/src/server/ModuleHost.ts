@@ -3,14 +3,33 @@
 // The capability-provider functions are the Functionality coordinator's host interface: core's own,
 // not part of the published contract.
 import type { ProvidedSkillsSeam } from "@plurnk/plurnk-agent-skills";
-import type { WorkspaceCapabilityGate, WorkspaceCapabilityIdentity } from "@plurnk/plurnk-contracts";
+import type {
+    FunctionalityIdentity,
+    FunctionalityOrigin,
+    WorkspaceCapabilityGate,
+    WorkspaceCapabilityIdentity,
+} from "@plurnk/plurnk-contracts";
 import type { RuntimeRegistration, RuntimeRegistrationSeam } from "@plurnk/plurnk-execs";
 import type { FunctionalityAdapter, FunctionalitySeam, ModuleSetupSeam, PersonaRegistrySeam, ProviderMetadataSeam } from "@plurnk/plurnk-modules";
 import type { RuntimeSchemeFacet, SchemeRegistrationSeam, ResourceTreeRegistrationSeam } from "@plurnk/plurnk-schemes";
 
+export interface HostAddressingHooks {
+    resolveSelection?(
+        verb: "enable" | "disable" | "remove",
+        rawAlias: string,
+        identity: FunctionalityIdentity,
+        effective: ReadonlyMap<string, { readonly origin: FunctionalityOrigin; readonly definition: object; readonly enabled: boolean }>,
+    ): Promise<readonly string[]>;
+    coalescedOnAdd?(
+        admittedAliases: readonly string[],
+        definitions: Readonly<Record<string, { readonly origin: FunctionalityOrigin; readonly definition?: object; readonly enabled: boolean }>>,
+        identity: FunctionalityIdentity,
+    ): Promise<readonly string[]>;
+}
+
 // A family as the host's coordinator receives it: the runtimes a resident family prepares are
 // executor registrations, and the face its manager may expose is a scheme facet.
-export type HostFunctionalityAdapter = FunctionalityAdapter<RuntimeRegistration, RuntimeSchemeFacet>;
+export type HostFunctionalityAdapter = FunctionalityAdapter<RuntimeRegistration, RuntimeSchemeFacet> & HostAddressingHooks;
 
 interface WorkspaceCapabilityContext extends WorkspaceCapabilityIdentity {
     readonly retain: () => () => void;

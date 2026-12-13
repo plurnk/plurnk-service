@@ -66,8 +66,17 @@ export interface OpenWorkPointer {
     readonly actor?: ExteriorActorProfile;
     readonly detail?: string;
 }
-// {§packet-inject} The working tree as the packet renders it: the branch and status counts.
-export type GitStatusView = GitStatus;
+// {§packet-inject} Rooted workspace membership and optional Git summary rendered under `## Members`.
+export interface MembersStatusView {
+    readonly members: number;
+    readonly rules: number;
+    readonly autoAdd: boolean;
+    readonly rootNonMembers: {
+        readonly files: number;
+        readonly dirs: number;
+    };
+    readonly git: GitStatus | null;
+}
 
 // Loose view of a section re-parsed from `turns.packet` JSON (the digest path).
 interface SectionView { name?: unknown; slot?: unknown; header?: unknown; content?: unknown; weight?: unknown }
@@ -225,17 +234,29 @@ export default class PacketWire {
         return pointers.length === 0 ? "[]" : `[${pointers.join(",\n")}]`;
     }
 
-    // The git section content: the working-tree counts JSON. "" when absent.
-    static renderGit(git: GitStatusView | null): string {
-        if (git === null) return "";
+    // The members section content: active member/rule counts, autoAdd posture, non-member root inventory, and Git counts JSON. "" when headless or disabled.
+    static renderMembers(status: MembersStatusView | null): string {
+        if (status === null) return "";
         return JSON.stringify({
-            branch: git.branch,
-            ...(git.unborn === true ? { unborn: true } : {}),
-            ahead: git.ahead,
-            behind: git.behind,
-            staged: git.staged,
-            unstaged: git.unstaged,
-            untracked: git.untracked,
+            members: status.members,
+            rules: status.rules,
+            autoAdd: status.autoAdd,
+            rootNonMembers: {
+                files: status.rootNonMembers.files,
+                dirs: status.rootNonMembers.dirs,
+            },
+            git:
+                status.git === null
+                    ? null
+                    : {
+                          branch: status.git.branch,
+                          ...(status.git.unborn === true ? { unborn: true } : {}),
+                          ahead: status.git.ahead,
+                          behind: status.git.behind,
+                          staged: status.git.staged,
+                          unstaged: status.git.unstaged,
+                          untracked: status.git.untracked,
+                      },
         });
     }
 

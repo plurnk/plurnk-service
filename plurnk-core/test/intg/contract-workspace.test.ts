@@ -1490,14 +1490,23 @@ test("{§packet-inject}: unborn and detached heads are not invented branch names
         await rootWorkspace(db, workspaceId, root);
         const unborn = await GitState.status(db, workspaceId, undefined);
         assert.equal(unborn?.branch, "main");
-        assert.equal(PacketWire.renderGit(unborn), '{"branch":"main","unborn":true,"ahead":0,"behind":0,"staged":0,"unstaged":0,"untracked":0}');
+        assert.equal(
+            PacketWire.renderMembers({ members: 0, rules: 0, autoAdd: true, rootNonMembers: { files: 0, dirs: 0 }, git: unborn }),
+            '{"members":0,"rules":0,"autoAdd":true,"rootNonMembers":{"files":0,"dirs":0},"git":{"branch":"main","unborn":true,"ahead":0,"behind":0,"staged":0,"unstaged":0,"untracked":0}}',
+        );
 
         await git("-c", "user.name=fixture", "-c", "user.email=fixture@plurnk.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "commit", "-q", "--allow-empty", "-m", "seed");
-        assert.equal(PacketWire.renderGit(await GitState.status(db, workspaceId, undefined)), '{"branch":"main","ahead":0,"behind":0,"staged":0,"unstaged":0,"untracked":0}');
+        assert.equal(
+            PacketWire.renderMembers({ members: 0, rules: 0, autoAdd: true, rootNonMembers: { files: 0, dirs: 0 }, git: await GitState.status(db, workspaceId, undefined) }),
+            '{"members":0,"rules":0,"autoAdd":true,"rootNonMembers":{"files":0,"dirs":0},"git":{"branch":"main","ahead":0,"behind":0,"staged":0,"unstaged":0,"untracked":0}}',
+        );
         await git("checkout", "--detach", "-q");
         const detached = await GitState.status(db, workspaceId, undefined);
         assert.equal(detached?.branch, null);
-        assert.equal(PacketWire.renderGit(detached), '{"branch":null,"ahead":0,"behind":0,"staged":0,"unstaged":0,"untracked":0}');
+        assert.equal(
+            PacketWire.renderMembers({ members: 0, rules: 0, autoAdd: true, rootNonMembers: { files: 0, dirs: 0 }, git: detached }),
+            '{"members":0,"rules":0,"autoAdd":true,"rootNonMembers":{"files":0,"dirs":0},"git":{"branch":null,"ahead":0,"behind":0,"staged":0,"unstaged":0,"untracked":0}}',
+        );
     } finally {
         if (orig === undefined) delete process.env.PLURNK_SERVICE_GIT_ALLOWED;
         else process.env.PLURNK_SERVICE_GIT_ALLOWED = orig;
