@@ -27,7 +27,7 @@ flowchart LR
     end
 
     subgraph Listener["plurnk-service (:1066)"]
-        acp["/acp<br/>ACP v2 (HTTP + WS) + /entry & /messages"]
+        acp["/acp<br/>ACP v2 (HTTP · WS)"]
         mcp["/mcp[/&lt;workspace&gt;[/&lt;session&gt;]]<br/>MCP v2 Streamable HTTP"]
         notifications["/notifications<br/>DaemonNotification SSE"]
         oauth["/.well-known/oauth-protected-resource<br/>Optional OIDC Resource Metadata"]
@@ -60,11 +60,11 @@ flowchart LR
 | Mount | Owner | Surface |
 |---|---|---|
 | `/acp` | `@plurnk/plurnk-acp` | ACP v2 JSON-RPC 2.0 over Streamable HTTP (SSE) and WebSocket, plus `GET/HEAD/PUT /acp/<workspaceId>/files` and `GET /acp/<workspaceId>/<sessionId>/{entry,messages}`. |
-| `/mcp[/<workspace>[/<session>]]` | `@plurnk/plurnk-mcp` | MCP v2 Streamable HTTP server exposing the 14 VM verbs, executors (`sh`, `js`, `python3`), 6 Functionality families, `skill://` SEP-2640 Skills, and `subscriptions/listen` push notifications. |
+| `/mcp[/<workspace>[/<session>]]` | `@plurnk/plurnk-mcp` | MCPv2 Streamable HTTP server exposing the workspace's `plurnk` tool catalog, `skill://` resources (SEP-2640), and `subscriptions/listen`. |
 | `/notifications` | `@plurnk/plurnk-service` | `GET /notifications[/<workspace>[/<session>]]` SSE stream of discrete `DaemonNotification` envelopes with `Last-Event-ID` replay ([guide](plurnk-core/docs/notifications.md)). |
 | `/.well-known/oauth-protected-resource` | `@plurnk/plurnk-auth` | Optional RFC 9728 Protected Resource Metadata + `jose` JWT verification when `PLURNK_AUTH_ISSUER` is configured. |
 | `/` | `@plurnk/plurnk-web` | **Plurnk Web** browser and installable PWA client mounted by default via `optionalDependencies` (`--omit=optional` omits). |
-| `/quiescence`, `/storage` | `@plurnk/plurnk-service` | Authenticated read-only `GET`/`HEAD` control-plane probes (`ServiceQuiescence` and `ServiceStorageStatus` JSON; exempt from idle-activity resets). |
+| `/quiescence`, `/storage`, `/share` | `@plurnk/plurnk-service` | Authenticated read-only `GET`/`HEAD` control-plane probes (`ServiceQuiescence` and `ServiceStorageStatus` JSON; exempt from idle-activity resets) and WAL-safe SQLite / `.tar.gz` digest export. |
 | `/health`, `/healthz` | `@plurnk/plurnk-service` | Unauthenticated `GET`/`HEAD` readiness probes (`200` `{"status":"pass"}` or `503 service-starting`). |
 
 ## Reference
@@ -86,11 +86,13 @@ flowchart LR
 ```sh
 git clone https://github.com/plurnk/plurnk-service.git
 git clone https://github.com/plurnk/plurnk.git
+git clone https://github.com/plurnk/plurnk-web.git
 npm ci --prefix plurnk
+npm ci --prefix plurnk-web
 cd plurnk-service && npm ci && npm test
 ```
 
-`PLURNK_CLIENT_CHECKOUT` overrides the sibling `../plurnk` path. See [CONTRIBUTING.md](CONTRIBUTING.md) for test tiers and releases, and [plurnk-bench](https://github.com/plurnk/plurnk-bench) for comparative evaluations.
+`PLURNK_CLIENT_CHECKOUT` and `PLURNK_WEB_CHECKOUT` override the sibling `../plurnk` and `../plurnk-web` paths. See [CONTRIBUTING.md](CONTRIBUTING.md) for test tiers and releases, and [plurnk-bench](https://github.com/plurnk/plurnk-bench) for comparative evaluations.
 
 ## License
 

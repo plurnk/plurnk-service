@@ -1,139 +1,27 @@
-# plurnk-execs
+# @plurnk/plurnk-execs
 
-Lean framework and contract for `@plurnk/plurnk-execs-*` runtime packages. Core
-uses it to discover runtime tags, admit calls, and stream each runtime's output
-under `exec:///<tag>/<id>`. The default service manifest, not this
-framework, owns the standard installed extensions ({§bundled-set}).
+Framework and author contract for first-party `@plurnk/plurnk-execs-*` runtime packages (`package.json#plurnk.kind === "exec"`, with static `runtimes[]` or dynamic `runtimesModule`) and module-contributed runtimes (`RuntimeRegistrationSeam`).
 
-## Install
-
-```sh
-npm install @plurnk/plurnk-execs
-```
-
-Install `@plurnk/plurnk-execs-*` packages beside the framework to assemble a
-standalone host; external tools integrate out-of-process over MCP rather than
-in-process third-party packages.
-
-## Documentation
-
-- [`SPEC.md`](./SPEC.md) — authoritative executor author and consumer contract.
-- [plurnk-contracts](https://github.com/plurnk/plurnk-service/tree/main/plurnk-contracts) — the execution AST and shared runtime-neutral contracts.
-- [plurnk-schemes](https://github.com/plurnk/plurnk-service/tree/main/plurnk-schemes) — universal operation results and derived output-scheme contract.
-
-## Write an executor
-
-First-party `@plurnk/plurnk-execs-*` packages declare `plurnk.kind === "exec"`,
-one or more runtime declarations, and a default-exported `BaseExecutor`
-subclass.
-
-### Declare runtime tags
-
-```json
-{
-  "plurnk": {
-    "kind": "exec",
-    "runtimes": [
-      {
-        "name": "cobol",
-        "glyph": "🗄",
-        "summary": "Run a COBOL program.",
-        "invocation": {
-          "body": { "role": "COBOL program", "required": true },
-          "example": { "body": "DISPLAY 'HELLO'." }
-        }
-      }
-    ]
-  }
-}
-```
-
-One package may claim several tags; the consumer instantiates and probes each
-tag independently. A name uses lowercase URI-scheme syntax
-`[a-z][a-z0-9+._-]*`; `only` is reserved by runtime policy. `summary` is the
-one-line capability description. `invocation` defines the body and optional
-target buckets used for dispatch enforcement and a canonical example for its
-generated `<scheme>:///<tag>.md` document (defaulting to `plurnk:///<tag>.md`). A `docs/<tag>.md` file supplies
-supplemental detail. See {§executor-discovery}.
-
-For JSON inputs, supply `invocation.inputSchema` instead of an authored example
-or signature. The shared renderer lists required top-level fields and links to
-the complete raw schema and description; nested and optional inputs stay in
-that on-demand document ({§executor-discovery}).
-
-### Implement the executor
-
-| Runtime shape         | Base class           | Author-owned hooks                                                                      |
-| --------------------- | -------------------- | --------------------------------------------------------------------------------------- |
-| Subprocess            | `SubprocessExecutor` | `spawnArgs()` and normally `binary`; stdout/stderr, abort, env, and exit are inherited. |
-| Logical or in-process | `BaseExecutor`       | `channels`, `run()`, and optional `probe()` / `effect()`.                               |
-
-`run()` receives only the inputs and consumer-owned sinks in
-{§executor-contract}. Return a universal result; expected failures carry RFC 9457
-Problem Details and leave affected channels `errored`. Honor `signal`, write
-only declared channels, and retain no state between runs.
-
-`effect(target)` declares one admission fact for the consumer-canonical logical
-target. `host` is proposal-gated; `read` and `pure` are automatically accepted.
-The consumer preserves the fact rather than asking again after target
-materialization. All three then use the same background stream path—automatic
-acceptance is not a same-turn result. See {§executor-results}.
-
-### Understand `target`
-
-The execution's `target` field is runtime-specific:
-
-| Runtime shape | Typical mapping |
-| --- | --- |
-| Tool / service | `target` is the tool name (`{ server: "<server>", tool: "<tool>", arguments: { ... } }`); `body` is its JSON input (MCP, logical tools). |
-| Executable | `target` is the script path or working directory (`{ server: "plurnk", tool: "<runtime>", arguments: { script, args, cwd, text } }`); `body` is its inline program or script arguments (`sh`, `js`, `python3`). |
-
-The consumer supplies both `cwd` and a resolved `target`; the executor maps them
-to its tool rather than reconstructing filesystem or scheme policy.
-
-### Own invocation metadata
-
-`prepare(input)` validates the tool's raw header metadata before admission and
-returns the effective cwd. `run(args)` receives that cwd and the original
-metadata, separately from the unchanged body. Source acquisition never inherits
-execution metadata. The default executor contract owns no metadata keys by default;
-override preparation for
-tool-specific options. See {§executor-contract}.
-
-### Address output
-
-Execution stream outputs claim `exec:///<tag>/<id>`. A subprocess result is therefore
-read at an address such as `exec:///sh/ab3d5678#stdout`, while a structured result may
-be `exec:///mcp/f2c49a10#output`. Executors only produce channels; the consumer
-owns storage and every later `read` / `find`. See {§executor-output-address}.
-
-## Discovery and policy
-
-`discover(options?)` scans first-party `@plurnk/*` packages under the nearest
-`node_modules`, applies boot policy, and returns
-`{ registry, packageAttributions, disabled }`. Tag collisions fail hard. Static
-attribution is normalized once per represented package; an executor may
-additionally decide per provider attempt whether its synchronous
-`attributions(context)` hook returns no, one, or many opaque tags
-({§extension-discovery}).
-
-| Policy                              | Result                                        |
-| ----------------------------------- | --------------------------------------------- |
-| `PLURNK_EXECS_<TAG>=0` or `false`   | Tag is not registered.                        |
-| `PLURNK_EXECS_ONLY=<list>`          | Only named tags remain; empty registers none. |
-| `Policy.enabledAcross(tag, layers)` | Every layer must admit the tag.               |
-
-Policy is subtractive; a downstream layer cannot restore a removed tag. See
-{§executor-discovery} and {§executor-policy}.
+- **Addressing:** Execution streams claim `exec:///<tag>/<id>#<channel>` (e.g., `exec:///sh/ab3d5678#stdout` or `exec:///mcp/c2d45678#results`), while runtime tool schemas publish at `mcp:///plurnk/<tag>.json` (cataloged in `mcp:///plurnk.md` and `mcp:///plurnk.json`).
+- **Authoring:** Subprocess runtimes extend `SubprocessExecutor` (`spawnArgs()`, `binary`); in-process or logical runtimes extend `BaseExecutor` (`channels`, `run()`, optional `prepare()`, `probe()`, `effect()`, `toolRegistry()`).
 
 ## Exports
 
-- `BaseExecutor`, `SubprocessExecutor`, and `SpawnArgs`.
-- `discover`, `Policy`, `RuntimeTag`, `ToolInputSchema`, `tokenizeArgv`, and runtime discovery types.
-- `ErrorDetail` and `PLURNK_EXECS_ERROR_DETAIL_LIMIT`.
-- Executor arguments, channel, availability, and effect types.
-- `Results`, result types, and runtime-neutral Notice types.
+| Slice | Exports |
+| --- | --- |
+| Base classes & helpers | `BaseExecutor`, `SubprocessExecutor`, `Shell`, `SpawnAccounts`, `tokenizeArgv`, `CommandSyntaxError`, `Results`, `renderJsonResult` |
+| Runtime declarations & schemas | `RuntimeTag`, `RuntimeDeclaration`, `RuntimeInvocation`, `RuntimeSummary`, `ToolInputSchema`, `DocFile` |
+| Discovery & module seam | `discover`, `Policy` (`Policy.isKey`, `Policy.enabledAcross`), `RuntimeRegistrationSeam`, `RuntimeRegistration`, `Executor` |
+| Knob constants & error bounds | `ERROR_DETAIL_LIMIT` (`"PLURNK_EXECS_ERROR_DETAIL_LIMIT"`), `ErrorDetail`, `SPAWN_USER` (`"PLURNK_EXECS_SPAWN_USER"`) |
 
-## Tests
+## Environment (`.env.defaults`)
 
-`test:lint`, `test:unit`.
+| Variable | Effect |
+| --- | --- |
+| `PLURNK_EXECS_<TAG>=0` | Disables one runtime tag (subtractive across layers). |
+| `PLURNK_EXECS_ONLY=<list>` | Admits only the listed comma-separated tags (empty admits none). |
+| `PLURNK_EXECS_ERROR_DETAIL_LIMIT` | Maximum diagnostic characters in model-facing errors (default `512`). |
+| `PLURNK_EXECS_SPAWN_USER` | Optional host account name or `uid[:gid]` subprocess runtimes spawn as. |
+| `PAGER`, `GIT_PAGER`, `NO_COLOR`, `CI` | Subprocess non-interactive floors (`cat`, `cat`, `1`, `1`) applied when unset. |
+
+See [`SPEC.md`](SPEC.md) and [`.env.defaults`](.env.defaults).

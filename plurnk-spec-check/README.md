@@ -1,4 +1,4 @@
-# plurnk-spec-check
+# @plurnk/plurnk-spec-check
 
 A development-only checker for the Plurnk specification convention. No runtime
 dependencies, daemon, compilation, or neighboring checkout required. Node.js 26+

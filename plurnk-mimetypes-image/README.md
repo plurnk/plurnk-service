@@ -1,17 +1,10 @@
 # @plurnk/plurnk-mimetypes-image
 
-`image/png`, `image/jpeg`, `image/gif` and `image/webp` mimetype handler for the [plurnk](https://github.com/plurnk) ecosystem. Binary content; nothing is decoded.
+Binary (`binary: true`) raster image handler for `image/png` (`.png`), `image/jpeg` (`.jpg`, `.jpeg`), `image/gif` (`.gif`), and `image/webp` (`.webp`), built on a binary header scanner and `exifreader` without pixel decoding ([`SPEC.md`](SPEC.md)).
 
-## install
-
-```sh
-npm i @plurnk/plurnk-mimetypes-image
-```
-
-## what it does
-
-The package declares `plurnk.binary: true`, so the framework hands the handler a `Uint8Array` ({§mimetype-handler-contract}). The handler reads only the format's header ({§mimetype-binary-input}): `validate` refuses a mislabelled file by its magic, and `content`, `summary`, `facts` and `deepJson` are the header's facts — format, pixel dimensions when the header carries them, byte size. The picture itself is the service's to attach to a packet ({§log-wire-format} in the core specification).
-
-## license
-
-MIT.
+| Hook | Projection |
+| --- | --- |
+| `validate(content)` | Verifies format-specific magic bytes on the `Uint8Array` input. |
+| `facts(content)`, `deepJson(content)` | Returns `ImageFacts` (`{ format, width, height, bytes, exif? }`). |
+| `summary(content)` | Single-line format, pixel dimensions, byte size, and optional `ImageDescription` summary. |
+| `content(content)`, `toText(content)` | Header summary plus normalized EXIF key-value lines for model reading and regex/glob matching. |

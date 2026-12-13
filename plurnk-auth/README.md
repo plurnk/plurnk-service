@@ -1,19 +1,16 @@
 # @plurnk/plurnk-auth
 
-Optional OIDC / OAuth 2.1 resource-server module for the PLURNK daemon.
+Optional OIDC / OAuth 2.1 resource-server module for `plurnk-service`. When `PLURNK_AUTH_ISSUER` is empty, the module claims no mounts and requires no bearer token; when set, it publishes a `jose`-backed JWKS bearer verifier onto `CredentialAuthority`, serves RFC 9728 metadata at `GET /.well-known/oauth-protected-resource`, and mounts the PKCE completion shell at `/auth/callback` (when `PLURNK_AUTH_CALLBACK` is empty).
 
-## Overview
+| Surface / Knob | Default | Contract |
+| --- | --- | --- |
+| `/.well-known/oauth-protected-resource` | Unmounted | RFC 9728 JSON (`resource`, `authorization_servers`, `scopes_supported`, `client_id`, `redirect_uri`). |
+| `/auth/callback`, `/auth/callback.js` | `<origin>/auth/callback` | Mounted when `PLURNK_AUTH_ISSUER` is set and `PLURNK_AUTH_CALLBACK` is empty to complete browser OAuth 2.1 PKCE sign-in. |
+| `PLURNK_AUTH_ISSUER` | empty | External `https://` OIDC / OAuth 2.1 issuer URL (or loopback `http://`); empty disables authentication. |
+| `PLURNK_AUTH_CLIENT_ID` / `PLURNK_AUTH_AUDIENCE` | empty | Advertised PKCE `client_id` and required JWT `aud` (`AUDIENCE` falls back to `CLIENT_ID`). |
+| `PLURNK_AUTH_CALLBACK` | empty | Explicit browser PKCE `redirect_uri` hint (defaults to `<resource-origin>/auth/callback`). |
+| `PLURNK_AUTH_SCOPES` | `"openid profile email"` | Advertised scopes; including any capability scope (`acp`, `files:read[:<ws>]`, `files:write[:<ws>]`) fails tokens without a matching capability closed with `403 insufficient_scope`. |
+| `PLURNK_AUTH_USERS` / `PLURNK_AUTH_DELEGATES` | empty | Optional `sub` / verified-`email` admission allowlist, and `sub` allowlist permitted to delegate exterior `_meta.plurnk.actor` speakers. |
+| `PLURNK_AUTH_ALLOW_ORIGIN` | `*` | `Access-Control-Allow-Origin` on `/.well-known/oauth-protected-resource` (empty omits CORS). |
 
-By default (`PLURNK_AUTH_ISSUER` empty), `@plurnk/plurnk-auth` claims no HTTP mounts and publishes no
-credential face, leaving a loopback daemon immediately accessible without passwords or secret files
-(or ready to sit behind an edge authentication proxy such as Caddy, `oauth2-proxy`, Cloudflare Access,
-Authelia, or Tailscale Serve).
-
-When `PLURNK_AUTH_ISSUER` names an external OIDC / OAuth 2.1 identity provider, the module publishes
-a `jose`-backed JWT verifier on the daemon's `CredentialAuthority` ({§credential-authority}) and mounts
-`GET /.well-known/oauth-protected-resource` (RFC 9728) on the shared listener ({§auth-oauth}) so
-browser (`@plurnk/plurnk-web`) and terminal (`plurnk`) clients discover the external provider and
-authenticate with standard OIDC PKCE. Set `PLURNK_AUTH_DELEGATES` to a comma-separated list of JWT
-`sub` identifiers to authorize authenticated bridges to attribute exterior speakers (`_meta.plurnk.actor`).
-
-See [`SPEC.md`](./SPEC.md) for the complete specification.
+See [`SPEC.md`](SPEC.md) and [`.env.defaults`](.env.defaults).

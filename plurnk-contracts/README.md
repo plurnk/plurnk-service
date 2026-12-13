@@ -1,85 +1,32 @@
 # @plurnk/plurnk-contracts
 
-The single authority for PLURNK's session operating card, universal `mcp` wire
-tool (`MCP_WIRE_TOOL`), statement AST, shared schemas and types,
-runtime-neutral Problems, operation results, Notices, and text coordinates. See
-SPEC {§contract-representations}.
+Single authority for Plurnk's session operating card ([`plurnk.md`](plurnk.md)), universal `mcp` wire tool (`MCP_WIRE_TOOL`), statement AST, shared JSON Schemas and generated TypeScript types, RFC 9457 Problems, operation results, capability/origin admission helpers, and runtime-neutral client primitives. (`@plurnk/plurnk-parser` owns `mcp` tool-call lowering and statement parsing.)
 
-## Install
+## Entry points
 
-```sh
-npm install @plurnk/plurnk-contracts
-```
-
-Requires Node.js 26 or newer.
-
-## Contract surfaces
-
-| Surface                         | Authority or public artifact                         |
-|---------------------------------|------------------------------------------------------|
-| Session operating card          | [`plurnk.md`](plurnk.md)                             |
-| Stable behavioral contract      | [`SPEC.md`](SPEC.md)                                 |
-| Wire `mcp` tool & statement AST | `SPEC.md` ({§mcp-expressions}); implemented by `@plurnk/plurnk-parser` |
-| Shared wire shapes              | `schema/*.json`                                      |
-| JavaScript and TypeScript API   | `@plurnk/plurnk-contracts`                           |
-| Browser / Node OAuth 2.1 PKCE   | `@plurnk/plurnk-contracts/oauth` ({§client-oauth-pkce}) |
-| Application module port         | `@plurnk/plurnk-contracts/port` ({§whitespace-contract}) |
-| Published JSON Schemas          | `@plurnk/plurnk-contracts/schema/*.json`             |
-
-JSON Schema owns shared wire shapes, generated TypeScript projects those
-shapes, and `@plurnk/plurnk-parser` owns `mcp` tool-call lowering, statement
-parsing, and canonical serialization. See SPEC {§contract-representations}.
-
-## Client primitives
-
-Runtime-neutral client primitives (DOM + Node >= 26, zero Node globals) ship at the package root and `/oauth`:
-
-| Export | Contract |
+| Subpath / Artifact | Surface |
 | --- | --- |
-| `NotificationsClient`, `parseSseByteStream`, `buildNotificationsUrl` | Streaming `GET /notifications[/<workspace>[/<session>]]` SSE client (`Last-Event-ID` resume, `401` `onUnauthorized` recovery, `?passive=1`, and `service/hibernating` state, {§application-session-observation}). |
-| `createWatchState`, `reduceWatchNotification`, `projectWatchOverview` | Deterministic `WatchStore` reducer maintaining workspace/session overview state from `DaemonNotification` envelopes. |
-| `BrowserOAuthClient`, `generatePkcePair`, `discoverProtectedResourceMetadata`, `discoverAuthorizationServerMetadata` | Zero-dependency `@plurnk/plurnk-contracts/oauth` PKCE `S256` discovery, callback exchange, bounded `timeoutMs` HTTP/Web-Lock single-flight `refresh_token` rotation across tabs, and `returnTo` normalization ({§client-oauth-pkce}). |
-| `validateWorkspaceName`, `assertWorkspaceName`, `parseElicitationSchema`, `buildPromptBlocks` | Canonical workspace identifier validation, MCP/ACPv2 form-elicitation JSON Schema field extraction, and inline `$<skill>` prompt-block splitting ({§client-composer-sigils}). |
+| `@plurnk/plurnk-contracts` | Runtime-neutral (DOM + Node >= 26) generated wire types, `Validator`, `Problems`, `MCP_WIRE_TOOL`, capability scopes, HTTP/origin admission, `WatchStore`, `NotificationsClient`, and composer helpers. |
+| `@plurnk/plurnk-contracts/oauth` | Zero-dependency OAuth 2.1 PKCE `S256` client (`BrowserOAuthClient`, `generatePkcePair`, `discoverProtectedResourceMetadata`, `discoverAuthorizationServerMetadata`, `SingleFlightRefresh`). |
+| `@plurnk/plurnk-contracts/port` | Node-bound `ApplicationPort` and `CredentialAuthority` consumed by daemon modules. |
+| `@plurnk/plurnk-contracts/schema/*.json` | Authoritative published JSON Schemas (`npm run build` regenerates TypeScript projections). |
+| [`plurnk.md`](plurnk.md), [`SPEC.md`](SPEC.md), [`.env.defaults`](.env.defaults) | Session operating card, behavioral specification, and shared listener/card defaults. |
 
-## Parser
+## Key exports
 
-[`@plurnk/plurnk-parser`](https://github.com/plurnk/plurnk-service/tree/main/plurnk-parser) exports
-`PlurnkParser` and `parsePath` and depends on this package for the AST and wire types. A consumer that
-validates or presents the wire needs only `@plurnk/plurnk-contracts`.
-
-## Wire validation
+| Slice | Exports |
+| --- | --- |
+| Validation & Problems | `Validator`, `Problems`, `PlurnkParseError`, `PathSyntax`, `TurnDisposition`, `renderJsonResult`, `formatJsonDocument` |
+| Capability & HTTP admission | `parseCapabilityScope`, `evaluatePrincipalCapabilities`, `effectiveWorkspaceFileAccess`, `admitBearerRequest`, `admitBrowserOrigin`, `buildCorsHeaders`, `createInsufficientScopeRefusal` |
+| Notifications & watch state | `NotificationsClient`, `parseSseByteStream`, `buildNotificationsUrl`, `createWatchState`, `hydrateWatchState`, `reduceWatchNotification`, `projectWatchOverview` |
+| Client & composer helpers | `INTERACTIVE_COMMANDS`, `classifyComposerInput`, `completeInteractiveCommand`, `buildPromptBlocks`, `parseElicitationSchema`, `validateWorkspaceName`, `assertWorkspaceName`, `classifyMimetype` |
 
 ```ts
-import {
-    Problems,
-    Validator,
-    type OperationResult,
-} from "@plurnk/plurnk-contracts";
+import { Problems, Validator, type OperationResult } from "@plurnk/plurnk-contracts";
 
-const problem = Problems.create("scheme:file", "not-found", 404, "Missing.");
-const result: OperationResult = { status: 404, problem };
-
+const result: OperationResult = {
+    status: 404,
+    problem: Problems.create("scheme:file", "not-found", 404, "Missing."),
+};
 Validator.assertOperationResult(result);
 ```
-
-Generated wire types, constructors, and validators share the package root entry
-point described by SPEC {§text-region}. Owning JSON Schemas use the published
-`@plurnk/plurnk-contracts/schema/*.json` subpaths. The root is runtime-neutral, so
-a browser type-checks it without Node; the application port that modules consume,
-which names Node's HTTP types, is `@plurnk/plurnk-contracts/port` ({§whitespace-contract}).
-
-## Development
-
-```sh
-npm run build
-npm test
-npm run test:installation
-```
-
-Generated schema-type and distribution artifacts are rebuilt by `npm run build`.
-Change the owning schema rather than editing generated output directly; `mcp`
-tool-call lowering and statement parsing live in `@plurnk/plurnk-parser`.
-
-## License
-
-MIT

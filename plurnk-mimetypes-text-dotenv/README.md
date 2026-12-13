@@ -1,23 +1,9 @@
 # @plurnk/plurnk-mimetypes-text-dotenv
 
-`text/x-dotenv` (`.env`) mimetype handler for the [plurnk](https://github.com/plurnk) ecosystem. Uses Node's native environment parser; no parser dependency.
+`text/x-dotenv` (`.env`, `.env.local`, `.env.development`, `.env.production`, `.env.test`, `.env.example`) handler built on Node's `util.parseEnv` ([`SPEC.md`](SPEC.md)).
 
-## install
-
-```sh
-npm i @plurnk/plurnk-mimetypes-text-dotenv
-```
-
-## what it does
-
-- `extractRaw(content)` — each recognized assignment is a `constant` symbol spanning its source lines.
-- `deepJson(content)` — the `{ KEY: value }` map, a JSONPath target (`$.MODEL`), with Node's `util.parseEnv` semantics for quotes, inline comments, multiline values, and duplicate keys ({§dotenv-values}).
-- `query(content, dialect, pattern)` — JSONPath/XPath against the value map with source regions ({§dotenv-values}); regex/glob against the raw text.
-
-**Values are exposed, not redacted.** A `.env` file is config; plenty of workflows carry no secrets in it, so the handler treats values like any other configuration. The raw body is directly readable, so there is no content projection. References are not applicable.
-
-## license
-
-MIT.
-
-Tests include all [Node v26.6.0 dotenv fixtures](https://github.com/nodejs/node/tree/v26.6.0/test/fixtures/dotenv), stored verbatim as JSON strings under `test/fixtures/` with their license, and exercise both LF and CRLF source coordinates.
+| Hook | Projection |
+| --- | --- |
+| `extractRaw(content)` | Emits each recognized variable assignment as a `constant` symbol spanning its source lines. |
+| `deepJson(content)`, `deepXml(content)` | Unredacted `{ KEY: value }` map (quotes, inline comments, and multiline values resolved) and XML projection. |
+| `query(content, dialect, pattern, flags?)` | Evaluates JSONPath and XPath against the parsed map with exact assignment source spans. |

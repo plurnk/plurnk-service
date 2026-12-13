@@ -6,7 +6,7 @@ Most agent harnesses treat a language model as a function inside a chat loop: th
 
 ## 1. Shared machine, three principals
 
-Instead of wrapping a chat transcript around shell commands, Plurnk exposes one workspace state machine — one URI namespace, one statement AST, one proposal gate, and one SQLite journal — shared by three principals:
+Three principals operate the same workspace state machine, statement AST, proposal gate, and SQLite journal:
 
 | Principal | Role |
 |---|---|
@@ -31,7 +31,7 @@ Modern models are post-trained on native parallel tool calls, URIs, JSON objects
 }
 ```
 
-Fourteen built-in verbs (`note`, `find`, `read`, `edit`, `copy`, `move`, `kill`, `work`, `fork`, `bare`, `wait`, `send`, `done`, `fail`), installed executors (`sh`, `js`, `python3`), workspace Functionality tools (`env`, `mcp`, `members`, `personas`, `schedule`, `skills`, `question`), and external MCP servers all use the exact same envelope:
+Fourteen built-in verbs (`note`, `find`, `read`, `edit`, `copy`, `move`, `kill`, `work`, `fork`, `bare`, `wait`, `send`, `done`, `fail`), installed executors (`sh`, `js`, `python3`), six workspace Functionality families (`env`, `mcp`, `members`, `personas`, `schedule`, `skills`), built-in interaction and quota tools (`question`, `storage`), and external MCP servers all use the exact same envelope:
 
 ```json
 {
@@ -50,7 +50,7 @@ Keeping the model's `tools[]` array fixed to this single signature yields four p
 - **Minimal constrained-decoding overhead:** Because `arguments` is an open JSON object (`additionalProperties: true`), local inference engines (`llama.cpp`, `vLLM`) avoid compiling large per-token union-schema state machines.
 - **Deterministic alias recovery and canonical replay:** Models arrive with varied parameter habits (`file_path` vs. `path`, `old_string` vs. `oldText`, `cmd` vs. `text`). Because `arguments` is validated at Plurnk's lowering boundary rather than rejected upstream, unambiguous aliases recover deterministically and replay as canonical `mcp` calls in `ops://`, while genuinely ambiguous or cross-verb shapes fail `400` with a working-form example.
 
-A turn is a declarative batch of calls, not a general-purpose language: statements execute sequentially without variables or control-flow branches. Control flow happens between turns as the model inspects results; Turing-complete computation belongs inside `sh`, `python3`, or `js`. Because Turn 0 orients the session through `mcp:///plurnk.md` and `skill://plurnk/`, the system prompt ([`plurnk.md`](plurnk-contracts/plurnk.md)) remains a single sentence (~35 tokens).
+A turn is a declarative batch of calls, not a general-purpose language: statements execute sequentially without variables or control-flow branches. Control flow happens between turns as the model inspects results; Turing-complete computation belongs inside `sh`, `python3`, or `js`. Because Turn 0 orients the session through `mcp:///plurnk.md` and `skill://plurnk/`, the system prompt ([`plurnk.md`](plurnk-contracts/plurnk.md)) remains two sentences (~40 tokens).
 
 ### 2.2 Everything has an address
 
@@ -182,7 +182,7 @@ Once tests pass, it records the conclusion and delivers the final answer:
 
 ## 5. Measuring the trade-offs
 
-A richer runtime need not carry a heavy prompt tax. On a fresh session, Plurnk's fixed envelope is ~35 tokens for [`plurnk.md`](plurnk-contracts/plurnk.md), ~90 tokens for the single `mcp` tool schema, and ~2.6k tokens for the initial workspace and capability orientation. Because `tools[]` never changes and the model curates old `log:///` rows in place without rewriting surviving message blocks, prefix KV-cache hit rates stay high even on constrained local context windows (such as 32K KV slots).
+A richer runtime need not carry a heavy prompt tax. On a fresh session, Plurnk's fixed envelope is two sentences (~40 tokens) for [`plurnk.md`](plurnk-contracts/plurnk.md), ~90 tokens for the single `mcp` tool schema, and ~2.6k tokens for the initial workspace and capability orientation. Because `tools[]` never changes and the model curates old `log:///` rows in place without rewriting surviving message blocks, prefix KV-cache hit rates stay high even on constrained local context windows (such as 32K KV slots).
 
 Whether model-managed curation, pull-on-demand schemas, and structural selection outperform append-only harnesses is an empirical question tracked in [`plurnk-bench`](https://github.com/plurnk/plurnk-bench) across task resolution, token spend, and KV-cache telemetry. Because Plurnk persists every packet, physical request, and log transition in SQLite, every run can be audited through deterministic forensic digests (`plurnk-service share`).
 

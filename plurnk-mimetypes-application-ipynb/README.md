@@ -1,26 +1,11 @@
 # @plurnk/plurnk-mimetypes-application-ipynb
 
-`application/x-ipynb+json` (Jupyter notebook) mimetype handler for the [plurnk](https://github.com/plurnk) ecosystem.
+`application/x-ipynb+json` (`.ipynb`) Jupyter notebook handler built on `jsonc-parser` and `@plurnk/plurnk-mimetypes-application-json` ([`SPEC.md`](SPEC.md)).
 
-## install
-
-```sh
-npm i @plurnk/plurnk-mimetypes-application-ipynb
-```
-
-## what it does
-
-A notebook file is JSON, but a reader wants the narrative and the code, so the load-bearing channel is `content`:
-
-- `content(content)` projects the notebook to reading Markdown: markdown cells verbatim, code cells fenced in the kernel language, text outputs folded in, images dropped ({§ipynb-reading}).
-- `extractRaw(content)` indexes that projection: headings become `heading` symbols and code cells `module` symbols ({§ipynb-reading}).
-- `deepJson(content)` is the parsed notebook; JSONPath and XPath carry regions in the notebook JSON, and `validate` is the JSON gate ({§ipynb-reading}).
-
-## fixtures
-
-Positive notebook fixtures are checked against Jupyter's [nbformat v4.5 schema, pinned to nbformat v5.10.4](https://github.com/jupyter/nbformat/blob/v5.10.4/nbformat/v4/nbformat.v4.5.schema.json).
-The schema and its BSD-3-Clause license live under `test/`; neither ships in the runtime package.
-
-## license
-
-MIT.
+| Hook | Projection |
+| --- | --- |
+| `validate(content)` | Enforces strict JSON notebook syntax and cell structure. |
+| `content(content)` | Projects Markdown cells verbatim, fences code cells in the kernel language, folds text outputs, and omits embedded images. |
+| `extractRaw(content)` | Indexes `heading` symbols from Markdown cells and `module` symbols from code cells. |
+| `deepJson(content)`, `deepXml(content)` | Parsed notebook JSON and XML projection for JSONPath and XPath queries. |
+| `query(content, dialect, pattern, flags?)` | Resolves JSONPath and XPath matches to exact source spans in the `.ipynb` file. |
