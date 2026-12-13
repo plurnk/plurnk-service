@@ -94,8 +94,8 @@ export const toolResultBody = async (result: ToolResultShape, runtime: string, e
     return { content: formatted ?? text, mimetype: formatted === undefined ? (parts.some((part) => part.type !== "text") ? "text/markdown" : "text/plain") : "application/json" };
 };
 
-// {§executor-results} — a JSON array exactly as long as the page the call asked for, or
-// the tool's default page, is a full page: the receipt says so, and nothing more.
+// {§executor-results} — a bare JSON array or a JSON object with one top-level array property
+// whose array length equals the requested or schema-default page size is a full page.
 const PAGE_ARGUMENTS = Object.freeze([
     "per_page",
     "page_size",
@@ -107,6 +107,13 @@ const PAGE_ARGUMENTS = Object.freeze([
     "limit",
 ]);
 
+const pageArrayOf = (parsed: unknown): readonly unknown[] | null => {
+    if (Array.isArray(parsed)) return parsed;
+    if (!isRecord(parsed)) return null;
+    const arrays = Object.values(parsed).filter(Array.isArray);
+    return arrays.length === 1 ? (arrays[0] ?? null) : null;
+};
+
 const pageReceipt = (
     args: Readonly<Record<string, unknown>>,
     tool: Tool,
@@ -114,14 +121,15 @@ const pageReceipt = (
 ): { size: number; returned: number } | null => {
     if (body.mimetype !== "application/json") return null;
     const parsed: unknown = JSON.parse(body.content);
-    if (!Array.isArray(parsed)) return null;
+    const pageArray = pageArrayOf(parsed);
+    if (pageArray === null) return null;
     const properties = isRecord(tool.inputSchema.properties) ? tool.inputSchema.properties : {};
     for (const name of PAGE_ARGUMENTS) {
         const sent = args[name];
         const property = properties[name];
         const size = typeof sent === "number" ? sent : isRecord(property) ? property.default : undefined;
         if (typeof size !== "number" || !Number.isInteger(size) || size <= 0) continue;
-        return parsed.length === size ? { size, returned: parsed.length } : null;
+        return pageArray.length === size ? { size, returned: pageArray.length } : null;
     }
     return null;
 };
