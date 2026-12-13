@@ -4,7 +4,7 @@ import test from "node:test";
 import { BrowserOAuthClient, OIDC_GRANT_STORAGE_KEY, OIDC_PKCE_STORAGE_KEY } from "@plurnk/plurnk-contracts";
 import daemonModuleEntry from "./daemon-module.ts";
 import { bootAuthModule, FLOOR, startMockOidcProvider } from "../test/harness.ts";
-import { Module } from "./index.ts";
+import { Module, WorkloadIdentityModule } from "./index.ts";
 
 test("[{§auth-oauth}] unconfigured PLURNK_AUTH_ISSUER claims zero mounts, publishes no face, and mounts no HTTP routes", async (t) => {
     const hosted = await bootAuthModule();
@@ -23,9 +23,11 @@ test("[{§auth-oauth}] unconfigured PLURNK_AUTH_ISSUER claims zero mounts, publi
         process.env[k] = v;
     }
     try {
-        const fromDaemonEntry = daemonModuleEntry();
-        assert.ok(fromDaemonEntry instanceof Module);
-        assert.deepEqual(fromDaemonEntry.mounts, []);
+        const [identityMod, httpMod] = daemonModuleEntry();
+        assert.ok(identityMod instanceof WorkloadIdentityModule);
+        assert.ok(httpMod instanceof Module);
+        assert.deepEqual(identityMod.mounts, []);
+        assert.deepEqual(httpMod.mounts, []);
     } finally {
         for (const [k, v] of Object.entries(prevEnv)) {
             if (v === undefined) delete process.env[k];
