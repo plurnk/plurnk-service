@@ -30,6 +30,7 @@ export interface PlurnkActionCallbacks {
     readonly onAuthStatusChanged?: () => void;
     readonly getCommandsGeneration?: (workspaceId: number) => number;
     readonly onWorkspaceCommandsChanged?: (workspaceId: number, prevGeneration?: number) => Promise<void> | void;
+    readonly onSessionRewound?: (workspaceId: number, sessionId: number, cursorId: string) => void;
 }
 
 export const handlePlurnkAction = async (
@@ -359,10 +360,27 @@ export const executeSlashCommand = (
     subject?: string | null,
     handle?: string,
     name?: string,
-): Promise<string> =>
-    runSlashCommand(
+): Promise<string> => {
+    const verifiedSubject = subject ?? peer?.subject ?? null;
+    const callerActor =
+        typeof verifiedSubject === "string" && verifiedSubject.trim().length > 0
+            ? (parseExteriorActor(verifiedSubject, "acp")?.uri ??
+              `acp://${encodeURIComponent(verifiedSubject.trim())}`)
+            : OWNER_ADDRESS;
+    return runSlashCommand(
         (action) => handlePlurnkAction(seam, origin, action, peer, notifyPeerSession, callbacks, subject, false, handle, name),
         bound,
         cmd,
         rest,
+        async (cursorId) => {
+            const report = await seam.rewindSession({
+                workspaceId: bound.workspaceId,
+                sessionId: bound.sessionId,
+                actor: callerActor,
+                cursorId,
+            });
+            callbacks?.onSessionRewound?.(bound.workspaceId, bound.sessionId, report.cursorId);
+            return report;
+        },
     );
+};

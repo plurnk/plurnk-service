@@ -1,13 +1,13 @@
 {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
-    "$id": "https://schemas.plurnk.xyz/v0/RollbackReport.json",
-    "title": "RollbackReport",
-    "description": "What a rollback to a log coordinate did ({§log-wire-format}): the file mutations it reversed, latest first, each as an ordinary operation of the acting client; the rows it could not reverse because they kept no patch; and, when it stopped, the row and path where the file no longer matched what that mutation wrote.",
+    "$id": "https://schemas.plurnk.xyz/v0/RewindReport.json",
+    "title": "RewindReport",
+    "description": "What rewinding a session to a cursor did ({§log-wire-format}): the canonical cursor retained, any rooted workspace file mutations reversed latest-first as client operations, the patchless or already-reversed rows skipped, and any drift or refusal that stopped file reversal before history truncation.",
     "type": "object",
     "additionalProperties": false,
-    "required": ["to", "restored", "skipped", "stopped"],
+    "required": ["cursorId", "restored", "skipped", "stopped"],
     "properties": {
-        "to": { "type": "string", "minLength": 1, "description": "The coordinate rolled back to, `<loop>/<turn>/<item>`; the state after that item is what remains." },
+        "cursorId": { "type": "string", "minLength": 1, "description": "The canonical ACPv2 session cursor rewound to (`before:<loop>/<turn>/<item>` or `after:<loop>/<turn>/<item>`); history through that boundary remains." },
         "restored": {
             "type": "array",
             "items": {
@@ -29,7 +29,7 @@
                 "required": ["coordinate", "reason"],
                 "properties": {
                     "coordinate": { "type": "string", "minLength": 1 },
-                    "reason": { "enum": ["no-patch", "already-reversed"], "description": "no-patch: the row kept no patch (a byte write, a member past the materialization bound, or a row settled before patches were kept). already-reversed: the file is in the state before that mutation, so an earlier rollback reversed it; nothing is done again." }
+                    "reason": { "enum": ["no-patch", "already-reversed"], "description": "no-patch: the row kept no patch (a byte write, a member past the materialization bound, or a row whose payload was purged). already-reversed: the file is already in the state before that mutation, so nothing is done again." }
                 }
             }
         },

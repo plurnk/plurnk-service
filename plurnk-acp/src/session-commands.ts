@@ -50,9 +50,9 @@ const AVAILABLE_COMMANDS: readonly AvailableCommand[] = Object.freeze([
     },
     {
         type: "command",
-        name: "rollback",
-        description: "Roll back reversible session operations",
-        input: { type: "text", hint: "<coordinate>" },
+        name: "rewind",
+        description: "Rewind session history and reversible file operations to a cursor",
+        input: { type: "text", hint: "<cursor>" },
     },
     {
         type: "command",

@@ -32,7 +32,7 @@ const AGENT_METHOD_POSTURE = {
     session_list: "supported",
     session_delete: "supported",
     session_fork: "supported",
-    session_rewind: "unadvertised", // tracked in #1728
+    session_rewind: "supported",
     session_archive: "supported",
     session_unarchive: "supported",
     session_options: "supported",
@@ -86,7 +86,7 @@ const SESSION_UPDATE_POSTURE = {
     isSessionMessageChunk: "message-upserted",
     isPromptSuggestionsUpdate: "no-unasked-inference",
     isCursorUpdate: "coordinate-addressed",
-    isSessionRewound: "unadvertised", // tracked in #1728
+    isSessionRewound: "emitted",
     isCustom: "unused",
 } as const satisfies Record<keyof typeof SessionUpdate, string>;
 
@@ -117,7 +117,13 @@ test("{§acp-first-party-client-conformance}: stock @agentclientprotocol/sdk v2 
     try {
         const wsUpdates: SessionUpdateType[] = [];
         const wsStream = createWebSocketStream(h.wsUrl, { WebSocket: WsConstructor });
-        const wsApp = createAcpClient()
+        const wsApp = createAcpClient({
+            session: {
+                commands: { skill: {} },
+                promptSuggestions: {},
+                rewind: {},
+            },
+        })
             .onNotification(methods.client.session.update, ({ params }) => {
                 wsUpdates.push(params.update);
             })
@@ -278,6 +284,16 @@ test("{§acp-first-party-client-conformance}: stock @agentclientprotocol/sdk v2 
                 cwd: "/workspace/alpha",
             });
             assert.match(forked.sessionId, /^1#/);
+
+            const rewound = await ctx.request(methods.agent.session.rewind, {
+                sessionId: "1#session1",
+                cursorId: "after:1/1/1",
+            });
+            assert.equal(
+                (rewound._meta as { plurnk?: { cursorId?: string } } | undefined)?.plurnk?.cursorId,
+                "after:1/1/1",
+            );
+            assert.equal(wsUpdates.some((u) => SessionUpdate.isSessionRewound(u) && u.cursorId === "after:1/1/1"), true);
 
             const listed = await ctx.request(methods.agent.session.list, {
                 cwd: "/workspace/alpha",

@@ -43,6 +43,8 @@ import {
     type RequestPermissionResponse,
     type ResumeSessionRequest,
     type ResumeSessionResponse,
+    type RewindSessionRequest,
+    type RewindSessionResponse,
     type SessionOptionsRequest,
     type SessionOptionsResponse,
     type SessionStatusRequest,
@@ -367,6 +369,32 @@ const parseAfterCursorTuple = (cursorId: string): readonly [number, number, numb
     return [Number(parts[0]), Number(parts[1]), Number(parts[2])];
 };
 
+const clampCursorAfterRewind = (
+    current: string | null | undefined,
+    rewoundCursorId: string,
+): string | null => {
+    if (current === null || current === undefined) return null;
+    if (rewoundCursorId.startsWith("before:")) {
+        const cutCoord = rewoundCursorId.slice("before:".length);
+        if (!ROOT_COORDINATE_PATTERN.test(cutCoord)) return null;
+        const cutParts = cutCoord.split("/");
+        const cutTuple: readonly [number, number, number] = [
+            Number(cutParts[0]),
+            Number(cutParts[1]),
+            Number(cutParts[2]),
+        ];
+        const curTuple = parseAfterCursorTuple(current);
+        if (curTuple === null) return null;
+        const cmp = (curTuple[0] - cutTuple[0]) || (curTuple[1] - cutTuple[1]) || (curTuple[2] - cutTuple[2]);
+        return cmp < 0 ? current : null;
+    }
+    const rewoundTuple = parseAfterCursorTuple(rewoundCursorId);
+    const curTuple = parseAfterCursorTuple(current);
+    if (rewoundTuple === null || curTuple === null) return null;
+    const cmp = (curTuple[0] - rewoundTuple[0]) || (curTuple[1] - rewoundTuple[1]) || (curTuple[2] - rewoundTuple[2]);
+    return cmp <= 0 ? current : rewoundCursorId;
+};
+
 const pickNewerAfterCursor = (current: string | null | undefined, candidate: string | null | undefined): string | null => {
     if (candidate === null || candidate === undefined) return current ?? null;
     if (current === null || current === undefined) return candidate;
@@ -665,6 +693,23 @@ export class PlurnkAcpClient {
         app.onNotification(methods.client.session.update, (ctx) => {
             const { sessionId, update } = ctx.params;
             const resolvedSessionId = this.#resolveTrackedSessionId(sessionId);
+            if (update.sessionUpdate === "session_rewound" && typeof update.cursorId === "string") {
+                const clamped = clampCursorAfterRewind(this.#observedCursors.get(sessionId), update.cursorId);
+                if (clamped === null) this.#observedCursors.delete(sessionId);
+                else this.#observedCursors.set(sessionId, clamped);
+                if (resolvedSessionId !== sessionId) {
+                    const clampedResolved = clampCursorAfterRewind(
+                        this.#observedCursors.get(resolvedSessionId),
+                        update.cursorId,
+                    );
+                    if (clampedResolved === null) this.#observedCursors.delete(resolvedSessionId);
+                    else this.#observedCursors.set(resolvedSessionId, clampedResolved);
+                }
+                const tracked = this.#boundSessions.get(resolvedSessionId);
+                if (tracked !== undefined) {
+                    tracked.latestCursorId = clampCursorAfterRewind(tracked.latestCursorId, update.cursorId);
+                }
+            }
             const candidateCursor = extractAfterCursorFromUpdate(update);
             if (candidateCursor !== null) {
                 const nextObserved = pickNewerAfterCursor(this.#observedCursors.get(sessionId), candidateCursor);
@@ -819,6 +864,7 @@ export class PlurnkAcpClient {
             session: {
                 commands: { skill: {} },
                 promptSuggestions: {},
+                rewind: {},
                 ...this.#options.capabilities?.session,
             },
             ...(this.#supportsElicitation()
@@ -1147,6 +1193,12 @@ export class PlurnkAcpClient {
         );
         this.#trackBoundSession(res.sessionId, params.cwd, params._meta);
         return res;
+    }
+
+    async rewindSession(params: RewindSessionRequest): Promise<RewindSessionResponse> {
+        return await this.#withAutoReconnect((conn) =>
+            conn.agent.request(methods.agent.session.rewind, params),
+        );
     }
 
     async closeSession(params: CloseSessionRequest): Promise<CloseSessionResponse> {

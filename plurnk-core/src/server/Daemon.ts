@@ -46,7 +46,7 @@ import type {
     ProposalPolicy,
     ProposalProjection,
     ProposalResolution,
-    RollbackReport,
+    RewindReport,
     ServiceQuiescence,
     ServiceStorageReclaimResult,
     ServiceStorageStatus,
@@ -111,6 +111,7 @@ import ClientInput from "./client-input.ts";
 import { lowerClientToolCalls } from "./ClientCallLowering.ts";
 import ClientOperations from "./ClientOperations.ts";
 import ClientReads from "./ClientReads.ts";
+import Rewind from "./Rewind.ts";
 import ConfigService, { type ConfigCascadeBridge } from "./ConfigService.ts";
 import ConfigurationDiagnostics from "./ConfigurationDiagnostics.ts";
 import Credentials from "./Credentials.ts";
@@ -1126,8 +1127,44 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         return this.#places.listSessionReferences(args);
     }
 
-    rollback(args: { workspaceId: number; sessionId: number; actor: string; to: string }): Promise<RollbackReport> {
-        return this.#clientOperations.rollback(args);
+    async rewindSession(args: {
+        readonly workspaceId: number;
+        readonly sessionId: number;
+        readonly actor: string;
+        readonly cursorId: string;
+    }): Promise<RewindReport> {
+        const workspaceId = ClientInput.assertId("session.rewind", "workspaceId", args.workspaceId);
+        const sessionId = ClientInput.assertId("session.rewind", "sessionId", args.sessionId);
+        const actor = ClientInput.assertActor("session.rewind", args.actor);
+        await this.#sessionModels.assertModelSession(workspaceId, sessionId);
+        const { cursorId, throughId } = await Rewind.resolveCursor(this.#db, sessionId, args.cursorId);
+        const resume = this.#drains.suspendSession(sessionId);
+        try {
+            await this.#drains.cancelSessionForRewind(sessionId, throughId, "session_rewound");
+            const spawnedChildren = await this.#db.rewind_spawned_children_after.all<{ id: number }>({
+                session_id: sessionId,
+                through_id: throughId,
+            });
+            for (const child of spawnedChildren) {
+                const subtree = await this.#db.place_session_subtree.all<{ id: number }>({
+                    workspace_id: workspaceId,
+                    session_id: child.id,
+                });
+                if (subtree.length === 0) continue;
+                await this.#drains.cancelSessionTree(child.id, "session_rewound");
+                await this.#drains.awaitSessionsDrained(subtree.map((s) => s.id));
+                await this.#places.deleteSession({ workspaceId, sessionId: child.id });
+            }
+            return await this.#clientOperations.rewindSession({
+                workspaceId,
+                sessionId,
+                actor,
+                cursorId,
+                throughId,
+            });
+        } finally {
+            await resume();
+        }
     }
 
     renameWorkspace(workspaceId: number, name: string): Promise<{ id: number; name: string }> {

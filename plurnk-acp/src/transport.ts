@@ -571,6 +571,7 @@ export const handleMessagesRoute = async (
         workspaceId,
         sessionId,
         origin,
+        supportsRewind: true,
         ...(reasoningMode !== undefined ? { reasoningMode } : {}),
         ...(bodiesMode !== undefined ? { bodiesMode } : {}),
         ...(targetLoop === undefined && parsedCursor === null ? { historyPageChars: opts.historyPageChars } : {}),

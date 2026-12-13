@@ -73,6 +73,10 @@ export const registerConfigAndCancelHandlers = (app: AgentApp, rt: AgentPeerRunt
             isRecord(ctx.params.capabilities.session) &&
             isRecord(ctx.params.capabilities.session.commands) &&
             isRecord(ctx.params.capabilities.session.commands.skill);
+        peer.supportsRewind =
+            isRecord(ctx.params.capabilities) &&
+            isRecord(ctx.params.capabilities.session) &&
+            isRecord(ctx.params.capabilities.session.rewind);
         peers.add(peer);
         const activeScopes = requestScopes ? requestScopes(peer.scopes) : peer.scopes;
         const evaluated = evaluatePrincipalCapabilities(activeScopes, {

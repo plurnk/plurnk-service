@@ -54,6 +54,7 @@ export interface AcpPeer {
     readonly sessions: Map<string, BoundSession>;
     client: AgentContext | null;
     supportsSkillCommands?: boolean;
+    supportsRewind?: boolean;
     lastAuthStatusJson?: string;
     suppressInitialOptionUpdates?: number;
     closeTransport?: () => void;
@@ -1184,16 +1185,16 @@ export const resolveSessionBinding = async (
                   sessionId: session.id,
                   sessionName: session.name,
                   origin,
+                  supportsRewind: peer.supportsRewind === true,
                   ...(plurnkMeta.reasoning !== undefined ? { reasoningMode: plurnkMeta.reasoning } : {}),
                   ...(plurnkMeta.bodies !== undefined ? { bodiesMode: plurnkMeta.bodies } : {}),
                   ...(historyPageChars !== undefined ? { historyPageChars } : {}),
               });
-    if (plurnkMeta.reasoning !== undefined || plurnkMeta.bodies !== undefined) {
-        translator.configureModes({
-            ...(plurnkMeta.reasoning !== undefined ? { reasoning: plurnkMeta.reasoning } : {}),
-            ...(plurnkMeta.bodies !== undefined ? { bodies: plurnkMeta.bodies } : {}),
-        });
-    }
+    translator.configureModes({
+        supportsRewind: peer.supportsRewind === true,
+        ...(plurnkMeta.reasoning !== undefined ? { reasoning: plurnkMeta.reasoning } : {}),
+        ...(plurnkMeta.bodies !== undefined ? { bodies: plurnkMeta.bodies } : {}),
+    });
 
     const bound: BoundSession = {
         acpSessionId,

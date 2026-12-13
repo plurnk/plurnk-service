@@ -316,4 +316,56 @@ export default class LoopLifecycle {
             })),
         };
     }
+
+    async cancelSessionOnly(sessionId: number, reason: string): Promise<CancelledTree> {
+        const boundedReason = ErrorDetail.preview(reason) || "no reason was supplied";
+        const row = await this.#db.session_get.get<{ id: number; cancelled_through_sequence?: number }>({ id: sessionId });
+        if (row === undefined) {
+            return { sessionIds: [], loops: [] };
+        }
+        const sessions = await this.#db.lifecycle_session_tree.all<{ session_id: number; cancelled_through_sequence: number }>({
+            session_id: sessionId,
+            include_root: 1,
+        });
+        const selfOnly = sessions.filter((s) => s.session_id === sessionId);
+        if (selfOnly.length === 0) {
+            return { sessionIds: [], loops: [] };
+        }
+        const cancellation = Results.failure(
+            "lifecycle:cancel",
+            "scope-cancelled",
+            499,
+            `The session scope was cancelled: ${boundedReason}.`,
+            {},
+            {
+                reason: boundedReason,
+                stage: "loop",
+                retryable: false,
+            },
+        );
+        const executions = [...this.#executions].flatMap(([loopId, execution]) =>
+            execution.sessionId === sessionId
+                ? [{ loop_id: loopId, elapsed_ms: this.#stopExecution(loopId) }]
+                : []);
+        if (executions.length > 0) {
+            await this.#db.lifecycle_checkpoint_executions.run({ executions: JSON.stringify(executions) });
+        }
+        await this.#db.lifecycle_cancel_sessions.run({
+            session_ids: JSON.stringify([sessionId]),
+            result: JSON.stringify(cancellation),
+        });
+        const loops = await this.#db.lifecycle_cancelled_loops.all<{
+            loop_id: number;
+            session_id: number;
+            terminal_result: string;
+        }>({ session_cutoffs: JSON.stringify(selfOnly) });
+        return {
+            sessionIds: [sessionId],
+            loops: loops.map(({ loop_id, session_id, terminal_result }) => ({
+                loopId: loop_id,
+                sessionId: session_id,
+                result: Results.fromRow(terminal_result),
+            })),
+        };
+    }
 }

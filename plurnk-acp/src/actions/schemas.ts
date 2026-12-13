@@ -433,21 +433,6 @@ export const BUILTIN_ACTIONS: Readonly<
             $ref: "https://schemas.plurnk.xyz/v0/WorkspaceFileUntrackResult.json",
         },
     },
-    "session.rollback": {
-        scope: "session",
-        inputSchema: {
-            type: "object",
-            required: ["to"],
-            additionalProperties: false,
-            properties: {
-                ...TARGET_PROPS,
-                to: { type: "string" },
-            },
-        },
-        outputSchema: {
-            $ref: "https://schemas.plurnk.xyz/v0/RollbackReport.json",
-        },
-    },
     "workspace.prompts": {
         scope: "workspace",
         inputSchema: {

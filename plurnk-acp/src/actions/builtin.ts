@@ -575,19 +575,6 @@ export const dispatchBuiltinAction = async (args: {
         };
     }
 
-    if (kind === "session.rollback") {
-        const target = await resolveActionTarget(seam, rawParams, params, false);
-        return {
-            handled: true,
-            result: await seam.rollback({
-                workspaceId: target.workspaceId,
-                sessionId: target.sessionId,
-                actor: callerActor,
-                to: typeof params.to === "string" ? params.to : "",
-            }),
-        };
-    }
-
     if (kind === "workspace.prompts") {
         const target = await resolveActionTarget(seam, rawParams, params, false);
         const prompts = await seam.listPrompts(
@@ -635,6 +622,7 @@ export const dispatchBuiltinAction = async (args: {
                 sessionId: target.sessionId,
                 sessionName: target.sessionName,
                 origin,
+                supportsRewind: peer?.supportsRewind === true,
             });
             const replayed = SessionTranslator.replay(translator, sorted, [], {
                 exactLoopSeq: params.loopSeq,
