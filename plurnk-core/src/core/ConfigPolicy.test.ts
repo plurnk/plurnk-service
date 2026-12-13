@@ -310,6 +310,10 @@ test("{§operator-config-precedence} validateValue enforces typed constraints at
     assert.equal(ConfigPolicy.validateValue("PLURNK_SERVICE_STORAGE_LARGEST_ITEMS", "0"), "0");
     assert.equal(ConfigPolicy.validateValue("PLURNK_SERVICE_STORAGE_LARGEST_ITEMS", "5"), "5");
     failsInvalid("PLURNK_SERVICE_STORAGE_LARGEST_ITEMS", "-1");
+    assert.equal(ConfigPolicy.validateValue("PLURNK_SERVICE_NOTE_REASONING_TOKENS", "0"), "0");
+    assert.equal(ConfigPolicy.validateValue("PLURNK_SERVICE_NOTE_REASONING_TOKENS", "1024"), "1024");
+    failsInvalid("PLURNK_SERVICE_NOTE_REASONING_TOKENS", "-1");
+    assert.equal(ConfigPolicy.isWorkspaceKey("PLURNK_SERVICE_NOTE_REASONING_TOKENS"), true);
     assert.equal(ConfigPolicy.validateValue("PLURNK_SERVICE_WORKSPACE_QUOTA_BYTES", "-1"), "-1");
     assert.equal(ConfigPolicy.validateValue("PLURNK_SERVICE_WORKSPACE_QUOTA_BYTES", "1048576"), "1048576");
     failsInvalid("PLURNK_SERVICE_WORKSPACE_QUOTA_BYTES", "0");
