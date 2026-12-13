@@ -1,14 +1,14 @@
 {
     "name": "@plurnk/plurnk-mcp",
     "version": "5.6.2",
-    "description": "Current Model Context Protocol host module for Plurnk.",
+    "description": "Model Context Protocol (MCPv2) outbound host and inbound /mcp Streamable HTTP server module for Plurnk, with OAuth 2.1, WAG, tasks, and SEP-2640 skills.",
     "keywords": [
         "plurnk",
-        "exec",
-        "runtime",
-        "executor",
         "mcp",
-        "model-context-protocol"
+        "model-context-protocol",
+        "streamable-http",
+        "oauth2",
+        "agent-skills"
     ],
     "homepage": "https://github.com/plurnk/plurnk-service/tree/main/plurnk-mcp#readme",
     "bugs": {

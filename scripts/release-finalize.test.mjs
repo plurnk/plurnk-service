@@ -655,7 +655,7 @@ if (args[0] !== "audit") {
 });
 
 const OUT = { linkedom: { current: "0.18.13", latest: "1.0.0" } };
-const WAIVER = { reason: "1.0 drops required loose-fragment parsing", issue: "https://example.test/issues/500", lane: "mimetypes" };
+const WAIVER = { reason: "1.0 drops required loose-fragment parsing", issue: "https://example.test/issues/500", lane: "mimetypes", whileLatest: "<2.0.0" };
 
 describe("deps-preflight classify — fail on any unwaived update", () => {
     it("{§release-candidate-graph} passes a fresh tree (nothing outdated)", () => {
@@ -782,8 +782,8 @@ describe("deps-preflight classify — fail on any unwaived update", () => {
                 ...policy,
                 waivers: {
                     ...policy.waivers,
-                    "@agentclientprotocol/sdk": { reason: "vetoed", issue: "https://example.test/1", lane: "acp" },
-                    stale: { reason: "expired", issue: "https://example.test/2", lane: "core", expiresAt: "2026-11-01" },
+                    "@agentclientprotocol/sdk": { reason: "vetoed", issue: "https://example.test/1", lane: "acp", whileLatest: "<3.0.0" },
+                    stale: { reason: "expired", issue: "https://example.test/2", lane: "core", expiresAt: "2026-11-01", whileLatest: "<2.0.0" },
                     incomplete: { reason: "missing issue", lane: "core" },
                 },
             },

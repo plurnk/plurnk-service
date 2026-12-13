@@ -26,7 +26,6 @@ import PassiveStreams from "./PassiveStreams.ts";
 import type ExecutorRegistry from "./ExecutorRegistry.ts";
 import type { RuntimeNamespaceOwner } from "./ExecutorRegistry.ts";
 import type { Executor } from "@plurnk/plurnk-execs";
-import { docsExcludeSet } from "./teaching.ts";
 import type { CoreSchemeAdapter, CoreSchemeServices } from "./CoreSchemeServices.ts";
 import Meta, {
     TEACHING_CORPUS,
@@ -479,12 +478,9 @@ export default class SchemeRegistry {
     // documentation is the deliberately optional fallback for every other scheme.
     async docs(workspaceId?: number): Promise<Array<{ name: string; scheme: string | null; content: string }>> {
         const required = await this.#requiredDocs();
-        const excluded = docsExcludeSet();
-        const out = required.filter(({ name, scheme }) => !excluded.has(name)
-            && (scheme === null || (!excluded.has(scheme) && this.manifestFor(scheme, workspaceId)?.modelVisible === true)));
+        const out = required.filter(({ scheme }) => scheme === null || this.manifestFor(scheme, workspaceId)?.modelVisible === true);
         for (const name of this.#effectiveHandlers(workspaceId).keys()) {
             if (this.#isRuntimeScheme(name, workspaceId)) continue; // {§exec} — runtime aliases share exec's doc, not their own
-            if (excluded.has(name)) continue; // {§tools-resource-materialization} — exclude drops the doc
             const manifest = this.manifestFor(name, workspaceId);
             if (manifest?.modelVisible !== true) continue;
             const inline = manifest.documentation;

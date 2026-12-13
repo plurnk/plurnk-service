@@ -176,7 +176,7 @@ export const resolveEffectiveEntries = (args: {
     return entries;
 };
 
-export const liveDaemonStatus = async (
+const liveDaemonStatus = async (
     dbPath: string,
     operatorFiles: readonly string[],
 ): Promise<DaemonStatus | null> => {

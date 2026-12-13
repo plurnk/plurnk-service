@@ -195,7 +195,7 @@ A project root never contributes executable daemon code.
 - **Non-fatal repair path:** Invalid settings fail at the owning capability boundary and surface through client/model inspection ({§configuration-repair-path}) without crashing unrelated capabilities.
 - **Knobs vs. mechanism:** Deployment levers live in `.env.defaults`; protocol constants and algorithmic invariants stay in code (`scripts/env-surface-policy.mjs` and `scripts/env-surface-mechanism.json`).
 - **Narrowing rings and sources:** Narrower scopes (alias, workspace, session, CLI flags) override within outer-ring ceilings. Standard files (`mcp.json`, `SKILL.md`) supply definitions; live workspace mutations persist in SQLite without rewriting user or project files.
-- **Single trust domain & boundary validation:** One daemon forms one credential domain ({§credential-authority}), loopback-open with browser origin guards ({§http-host}) or OIDC JWT-verified via `plurnk-auth` ({§auth-oauth}). JSON Schema validates external wire inputs; SQLite `STRICT` tables and foreign keys enforce persisted invariants ({§db-migrations}).
+- **Two-plane trust & boundary validation:** One daemon shares one POSIX compute sandbox ({§execution-output-identity}) and one credential/workload authority ({§credential-authority}, {§workload-identity}), loopback-open with browser origin guards ({§http-host}) or OAuth 2.1 / WAG JWT-verified via `plurnk-auth` ({§auth-oauth}, {§auth-wag}) where capability scopes narrow authorization per workspace and session ({§acp-http-authorization}, {§session-capability-scope}). JSON Schema validates external wire inputs; SQLite `STRICT` tables and foreign keys enforce persisted invariants ({§db-migrations}).
 
 ## Runtime composition and turn flow
 

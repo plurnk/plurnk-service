@@ -19,7 +19,7 @@ import {
 import type { ApplicationPort } from "@plurnk/plurnk-contracts/port";
 import type { McpCallerClaims, McpRouteTarget } from "./EventBus.ts";
 
-export interface McpServerIdentity {
+interface McpServerIdentity {
     readonly serverInfo: {
         readonly name: "plurnk";
         readonly version: string;

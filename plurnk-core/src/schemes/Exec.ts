@@ -78,7 +78,7 @@ interface ExecAttrs {
 // resolves to its sibling executor; the scheme itself stays runtime-agnostic.
 
 export type { WebFetch } from "./exec-entry-sink.ts";
-export interface ExecEnvSinkOutcome {
+interface ExecEnvSinkOutcome {
     readonly refusal: SchemeResult | null;
     readonly admitted: readonly string[];
 }
@@ -112,7 +112,6 @@ export default class Exec extends CoreSchemeAdapterBase implements Pick<SchemeHa
         volatile: false,
         modelVisible: true,
         folderScopes: true,
-        documentation: "An execution invokes a registered executor (`server: \"plurnk\"`, `tool: \"<executor>\"`) or MCP service (`server: \"<server>\"`, `tool: \"<tool>\"`); its `arguments` follow that tool's invocation contract. Output streams into the workspace's `exec:///<executor>/<id>` entry on that tool's own channels (`exec:///<executor>/<id>#stdout`, `#stderr`, `#exit`). A host-effecting invocation proposes for review before it runs; a read-only or pure one runs ungated. While it runs, the packet's `## Open Work` streams list reports channel size and growth and `read` can inspect any range; when it finishes, one terminal `read` becomes visible automatically.",
     };
 
     // The web-fetch the entry sink calls on content:null ({§execution-output-identity}); default = the

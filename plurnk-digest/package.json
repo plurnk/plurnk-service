@@ -2,6 +2,14 @@
     "name": "@plurnk/plurnk-digest",
     "version": "4.0.5",
     "description": "Forensic reports, snapshots and model interviews for Plurnk evidence",
+    "keywords": [
+        "plurnk",
+        "forensics",
+        "digest",
+        "sqlite",
+        "observability",
+        "evaluation"
+    ],
     "type": "module",
     "license": "MIT",
     "repository": {

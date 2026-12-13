@@ -91,7 +91,7 @@ const RESOURCE_INTERRUPTED_FINISH_REASONS: ReadonlySet<string> = new Set([
     "server_overloaded",
 ]);
 
-export const RETRYABLE_MALFORMED_FINISH_REASONS: ReadonlySet<string> = new Set([
+const RETRYABLE_MALFORMED_FINISH_REASONS: ReadonlySet<string> = new Set([
     "MALFORMED_RESPONSE",
     "MALFORMED_FUNCTION_CALL",
     "UNEXPECTED_TOOL_CALL",

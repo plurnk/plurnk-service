@@ -28,6 +28,42 @@ const UNREACHABLE_RE = /network timeout|audit endpoint returned an error|ETIMEDO
 
 const isRecord = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 
+const WHILE_LATEST_RE = /^(<=|<)?(\d+)\.(\d+)\.(\d+)$/u;
+const PARSED_SEMVER_RE = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/u;
+
+export const isValidWhileLatest = (predicate) => typeof predicate === "string" && WHILE_LATEST_RE.test(predicate.trim());
+
+const compareTriplet = (left, right) => {
+    for (let i = 0; i < 3; i += 1) {
+        if (left[i] !== right[i]) return left[i] - right[i];
+    }
+    return 0;
+};
+
+export const waiverMatchesLatest = (waiver, latest) => {
+    if (
+        !isRecord(waiver)
+        || typeof waiver.reason !== "string" || waiver.reason.trim().length === 0
+        || typeof waiver.issue !== "string" || waiver.issue.trim().length === 0
+        || typeof waiver.lane !== "string" || waiver.lane.trim().length === 0
+        || typeof waiver.whileLatest !== "string"
+        || typeof latest !== "string"
+    ) {
+        return false;
+    }
+    const predMatch = WHILE_LATEST_RE.exec(waiver.whileLatest.trim());
+    const verMatch = PARSED_SEMVER_RE.exec(latest.trim());
+    if (!predMatch || !verMatch) return false;
+    const op = predMatch[1] ?? "=";
+    const target = [Number(predMatch[2]), Number(predMatch[3]), Number(predMatch[4])];
+    const actual = [Number(verMatch[1]), Number(verMatch[2]), Number(verMatch[3])];
+    const hasPre = verMatch[4] !== undefined;
+    const cmp = compareTriplet(actual, target);
+    if (op === "<") return cmp < 0;
+    if (op === "<=") return cmp < 0 || (cmp === 0 && !hasPre);
+    return cmp === 0 && !hasPre;
+};
+
 export const classify = (outdated, waivers, ownerVeto, workspaceNames) => {
     const veto = new Set(ownerVeto);
     const blockers = [];
@@ -36,8 +72,11 @@ export const classify = (outdated, waivers, ownerVeto, workspaceNames) => {
         if (workspaceNames.has(name)) continue;
         const { current, latest } = Array.isArray(info) ? info[0] : info;
         const w = waivers[name];
-        const excusable = Boolean(w?.reason && w?.issue && w?.lane) && !veto.has(name);
-        (excusable ? excused : blockers).push({ name, current, latest, vetoed: veto.has(name), waiver: w });
+        const hasWaiver = Boolean(w?.reason && w?.issue && w?.lane);
+        const vetoed = veto.has(name);
+        const expiredWaiver = hasWaiver && !vetoed && !waiverMatchesLatest(w, latest);
+        const excusable = hasWaiver && !vetoed && !expiredWaiver;
+        (excusable ? excused : blockers).push({ name, current, latest, vetoed, expiredWaiver, waiver: w });
     }
     return { blockers, excused };
 };
@@ -122,6 +161,9 @@ export const evaluateLocalPolicy = ({
         ) {
             violations.push(`deps-waivers.json: waiver for ${name} requires non-empty { reason, issue, lane }`);
             continue;
+        }
+        if (!isValidWhileLatest(waiver.whileLatest)) {
+            violations.push(`deps-waivers.json: waiver for ${name} requires 'whileLatest' (<X.Y.Z, <=X.Y.Z, or X.Y.Z)`);
         }
         if (waiver.expiresAt !== undefined) {
             const expiresStr = String(waiver.expiresAt);
@@ -341,13 +383,22 @@ if (import.meta.main) {
     const trackedViolations = evaluateWatchedFreshness(watched, trackedLatestByPackage, Date.now());
     const { blockers, excused } = classify(outdatedReport, waivers, ownerVeto, workspaces);
 
-    for (const e of excused) console.log(`waived  ${e.name} ${e.current} → ${e.latest}  ${e.waiver.issue} (${e.waiver.lane})`);
+    for (const e of excused) {
+        console.log(`waived  ${e.name} ${e.current} → ${e.latest} (whileLatest ${e.waiver.whileLatest})  ${e.waiver.issue} (${e.waiver.lane})`);
+    }
 
     if (blockers.length > 0 || trackedViolations.length > 0) {
         console.error(`deps-preflight FAILED — ${blockers.length + trackedViolations.length} outdated & unwaived:`);
-        for (const b of blockers) console.error(`  ${b.name} ${b.current} → ${b.latest}${b.vetoed ? "  [ownerVeto — waiver ignored]" : ""}`);
+        for (const b of blockers) {
+            const suffix = b.vetoed
+                ? "  [ownerVeto — waiver ignored]"
+                : b.expiredWaiver
+                    ? `  [waiver expired: latest ${b.latest} outside whileLatest '${String(b.waiver?.whileLatest ?? "")}']`
+                    : "";
+            console.error(`  ${b.name} ${b.current} → ${b.latest}${suffix}`);
+        }
         for (const v of trackedViolations) console.error(`  ${v}`);
-        console.error("Resolve (bump range, relock, drill) or waive in deps-waivers.json { reason, issue, lane }. ownerVeto outranks any waiver.");
+        console.error("Resolve (bump range, relock, drill) or waive in deps-waivers.json { reason, issue, lane, whileLatest }. ownerVeto outranks any waiver.");
         process.exit(1);
     }
 

@@ -13,7 +13,7 @@ import type { RuntimeRegistration, RuntimeRegistrationSeam } from "@plurnk/plurn
 import type { FunctionalityAdapter, FunctionalitySeam, ModuleSetupSeam, PersonaRegistrySeam, ProviderMetadataSeam } from "@plurnk/plurnk-modules";
 import type { RuntimeSchemeFacet, SchemeRegistrationSeam, ResourceTreeRegistrationSeam } from "@plurnk/plurnk-schemes";
 
-export interface HostAddressingHooks {
+interface HostAddressingHooks {
     resolveSelection?(
         verb: "enable" | "disable" | "remove",
         rawAlias: string,

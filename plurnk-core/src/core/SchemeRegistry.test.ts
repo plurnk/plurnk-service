@@ -325,23 +325,6 @@ test("{§scheme-manifest} register requires one identity-matched static or insta
     assert.doesNotThrow(() => registry.register("dynamic", handler("dynamic")));
 });
 
-test("{§tools-resource-materialization}: documentation exclusion omits references without disabling their schemes", async () => {
-    const registry = new SchemeRegistry();
-    const prior = process.env.PLURNK_SERVICE_DOCS_EXCLUDE;
-    try {
-        process.env.PLURNK_SERVICE_DOCS_EXCLUDE = "session,nonsuch";
-        assert.equal((await registry.docs()).find((d) => d.name === "session"), undefined);
-        assert.ok((await registry.docs()).find((d) => d.name === "file"));
-        assert.ok(registry.has("session"), "documentation exclusion does not revoke a capability");
-
-        process.env.PLURNK_SERVICE_DOCS_EXCLUDE = "";
-        assert.ok((await registry.docs()).find((d) => d.name === "session"));
-    } finally {
-        if (prior === undefined) delete process.env.PLURNK_SERVICE_DOCS_EXCLUDE;
-        else process.env.PLURNK_SERVICE_DOCS_EXCLUDE = prior;
-    }
-});
-
 test("{§tools-resource-materialization}: hidden schemes do not publish model references", async () => {
     const registry = new SchemeRegistry();
     registry.register("webby", {
@@ -380,5 +363,8 @@ test("{§tools-resource-materialization}: scheme references preserve documentati
     const stub = docs.find((d) => d.name === "docstub");
     assert.equal(stub?.content, "# docstub\n\n## Summary\n\nRead docstub resources.\n\nFuller reference content.", "docs() carries the content the scheme reference materializes");
     assert.equal(docs.some(({ name }) => name === "log"), false, "the self-evident log resource adds no redundant pull doc");
+    assert.equal(docs.some(({ name }) => name === "file"), false, "card-taught file scheme adds no redundant pull doc");
+    assert.equal(docs.some(({ name }) => name === "exec"), false, "card-taught exec scheme adds no redundant pull doc");
+    assert.equal(docs.some(({ name }) => name === "plurnk"), false, "card-taught plurnk scheme adds no redundant pull doc");
     assert.equal(docs.some(({ name }) => name === "skill"), false, "an unregistered scheme contributes no reference");
 });

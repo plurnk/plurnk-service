@@ -2,6 +2,13 @@
     "name": "@plurnk/plurnk-spec-check",
     "version": "0.3.0",
     "description": "Development-only validation of Plurnk specification tags and coverage references.",
+    "keywords": [
+        "plurnk",
+        "specification",
+        "traceability",
+        "lint",
+        "testing"
+    ],
     "license": "MIT",
     "type": "module",
     "engines": {

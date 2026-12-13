@@ -14,7 +14,7 @@ The package owns the authored defaults and exact membership below. Consumers own
 | `skills/plurnk/extensibility.md` | Required | How integrations and extensions reach the model, and each kind's contract | Skill chapter (`skill://plurnk/configuration/extensibility.md`) {§tools-resource-materialization} |
 
 - **Exact membership**: Each source is read only at its consuming boundary; missing required sources or read errors fail that boundary with the original cause. Consumers resolve exported membership without scanning `docs/` or inferring capabilities from filenames.
-- **Scheme-bound vs language docs**: Exported documents declare their source and optional owning scheme. Extension `documentation` is manifest-owned and serves as fallback only when meta owns no document of that name. Document exclusions apply to the document and its owning scheme.
+- **Scheme-bound vs language docs**: Exported documents declare their source and optional owning scheme. Extension `documentation` is manifest-owned and serves as fallback only when meta owns no document of that name.
 - **Skill composition boundary**: Meta authors `skills/plurnk/SKILL.md`; Core composes its resource tree from package-owned references and generated resources ({§tools-resource-materialization}) and exposes it through the `skills` Functionality family ({§skills-module}) without copying skills into universal roots or invoking an installer.
 
 ## §extension-discovery 2. Installed Extension Discovery and Kinds

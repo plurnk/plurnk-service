@@ -49,9 +49,20 @@ const expectedFor = (dir) => ({
 const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
 const mismatches = (dir, manifest) => {
     const expected = expectedFor(dir);
-    return Object.entries(expected)
+    const list = Object.entries(expected)
         .filter(([field, value]) => !same(manifest[field], value))
         .map(([field, value]) => `${dir}/package.json: ${field} must be ${JSON.stringify(value)}; got ${JSON.stringify(manifest[field] ?? null)}`);
+    if (typeof manifest.description !== "string" || manifest.description.trim().length === 0) {
+        list.push(`${dir}/package.json: description must be a non-empty string`);
+    }
+    if (
+        !Array.isArray(manifest.keywords)
+        || manifest.keywords.length === 0
+        || manifest.keywords.some((kw) => typeof kw !== "string" || kw.trim().length === 0)
+    ) {
+        list.push(`${dir}/package.json: keywords must be a non-empty array of non-empty strings`);
+    }
+    return list;
 };
 
 const manifests = new Map();
@@ -69,6 +80,7 @@ for (const dir of dirs) {
     if (values.write) {
         Object.assign(manifest, expectedFor(dir));
         await writeFile(file, `${JSON.stringify(manifest, null, 4)}\n`);
+        violations.push(...mismatches(dir, manifest));
     } else {
         violations.push(...mismatches(dir, manifest));
     }

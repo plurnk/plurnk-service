@@ -17,7 +17,7 @@ import type ExecScratch from "./ExecScratch.ts";
 
 export type ExecAdmissionResult = SchemeResultBase & { body?: string; attrs?: object };
 
-export const localPathFromTarget = (target: ExecStatement["target"]): string | null => {
+const localPathFromTarget = (target: ExecStatement["target"]): string | null => {
     if (target === null) return null;
     if (target.kind === "local") return target.raw;
     if (target.kind === "url" && (target.scheme === null || target.scheme === "file")) {
@@ -26,7 +26,7 @@ export const localPathFromTarget = (target: ExecStatement["target"]): string | n
     return null;
 };
 
-export const resourceSourceOf = (target: ExecStatement["target"]): string | null => {
+const resourceSourceOf = (target: ExecStatement["target"]): string | null => {
     if (target === null || target.kind !== "url") return null;
     if (target.scheme === null || target.scheme === "file") return null;
     return target.raw;
@@ -94,7 +94,7 @@ const normalizeTargetToken = (value: string): string =>
 const hasDelimiterSuffix = (longer: string, shorter: string): boolean =>
     shorter.length > 0 && TARGET_DELIMITERS.some((sep) => longer.endsWith(`${sep}${shorter}`));
 
-export const findMatchingTargets = (
+const findMatchingTargets = (
     requested: string,
     available: readonly string[],
     limit: number,
