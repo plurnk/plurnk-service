@@ -557,8 +557,12 @@ export default class Scheduler {
                 throw new ScheduleDeliveryError(problem(
                     "already-done",
                     409,
-                    `Schedule '${alias}' is already done; reopen with status "open" or switch rule to "manual" to execute again.`,
-                    { alias, retryable: false },
+                    `Schedule '${alias}' is already done.`,
+                    {
+                        alias,
+                        recovery: `Reopen '${alias}' or set its rule to "manual" to run it again.`,
+                        retryable: false,
+                    },
                 ));
             }
             this.#runningAliases.add(entryKey);

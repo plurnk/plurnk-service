@@ -586,7 +586,10 @@ test("{§diagnostic-observation} Problems recognizes validated failures without 
         Object.assign(new Error(problem.detail), { problem }),
         Object.assign(new Error(problem.detail), { result }),
         Object.assign(new Error(problem.detail), { code: -32000, data: { ...problem, problem } }),
+        Object.assign(new Error(problem.detail), { code: -32000, data: { plurnk: { problem } } }),
         Object.assign(new Error(problem.detail), { code: -32000, data: problem }),
+        new Error(problem.detail, { cause: problem }),
+        problem,
     ]) {
         assert.deepEqual(Problems.fromError(error), problem);
     }

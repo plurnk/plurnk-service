@@ -323,10 +323,10 @@ test("{§functionality-replacement} {§client-collection-browsing} discover's in
 
 test("{§functionality-replacement} the shared schema check refuses an input the family does not serve, naming it", async () => {
     const { coordinator } = recording();
-    const received: unknown[] = [];
-    coordinator.register(family("fixture", { discovery: { inputs: ["source"] }, discover: async (query) => { received.push(query); return []; } }));
-    const refusal = async (params: object) => {
-        const cause = await coordinator.invoke("fixture", "discover", params, { workspaceId: 1 }, "operation").then(() => undefined, (error: unknown) => error);
+    const received: Array<{ readonly query: unknown; readonly caller: unknown }> = [];
+    coordinator.register(family("fixture", { discovery: { inputs: ["source"] }, discover: async (query, _identity, caller) => { received.push({ query, caller }); return []; } }));
+    const refusal = async (params: object, caller: "operation" | "action" = "operation") => {
+        const cause = await coordinator.invoke("fixture", "discover", params, { workspaceId: 1 }, caller).then(() => undefined, (error: unknown) => error);
         assert.ok(cause instanceof OperationFailureError, `a refusal is an operation result, not ${String(cause)}`);
         return cause.result.problem;
     };
@@ -337,10 +337,20 @@ test("{§functionality-replacement} the shared schema check refuses an input the
         assert.equal(problem.detail, "fixture discover arguments do not match their schema.");
         assert.equal(problem.recovery, 'mcp({ server: "plurnk", tool: "fixture", aside: "...", arguments: {"discover":"<source>"} })');
         assert.ok((problem.errors as Array<{ error: string }>).some(({ error }) => error.includes(field)), `the errors name ${field}: ${JSON.stringify(problem.errors)}`);
+
+        const actionProblem = await refusal(params, "action");
+        assert.equal(actionProblem.recovery, undefined, "client action arguments-invalid omits model mcp(...) recovery");
+        const diag = actionProblem.diagnostic;
+        assert.equal(typeof diag, "string", "client action arguments-invalid carries leaf schema diagnostic");
+        assert.ok(typeof diag === "string" && diag.includes(field), `diagnostic names ${field}: ${String(diag)}`);
     }
     assert.deepEqual(received, [], "no refused request reaches the adapter");
     await coordinator.invoke("fixture", "discover", { source: "here" }, { workspaceId: 1 }, "operation");
-    assert.deepEqual(received, [{ source: "here" }]);
+    await coordinator.invoke("fixture", "discover", { source: "there" }, { workspaceId: 1 }, "action");
+    assert.deepEqual(received, [
+        { query: { source: "here" }, caller: "operation" },
+        { query: { source: "there" }, caller: "action" },
+    ]);
 });
 
 test("{§functionality-adapter} registration refuses an empty, repeated or unknown input, and discovery without discover or the reverse", () => {

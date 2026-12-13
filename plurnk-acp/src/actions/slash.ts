@@ -68,14 +68,19 @@ export const runSlashCommand = async (
             }
             return JSON.stringify(res);
         }
-        throw RequestError.invalidParams({ detail: "Usage: /storage [status|reclaim]" });
+        const problem = Problems.create("client", "usage", 400, "Usage: /storage [status|reclaim]", {
+            retryable: false,
+        });
+        throw new RequestError(-32602, problem.detail, { ...problem, problem });
     }
     let tokens: string[];
     try {
         tokens = rest.length > 0 ? tokenizeSlashArgs(rest) : [];
     } catch (err) {
         const problem = Problems.fromError(err)
-            ?? Problems.create("client", "usage", 400, err instanceof Error ? err.message : String(err));
+            ?? Problems.create("client", "usage", 400, err instanceof Error ? err.message : String(err), {
+                retryable: false,
+            });
         throw new RequestError(-32602, problem.detail, { ...problem, problem });
     }
     if (cmd === "schedule") {
@@ -89,7 +94,9 @@ export const runSlashCommand = async (
         parsed = parseFamilyCommand(cmd, tokens);
     } catch (err) {
         const problem = Problems.fromError(err)
-            ?? Problems.create("client", "usage", 400, err instanceof Error ? err.message : String(err));
+            ?? Problems.create("client", "usage", 400, err instanceof Error ? err.message : String(err), {
+                retryable: false,
+            });
         throw new RequestError(-32602, problem.detail, { ...problem, problem });
     }
     if (cmd === "schedule" && parsed.sub === "inspect") {
@@ -100,7 +107,9 @@ export const runSlashCommand = async (
             (item): item is Record<string, unknown> => isRecord(item) && item.alias === alias,
         );
         if (found === undefined) {
-            const problem = Problems.create("schedule", "not-found", 404, `Schedule '${alias}' not found.`);
+            const problem = Problems.create("schedule", "not-found", 404, `Schedule '${alias}' not found.`, {
+                retryable: false,
+            });
             throw new RequestError(-32000, problem.detail, { ...problem, problem });
         }
         return formatScheduleInspect(found).trimEnd();

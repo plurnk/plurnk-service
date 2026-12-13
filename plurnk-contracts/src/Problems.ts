@@ -31,8 +31,9 @@ const sameFact = (left: unknown, right: unknown): boolean => {
 };
 
 export default class Problems {
-    static fromError(error: unknown): ProblemDetails | null {
-        if (typeof error !== "object" || error === null) return null;
+    static fromError(error: unknown, seen = new Set<unknown>()): ProblemDetails | null {
+        if (typeof error !== "object" || error === null || seen.has(error)) return null;
+        seen.add(error);
         const result = (error as { result?: unknown }).result;
         try {
             if (result !== undefined) return Validator.assertOperationResult(result).problem ?? null;
@@ -40,16 +41,26 @@ export default class Problems {
             if (problem !== undefined) return Validator.assertProblemDetails(problem);
             const data = (error as { data?: unknown }).data;
             if (isRecord(data)) {
-                const candidate = data.problem !== undefined ? data.problem : data;
+                const candidate = isRecord(data.plurnk) && data.plurnk.problem !== undefined
+                    ? data.plurnk.problem
+                    : data.problem !== undefined
+                      ? data.problem
+                      : data;
                 return Validator.assertProblemDetails(candidate);
             }
-            return null;
+            if ("type" in error && "status" in error && "title" in error && "detail" in error) {
+                return Validator.assertProblemDetails(error);
+            }
         } catch (cause) {
             // {§diagnostic-observation}: recognition rejects malformed carriers; the
             // caller still owns the original exception and its complete cause.
-            if (cause instanceof InvalidOperationResultError || cause instanceof InvalidProblemDetailsError) return null;
-            throw cause;
+            if (!(cause instanceof InvalidOperationResultError) && !(cause instanceof InvalidProblemDetailsError)) {
+                throw cause;
+            }
+            return null;
         }
+        const cause = (error as { cause?: unknown }).cause;
+        return cause !== undefined ? Problems.fromError(cause, seen) : null;
     }
 
     static create(

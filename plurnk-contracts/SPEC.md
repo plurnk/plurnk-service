@@ -181,7 +181,7 @@ flowchart LR
 | --- | --- |
 | `OperationResult` | Status `100..399` forbids `problem`; status `400..599` requires one RFC 9457 `ProblemDetails` object whose `status` equals the containing operation status. |
 | `ProblemDetails` | Requires `type` (stable absolute URI), `title` (stable summary with no occurrence data), `status`, and `detail` (failed subject, observed fact, and violated constraint); optional `instance`, `stage`, `recovery` (one working-form next action), `retryable`, and factual producer extensions. |
-| `Problems.fromError(error)` | If `error.result` is present, validates the complete `OperationResult` and returns its `problem`; otherwise if `error.problem` is present, validates and returns `ProblemDetails` unchanged; otherwise if `error.data` is an object (e.g., ACP JSON-RPC `RequestError.data`), validates `error.data.problem ?? error.data` as `ProblemDetails`; otherwise returns `null`. |
+| `Problems.fromError(error)` | If `error.result` is present, validates the complete `OperationResult` and returns its `problem`; otherwise if `error.problem` is present, validates and returns `ProblemDetails` unchanged; otherwise if `error.data` is an object (e.g., ACP JSON-RPC `RequestError.data`), validates `error.data.plurnk?.problem ?? error.data.problem ?? error.data` as `ProblemDetails`; otherwise validates direct `ProblemDetails` records or unwraps `error.cause` recursively; otherwise returns `null`. |
 | `Problems.project(problem, context)` | Produces `ProblemProjection` for model packets: retains `type` and `detail`, retains `stage`/`recovery`/`retryable`/extensions when not duplicated by the enclosing row, and strips `title`, `status`, and `instance`. |
 | `Notice` | Transient, non-terminal observation (`level`, `source`, `kind`, `message`, optional non-blank `directive` leading the model packet while clients display `message`). |
 
@@ -266,7 +266,7 @@ All first-party interactive surfaces (CLI, Term, and Web) share one DOM-safe, ru
 ### §client-schedule-command Schedule slash grammar, inspect, receipts, and reopen recovery
 
 - **Unified prompt & macro grammar**: `parseScheduleFamilyArgs` (`SCHEDULE_USAGE`, `SCHEDULE_ADD_FLAGS`) parses `list`, `show`/`inspect`, `discover`, `add`/`replace` (`--manual` \| `--once` \| `--rule <r>`, prompt `--target`/`--prompt`/`--persona`/`--catchup` or macro `--step <server>.<tool> ['<json>'] [--aside <label>]` / `--run '<json>'`), `run`, `done`, `reopen`, `enable`, `disable`, and `remove`.
-- **Inspect, receipts, and `409 already-done` recovery**: `formatScheduleInspect` and `formatScheduleStepReceipts` render single-alias definitions and per-step macro `results[]`; `extractScheduleProblem` unwraps RFC 9457 `ProblemDetails` from client or JSON-RPC errors and supplies `recovery: "/schedule reopen <alias>"` on `409 already-done` conflicts when absent.
+- **Inspect, receipts, and `409 already-done` recovery**: `formatScheduleInspect` and `formatScheduleStepReceipts` render single-alias definitions and per-step macro `results[]` (preserving distinct `diagnostic` and `recovery` on unavailable definitions and failed steps); `extractScheduleProblem` unwraps RFC 9457 `ProblemDetails` from client or JSON-RPC errors and supplies surface-neutral `recovery` (``Reopen '<alias>' or set its rule to "manual" to run it again.``) on `409 already-done` conflicts when absent.
 
 ### §client-oauth-pkce OAuth 2.1 PKCE discovery, JWT expiry, and cross-tab single-flight refresh
 

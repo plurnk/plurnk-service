@@ -265,7 +265,12 @@ export const completeOAuth = async (
         if (host.pending.get(key) !== pending || host.isClosed()) throw actionError(
             "oauth-target-conflict", 409,
             `MCP server '${alias}' changed while its OAuth authorization was pending.`,
-            { workspaceId: identity.workspaceId, alias, retryable: false },
+            {
+                workspaceId: identity.workspaceId,
+                alias,
+                recovery: "Start authorization again from the server's current definition.",
+                retryable: false,
+            },
         );
         pending.authorized = true;
         // {§oauth-continuation} The accepted sign-in is the alias's grant, replacing any before it.
@@ -443,7 +448,11 @@ export const completeServiceOAuth = async (
                 "oauth-target-conflict",
                 409,
                 `MCP server '${alias}' changed while its OAuth authorization was pending.`,
-                { alias, retryable: false },
+                {
+                    alias,
+                    recovery: "Start authorization again from the server's current definition.",
+                    retryable: false,
+                },
             );
         }
         const grant = pending.connection.oauthGrant;

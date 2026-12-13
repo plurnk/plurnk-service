@@ -121,7 +121,7 @@ export interface FunctionalityAdapter<Runtime = never, SchemeFacet = never, Defi
     configurationNotices?(identity: WorkspaceCapabilityIdentity): readonly Notice[];
     // Receives only a query the family's declared discovery admits. May return a full candidate list
     // (paged deterministically by the coordinator) or an explicit FunctionalityDiscoverPage.
-    discover?(query: FunctionalityDiscoverQuery, identity: FunctionalityIdentity): Promise<readonly FunctionalityCandidate[] | FunctionalityDiscoverPage>;
+    discover?(query: FunctionalityDiscoverQuery, identity: FunctionalityIdentity, caller?: FunctionalityCaller): Promise<readonly FunctionalityCandidate[] | FunctionalityDiscoverPage>;
     // One admission, or, for an addressing family's `add`, one per definition the input names.
     admit(input: unknown, identity: FunctionalityIdentity, caller?: FunctionalityCaller): Promise<FunctionalityAdmission<Definition> | readonly FunctionalityAdmission<Definition>[]>;
     // {§functionality-adapter} Guard model-originated (`caller === "operation"`) lifecycle mutations

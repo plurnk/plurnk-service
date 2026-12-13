@@ -13,6 +13,7 @@ import {
     SKILL_NAME,
     Validator,
     type ApplicationSkillsPolicy,
+    type FunctionalityCaller,
     type FunctionalityCandidate,
     type FunctionalityDiscoverQuery,
     type FunctionalityIdentity,
@@ -545,18 +546,31 @@ export default class SkillsFunctionality implements FunctionalityAdapter<never, 
         }
     }
 
-    async admit(input: unknown, identity: FunctionalityIdentity): Promise<FunctionalityDefinitionSource<SkillDefinition>> {
+    async admit(
+        input: unknown,
+        identity: FunctionalityIdentity,
+        caller: FunctionalityCaller = "action",
+    ): Promise<FunctionalityDefinitionSource<SkillDefinition>> {
         const params = isRecord(input) ? input : {};
         const alias = typeof params.alias === "string" ? params.alias : "";
         if (alias.length === 0 || !SKILL_NAME.test(alias)) {
-            throw actionError("definition-invalid", 400, "The Agent Skill definition is invalid.", { retryable: false });
+            throw actionError("definition-invalid", 400, "The Agent Skill definition is invalid.", {
+                diagnostic: alias.length === 0
+                    ? "Skill alias is required."
+                    : `Skill alias '${alias}' must match ${SKILL_NAME}.`,
+                retryable: false,
+            });
         }
         const { alias: _alias, ...rest } = params;
         let definition: SkillDefinition;
         try {
             definition = structuredClone(Validator.assertSkillDefinition(structuredClone(rest)));
         } catch (cause) {
-            throw actionError("definition-invalid", 400, "The Agent Skill definition is invalid.", { retryable: false }, cause);
+            const diag = cause instanceof Error ? cause.message.trim() : String(cause).trim();
+            throw actionError("definition-invalid", 400, "The Agent Skill definition is invalid.", {
+                ...(diag.length > 0 ? { diagnostic: diag } : {}),
+                retryable: false,
+            }, cause);
         }
         if (definition.commit !== undefined) {
             throw actionError("definition-invalid", 400, "The service records commit on skill admission; pass ref to select a branch or tag.", { alias, retryable: false });
@@ -564,7 +578,9 @@ export default class SkillsFunctionality implements FunctionalityAdapter<never, 
         if (definition.source === undefined) {
             throw actionError("source-required", 400, `Adding '${alias}' requires the source that provides it.`, {
                 alias,
-                recovery: `mcp({ server: "plurnk", tool: "skills", aside: "...", arguments: ${JSON.stringify({ alias, source: "<source>" })} })`,
+                recovery: caller === "operation"
+                    ? `mcp({ server: "plurnk", tool: "skills", aside: "...", arguments: ${JSON.stringify({ alias, source: "<source>" })} })`
+                    : "Supply a local skill directory, Git repository URL, archive URL, or mcp://<server>/<skill> source.",
                 retryable: false,
             });
         }

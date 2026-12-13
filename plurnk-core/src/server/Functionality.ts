@@ -784,14 +784,16 @@ export default class Functionality {
             if (serviceSchema === undefined) throw new Error(`Functionality family '${family}' serves no ${verb}.`);
             const validation = Validator.validateJsonSchemaInstance(serviceSchema, params);
             if (!validation.valid) {
+                const diagnostic = Functionality.#formatSchemaDiagnostic(validation.errors);
                 throw failure(family, "arguments-invalid", 400, `${family} ${verb} arguments do not match their schema.`, {
                     errors: validation.errors,
+                    ...(diagnostic === null ? {} : { diagnostic }),
                     retryable: false,
                 });
             }
             const input = isRecord(params) ? params : {};
             if (verb === "discover") {
-                return { status: 200, body: await this.#discover(adapter, input, { scope: "service" }) };
+                return { status: 200, body: await this.#discover(adapter, input, { scope: "service" }, caller) };
             }
             return this.#serialize(`service:${family}`, () => this.#invokeForService(adapter, verb, input, signal));
         }
@@ -804,8 +806,10 @@ export default class Functionality {
         const validation = Validator.validateJsonSchemaInstance(schema, params);
         if (!validation.valid) {
             const recovery = caller === "operation" ? Functionality.#operationWorkingForm(family, verb, adapter) : null;
+            const diagnostic = caller === "action" ? Functionality.#formatSchemaDiagnostic(validation.errors) : null;
             throw failure(family, "arguments-invalid", 400, `${family} ${verb} arguments do not match their schema.`, {
                 errors: validation.errors,
+                ...(diagnostic === null ? {} : { diagnostic }),
                 ...(recovery === null ? {} : { recovery }),
                 retryable: false,
             });
@@ -819,7 +823,7 @@ export default class Functionality {
         const boundIdentity: WorkspaceScopedIdentity = { ...identity, scope };
         if (verb === "discover") {
             const { scope: _scope, ...query } = input;
-            return { status: 200, body: await this.#trackAdmission(boundIdentity.workspaceId, this.#discover(adapter, query, boundIdentity)) };
+            return { status: 200, body: await this.#trackAdmission(boundIdentity.workspaceId, this.#discover(adapter, query, boundIdentity, caller)) };
         }
         // {§functionality-coordinator} — a session-scoped family's list and mutations act for the invoking
         // Session. The state is that Session's and nothing resident changes, so they serialize on the
@@ -950,13 +954,28 @@ export default class Functionality {
         return filterAndPageList(adapter.family, projections, query);
     }
 
+    static #formatSchemaDiagnostic(
+        errors: ReadonlyArray<{ readonly instanceLocation?: string; readonly error?: string }>,
+    ): string | null {
+        const leaf = errors.findLast((item) => item.error !== "False boolean schema.") ?? errors.at(-1);
+        if (leaf === undefined) return null;
+        const path = typeof leaf.instanceLocation === "string" && leaf.instanceLocation.length > 0
+            ? leaf.instanceLocation
+            : "#";
+        const reason = typeof leaf.error === "string" && leaf.error.length > 0
+            ? leaf.error.replace(/\.+$/u, "")
+            : "invalid parameter";
+        return `${path}: ${reason}.`;
+    }
+
     async #discover(
         adapter: HostFunctionalityAdapter,
         query: FunctionalityDiscoverQuery,
         identity: FunctionalityIdentity,
+        caller: FunctionalityCaller = "operation",
     ): Promise<FunctionalityDiscoverResult> {
         // Registration pairs a declared discovery with its implementation ({§functionality-adapter}).
-        const raw = await adapter.discover!(query, identity);
+        const raw = await adapter.discover!(query, identity, caller);
         if (isDiscoverPage(raw)) {
             return Validator.assertFunctionalityDiscoverResult({
                 family: adapter.family,

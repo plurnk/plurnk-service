@@ -20,7 +20,7 @@ export const formatParameterRejection = (
     kind: string,
     errors: ReadonlyArray<{ readonly instanceLocation?: string; readonly error?: string }>,
 ): string => {
-    const leaf = errors.at(-1);
+    const leaf = errors.findLast((item) => item.error !== "False boolean schema.") ?? errors.at(-1);
     if (leaf === undefined) return `Action '${kind}' rejected parameters.`;
     const path = typeof leaf.instanceLocation === "string" && leaf.instanceLocation.length > 0
         ? leaf.instanceLocation

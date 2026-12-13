@@ -328,7 +328,7 @@ test("{§acp-action-binding} {§client-schedule-command} formatFamilyRows, forma
     });
     assert.equal(
         extractScheduleProblem(rpcAlreadyDone, "triage")?.recovery,
-        "/schedule reopen triage",
+        'Reopen \'triage\' or set its rule to "manual" to run it again.',
     );
     assert.equal(extractScheduleProblem(new Error("plain")), null);
 });

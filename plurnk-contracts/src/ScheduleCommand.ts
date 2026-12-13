@@ -595,9 +595,19 @@ export const formatScheduleRows = (result: Readonly<Record<string, unknown>>): s
               : "";
         const ruleSummary = compactRuleLabel(def, detail);
         const actionSummary = summarizeScheduleAction(def);
-        const problemNote = state === "unavailable" && isRecord(rawItem.problem) && typeof rawItem.problem.detail === "string"
-            ? `— ${rawItem.problem.detail}`
+        const rawProblem = state === "unavailable" && isRecord(rawItem.problem) ? rawItem.problem : null;
+        const probHead = typeof rawProblem?.detail === "string" && rawProblem.detail.trim().length > 0
+            ? rawProblem.detail.trim()
+            : typeof rawProblem?.title === "string"
+              ? rawProblem.title.trim()
+              : "";
+        const probDiag = typeof rawProblem?.diagnostic === "string" ? rawProblem.diagnostic.replace(/\s+/gu, " ").trim() : "";
+        const distinctDiag = probDiag.length > 0
+            && probDiag.toLowerCase() !== (typeof rawProblem?.title === "string" ? rawProblem.title.trim().toLowerCase() : "")
+            && !probHead.toLowerCase().includes(probDiag.toLowerCase())
+            ? ` (${probDiag})`
             : "";
+        const problemNote = probHead.length > 0 ? `— ${probHead}${distinctDiag}` : "";
         const prov = isRecord(rawItem.provenance) ? rawItem.provenance : {};
         const source = typeof prov.source === "string" && prov.source.length > 0 ? `source=${prov.source}` : "";
         const parts = [alias, state, kindLabel, statusLabel, ruleSummary, actionSummary, problemNote, source]
@@ -650,8 +660,24 @@ export const formatScheduleInspect = (entry: Readonly<Record<string, unknown>>):
     if (typeof prov.source === "string" && prov.source.length > 0) {
         lines.push(`source:    ${prov.source}`);
     }
-    if (isRecord(entry.problem) && typeof entry.problem.detail === "string" && entry.problem.detail.length > 0) {
-        lines.push(`problem:   ${entry.problem.detail}`);
+    if (isRecord(entry.problem)) {
+        const head = typeof entry.problem.detail === "string" && entry.problem.detail.trim().length > 0
+            ? entry.problem.detail.trim()
+            : typeof entry.problem.title === "string"
+              ? entry.problem.title.trim()
+              : "";
+        if (head.length > 0) {
+            lines.push(`problem:   ${head}`);
+        }
+        const diag = typeof entry.problem.diagnostic === "string" ? entry.problem.diagnostic.trim() : "";
+        const titleLower = typeof entry.problem.title === "string" ? entry.problem.title.trim().toLowerCase() : "";
+        if (diag.length > 0 && diag.toLowerCase() !== titleLower && !head.toLowerCase().includes(diag.toLowerCase())) {
+            lines.push(`diagnostic: ${diag}`);
+        }
+        const rec = typeof entry.problem.recovery === "string" ? entry.problem.recovery.trim() : "";
+        if (rec.length > 0) {
+            lines.push(`recovery:  ${rec}`);
+        }
     }
 
     if (isMacro && Array.isArray(def.run)) {
@@ -731,13 +757,22 @@ export const formatScheduleStepReceipts = (rawResults: unknown): string[] => {
             }
         }
         if (step.problem !== undefined) {
-            const detail = typeof step.problem.detail === "string"
-                ? step.problem.detail
+            const detail = typeof step.problem.detail === "string" && step.problem.detail.trim().length > 0
+                ? step.problem.detail.trim()
                 : typeof step.problem.title === "string"
-                  ? step.problem.title
+                  ? step.problem.title.trim()
                   : "";
+            const diag = typeof step.problem.diagnostic === "string" ? step.problem.diagnostic.trim() : "";
+            const titleLower = typeof step.problem.title === "string" ? step.problem.title.trim().toLowerCase() : "";
+            const distinctDiag = diag.length > 0 && diag.toLowerCase() !== titleLower && !detail.toLowerCase().includes(diag.toLowerCase())
+                ? ` — ${diag}`
+                : "";
             if (detail.length > 0) {
-                lines.push(`      ! ${detail}`);
+                lines.push(`      ! ${detail}${distinctDiag}`);
+            }
+            const recovery = typeof step.problem.recovery === "string" ? step.problem.recovery.trim() : "";
+            if (recovery.length > 0) {
+                lines.push(`        Recovery: ${recovery}`);
             }
         }
     }
@@ -780,7 +815,7 @@ export const formatScheduleStatusResult = (
 
 /**
  * {§client-schedule-command} Extracts a structured `ProblemDetails` from a schedule usage or RPC failure,
- * attaching `recovery: "/schedule reopen <alias>"` on `409 already-done` conflicts when absent.
+ * attaching surface-neutral reopen `recovery` on `409 already-done` conflicts when absent.
  */
 export const extractScheduleProblem = (error: unknown, fallbackAlias?: string): ProblemDetails | null => {
     let problem = Problems.fromError(error);
@@ -811,7 +846,7 @@ export const extractScheduleProblem = (error: unknown, fallbackAlias?: string): 
     ) {
         return {
             ...problem,
-            recovery: `/schedule reopen ${fallbackAlias.trim()}`,
+            recovery: `Reopen '${fallbackAlias.trim()}' or set its rule to "manual" to run it again.`,
         };
     }
     return problem;

@@ -902,9 +902,22 @@ export const formatFamilyRows = (family: string, result: Readonly<Record<string,
                       .filter((p) => p.length > 0)
                       .join("  ")
                 : "";
+        const rawProblem = state === "unavailable" && isRecord(item.problem) ? item.problem : null;
+        const probHead = typeof rawProblem?.detail === "string" && rawProblem.detail.trim().length > 0
+            ? rawProblem.detail.trim()
+            : typeof rawProblem?.title === "string"
+              ? rawProblem.title.trim()
+              : "";
+        const probDiag = typeof rawProblem?.diagnostic === "string" ? rawProblem.diagnostic.replace(/\s+/gu, " ").trim() : "";
+        const distinctDiag = probDiag.length > 0
+            && probDiag.toLowerCase() !== (typeof rawProblem?.title === "string" ? rawProblem.title.trim().toLowerCase() : "")
+            && !probHead.toLowerCase().includes(probDiag.toLowerCase())
+            ? ` (${probDiag})`
+            : "";
+        const problemNote = probHead.length > 0 ? `— ${probHead}${distinctDiag}` : "";
         const prov = isRecord(item.provenance) ? item.provenance : {};
         const source = typeof prov.source === "string" && prov.source.length > 0 ? `source=${prov.source}` : "";
-        const rowParts = [alias, state, type, target, extra, source].filter((p) => p.length > 0);
+        const rowParts = [alias, state, type, target, extra, problemNote, source].filter((p) => p.length > 0);
         lines.push(rowParts.join("  "));
     }
     if (footer !== null) {

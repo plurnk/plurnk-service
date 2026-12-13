@@ -272,7 +272,18 @@ export default class ScheduleFunctionality implements FunctionalityAdapter<never
             definition = readDefinition(rest);
         } catch (cause) {
             if (!(cause instanceof DefinitionError)) throw cause;
-            throw failure("definition-invalid", 400, "The schedule definition is invalid.", { errors: cause.errors, retryable: false }, cause);
+            const diag = cause.message.trim();
+            throw failure(
+                "definition-invalid",
+                400,
+                "The schedule definition is invalid.",
+                {
+                    ...(diag.length > 0 && diag !== "The schedule definition is invalid." ? { diagnostic: diag } : {}),
+                    errors: cause.errors,
+                    retryable: false,
+                },
+                cause,
+            );
         }
         if (isScriptDefinition(definition) && this.#environment?.lowerClientCalls !== undefined) {
             await this.#environment.lowerClientCalls(
