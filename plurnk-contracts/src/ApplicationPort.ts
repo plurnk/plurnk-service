@@ -77,6 +77,7 @@ import type {
 export {
     InFlightTracker,
     attachSseKeepAlive,
+    scheduleBearerExpiry,
     writeHttpProblem,
     writeUpgradeProblem,
     type SseKeepAliveOptions,

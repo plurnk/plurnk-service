@@ -112,11 +112,18 @@ test("{§credential-authority} {§http-host} admitBearerRequest admits unconfigu
 
     assert.deepEqual(
         await admitBearerRequest(active, { headers: { authorization: "Bearer valid-jwt" } }),
-        { ok: true, subject: "auth0|507f1f77", handle: "alice", name: "Alice Smith", scopes: ["openid", "profile", "email"] },
+        {
+            ok: true,
+            subject: "auth0|507f1f77",
+            handle: "alice",
+            name: "Alice Smith",
+            scopes: ["openid", "profile", "email"],
+            expiresAt: 9_999_999_999_999,
+        },
     );
     assert.deepEqual(
         await admitBearerRequest(active, { headers: { authorization: "Bearer unscoped-jwt" } }),
-        { ok: true, subject: "owner|1" },
+        { ok: true, subject: "owner|1", expiresAt: 9_999_999_999_999 },
     );
     assert.deepEqual(
         await admitBearerRequest(
@@ -124,7 +131,14 @@ test("{§credential-authority} {§http-host} admitBearerRequest admits unconfigu
             { headers: { "sec-websocket-protocol": "acp, bearer.valid-jwt" }, url: "/acp" },
             { allowQueryToken: true },
         ),
-        { ok: true, subject: "auth0|507f1f77", handle: "alice", name: "Alice Smith", scopes: ["openid", "profile", "email"] },
+        {
+            ok: true,
+            subject: "auth0|507f1f77",
+            handle: "alice",
+            name: "Alice Smith",
+            scopes: ["openid", "profile", "email"],
+            expiresAt: 9_999_999_999_999,
+        },
     );
     assert.deepEqual(
         await admitBearerRequest(
@@ -132,17 +146,24 @@ test("{§credential-authority} {§http-host} admitBearerRequest admits unconfigu
             { headers: {}, url: "/acp?access_token=valid-jwt" },
             { allowQueryToken: true },
         ),
-        { ok: true, subject: "auth0|507f1f77", handle: "alice", name: "Alice Smith", scopes: ["openid", "profile", "email"] },
+        {
+            ok: true,
+            subject: "auth0|507f1f77",
+            handle: "alice",
+            name: "Alice Smith",
+            scopes: ["openid", "profile", "email"],
+            expiresAt: 9_999_999_999_999,
+        },
     );
     assert.deepEqual(
         await admitBearerRequest(active, { headers: { authorization: "Bearer delegate-jwt" } }),
-        { ok: true, subject: "plurnkbot", scopes: ["openid"], canDelegateActor: true },
+        { ok: true, subject: "plurnkbot", scopes: ["openid"], canDelegateActor: true, expiresAt: 9_999_999_999_999 },
     );
 
     // Narrowed scopes are forwarded; malformed capability scopes refuse 403 even when capability scopes are unset.
     assert.deepEqual(
         await admitBearerRequest(active, { headers: { authorization: "Bearer files-ro-jwt" } }),
-        { ok: true, subject: "collab|2", handle: "bob", scopes: ["openid", "files:read:12"] },
+        { ok: true, subject: "collab|2", handle: "bob", scopes: ["openid", "files:read:12"], expiresAt: 9_999_999_999_999 },
     );
     const malformed = await admitBearerRequest(
         active,
@@ -216,7 +237,7 @@ test("{§credential-authority} {§http-host} admitBearerRequest admits unconfigu
     }
     assert.deepEqual(
         await admitBearerRequest(scopedActive, { headers: { authorization: "Bearer acp-jwt" } }),
-        { ok: true, subject: "owner|2", scopes: ["openid", "acp"] },
+        { ok: true, subject: "owner|2", scopes: ["openid", "acp"], expiresAt: 9_999_999_999_999 },
     );
 });
 test("{§http-host} admitBrowserOrigin blocks cross-site CSRF, cross-site WebSockets, and loopback DNS rebinding while admitting CLI, same-origin, proxied, and CORS-allowed callers", () => {

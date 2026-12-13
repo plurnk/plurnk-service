@@ -354,6 +354,23 @@ export const createHarness = async (options?: {
                 expiresAt: Date.now() + 60_000,
             };
         }
+        if (token.startsWith("expiring-acp-")) {
+            const ttl = Number(token.slice("expiring-acp-".length));
+            return {
+                subject: "operator",
+                scopes: ["openid", "acp"],
+                expiresAt: Date.now() + ttl,
+            };
+        }
+        if (token.startsWith("expiring-files-")) {
+            const ttl = Number(token.slice("expiring-files-".length));
+            return {
+                subject: "collab-rw",
+                handle: "editor",
+                scopes: ["openid", "files:write:1"],
+                expiresAt: Date.now() + ttl,
+            };
+        }
         return null;
     };
 

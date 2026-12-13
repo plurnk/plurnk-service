@@ -10,6 +10,7 @@ import {
     type AgentApp,
 } from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import {
+    Problems,
     createInsufficientScopeRefusal,
     evaluatePrincipalCapabilities,
     hasAnySessionAccess,
@@ -34,7 +35,8 @@ export const createConnectionAgent = (
         readonly name?: string;
         readonly scopes?: readonly string[];
         readonly canDelegateActor?: boolean;
-        readonly closeTransport?: () => void;
+        readonly expiresAt?: number;
+        readonly closeTransport?: (code?: number, reason?: string) => void;
         readonly onRpcRequest?: <T>(method: string, params: unknown, run: () => Promise<T>) => Promise<T>;
     },
 ): AgentApp => {
@@ -152,6 +154,22 @@ export const createConnectionAgent = (
                 throw new TypeError(`Invalid ACP request handler for '${method}'.`);
             }
             const wrappedHandler = async (ctx: unknown): Promise<unknown> => {
+                if (connInfo.expiresAt !== undefined && Date.now() >= connInfo.expiresAt) {
+                    connInfo.closeTransport?.(1008, "token_expired");
+                    throw toRequestError({
+                        problem: Problems.create(
+                            "acp:http",
+                            "bearer-token-invalid",
+                            401,
+                            "The bearer token is invalid, expired, or not authorized for this resource.",
+                            {
+                                code: "acp/http/bearer-token-invalid",
+                                stage: "authorization",
+                                retryable: false,
+                            },
+                        ),
+                    });
+                }
                 const params = isRecord(ctx) ? ctx.params : undefined;
                 if (method !== methods.agent.initialize) {
                     const activeScopes = host.requestScopes ? host.requestScopes(peer.scopes) : peer.scopes;
@@ -199,6 +217,10 @@ export const createConnectionAgent = (
         Reflect.set(app, "onRequest", wrappedOnRequest);
     }
     app.onNotification(methods.agent.mcp.message, (ctx) => {
+        if (connInfo.expiresAt !== undefined && Date.now() >= connInfo.expiresAt) {
+            connInfo.closeTransport?.(1008, "token_expired");
+            return;
+        }
         const activeScopes = host.requestScopes ? host.requestScopes(peer.scopes) : peer.scopes;
         const evaluated = evaluatePrincipalCapabilities(activeScopes, {
             scopesSupported: seam.credentials.face()?.scopesSupported,

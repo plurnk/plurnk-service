@@ -31,6 +31,14 @@ const makeCredentials = (oauth: boolean, scopesSupported?: readonly string[]): C
                 expiresAt: 9_999_999_999_999,
             };
         }
+        if (token.startsWith("expiring-notifications:")) {
+            const ttl = Number(token.slice("expiring-notifications:".length));
+            return {
+                subject: "operator",
+                scopes: ["openid", "acp"],
+                expiresAt: Date.now() + ttl,
+            };
+        }
         return null;
     };
     return {
@@ -462,4 +470,15 @@ test("{§notifications} {§credential-authority} {§workspace-files} files-only 
     acReplay.abort();
     assert.match(replayText, /a\.md/u);
     assert.doesNotMatch(replayText, /secret\.md|session\/replied/u);
+
+    // 5. Short-lived bearer token closes GET /notifications SSE stream cleanly upon expiresAt
+    const expiringRes = await fetch(baseUrl, {
+        headers: { authorization: "Bearer expiring-notifications:60" },
+    });
+    assert.equal(expiringRes.status, 200);
+    let expiringText = "";
+    for await (const chunk of expiringRes.body!) {
+        expiringText += decoder.decode(chunk, { stream: true });
+    }
+    assert.match(expiringText, /event: notifications\/snapshot/u);
 });
