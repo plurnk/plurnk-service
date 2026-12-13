@@ -32,7 +32,7 @@ plurnk-service --help           # list all subcommands and flags
 | `/.well-known/oauth-protected-resource` | `@plurnk/plurnk-auth` | Optional RFC 9728 resource metadata, `/auth/callback`, and JWT verification (`PLURNK_AUTH_ISSUER`). |
 | `/notifications` | `@plurnk/plurnk-service` | `DaemonNotification` SSE stream with `Last-Event-ID` replay. |
 | `/quiescence`, `/storage`, `/share` | `@plurnk/plurnk-service` | Authenticated read-only `GET`/`HEAD` control-plane probes and WAL-safe SQLite / `.tar.gz` digest export. |
-| `/health`, `/healthz` | `@plurnk/plurnk-service` | Unauthenticated readiness probes (`200` `{"status":"pass"}` / `503`). |
+| `/health` | `@plurnk/plurnk-service` | Unauthenticated readiness probe (`200` `{"status":"pass"}` / `503`). |
 
 ## Lifecycle
 

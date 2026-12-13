@@ -1,15 +1,19 @@
 {
     "name": "@plurnk/plurnk-service",
     "version": "12.4.0",
-    "description": "Plurnk agent runtime — the server / engine / core. Implements the @plurnk/plurnk-contracts contract.",
+    "description": "Agentic operating environment and daemon implementing ACPv2, MCPv2, Agent Skills, OAuth 2.1, and durable SQLite session state.",
     "keywords": [
         "plurnk",
-        "agent",
-        "llm",
-        "daemon",
+        "ai-agent",
         "acp",
+        "agent-client-protocol",
+        "mcp",
+        "model-context-protocol",
+        "agent-skills",
+        "oauth2",
+        "daemon",
         "sqlite",
-        "harness"
+        "llm"
     ],
     "type": "module",
     "license": "MIT",

@@ -1,11 +1,14 @@
 {
     "name": "@plurnk/plurnk-auth",
     "version": "2.2.3",
-    "description": "OIDC / OAuth 2.1 resource server module for the Plurnk daemon.",
+    "description": "OIDC, OAuth 2.1 resource server, and Workload Authorization Grant (WAG) identity module for the Plurnk daemon.",
     "keywords": [
         "plurnk",
         "oidc",
         "oauth2",
+        "rfc-9728",
+        "workload-identity",
+        "jwt",
         "authentication"
     ],
     "homepage": "https://github.com/plurnk/plurnk-service/tree/main/plurnk-auth#readme",

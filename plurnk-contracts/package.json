@@ -1,11 +1,15 @@
 {
     "name": "@plurnk/plurnk-contracts",
     "version": "12.4.0",
-    "description": "Canonical PLURNK language contract, schemas, generated types, and runtime-neutral wire contracts",
+    "description": "Session operating card, universal mcp wire-tool contract, statement AST, JSON Schemas, and RFC 9457 Problem Details for Plurnk.",
     "keywords": [
         "plurnk",
+        "mcp",
+        "acp",
+        "json-schema",
         "rfc-9457",
-        "protocol"
+        "protocol",
+        "ast"
     ],
     "homepage": "https://github.com/plurnk/plurnk-service/tree/main/plurnk-contracts#readme",
     "bugs": {

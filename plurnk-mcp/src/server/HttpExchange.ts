@@ -22,53 +22,6 @@ import {
 } from "@plurnk/plurnk-contracts";
 import type { McpRequestContext, McpRouteTarget } from "./EventBus.ts";
 
-const RECOGNIZED_MCP_METHODS: ReadonlySet<string> = new Set([
-    "server/discover",
-    "initialize",
-    "ping",
-    "tools/list",
-    "tools/call",
-    "tasks/get",
-    "tasks/cancel",
-    "skills/list",
-    "skills/get",
-    "resources/list",
-    "resources/templates/list",
-    "resources/read",
-    "resources/directory/read",
-    "resources/subscribe",
-    "resources/unsubscribe",
-    "subscriptions/listen",
-    "notifications/initialized",
-    "notifications/cancelled",
-    "notifications/progress",
-]);
-
-const isJsonContentTypeHeader = (raw: string | readonly string[] | undefined): boolean => {
-    const header = Array.isArray(raw) ? raw[0] : raw;
-    if (typeof header !== "string") return false;
-    const essence = (header.split(";", 1)[0] ?? "").trim().toLowerCase();
-    return essence === "application/json" || essence.endsWith("+json");
-};
-
-const isRecognizedMcpMessage = (value: unknown): boolean =>
-    isRecord(value) &&
-    value.jsonrpc === "2.0" &&
-    typeof value.method === "string" &&
-    RECOGNIZED_MCP_METHODS.has(value.method);
-
-export const isRecognizedMcpPost = (
-    req: IncomingMessage,
-    parsedBody: unknown,
-    hasParsedBody: boolean,
-): boolean => {
-    if (!hasParsedBody || !isJsonContentTypeHeader(req.headers["content-type"])) return false;
-    if (Array.isArray(parsedBody)) {
-        return parsedBody.length > 0 && parsedBody.every(isRecognizedMcpMessage);
-    }
-    return isRecognizedMcpMessage(parsedBody);
-};
-
 export const isInitializePayload = (parsedBody: unknown): boolean =>
     isRecord(parsedBody) && parsedBody.jsonrpc === "2.0" && parsedBody.method === "initialize";
 
@@ -151,7 +104,7 @@ export const evaluateMcpBearerCapabilities = (
     return evaluated.ok ? evaluated.capabilities : null;
 };
 
-export const hasAnyMcpSurfaceAccess = (capabilities: PrincipalCapabilities): boolean =>
+const hasAnyMcpSurfaceAccess = (capabilities: PrincipalCapabilities): boolean =>
     hasAnySessionAccess(capabilities) ||
     capabilities.filesAll !== "none" ||
     capabilities.filesByWorkspace.size > 0;

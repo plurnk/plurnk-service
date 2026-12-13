@@ -16,7 +16,7 @@
 # plurnk-service loads and hot-reloads those files directly (or run `systemctl --user reload plurnk`).
 # Set PLURNK_CLIENT_AUTOSTART=0 so `plurnk` never spawns an unsupervised daemon
 # when the unit is stopped.
-# Readiness probe: curl -fsS http://127.0.0.1:1066/health  (or /healthz; port is PLURNK_PORT — plurnk-service config show prints it)
+# Readiness probe: curl -fsS http://127.0.0.1:1066/health  (port is PLURNK_PORT — plurnk-service config show prints it)
 # Logs land in the user journal: journalctl --user -u plurnk -f
 # Sandboxing note: do NOT enable ProtectHome=true or ProtectSystem=strict unless
 # ReadWritePaths= lists every project workspace plus ~/.local/share/plurnk,

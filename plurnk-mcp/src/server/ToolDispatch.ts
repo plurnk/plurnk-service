@@ -162,7 +162,7 @@ export const decodeMcpTaskId = (taskId: string): EncodedMcpTaskPayload | null =>
     }
 };
 
-export const buildMessageAttachmentResourceUri = (
+const buildMessageAttachmentResourceUri = (
     sessionName: string,
     loopId: number,
     replyId: number,

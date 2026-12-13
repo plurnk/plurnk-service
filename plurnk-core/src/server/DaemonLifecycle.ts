@@ -138,7 +138,7 @@ export const startDaemonLifecycle = async (args: {
     modules.admitMounts();
 };
 
-export const recoverDaemonLifecycle = async (args: {
+const recoverDaemonLifecycle = async (args: {
     readonly db: Db;
     readonly engine: Engine;
     readonly drains: DrainSupervisor;

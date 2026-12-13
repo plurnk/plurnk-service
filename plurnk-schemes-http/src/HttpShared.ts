@@ -49,7 +49,7 @@ export const requireNonNegativeIntegerEnv = (key: string): number => Knob.intege
 
 export const requirePositiveIntegerEnv = (key: string): number => Knob.integer(key, 1);
 
-export const requireUnboundedOrPositiveIntegerEnv = (
+const requireUnboundedOrPositiveIntegerEnv = (
     key: string,
     env: NodeJS.ProcessEnv = process.env,
 ): number => {

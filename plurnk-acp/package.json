@@ -1,7 +1,7 @@
 {
     "name": "@plurnk/plurnk-acp",
     "version": "5.4.2",
-    "description": "ACP v2 WebSocket interface for the PLURNK daemon",
+    "description": "Agent Client Protocol (ACPv2) Streamable HTTP, WebSocket, and collaborative workspace interface and client SDK for Plurnk.",
     "type": "module",
     "license": "MIT",
     "repository": {
@@ -54,8 +54,8 @@
         "plurnk",
         "acp",
         "agent-client-protocol",
-        "agent",
-        "transport",
+        "ai-agent",
+        "streamable-http",
         "sse",
         "websocket",
         "json-rpc",

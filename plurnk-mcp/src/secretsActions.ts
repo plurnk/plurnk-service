@@ -26,7 +26,7 @@ export interface McpSecretsHost {
     refreshWorkspaceAfterSecretChange(workspaceId: number, alias: string): Promise<void>;
 }
 
-export const assertValidAlias = (alias: string): void => {
+const assertValidAlias = (alias: string): void => {
     if (!SERVER_NAME.test(alias)) {
         throw actionError("alias-invalid", 400, `MCP server alias '${alias}' must match ${SERVER_NAME}.`, {
             server: alias,
@@ -35,7 +35,7 @@ export const assertValidAlias = (alias: string): void => {
     }
 };
 
-export const assertSecretKeyName = (key: string): void => {
+const assertSecretKeyName = (key: string): void => {
     if (!SECRET_KEY_NAME.test(key)) {
         throw actionError(
             "secret-key-invalid",
@@ -84,7 +84,7 @@ export const readSecretsPatch = (params: Readonly<Record<string, unknown>>): Rec
     return patch;
 };
 
-export const readUnsetKeys = (params: Readonly<Record<string, unknown>>): readonly string[] | undefined => {
+const readUnsetKeys = (params: Readonly<Record<string, unknown>>): readonly string[] | undefined => {
     if (params.keys === undefined) return undefined;
     if (!Array.isArray(params.keys)) {
         throw actionError("parameters-invalid", 400, "'keys' must be an array of secret key names.", {

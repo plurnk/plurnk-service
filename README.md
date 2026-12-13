@@ -32,7 +32,7 @@ flowchart LR
         notifications["/notifications<br/>DaemonNotification SSE"]
         oauth["/.well-known/oauth-protected-resource<br/>Optional OIDC Resource Metadata"]
         web["/<br/>@plurnk/plurnk-web"]
-        health["/health · /healthz<br/>application/health+json"]
+        health["/health<br/>application/health+json"]
         core["Core VM · Session Graph · SQLite WAL + FTS5"]
         acp & mcp & notifications & oauth & web & health --> core
     end
@@ -65,7 +65,7 @@ flowchart LR
 | `/.well-known/oauth-protected-resource` | `@plurnk/plurnk-auth` | Optional RFC 9728 Protected Resource Metadata + `jose` JWT verification when `PLURNK_AUTH_ISSUER` is configured. |
 | `/` | `@plurnk/plurnk-web` | **Plurnk Web** browser and installable PWA client mounted by default via `optionalDependencies` (`--omit=optional` omits). |
 | `/quiescence`, `/storage`, `/share` | `@plurnk/plurnk-service` | Authenticated read-only `GET`/`HEAD` control-plane probes (`ServiceQuiescence` and `ServiceStorageStatus` JSON; exempt from idle-activity resets) and WAL-safe SQLite / `.tar.gz` digest export. |
-| `/health`, `/healthz` | `@plurnk/plurnk-service` | Unauthenticated `GET`/`HEAD` readiness probes (`200` `{"status":"pass"}` or `503 service-starting`). |
+| `/health` | `@plurnk/plurnk-service` | Unauthenticated `GET`/`HEAD` readiness probe (`200` `{"status":"pass"}` or `503 service-starting`). |
 
 ## Reference
 

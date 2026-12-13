@@ -17,7 +17,7 @@
   `plurnk-service config set <KEY>` (encrypted in ~/.local/state/plurnk/config-secrets.enc)
   or in ~/.config/plurnk/.env (mode 0600); plurnk-service loads and hot-reloads ~/.config/plurnk/.env*
   directly. Set PLURNK_CLIENT_AUTOSTART=0 so `plurnk` never spawns an unsupervised daemon when unloaded.
-  Readiness probe: curl -fsS http://127.0.0.1:1066/health  (or /healthz; port is PLURNK_PORT)
+  Readiness probe: curl -fsS http://127.0.0.1:1066/health  (port is PLURNK_PORT)
 -->
 <plist version="1.0">
 <dict>

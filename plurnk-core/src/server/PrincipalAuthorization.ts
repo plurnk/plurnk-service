@@ -93,7 +93,7 @@ export const reflectDaemonPolicyForPrincipal = (
     };
 };
 
-export const resolvePrincipalWorkspaceFileAccess = async (
+const resolvePrincipalWorkspaceFileAccess = async (
     capabilities: PrincipalCapabilities,
     workspace: WorkspaceAuthorizationTarget,
     options: { readonly env?: NodeJS.ProcessEnv; readonly home?: string } = {},

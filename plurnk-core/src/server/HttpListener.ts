@@ -25,8 +25,8 @@ interface Mount {
 }
 
 export default class HttpListener implements HttpHost {
-    static readonly #HEALTH_PATHS = new Set(["/health", "/healthz"]);
-    static readonly #PROBE_PATHS = new Set(["/health", "/healthz", "/quiescence", "/storage"]);
+    static readonly #HEALTH_PATHS = new Set(["/health"]);
+    static readonly #PROBE_PATHS = new Set(["/health", "/quiescence", "/storage"]);
 
     static #isPassiveObserver(method: string, url: URL): boolean {
         const { pathname } = url;

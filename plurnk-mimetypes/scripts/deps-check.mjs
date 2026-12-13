@@ -18,6 +18,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { usage } from "../../scripts/lib/usage.mjs";
+import { waiverMatchesLatest } from "../../scripts/deps-preflight.mjs";
 import { runGrammarLifecycle } from "./update-grammars.mjs";
 
 usage(import.meta, `
@@ -52,11 +53,12 @@ const policyData = existsSync(waiversPath)
     : {};
 const waivers = policyData.waivers ?? {};
 const ownerVeto = new Set(policyData.ownerVeto ?? []);
-const isWaived = (name) => {
-    if (ownerVeto.has(name)) return false;
-    const w = waivers[name];
-    return Boolean(w && w.reason && /^https?:\/\/.+\/issues\/\d+$/.test(w.issue ?? "") && w.lane);
+const matchesWaiver = (w, latest) => {
+    if (!w || !w.reason || !/^https?:\/\/.+\/issues\/\d+$/.test(w.issue ?? "") || !w.lane) return false;
+    if (typeof w.whileLatest !== "string" || !/^(<=|<)?\d+\.\d+\.\d+$/u.test(w.whileLatest.trim())) return false;
+    return latest === null || waiverMatchesLatest(w, latest);
 };
+const isWaived = (name, latest = null) => !ownerVeto.has(name) && matchesWaiver(waivers[name], latest);
 
 const FIELDS = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"];
 const DIRECT_FIELDS = ["dependencies", "devDependencies", "optionalDependencies"];
@@ -169,9 +171,9 @@ if (runPins) {
     for (const { slug, pj } of pkgs) {
         for (const field of FIELDS) {
             for (const [name, range] of Object.entries(pj[field] || {})) {
-                if (!isExact(range) || isWaived(name)) continue;
+                if (!isExact(range)) continue;
                 const latest = npmLatest(name);
-                if (latest && cmp(range, latest) < 0) stale.push({ slug, field, name, range, latest });
+                if (latest && !isWaived(name, latest) && cmp(range, latest) < 0) stale.push({ slug, field, name, range, latest });
             }
         }
     }
@@ -185,11 +187,11 @@ if (runPins) {
     for (const { slug, pj } of pkgs) {
         for (const field of FIELDS) {
             for (const [name, range] of Object.entries(pj[field] || {})) {
-                if (name.startsWith("@plurnk/") || isWaived(name)) continue;
+                if (name.startsWith("@plurnk/")) continue;
                 const ceil = rangeCeiling(range);
                 if (!ceil) continue;
                 const latest = npmLatest(name);
-                if (latest && reachesPast(latest, ceil)) extStale.push({ slug, field, name, range, latest });
+                if (latest && !isWaived(name, latest) && reachesPast(latest, ceil)) extStale.push({ slug, field, name, range, latest });
             }
         }
     }
@@ -207,22 +209,23 @@ if (runPins) {
             : policyData;
         const localWaivers = localPolicy.waivers ?? {};
         const localVeto = new Set(localPolicy.ownerVeto ?? []);
-        const isLocallyWaived = (name) => {
-            if (isWaived(name)) return true;
+        const isLocallyWaived = (name, latest = null) => {
+            if (isWaived(name, latest)) return true;
             if (localVeto.has(name)) return false;
-            const w = localWaivers[name];
-            return Boolean(w && w.reason && /^https?:\/\/.+\/issues\/\d+$/.test(w.issue ?? "") && w.lane);
+            return matchesWaiver(localWaivers[name], latest);
         };
         for (const field of DIRECT_FIELDS) {
             for (const [name, range] of Object.entries(pj[field] || {})) {
                 if (!standalone && monorepoWorkspaceNames.has(name)) continue;
-                if (isLocallyWaived(name) || isExact(range)) continue;
+                if (isExact(range)) continue;
                 if (!SIMPLE_RANGE.test(range)) {
-                    floorStale.push({ slug, field, name, range, latest: `invalid-range (expected ^x.y.z)` });
+                    if (!isLocallyWaived(name, null)) {
+                        floorStale.push({ slug, field, name, range, latest: `invalid-range (expected ^x.y.z)` });
+                    }
                     continue;
                 }
                 const latest = npmLatest(name);
-                if (latest && cmp(range, latest) < 0) floorStale.push({ slug, field, name, range, latest });
+                if (latest && !isLocallyWaived(name, latest) && cmp(range, latest) < 0) floorStale.push({ slug, field, name, range, latest });
             }
         }
     }
@@ -244,16 +247,15 @@ if (runPins) {
             : {};
         const localWaivers = localPolicy.waivers ?? {};
         const localVeto = new Set(localPolicy.ownerVeto ?? []);
-        const isLocallyWaived = (name) => {
-            if (isWaived(name)) return true;
+        const isLocallyWaived = (name, latest = null) => {
+            if (isWaived(name, latest)) return true;
             if (localVeto.has(name)) return false;
-            const w = localWaivers[name];
-            return Boolean(w && w.reason && /^https?:\/\/.+\/issues\/\d+$/.test(w.issue ?? "") && w.lane);
+            return matchesWaiver(localWaivers[name], latest);
         };
         for (const field of ["dependencies", "devDependencies"]) {
             for (const name of Object.keys(pj[field] || {})) {
-                if (isLocallyWaived(name)) continue;
                 const latest = npmLatest(name);
+                if (isLocallyWaived(name, latest)) continue;
                 const locked = lock.packages?.[`node_modules/${name}`]?.version;
                 if (latest && locked && locked !== latest) {
                     lockStale.push({ slug, field, name, locked, latest });

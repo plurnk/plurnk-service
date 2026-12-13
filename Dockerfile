@@ -93,6 +93,6 @@ EXPOSE 1066
 VOLUME ["/var/lib/plurnk", "/workspaces"]
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
-    CMD curl -fsS "http://127.0.0.1:${PLURNK_PORT}/healthz" >/dev/null || exit 1
+    CMD curl -fsS "http://127.0.0.1:${PLURNK_PORT}/health" >/dev/null || exit 1
 
 CMD ["plurnk-service", "start"]

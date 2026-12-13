@@ -2,6 +2,13 @@
     "name": "@plurnk/plurnk-skills",
     "version": "3.3.4",
     "description": "Agent Skills workspace management and read-only resource trees for Plurnk",
+    "keywords": [
+        "plurnk",
+        "agent-skills",
+        "skills",
+        "mcp",
+        "agents"
+    ],
     "type": "module",
     "license": "MIT",
     "repository": {
