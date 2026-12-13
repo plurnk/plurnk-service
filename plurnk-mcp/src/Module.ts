@@ -29,6 +29,7 @@ import { ConfigurationError } from "@plurnk/plurnk-meta";
 
 import type ServerConnection from "./client.ts";
 import type * as ClientRuntimeModule from "./client-runtime.ts";
+import type { StdioWatchdog } from "./stdioWatchdog.ts";
 import {
     SERVER_NAME,
     configuredDefinitions,
@@ -152,6 +153,7 @@ export default class Module implements DaemonModule<SetupSeam> {
     // keeps it.
     readonly #grantCoord = new GrantCoordinator(() => this.#grantStore, () => this.#closed);
     readonly #connections = new Set<ServerConnection>();
+    readonly #watchdogs = new Map<number, StdioWatchdog>();
     readonly #resourceSchemes = new WeakMap<ServerConnection, McpResources>();
     readonly #refreshTimers = new Map<string, NodeJS.Timeout>();
     readonly #retainWorkspace = new Map<number, () => () => void>();
@@ -163,6 +165,15 @@ export default class Module implements DaemonModule<SetupSeam> {
     #handle: FunctionalityFamilyHandle | undefined;
     #closed = false;
     #stopping: Promise<void> | null = null;
+
+    #watchdogFor(workspaceId: number, rt: typeof ClientRuntimeModule): StdioWatchdog {
+        let watchdog = this.#watchdogs.get(workspaceId);
+        if (watchdog === undefined) {
+            watchdog = new rt.StdioWatchdog();
+            this.#watchdogs.set(workspaceId, watchdog);
+        }
+        return watchdog;
+    }
 
     #loadClientRuntime(): Promise<typeof ClientRuntimeModule> {
         if (this.#clientRuntimePromise === null) {
@@ -747,6 +758,7 @@ export default class Module implements DaemonModule<SetupSeam> {
                 ...(enforcePublicOnly ? { publicOnly: true } : {}),
                 ...(enforceHttpsOnly ? { httpsOnly: true } : {}),
                 ...(allowedHosts === null ? {} : { allowedHosts }),
+                ...(definition.type === "stdio" ? { watchdog: this.#watchdogFor(workspaceId, rt) } : {}),
                 resident: serverBinding.resident,
                 sample: (params, reqSignal) => this.#openWork.sample({
                     server: alias,
@@ -1195,6 +1207,11 @@ export default class Module implements DaemonModule<SetupSeam> {
         this.#identities.delete(workspaceId);
         this.#operatorDefinitions.delete(workspaceId);
         await this.#closeOwned(connections);
+        const watchdog = this.#watchdogs.get(workspaceId);
+        if (watchdog !== undefined) {
+            this.#watchdogs.delete(workspaceId);
+            await watchdog.close();
+        }
     }
 
     #continuationHost(): ContinuationHost {
@@ -1419,6 +1436,8 @@ export default class Module implements DaemonModule<SetupSeam> {
         this.#challenged.clear();
         this.#grantCoord.clear();
         const closing = this.#closeOwned([...this.#connections]);
+        const watchdogs = [...this.#watchdogs.values()];
+        this.#watchdogs.clear();
         this.#attachments.clear();
         this.#configurationNotices.clear();
         for (const release of this.#residentLeases.values()) release();
@@ -1429,6 +1448,10 @@ export default class Module implements DaemonModule<SetupSeam> {
         this.#retainWorkspace.clear();
         this.#identities.clear();
         this.#operatorDefinitions.clear();
-        await Promise.all([closing, this.#grantStore?.flush(), this.#secretStore?.flush()]);
+        await Promise.all([
+            closing.finally(() => Promise.all(watchdogs.map((watchdog) => watchdog.close()))),
+            this.#grantStore?.flush(),
+            this.#secretStore?.flush(),
+        ]);
     }
 }

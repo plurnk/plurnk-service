@@ -102,7 +102,6 @@ test(`{§mcp-model-projection} ${name}`, {
 
 const holder = fileURLToPath(new URL("../watchdog-holder.mjs", import.meta.url));
 const fixture = fileURLToPath(new URL("../fixtures/echo-server.mjs", import.meta.url));
-const watchdog = fileURLToPath(new URL("../../src/mcp-watchdog.mjs", import.meta.url));
 const gracefulChild = fileURLToPath(new URL("../watchdog-graceful-child.mjs", import.meta.url));
 
 interface ProcessRow { pid: number; ppid: number; state: string }
@@ -136,7 +135,7 @@ const alive = (pids: number[]): number[] => {
         .map(({ pid }) => pid);
 };
 
-test("{§mcp-transports}: a SIGKILLed parent takes its stdio MCP server tree with it", { timeout: 30_000 }, async (t) => {
+test("{§mcp-transports}: a SIGKILLed parent takes its multiplexed stdio MCP server trees with it", { timeout: 30_000 }, async (t) => {
     const child = spawn(process.execPath, ["--conditions=plurnk-dev", holder, fixture, workingDirectory], {
         stdio: ["ignore", "pipe", "pipe"],
     });
@@ -151,8 +150,10 @@ test("{§mcp-transports}: a SIGKILLed parent takes its stdio MCP server tree wit
     while (Date.now() < deadline && child.exitCode === null && !ready.includes("HOLDER-READY")) await delay(100);
     assert.ok(ready.includes("HOLDER-READY"), `holder never became ready (stdout: ${ready.slice(0, 200)}; stderr: ${errors.slice(0, 200)})`);
 
+    const directChildren = processRows().filter(({ ppid, state }) => ppid === child.pid && !state.startsWith("Z"));
+    assert.equal(directChildren.length, 1, `expected exactly 1 shared mcp-watchdog direct child, saw ${directChildren.length}`);
     const owned = descendants(child.pid ?? 0);
-    assert.ok(owned.length >= 2, `expected watchdog+server descendants, saw ${owned.length}`);
+    assert.ok(owned.length >= 3, `expected 1 watchdog + 2 server descendants, saw ${owned.length}`);
 
     process.kill(child.pid!, "SIGKILL");
     let survivors = owned;
@@ -165,30 +166,62 @@ test("{§mcp-transports}: a SIGKILLed parent takes its stdio MCP server tree wit
     assert.deepEqual(survivors, [], "the SIGKILLed parent left MCP descendants behind");
 });
 
-test("{§mcp-transports}: ordinary transport EOF gives the server a graceful shutdown", { timeout: 10_000 }, async (t) => {
+test("{§mcp-transports}: closing one multiplexed stdio stream forwards graceful EOF without disturbing siblings and retires when idle", { timeout: 15_000 }, async (t) => {
+    const { StdioWatchdog } = await import("../../src/stdioWatchdog.ts");
     const root = await mkdtemp(join(tmpdir(), "plurnk-mcp-watchdog-close-"));
-    const marker = join(root, "closed");
+    const markerA = join(root, "closed-a");
+    const markerB = join(root, "closed-b");
     t.after(() => rm(root, { recursive: true, force: true }));
-    const child = spawn(process.execPath, [
-        watchdog,
-        String(process.pid),
-        "--",
-        process.execPath,
-        gracefulChild,
-        marker,
-    ], { stdio: ["pipe", "pipe", "pipe"] });
-    t.after(() => {
-        if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
-    });
-    let output = "";
-    child.stdout.setEncoding("utf8").on("data", (chunk: string) => { output += chunk; });
-    const readyBy = Date.now() + 5_000;
-    while (!output.includes("READY") && Date.now() < readyBy) await delay(20);
-    assert.match(output, /READY/, "watchdog child became ready");
+    const sharedWatchdog = new StdioWatchdog();
+    t.after(() => sharedWatchdog.close());
 
-    child.stdin.end();
-    const closedBy = Date.now() + 5_000;
-    while (child.exitCode === null && Date.now() < closedBy) await delay(20);
-    assert.equal(child.exitCode, 0, "watchdog settled after graceful child shutdown");
-    assert.equal(await readFile(marker, "utf8"), "closed\n", "server observed stdin EOF before termination");
+    const leaseA = sharedWatchdog.acquireLease();
+    const leaseB = sharedWatchdog.acquireLease();
+    let outA = "";
+    let outB = "";
+    const streamA = sharedWatchdog.openStream(
+        { command: process.execPath, args: [gracefulChild, markerA], env: { ...process.env } as Record<string, string> },
+        {
+            onStdout: (chunk) => { outA += chunk.toString("utf8"); },
+            onStderr: () => undefined,
+            onError: () => undefined,
+            onClosed: () => undefined,
+        },
+    );
+    const streamB = sharedWatchdog.openStream(
+        { command: process.execPath, args: [gracefulChild, markerB], env: { ...process.env } as Record<string, string> },
+        {
+            onStdout: (chunk) => { outB += chunk.toString("utf8"); },
+            onStderr: () => undefined,
+            onError: () => undefined,
+            onClosed: () => undefined,
+        },
+    );
+    const [pidA, pidB] = await Promise.all([streamA.pid, streamB.pid]);
+    assert.notEqual(pidA, pidB);
+    const watchdogPid = sharedWatchdog.pid;
+    assert.ok(typeof watchdogPid === "number" && watchdogPid > 1);
+
+    const readyBy = Date.now() + 5_000;
+    while ((!outA.includes("READY") || !outB.includes("READY")) && Date.now() < readyBy) await delay(20);
+    assert.match(outA, /READY/, "child A became ready");
+    assert.match(outB, /READY/, "child B became ready");
+
+    // Close stream A alone: child A observes stdin EOF and exits gracefully while child B and watchdog stay alive.
+    await streamA.closeStdin();
+    leaseA();
+    assert.equal(await readFile(markerA, "utf8"), "closed\n", "server A observed stdin EOF before termination");
+    assert.deepEqual(
+        alive([pidB, watchdogPid]).toSorted((a, b) => a - b),
+        [pidB, watchdogPid].toSorted((a, b) => a - b),
+        "sibling server B and shared watchdog remain alive",
+    );
+
+    // Close stream B and release final lease: shared watchdog retires automatically with 0 active servers.
+    await streamB.closeStdin();
+    leaseB();
+    assert.equal(await readFile(markerB, "utf8"), "closed\n", "server B observed stdin EOF before termination");
+    const retiredBy = Date.now() + 5_000;
+    while (alive([watchdogPid]).length > 0 && Date.now() < retiredBy) await delay(25);
+    assert.deepEqual(alive([watchdogPid]), [], "idle watchdog retired after all workspace stdio servers closed");
 });
