@@ -191,7 +191,7 @@ test("{§mcp-result-content} MCP executor calls a current tool and writes its re
     }
 });
 
-test("{§executor-results} a tool result exactly as long as the page it asked for, or the schema's default page, carries the page fact", async () => {
+test("{§executor-results} {§mcp-result-content} a tool result array or single-array JSON object envelope matching the requested or schema-default page size carries page: { size, returned }", async () => {
     const connection = {
         async catalog() {
             return {
@@ -206,11 +206,30 @@ test("{§executor-results} a tool result exactly as long as the page it asked fo
             };
         },
         async callTool(_name: string, args: { per_page?: number; shape?: string }) {
-            if (args.shape === "object") return { content: [], structuredContent: { total: 3 } };
             const items = Array.from({ length: Math.min(args.per_page ?? 3, 3) }, (_, index) => ({ id: index + 1 }));
-            return args.shape === "text"
-                ? { content: [{ type: "text", text: JSON.stringify(items) }] }
-                : { content: [], structuredContent: items };
+            switch (args.shape) {
+                case "object":
+                    return { content: [], structuredContent: { total: 3 } };
+                case "wrapped-result":
+                    return { content: [], structuredContent: { result: items } };
+                case "wrapped-response-text":
+                    return { content: [{ type: "text", text: JSON.stringify({ response: items }) }] };
+                case "wrapped-metadata":
+                    return {
+                        content: [],
+                        structuredContent: { items, total: 100, next_cursor: "c1", meta: { page: 0 } },
+                    };
+                case "multi-array":
+                    return { content: [], structuredContent: { items, warnings: [] } };
+                case "two-equal-arrays":
+                    return { content: [], structuredContent: { primary: items, secondary: items } };
+                case "scalar":
+                    return { content: [{ type: "text", text: "42" }] };
+                case "text":
+                    return { content: [{ type: "text", text: JSON.stringify(items) }] };
+                default:
+                    return { content: [], structuredContent: items };
+            }
         },
     } as unknown as ServerConnection;
     const executor = new McpExecutor(
@@ -225,7 +244,14 @@ test("{§executor-results} a tool result exactly as long as the page it asked fo
     assert.deepEqual(await run('{"per_page": 2}'), { status: 200, page: { size: 2, returned: 2 } }, "the page the call asked for, filled");
     assert.deepEqual(await run('{"per_page": 2, "shape": "text"}'), { status: 200, page: { size: 2, returned: 2 } }, "a JSON array in a text part counts the same");
     assert.deepEqual(await run('{"per_page": 5}'), { status: 200 }, "a shorter result is not a full page");
-    assert.deepEqual(await run('{"shape": "object"}'), { status: 200 }, "a non-array result has no page");
+    assert.deepEqual(await run('{"shape": "object"}'), { status: 200 }, "a zero-array object result has no page");
+    assert.deepEqual(await run('{"shape": "wrapped-result"}'), { status: 200, page: { size: 3, returned: 3 } }, "2025-era { result: [...] } structured envelope marks full page");
+    assert.deepEqual(await run('{"per_page": 2, "shape": "wrapped-response-text"}'), { status: 200, page: { size: 2, returned: 2 } }, "single-array { response: [...] } JSON text envelope marks full page");
+    assert.deepEqual(await run('{"per_page": 5, "shape": "wrapped-response-text"}'), { status: 200 }, "partial single-array object envelope carries no page receipt");
+    assert.deepEqual(await run('{"per_page": 2, "shape": "wrapped-metadata"}'), { status: 200, page: { size: 2, returned: 2 } }, "single-array object envelope with scalar and nested-object metadata marks full page");
+    assert.deepEqual(await run('{"shape": "multi-array"}'), { status: 200 }, "multi-array object envelope with auxiliary array carries no page receipt");
+    assert.deepEqual(await run('{"shape": "two-equal-arrays"}'), { status: 200 }, "multi-array object envelope never guesses between arrays");
+    assert.deepEqual(await run('{"shape": "scalar"}'), { status: 200 }, "primitive JSON scalar carries no page receipt");
 
     for (const argName of ["page_size", "pageSize", "page_limit", "pageLimit", "max_results", "maxResults", "limit"]) {
         const variantConnection = {
