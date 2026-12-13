@@ -196,8 +196,8 @@ export default class Module implements DaemonModule<SetupSeam> {
         let registry: Registry | null = null;
         const contained: ContainedConfiguration[] = [];
         try {
-            const { url, limit } = registrySettings(environ);
-            if (url !== null) registry = { url, limit };
+            const { url, limit, auth } = registrySettings(environ);
+            if (url !== null) registry = { url, limit, auth };
         } catch (cause) {
             if (!(cause instanceof ConfigurationError)) throw cause;
             contained.push({ key: cause.key, message: cause.message });
@@ -249,7 +249,13 @@ export default class Module implements DaemonModule<SetupSeam> {
             type: "array",
             items: NONEMPTY_STRING,
         };
-        const registry = this.#registry;
+        const registry = this.#registry === null
+            ? null
+            : {
+                  ...this.#registry,
+                  operatorEnvironment: () => this.#operatorEnvironment("PLURNK_MCP_REGISTRY_AUTH"),
+                  getWorkloadIdentity: () => this.#workloadIdentity?.face() ?? null,
+              };
         this.#handle = seam.registerFunctionalityAdapter<McpServerDefinition, Snapshot>({
             family: FAMILY,
             namespaceOwner: OWNER,

@@ -5,6 +5,7 @@ import type {
     FunctionalityDiscoverPage,
     FunctionalityDiscoverQuery,
     McpServerDefinition,
+    WorkloadIdentityFace,
 } from "@plurnk/plurnk-contracts";
 import type { ModuleSetupSeam } from "@plurnk/plurnk-modules";
 import { ConfigurationError, isPublicUrl, matchesHostPatterns } from "@plurnk/plurnk-meta";
@@ -13,12 +14,14 @@ import type * as ClientRuntimeModule from "./client-runtime.ts";
 import {
     configuredDefinitions,
     connectTimeoutMs,
+    expandReferences,
     httpsOnly,
     maxResponseBytes,
     mcpHosts,
     mcpPolicy,
     serviceDefinitions,
     workspaceTransports,
+    type RegistryAuthorization,
 } from "./config.ts";
 import { readDefinition } from "./definition.ts";
 import {
@@ -27,21 +30,80 @@ import {
     type OpenWorkCoordinator,
     type StartSeam,
 } from "./openWork.ts";
-import { RegistryError, registryEntries, searchRegistry, type RegistrySearchPage } from "./registry.ts";
+import {
+    RegistryError,
+    registryEntries,
+    searchRegistry,
+    type RegistryAuthContext,
+    type RegistrySearchPage,
+} from "./registry.ts";
 import { actionError, isDeterministicMcpFailure, requiredString } from "./attachment.ts";
+import type { WagAuthProvider } from "./wag.ts";
 
 export interface Registry {
     readonly url: string;
     readonly limit: number;
+    readonly auth?: RegistryAuthorization | null;
+    readonly operatorEnvironment?: () => NodeJS.ProcessEnv;
+    readonly getWorkloadIdentity?: () => WorkloadIdentityFace | null;
 }
+
+const registryWagProviders = new WeakMap<Registry, WagAuthProvider>();
+
+const buildRegistryAuthResolver = (
+    env: NodeJS.ProcessEnv,
+    registry: Registry,
+): ((ctx: RegistryAuthContext) => Promise<string | undefined>) | undefined => {
+    const auth = registry.auth ?? null;
+    if (auth === null) return undefined;
+    if (auth.type === "bearer") {
+        return async ({ unauthorizedResponse }) => {
+            if (unauthorizedResponse !== undefined) return undefined;
+            const sourceEnv = registry.operatorEnvironment?.() ?? env;
+            const token = expandReferences(auth.token, sourceEnv, "PLURNK_MCP_REGISTRY_AUTH").trim();
+            if (token.length === 0) {
+                throw new Error("PLURNK_MCP_REGISTRY_AUTH resolved to an empty bearer token.");
+            }
+            return `Bearer ${token}`;
+        };
+    }
+    return async ({ endpoint, unauthorizedResponse, fetchFn }) => {
+        let provider = registryWagProviders.get(registry);
+        if (provider === undefined) {
+            const { WagAuthProvider: ProviderCtor } = await import("./wag.ts");
+            provider = new ProviderCtor({
+                alias: "mcp-registry",
+                serverUrl: endpoint.href,
+                ...(auth.scope === undefined ? {} : { scope: auth.scope }),
+                ...(auth.issuer === undefined ? {} : { expectedIssuer: auth.issuer }),
+                ...(auth.audience === undefined ? {} : { audience: auth.audience }),
+                defaultSubject: "agent/daemon",
+                getWorkloadIdentity: () => registry.getWorkloadIdentity?.() ?? null,
+            });
+            registryWagProviders.set(registry, provider);
+        }
+        provider.bindFetch((input, init) => fetchFn(input, init));
+        if (unauthorizedResponse !== undefined) {
+            await provider.onUnauthorized({
+                response: unauthorizedResponse,
+                serverUrl: endpoint,
+                fetchFn: (input, init) => fetchFn(input, init),
+            });
+        }
+        const tok = await provider.token();
+        return tok !== undefined && tok.length > 0 ? `Bearer ${tok}` : undefined;
+    };
+};
 
 export const discoverRegistryCandidates = async (
     env: NodeJS.ProcessEnv,
     query: FunctionalityDiscoverQuery,
-    { url, limit }: Registry,
+    registry: Registry,
 ): Promise<FunctionalityDiscoverPage> => {
+    const { url, limit } = registry;
     const term = query.query?.trim();
     const effectiveLimit = query.limit !== undefined ? Math.min(Math.max(1, query.limit), 100) : limit;
+    const resolveAuthorization = buildRegistryAuthResolver(env, registry);
     let page: RegistrySearchPage;
     try {
         page = await searchRegistry({
@@ -51,6 +113,7 @@ export const discoverRegistryCandidates = async (
             limit: effectiveLimit,
             timeoutMs: connectTimeoutMs(env),
             maxBytes: maxResponseBytes(env),
+            ...(resolveAuthorization === undefined ? {} : { resolveAuthorization }),
         });
     } catch (cause) {
         const retryable = cause instanceof RegistryError
@@ -76,8 +139,18 @@ export const discoverRegistryCandidates = async (
         .filter((found) => {
             if (!allowed.includes(found.entry.type)) return false;
             if (found.entry.type === "streamable-http") {
-                if (requireHttps && !found.entry.url.startsWith("https://")) return false;
-                if (!matchesHostPatterns(found.entry.url, allowedHosts)) return false;
+                const checkUrls: string[] = [found.entry.url];
+                const entryAuth = found.entry.authorization;
+                if (entryAuth?.type === "oauth" || entryAuth?.type === "wag") {
+                    if (entryAuth.issuer !== undefined) checkUrls.push(entryAuth.issuer);
+                }
+                if (entryAuth?.type === "oauth" && "clientMetadataUrl" in entryAuth && entryAuth.clientMetadataUrl !== undefined) {
+                    checkUrls.push(entryAuth.clientMetadataUrl);
+                }
+                for (const candidateUrl of checkUrls) {
+                    if (requireHttps && !candidateUrl.startsWith("https://")) return false;
+                    if (!matchesHostPatterns(candidateUrl, allowedHosts)) return false;
+                }
             }
             return true;
         })

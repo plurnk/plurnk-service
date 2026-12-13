@@ -25,6 +25,8 @@ import { z } from "zod/v4";
 import { preparationError } from "./attachment-runtime.ts";
 import ServerConnection from "./client.ts";
 import McpServerModule from "./McpServerModule.ts";
+import { discoverRegistryCandidates } from "./moduleHelpers.ts";
+import { registrySettings } from "./config.ts";
 import { runWithWagCaller } from "./wag.ts";
 
 const floor = {
@@ -32,6 +34,7 @@ const floor = {
     PLURNK_MCP_REQUEST_TIMEOUT_MS: "30000",
     PLURNK_MCP_RETRY_FLOOR_MS: "250",
     PLURNK_MCP_RETRY_CEILING_MS: "5000",
+    PLURNK_MCP_REGISTRY_AUTH: "",
     PLURNK_MCP_MAX_RESPONSE_BYTES: "67108864",
 };
 
@@ -696,4 +699,212 @@ test("{§mcp-http-server} {§session-capability-scope} inbound /mcp enforces att
     await filesClient.close();
     await noFilesClient.close();
     await client.close();
+});
+
+test("{§mcp-module} {§mcp-wag} {§mcp-configuration}: authenticated MCP Registry discovery supports bearer and WAG 401 token exchange and preserves oauth and wag remote hints", async (t) => {
+    const signer = createTestWorkloadSigner("https://agent-a.example");
+    let registryOrigin = "";
+    let hideRootWellKnown = false;
+    const seenAuthHeaders: string[] = [];
+    const registryServer = createServer(async (req, res) => {
+        const url = new URL(req.url ?? "/", registryOrigin || "http://127.0.0.1");
+        if (url.pathname === "/prm") {
+            res.writeHead(200, { "content-type": "application/json" });
+            res.end(
+                JSON.stringify({
+                    resource: `${registryOrigin}/v0.1/servers`,
+                    authorization_servers: [`${registryOrigin}/custom-as`],
+                }),
+            );
+            return;
+        }
+        if (url.pathname === "/.well-known/oauth-authorization-server") {
+            if (hideRootWellKnown) {
+                res.writeHead(404).end();
+                return;
+            }
+            res.writeHead(200, { "content-type": "application/json" });
+            res.end(
+                JSON.stringify({
+                    issuer: registryOrigin,
+                    token_endpoint: `${registryOrigin}/token`,
+                    grant_types_supported: ["urn:ietf:params:oauth:grant-type:jwt-bearer"],
+                }),
+            );
+            return;
+        }
+        if (
+            url.pathname === "/.well-known/oauth-authorization-server/custom-as" ||
+            url.pathname === "/custom-as/.well-known/oauth-authorization-server"
+        ) {
+            res.writeHead(200, { "content-type": "application/json" });
+            res.end(
+                JSON.stringify({
+                    issuer: `${registryOrigin}/custom-as`,
+                    token_endpoint: `${registryOrigin}/token`,
+                    grant_types_supported: ["urn:ietf:params:oauth:grant-type:jwt-bearer"],
+                }),
+            );
+            return;
+        }
+        if (url.pathname === "/token" && req.method === "POST") {
+            const params = new URLSearchParams((await readBody(req)).toString("utf8"));
+            assert.equal(params.get("grant_type"), "urn:ietf:params:oauth:grant-type:jwt-bearer");
+            const claims = signer.verifyAssertion(params.get("assertion") ?? "");
+            assert.equal(claims.sub, "agent/daemon");
+            assert.equal(claims.scope, "registry:read");
+            res.writeHead(200, { "content-type": "application/json" });
+            res.end(JSON.stringify({ access_token: "wag-registry-at", token_type: "Bearer", expires_in: 300 }));
+            return;
+        }
+        if (url.pathname === "/v0.1/servers") {
+            const auth = req.headers.authorization ?? "";
+            seenAuthHeaders.push(auth);
+            if (auth !== "Bearer static-reg-secret" && auth !== "Bearer wag-registry-at") {
+                res.writeHead(401, {
+                    "www-authenticate": `Bearer realm="registry", resource_metadata="${registryOrigin}/prm"`,
+                    "content-type": "application/json",
+                });
+                res.end(JSON.stringify({ error: "unauthorized" }));
+                return;
+            }
+            res.writeHead(200, { "content-type": "application/json" });
+            res.end(
+                JSON.stringify({
+                    servers: [
+                        {
+                            server: {
+                                name: "io.plurnk/peer-specialist",
+                                version: "1.0.0",
+                                description: "Peer specialist over WAG",
+                                remotes: [
+                                    {
+                                        type: "streamable-http",
+                                        url: "https://peer.example/mcp/triage",
+                                        headers: [{ name: "Authorization", isRequired: true, isSecret: true }],
+                                        authorization: {
+                                            type: "wag",
+                                            issuer: "https://auth.example",
+                                            scope: "session:1 files:read:1",
+                                        },
+                                    },
+                                ],
+                            },
+                        },
+                        {
+                            server: {
+                                name: "io.plurnk/docs-portal",
+                                version: "2.1.0",
+                                description: "Docs portal over OAuth CIMD",
+                                remotes: [
+                                    {
+                                        type: "streamable-http",
+                                        url: "https://docs.example/mcp",
+                                        authentication: {
+                                            type: "oauth2",
+                                            issuer: "https://auth.example",
+                                            clientMetadataUrl: "https://plurnk.example/oauth/client.json",
+                                            scope: "docs:read",
+                                        },
+                                    },
+                                ],
+                            },
+                        },
+                    ],
+                }),
+            );
+            return;
+        }
+        res.writeHead(404).end();
+    });
+    await new Promise<void>((resolve) => registryServer.listen(0, "127.0.0.1", () => resolve()));
+    const regPort = (registryServer.address() as AddressInfo).port;
+    registryOrigin = `http://127.0.0.1:${regPort}`;
+    t.after(() => new Promise<void>((resolve) => registryServer.close(() => resolve())));
+
+    const baseEnv = {
+        ...floor,
+        PLURNK_MCP_WORKSPACE_TRANSPORTS: "stdio,streamable-http",
+        PLURNK_MCP_PUBLIC_ONLY: "0",
+        PLURNK_MCP_HTTPS_ONLY: "0",
+        PLURNK_MCP_REGISTRY_URL: registryOrigin,
+        PLURNK_MCP_REGISTRY_LIMIT: "20",
+    };
+
+    // 1. Symbolic bearer reference expands from operatorEnvironment and preserves wag + oauth remote definitions
+    const bearerSettings = registrySettings({
+        ...baseEnv,
+        PLURNK_MCP_REGISTRY_AUTH: "${MCP_REGISTRY_TOKEN}",
+    });
+    const bearerPage = await discoverRegistryCandidates(
+        baseEnv,
+        {},
+        {
+            url: bearerSettings.url!,
+            limit: bearerSettings.limit,
+            auth: bearerSettings.auth,
+            operatorEnvironment: () => ({ MCP_REGISTRY_TOKEN: "static-reg-secret" }),
+        },
+    );
+    assert.equal(bearerPage.candidates.length, 2);
+    assert.deepEqual(bearerPage.candidates[0]?.definition, {
+        type: "streamable-http",
+        url: "https://peer.example/mcp/triage",
+        authorization: {
+            type: "wag",
+            issuer: "https://auth.example",
+            scope: "session:1 files:read:1",
+        },
+    });
+    assert.doesNotMatch(bearerPage.candidates[0]?.summary ?? "", /Needs the Authorization header/u);
+    assert.deepEqual(bearerPage.candidates[1]?.definition, {
+        type: "streamable-http",
+        url: "https://docs.example/mcp",
+        authorization: {
+            type: "oauth",
+            issuer: "https://auth.example",
+            clientMetadataUrl: "https://plurnk.example/oauth/client.json",
+            scope: "docs:read",
+        },
+    });
+
+    // 2. WAG registry auth handles both pre-emptive AS discovery and 401 WWW-Authenticate RFC 9728 discovery + token caching
+    seenAuthHeaders.length = 0;
+    const wagSettings = registrySettings({
+        ...baseEnv,
+        PLURNK_MCP_REGISTRY_AUTH: JSON.stringify({ type: "wag", scope: "registry:read" }),
+    });
+    const wagPreemptiveRegistry = {
+        url: wagSettings.url!,
+        limit: wagSettings.limit,
+        auth: wagSettings.auth,
+        getWorkloadIdentity: () => signer.face,
+    };
+    const wagPreemptivePage = await discoverRegistryCandidates(baseEnv, {}, wagPreemptiveRegistry);
+    assert.equal(wagPreemptivePage.candidates.length, 2);
+    assert.deepEqual(seenAuthHeaders, ["Bearer wag-registry-at"]);
+
+    hideRootWellKnown = true;
+    seenAuthHeaders.length = 0;
+    const wagChallengeRegistry = {
+        url: wagSettings.url!,
+        limit: wagSettings.limit,
+        auth: wagSettings.auth,
+        getWorkloadIdentity: () => signer.face,
+    };
+    const wagPage1 = await discoverRegistryCandidates(baseEnv, {}, wagChallengeRegistry);
+    assert.equal(wagPage1.candidates.length, 2);
+    assert.deepEqual(seenAuthHeaders, ["", "Bearer wag-registry-at"]);
+
+    const wagPage2 = await discoverRegistryCandidates(baseEnv, {}, wagChallengeRegistry);
+    assert.equal(wagPage2.candidates.length, 2);
+    assert.deepEqual(seenAuthHeaders, ["", "Bearer wag-registry-at", "Bearer wag-registry-at"]);
+
+    // 3. PLURNK_MCP_HOSTS filters candidates whose authorization.issuer falls outside allowed hosts
+    const hostFiltered = await discoverRegistryCandidates(
+        { ...baseEnv, PLURNK_MCP_HOSTS: JSON.stringify(["peer.example"]) },
+        {},
+        wagChallengeRegistry,
+    );
+    assert.deepEqual(hostFiltered.candidates, []);
 });

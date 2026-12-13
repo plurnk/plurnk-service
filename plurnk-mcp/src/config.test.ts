@@ -27,6 +27,7 @@ const floor = {
     PLURNK_MCP_REQUEST_TIMEOUT_MS: "86400000",
     PLURNK_MCP_RETRY_FLOOR_MS: "250",
     PLURNK_MCP_RETRY_CEILING_MS: "5000",
+    PLURNK_MCP_REGISTRY_AUTH: "",
     PLURNK_MCP_ALLOW_ORIGIN: "*",
     PLURNK_MCP_WORKSPACE_TRANSPORTS: "stdio,streamable-http",
     PLURNK_MCP_PUBLIC_ONLY: "0",
@@ -267,7 +268,7 @@ test("{§mcp-configuration} explicit HTTP endpoints and registries need not be l
         assert.deepEqual(serviceDefinitions({ ...floor, PLURNK_MCP_remote: JSON.stringify(definition) }), [
             { alias: "remote", definition, enabled: true, provenance: { kind: "environment", source: "PLURNK_MCP_remote" } },
         ]);
-        assert.deepEqual(registrySettings({ ...floor, PLURNK_MCP_REGISTRY_URL: url, PLURNK_MCP_REGISTRY_LIMIT: "10" }), { url, limit: 10 });
+        assert.deepEqual(registrySettings({ ...floor, PLURNK_MCP_REGISTRY_URL: url, PLURNK_MCP_REGISTRY_LIMIT: "10" }), { url, limit: 10, auth: null });
     }
     for (const url of ["https://", "file:///tmp/registry", "ftp://registry.example/"]) {
         assert.throws(() => registrySettings({ ...floor, PLURNK_MCP_REGISTRY_URL: url, PLURNK_MCP_REGISTRY_LIMIT: "10" }), /PLURNK_MCP_REGISTRY_URL must be an HTTP or HTTPS URL/u);
@@ -276,6 +277,7 @@ test("{§mcp-configuration} explicit HTTP endpoints and registries need not be l
     assert.deepEqual(registrySettings(shipped), {
         url: "https://registry.modelcontextprotocol.io",
         limit: 20,
+        auth: null,
     }, "shipped .env.defaults enables official MCP Registry discovery out of the box");
     assert.equal(allowOrigin(shipped), "*", "shipped .env.defaults sets PLURNK_MCP_ALLOW_ORIGIN=*");
     assert.equal(allowOrigin({ PLURNK_MCP_ALLOW_ORIGIN: "" }), "");
@@ -388,5 +390,76 @@ test("{§mcp-server-definition} direct commands, symbolic authentication and cus
     }
     for (const url of ["http://localhost/mcp", "http://127.0.0.1/mcp", "http://[::1]/mcp", "http://mcp.internal/mcp", "http://192.0.2.1/mcp", "https://example.com/mcp"]) {
         assert.equal(readDefinition({ ...definition, url }).type, "streamable-http");
+    }
+});
+
+test("{§mcp-configuration} {§mcp-module} PLURNK_MCP_REGISTRY_AUTH parses wag and symbolic bearer references while rejecting literal secrets", () => {
+    const base = {
+        ...floor,
+        PLURNK_MCP_REGISTRY_URL: "https://registry.example/mcp",
+        PLURNK_MCP_REGISTRY_LIMIT: "20",
+    };
+    assert.deepEqual(registrySettings({ ...base, PLURNK_MCP_REGISTRY_AUTH: "" }), {
+        url: "https://registry.example/mcp",
+        limit: 20,
+        auth: null,
+    });
+    assert.deepEqual(registrySettings({ ...base, PLURNK_MCP_REGISTRY_AUTH: "wag" }), {
+        url: "https://registry.example/mcp",
+        limit: 20,
+        auth: { type: "wag" },
+    });
+    assert.deepEqual(registrySettings({ ...base, PLURNK_MCP_REGISTRY_AUTH: "${MCP_REGISTRY_TOKEN}" }), {
+        url: "https://registry.example/mcp",
+        limit: 20,
+        auth: { type: "bearer", token: "${MCP_REGISTRY_TOKEN}" },
+    });
+    assert.deepEqual(
+        registrySettings({
+            ...base,
+            PLURNK_MCP_REGISTRY_AUTH: JSON.stringify({ type: "bearer", token: "${MCP_REGISTRY_TOKEN}" }),
+        }),
+        {
+            url: "https://registry.example/mcp",
+            limit: 20,
+            auth: { type: "bearer", token: "${MCP_REGISTRY_TOKEN}" },
+        },
+    );
+    assert.deepEqual(
+        registrySettings({
+            ...base,
+            PLURNK_MCP_REGISTRY_AUTH: JSON.stringify({
+                type: "wag",
+                scope: "registry:read",
+                issuer: "https://auth.example",
+                audience: "https://auth.example",
+            }),
+        }),
+        {
+            url: "https://registry.example/mcp",
+            limit: 20,
+            auth: {
+                type: "wag",
+                scope: "registry:read",
+                issuer: "https://auth.example",
+                audience: "https://auth.example",
+            },
+        },
+    );
+
+    for (const invalid of [
+        "literal-secret",
+        JSON.stringify({ type: "bearer", token: "literal-secret" }),
+        JSON.stringify({ type: "bearer", token: "${TOK}", extra: true }),
+        JSON.stringify({ type: "wag", scope: "" }),
+        JSON.stringify({ type: "wag", extra: true }),
+        JSON.stringify({ type: "basic" }),
+        "{not-json",
+    ]) {
+        assert.throws(
+            () => registrySettings({ ...base, PLURNK_MCP_REGISTRY_AUTH: invalid }),
+            ConfigurationError,
+            `expected ConfigurationError for PLURNK_MCP_REGISTRY_AUTH=${invalid}`,
+        );
     }
 });

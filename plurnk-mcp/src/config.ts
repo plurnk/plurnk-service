@@ -23,6 +23,7 @@ const CONTROLS = [
     "RETRY_FLOOR_MS",
     "RETRY_CEILING_MS",
     "REGISTRY_URL",
+    "REGISTRY_AUTH",
     "REGISTRY_LIMIT",
     "ALLOW_ORIGIN",
     "WORKSPACE_TRANSPORTS",
@@ -33,6 +34,7 @@ const CONTROLS = [
 ];
 export const SERVER_NAME = /^[a-z][a-z0-9_-]*$/;
 const ENV_REFERENCE = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}/gu;
+const EXACT_ENV_REFERENCE = /^\$\{[A-Za-z_][A-Za-z0-9_]*\}$/u;
 
 export interface ToolPolicy {
     // Exact enabled tool names; null enables every tool the server lists.
@@ -259,10 +261,76 @@ export const retryDelayMs = ({ floorMs, ceilingMs }: RetryPacing, attempt: numbe
     Math.min(floorMs * (2 ** attempt), ceilingMs);
 
 // {§mcp-module} — the registry `discover` searches, or null when the operator names none.
+export type RegistryAuthorization =
+    | { readonly type: "bearer"; readonly token: string }
+    | { readonly type: "wag"; readonly scope?: string; readonly issuer?: string; readonly audience?: string };
+
 export interface RegistrySettings {
     readonly url: string | null;
     readonly limit: number;
+    readonly auth: RegistryAuthorization | null;
 }
+
+const parseRegistryAuth = (raw: string): RegistryAuthorization | null => {
+    const trimmed = raw.trim();
+    if (trimmed.length === 0) return null;
+    if (trimmed === "wag") return { type: "wag" };
+    if (EXACT_ENV_REFERENCE.test(trimmed)) return { type: "bearer", token: trimmed };
+    const syntaxRefusal =
+        'PLURNK_MCP_REGISTRY_AUTH must be empty, "wag", an environment reference "${VAR}", or {"type":"bearer"|"wag",...}.';
+    if (!trimmed.startsWith("{")) {
+        throw new ConfigurationError("PLURNK_MCP_REGISTRY_AUTH", syntaxRefusal);
+    }
+    let parsed: unknown;
+    try {
+        parsed = JSON.parse(trimmed);
+    } catch (cause) {
+        throw new ConfigurationError("PLURNK_MCP_REGISTRY_AUTH", syntaxRefusal, { cause });
+    }
+    if (!isObject(parsed)) {
+        throw new ConfigurationError("PLURNK_MCP_REGISTRY_AUTH", syntaxRefusal);
+    }
+    if (parsed.type === "bearer") {
+        const keys = Object.keys(parsed);
+        if (keys.some((k) => k !== "type" && k !== "token") || typeof parsed.token !== "string") {
+            throw new ConfigurationError("PLURNK_MCP_REGISTRY_AUTH", syntaxRefusal);
+        }
+        if (!EXACT_ENV_REFERENCE.test(parsed.token)) {
+            throw new ConfigurationError(
+                "PLURNK_MCP_REGISTRY_AUTH",
+                'PLURNK_MCP_REGISTRY_AUTH bearer token must be a symbolic environment reference such as "${MCP_REGISTRY_TOKEN}".',
+            );
+        }
+        return { type: "bearer", token: parsed.token };
+    }
+    if (parsed.type === "wag") {
+        const allowedKeys = new Set(["type", "scope", "issuer", "audience"]);
+        if (Object.keys(parsed).some((k) => !allowedKeys.has(k))) {
+            throw new ConfigurationError("PLURNK_MCP_REGISTRY_AUTH", syntaxRefusal);
+        }
+        const readOpt = (key: "scope" | "issuer" | "audience"): string | undefined => {
+            const val = parsed[key];
+            if (val === undefined) return undefined;
+            if (typeof val !== "string" || val.trim().length === 0) {
+                throw new ConfigurationError(
+                    "PLURNK_MCP_REGISTRY_AUTH",
+                    `PLURNK_MCP_REGISTRY_AUTH wag '${key}' must be a non-empty string.`,
+                );
+            }
+            return val.trim();
+        };
+        const scope = readOpt("scope");
+        const issuer = readOpt("issuer");
+        const audience = readOpt("audience");
+        return {
+            type: "wag",
+            ...(scope === undefined ? {} : { scope }),
+            ...(issuer === undefined ? {} : { issuer }),
+            ...(audience === undefined ? {} : { audience }),
+        };
+    }
+    throw new ConfigurationError("PLURNK_MCP_REGISTRY_AUTH", syntaxRefusal);
+};
 
 export const registrySettings = (environ: NodeJS.ProcessEnv = process.env): RegistrySettings => {
     const raw = Knob.text("PLURNK_MCP_REGISTRY_URL", environ);
@@ -276,8 +344,9 @@ export const registrySettings = (environ: NodeJS.ProcessEnv = process.env): Regi
         }
         if (url.protocol !== "https:" && url.protocol !== "http:") throw new ConfigurationError("PLURNK_MCP_REGISTRY_URL", refusal);
     }
+    const auth = parseRegistryAuth(Knob.text("PLURNK_MCP_REGISTRY_AUTH", environ));
     const limit = Knob.integer("PLURNK_MCP_REGISTRY_LIMIT", 1, environ);
-    return { url: raw.length === 0 ? null : raw, limit };
+    return { url: raw.length === 0 ? null : raw, limit, auth };
 };
 
 export const requestTimeoutMs = (environ: NodeJS.ProcessEnv = process.env): number =>
