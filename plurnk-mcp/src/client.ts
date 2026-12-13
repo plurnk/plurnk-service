@@ -30,9 +30,9 @@ import {
     type Tool,
 } from "@modelcontextprotocol/client";
 import {
-    StdioClientTransport,
     getDefaultEnvironment,
 } from "@modelcontextprotocol/client/stdio";
+import { StdioWatchdog, WatchdogStdioTransport } from "./stdioWatchdog.ts";
 import {
     SkillsClient,
     type DirectoryResource,
@@ -159,6 +159,8 @@ export interface ServerConnectionOptions {
     readonly onInfrastructureError?: (error: Error) => void;
     // {§mcp-host-composition} A request was refused for want of a sign-in the definition does not configure.
     readonly onAuthorizationRequired?: () => void;
+    // {§mcp-transports} Optional shared workspace stdio watchdog supervisor.
+    readonly watchdog?: StdioWatchdog;
 }
 
 export type { ClientInteractionHandler };
@@ -342,8 +344,9 @@ const openTransport = (
         readonly enforceHttpsOnly?: boolean;
         readonly allowedHosts?: readonly string[] | null;
         readonly maxBytes?: number;
-    } = {},
-): StdioClientTransport | StreamableHTTPClientTransport => {
+        readonly watchdog: StdioWatchdog;
+    },
+): WatchdogStdioTransport | StreamableHTTPClientTransport => {
     if (definition.type === "streamable-http") {
         const requestInit = definition.headers === undefined ? undefined : { headers: definition.headers };
         const enforcePublicOnly = policy.enforcePublicOnly === true;
@@ -446,30 +449,20 @@ const openTransport = (
         authorizationFetches.set(transport, createFetchWithInit(transportFetch, requestInit));
         return transport;
     }
-    // {§mcp-transports} — stdio servers spawn through the
-    // parent-death watchdog wrapper: the real server runs detached (own
-    // process group) and the wrapper group-kills it (grandchildren included)
-    // when the daemon dies by ANY path, including SIGKILL where close()
-    // never runs. Protocol bytes are forwarded verbatim.
-    return new StdioClientTransport({
-        command: process.execPath,
-        args: [
-            new URL("./mcp-watchdog.mjs", import.meta.url).pathname,
-            String(process.pid),
-            "--",
-            definition.command,
-            ...definition.args,
-        ],
+    // {§mcp-transports} — stdio servers spawn through the per-workspace multiplexed
+    // parent-death watchdog supervisor: each real server runs detached (own process group)
+    // and the supervisor group-kills all supervised trees (grandchildren included) when
+    // the daemon dies by ANY path, including SIGKILL where close() never runs.
+    const mergedEnv: Record<string, string> = {};
+    for (const [key, value] of Object.entries({ ...environment, ...definition.env })) {
+        if (typeof value === "string") mergedEnv[key] = value;
+    }
+    return new WatchdogStdioTransport(policy.watchdog, {
+        command: definition.command,
+        args: definition.args,
         cwd: definition.cwd,
         stderr: "pipe",
-        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the SDK types the env narrower than spawn's contract; an undefined value omits a key
-        env: {
-            // The SDK merges its defaults even with an explicit env. Node spawn
-            // accepts undefined to omit a key; the SDK's narrower type does not.
-            ...Object.fromEntries(Object.keys(getDefaultEnvironment()).map((name) => [name, undefined])),
-            ...environment,
-            ...definition.env,
-        } as Record<string, string>,
+        env: mergedEnv,
     });
 };
 
@@ -579,7 +572,7 @@ export class AuthorizationRequiredError extends Error {
 interface OpenClient {
     readonly client: CatalogClient;
     readonly skills: SkillsClient;
-    readonly transport: StdioClientTransport | StreamableHTTPClientTransport;
+    readonly transport: WatchdogStdioTransport | StreamableHTTPClientTransport;
     readonly extensions: ExtensionChannel | null;
     readonly protocolVersion: string;
     readonly subscriptions: Subscriptions;
@@ -590,7 +583,7 @@ const openClient = async (
     definition: ResolvedDefinition,
     environ: NodeJS.ProcessEnv,
     options: ServerConnectionOptions,
-    transport: StdioClientTransport | StreamableHTTPClientTransport,
+    transport: WatchdogStdioTransport | StreamableHTTPClientTransport,
 ): Promise<OpenClient> => {
     const changed = (error?: Error): void => options.onCatalogChanged?.(error ?? null);
     const clientInfo = {
@@ -750,7 +743,8 @@ export default class ServerConnection {
         readonly authorizationUrl: string;
         readonly standaloneTransport: boolean;
     } | undefined;
-    #openingTransport: StdioClientTransport | StreamableHTTPClientTransport | undefined;
+    #openingTransport: WatchdogStdioTransport | StreamableHTTPClientTransport | undefined;
+    #ownedWatchdog: StdioWatchdog | undefined;
     readonly #requests = new Set<Promise<void>>();
     readonly #abort = new AbortController();
     #closure: Promise<void> | undefined;
@@ -801,13 +795,19 @@ export default class ServerConnection {
         return this.#diagnostics.describe(cause);
     }
 
+    #watchdog(): StdioWatchdog {
+        if (this.#options.watchdog !== undefined) return this.#options.watchdog;
+        this.#ownedWatchdog ??= new StdioWatchdog();
+        return this.#ownedWatchdog;
+    }
+
     async #open(): Promise<OpenClient> {
         if (this.#closed) throw new Error(`MCP server '${this.#alias}' connection is closed.`);
         if (this.#pendingAuthorization !== undefined) {
             throw new AuthorizationRequiredError(this.#pendingAuthorization.authorizationUrl);
         }
         if (this.#client !== undefined) return this.#client;
-        let transport: StdioClientTransport | StreamableHTTPClientTransport | undefined;
+        let transport: WatchdogStdioTransport | StreamableHTTPClientTransport | undefined;
         const pending = (async () => {
             const definition = this.#resolved;
             if (this.#closed) throw new Error(`MCP server '${this.#alias}' connection is closed.`);
@@ -816,8 +816,9 @@ export default class ServerConnection {
                 enforceHttpsOnly: this.#options.httpsOnly === true,
                 allowedHosts: this.#options.allowedHosts ?? null,
                 ...(definition.type === "streamable-http" ? { maxBytes: maxResponseBytes(this.#environ) } : {}),
+                watchdog: this.#watchdog(),
             });
-            if (transport instanceof StdioClientTransport && transport.stderr !== null) {
+            if (transport instanceof WatchdogStdioTransport && transport.stderr !== null) {
                 transport.stderr.on("data", (chunk: Buffer) => this.#diagnostics.write(chunk));
                 transport.stderr.pipe(process.stderr, { end: false });
             }
@@ -1277,6 +1278,11 @@ export default class ServerConnection {
         }
         if (pending?.standaloneTransport === true) closures.push(pending.transport.close());
         const settled = await Promise.allSettled(closures);
+        const ownedWatchdog = this.#ownedWatchdog;
+        this.#ownedWatchdog = undefined;
+        if (ownedWatchdog !== undefined) {
+            await ownedWatchdog.close().catch(() => undefined);
+        }
         const failures = settled.flatMap((result) =>
             result.status === "rejected" ? [result.reason] : []);
         if (failures.length === 1) throw failures[0];

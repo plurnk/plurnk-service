@@ -4,6 +4,7 @@
 // the coordinator and are covered where it composes with this module.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { createServer, type RequestListener } from "node:http";
@@ -1376,6 +1377,85 @@ test("{§mcp-module} module quiescence reports mcp:active on in-flight tool call
     } finally {
         releaseTool.resolve();
         await h.teardown(1);
+        await h.module.stop();
+    }
+});
+
+test("{§mcp-transports} {§mcp-setup}: warm workspaces multiplex stdio MCP servers onto at most one watchdog per workspace and zero when HTTP-only or idle", async (t) => {
+    const directWatchdogs = (): number[] =>
+        execFileSync("ps", ["-eo", "pid=,ppid=,stat=,args="], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 })
+            .split("\n")
+            .flatMap((line) => {
+                const match = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/u.exec(line);
+                if (match === null) return [];
+                const [, pidRaw, ppidRaw, stat, cmd] = match;
+                if (Number(ppidRaw) !== process.pid || stat.startsWith("Z") || !cmd.includes("mcp-watchdog.mjs")) {
+                    return [];
+                }
+                return [Number(pidRaw)];
+            });
+
+    const served = await serveMcpHttp(t, httpHandler());
+    const h = harness();
+    await h.setup();
+    try {
+        assert.deepEqual(directWatchdogs(), [], "cold module holds zero watchdog processes");
+
+        // HTTP-only workspace spawns zero watchdogs.
+        await h.lane(3, new Map([["http-only", httpServer("http-only", served.url)]]));
+        assert.deepEqual(directWatchdogs(), [], "HTTP-only warm workspace spawns zero watchdogs");
+
+        // Workspace 1 activates 3 stdio servers (including legacy fixture): shares exactly 1 watchdog process.
+        const ws1Servers = new Map<string, McpServerDefinition>([
+            ["alpha", stdio("alpha", [fixture])],
+            ["beta", stdio("beta", [fixture])],
+            ["legacy", stdio("legacy", [legacyFixture])],
+        ]);
+        const prep1 = await h.lane(1, ws1Servers);
+        assert.equal(prep1.outcomes.get("alpha")?.state, "active");
+        assert.equal(prep1.outcomes.get("beta")?.state, "active");
+        assert.equal(prep1.outcomes.get("legacy")?.state, "active");
+        const afterWs1 = directWatchdogs();
+        assert.equal(afterWs1.length, 1, `expected 1 watchdog for 3 stdio servers in workspace 1, saw ${afterWs1.length}`);
+
+        // Workspace 2 activates 2 stdio servers: adds 1 distinct watchdog for workspace 2 (2 total across 5 servers).
+        const prep2 = await h.lane(2, new Map([
+            ["gamma", stdio("gamma", [fixture])],
+            ["delta", stdio("delta", [fixture])],
+        ]));
+        assert.equal(prep2.outcomes.get("gamma")?.state, "active");
+        assert.equal(prep2.outcomes.get("delta")?.state, "active");
+        const afterWs2 = directWatchdogs();
+        assert.equal(afterWs2.length, 2, `expected 2 watchdogs across 2 warm workspaces (5 servers), saw ${afterWs2.length}`);
+
+        // Disabling 1 server in workspace 1 keeps workspace 1's shared watchdog alive for the remaining 2 servers.
+        const prep1Reduced = await h.lane(1, new Map([
+            ["alpha", stdio("alpha", [fixture])],
+            ["beta", stdio("beta", [fixture])],
+        ]));
+        assert.equal(prep1Reduced.outcomes.get("alpha")?.state, "active");
+        assert.equal(prep1Reduced.outcomes.get("beta")?.state, "active");
+        assert.equal(directWatchdogs().includes(afterWs1[0]), true, "remaining sibling servers keep workspace 1's watchdog alive");
+
+        // Disabling all stdio servers in workspace 1 retires workspace 1's watchdog automatically.
+        await h.lane(1, new Map());
+        const retired1Deadline = Date.now() + 5_000;
+        while (directWatchdogs().includes(afterWs1[0]) && Date.now() < retired1Deadline) {
+            await delay(25);
+        }
+        assert.equal(directWatchdogs().length, 1, "workspace 1's idle watchdog retired while workspace 2 stays warm");
+
+        // Teardown of workspace 2 retires the final watchdog.
+        await h.teardown(2);
+        const retired2Deadline = Date.now() + 5_000;
+        while (directWatchdogs().length > 0 && Date.now() < retired2Deadline) {
+            await delay(25);
+        }
+        assert.deepEqual(directWatchdogs(), [], "cooling all stdio workspaces leaves zero watchdog processes");
+    } finally {
+        await h.teardown(1).catch(() => undefined);
+        await h.teardown(2).catch(() => undefined);
+        await h.teardown(3).catch(() => undefined);
         await h.module.stop();
     }
 });
