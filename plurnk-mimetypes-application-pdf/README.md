@@ -1,22 +1,9 @@
 # @plurnk/plurnk-mimetypes-application-pdf
 
-`application/pdf` mimetype handler for the [plurnk](https://github.com/plurnk) ecosystem. Binary content: nothing is extracted or rendered.
+Binary (`binary: true`) `application/pdf` (`.pdf`) handler using a zero-dependency header and page-tree byte scanner without text extraction ([`SPEC.md`](SPEC.md)).
 
-## install
-
-```sh
-npm i @plurnk/plurnk-mimetypes-application-pdf
-```
-
-Part of the default service install, exactly as the image handler is.
-
-## what it does
-
-- `validate(content)` checks the `%PDF-` header ({§pdf-magic}).
-- `facts(content)` reports `{ pages, bytes }` ({§mimetype-binary-input}); `content`, `summary` and `deepJson` are that facts record ({§pdf-magic}).
-
-The document itself rides the packet as a native document part on a route that accepts one ({§log-wire-format}); a model that needs the text runs the workspace's own tools through an executor call.
-
-## license
-
-MIT.
+| Hook | Projection |
+| --- | --- |
+| `validate(content)` | Verifies `%PDF-` header magic (with optional leading UTF-8 BOM) on the `Uint8Array` input. |
+| `facts(content)`, `deepJson(content)` | Returns `PdfFacts` (`{ pages, bytes }`, with `pages: null` when the page tree is compressed). |
+| `content(content)`, `summary(content)` | Formats page count and byte length (`PDF document, <N> pages, <B> bytes`); raw PDF bytes attach natively on supporting routes. |

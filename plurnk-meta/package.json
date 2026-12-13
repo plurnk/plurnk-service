@@ -22,10 +22,8 @@
         "dist/**/*",
         "README.md",
         "SPEC.md",
-        "CORPUS.md",
         "docs/**/*",
-        "skills/**/*",
-        "DIVERGENCES.md"
+        "skills/**/*"
     ],
     "exports": {
         ".": {

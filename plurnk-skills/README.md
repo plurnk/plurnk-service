@@ -1,11 +1,11 @@
-# Plurnk skills
+# @plurnk/plurnk-skills
 
-The daemon module for standard [Agent Skills](https://agentskills.io): discovery,
-workspace definitions, live folders, fetched Git/archive copies, and `skill://` resources.
-Included in the default Plurnk service installation and composed via `@plurnk/plurnk-skills/module`.
+Daemon module (`@plurnk/plurnk-skills/module`) for standard [Agent Skills](https://agentskills.io): multi-root discovery, `service.skills.*` and `workspace.skills.*` (`plurnk.skills`) management, live local folders, pinned Git/archive materializations, SEP-2640 MCP skills (`<server>:///skills/<name>`), and read-only `skill://<name>/` resource trees. (`@plurnk/plurnk-agent-skills` owns the directory/manifest loader.)
 
-Configure sources, enabledness, and confinement (`PLURNK_SKILLS_WORKSPACE_SOURCES`, `PLURNK_SKILLS_PUBLIC_ONLY`) through [.env.defaults](./.env.defaults), standard skill locations, or the `skills` family. The host composes Plurnk's own reference as an ordinary skill.
+| Surface | Contract |
+| --- | --- |
+| Actions & scopes | `{service,workspace}.skills.{list,discover,add,replace,enable,disable,remove}`, model `plurnk.skills`, and ACPv2 `skills:<alias>` toggles. |
+| Sources | Standard roots (`<project>/.agents/skills`, `$XDG_CONFIG_HOME/plurnk/skills`, `$XDG_CONFIG_HOME/agents/skills`, `~/.agents/skills`), local folders or `SKILL.md` files, Git remotes (`ref` pinned to `commit`), `.zip`/`.tar*` archives, and SEP-2640 MCP server skills (`<server>:///skills/<name>`, SHA-256 manifest digest pinned via `workspace.mcp.skills`). |
+| Environment & confinement | `PLURNK_SKILLS_<alias>`, `PLURNK_SKILLS_ENABLED` / `<alias>_ENABLED`, `PLURNK_SKILLS_FETCH_TIMEOUT_MS`, `PLURNK_SKILLS_WORKSPACE_SOURCES` (`mcp,git,local`), and `PLURNK_SKILLS_PUBLIC_ONLY` (`1` requires public `https://` Git remotes for non-operator sources). |
 
-The format library is `@plurnk/plurnk-agent-skills`. This package owns workspace management,
-not the file format. See [SPEC.md](./SPEC.md) for the contract and [docs/skills.md](./docs/skills.md)
-for the model-facing reference.
+See [`SPEC.md`](SPEC.md) and [`.env.defaults`](.env.defaults).

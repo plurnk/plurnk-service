@@ -1,17 +1,9 @@
 # @plurnk/plurnk-mimetypes-audio
 
-Binary audio handlers for the [plurnk](https://github.com/plurnk) ecosystem: WAV, MPEG, FLAC, Ogg, MP4, AAC, WebM and AIFF, as `package.json` declares them. Bundled with the service and loaded on demand.
+Binary (`binary: true`) audio handler for `audio/wav` (`.wav`), `audio/x-wav`, `audio/vnd.wave`, `audio/mpeg` (`.mp3`), `audio/flac` (`.flac`), `audio/ogg` (`.ogg`, `.oga`, `.opus`), `audio/mp4` (`.m4a`), `audio/aac` (`.aac`), `audio/webm`, and `audio/aiff` (`.aiff`, `.aif`), built on `music-metadata` without sample decoding or transcription ([`SPEC.md`](SPEC.md)).
 
-## install
-
-```sh
-npm i @plurnk/plurnk-mimetypes-audio
-```
-
-## what it does
-
-Ordinary `read` exposes format, duration (when known) and byte size ({§mimetype-binary-input}); the service delivers the retained source bytes to models whose catalog declares audio input ({§log-wire-format}). No transcription, sample decoding or transcoding. `.webm` is not inferred to be audio; an explicit `audio/webm` source type is.
-
-## license
-
-MIT.
+| Hook | Projection |
+| --- | --- |
+| `validate(content)` | Verifies that `music-metadata` identifies a container and audio channel count in the `Uint8Array` input. |
+| `facts(content)`, `deepJson(content)` | Returns `AudioFacts` (`{ format, duration, bytes }`, with `duration` in seconds or `null`). |
+| `content(content)`, `summary(content)` | Formats container, duration, and byte length (`<format> audio[, <duration> s], <bytes> bytes`); raw bytes attach natively on audio-capable routes. |

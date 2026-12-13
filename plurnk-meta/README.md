@@ -1,21 +1,13 @@
 # @plurnk/plurnk-meta
 
-What plurnk's packages share that no single package owns: first-party extension discovery, environment knob readers, and the teaching material the service gives models.
+Shared foundation across Plurnk packages: first-party `@plurnk/*` extension discovery, strict environment knob readers, the model-facing teaching corpus, ambient HTTP/WebSocket transport with SSRF guards, and physical path containment.
 
-**Membership primitives** (`import Meta from "@plurnk/plurnk-meta"`): shared kind identity, first-party `@plurnk/*` manifest discovery, attribution, enumeration, and root resolution for each kind's scanner. [SPEC.md](./SPEC.md) owns the complete contract ({§extension-discovery}).
+| Slice | Exports | Purpose |
+| --- | --- | --- |
+| Extension discovery | `Meta.declaresKind` (`"exec" \| "mimetype" \| "module" \| "provider" \| "scheme"`), `readManifest`, `scanKind`, `normalizeAttribution`, `runtimeAttribution`, `composeAttributions`, `packageDirs`, `resolvedPackageDirs`, `nearestNodeModules` | Symlink-aware `node_modules` enumeration, `package.json#plurnk` kind admission, and attribution tag normalization. |
+| Environment & spans | `Knob`, `ConfigurationError` (`./configuration-error`), `ResourceEnvironment`, `ErrorDetail`, `observed`, `observedSync` | Fallback-free environment readers (`PLURNK_*`), `PLURNK_<FAMILY>_<alias>` decoding, bounded error previews, and redaction-first OpenTelemetry spans. |
+| Teaching corpus | `TEACHING_CORPUS`, `TeachingCorpusSource` | Authored model-facing sources (`skills/plurnk/SKILL.md`, `skills/plurnk/extensibility.md`, `docs/session.md`, `docs/pattern.md`). |
+| Outbound HTTP & SSRF | `outboundFetch`, `outboundWebSocket`, `syncAmbientHttp`, `shouldUseAmbientProxy`, `limitResponseBytes`, `ResponseTooLargeError`, `isPublicUrl`, `isPublicAddress`, `createPublicLookup`, `parseHostPatterns`, `matchesHostPatterns`, `GuardBlockedError` | System/extra CA and proxy setup, decoded stream byte ceilings, host-pattern matching, and dial-time public-IP verification. |
+| Path containment | `resolvePhysical`, `isWithinDirectory`, `isLexicallyWithinDirectory` | Symlink-resolved physical containment and lexical path checks. |
 
-- `Meta.declaresKind(manifest, kind)` — accepts one exact string kind identity (`exec`, `mimetype`, `provider`, `scheme`; {§extension-discovery}).
-- `Meta.readManifest(dir, kind?, options?)` — reads `package.json#plurnk` for `@plurnk/*` packages and returns `null` for anything else ({§extension-discovery}).
-- `Meta.scanKind(kind, options?)` — scans installed `@plurnk/*` packages (or explicit `packageDirs`) for one extension kind ({§extension-discovery}).
-- `Meta.normalizeAttribution(raw, packageName)` — normalize an always-on package declaration, including the reserved `@plurnk/` namespace rule ({§extension-discovery}).
-- `Meta.runtimeAttribution(source, context, packageName)` — pull and normalize an extension's optional synchronous `attributions` function for one provider emission attempt.
-- `Meta.composeAttributions(...lists)` — flatten, deduplicate, and sort opaque tag lists.
-- `Meta.packageDirs(nodeModulesDir)` — scope-agnostic, symlink-aware enumeration across Node's ancestor resolution chain as `{ dir, name }` candidates; the nearest package name wins.
-- `Meta.resolvedPackageDirs(cwd)` — `@plurnk/*` package directories resolved from the nearest `@plurnk`-bearing `node_modules`.
-- `Meta.nearestNodeModules(fromDir)` — walk up to the nearest `node_modules` holding the ecosystem (witness: `@plurnk` scope); `null` when absent.
-
-**The teaching corpus**: the Plurnk skill entry and built-in scheme references resolved from this installed package. Meta owns the source bytes and membership; core owns admission, resource composition, and projection. See [`CORPUS.md`](./CORPUS.md) and {§teaching-corpus}.
-
-First-party extension packages (`@plurnk/*`) declare one `package.json#plurnk.kind`.
-
-An admitted extension package may declare always-on `plurnk.attribution` tags and its loaded object may return per-attempt tags from `attributions(context)` ({§extension-discovery}). MIT.
+See [`SPEC.md`](SPEC.md), [`.env.defaults`](.env.defaults), and [`MODEL_DOC_STYLE.md`](../MODEL_DOC_STYLE.md).

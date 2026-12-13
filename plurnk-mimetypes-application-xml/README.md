@@ -1,19 +1,10 @@
 # @plurnk/plurnk-mimetypes-application-xml
 
-`application/xml` and `text/xml` mimetype handler for the [plurnk](https://github.com/plurnk) ecosystem. DOM via [@xmldom/xmldom](https://www.npmjs.com/package/@xmldom/xmldom), XPath 1.0 via [xpath](https://www.npmjs.com/package/xpath), source extents via [@lezer/xml](https://www.npmjs.com/package/@lezer/xml).
+`application/xml` (`.xml`) and `text/xml` handler built on `@xmldom/xmldom`, `xpath`, and `@lezer/xml` ([`SPEC.md`](SPEC.md)).
 
-## install
-
-```sh
-npm i @plurnk/plurnk-mimetypes-application-xml
-```
-
-## what it does
-
-- `extractRaw(content)` emits the root element and its immediate children: enough shape to recognize RSS, SOAP or a Maven pom without every leaf ({§xml-shape}).
-- `deepJson(content)` is the DOM as nested objects ({§mimetype-channel-architecture}); `xpath` runs against the real DOM and every match selects its exact lexical source ({§xml-shape}).
-- A recoverable xmldom report is counted, not fatal; content that is not a document projects nothing and stays text-searchable ({§xml-shape}).
-
-## license
-
-MIT.
+| Hook | Projection |
+| --- | --- |
+| `extractRaw(content)` | Emits the root element and its immediate child elements with `@lezer/xml` source spans. |
+| `deepJson(content)` | Projects the XML DOM into nested JSON objects for JSONPath queries. |
+| `parseIssues(content)` | Counts recoverable `@xmldom/xmldom` parse diagnostics without aborting text search on malformed markup. |
+| `query(content, dialect, pattern, flags?)` | Evaluates XPath 1.0 and JSONPath against the DOM and maps matched nodes to exact lexical source spans. |

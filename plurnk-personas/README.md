@@ -1,5 +1,10 @@
-# Plurnk personas
+# @plurnk/plurnk-personas
 
-The daemon module for workspace personas: 4-tier configuration discovery (`<project>/.agents/personas`, `$XDG_CONFIG_HOME/plurnk/personas`, `$XDG_CONFIG_HOME/agents/personas`, `~/.agents/personas`), inline and source-backed workspace definitions, and writable `persona://` resource trees. Included in the default Plurnk service installation and composed via `@plurnk/plurnk-personas/module`.
+Daemon module (`@plurnk/plurnk-personas/module`) for service and workspace personas: 4-tier root discovery (`<project>/.agents/personas`, `$XDG_CONFIG_HOME/plurnk/personas`, `$XDG_CONFIG_HOME/agents/personas`, `~/.agents/personas`), `service.personas.*` and `workspace.personas.*` (`plurnk.personas`) management, inline or source-backed definitions, and writable `persona://<name>/PERSONA.md` resource trees.
 
-Configure defaults and enabledness through [.env.defaults](./.env.defaults), standard persona roots, `persona://<name>/PERSONA.md`, or the `personas` family. Local workspace `source` paths follow `PLURNK_SERVICE_PROJECT_ROOT_BASE` confinement. See [SPEC.md](./SPEC.md) for the contract and [docs/personas.md](./docs/personas.md) for the model-facing reference.
+| Surface | Contract |
+| --- | --- |
+| Actions & resource tree | `{service,workspace}.personas.{list,discover,add,replace,enable,disable,remove}`, ACPv2 `persona` config option, and whole-resource `edit` / `kill` on `persona://<name>/PERSONA.md`. |
+| Environment & confinement | `PLURNK_PERSONA` (default persona seeded onto new root sessions; cascades `host → service → workspace → session`), `PLURNK_PERSONAS_<alias>` (`{"source":"…"}` or `{"description":"…","body":"…"}`, optional `model` and `effort`), and `PLURNK_PERSONAS_ENABLED` / `<alias>_ENABLED`. Non-operator local `source` paths follow `PLURNK_SERVICE_PROJECT_ROOT_BASE` confinement. |
+
+See [`SPEC.md`](SPEC.md) and [`.env.defaults`](.env.defaults).

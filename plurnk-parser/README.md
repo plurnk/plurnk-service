@@ -1,18 +1,6 @@
 # @plurnk/plurnk-parser
 
-The MCP tool-call lowerer, statement parser, canonical serializer, and path decomposer for PLURNK. It lowers wire `mcp` tool calls (`PlurnkParser.lowerMcpCall`), inbound `/mcp` tool calls (`PlurnkParser.lowerToolCall`), and protocol statement blocks (`PlurnkParser.parseStatements`) into the `PlurnkStatement` AST that [`@plurnk/plurnk-contracts`](https://github.com/plurnk/plurnk-service/tree/main/plurnk-contracts) specifies, and projects statements back to `McpToolCallPayload` (`PlurnkParser.toMcpCall`) and canonical statement text (`PlurnkParser.stringify`).
-
-## Install
-
-```sh
-npm install @plurnk/plurnk-parser
-```
-
-The service's execution path is the consumer. A client that validates or
-presents the wire needs only `@plurnk/plurnk-contracts`, which carries no parser
-runtime.
-
-## Parser
+Wire `mcp` tool-call lowerer, statement parser, canonical serializer, and target path decomposer implementing `@plurnk/plurnk-contracts`. Imported only by the service execution path (`plurnk-core`, `plurnk-acp`, `plurnk-mcp`, and `plurnk-execs`).
 
 ```ts
 import { PlurnkParser } from "@plurnk/plurnk-parser";
@@ -21,45 +9,21 @@ const result = PlurnkParser.lowerMcpCall({
     name: "mcp",
     arguments: { server: "plurnk", tool: "read", arguments: { path: "README.md" } },
 });
-
-for (const item of result.items) {
-    if (item.kind === "statement") {
-        console.log(item.statement.op);
-    }
-}
 ```
 
-Parse items are ordered and discriminate as `statement` or `error`.
-
-| Entry point | Accepted input |
-|---|---|
-| `PlurnkParser.lowerMcpCall` | One wire `mcp` tool call (`{ name: "mcp", arguments: { server, tool, aside, arguments } }`; omitted `aside` tolerated on model tier) |
-| `PlurnkParser.lowerToolCall` | One inbound `/mcp` tool call (`(service, tool, args?, options?)`) |
-| `PlurnkParser.parseStatements` | A sequence of protocol/internal `<server>.<tool>({...})` statements |
-| `PlurnkParser.toMcpCall` | Structured `{ server, tool, aside, arguments }` projection for a statement (`aside: ""` when absent) |
-| `PlurnkParser.stringify` | Canonical `<server>.<tool>({}) // aside` serialization for an AST list |
-| `parsePath` | One path or URI using parser-equivalent decomposition |
-
-See the contracts SPEC ({§whitespace-contract}) for the tier boundaries. The AST, parse-result, and wire types come from `@plurnk/plurnk-contracts`.
+| Export | Contract |
+| --- | --- |
+| `PlurnkParser.lowerMcpCall(call, options?)` | Lowers one wire `{ name: "mcp", arguments }` call (`"model"` tier recovery by default) into an ordered `ParseResult` of `statement` and `error` items. |
+| `PlurnkParser.lowerToolCall(service, tool, args?, options?)` | Lowers one inbound `/mcp` tool call (`"statements"` tier by default). |
+| `PlurnkParser.parseStatements(input, options?)` | Parses client or internal `<server>.<tool>({...})` statement blocks and trailing `// aside` comments. |
+| `PlurnkParser.toMcpCall(statement)` | Projects a `PlurnkStatement` back to canonical `{ server, tool, aside, arguments }` (`aside: ""` when absent). |
+| `PlurnkParser.stringify(statements)` | Serializes `PlurnkStatement[]` into canonical `<server>.<tool>({}) // aside` source lines (`PlurnkParser.NO_VALID_EXPRESSION` names empty wire turns). |
+| `parsePath(raw, pos?)`, `targetMembers(raw, options?)` | Decomposes a single local path or URI and splits top-level multi-target groups while preserving globs. |
 
 ## CLI
 
-```text
-plurnk-parser [file]    parse a file, or standard input when omitted
-plurnk-parser --help    show usage
-```
-
-The CLI prints the parse result as JSON and exits `0` for a clean parse or `1`
-when the result contains an error or unparsed tail.
-
-## Development
-
 ```sh
-npm run build
-npm test
-npm run test:installation
+plurnk-parser [file]   # parse <server>.<tool>({...}) statements from file, or stdin when omitted / '-'
 ```
 
-## License
-
-MIT
+Runs `PlurnkParser.parseStatements`, prints the `ParseResult` JSON (`RegExp` serialized via `.toString()`), and exits `0` when `result.items` contains no `{ kind: "error" }` entry or `1` when any `{ kind: "error" }` entry is present (including unparsed trailing input). See [`SPEC.md`](SPEC.md).

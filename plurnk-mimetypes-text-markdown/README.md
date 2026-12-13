@@ -1,21 +1,9 @@
 # @plurnk/plurnk-mimetypes-text-markdown
 
-`text/markdown` mimetype handler for the [plurnk](https://github.com/plurnk) ecosystem, over [marked](https://marked.js.org/)'s lexer.
+`text/markdown` (`.md`, `.markdown`) handler built on `marked`'s lexer and `yaml` frontmatter parsing ([`SPEC.md`](SPEC.md)).
 
-## install
-
-```sh
-npm i @plurnk/plurnk-mimetypes-text-markdown
-```
-
-## what it does
-
-- `extractRaw(content)` — headings and code blocks as symbols, nested by heading level ({§markdown-symbols}).
-- `deepJson(content)` — the block-token tree that JSONPath and XPath query ({§markdown-symbols}): `$..[?(@.type=='heading' && @.level==2)]`, or `//heading[@level='2']`.
-- `summary(content)` — a frontmatter `description` or the `## Summary` paragraph ({§mimetype-channel-selection}).
-
-Top-level blocks carry exact source regions; nested tokens carry their block's ({§markdown-symbols}).
-
-## license
-
-MIT.
+| Hook | Projection |
+| --- | --- |
+| `summary(content)` | Extracts YAML frontmatter `description` or the first paragraph under `## Summary`. |
+| `extractRaw(content)` | Emits headings and fenced code blocks nested by heading hierarchy. |
+| `deepJson(content)` | Block-token AST with exact source spans for JSONPath and XPath queries. |
