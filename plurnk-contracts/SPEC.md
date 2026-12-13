@@ -292,3 +292,16 @@ All first-party interactive surfaces (CLI, Term, and Web) share one DOM-safe, ru
 - **Lossless Problem formatting**: `formatProblemSummary` renders RFC 9457 `detail` (falling back to `title` when `detail` is empty, without repeating `title` ahead of `detail`), any non-duplicate `diagnostic` text, and `Recovery: <recovery>` without discarding `detail`, `diagnostic`, or `recovery` ({§diagnostic-observation}).
 - **Canonical operation headlines**: `summarizeOperation` maps every core verb and executor tag to one glyph, extracts primary target (`target`, `attrs.destination`, or `attrs.pathname`), flags `log:///` `kill` rows as `curated: true` ({§tokenomics}), and formats `<glyph> <verb>[ <target>][ — <aside>]`.
 - **Shared storage, MCP resource URI, and MIME taxonomy helpers**: `formatBytes`, `parseStorageSummary`, `formatStorageUsageLine`, `formatStorageBreakdownLine`, `formatStorageStatusReport`, and `formatStorageReclaimReport` format IEC storage quota telemetry across CLI, Web, slash commands, and bridges; `buildMcpResourceUri` and `resourcePath` build `<alias>:///resources/<encoded-uri>` addresses; `stripMimetypeParameters`, `classifyMimetype`, `classifyWithHandler`, `isBinaryMimetype`, `extensionForMimetype`, and `mimetypeForExtension` provide zero-dependency parameter-stripping MIME classification and media suffix mapping.
+
+### §session-capability-scope Principal and session capability semilattice
+
+`Capabilities.ts` defines one bounded meet-semilattice governing inbound principal bearer scopes (`evaluatePrincipalCapabilities`, `deriveWorkspaceSessionCapabilityScope`, {§credential-authority}) and workspace-local session capability envelopes (`SessionCapabilityScope`, `normalizeSessionCapabilityScope`, `intersectSessionCapabilityScopes`, `isSessionCapabilitySubset`):
+
+| Token | Boundary / Session Meaning | Implied By |
+| --- | --- | --- |
+| `acp` \| `acp:<wsId>` | Full authority across all workspaces (`acp`) or within workspace `<wsId>` (`acp:<wsId>`); normalizes to `null` ($\top$) inside that workspace's `SessionCapabilityScope`. | $\top$ |
+| `session` \| `session:<wsId>` | Admits attenuated `/acp` session execution and `/mcp` tool calls across workspaces (`session`) or within `<wsId>` (`session:<wsId>`); passive `files:*`-only principals lacking `acp*` or `session*` cannot drive model turns or `/mcp`. Alone (`[]`, $\bot$), grants a hermetic reasoning session with zero external `files`/`exec`/`mcp`/`net` I/O. | `acp`, `acp:<wsId>` |
+| `files:write[:<wsId>]` \| `files:read[:<wsId>]` | File (`file://`, relative project paths) and `workspace:///` Extended Storage access (`files:write` $\supset$ `files:read`). | `acp`, `files:write` |
+| `exec` \| `exec:<runtime>` | Host executors (`sh`, `js`, `python3`) and `<runtime>:///` / `exec:///<runtime>/...` output streams. | `acp`, `exec` |
+| `mcp` \| `mcp:<server>` \| `mcp:<server>:<tool>` | All workspace MCP servers (`mcp`) $\supset$ all tools, prompts, and `<server>:///` resources/skills on `<server>` (`mcp:<server>`) $\supset$ single tool `<tool>` and its own execution output streams on `<server>` (`mcp:<server>:<tool>`). | `acp`, `mcp`, `mcp:<server>` |
+| `net` \| `net:read` | Network schemes (`http://`, `https://`, `ws://`, `wss://`); `net` (`net:write`) grants full access, `net:read` grants `READ` on `http(s)://` only. | `acp`, `net` |

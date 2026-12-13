@@ -25,6 +25,7 @@ import type {
     Notice,
     PlurnkStatement,
     ProjectRootConfinement,
+    WorkloadIdentityAuthority,
     WorkspaceCapabilityIdentity,
 } from "@plurnk/plurnk-contracts";
 import type { ApplicationPort } from "@plurnk/plurnk-contracts/port";
@@ -171,6 +172,8 @@ export interface ModuleSetupSeam {
     // {§credential-authority} — the daemon's credential authority, offered at setup so modules can
     // register confidential OAuth 2.1 clients or publish the issuing face before start().
     readonly credentials: CredentialAuthority;
+    // {§workload-identity} — outbound workload assertion signer & JWKS publisher offered at setup().
+    readonly workloadIdentity?: WorkloadIdentityAuthority;
     // {§http-host} — the address of the listener bound by the host before setup().
     httpAddress(): { readonly host: string; readonly port: number };
     // {§module-seam-slices}

@@ -67,6 +67,7 @@ import type {
     LogEntryWire,
     ApplicationEventHandler,
     CredentialAuthority,
+    WorkloadIdentityAuthority,
 } from "./Application.ts";
 import type {
     ApplicationRuntimeStreamHandler,
@@ -128,6 +129,7 @@ export interface ShareExportDownload {
 export interface ApplicationPort extends HttpHost {
     readonly serviceVersion?: string;
     readonly credentials: CredentialAuthority;
+    readonly workloadIdentity?: WorkloadIdentityAuthority;
     /** {§operator-config-workspace-settings} Operator-enforced daemon confinement policy. */
     daemonPolicy?(args?: { readonly scopes?: readonly string[] }): ApplicationDaemonPolicy;
     /** {§module-contract} User-facing HTTP entry surfaces mounted by active daemon modules. */
@@ -211,6 +213,7 @@ export interface ApplicationPort extends HttpHost {
         readonly workspaceId: number;
         readonly actor: string;
         readonly contextSessionId?: number;
+        readonly capabilityScope?: readonly string[] | null;
         readonly statements: PlurnkStatement[];
         readonly onLoop?: (loop: { readonly sessionId: number; readonly loopId: number }) => void;
     }): Promise<OperationResult[]>;
@@ -255,7 +258,11 @@ export interface ApplicationPort extends HttpHost {
     /** {§session-external-reference} Opaque, adapter-namespaced identity; reading never allocates. */
     readSessionReference(args: { readonly namespace: string; readonly reference: string }): Promise<{ readonly workspaceId: number; readonly sessionId: number } | null>;
     /** {§session-external-reference} Atomically allocate a folderless workspace and model session when absent. */
-    ensureSessionReference(args: { readonly namespace: string; readonly reference: string }): Promise<{ readonly workspaceId: number; readonly sessionId: number }>;
+    ensureSessionReference(args: {
+        readonly namespace: string;
+        readonly reference: string;
+        readonly capabilityScope?: readonly string[] | null;
+    }): Promise<{ readonly workspaceId: number; readonly sessionId: number }>;
     /** {§session-external-reference} Bind `(namespace, reference)` to an existing model session idempotently (`409` if already bound elsewhere). */
     bindSessionReference?(args: { readonly workspaceId: number; readonly sessionId: number; readonly namespace: string; readonly reference: string }): Promise<{ readonly workspaceId: number; readonly sessionId: number }>;
     /** {§session-external-reference} Remove an explicit `(namespace, reference)` binding without deleting the session. */
@@ -415,6 +422,7 @@ export interface ApplicationPort extends HttpHost {
         readonly fromSessionId?: number;
         readonly cursorId?: string | null;
         readonly name?: string;
+        readonly capabilityScope?: readonly string[] | null;
     }): Promise<{
         readonly sessionId: number;
         readonly sessionName: string | null;

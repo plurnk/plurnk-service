@@ -44,6 +44,28 @@ describe("{§contract-representations} ActorIdentity", () => {
             scheme: "acp",
             uri: "acp://auth0%7C507f1f77",
         });
+        assert.deepEqual(parseExteriorActor("agent/7f3d9as3"), {
+            id: "agent/7f3d9as3",
+            handle: "agent_7f3d9as3",
+            scheme: "acp",
+            uri: "acp://agent%2F7f3d9as3",
+        });
+        assert.deepEqual(parseExteriorActor("mcp://agent%2F7f3d9as3"), {
+            id: "agent/7f3d9as3",
+            handle: "agent_7f3d9as3",
+            scheme: "mcp",
+            uri: "mcp://agent%2F7f3d9as3",
+        });
+        assert.deepEqual(
+            parseExteriorActor({ id: "agent/7f3d9as3", handle: "claude_worker", name: "Claude Worker" }),
+            {
+                id: "agent/7f3d9as3",
+                handle: "claude_worker",
+                name: "Claude Worker",
+                scheme: "acp",
+                uri: "acp://agent%2F7f3d9as3",
+            },
+        );
         assert.deepEqual(
             parseExteriorActor({ id: "auth0|507f1f77", handle: "alice", name: "Alice Smith" }),
             {
@@ -79,7 +101,12 @@ describe("{§contract-representations} ActorIdentity", () => {
             ".",
             "..",
             "has space",
-            "bad/path",
+            "/leading",
+            "trailing/",
+            "empty//segment",
+            "dot/./segment",
+            "dot/../segment",
+            "agent/_plurnk",
             "bad?query",
             "bad#frag",
             "session://worker",
@@ -96,6 +123,7 @@ describe("{§contract-representations} ActorIdentity", () => {
             { id: "" },
             { id: "123", handle: "operator" },
             { id: "123", handle: "bad handle" },
+            { id: "123", handle: "bad/handle" },
             { id: "123", unknown: "x" },
         ]) {
             assert.equal(parseExteriorActor(bad), null, `expected '${JSON.stringify(bad)}' to be rejected`);
@@ -108,6 +136,9 @@ describe("{§contract-representations} ActorIdentity", () => {
         assert.equal(actorsMatch("mcp://scoutproxy", "acp://scoutproxy"), true);
         assert.equal(actorsMatch("auth0|123", "auth0|123"), true);
         assert.equal(actorsMatch("acp://auth0%7C123", "auth0|123"), true);
+        assert.equal(actorsMatch("agent/7f3d9as3", "agent/7f3d9as3"), true);
+        assert.equal(actorsMatch("acp://agent%2F7f3d9as3", "agent/7f3d9as3"), true);
+        assert.equal(actorsMatch({ id: "agent/7f3d9as3", handle: "worker" }, "agent/7f3d9as3"), true);
         assert.equal(actorsMatch({ id: "auth0|123", handle: "alice", name: "Alice" }, "auth0|123"), true);
         assert.equal(actorsMatch({ id: "auth0|456", handle: "alice" }, "auth0|123"), false);
         assert.equal(actorsMatch("hazool17", "scoutproxy"), false);

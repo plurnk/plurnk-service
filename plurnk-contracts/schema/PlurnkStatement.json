@@ -628,6 +628,13 @@
                     "type": "string",
                     "minLength": 1
                 },
+                "scopes": {
+                    "type": "array",
+                    "items": {
+                        "type": "string",
+                        "minLength": 1
+                    }
+                },
                 "position": {
                     "$ref": "#/$defs/PositionRef"
                 }
@@ -674,6 +681,13 @@
                 "effort": {
                     "type": "string",
                     "minLength": 1
+                },
+                "scopes": {
+                    "type": "array",
+                    "items": {
+                        "type": "string",
+                        "minLength": 1
+                    }
                 },
                 "position": {
                     "$ref": "#/$defs/PositionRef"

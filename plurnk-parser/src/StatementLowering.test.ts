@@ -472,6 +472,7 @@ describe("StatementLowering and ExpressionSerializer", () => {
                     persona: "reviewer",
                     model: "fast",
                     effort: "high",
+                    scopes: ["files:read", "mcp:github:list_issues"],
                 },
             },
         });
@@ -483,13 +484,14 @@ describe("StatementLowering and ExpressionSerializer", () => {
             assert.equal(workStmt.persona, "reviewer");
             assert.equal(workStmt.model, "fast");
             assert.equal(workStmt.effort, "high");
+            assert.deepEqual(workStmt.scopes, ["files:read", "mcp:github:list_issues"]);
         }
         assert.equal(
             PlurnkParser.stringify([workStmt]),
-            'plurnk.work({"target":"session://auditor","text":"Audit auth.","persona":"reviewer","model":"fast","effort":"high"})',
+            'plurnk.work({"target":"session://auditor","text":"Audit auth.","persona":"reviewer","model":"fast","effort":"high","scopes":["files:read","mcp:github:list_issues"]})',
         );
 
-        const forkScript = PlurnkParser.parseStatements('plurnk.fork("session://branch", "Try alternative.", { persona: "critic", effort: "low" })');
+        const forkScript = PlurnkParser.parseStatements('plurnk.fork("session://branch", "Try alternative.", { persona: "critic", effort: "low", scopes: [] })');
         const firstFork = forkScript.items[0];
         assert.equal(firstFork?.kind, "statement");
         const forkStmt = firstFork.statement;
@@ -497,6 +499,20 @@ describe("StatementLowering and ExpressionSerializer", () => {
         if (forkStmt.op === "fork") {
             assert.equal(forkStmt.persona, "critic");
             assert.equal(forkStmt.effort, "low");
+            assert.deepEqual(forkStmt.scopes, []);
+        }
+
+        const modelStringScopes = PlurnkParser.lowerMcpCall({
+            name: "mcp",
+            arguments: {
+                server: "plurnk",
+                tool: "work",
+                arguments: { text: "Read only.", scopes: "files:read mcp:github" },
+            },
+        });
+        assert.equal(modelStringScopes.items[0]?.kind, "statement");
+        if (modelStringScopes.items[0]?.kind === "statement" && modelStringScopes.items[0].statement.op === "work") {
+            assert.deepEqual(modelStringScopes.items[0].statement.scopes, ["files:read", "mcp:github"]);
         }
 
         const bareRejected = PlurnkParser.lowerMcpCall({

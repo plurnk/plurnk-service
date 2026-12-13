@@ -210,6 +210,7 @@ export const toMcpCall = (statement: PlurnkStatement): McpToolCallPayload => {
             if (statement.persona !== undefined) args.persona = statement.persona;
             if (statement.model !== undefined) args.model = statement.model;
             if (statement.effort !== undefined) args.effort = statement.effort;
+            if (statement.scopes !== undefined) args.scopes = [...statement.scopes];
             const aside = cleanAside(statement.aside);
             return { server: "plurnk", tool: statement.op, aside, arguments: args };
         }

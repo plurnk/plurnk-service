@@ -142,6 +142,10 @@ export interface ApplicationSessionProjection {
     readonly title?: string | null;
     /** {§persona-discovery} Durable workspace persona bound to this session, or null when unset. */
     readonly persona?: string | null;
+    /** {§session-capability-scope} Canonical workspace capability ceiling (`null` when unattenuated). */
+    readonly capabilityScope?: readonly string[] | null;
+    /** {§workload-identity} Immutable, never-reassigned workload subject (`agent/<provider_identity>`). */
+    readonly workloadSubject?: string;
 }
 
 /** {§application-session-observation} A session's latest finished reply ({§message-completion}). */
@@ -255,6 +259,7 @@ export type ApplicationSessionCreation = {
     readonly workspaceId: number;
     readonly name?: string;
     readonly persona?: string | null;
+    readonly capabilityScope?: readonly string[] | null;
 } & (
     | { readonly parentSessionId: number; readonly owner?: never }
     | { readonly parentSessionId?: never; readonly owner?: string }
@@ -1174,6 +1179,37 @@ export interface CredentialAuthority {
     publish(face: CredentialFace): void;
     /** The published face, or null when no authentication module is active. */
     face(): CredentialFace | null;
+}
+
+/** {§workload-identity} Parameters for signing a short-lived `typ: "oauth-wag+jwt"` workload assertion. */
+export interface WorkloadGrantSignRequest {
+    readonly subject: string;
+    readonly audience: string;
+    readonly scope?: string;
+    readonly ttlSeconds?: number;
+}
+
+/** {§workload-identity} A signed `typ: "oauth-wag+jwt"` assertion ready for RFC 7523 `jwt-bearer` exchange. */
+export interface SignedWorkloadGrant {
+    readonly assertion: string;
+    readonly issuer: string;
+    readonly subject: string;
+    readonly audience: string;
+    readonly jti: string;
+    readonly expiresAt: number;
+}
+
+/** {§workload-identity} The daemon's outbound workload signing and JWKS publication face. */
+export interface WorkloadIdentityFace {
+    readonly issuer: (req?: RequestHeaders) => string | null;
+    readonly jwks: () => Promise<{ readonly keys: ReadonlyArray<Readonly<Record<string, unknown>>> }>;
+    readonly signGrant: (request: WorkloadGrantSignRequest) => Promise<SignedWorkloadGrant>;
+}
+
+/** {§workload-identity} The daemon's authority over workload assertions (`oauth-wag+jwt`). */
+export interface WorkloadIdentityAuthority {
+    publish(face: WorkloadIdentityFace): void;
+    face(): WorkloadIdentityFace | null;
 }
 export interface ApplicationPersonaProjection {
     readonly name: string;
