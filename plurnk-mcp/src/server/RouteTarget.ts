@@ -1,18 +1,23 @@
-// {§mcp-http-server} — Workspace and session resolution for `/mcp[/<workspace>[/<session>]]`.
+// {§mcp-http-server} — Non-mutating workspace and session route resolution for `/mcp[/<workspace>[/<session>]]`.
 
 import {
     Problems,
+    SESSION_NAME,
     deriveWorkspaceSessionCapabilityScope,
+    effectiveWorkspaceFileAccess,
+    hasWorkspaceSessionAccess,
     isSessionCapabilitySubset,
+    isWorkspaceFullAuthority,
+    validateWorkspaceName,
     type InsufficientScopeRefusal,
     type PrincipalCapabilities,
+    type SessionCapabilityScope,
 } from "@plurnk/plurnk-contracts";
 import type { ApplicationPort } from "@plurnk/plurnk-contracts/port";
 import type { McpRouteTarget } from "./EventBus.ts";
 import { mcpHttpProblem } from "./HttpExchange.ts";
 
 export interface ResolveMcpRouteOptions {
-    readonly allowAutoCreate?: boolean;
     readonly capabilities?: PrincipalCapabilities | null;
     readonly buildInsufficientScope?: (
         requiredScopes: readonly string[],
@@ -42,43 +47,98 @@ const buildInsufficientScopeError = (
     return err;
 };
 
+const buildRouteProblemError = (
+    slug: string,
+    status: number,
+    detail: string,
+    fields: Readonly<Record<string, unknown>> = {},
+): Error => {
+    const problem = mcpHttpProblem(slug, status, detail, {
+        stage: "routing",
+        retryable: false,
+        ...fields,
+    });
+    const err = new Error(problem.detail);
+    Object.assign(err, { problem });
+    return err;
+};
+
+const assertValidSessionSegment = (
+    sessionSegment: string,
+    workspaceId: number | null,
+): { readonly kind: "id"; readonly id: number } | { readonly kind: "name"; readonly name: string } => {
+    if (sessionSegment === "_plurnk") {
+        throw buildRouteProblemError(
+            "session-reserved",
+            400,
+            "Session '_plurnk' is reserved for internal daemon operations and cannot be addressed over /mcp.",
+            { ...(workspaceId !== null ? { workspaceId } : {}), session: "_plurnk" },
+        );
+    }
+    if (/^[1-9]\d*$/u.test(sessionSegment)) {
+        return { kind: "id", id: Number(sessionSegment) };
+    }
+    if (!SESSION_NAME.test(sessionSegment)) {
+        throw buildRouteProblemError(
+            "session-name-invalid",
+            400,
+            `Session name '${sessionSegment}' must match ${SESSION_NAME.source.slice(1, -1)}.`,
+            { ...(workspaceId !== null ? { workspaceId } : {}), session: sessionSegment },
+        );
+    }
+    return { kind: "name", name: sessionSegment };
+};
+
+const canAccessExistingWorkspace = (
+    capabilities: PrincipalCapabilities | null,
+    workspaceId: number,
+): boolean => {
+    if (capabilities === null) return true;
+    return (
+        hasWorkspaceSessionAccess(capabilities, workspaceId) ||
+        effectiveWorkspaceFileAccess(capabilities, workspaceId) !== "none"
+    );
+};
+
 export const resolveMcpRouteTarget = async (
     seam: ApplicationPort,
     workspaceSegment?: string,
     sessionSegment?: string,
-    allowAutoCreateOrOptions: boolean | ResolveMcpRouteOptions = true,
+    options: ResolveMcpRouteOptions = {},
 ): Promise<McpRouteTarget> => {
-    const options: ResolveMcpRouteOptions =
-        typeof allowAutoCreateOrOptions === "boolean"
-            ? { allowAutoCreate: allowAutoCreateOrOptions }
-            : allowAutoCreateOrOptions;
-    const allowAutoCreate = options.allowAutoCreate ?? true;
     const capabilities = options.capabilities ?? null;
     const hasGlobalCreateAuthority =
         capabilities === null || capabilities.acp || capabilities.fullAuthority;
-    const canCreateWorkspace = allowAutoCreate && hasGlobalCreateAuthority;
 
-    let workspaceId: number;
+    let workspaceId: number | null = null;
+    let workspaceName = "default";
+    let pendingWorkspaceName: string | undefined;
+
     if (workspaceSegment !== undefined) {
         if (/^[1-9]\d*$/u.test(workspaceSegment)) {
             const attached = await seam.attachWorkspace({ workspaceId: Number(workspaceSegment) });
             workspaceId = attached.workspaceId;
+            workspaceName = attached.workspaceName;
         } else {
+            const validated = validateWorkspaceName(workspaceSegment, "workspace");
+            if (!validated.ok) {
+                throw buildRouteProblemError("workspace-name-invalid", 400, validated.detail, {
+                    workspace: workspaceSegment,
+                });
+            }
             try {
                 const attached = await seam.attachWorkspace({ name: workspaceSegment });
                 workspaceId = attached.workspaceId;
+                workspaceName = attached.workspaceName;
             } catch (cause) {
                 const problem = Problems.fromError(cause);
-                if (canCreateWorkspace && problem !== null && problem.status === 404) {
-                    const created = await seam.createWorkspace({ name: workspaceSegment, projectRoot: null });
-                    workspaceId = created.workspaceId;
-                } else if (
-                    allowAutoCreate &&
-                    !hasGlobalCreateAuthority &&
-                    problem !== null &&
-                    problem.status === 404
-                ) {
-                    throw buildInsufficientScopeError(options, ["acp"]);
+                if (problem !== null && problem.status === 404) {
+                    if (!hasGlobalCreateAuthority) {
+                        throw buildInsufficientScopeError(options, ["acp"]);
+                    }
+                    workspaceId = null;
+                    workspaceName = workspaceSegment;
+                    pendingWorkspaceName = workspaceSegment;
                 } else {
                     throw cause;
                 }
@@ -87,192 +147,214 @@ export const resolveMcpRouteTarget = async (
     } else {
         try {
             const attached = await seam.attachWorkspace({ name: "default" });
-            workspaceId = attached.workspaceId;
+            if (canAccessExistingWorkspace(capabilities, attached.workspaceId)) {
+                workspaceId = attached.workspaceId;
+                workspaceName = attached.workspaceName;
+            }
         } catch (cause) {
             const problem = Problems.fromError(cause);
-            if (problem !== null && problem.status === 404) {
-                const existing = await seam.listWorkspaces({ archived: false });
-                const matching =
-                    capabilities === null
-                        ? existing[0]
-                        : existing.find((ws) => deriveWorkspaceSessionCapabilityScope(capabilities, ws.id).allowed) ??
-                          existing[0];
-                if (matching !== undefined) {
-                    workspaceId = matching.id;
-                } else if (canCreateWorkspace) {
-                    const created = await seam.createWorkspace({ name: "default", projectRoot: null });
-                    workspaceId = created.workspaceId;
-                } else if (allowAutoCreate && !hasGlobalCreateAuthority) {
-                    throw buildInsufficientScopeError(options, ["acp"]);
-                } else {
-                    throw cause;
-                }
-            } else {
+            if (problem === null || problem.status !== 404) {
                 throw cause;
             }
         }
+        if (workspaceId === null) {
+            const existing = await seam.listWorkspaces({ archived: false });
+            const matching =
+                capabilities === null
+                    ? existing[0]
+                    : existing.find((ws) => hasWorkspaceSessionAccess(capabilities, ws.id)) ??
+                      existing.find((ws) => effectiveWorkspaceFileAccess(capabilities, ws.id) !== "none");
+            if (matching !== undefined) {
+                workspaceId = matching.id;
+                workspaceName = matching.name;
+            } else if (existing.length === 0 && hasGlobalCreateAuthority) {
+                workspaceId = null;
+                workspaceName = "default";
+                pendingWorkspaceName = "default";
+            } else {
+                throw buildInsufficientScopeError(options, ["acp", "session", "files:read"]);
+            }
+        }
     }
 
-    const derived =
-        capabilities === null
-            ? { allowed: true as const, scope: null }
-            : deriveWorkspaceSessionCapabilityScope(capabilities, workspaceId);
-    if (!derived.allowed) {
-        throw buildInsufficientScopeError(options, [`acp:${workspaceId}`, `session:${workspaceId}`]);
-    }
-    const capabilityScope = derived.scope;
-
-    await seam.activateWorkspace({ workspaceId });
-    const runtimeSessionId = await seam.ensureRuntimeSession(workspaceId);
-
-    if (sessionSegment !== undefined) {
-        if (/^[1-9]\d*$/u.test(sessionSegment)) {
-            const requestedId = Number(sessionSegment);
-            const existing = await seam.readSession({ workspaceId, identity: { id: requestedId } });
-            if (existing === null) {
-                const err = new Error(`Session ${requestedId} does not exist in workspace ${workspaceId}.`);
-                Object.assign(err, {
-                    problem: mcpHttpProblem(
-                        "session-not-found",
-                        404,
-                        `Session ${requestedId} does not exist in workspace ${workspaceId}.`,
-                        { workspaceId, sessionId: requestedId, stage: "routing", retryable: false },
-                    ),
-                });
-                throw err;
-            }
-            if (
-                existing.origin === "model" &&
-                !isSessionCapabilitySubset(existing.capabilityScope ?? null, capabilityScope)
-            ) {
-                throw buildInsufficientScopeError(
-                    options,
-                    [`acp:${workspaceId}`],
-                    `Session '${existing.name}' holds capabilities outside the bearer token's capability scope.`,
-                );
-            }
-            return {
-                workspaceId,
-                sessionId: existing.id,
-                runtimeSessionId,
-                isModelSession: existing.origin === "model",
-                capabilityScope,
-            };
-        }
-        if (sessionSegment === "_plurnk") {
-            return {
-                workspaceId,
-                sessionId: runtimeSessionId,
-                runtimeSessionId,
-                isModelSession: false,
-                capabilityScope,
-            };
-        }
-        const existing = await seam.readSession({ workspaceId, identity: { name: sessionSegment } });
-        if (existing !== null) {
-            if (
-                existing.origin === "model" &&
-                !isSessionCapabilitySubset(existing.capabilityScope ?? null, capabilityScope)
-            ) {
-                throw buildInsufficientScopeError(
-                    options,
-                    [`acp:${workspaceId}`],
-                    `Session '${existing.name}' holds capabilities outside the bearer token's capability scope.`,
-                );
-            }
-            return {
-                workspaceId,
-                sessionId: existing.id,
-                runtimeSessionId,
-                isModelSession: existing.origin === "model",
-                capabilityScope,
-            };
-        }
-        if (!allowAutoCreate) {
-            const err = new Error(`Session '${sessionSegment}' does not exist in workspace ${workspaceId}.`);
-            Object.assign(err, {
-                problem: mcpHttpProblem(
+    if (workspaceId === null) {
+        // Pending named workspace (`hasGlobalCreateAuthority === true` verified above):
+        // validate any pinned session segment without creating either workspace or session on discovery/list.
+        if (sessionSegment !== undefined) {
+            const parsedSession = assertValidSessionSegment(sessionSegment, null);
+            if (parsedSession.kind === "id") {
+                throw buildRouteProblemError(
                     "session-not-found",
                     404,
-                    `Session '${sessionSegment}' does not exist in workspace ${workspaceId}.`,
-                    { workspaceId, session: sessionSegment, stage: "routing", retryable: false },
-                ),
-            });
-            throw err;
-        }
-        const created = await seam.createSession({
-            workspaceId,
-            name: sessionSegment,
-            ...(capabilityScope === null ? {} : { capabilityScope }),
-        });
-        return {
-            workspaceId,
-            sessionId: created.sessionId,
-            runtimeSessionId,
-            isModelSession: true,
-            capabilityScope,
-        };
-    }
-
-    if (capabilityScope !== null) {
-        const sessions = await seam.listSessions(workspaceId, { archived: false });
-        const compatible = sessions.find(
-            (s) => s.origin === "model" && isSessionCapabilitySubset(s.capabilityScope ?? null, capabilityScope),
-        );
-        if (compatible !== undefined) {
+                    `Session ${parsedSession.id} does not exist in workspace '${workspaceName}'.`,
+                    { workspace: workspaceName, sessionId: parsedSession.id },
+                );
+            }
             return {
-                workspaceId,
-                sessionId: compatible.id,
-                runtimeSessionId,
-                isModelSession: true,
-                capabilityScope,
+                workspaceId: null,
+                workspaceName,
+                ...(pendingWorkspaceName !== undefined ? { pendingWorkspaceName } : {}),
+                sessionId: null,
+                pinnedSessionName: parsedSession.name,
+                isPinnedSession: true,
+                hasSessionAccess: true,
+                hasFilesReadAccess: true,
+                isFullWorkspaceAuthority: true,
+                hasGlobalCreateAuthority,
+                capabilityScope: null,
             };
         }
         return {
+            workspaceId: null,
+            workspaceName,
+            ...(pendingWorkspaceName !== undefined ? { pendingWorkspaceName } : {}),
+            sessionId: null,
+            isPinnedSession: false,
+            hasSessionAccess: true,
+            hasFilesReadAccess: true,
+            isFullWorkspaceAuthority: true,
+            hasGlobalCreateAuthority,
+            capabilityScope: null,
+        };
+    }
+
+    const hasSessionAccess =
+        capabilities === null ? true : hasWorkspaceSessionAccess(capabilities, workspaceId);
+    const fileLevel =
+        capabilities === null ? "write" : effectiveWorkspaceFileAccess(capabilities, workspaceId);
+    const hasFilesReadAccess = fileLevel === "read" || fileLevel === "write";
+    const fullWorkspaceAuthority =
+        capabilities === null ? true : isWorkspaceFullAuthority(capabilities, workspaceId);
+
+    if (!hasSessionAccess && !hasFilesReadAccess) {
+        throw buildInsufficientScopeError(options, [
+            `acp:${workspaceId}`,
+            `session:${workspaceId}`,
+            `files:read:${workspaceId}`,
+        ]);
+    }
+
+    let capabilityScope: SessionCapabilityScope;
+    if (capabilities === null) {
+        capabilityScope = null;
+    } else if (hasSessionAccess) {
+        const derived = deriveWorkspaceSessionCapabilityScope(capabilities, workspaceId);
+        capabilityScope = derived.allowed ? derived.scope : [];
+    } else {
+        capabilityScope = fileLevel === "write" ? ["files:write"] : ["files:read"];
+    }
+
+    await seam.activateWorkspace({ workspaceId });
+
+    if (sessionSegment !== undefined) {
+        if (!hasSessionAccess) {
+            throw buildInsufficientScopeError(
+                options,
+                [`acp:${workspaceId}`, `session:${workspaceId}`],
+                "Pinning a session route (/mcp/<workspace>/<session>) requires session capability scope.",
+            );
+        }
+        const parsedSession = assertValidSessionSegment(sessionSegment, workspaceId);
+        if (parsedSession.kind === "id") {
+            const existing = await seam.readSession({
+                workspaceId,
+                identity: { id: parsedSession.id },
+            });
+            if (existing === null) {
+                throw buildRouteProblemError(
+                    "session-not-found",
+                    404,
+                    `Session ${parsedSession.id} does not exist in workspace ${workspaceId}.`,
+                    { workspaceId, sessionId: parsedSession.id },
+                );
+            }
+            if (existing.origin !== "model") {
+                throw buildRouteProblemError(
+                    "session-reserved",
+                    400,
+                    `Session '${existing.name}' is reserved for internal daemon operations and cannot be addressed over /mcp.`,
+                    { workspaceId, sessionId: existing.id, session: existing.name },
+                );
+            }
+            if (!isSessionCapabilitySubset(existing.capabilityScope ?? null, capabilityScope)) {
+                throw buildInsufficientScopeError(
+                    options,
+                    [`acp:${workspaceId}`],
+                    `Session '${existing.name}' holds capabilities outside the bearer token's capability scope.`,
+                );
+            }
+            return {
+                workspaceId,
+                workspaceName,
+                sessionId: existing.id,
+                pinnedSessionName: existing.name,
+                isPinnedSession: true,
+                hasSessionAccess,
+                hasFilesReadAccess,
+                isFullWorkspaceAuthority: fullWorkspaceAuthority,
+                hasGlobalCreateAuthority,
+                capabilityScope,
+            };
+        }
+
+        const existing = await seam.readSession({
             workspaceId,
-            sessionId: runtimeSessionId,
-            runtimeSessionId,
-            isModelSession: false,
+            identity: { name: parsedSession.name },
+        });
+        if (existing !== null) {
+            if (existing.origin !== "model") {
+                throw buildRouteProblemError(
+                    "session-reserved",
+                    400,
+                    `Session '${existing.name}' is reserved for internal daemon operations and cannot be addressed over /mcp.`,
+                    { workspaceId, sessionId: existing.id, session: existing.name },
+                );
+            }
+            if (!isSessionCapabilitySubset(existing.capabilityScope ?? null, capabilityScope)) {
+                throw buildInsufficientScopeError(
+                    options,
+                    [`acp:${workspaceId}`],
+                    `Session '${existing.name}' holds capabilities outside the bearer token's capability scope.`,
+                );
+            }
+            return {
+                workspaceId,
+                workspaceName,
+                sessionId: existing.id,
+                pinnedSessionName: existing.name,
+                isPinnedSession: true,
+                hasSessionAccess,
+                hasFilesReadAccess,
+                isFullWorkspaceAuthority: fullWorkspaceAuthority,
+                hasGlobalCreateAuthority,
+                capabilityScope,
+            };
+        }
+
+        // Named session does not exist yet: defer session creation until the first `send` call.
+        return {
+            workspaceId,
+            workspaceName,
+            sessionId: null,
+            pinnedSessionName: parsedSession.name,
+            isPinnedSession: true,
+            hasSessionAccess,
+            hasFilesReadAccess,
+            isFullWorkspaceAuthority: fullWorkspaceAuthority,
+            hasGlobalCreateAuthority,
             capabilityScope,
         };
     }
 
-    const userSession = await seam.readSession({ workspaceId, identity: { name: "user" } });
-    if (userSession !== null) {
-        return {
-            workspaceId,
-            sessionId: userSession.id,
-            runtimeSessionId,
-            isModelSession: userSession.origin === "model",
-            capabilityScope,
-        };
-    }
-    const sessions = await seam.listSessions(workspaceId, { archived: false });
-    const firstModelSession = sessions.find((s) => s.origin === "model");
-    if (firstModelSession !== undefined) {
-        return {
-            workspaceId,
-            sessionId: firstModelSession.id,
-            runtimeSessionId,
-            isModelSession: true,
-            capabilityScope,
-        };
-    }
-    if (!allowAutoCreate) {
-        return {
-            workspaceId,
-            sessionId: runtimeSessionId,
-            runtimeSessionId,
-            isModelSession: false,
-            capabilityScope,
-        };
-    }
-    const created = await seam.createSession({ workspaceId, name: "user" });
     return {
         workspaceId,
-        sessionId: created.sessionId,
-        runtimeSessionId,
-        isModelSession: true,
+        workspaceName,
+        sessionId: null,
+        isPinnedSession: false,
+        hasSessionAccess,
+        hasFilesReadAccess,
+        isFullWorkspaceAuthority: fullWorkspaceAuthority,
+        hasGlobalCreateAuthority,
         capabilityScope,
     };
 };

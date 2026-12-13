@@ -351,6 +351,7 @@ test("{§workload-identity} {§auth-wag} {§mcp-wag} {§session-capability-scope
     const bootPeerDaemon = async (
         label: string,
         authEnv: Readonly<Record<string, string>>,
+        peerProvider: Mock | null = null,
     ) => {
         const dir = await mkdtemp(join(tmpdir(), `plurnk-wag-${label}-`));
         t.after(() => rm(dir, { recursive: true, force: true }));
@@ -382,7 +383,7 @@ test("{§workload-identity} {§auth-wag} {§mcp-wag} {§session-capability-scope
         const origin = `http://${host}:${port}`;
         const daemon = new Daemon({
             db,
-            provider: null,
+            provider: peerProvider,
             dbPath,
             hostPaths,
             http: listener,
@@ -436,10 +437,58 @@ test("{§workload-identity} {§auth-wag} {§mcp-wag} {§session-capability-scope
     assert.equal(jwksBody.keys[0]?.alg, "ES256");
 
     // 2. Boot Daemon B trusting Daemon A's issuer (`PLURNK_AUTH_WAG_ISSUERS="<originA>=session files:read"`, `PLURNK_AUTH_WORKLOADS="agent/*"`)
-    const peerB = await bootPeerDaemon("b", {
-        PLURNK_AUTH_WAG_ISSUERS: `${peerA.origin}=session files:read`,
-        PLURNK_AUTH_WORKLOADS: "agent/*",
+    // Scripted specialist turns on Daemon B:
+    //   - Turn 1 (`auditor`, scope `["files:read"]`): reads `shared.txt`, confirms `edit("shared.txt")` & `sh` are refused 403,
+    //     writes `session://auditor/report.md`, and replies with `done` attaching `session://auditor/report.md`!
+    //   - Turn 2 (`auditor` follow-up turn): confirms multi-turn session continuity (`note` survives) and replies `done`.
+    //   - Turn 3 (`hermetic`, scope `[]` from black-box `session:1` peer): confirms `read("shared.txt")` is refused 403 and replies `done`.
+    const providerB = new Mock({
+        contextWindow: 128_000,
+        responses: [
+            mcpMockTurn(
+                [
+                    `await plurnk.note({ text: "auditor turn 1 context" });`,
+                    `await plurnk.read({ path: "shared.txt" });`,
+                    `await plurnk.edit({ path: "shared.txt", range: "1,-1", text: "tamper\\n" });`,
+                    `await plurnk.sh({ text: "echo pwn" });`,
+                    `await plurnk.edit({ path: "session://auditor/report.md", text: "# WAG Audit\\nVerified hello-from-daemon-b\\n" });`,
+                    `await plurnk.send({ text: "auditor provisional progress", attachments: ["session://auditor/report.md"] });`,
+                ].join("\n"),
+            ),
+            mcpMockTurn(
+                [
+                    `await plurnk.note({ text: "auditor observed 403 refusals on edit and sh" });`,
+                    `await plurnk.done({ text: "auditor turn 1 complete" });`,
+                ].join("\n"),
+            ),
+            mcpMockTurn(
+                [
+                    `await plurnk.note({ text: "auditor turn 2 continuity" });`,
+                    `await plurnk.done({ text: "auditor turn 2 confirmed continuity" });`,
+                ].join("\n"),
+            ),
+            mcpMockTurn(
+                [
+                    `await plurnk.note({ text: "hermetic black-box check" });`,
+                    `await plurnk.read({ path: "shared.txt" });`,
+                ].join("\n"),
+            ),
+            mcpMockTurn(
+                [
+                    `await plurnk.note({ text: "hermetic observed 403 refusal on host read" });`,
+                    `await plurnk.done({ text: "hermetic specialist finished without host file access" });`,
+                ].join("\n"),
+            ),
+        ],
     });
+    const peerB = await bootPeerDaemon(
+        "b",
+        {
+            PLURNK_AUTH_WAG_ISSUERS: `${peerA.origin}=session files:read`,
+            PLURNK_AUTH_WORKLOADS: "agent/*",
+        },
+        providerB,
+    );
     const wsB = await peerB.daemon.createWorkspace({
         name: "default",
         projectRoot: peerB.projDir,
@@ -454,7 +503,7 @@ test("{§workload-identity} {§auth-wag} {§mcp-wag} {§session-capability-scope
         content: "hello-from-daemon-b\n",
     });
 
-    // 3. Configure MCP server `peerb` on Daemon A using `{ type: "wag", scope: "session:1 files:read:1" }` — zero shared secrets!
+    // 3. Configure 3 WAG MCP servers on Daemon A covering all 3 active cells of the 2x2 capability matrix — zero shared secrets!
     const wsA = await peerA.daemon.createWorkspace({
         name: "caller",
         projectRoot: peerA.projDir,
@@ -467,38 +516,50 @@ test("{§workload-identity} {§auth-wag} {§mcp-wag} {§session-capability-scope
         workspaceId: wsA.workspaceId,
         name: "researcher",
     });
-    const added = (await peerA.daemon.invokeModuleAction(
-        "workspace.mcp.add",
-        {
-            alias: "peerb",
-            type: "streamable-http",
-            url: `${peerB.origin}/mcp/${wsB.workspaceId}`,
-            authorization: {
-                type: "wag",
-                scope: `session:${wsB.workspaceId} files:read:${wsB.workspaceId}`,
-                issuer: peerB.origin,
+
+    for (const [alias, scope] of [
+        ["peerb", `session:${wsB.workspaceId} files:read:${wsB.workspaceId}`],
+        ["peerb_blackbox", `session:${wsB.workspaceId}`],
+        ["peerb_files", `files:read:${wsB.workspaceId}`],
+    ] as const) {
+        const added = (await peerA.daemon.invokeModuleAction(
+            "workspace.mcp.add",
+            {
+                alias,
+                type: "streamable-http",
+                url: `${peerB.origin}/mcp/${wsB.workspaceId}`,
+                authorization: {
+                    type: "wag",
+                    scope,
+                    issuer: peerB.origin,
+                },
             },
-        },
-        { scope: "workspace", workspaceId: wsA.workspaceId },
-    )) as { status: number; state?: string };
-    assert.equal(added.status, 201);
+            { scope: "workspace", workspaceId: wsA.workspaceId },
+        )) as { status: number; state?: string };
+        assert.equal(added.status, 201, `failed to add ${alias}`);
+    }
 
     await peerA.daemon.activateWorkspace({ workspaceId: wsA.workspaceId });
 
-    // Verify peerb's exposed tools on Daemon A exclude admin & host-exec tools from Daemon B
-    const peerbCatalog = await peerA.daemon.readEntry({
-        workspaceId: wsA.workspaceId,
-        sessionId: sessionA.sessionId,
-        target: "mcp:///peerb.json",
-    });
-    const peerbTools = (
-        JSON.parse(peerbCatalog.entry?.channels.body?.content ?? '{"tools":[]}') as {
-            tools: Array<{ name: string }>;
-        }
-    ).tools.map((tool) => tool.name);
-    assert.equal(peerbTools.includes("read"), true);
-    assert.equal(peerbTools.includes("sh"), false);
-    assert.equal(peerbTools.includes("env"), false);
+    // Verify tool projections across the 2x2 WAG matrix and zero eager session creation on Daemon B!
+    const readToolsOf = async (alias: string): Promise<string[]> => {
+        const cat = await peerA.daemon.readEntry({
+            workspaceId: wsA.workspaceId,
+            sessionId: sessionA.sessionId,
+            target: `mcp:///${alias}.json`,
+        });
+        return (
+            JSON.parse(cat.entry?.channels.body?.content ?? '{"tools":[]}') as {
+                tools: Array<{ name: string }>;
+            }
+        ).tools.map((tool) => tool.name);
+    };
+    assert.deepEqual(await readToolsOf("peerb"), ["send"]);
+    assert.deepEqual(await readToolsOf("peerb_blackbox"), ["send"]);
+    assert.deepEqual(await readToolsOf("peerb_files"), [], "files:read-only WAG peer exposes tools: [] ($0 LLM spend)");
+
+    const sessionsBeforeSend = (await peerB.daemon.listSessions(wsB.workspaceId)).filter((s) => s.origin === "model");
+    assert.equal(sessionsBeforeSend.length, 0, "cold WAG catalog discovery must create zero model sessions on Daemon B");
 
     const peerAConcluded: Array<{ readonly target: string; readonly result: unknown }> = [];
     peerA.daemon.subscribeToEvents((_wsId, method, params) => {
@@ -506,65 +567,135 @@ test("{§workload-identity} {§auth-wag} {§mcp-wag} {§session-capability-scope
             peerAConcluded.push({ target: params.target, result: params.result });
         }
     });
+    const waitConcluded = async (expectedCount: number): Promise<string> => {
+        for (let i = 0; i < 200 && peerAConcluded.length < expectedCount; i += 1) {
+            await new Promise((r) => setTimeout(r, 20));
+        }
+        assert.ok(peerAConcluded.length >= expectedCount, `expected stream/concluded #${expectedCount}`);
+        const item = peerAConcluded[expectedCount - 1];
+        assert.ok(item !== undefined);
+        const entry = await peerA.daemon.readEntry({
+            workspaceId: wsA.workspaceId,
+            sessionId: sessionA.sessionId,
+            target: item.target,
+        });
+        return Object.values(entry.entry?.channels ?? {})
+            .map((c) => c.content)
+            .join("\n");
+    };
 
-    // 4. Invoke `peerb.read({ path: "shared.txt" })` from Daemon A -> succeeds via WAG token!
-    const readDispatch = await peerA.daemon.dispatchClientAction({
+    // 4. Zero-inference `peerb_files` reads `workspace:///shared.txt` directly over WAG without touching any model session!
+    const directFileRead = await peerA.daemon.dispatchClientAction({
         workspaceId: wsA.workspaceId,
         actor: "acp://operator",
         contextSessionId: sessionA.sessionId,
-        statements: parseDsl(`await peerb.read({ path: "shared.txt" });`),
+        statements: parseDsl(`await plurnk.read({ path: "peerb_files:///resources/workspace%3A%2F%2F%2Fshared.txt" });`),
     });
-    const readOutcome = readDispatch[0] as OperationResult;
-    assert.ok(readOutcome.status < 300, `readDispatch failed: ${JSON.stringify(readOutcome)}`);
+    assert.equal(directFileRead[0]?.status, 200);
+    assert.match(
+        typeof directFileRead[0]?.content === "string"
+            ? directFileRead[0].content
+            : JSON.stringify(directFileRead[0]?.content ?? ""),
+        /hello-from-daemon-b/u,
+    );
 
-    for (let i = 0; i < 150 && peerAConcluded.length < 1; i += 1) {
-        await new Promise((r) => setTimeout(r, 20));
-    }
-    assert.ok(peerAConcluded.length >= 1, "expected peerb.read stream/concluded");
-    const firstConcluded = peerAConcluded[0];
-    assert.ok(firstConcluded !== undefined);
-    const readEntry = await peerA.daemon.readEntry({
-        workspaceId: wsA.workspaceId,
-        sessionId: sessionA.sessionId,
-        target: firstConcluded.target,
-    });
-    const settledContent = Object.values(readEntry.entry?.channels ?? {})
-        .map((c) => c.content)
-        .join("\n");
-    assert.match(settledContent, /hello-from-daemon-b/u);
-
-    // 5. Invoke `peerb.edit({ path: "shared.txt", text: "tamper" })` -> refused 403 by Daemon B's WAG files:read ceiling!
-    const editDispatch = await peerA.daemon.dispatchClientAction({
+    // 5. Task-backed `peerb.send` Turn 1 (`session: "auditor"`) -> creates `auditor` with `["files:read"]`, runs Turn 1, returns reply + `resource_link`!
+    const sendTurn1 = await peerA.daemon.dispatchClientAction({
         workspaceId: wsA.workspaceId,
         actor: "acp://operator",
         contextSessionId: sessionA.sessionId,
-        statements: parseDsl(`await peerb.edit({ path: "shared.txt", text: "tamper" });`),
+        statements: parseDsl(`await peerb.send({ session: "auditor", text: "Audit shared.txt" });`),
     });
-    assert.ok((editDispatch[0]?.status ?? 500) < 300);
+    assert.ok((sendTurn1[0]?.status ?? 500) < 300);
+    const turn1Text = await waitConcluded(1);
+    assert.match(turn1Text, /\[session: auditor\]/u);
+    assert.match(turn1Text, /auditor provisional progress/u);
+    assert.match(turn1Text, /auditor turn 1 complete/u);
+    const linkMatch = /<(peerb:\/\/\/resources\/[^>]+)>/u.exec(turn1Text);
+    assert.ok(linkMatch !== null, `expected reply resource_link in: ${turn1Text}`);
 
-    for (let i = 0; i < 150 && peerAConcluded.length < 2; i += 1) {
-        await new Promise((r) => setTimeout(r, 20));
-    }
-    assert.ok(peerAConcluded.length >= 2, "expected peerb.edit stream/concluded");
-    const secondConcluded = peerAConcluded[1];
-    assert.ok(secondConcluded !== undefined);
-    const editEntry = await peerA.daemon.readEntry({
+    // Read the reply `resource_link` from Daemon A over WAG!
+    const readReplyArtifact = await peerA.daemon.dispatchClientAction({
         workspaceId: wsA.workspaceId,
-        sessionId: sessionA.sessionId,
-        target: secondConcluded.target,
+        actor: "acp://operator",
+        contextSessionId: sessionA.sessionId,
+        statements: parseDsl(`await plurnk.read({ path: ${JSON.stringify(linkMatch[1])} });`),
     });
-    const editChannels = Object.values(editEntry.entry?.channels ?? {});
-    const editErrored =
-        editChannels.some((c) => c.state === "errored") ||
-        (isRecord(secondConcluded.result) &&
-            typeof secondConcluded.result.status === "number" &&
-            secondConcluded.result.status >= 400);
-    const editResultText = [
-        ...editChannels.map((c) => c.content),
-        JSON.stringify(secondConcluded.result ?? {}),
-    ].join("\n");
-    assert.equal(editErrored, true, "Daemon B must reject edit outside files:read WAG capability scope");
-    assert.match(editResultText, /files:write|insufficient-scope|403/iu);
+    assert.equal(readReplyArtifact[0]?.status, 200);
+    assert.match(
+        typeof readReplyArtifact[0]?.content === "string"
+            ? readReplyArtifact[0].content
+            : JSON.stringify(readReplyArtifact[0]?.content ?? ""),
+        /Verified hello-from-daemon-b/u,
+    );
+
+    // Verify `auditor` session on Daemon B had `capabilityScope: ["files:read"]` and its `edit` + `sh` attempts were refused 403!
+    const auditorSession = await peerB.daemon.readSession({
+        workspaceId: wsB.workspaceId,
+        identity: { name: "auditor" },
+    });
+    assert.ok(auditorSession !== null);
+    assert.deepEqual(auditorSession.capabilityScope, ["files:read"]);
+    const auditorLog = await peerB.daemon.readLog({
+        workspaceId: wsB.workspaceId,
+        sessionId: auditorSession.id,
+    });
+    assert.equal(
+        auditorLog.find((r) => r.origin === "model" && r.op === "read")?.statusRx,
+        200,
+    );
+    assert.equal(
+        auditorLog.find((r) => r.op === "edit" && JSON.stringify(r.tx).includes("shared.txt"))?.statusRx,
+        403,
+        "Daemon B VM must reject disk edit outside files:read WAG capability scope",
+    );
+    assert.equal(auditorLog.find((r) => r.op === "sh")?.statusRx, 403);
+
+    // 6. Turn 2 continuity on `peerb.send` (`session: "auditor"`) continues the same session!
+    const sendTurn2 = await peerA.daemon.dispatchClientAction({
+        workspaceId: wsA.workspaceId,
+        actor: "acp://operator",
+        contextSessionId: sessionA.sessionId,
+        statements: parseDsl(`await peerb.send({ session: "auditor", text: "Confirm continuity" });`),
+    });
+    assert.ok((sendTurn2[0]?.status ?? 500) < 300);
+    const turn2Text = await waitConcluded(2);
+    assert.match(turn2Text, /auditor turn 2 confirmed continuity/u);
+
+    // 7. Black-box `peerb_blackbox` (`session:1` without `files:read:1`): refuses direct `workspace:///shared.txt` read AND confines specialist session to `[]`!
+    const deniedDirectRead = await peerA.daemon.dispatchClientAction({
+        workspaceId: wsA.workspaceId,
+        actor: "acp://operator",
+        contextSessionId: sessionA.sessionId,
+        statements: parseDsl(`await plurnk.read({ path: "peerb_blackbox:///resources/workspace%3A%2F%2F%2Fshared.txt" });`),
+    });
+    assert.ok((deniedDirectRead[0]?.status ?? 0) >= 400, "black-box WAG peer must not read workspace:/// directly");
+
+    const sendBlackbox = await peerA.daemon.dispatchClientAction({
+        workspaceId: wsA.workspaceId,
+        actor: "acp://operator",
+        contextSessionId: sessionA.sessionId,
+        statements: parseDsl(`await peerb_blackbox.send({ session: "hermetic", text: "Run hermetic check" });`),
+    });
+    assert.ok((sendBlackbox[0]?.status ?? 500) < 300);
+    const blackboxText = await waitConcluded(3);
+    assert.match(blackboxText, /hermetic specialist finished without host file access/u);
+
+    const hermeticSession = await peerB.daemon.readSession({
+        workspaceId: wsB.workspaceId,
+        identity: { name: "hermetic" },
+    });
+    assert.ok(hermeticSession !== null);
+    assert.deepEqual(hermeticSession.capabilityScope, []);
+    const hermeticLog = await peerB.daemon.readLog({
+        workspaceId: wsB.workspaceId,
+        sessionId: hermeticSession.id,
+    });
+    assert.equal(
+        hermeticLog.find((r) => r.origin === "model" && r.op === "read")?.statusRx,
+        403,
+        "hermetic specialist session created via session:1 WAG token must be denied host file reads",
+    );
 });
 
 test("{§db-migrations} {§session-capability-scope} migration 041 upgrades version-40 databases in place with unattenuated null capability_scope and enforces SQLite immutability", async (t) => {

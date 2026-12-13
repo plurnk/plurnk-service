@@ -65,8 +65,7 @@
         "@modelcontextprotocol/core": "2.5.0",
         "@modelcontextprotocol/server": "2.5.0",
         "@plurnk/plurnk-meta": "^4.3.0",
-        "@plurnk/plurnk-contracts": "^12.3.0",
-        "@plurnk/plurnk-parser": "^6.2.0"
+        "@plurnk/plurnk-contracts": "^12.3.0"
     },
     "devDependencies": {
         "@modelcontextprotocol/conformance": "0.2.0-alpha.12",

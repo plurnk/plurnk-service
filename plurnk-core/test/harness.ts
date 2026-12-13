@@ -48,7 +48,7 @@ export { default as ResourceState, type ResourceStateViolation } from "./intg/re
 export { openMigrated, insertWorkspace, insertSession, insertLoop, insertTurn } from "./intg/_db.ts";
 export { bindListener } from "./intg/_http.ts";
 export { serverProposals, TEST_OWNER } from "./intg/_approval.ts";
-export { rpcCall, waitFor, waitForDb } from "./intg/_rpc.ts";
+export { connect, rpcCall, waitFor, waitForDb } from "./intg/_rpc.ts";
 export { namedModelSession } from "./intg/_sessions.ts";
 export { readSessionTopology } from "./SessionTopology.ts";
 export { localPath, readStmt } from "./intg/_dsl.ts";
@@ -74,3 +74,4 @@ export { buildPdf } from "../../plurnk-mimetypes-application-pdf/test/buildPdf.t
 export { wav } from "../../plurnk-mimetypes-audio/test/wav.ts";
 export { serveMcpHttp } from "../../plurnk-mcp/test/http-fixture.ts";
 export { serveOAuthMcp } from "../../plurnk-mcp/test/oauth-fixture.ts";
+export { default as createAuthModules } from "@plurnk/plurnk-auth/module";

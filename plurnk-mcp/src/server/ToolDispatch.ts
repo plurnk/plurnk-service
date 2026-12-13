@@ -1,332 +1,1003 @@
-// {§mcp-http-server} — Inbound `/mcp` tool lowering, policy & actor enforcement, dispatch, and stream settlement.
+// {§mcp-http-server} — Singular `/mcp` `send` delegation, durable message-completion evaluation, and cancellation isolation.
 
 import type { AsyncLocalStorage } from "node:async_hooks";
+import type { CallToolResult, ServerContext } from "@modelcontextprotocol/server";
 import {
     Problems,
-    actorsMatch,
+    SESSION_NAME,
     formatExteriorActorInput,
     formatProblemSummary,
+    isActiveLoopLifecycle,
     isDefaultExteriorActor,
-    isExecution,
     isRecord,
+    isSessionCapabilitySubset,
     parseExteriorActor,
-    type ParsedPath,
-    type PlurnkStatement,
+    sanitizeActorHandle,
+    sessionAllowsFiles,
+    type ApplicationLoopProjection,
+    type ApplicationMessage,
+    type ExteriorActorProfile,
+    type LogEntryWire,
+    type MessageResource,
+    type SessionCapabilityScope,
 } from "@plurnk/plurnk-contracts";
 import type { ApplicationPort } from "@plurnk/plurnk-contracts/port";
-import { PlurnkParser } from "@plurnk/plurnk-parser";
 import {
-    isPlurnkToolPermitted,
     logCoordinateOf,
     type McpCallerClaims,
     type McpRequestContext,
     type McpRouteTarget,
 } from "./EventBus.ts";
 
-const MCP_OWNER_ACTOR = "mcp:///owner";
+const TASK_ID_PREFIX = "plurnk_";
 
-export interface McpToolCallOutcome {
-    readonly isError?: boolean;
-    readonly _meta?: Record<string, unknown>;
-    readonly content: Array<{ readonly type: "text"; readonly text: string }>;
+export interface EncodedMcpTaskPayload {
+    readonly v: 1;
+    readonly w: number;
+    readonly s: number;
+    readonly sn: string;
+    readonly p: 0 | 1;
+    readonly l: number;
+    readonly k: string;
+    readonly m: string;
+    readonly o: string;
+    readonly own: 0 | 1;
+    readonly t: number;
 }
 
-interface StreamConcludedWaiter {
+export interface ActiveDelegationHandle {
     readonly workspaceId: number;
     readonly sessionId: number;
-    readonly target: string;
-    readonly resolve: (result: Readonly<Record<string, unknown>> | null) => void;
+    readonly sessionName: string;
+    readonly isPinnedSession: boolean;
+    readonly isFullWorkspaceAuthority: boolean;
+    readonly loopId: number;
+    readonly keyPath: string;
+    readonly messageAddress: string;
+    readonly openerSubject: string;
+    readonly callerOwnsLoop: boolean;
+    readonly createdAtMs: number;
 }
 
-export class StreamCompletionTracker {
-    readonly #waiters = new Set<StreamConcludedWaiter>();
-    readonly #recentConcluded = new Map<string, Readonly<Record<string, unknown>> | null>();
+export type PreparedMcpSend =
+    | { readonly kind: "error"; readonly result: CallToolResult }
+    | { readonly kind: "immediate"; readonly result: CallToolResult }
+    | { readonly kind: "running"; readonly delegation: ActiveDelegationHandle };
 
-    recordConcluded(
-        workspaceId: number,
-        sessionId: number,
-        target: string,
-        result: Readonly<Record<string, unknown>> | null,
-    ): void {
-        const key = `${workspaceId}:${sessionId}:${target}`;
-        this.#recentConcluded.set(key, result);
-        if (this.#recentConcluded.size > 256) {
-            const oldest = this.#recentConcluded.keys().next().value;
-            if (oldest !== undefined) this.#recentConcluded.delete(oldest);
+export type DelegationSnapshot =
+    | {
+          readonly state: "working";
+          readonly activeLoopId: number;
+          readonly activeLoop: ApplicationLoopProjection;
+          readonly createdAt: string;
+          readonly lastUpdatedAt: string;
+      }
+    | {
+          readonly state: "completed";
+          readonly activeLoopId: number;
+          readonly result: CallToolResult;
+          readonly createdAt: string;
+          readonly lastUpdatedAt: string;
+      }
+    | {
+          readonly state: "cancelled";
+          readonly activeLoopId: number;
+          readonly statusMessage: string;
+          readonly createdAt: string;
+          readonly lastUpdatedAt: string;
+      };
+
+const toolError = (text: string, meta?: Record<string, unknown>): CallToolResult => ({
+    isError: true,
+    content: [{ type: "text", text }],
+    ...(meta !== undefined ? { structuredContent: meta, _meta: meta } : {}),
+});
+
+export const encodeMcpTaskId = (handle: ActiveDelegationHandle): string => {
+    const payload: EncodedMcpTaskPayload = {
+        v: 1,
+        w: handle.workspaceId,
+        s: handle.sessionId,
+        sn: handle.sessionName,
+        p: handle.isPinnedSession ? 1 : 0,
+        l: handle.loopId,
+        k: handle.keyPath,
+        m: handle.messageAddress,
+        o: handle.openerSubject,
+        own: handle.callerOwnsLoop ? 1 : 0,
+        t: handle.createdAtMs,
+    };
+    return `${TASK_ID_PREFIX}${Buffer.from(JSON.stringify(payload), "utf8").toString("base64url")}`;
+};
+
+export const decodeMcpTaskId = (taskId: string): EncodedMcpTaskPayload | null => {
+    if (!taskId.startsWith(TASK_ID_PREFIX) || taskId.length <= TASK_ID_PREFIX.length) {
+        return null;
+    }
+    try {
+        const raw = Buffer.from(taskId.slice(TASK_ID_PREFIX.length), "base64url").toString("utf8");
+        const parsed: unknown = JSON.parse(raw);
+        if (
+            !isRecord(parsed) ||
+            parsed.v !== 1 ||
+            typeof parsed.w !== "number" ||
+            !Number.isSafeInteger(parsed.w) ||
+            parsed.w < 1 ||
+            typeof parsed.s !== "number" ||
+            !Number.isSafeInteger(parsed.s) ||
+            parsed.s < 1 ||
+            typeof parsed.sn !== "string" ||
+            !SESSION_NAME.test(parsed.sn) ||
+            (parsed.p !== 0 && parsed.p !== 1) ||
+            typeof parsed.l !== "number" ||
+            !Number.isSafeInteger(parsed.l) ||
+            parsed.l < 1 ||
+            typeof parsed.k !== "string" ||
+            parsed.k.length === 0 ||
+            typeof parsed.m !== "string" ||
+            parsed.m.length === 0 ||
+            typeof parsed.o !== "string" ||
+            (parsed.own !== 0 && parsed.own !== 1) ||
+            typeof parsed.t !== "number" ||
+            !Number.isSafeInteger(parsed.t) ||
+            parsed.t < 0
+        ) {
+            return null;
         }
+        return {
+            v: 1,
+            w: parsed.w,
+            s: parsed.s,
+            sn: parsed.sn,
+            p: parsed.p,
+            l: parsed.l,
+            k: parsed.k,
+            m: parsed.m,
+            o: parsed.o,
+            own: parsed.own,
+            t: parsed.t,
+        };
+    } catch {
+        return null;
+    }
+};
+
+export const buildMessageAttachmentResourceUri = (
+    sessionName: string,
+    loopId: number,
+    replyId: number,
+    index: number,
+    name: string,
+): string => {
+    const cleanName = name.trim().length > 0 ? name.trim() : `attachment-${index}`;
+    const encodedName = cleanName
+        .split("/")
+        .filter((part) => part.length > 0 && part !== "." && part !== "..")
+        .map((part) => encodeURIComponent(part))
+        .join("/");
+    return `plurnk:///messages/${encodeURIComponent(sessionName)}/${loopId}/${replyId}/${index}/${encodedName || `attachment-${index}`}`;
+};
+
+const normalizeSkillAttachmentTarget = (rawUri: string): string | null => {
+    let parsed: URL;
+    try {
+        parsed = new URL(rawUri);
+    } catch {
+        return null;
+    }
+    if (
+        parsed.protocol !== "skill:" ||
+        parsed.hostname.length === 0 ||
+        parsed.username.length > 0 ||
+        parsed.password.length > 0 ||
+        parsed.port.length > 0 ||
+        parsed.search.length > 0 ||
+        parsed.hash.length > 0
+    ) {
+        return null;
+    }
+    const alias = parsed.hostname.toLowerCase();
+    const trimmed = parsed.pathname.replace(/^\/+|\/+$/gu, "");
+    if (trimmed.length === 0) {
+        return `skill://${alias}/SKILL.md`;
+    }
+    const segments = trimmed.split("/");
+    for (const seg of segments) {
+        if (seg.length === 0 || seg === "." || seg === "..") return null;
+        try {
+            const decoded = decodeURIComponent(seg);
+            if (decoded.length === 0 || decoded === "." || decoded === ".." || decoded.includes("/")) {
+                return null;
+            }
+        } catch {
+            return null;
+        }
+    }
+    return `skill://${alias}/${segments.join("/")}`;
+};
+
+const normalizeWorkspaceUriAttachment = (rawUri: string): string | null => {
+    if (!rawUri.startsWith("workspace:///")) return null;
+    if (/[?#]/u.test(rawUri)) return null;
+    const rel = rawUri.slice("workspace:///".length).replace(/^\/+/u, "");
+    if (rel.length === 0) return null;
+    const segments = rel.split("/");
+    if (segments.some((seg) => seg.length === 0 || seg === "." || seg === "..")) {
+        return null;
+    }
+    return `workspace:///${segments.join("/")}`;
+};
+
+const normalizeRelativeWorkspaceMemberPath = (rawPath: string): string | null => {
+    if (
+        rawPath.length === 0 ||
+        rawPath.startsWith("/") ||
+        rawPath.includes("\\") ||
+        rawPath.includes("://") ||
+        /^[A-Za-z]:/u.test(rawPath) ||
+        /[?#]/u.test(rawPath)
+    ) {
+        return null;
+    }
+    const segments = rawPath.split("/");
+    if (segments.some((seg) => seg.length === 0 || seg === "." || seg === "..")) {
+        return null;
+    }
+    return segments.join("/");
+};
+
+const STRICT_BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u;
+
+const validateAndPrepareAttachments = async (args: {
+    readonly seam: ApplicationPort;
+    readonly workspaceId: number;
+    readonly capabilityScope: SessionCapabilityScope;
+    readonly hasFilesReadAccess: boolean;
+    readonly rawAttachments: unknown;
+}): Promise<
+    | {
+          readonly ok: true;
+          readonly attachments: readonly MessageResource[];
+          readonly openPaths: readonly string[];
+      }
+    | { readonly ok: false; readonly message: string }
+> => {
+    const { seam, workspaceId, capabilityScope, hasFilesReadAccess, rawAttachments } = args;
+    if (rawAttachments === undefined) {
+        return { ok: true, attachments: [], openPaths: [] };
+    }
+    if (!Array.isArray(rawAttachments)) {
+        return { ok: false, message: "Parameter 'attachments' must be an array. (attachment-invalid)" };
+    }
+
+    const canReadFiles = hasFilesReadAccess && sessionAllowsFiles(capabilityScope, "read");
+    const attachments: MessageResource[] = [];
+    const openPaths: string[] = [];
+
+    for (const item of rawAttachments) {
+        if (typeof item === "string") {
+            if (item.startsWith("skill://")) {
+                const skillTarget = normalizeSkillAttachmentTarget(item);
+                if (skillTarget === null) {
+                    return {
+                        ok: false,
+                        message: `Invalid skill:// attachment URI '${item}'. (attachment-invalid)`,
+                    };
+                }
+                const slashIdx = skillTarget.indexOf("/", "skill://".length);
+                const alias = skillTarget.slice("skill://".length, slashIdx);
+                const relPath = skillTarget.slice(slashIdx + 1);
+                if (typeof seam.readSkillFileBytes === "function") {
+                    const bytes = await seam.readSkillFileBytes({ workspaceId, alias, path: relPath });
+                    if (bytes === null) {
+                        return {
+                            ok: false,
+                            message: `Skill attachment '${skillTarget}' was not found in this workspace. (attachment-not-found)`,
+                        };
+                    }
+                } else {
+                    const read = await seam.readEntry({ workspaceId, target: skillTarget });
+                    if (read.entry === null) {
+                        return {
+                            ok: false,
+                            message: formatProblemSummary(read.problem) || `Skill attachment '${skillTarget}' was not found.`,
+                        };
+                    }
+                }
+                openPaths.push(skillTarget);
+                continue;
+            }
+
+            if (item.startsWith("workspace:///")) {
+                const wsTarget = normalizeWorkspaceUriAttachment(item);
+                if (wsTarget === null) {
+                    return {
+                        ok: false,
+                        message: `Invalid workspace:/// attachment URI '${item}'. (attachment-invalid)`,
+                    };
+                }
+                if (!canReadFiles) {
+                    return {
+                        ok: false,
+                        message: `Attachment '${item}' requires 'files:read' capability scope. (insufficient-scope)`,
+                    };
+                }
+                const read = await seam.readEntry({ workspaceId, target: wsTarget });
+                if (read.entry === null) {
+                    const relFallback = wsTarget.slice("workspace:///".length);
+                    if (typeof seam.openWorkspaceFileDownload === "function") {
+                        try {
+                            const dl = await seam.openWorkspaceFileDownload({ workspaceId, path: relFallback });
+                            dl.openStream().destroy();
+                            openPaths.push(relFallback);
+                            continue;
+                        } catch (cause) {
+                            const problem = Problems.fromError(cause);
+                            return {
+                                ok: false,
+                                message:
+                                    (problem !== null ? formatProblemSummary(problem) : "") ||
+                                    formatProblemSummary(read.problem) ||
+                                    `Workspace attachment '${wsTarget}' was not found.`,
+                            };
+                        }
+                    }
+                    return {
+                        ok: false,
+                        message: formatProblemSummary(read.problem) || `Workspace attachment '${wsTarget}' was not found.`,
+                    };
+                }
+                openPaths.push(wsTarget);
+                continue;
+            }
+
+            const relPath = normalizeRelativeWorkspaceMemberPath(item);
+            if (relPath === null) {
+                return {
+                    ok: false,
+                    message: `Attachment '${item}' must be a skill:// URI, workspace:/// URI, or tracked workspace-relative path. (attachment-invalid)`,
+                };
+            }
+            if (!canReadFiles) {
+                return {
+                    ok: false,
+                    message: `Attachment '${item}' requires 'files:read' capability scope. (insufficient-scope)`,
+                };
+            }
+            if (typeof seam.openWorkspaceFileDownload === "function") {
+                try {
+                    const dl = await seam.openWorkspaceFileDownload({ workspaceId, path: relPath });
+                    dl.openStream().destroy();
+                } catch (cause) {
+                    const problem = Problems.fromError(cause);
+                    return {
+                        ok: false,
+                        message:
+                            (problem !== null ? formatProblemSummary(problem) : "") ||
+                            `Tracked workspace file '${relPath}' was not found.`,
+                    };
+                }
+            } else if (typeof seam.readWorkspaceFile === "function") {
+                try {
+                    await seam.readWorkspaceFile({ workspaceId, path: relPath });
+                } catch (cause) {
+                    const problem = Problems.fromError(cause);
+                    return {
+                        ok: false,
+                        message:
+                            (problem !== null ? formatProblemSummary(problem) : "") ||
+                            `Tracked workspace file '${relPath}' was not found.`,
+                    };
+                }
+            } else {
+                const read = await seam.readEntry({ workspaceId, target: `workspace:///${relPath}` });
+                if (read.entry === null) {
+                    return {
+                        ok: false,
+                        message:
+                            formatProblemSummary(read.problem) ||
+                            `Tracked workspace file '${relPath}' was not found.`,
+                    };
+                }
+            }
+            openPaths.push(relPath);
+            continue;
+        }
+
+        if (!isRecord(item) || typeof item.name !== "string" || item.name.trim().length === 0) {
+            return {
+                ok: false,
+                message: "Inline attachment object requires a non-empty 'name'. (attachment-invalid)",
+            };
+        }
+        const hasText = item.text !== undefined;
+        const hasBlob = item.blob !== undefined;
+        if (hasText === hasBlob) {
+            return {
+                ok: false,
+                message: `Inline attachment '${item.name}' must provide exactly one of 'text' or 'blob'. (attachment-invalid)`,
+            };
+        }
+        if (item.mimeType !== undefined && (typeof item.mimeType !== "string" || item.mimeType.trim().length === 0)) {
+            return {
+                ok: false,
+                message: `Inline attachment '${item.name}' has an invalid 'mimeType'. (attachment-invalid)`,
+            };
+        }
+        if (hasText) {
+            if (typeof item.text !== "string") {
+                return {
+                    ok: false,
+                    message: `Inline attachment '${item.name}' 'text' must be a string. (attachment-invalid)`,
+                };
+            }
+            attachments.push({
+                name: item.name.trim(),
+                mediaType: typeof item.mimeType === "string" ? item.mimeType.trim() : "text/plain",
+                bytes: new TextEncoder().encode(item.text),
+            });
+            continue;
+        }
+        if (typeof item.blob !== "string") {
+            return {
+                ok: false,
+                message: `Inline attachment '${item.name}' 'blob' must be a base64 string. (attachment-invalid)`,
+            };
+        }
+        const compactBlob = item.blob.replace(/\s+/gu, "");
+        if (compactBlob.length % 4 !== 0 || !STRICT_BASE64.test(compactBlob)) {
+            return {
+                ok: false,
+                message: `Inline attachment '${item.name}' 'blob' is not valid base64. (attachment-invalid)`,
+            };
+        }
+        attachments.push({
+            name: item.name.trim(),
+            mediaType: typeof item.mimeType === "string" ? item.mimeType.trim() : "application/octet-stream",
+            bytes: new Uint8Array(Buffer.from(compactBlob, "base64")),
+        });
+    }
+
+    return { ok: true, attachments, openPaths };
+};
+
+const extractWaitMessageBody = (row: LogEntryWire | undefined): string => {
+    if (row === undefined) return "";
+    if (isRecord(row.tx)) {
+        if (typeof row.tx.body === "string" && row.tx.body.trim().length > 0) return row.tx.body;
+        if (typeof row.tx.aside === "string" && row.tx.aside.trim().length > 0) return row.tx.aside;
+    }
+    if (isRecord(row.attrs)) {
+        if (typeof row.attrs.body === "string" && row.attrs.body.trim().length > 0) return row.attrs.body;
+        if (typeof row.attrs.aside === "string" && row.attrs.aside.trim().length > 0) return row.attrs.aside;
+    }
+    return "";
+};
+
+const formatLoopTerminalFailure = (loop: ApplicationLoopProjection): string => {
+    const term = loop.terminalResult;
+    if (term !== null && isRecord(term)) {
+        if (isRecord(term.problem)) {
+            const summary = formatProblemSummary(term.problem);
+            if (summary.length > 0) return summary;
+        }
+        if (typeof term.detail === "string" && term.detail.length > 0) {
+            return term.detail;
+        }
+    }
+    return `Session loop ended with status ${loop.status} before answering the message.`;
+};
+
+const buildCompletedCallResult = (args: {
+    readonly sessionName: string;
+    readonly loopId: number;
+    readonly isPinnedSession: boolean;
+    readonly outboundReplies: readonly ApplicationMessage[];
+    readonly logRows: readonly LogEntryWire[];
+    readonly fallbackBody?: string;
+    readonly fallbackRow?: LogEntryWire;
+}): CallToolResult => {
+    const {
+        sessionName,
+        loopId,
+        isPinnedSession,
+        outboundReplies,
+        logRows,
+        fallbackBody = "",
+        fallbackRow,
+    } = args;
+    const bodies: string[] = [];
+    const resourceLinks: Array<{
+        readonly type: "resource_link";
+        readonly uri: string;
+        readonly name: string;
+        readonly mimeType?: string;
+    }> = [];
+
+    for (const reply of outboundReplies) {
+        if (reply.body.length > 0) {
+            bodies.push(reply.body);
+        }
+        for (const [idx, att] of reply.attachments.entries()) {
+            const name = att.name && att.name.trim().length > 0 ? att.name.trim() : `attachment-${idx}`;
+            resourceLinks.push({
+                type: "resource_link",
+                uri: buildMessageAttachmentResourceUri(sessionName, reply.loopId, reply.id, idx, name),
+                name,
+                ...(att.mediaType.length > 0 ? { mimeType: att.mediaType } : {}),
+            });
+        }
+    }
+
+    const combinedBody = bodies.length > 0 ? bodies.join("\n\n") : fallbackBody;
+    const latestReply = outboundReplies.at(-1);
+    const replyRow =
+        latestReply !== undefined
+            ? logRows.find((r) => r.id === latestReply.id)
+            : fallbackRow;
+    const isFailReply = replyRow?.op === "fail";
+    const logCoordinate = logCoordinateOf(replyRow);
+
+    const metaPayload: Record<string, unknown> = {
+        session: sessionName,
+        loop: loopId,
+        ...(logCoordinate !== null ? { logCoordinate } : {}),
+    };
+
+    const content: CallToolResult["content"] = [];
+    if (!isPinnedSession) {
+        const header = `[session: ${sessionName}]`;
+        const text = combinedBody.length > 0 ? `${header}\n\n${combinedBody}` : header;
+        content.push({ type: "text", text });
+    } else if (combinedBody.length > 0 || resourceLinks.length === 0) {
+        content.push({ type: "text", text: combinedBody });
+    }
+    content.push(...resourceLinks);
+
+    return {
+        ...(isFailReply ? { isError: true } : {}),
+        content,
+        structuredContent: metaPayload,
+        _meta: metaPayload,
+    };
+};
+
+export const evaluateDelegationSnapshot = async (
+    seam: ApplicationPort,
+    query: {
+        readonly workspaceId: number;
+        readonly sessionId: number;
+        readonly sessionName: string;
+        readonly isPinnedSession: boolean;
+        readonly initialLoopId: number;
+        readonly keyPath: string;
+        readonly messageAddress: string;
+        readonly createdAtMs: number;
+    },
+): Promise<DelegationSnapshot> => {
+    const {
+        workspaceId,
+        sessionId,
+        sessionName,
+        isPinnedSession,
+        initialLoopId,
+        keyPath,
+        messageAddress,
+        createdAtMs,
+    } = query;
+    const createdAt = new Date(createdAtMs).toISOString();
+
+    const [loops, allMessages, openMessages, inboxMessages] = await Promise.all([
+        seam.listSessionLoops({ workspaceId, sessionId }),
+        seam.readMessages({ workspaceId, sessionId }),
+        seam.readOpenMessages({ workspaceId, sessionId }),
+        seam.readInbox({ workspaceId, sessionId }),
+    ]);
+
+    const inboundMsg = allMessages.find(
+        (msg) => msg.direction === "inbound" && msg.source === messageAddress,
+    );
+    const activeLoopId = inboundMsg?.loopId ?? initialLoopId;
+    const loop = loops.find((item) => item.id === activeLoopId) ?? loops.find((item) => item.id === initialLoopId);
+    if (loop === undefined) {
+        const now = new Date().toISOString();
+        return {
+            state: "cancelled",
+            activeLoopId,
+            statusMessage: "Session loop no longer exists.",
+            createdAt,
+            lastUpdatedAt: now,
+        };
+    }
+
+    const lastUpdatedAt = loop.terminatedAt ?? loop.claimedAt ?? createdAt;
+    const matchesMessageRef = (repliedTo: readonly string[]): boolean =>
+        repliedTo.includes(keyPath) || (messageAddress.length > 0 && repliedTo.includes(messageAddress));
+    const outboundReplies = allMessages.filter(
+        (msg) =>
+            msg.direction === "outbound" &&
+            (msg.loopId === loop.id || msg.loopId === initialLoopId) &&
+            matchesMessageRef(msg.repliedTo),
+    );
+
+    const matchesQueueItem = (item: {
+        readonly loopId: number;
+        readonly path: string;
+        readonly source: string | null;
+    }): boolean =>
+        (item.loopId === loop.id || item.loopId === initialLoopId) &&
+        (item.path === keyPath ||
+            item.path === messageAddress ||
+            (messageAddress.length > 0 && item.source === messageAddress));
+
+    const isUnpublished = inboxMessages.some(matchesQueueItem);
+    const isStillOpen = openMessages.some(matchesQueueItem);
+    const hasOtherPeerMessage =
+        inboxMessages.some((item) => item.loopId === loop.id && !matchesQueueItem(item)) ||
+        openMessages.some((item) => item.loopId === loop.id && !matchesQueueItem(item));
+
+    if (
+        loop.terminatedAt === null &&
+        outboundReplies.length > 0 &&
+        !isUnpublished &&
+        !isStillOpen &&
+        hasOtherPeerMessage
+    ) {
+        const logRows = await seam.readLog({ workspaceId, sessionId, loopId: loop.id });
+        const latestReply = outboundReplies.at(-1);
+        const latestRow = latestReply !== undefined ? logRows.find((r) => r.id === latestReply.id) : undefined;
+        if (latestRow?.op === "done" || latestRow?.op === "fail") {
+            return {
+                state: "completed",
+                activeLoopId: loop.id,
+                result: buildCompletedCallResult({
+                    sessionName,
+                    loopId: loop.id,
+                    isPinnedSession,
+                    outboundReplies,
+                    logRows,
+                }),
+                createdAt,
+                lastUpdatedAt,
+            };
+        }
+    }
+
+    if (loop.terminatedAt !== null) {
+        const logRows = await seam.readLog({ workspaceId, sessionId, loopId: loop.id });
+        const latestReply = outboundReplies.at(-1);
+        const latestRow = latestReply !== undefined ? logRows.find((r) => r.id === latestReply.id) : undefined;
+        if (
+            loop.status === 499 &&
+            (outboundReplies.length === 0 || (latestRow?.op !== "done" && latestRow?.op !== "fail"))
+        ) {
+            return {
+                state: "cancelled",
+                activeLoopId: loop.id,
+                statusMessage:
+                    (isRecord(loop.terminalResult) && typeof loop.terminalResult.detail === "string"
+                        ? loop.terminalResult.detail
+                        : undefined) ?? "Session loop was cancelled.",
+                createdAt,
+                lastUpdatedAt,
+            };
+        }
+        if (outboundReplies.length > 0) {
+            return {
+                state: "completed",
+                activeLoopId: loop.id,
+                result: buildCompletedCallResult({
+                    sessionName,
+                    loopId: loop.id,
+                    isPinnedSession,
+                    outboundReplies,
+                    logRows,
+                }),
+                createdAt,
+                lastUpdatedAt,
+            };
+        }
+        if (loop.status >= 400) {
+            const metaPayload: Record<string, unknown> = {
+                session: sessionName,
+                loop: loop.id,
+            };
+            const failureText = formatLoopTerminalFailure(loop);
+            return {
+                state: "completed",
+                activeLoopId: loop.id,
+                result: toolError(
+                    isPinnedSession ? failureText : `[session: ${sessionName}]\n\n${failureText}`,
+                    metaPayload,
+                ),
+                createdAt,
+                lastUpdatedAt,
+            };
+        }
+        return {
+            state: "completed",
+            activeLoopId: loop.id,
+            result: buildCompletedCallResult({
+                sessionName,
+                loopId: loop.id,
+                isPinnedSession,
+                outboundReplies: [],
+                logRows,
+            }),
+            createdAt,
+            lastUpdatedAt,
+        };
+    }
+
+    // Check if the loop has parked completely idle (`status === 202`) waiting for external follow-up input.
+    if (loop.status === 202 && !isUnpublished && loop.waitUntil === null) {
+        const [streams, allSessions, proposals, interactions] = await Promise.all([
+            seam.readStreams({ workspaceId, sessionId }),
+            seam.listSessions(workspaceId, { archived: false }),
+            seam.pendingProposals(workspaceId),
+            seam.pendingClientInteractions(workspaceId),
+        ]);
+        const hasActiveStream = streams.some(
+            (s) => s.channels.length === 0 || s.channels.some((ch) => ch.state === "active"),
+        );
+        const hasActiveChildSession = allSessions.some(
+            (s) =>
+                s.parentSessionId === sessionId &&
+                s.origin === "model" &&
+                isActiveLoopLifecycle(s.lifecycle) &&
+                s.lifecycle !== "parked",
+        );
+        const hasPendingGate =
+            proposals.some((p) => p.sessionId === sessionId) ||
+            interactions.some((i) => i.sessionId === sessionId);
+
+        if (!hasActiveStream && !hasActiveChildSession && !hasPendingGate) {
+            const logRows = await seam.readLog({ workspaceId, sessionId, loopId: loop.id });
+            const latestWaitRow = [...logRows]
+                .toReversed()
+                .find((r) => r.origin === "model" && r.op === "wait");
+            return {
+                state: "completed",
+                activeLoopId: loop.id,
+                result: buildCompletedCallResult({
+                    sessionName,
+                    loopId: loop.id,
+                    isPinnedSession,
+                    outboundReplies,
+                    logRows,
+                    fallbackBody: extractWaitMessageBody(latestWaitRow),
+                    fallbackRow: latestWaitRow,
+                }),
+                createdAt,
+                lastUpdatedAt,
+            };
+        }
+    }
+
+    return {
+        state: "working",
+        activeLoopId: loop.id,
+        activeLoop: loop,
+        createdAt,
+        lastUpdatedAt,
+    };
+};
+
+interface DelegationWaiter {
+    readonly workspaceId: number;
+    readonly sessionId: number;
+    readonly wake: () => void;
+    readonly onPacket?: (packetCount: number) => void;
+}
+
+export class DelegationCoordinator {
+    readonly #waiters = new Set<DelegationWaiter>();
+    readonly #detachedTasks = new Map<string, { readonly cancelledAt: string; readonly message: string }>();
+
+    notifyActivity(workspaceId: number, sessionId: number | null): void {
         for (const waiter of [...this.#waiters]) {
-            if (waiter.workspaceId === workspaceId && waiter.sessionId === sessionId && waiter.target === target) {
-                this.#waiters.delete(waiter);
-                waiter.resolve(result);
+            if (waiter.workspaceId !== workspaceId) continue;
+            if (sessionId !== null && waiter.sessionId !== sessionId) continue;
+            waiter.wake();
+        }
+    }
+
+    notifyLoopPacket(workspaceId: number, sessionId: number, packetCount: number): void {
+        for (const waiter of [...this.#waiters]) {
+            if (waiter.workspaceId === workspaceId && waiter.sessionId === sessionId) {
+                waiter.onPacket?.(packetCount);
             }
         }
+    }
+
+    markDetachedTask(taskId: string, message: string): { readonly cancelledAt: string; readonly message: string } {
+        const existing = this.#detachedTasks.get(taskId);
+        if (existing !== undefined) return existing;
+        const entry = { cancelledAt: new Date().toISOString(), message };
+        this.#detachedTasks.set(taskId, entry);
+        while (this.#detachedTasks.size > 512) {
+            const oldest = this.#detachedTasks.keys().next().value;
+            if (oldest === undefined) break;
+            this.#detachedTasks.delete(oldest);
+        }
+        return entry;
+    }
+
+    readDetachedTask(taskId: string): { readonly cancelledAt: string; readonly message: string } | undefined {
+        return this.#detachedTasks.get(taskId);
     }
 
     abortAll(): void {
         for (const waiter of [...this.#waiters]) {
-            this.#waiters.delete(waiter);
-            waiter.resolve(null);
+            waiter.wake();
         }
-        this.#recentConcluded.clear();
+        this.#waiters.clear();
+        this.#detachedTasks.clear();
     }
 
     async wait(
         seam: ApplicationPort,
-        workspaceId: number,
-        sessionId: number,
-        streamTarget: string,
-        signal?: AbortSignal,
-    ): Promise<Readonly<Record<string, unknown>> | null> {
-        const key = `${workspaceId}:${sessionId}:${streamTarget}`;
-        if (this.#recentConcluded.has(key)) {
-            const cached = this.#recentConcluded.get(key) ?? null;
-            this.#recentConcluded.delete(key);
-            return cached;
-        }
+        handle: ActiveDelegationHandle,
+        options: {
+            readonly signal?: AbortSignal;
+            readonly pollIntervalMs: number;
+            readonly onPacket?: (packetCount: number) => void;
+        },
+    ): Promise<CallToolResult> {
+        const { signal, pollIntervalMs, onPacket } = options;
+        const metaPayload: Record<string, unknown> = {
+            session: handle.sessionName,
+            loop: handle.loopId,
+        };
 
-        const openStreams = await seam.readStreams({ workspaceId, sessionId });
-        const stillOpen = openStreams.some(
-            (s) =>
-                s.target === streamTarget &&
-                (s.channels.length === 0 || s.channels.some((ch) => ch.state === "active")),
-        );
-        if (!stillOpen) {
-            const cached = this.#recentConcluded.get(key) ?? null;
-            this.#recentConcluded.delete(key);
-            return cached;
-        }
-
-        return new Promise<Readonly<Record<string, unknown>> | null>((resolve) => {
-            const waiter: StreamConcludedWaiter = {
-                workspaceId,
-                sessionId,
-                target: streamTarget,
-                resolve: (res) => {
-                    signal?.removeEventListener("abort", onAbort);
-                    this.#recentConcluded.delete(key);
-                    resolve(res);
-                },
-            };
-            const onAbort = (): void => {
-                this.#waiters.delete(waiter);
-                resolve({ status: 499 });
-            };
-            this.#waiters.add(waiter);
-            signal?.addEventListener("abort", onAbort, { once: true });
-            if (this.#recentConcluded.has(key)) {
-                this.#waiters.delete(waiter);
-                signal?.removeEventListener("abort", onAbort);
-                const cached = this.#recentConcluded.get(key) ?? null;
-                this.#recentConcluded.delete(key);
-                resolve(cached);
+        const cancelIfAuthorized = (): void => {
+            if (handle.isFullWorkspaceAuthority || handle.callerOwnsLoop) {
+                void seam
+                    .cancelSession({
+                        workspaceId: handle.workspaceId,
+                        sessionId: handle.sessionId,
+                        reason: "mcp_client_cancelled",
+                    })
+                    .catch(() => undefined);
             }
-        });
+        };
+
+        if (signal?.aborted === true) {
+            cancelIfAuthorized();
+            return toolError(
+                handle.isPinnedSession
+                    ? "The /mcp send request was cancelled."
+                    : `[session: ${handle.sessionName}]\n\nThe /mcp send request was cancelled.`,
+                metaPayload,
+            );
+        }
+
+        let dirty = false;
+        let wakeSleep: (() => void) | null = null;
+        const waiter: DelegationWaiter = {
+            workspaceId: handle.workspaceId,
+            sessionId: handle.sessionId,
+            wake: () => {
+                dirty = true;
+                wakeSleep?.();
+            },
+            onPacket,
+        };
+        this.#waiters.add(waiter);
+
+        try {
+            while (true) {
+                dirty = false;
+                const snap = await evaluateDelegationSnapshot(seam, {
+                    workspaceId: handle.workspaceId,
+                    sessionId: handle.sessionId,
+                    sessionName: handle.sessionName,
+                    isPinnedSession: handle.isPinnedSession,
+                    initialLoopId: handle.loopId,
+                    keyPath: handle.keyPath,
+                    messageAddress: handle.messageAddress,
+                    createdAtMs: handle.createdAtMs,
+                });
+                if (snap.state === "completed") {
+                    return snap.result;
+                }
+                if (snap.state === "cancelled") {
+                    return toolError(
+                        handle.isPinnedSession
+                            ? snap.statusMessage
+                            : `[session: ${handle.sessionName}]\n\n${snap.statusMessage}`,
+                        { session: handle.sessionName, loop: snap.activeLoopId },
+                    );
+                }
+                if (dirty) {
+                    continue;
+                }
+
+                const waitOutcome = await new Promise<"wake" | "aborted">((resolve) => {
+                    let settled = false;
+                    let timer: ReturnType<typeof setTimeout> | null = null;
+                    const finish = (outcome: "wake" | "aborted"): void => {
+                        if (settled) return;
+                        settled = true;
+                        wakeSleep = null;
+                        if (timer !== null) {
+                            clearTimeout(timer);
+                            timer = null;
+                        }
+                        signal?.removeEventListener("abort", onAbort);
+                        resolve(outcome);
+                    };
+                    wakeSleep = () => finish("wake");
+                    const onAbort = (): void => {
+                        cancelIfAuthorized();
+                        finish("aborted");
+                    };
+                    signal?.addEventListener("abort", onAbort, { once: true });
+                    if (signal?.aborted === true) {
+                        onAbort();
+                        return;
+                    }
+                    if (dirty) {
+                        finish("wake");
+                        return;
+                    }
+                    timer = setTimeout(() => finish("wake"), Math.max(25, pollIntervalMs));
+                    timer.unref?.();
+                });
+
+                if (waitOutcome === "aborted") {
+                    return toolError(
+                        handle.isPinnedSession
+                            ? "The /mcp send request was cancelled."
+                            : `[session: ${handle.sessionName}]\n\nThe /mcp send request was cancelled.`,
+                        metaPayload,
+                    );
+                }
+            }
+        } finally {
+            this.#waiters.delete(waiter);
+        }
     }
 }
 
-const isHostPathTarget = (target: ParsedPath | null): boolean => {
-    if (target === null) return false;
-    if (target.kind !== "url") return true;
-    return (
-        target.scheme === null ||
-        target.scheme === "file" ||
-        target.scheme === "ws" ||
-        target.scheme === "wss"
-    );
-};
-
-const isReadOnlyFunctionalityBody = (rawBody: string | null): boolean => {
-    const trimmed = (rawBody ?? "").trim();
-    if (trimmed.length === 0 || trimmed === "{}") return true;
-    let parsed: unknown;
-    try {
-        parsed = JSON.parse(trimmed);
-    } catch {
-        return false;
-    }
-    if (!isRecord(parsed)) return false;
-    if (typeof parsed.action === "string") {
-        return parsed.action === "list" || parsed.action === "discover";
-    }
-    const keys = Object.keys(parsed);
-    if (keys.length === 0) return true;
-    return keys.length === 1 && keys[0] === "discover" && typeof parsed.discover === "string";
-};
-
-const isHostEffectInvocation = (statement: PlurnkStatement, readOnlyHint?: boolean): boolean => {
-    if (readOnlyHint === true) return false;
-    if (isExecution(statement)) {
-        if (statement.runtime === "plurnk") {
-            const familyTarget = statement.target?.raw ?? "";
-            if (familyTarget === "question") return false;
-            return !isReadOnlyFunctionalityBody(statement.body);
-        }
-        return true;
-    }
-    switch (statement.op) {
-        case "edit":
-            return isHostPathTarget(statement.target);
-        case "copy":
-            return isHostPathTarget(statement.destination.target);
-        case "move":
-            return isHostPathTarget(statement.source.target) || isHostPathTarget(statement.destination.target);
-        case "kill":
-            return isHostPathTarget(statement.target);
-        case "send":
-            return (
-                statement.target !== null &&
-                statement.target.kind === "url" &&
-                (statement.target.scheme === "http" ||
-                    statement.target.scheme === "https" ||
-                    statement.target.scheme === "ws" ||
-                    statement.target.scheme === "wss")
-            );
-        default:
-            return false;
-    }
-};
-
-const formatFailure = (result: Readonly<Record<string, unknown>>): string => {
-    const problem = isRecord(result.problem) ? result.problem : null;
-    if (problem !== null) {
-        const formatted = formatProblemSummary(problem);
-        if (formatted.length > 0) return formatted;
-    }
-    const detail =
-        typeof result.detail === "string"
-            ? result.detail
-            : typeof result.message === "string"
-              ? result.message
-              : typeof result.content === "string"
-                ? result.content
-                : JSON.stringify(result);
-    return detail;
-};
-
-const formatSuccess = (result: Readonly<Record<string, unknown>>): string => {
-    if (typeof result.content === "string") return result.content;
-    if (typeof result.body === "string") return result.body;
-    if (result.results !== undefined) return JSON.stringify(result.results, null, 2);
-    if (typeof result.detail === "string") return result.detail;
-    return JSON.stringify(result, null, 2);
-};
-
-const formatExecutionOutcome = async (args: {
+export const prepareMcpSend = async (args: {
     readonly seam: ApplicationPort;
-    readonly streamTracker: StreamCompletionTracker;
-    readonly workspaceId: number;
-    readonly capturedLoop: { readonly sessionId: number; readonly loopId: number };
-    readonly runtime: string;
-    readonly result: Readonly<Record<string, unknown>>;
-    readonly signal?: AbortSignal;
-}): Promise<McpToolCallOutcome> => {
-    const { seam, streamTracker, workspaceId, capturedLoop, runtime, result, signal } = args;
-    const rows = await seam.readLog({
-        workspaceId,
-        sessionId: capturedLoop.sessionId,
-        loopId: capturedLoop.loopId,
-        limit: 1,
-    });
-    const row = rows[0];
-    const logCoordinate = logCoordinateOf(row);
-    const meta = logCoordinate !== null ? { _meta: { logCoordinate } } : {};
-    const attrs: Record<string, unknown> = {
-        ...(isRecord(result.attrs) ? result.attrs : {}),
-        ...(row !== undefined && isRecord(row.attrs) ? row.attrs : {}),
-    };
-    const pathname = typeof attrs.pathname === "string" ? attrs.pathname : null;
-    const streamTarget =
-        typeof attrs.stream === "string"
-            ? attrs.stream
-            : pathname !== null
-              ? `${runtime}://${pathname}`
-              : null;
-    if (streamTarget === null) {
-        return {
-            ...meta,
-            content: [{ type: "text", text: formatSuccess(result) }],
-        };
-    }
-
-    const concludedResult = await streamTracker.wait(
-        seam,
-        workspaceId,
-        capturedLoop.sessionId,
-        streamTarget,
-        signal,
-    );
-    const entryRead = await seam.readEntry({
-        workspaceId,
-        sessionId: capturedLoop.sessionId,
-        target: streamTarget,
-    });
-    const channels = entryRead.entry?.channels ?? {};
-    const resultChannel = channels.results ?? channels.result;
-    if (resultChannel !== undefined) {
-        const isError =
-            (concludedResult !== null &&
-                typeof concludedResult.status === "number" &&
-                concludedResult.status >= 400) ||
-            resultChannel.state === "errored";
-        return {
-            ...(isError ? { isError: true } : {}),
-            ...meta,
-            content: [
-                {
-                    type: "text",
-                    text:
-                        resultChannel.content.length > 0
-                            ? resultChannel.content
-                            : JSON.stringify(concludedResult ?? result),
-                },
-            ],
-        };
-    }
-
-    const parts: string[] = [];
-    for (const [, ch] of Object.entries(channels)) {
-        if (ch.content.length > 0) {
-            parts.push(ch.content);
-        }
-    }
-    const concludedStatus =
-        concludedResult !== null && typeof concludedResult.status === "number"
-            ? concludedResult.status
-            : typeof result.status === "number"
-              ? result.status
-              : 200;
-    const hasChannelError = Object.values(channels).some((ch) => ch.state === "errored");
-    const isError = concludedStatus >= 400 || hasChannelError;
-    if (isError && concludedResult !== null && isRecord(concludedResult.problem)) {
-        const detail = typeof concludedResult.problem.detail === "string" ? concludedResult.problem.detail : "";
-        if (detail.length > 0 && !parts.some((p) => p.includes(detail))) {
-            parts.push(detail);
-        }
-    }
-    const text =
-        parts.length > 0
-            ? parts.join(parts.every((p) => p.endsWith("\n")) ? "" : "\n")
-            : JSON.stringify(concludedResult ?? { status: concludedStatus });
-    return {
-        ...(isError ? { isError: true } : {}),
-        ...meta,
-        content: [{ type: "text", text }],
-    };
-};
-
-export const executeMcpToolCall = async (args: {
-    readonly seam: ApplicationPort;
-    readonly streamTracker: StreamCompletionTracker;
     readonly requestContext: AsyncLocalStorage<McpRequestContext>;
     readonly target: McpRouteTarget;
     readonly fallbackClaims: McpCallerClaims;
     readonly toolName: string;
     readonly rawArgs: unknown;
-    readonly readOnlyHint?: boolean;
-    readonly signal?: AbortSignal;
-}): Promise<McpToolCallOutcome> => {
-    const { seam, streamTracker, requestContext, target, fallbackClaims, toolName, rawArgs, readOnlyHint, signal } = args;
-    const { workspaceId, sessionId, isModelSession } = target;
+    readonly onTargetMaterialized?: (next: McpRouteTarget) => void;
+}): Promise<PreparedMcpSend> => {
+    const {
+        seam,
+        requestContext,
+        target,
+        fallbackClaims,
+        toolName,
+        rawArgs,
+        onTargetMaterialized,
+    } = args;
+
+    if (!target.hasSessionAccess) {
+        return {
+            kind: "error",
+            result: toolError("Tool 'send' requires session capability scope. (insufficient-scope)"),
+        };
+    }
+    if (toolName !== "send") {
+        return {
+            kind: "error",
+            result: toolError(`Unknown /mcp tool '${toolName}'. Only 'send' is exposed.`),
+        };
+    }
+    if (!isRecord(rawArgs) || typeof rawArgs.text !== "string") {
+        return {
+            kind: "error",
+            result: toolError("Tool 'send' requires a string 'text' argument. (parameters-invalid)"),
+        };
+    }
+
     const reqStore = requestContext.getStore();
     const verifiedSubject = reqStore?.subject ?? fallbackClaims.subject;
     const verifiedHandle = reqStore?.handle ?? fallbackClaims.handle;
@@ -334,212 +1005,414 @@ export const executeMcpToolCall = async (args: {
     const canDelegateActor = (reqStore?.canDelegateActor ?? fallbackClaims.canDelegateActor) === true;
     const capabilityScope =
         reqStore?.capabilityScope ?? fallbackClaims.capabilityScope ?? target.capabilityScope;
-    if (!isPlurnkToolPermitted(toolName, capabilityScope)) {
+
+    if (rawArgs.reply !== undefined && typeof rawArgs.reply !== "boolean") {
         return {
-            isError: true,
-            content: [
-                {
-                    type: "text",
-                    text: `Tool '${toolName}' is outside this session's capability scope. (insufficient-scope)`,
-                },
-            ],
+            kind: "error",
+            result: toolError("Parameter 'reply' must be a boolean. (parameters-invalid)"),
         };
     }
-    const normalizedArgs = isRecord(rawArgs) ? rawArgs : {};
-    const executors = seam.executorTags(workspaceId);
-    const parsed = PlurnkParser.lowerToolCall("plurnk", toolName, normalizedArgs, { executors });
-    const parseErrors = parsed.items.filter(
-        (item): item is Extract<typeof item, { kind: "error" }> =>
-            item.kind === "error" && item.error.severity === "error",
-    );
-    const statements = parsed.items
-        .filter((item): item is Extract<typeof item, { kind: "statement" }> => item.kind === "statement")
-        .map((item) => item.statement);
-    if (parseErrors.length > 0 || statements.length === 0) {
-        const message = parseErrors[0]?.error.message ?? PlurnkParser.NO_VALID_EXPRESSION;
+    const wantReply = rawArgs.reply !== false;
+
+    if (target.isPinnedSession && rawArgs.session !== undefined) {
         return {
-            isError: true,
-            content: [{ type: "text", text: message }],
+            kind: "error",
+            result: toolError(
+                "Parameter 'session' is forbidden on a session-pinned /mcp/<workspace>/<session> route. (session-pinned)",
+            ),
         };
+    }
+    let requestedSessionName: string | undefined;
+    if (!target.isPinnedSession && rawArgs.session !== undefined) {
+        if (typeof rawArgs.session !== "string") {
+            return {
+                kind: "error",
+                result: toolError("Parameter 'session' must be a string. (session-name-invalid)"),
+            };
+        }
+        if (rawArgs.session === "_plurnk") {
+            return {
+                kind: "error",
+                result: toolError(
+                    "Session '_plurnk' is reserved for internal daemon operations. (session-reserved)",
+                ),
+            };
+        }
+        if (!SESSION_NAME.test(rawArgs.session)) {
+            return {
+                kind: "error",
+                result: toolError(
+                    `Session name '${rawArgs.session}' must match ${SESSION_NAME.source.slice(1, -1)}. (session-name-invalid)`,
+                ),
+            };
+        }
+        requestedSessionName = rawArgs.session;
     }
 
-    let statement: PlurnkStatement = statements[0];
-    if (statement.op === "send" && statement.actor !== undefined && statement.actor !== null) {
-        const parsedActor = parseExteriorActor(statement.actor, "mcp");
-        if (parsedActor === null) {
-            const formatted = formatExteriorActorInput(statement.actor);
+    const authActive = seam.credentials.face() !== null;
+    const allowDelegatedActor = authActive && canDelegateActor;
+    let principalSegment = "owner";
+    let actorProfile: ExteriorActorProfile | undefined;
+
+    if (rawArgs.actor !== undefined) {
+        if (!allowDelegatedActor) {
             return {
-                isError: true,
-                content: [{ type: "text", text: `Invalid exterior actor '${formatted}'. (actor-invalid)` }],
+                kind: "error",
+                result: toolError(
+                    "Parameter 'actor' requires authenticated actor-delegation authority. (actor-not-authorized)",
+                ),
             };
         }
-        const subjectMatches = verifiedSubject !== null && actorsMatch(statement.actor, verifiedSubject);
-        const delegatedAllowed = canDelegateActor && !isDefaultExteriorActor(parsedActor.id);
-        if (seam.credentials.face() !== null && !subjectMatches && !delegatedAllowed) {
+        const parsedActor = parseExteriorActor(rawArgs.actor, "mcp");
+        if (parsedActor === null || isDefaultExteriorActor(parsedActor.id)) {
+            const formatted = formatExteriorActorInput(rawArgs.actor);
             return {
-                isError: true,
-                content: [
-                    {
-                        type: "text",
-                        text: `Actor '${parsedActor.id}' does not match authenticated subject '${verifiedSubject ?? ""}'. (actor-not-authorized)`,
-                    },
-                ],
+                kind: "error",
+                result: toolError(`Invalid exterior actor '${formatted}'. (actor-invalid)`),
             };
         }
-        if (
-            typeof statement.actor === "string" &&
-            subjectMatches &&
-            !isDefaultExteriorActor(parsedActor.id) &&
-            (verifiedHandle !== undefined || verifiedName !== undefined)
-        ) {
-            statement = {
-                ...statement,
-                actor: {
-                    id: parsedActor.id,
-                    handle: verifiedHandle ?? parsedActor.handle,
-                    ...(verifiedName !== undefined ? { name: verifiedName } : {}),
-                },
-            };
-        }
-    } else if (
-        statement.op === "send" &&
-        (statement.actor === undefined || statement.actor === null) &&
-        statement.target?.kind === "url" &&
-        statement.target.scheme === "session" &&
-        (statement.target.pathname === null || statement.target.pathname === "" || statement.target.pathname === "/") &&
-        verifiedSubject !== null &&
-        (verifiedHandle !== undefined || verifiedName !== undefined)
-    ) {
+        principalSegment = parsedActor.id;
+        actorProfile = {
+            id: parsedActor.id,
+            handle: parsedActor.handle,
+            ...(parsedActor.name !== undefined ? { name: parsedActor.name } : {}),
+        };
+    } else if (verifiedSubject !== null && verifiedSubject.trim().length > 0) {
         const parsedSub = parseExteriorActor(verifiedSubject, "mcp");
-        if (parsedSub !== null && !isDefaultExteriorActor(parsedSub.id)) {
-            statement = {
-                ...statement,
-                actor: {
-                    id: parsedSub.id,
-                    handle: verifiedHandle ?? parsedSub.handle,
-                    ...(verifiedName !== undefined ? { name: verifiedName } : {}),
-                },
+        const fallbackId = verifiedSubject.replace(/^mcp:\/\//u, "").trim();
+        principalSegment = parsedSub?.id ?? (fallbackId.length > 0 ? fallbackId : "owner");
+        if (!isDefaultExteriorActor(principalSegment)) {
+            actorProfile = {
+                id: principalSegment,
+                handle:
+                    verifiedHandle ??
+                    parsedSub?.handle ??
+                    sanitizeActorHandle(principalSegment) ??
+                    "actor",
+                ...(verifiedName !== undefined ? { name: verifiedName } : {}),
             };
         }
     }
 
-    const callerActor =
-        typeof verifiedSubject === "string" && verifiedSubject.trim().length > 0
-            ? (parseExteriorActor(verifiedSubject, "mcp")?.uri ?? `mcp://${encodeURIComponent(verifiedSubject.trim())}`)
-            : MCP_OWNER_ACTOR;
-    if (
-        isHostEffectInvocation(statement, readOnlyHint) &&
-        typeof seam.readWorkspaceProposalPolicy === "function"
-    ) {
-        const { effective } = await seam.readWorkspaceProposalPolicy({ workspaceId });
-        if (effective === "reject") {
-            return {
-                isError: true,
-                content: [
-                    {
-                        type: "text",
-                        text:
-                            `Workspace proposal policy 'reject' forbids host-effecting tool '${toolName}' over /mcp.\n` +
-                            "Recovery: Set the workspace proposal policy to 'accept' before invoking host-effecting tools over /mcp.",
-                    },
-                ],
-            };
-        }
-        if (effective === "review") {
-            return {
-                isError: true,
-                content: [
-                    {
-                        type: "text",
-                        text:
-                            `Workspace proposal policy 'review' requires interactive approval, and /mcp has no approval channel for host-effecting tool '${toolName}'.\n` +
-                            "Recovery: Approve host-effecting work interactively over /acp or set the workspace proposal policy to 'accept'.",
-                    },
-                ],
-            };
-        }
-    }
-
-    let capturedLoop: { readonly sessionId: number; readonly loopId: number } | null = null;
-    const readCapturedLoop = (): { readonly sessionId: number; readonly loopId: number } | null => capturedLoop;
-    const onAbort = (): void => {
-        if (capturedLoop !== null) {
-            void seam
-                .cancelLoop({
-                    workspaceId,
-                    loopId: capturedLoop.loopId,
-                    reason: "mcp_client_cancelled",
-                })
-                .catch(() => undefined);
-        }
-    };
-    signal?.addEventListener("abort", onAbort, { once: true });
     try {
-        const results = await seam.dispatchClientAction({
-            workspaceId,
-            actor: callerActor,
-            ...(isModelSession ? { contextSessionId: sessionId } : {}),
-            ...(capabilityScope !== undefined && capabilityScope !== null ? { capabilityScope } : {}),
-            statements: [statement],
-            onLoop: (loop) => {
-                capturedLoop = loop;
-                if (signal?.aborted === true) {
-                    onAbort();
+        let workspaceId = target.workspaceId;
+        let workspaceName = target.workspaceName;
+        if (workspaceId === null) {
+            const pendingName = target.pendingWorkspaceName ?? target.workspaceName;
+            if (!target.hasGlobalCreateAuthority) {
+                return {
+                    kind: "error",
+                    result: toolError(
+                        `Creating workspace '${pendingName}' requires global 'acp' capability scope. (insufficient-scope)`,
+                    ),
+                };
+            }
+            try {
+                const attached = await seam.attachWorkspace({ name: pendingName });
+                workspaceId = attached.workspaceId;
+                workspaceName = attached.workspaceName;
+            } catch (cause) {
+                const problem = Problems.fromError(cause);
+                if (problem !== null && problem.status === 404) {
+                    const created = await seam.createWorkspace({
+                        name: pendingName,
+                        projectRoot: null,
+                    });
+                    workspaceId = created.workspaceId;
+                    workspaceName = created.workspaceName;
+                } else {
+                    throw cause;
                 }
-            },
-        });
-        const result = results[0] ?? { status: 500, detail: "No operation result returned." };
-        if (result.status >= 400) {
-            return {
-                isError: true,
-                content: [{ type: "text", text: formatFailure(result) }],
-            };
+            }
+            await seam.activateWorkspace({ workspaceId });
         }
 
-        const activeLoop = readCapturedLoop();
-        if (isExecution(statement) && activeLoop !== null) {
-            return await formatExecutionOutcome({
-                seam,
-                streamTracker,
+        const preparedAttachments = await validateAndPrepareAttachments({
+            seam,
+            workspaceId,
+            capabilityScope,
+            hasFilesReadAccess: target.hasFilesReadAccess,
+            rawAttachments: rawArgs.attachments,
+        });
+        if (!preparedAttachments.ok) {
+            return { kind: "error", result: toolError(preparedAttachments.message) };
+        }
+        const { attachments, openPaths } = preparedAttachments;
+        const rawText = rawArgs.text;
+        if (rawText.trim().length === 0 && attachments.length === 0 && openPaths.length === 0) {
+            return {
+                kind: "error",
+                result: toolError("Tool 'send' requires non-empty 'text' or at least one attachment. (message-empty)"),
+            };
+        }
+        const promptText =
+            rawText.trim().length > 0
+                ? rawText
+                : openPaths.length > 0
+                  ? openPaths.map((p) => `<${p}>`).join("\n")
+                  : "";
+
+        let sessionId: number;
+        let sessionName: string;
+        if (target.isPinnedSession) {
+            if (target.sessionId !== null) {
+                const existing = await seam.readSession({
+                    workspaceId,
+                    identity: { id: target.sessionId },
+                });
+                if (existing === null) {
+                    return {
+                        kind: "error",
+                        result: toolError(
+                            `Pinned session ${target.sessionId} no longer exists in workspace ${workspaceId}. (session-not-found)`,
+                        ),
+                    };
+                }
+                if (!isSessionCapabilitySubset(existing.capabilityScope ?? null, capabilityScope)) {
+                    return {
+                        kind: "error",
+                        result: toolError(
+                            `Session '${existing.name}' holds capabilities outside the bearer token's capability scope. (insufficient-scope)`,
+                        ),
+                    };
+                }
+                sessionId = existing.id;
+                sessionName = existing.name;
+            } else {
+                const pinnedName = target.pinnedSessionName ?? "user";
+                const existing = await seam.readSession({
+                    workspaceId,
+                    identity: { name: pinnedName },
+                });
+                if (existing !== null) {
+                    if (existing.origin !== "model") {
+                        return {
+                            kind: "error",
+                            result: toolError(
+                                `Session '${existing.name}' is reserved for internal daemon operations. (session-reserved)`,
+                            ),
+                        };
+                    }
+                    if (!isSessionCapabilitySubset(existing.capabilityScope ?? null, capabilityScope)) {
+                        return {
+                            kind: "error",
+                            result: toolError(
+                                `Session '${existing.name}' holds capabilities outside the bearer token's capability scope. (insufficient-scope)`,
+                            ),
+                        };
+                    }
+                    sessionId = existing.id;
+                    sessionName = existing.name;
+                } else {
+                    const created = await seam.createSession({
+                        workspaceId,
+                        name: pinnedName,
+                        ...(capabilityScope === null ? {} : { capabilityScope }),
+                    });
+                    sessionId = created.sessionId;
+                    sessionName = created.sessionName;
+                }
+            }
+        } else if (requestedSessionName !== undefined) {
+            const existing = await seam.readSession({
                 workspaceId,
-                capturedLoop: activeLoop,
-                runtime: statement.runtime,
-                result,
-                signal,
+                identity: { name: requestedSessionName },
+            });
+            if (existing !== null) {
+                if (existing.origin !== "model") {
+                    return {
+                        kind: "error",
+                        result: toolError(
+                            `Session '${existing.name}' is reserved for internal daemon operations. (session-reserved)`,
+                        ),
+                    };
+                }
+                if (!isSessionCapabilitySubset(existing.capabilityScope ?? null, capabilityScope)) {
+                    return {
+                        kind: "error",
+                        result: toolError(
+                            `Session '${existing.name}' holds capabilities outside the bearer token's capability scope. (insufficient-scope)`,
+                        ),
+                    };
+                }
+                sessionId = existing.id;
+                sessionName = existing.name;
+            } else {
+                const created = await seam.createSession({
+                    workspaceId,
+                    name: requestedSessionName,
+                    ...(capabilityScope === null ? {} : { capabilityScope }),
+                });
+                sessionId = created.sessionId;
+                sessionName = created.sessionName;
+            }
+        } else {
+            const created = await seam.createSession({
+                workspaceId,
+                ...(capabilityScope === null ? {} : { capabilityScope }),
+            });
+            sessionId = created.sessionId;
+            sessionName = created.sessionName;
+        }
+
+        if (
+            onTargetMaterialized !== undefined &&
+            (target.workspaceId !== workspaceId ||
+                (target.isPinnedSession && target.sessionId !== sessionId))
+        ) {
+            onTargetMaterialized({
+                workspaceId,
+                workspaceName,
+                sessionId: target.isPinnedSession ? sessionId : null,
+                ...(target.isPinnedSession ? { pinnedSessionName: sessionName } : {}),
+                isPinnedSession: target.isPinnedSession,
+                hasSessionAccess: target.hasSessionAccess,
+                hasFilesReadAccess: target.hasFilesReadAccess,
+                isFullWorkspaceAuthority: target.isFullWorkspaceAuthority,
+                hasGlobalCreateAuthority: target.hasGlobalCreateAuthority,
+                capabilityScope,
             });
         }
 
-        const logCoordinate =
-            activeLoop !== null
-                ? logCoordinateOf(
-                      (
-                          await seam.readLog({
-                              workspaceId,
-                              sessionId: activeLoop.sessionId,
-                              loopId: activeLoop.loopId,
-                              limit: 1,
-                          })
-                      )[0],
-                  )
-                : null;
+        seam.noteActivity?.();
+        const messageId = crypto.randomUUID();
+        const messageAddress = `mcp://${encodeURIComponent(principalSegment)}/sessions/${encodeURIComponent(sessionName)}/messages/${encodeURIComponent(messageId)}`;
+        const admissionBody =
+            promptText.length > 0 ? promptText : attachments.map((a) => `<${a.name}>`).join("\n");
+
+        await seam.messageAdmission({
+            workspaceId,
+            address: messageAddress,
+            body: admissionBody,
+        });
+
+        const createdAtMs = Date.now();
+        const ack = await seam.runLoop({
+            workspaceId,
+            sessionId,
+            prompt: promptText,
+            source: messageAddress,
+            messageAddress,
+            ...(actorProfile !== undefined ? { actor: actorProfile } : {}),
+            ...(attachments.length > 0 ? { attachments } : {}),
+            ...(openPaths.length > 0 ? { openPaths: [...openPaths] } : {}),
+            reply: wantReply,
+            wake: true,
+        });
+
+        if (!wantReply) {
+            const payload: Record<string, unknown> = {
+                session: sessionName,
+                loop: ack.loopId,
+                delivered: true,
+            };
+            const text = target.isPinnedSession
+                ? `Delivered to session '${sessionName}' (loop ${ack.loopId}).`
+                : `[session: ${sessionName}]\n\nDelivered to session '${sessionName}' (loop ${ack.loopId}).`;
+            return {
+                kind: "immediate",
+                result: {
+                    content: [{ type: "text", text }],
+                    structuredContent: payload,
+                    _meta: payload,
+                },
+            };
+        }
+
+        const keyPath =
+            typeof ack.resource === "string" && ack.resource.length > 0
+                ? ack.resource
+                : messageAddress;
         return {
-            ...(logCoordinate !== null ? { _meta: { logCoordinate } } : {}),
-            content: [{ type: "text", text: formatSuccess(result) }],
+            kind: "running",
+            delegation: {
+                workspaceId,
+                sessionId,
+                sessionName,
+                isPinnedSession: target.isPinnedSession,
+                isFullWorkspaceAuthority: target.isFullWorkspaceAuthority,
+                loopId: ack.loopId,
+                keyPath,
+                messageAddress,
+                openerSubject: verifiedSubject ?? "",
+                callerOwnsLoop: ack.action === "enqueued_new_loop",
+                createdAtMs,
+            },
         };
     } catch (cause) {
         const problem = Problems.fromError(cause);
         if (problem !== null) {
             return {
-                isError: true,
-                content: [{ type: "text", text: formatProblemSummary(problem) }],
+                kind: "error",
+                result: toolError(formatProblemSummary(problem)),
             };
         }
-        console.error("MCP tool dispatch failed unexpectedly:", cause);
+        console.error("MCP send dispatch failed unexpectedly:", cause);
         return {
-            isError: true,
-            content: [{ type: "text", text: "The tool call failed unexpectedly." }],
+            kind: "error",
+            result: toolError("The /mcp send call failed unexpectedly."),
         };
-    } finally {
-        signal?.removeEventListener("abort", onAbort);
     }
+};
+
+export const executeMcpSend = async (args: {
+    readonly seam: ApplicationPort;
+    readonly delegations: DelegationCoordinator;
+    readonly requestContext: AsyncLocalStorage<McpRequestContext>;
+    readonly target: McpRouteTarget;
+    readonly fallbackClaims: McpCallerClaims;
+    readonly toolName: string;
+    readonly rawArgs: unknown;
+    readonly extra: ServerContext;
+    readonly pollIntervalMs: number;
+    readonly onTargetMaterialized?: (next: McpRouteTarget) => void;
+}): Promise<CallToolResult> => {
+    const {
+        seam,
+        delegations,
+        requestContext,
+        target,
+        fallbackClaims,
+        toolName,
+        rawArgs,
+        extra,
+        pollIntervalMs,
+        onTargetMaterialized,
+    } = args;
+
+    const prepared = await prepareMcpSend({
+        seam,
+        requestContext,
+        target,
+        fallbackClaims,
+        toolName,
+        rawArgs,
+        onTargetMaterialized,
+    });
+    if (prepared.kind !== "running") {
+        return prepared.result;
+    }
+
+    const progressToken = extra.mcpReq._meta?.progressToken;
+    const onPacket =
+        progressToken !== undefined && (typeof progressToken === "string" || typeof progressToken === "number")
+            ? (packetCount: number): void => {
+                  void extra.mcpReq
+                      .notify({
+                          method: "notifications/progress",
+                          params: {
+                              progressToken,
+                              progress: packetCount,
+                              message: `Session '${prepared.delegation.sessionName}' turn ${packetCount}`,
+                          },
+                      })
+                      .catch(() => undefined);
+              }
+            : undefined;
+
+    return delegations.wait(seam, prepared.delegation, {
+        signal: extra.mcpReq.signal,
+        pollIntervalMs,
+        onPacket,
+    });
 };

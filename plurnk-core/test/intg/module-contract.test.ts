@@ -1179,27 +1179,40 @@ test("{§mcp-http-server} {§module-contract} a bare daemon with a listener serv
 
     const toolsList = await mcpRpc("/mcp", "tools/list");
     const toolNames = ((toolsList.result?.tools ?? []) as Array<{ name: string }>).map((tool) => tool.name);
-    for (const expected of ["find", "read", "edit", "note", "sh", "env", "mcp"]) {
-        assert.ok(toolNames.includes(expected), `expected tool '${expected}' in /mcp tools/list`);
-    }
+    assert.deepEqual(toolNames, ["send"], "/mcp exposes only the singular send delegation tool");
+    assert.deepEqual(
+        await daemon.listWorkspaces({ archived: false }),
+        [],
+        "cold tools/list on /mcp never auto-creates workspaces or sessions",
+    );
 
-    const mdResource = await mcpRpc("/mcp", "resources/read", { uri: "mcp:///plurnk.md" });
-    const mdText = ((mdResource.result?.contents as Array<{ text: string }> | undefined)?.[0]?.text) ?? "";
-    assert.match(mdText, /## Tools/u);
-
-    const scopedNote = await mcpRpc("/mcp/ext-ws/ext-agent", "tools/call", {
-        name: "note",
-        arguments: { text: "external mcp note" },
+    const reservedRes = await fetch(`http://127.0.0.1:${port}/mcp/ext-ws/_plurnk`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
     });
-    assert.equal(scopedNote.result?.isError, undefined);
+    assert.equal(reservedRes.status, 400);
+    assert.equal(((await reservedRes.json()) as { code?: string }).code, "mcp/http/session-reserved");
+
+    const scopedSend = await mcpRpc("/mcp/ext-ws/ext-agent", "tools/call", {
+        name: "send",
+        arguments: { text: "external mcp message", reply: false },
+    });
+    assert.equal(scopedSend.result?.isError, undefined);
     const workspaces = await daemon.listWorkspaces({ archived: false });
     const extWs = workspaces.find((w) => w.name === "ext-ws");
-    assert.ok(extWs !== undefined, "named workspace auto-created by /mcp/<workspace>/<session>");
+    assert.ok(extWs !== undefined, "named workspace lazily created on first /mcp send");
     const extSession = await daemon.readSession({
         workspaceId: extWs.id,
         identity: { name: "ext-agent" },
     });
-    assert.ok(extSession !== null, "named session auto-created by /mcp/<workspace>/<session>");
+    assert.ok(extSession !== null, "named session lazily created on first /mcp send");
+    const delivered = await daemon.readMessages({
+        workspaceId: extWs.id,
+        sessionId: extSession.id,
+    });
+    assert.equal(delivered.length, 1);
+    assert.equal(delivered[0]?.body, "external mcp message");
 });
 
 test("{§mcp-module} {§module-contract} an invalid registry setting is reported and MCP management keeps working", async (t) => {
