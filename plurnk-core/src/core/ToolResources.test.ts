@@ -357,8 +357,10 @@ test("{§executor-discovery} catalogs required top-level fields in the skeleton,
     assert.equal(family?.pathname, "/gitea.md");
     assert.equal(detail?.scheme, "mcp");
     assert.equal(detail?.pathname, "/gitea/issue%2Fread.json");
-    assert.match(family.content, /^`issue\/read` `\{"repo_id": 1, "filter": \{\}, "labels": \[\], "mode": "open", "selector": null\}` — List issues\. \(repo_id: integer\[>=1\], filter: \{state\?: "open"\|"closed"\}, mode: "open"\|"all"; page\?: integer = 1\)$/m);
-    assert.doesNotMatch(family.content, /Schema:/);
+    assert.match(
+        family.content,
+        /^`issue\/read` `\{"repo_id": 1, "filter": \{\}, "labels": \[\], "mode": "open", "selector": null\}` — List issues\. \(repo_id: integer\[>=1\], filter: \{state\?: "open"\|"closed"\}, mode: "open"\|"all"; page\?: integer = 1\) Schema: mcp:\/\/\/gitea\/issue%2Fread\.json\n- `repo_id`: Repository identifier\.$/m,
+    );
     assert.doesNotMatch(family.content, /oneOf|Selection|minItems/);
     const parsed = JSON.parse(detail.content) as Record<string, unknown>;
     assert.equal(parsed.description, description, "complete multiline description is preserved");
@@ -376,7 +378,7 @@ test("{§executor-discovery} top-level object unions preview the first branch an
         { properties: { second: { type: "number" } }, required: ["second"] },
     ] };
     const [family, detail] = render("conditional", conditional);
-    assert.match(family.content, /^`issue\/read` `\{"first": ""\}` — List issues\. \(\{first: string\}\|\{second: number\}\)$/m);
+    assert.match(family.content, /^`issue\/read` `\{"first": ""\}` — List issues\. \(\{first: string\}\|\{second: number\}\) Schema: mcp:\/\/\/conditional\/issue%2Fread\.json$/m);
     assert.doesNotMatch(family.content, /oneOf/);
     const parsed = JSON.parse(detail.content) as Record<string, unknown>;
     assert.deepEqual(parsed.oneOf, conditional.oneOf);
@@ -617,5 +619,96 @@ test("{§functionality-model-projection} {§tools-resource-materialization} rend
         }
         assert.doesNotMatch(schemaDoc.content, /plurnk\.\w+\(/, `${tool.target}.json contains zero call-syntax examples`);
     }
+});
+
+test("{§tools-resource-materialization} {§executor-discovery} projects parameter descriptions on pull-tier MCP pages, surfaces child Schema URIs only when detail is elided, and filters multi-line blocks atomically (#1733)", async () => {
+    const completeTaskSchema: JsonSchema = {
+        type: "object",
+        required: [],
+        properties: {
+            answer: {
+                description: "The answer to the task instruction. If the task is not a question, leave it null.",
+                default: null,
+                anyOf: [{ type: "number" }, { type: "integer" }, { type: "string" }],
+            },
+            status: {
+                type: "string",
+                enum: ["success", "fail"],
+                description: "Mark the task complete.",
+                default: "success",
+            },
+        },
+    };
+    const searchSchema: JsonSchema = {
+        type: "object",
+        required: ["query"],
+        properties: {
+            query: {
+                type: "string",
+                pattern: "^[a-z0-9_ -]+$",
+                description: "Normalized search query.",
+            },
+        },
+    };
+    const rendered = ToolResources.render({
+        runtime: "supervisor",
+        resourcesPath: "/tools",
+        summary: { from: "tools", description: "AppWorld Supervisor" },
+        details: "",
+        invocation: {
+            body: { role: "JSON arguments", required: false },
+            target: { role: "MCP tool", required: true, kind: "literal" },
+            example: { target: "supervisor__complete_task" },
+        },
+        registry: {
+            tools: [
+                {
+                    target: "supervisor__complete_task",
+                    summary: "Mark the currently active task as complete with the given answer.",
+                    details: "Mark the currently active task as complete with the given answer.",
+                    invocation: {
+                        body: { role: "JSON arguments", required: false },
+                        target: { role: "MCP tool", required: true, kind: "literal" },
+                        inputSchema: completeTaskSchema,
+                    },
+                },
+                {
+                    target: "supervisor__search",
+                    summary: "Search tasks.",
+                    details: "Search tasks.",
+                    invocation: {
+                        body: { role: "JSON arguments", required: true },
+                        target: { role: "MCP tool", required: true, kind: "literal" },
+                        inputSchema: searchSchema,
+                    },
+                },
+            ],
+        },
+    });
+    const doc = rendered[0].content;
+    const summaryLine = doc.split("## Summary\n\n")[1].split("\n\n")[0];
+    assert.equal(
+        summaryLine,
+        "AppWorld Supervisor. Tools: supervisor__complete_task, supervisor__search.",
+        "Turn-0 ## Summary token footprint stays untouched",
+    );
+    assert.match(
+        doc,
+        /^`supervisor__complete_task` `\{\}` — Mark the currently active task as complete with the given answer\. \(answer\?: number\|integer\|string = null, status\?: "success"\|"fail" = "success"\)\n- `answer`: The answer to the task instruction\. If the task is not a question, leave it null\.\n- `status`: Mark the task complete\.$/m,
+        "unelided tool projects full parameter descriptions with no redundant Schema pointer",
+    );
+    assert.match(
+        doc,
+        /^`supervisor__search` `\{"query": ""\}` — Search tasks\. Schema: mcp:\/\/\/supervisor\/supervisor__search\.json\n- `query`: Normalized search query\.$/m,
+        "elided regex pattern constraint surfaces exact prefixed child Schema URI",
+    );
+
+    const filtered = await ToolResources.filterDocumentForVisibleTools(
+        "/supervisor.md",
+        doc,
+        (path) => path !== "/supervisor/supervisor__complete_task.json",
+    );
+    assert.doesNotMatch(filtered, /supervisor__complete_task|leave it null/, "hidden tool removes both invocation line and parameter bullets");
+    assert.match(filtered, /supervisor__search/);
 });
 });

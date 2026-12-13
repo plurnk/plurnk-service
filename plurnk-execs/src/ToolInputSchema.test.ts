@@ -202,3 +202,90 @@ test("{§executor-discovery} projects numeric bounds, scalar defaults, valid pre
         '(page: integer[>=1], ratio: number[>0..1], negative_rank: integer[<=-1]; per_page?: integer[1..100] = 30, offset?: integer[>=0], unbounded_safe?: integer, upper_inclusive?: number[<=50], upper_exclusive?: integer[<10], half_open_right?: number[0..<1], open_both?: number[>0..<1], draft04_exclusive?: number[>0], order?: "asc"|"desc" = "asc", include_archived?: boolean = false, long_prompt?: string, multiline_note?: string, nested?: {limit?: integer[1..25] = 10})',
     );
 });
+
+test("{§executor-discovery} projects non-trivial parameter descriptions, filters identifier echoes, truncates with ellipsis, and detects elided schema details (#1733)", () => {
+    const completeTask: JsonSchema = {
+        type: "object",
+        required: [],
+        properties: {
+            answer: {
+                description: "The answer to the task instruction. Pass it if and only if the task requests an answer. If the task is not a question, leave it null.",
+                default: null,
+                anyOf: [{ type: "number" }, { type: "integer" }, { type: "string" }],
+            },
+            status: {
+                type: "string",
+                enum: ["success", "fail"],
+                description: "Mark the task complete.",
+                default: "success",
+            },
+            page_index: {
+                type: "integer",
+                description: "The page index.",
+            },
+            repoId: {
+                type: "string",
+                description: "repo id!",
+            },
+        },
+    };
+    const projected = ToolInputSchema.propertyDescriptions(completeTask, 512);
+    assert.equal(projected.elided, false);
+    assert.deepEqual(projected.lines, [
+        "- `answer`: The answer to the task instruction. Pass it if and only if the task requests an answer. If the task is not a question, leave it null.",
+        "- `status`: Mark the task complete.",
+    ]);
+    assert.equal(ToolInputSchema.hasElidedDetail(completeTask, 512), false);
+    assert.equal(ToolInputSchema.hasElidedDetail(completeTask, 0), true, "omitting non-trivial descriptions counts as elided");
+
+    const truncated = ToolInputSchema.propertyDescriptions(completeTask, 40);
+    assert.equal(truncated.elided, true);
+    assert.ok(truncated.lines[0]?.endsWith("…"));
+    assert.equal(ToolInputSchema.hasElidedDetail(completeTask, 40), true);
+
+    const rendered = ToolInputSchema.expression("supervisor", {
+        body: { role: "JSON arguments", required: false },
+        target: { role: "MCP tool", required: true, kind: "literal" },
+        inputSchema: completeTask,
+    }, {
+        exactTarget: "supervisor__complete_task",
+        aside: "Mark the currently active task as complete with the given answer.",
+        includeSchemaNote: true,
+        propertyDescriptionChars: 512,
+    });
+    assert.equal(
+        rendered,
+        [
+            '`supervisor__complete_task` `{}` — Mark the currently active task as complete with the given answer. (answer?: number|integer|string = null, status?: "success"|"fail" = "success", page_index?: integer, repoId?: string)',
+            "- `answer`: The answer to the task instruction. Pass it if and only if the task requests an answer. If the task is not a question, leave it null.",
+            "- `status`: Mark the task complete.",
+        ].join("\n"),
+    );
+
+    const nestedAndConstrained: JsonSchema = {
+        type: "object",
+        required: ["filter"],
+        properties: {
+            filter: {
+                type: "object",
+                properties: {
+                    since: { type: "string", format: "date", description: "Inclusive ISO-8601 start date (YYYY-MM-DD)." },
+                },
+            },
+            items: {
+                type: "array",
+                items: {
+                    type: "object",
+                    properties: {
+                        sku: { type: "string", description: "Catalog SKU code." },
+                    },
+                },
+            },
+        },
+    };
+    assert.deepEqual(ToolInputSchema.propertyDescriptions(nestedAndConstrained, 512).lines, [
+        "- `filter.since`: Inclusive ISO-8601 start date (YYYY-MM-DD).",
+        "- `items[].sku`: Catalog SKU code.",
+    ]);
+    assert.equal(ToolInputSchema.hasElidedDetail(nestedAndConstrained, 512), true, "string format constraint triggers elided detail");
+});
