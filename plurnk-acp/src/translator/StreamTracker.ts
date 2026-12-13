@@ -85,6 +85,33 @@ export class StreamCorrelationTracker {
         return addBoundedSetEntry(this.#announcedCursors, cursorId, 1024);
     }
 
+    rewindToCursor(cursorId: string): void {
+        const match = /^(before|after):([1-9]\d*)\/([1-9]\d*)\/([1-9]\d*)$/u.exec(cursorId);
+        this.#streamedReasoningTurns.clear();
+        if (match === null) {
+            this.#announcedCursors.clear();
+            return;
+        }
+        const cutPosition = match[1];
+        const cutTuple: readonly [number, number, number] = [Number(match[2]), Number(match[3]), Number(match[4])];
+        for (const existing of [...this.#announcedCursors]) {
+            const parsed = /^(before|after):([1-9]\d*)\/([1-9]\d*)\/([1-9]\d*)$/u.exec(existing);
+            if (parsed === null) {
+                this.#announcedCursors.delete(existing);
+                continue;
+            }
+            const tuple: readonly [number, number, number] = [
+                Number(parsed[2]),
+                Number(parsed[3]),
+                Number(parsed[4]),
+            ];
+            const cmp = (tuple[0] - cutTuple[0]) || (tuple[1] - cutTuple[1]) || (tuple[2] - cutTuple[2]);
+            if (cmp > 0 || (cmp === 0 && cutPosition === "before")) {
+                this.#announcedCursors.delete(existing);
+            }
+        }
+    }
+
     rememberActive(entryId: number, target: string, coordinate: string): void {
         const existingByEntry = this.#activeByEntryId.get(entryId);
         if (existingByEntry !== undefined) this.#evictActive(existingByEntry);

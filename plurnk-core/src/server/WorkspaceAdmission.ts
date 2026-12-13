@@ -136,4 +136,35 @@ export default class WorkspaceAdmission {
             };
         });
     }
+
+    prepareRewindCancel(
+        workspaceId: number,
+        sessionId: number,
+        throughId: number,
+        reason: string,
+    ): Promise<PreparedSubtreeCancel> {
+        return this.#withLock(workspaceId, async () => {
+            const tree = await this.#lifecycle.cancelSessionOnly(sessionId, reason);
+            const postCursorSubs = await this.#db.rewind_open_subscriptions_after.all<{ id: number; scheme: string }>({
+                session_id: sessionId,
+                through_id: throughId,
+            });
+            const subscriptions = new Map<number, Array<{ id: number; scheme: string }>>([[sessionId, postCursorSubs]]);
+            const drains = new Map<number, Promise<unknown>>();
+            const existing = this.#peekSession(sessionId);
+            if (existing !== undefined || postCursorSubs.length > 0) {
+                const proc = existing ?? this.#getSession(sessionId);
+                const draining = proc.cancelEpoch(
+                    reason,
+                    postCursorSubs.map(({ id }) => id),
+                );
+                if (draining !== undefined) drains.set(sessionId, draining);
+            }
+            return {
+                loops: tree.loops,
+                subscriptions,
+                drains,
+            };
+        });
+    }
 }

@@ -7,7 +7,7 @@ import type {
     HttpModuleSurface,
     PassiveStreamResult,
     ProviderAccounting,
-    RollbackReport,
+    RewindReport,
     ServiceQuiescence,
     ServiceStorageReclaimResult,
     ServiceStorageStatus,
@@ -326,15 +326,16 @@ export interface ApplicationPort extends HttpHost {
         readonly target?: string;
         readonly coordinate?: string;
     }): Promise<boolean>;
-    // {§log-wire-format} — reverse `sessionId`'s settled file mutations after its log coordinate `to`, latest
-    // first, as one client operation of `actor` ({§connection-lifecycle}); stops at the first file that no
-    // longer holds what its mutation wrote.
-    rollback(args: {
+    // {§log-wire-format} — rewind `sessionId`'s conversation history and, when rooted, settled file
+    // mutations after `cursorId` (`before:<loop>/<turn>/<item>` or `after:<loop>/<turn>/<item>`),
+    // stopping post-cursor streams and child sessions and reversing file mutations latest-first as
+    // client operations of `actor` ({§connection-lifecycle}).
+    rewindSession(args: {
         readonly workspaceId: number;
         readonly sessionId: number;
         readonly actor: string;
-        readonly to: string;
-    }): Promise<RollbackReport>;
+        readonly cursorId: string;
+    }): Promise<RewindReport>;
     /** {§methods-workspace-create} Activate a cold workspace's Functionality without a turn; resolves when it is active. */
     activateWorkspace(args: { readonly workspaceId: number }): Promise<void>;
     /** {§module-workspace-residency} Whether a workspace's Functionality is currently warm in memory. */

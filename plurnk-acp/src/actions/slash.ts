@@ -13,14 +13,17 @@ import {
     parseFamilyCommand,
     tokenizeSlashArgs,
     type ParsedFamilyCommand,
+    type RewindReport,
 } from "@plurnk/plurnk-contracts";
 import type { BoundSession } from "../sessions.ts";
+import { toRequestError } from "../sessions.ts";
 
 export const runSlashCommand = async (
     invoke: (action: Record<string, unknown>) => Promise<unknown>,
     bound: BoundSession,
     cmd: string,
     rest: string,
+    rewind?: (cursorId: string) => Promise<RewindReport>,
 ): Promise<string> => {
     const envelope = {
         sessionId: bound.acpSessionId,
@@ -29,9 +32,35 @@ export const runSlashCommand = async (
         session: bound.sessionName,
     };
 
-    if (cmd === "rollback") {
-        const res = await invoke({ ...envelope, kind: "session.rollback", params: { to: rest } });
-        return typeof res === "string" ? res : JSON.stringify(res);
+    if (cmd === "rewind") {
+        const cursorId = rest.trim();
+        if (cursorId.length === 0) {
+            const problem = Problems.create("client", "usage", 400, "Usage: /rewind <cursor>", {
+                retryable: false,
+            });
+            throw new RequestError(-32602, problem.detail, { ...problem, problem });
+        }
+        if (rewind === undefined) {
+            const problem = Problems.create("acp", "rewind-unavailable", 501, "Session rewind is unavailable.", {
+                retryable: false,
+            });
+            throw new RequestError(-32000, problem.detail, { ...problem, problem });
+        }
+        try {
+            const report = await rewind(cursorId);
+            const parts = [`Rewound to ${report.cursorId}.`];
+            if (report.restored.length > 0) {
+                parts.push(
+                    `Restored ${report.restored.length} file${report.restored.length === 1 ? "" : "s"} (${report.restored.map((item) => item.path).join(", ")}).`,
+                );
+            }
+            if (report.stopped !== null) {
+                parts.push(`Stopped file reversal at ${report.stopped.path}: ${report.stopped.detail}`);
+            }
+            return parts.join(" ");
+        } catch (err) {
+            throw toRequestError(err);
+        }
     }
     if (cmd === "share") {
         const res = await invoke({ ...envelope, kind: "workspace.share", params: { folder: rest } });

@@ -72,6 +72,22 @@ export const createConnectionAgent = (
             }
             await notifyWorkspaceCommandsChanged(workspaceId);
         },
+        onSessionRewound: (workspaceId: number, sessionId: number, cursorId: string) => {
+            for (const p of peers) {
+                const notifiedIds = new Set<string>();
+                for (const s of p.sessions.values()) {
+                    if (s.workspaceId !== workspaceId || s.sessionId !== sessionId) continue;
+                    s.translator.rewindToCursor(cursorId);
+                    if (p.supportsRewind === true && !notifiedIds.has(s.acpSessionId)) {
+                        notifiedIds.add(s.acpSessionId);
+                        notifyPeerSession(p, s.acpSessionId, {
+                            sessionUpdate: "session_rewound",
+                            cursorId,
+                        });
+                    }
+                }
+            }
+        },
     };
 
     const peer: AcpPeer = {

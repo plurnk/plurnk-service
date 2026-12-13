@@ -1148,8 +1148,8 @@ export const createHarness = async (options?: {
             port.emitEvent(workspaceId, "session/titled", res);
             return res;
         },
-        rollback: async ({ to }) => ({
-            to,
+        rewindSession: async ({ cursorId }) => ({
+            cursorId: cursorId.includes(":") ? cursorId : `after:${cursorId.replace(/^log:\/\/\//u, "").replace(/\/[A-Za-z]+$/u, "")}`,
             restored: [],
             skipped: [],
             stopped: null,

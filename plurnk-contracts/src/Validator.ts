@@ -21,7 +21,7 @@ import rangeExtentSchema from "../schema/RangeExtent.json" with { type: "json" }
 import proposalProjectionSchema from "../schema/ProposalProjection.json" with { type: "json" };
 import proposalDispositionSchema from "../schema/ProposalDisposition.json" with { type: "json" };
 import sessionOwnerSchema from "../schema/SessionOwner.json" with { type: "json" };
-import type { SessionOwner, RollbackReport, AcpDiscovery, ClientDisplayCapabilities, ClientEntryFindResult, ClientEntryWriteResult, ClientInteractionProjection, ClientInteractionRequest, ClientInteractionResolution, ConfigListQuery, ConfigListResult, ConfigMutationResult, DaemonNotificationEnvelope, EntryReadResult, FunctionalityDiscoverResult, FunctionalityListQuery, FunctionalityListResult, FunctionalityMutationResult, HttpModuleSurface, McpOAuth, McpServerDefinition, ModelCatalogPage, ModelCatalogQuery, ModelProvidersResult, ModelReadiness, ModelRoute, Notice, OperationResult, PassiveStreamResult, ProblemDetails, ProblemProjection, ProposalProjection, RangeExtent, Effort, ServiceQuiescence, ServiceStorageReclaimResult, ServiceStorageStatus, ServiceUsageStatus, SkillDefinition, TextRegion, JsonSchema, ParsedPath, PlurnkStatement, WorkspaceFileDeleteResult, WorkspaceFileMoveResult, WorkspaceFileReadResult, WorkspaceFileRevision, WorkspaceFilesListResult, WorkspaceFileUntrackResult, WorkspaceFileWriteResult } from "./types.generated.ts";
+import type { SessionOwner, RewindReport, AcpDiscovery, ClientDisplayCapabilities, ClientEntryFindResult, ClientEntryWriteResult, ClientInteractionProjection, ClientInteractionRequest, ClientInteractionResolution, ConfigListQuery, ConfigListResult, ConfigMutationResult, DaemonNotificationEnvelope, EntryReadResult, FunctionalityDiscoverResult, FunctionalityListQuery, FunctionalityListResult, FunctionalityMutationResult, HttpModuleSurface, McpOAuth, McpServerDefinition, ModelCatalogPage, ModelCatalogQuery, ModelProvidersResult, ModelReadiness, ModelRoute, Notice, OperationResult, PassiveStreamResult, ProblemDetails, ProblemProjection, ProposalProjection, RangeExtent, Effort, ServiceQuiescence, ServiceStorageReclaimResult, ServiceStorageStatus, ServiceUsageStatus, SkillDefinition, TextRegion, JsonSchema, ParsedPath, PlurnkStatement, WorkspaceFileDeleteResult, WorkspaceFileMoveResult, WorkspaceFileReadResult, WorkspaceFileRevision, WorkspaceFilesListResult, WorkspaceFileUntrackResult, WorkspaceFileWriteResult } from "./types.generated.ts";
 import workspaceFileRevisionSchema from "../schema/WorkspaceFileRevision.json" with { type: "json" };
 import workspaceFilesListResultSchema from "../schema/WorkspaceFilesListResult.json" with { type: "json" };
 import workspaceFileReadResultSchema from "../schema/WorkspaceFileReadResult.json" with { type: "json" };
@@ -53,7 +53,7 @@ import functionalityDefinitionStateSchema from "../schema/FunctionalityDefinitio
 import functionalityListQuerySchema from "../schema/FunctionalityListQuery.json" with { type: "json" };
 import functionalityListResultSchema from "../schema/FunctionalityListResult.json" with { type: "json" };
 import functionalityMutationResultSchema from "../schema/FunctionalityMutationResult.json" with { type: "json" };
-import rollbackReportSchema from "../schema/RollbackReport.json" with { type: "json" };
+import rewindReportSchema from "../schema/RewindReport.json" with { type: "json" };
 import mcpOAuthCompletionResultSchema from "../schema/McpOAuthCompletionResult.json" with { type: "json" };
 import mcpOAuthBeginResultSchema from "../schema/McpOAuthBeginResult.json" with { type: "json" };
 import functionalityPreparationActivitySchema from "../schema/FunctionalityPreparationActivity.json" with { type: "json" };
@@ -109,7 +109,7 @@ export default class Validator {
         functionalityListResultSchema,
         functionalityMutationResultSchema,
         functionalityPreparationActivitySchema,
-        rollbackReportSchema,
+        rewindReportSchema,
         mcpOAuthCompletionResultSchema,
         mcpOAuthBeginResultSchema,
         mcpOAuthSchema,
@@ -247,8 +247,8 @@ export default class Validator {
         return Validator.#assert<SessionOwner>(sessionOwnerSchema, "SessionOwner", value);
     }
 
-    static assertRollbackReport(value: unknown): RollbackReport {
-        return Validator.#assert<RollbackReport>(rollbackReportSchema, "RollbackReport", value);
+    static assertRewindReport(value: unknown): RewindReport {
+        return Validator.#assert<RewindReport>(rewindReportSchema, "RewindReport", value);
     }
 
     static assertNotice(value: unknown): Notice {

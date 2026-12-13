@@ -44,7 +44,7 @@ export const INTERACTIVE_COMMANDS: readonly InteractiveCommandSpec[] = Object.fr
     { name: "workspace", usage: "/workspace [name]", summary: "Open or create a workspace.", settingsSection: "workspace" },
     { name: "rename", usage: "/rename <name>", summary: "Rename this workspace's mutable handle.", settingsSection: "workspace" },
     { name: "share", usage: "/share <folder>", summary: "Write this workspace's share into <folder> for a bug report." },
-    { name: "rollback", usage: "/rollback <loop>/<turn>/<item>", summary: "Reverse the bound session's file mutations after a log coordinate, latest first, as your own operations." },
+    { name: "rewind", usage: "/rewind <cursor>", summary: "Rewind the bound session's history and file mutations to a cursor." },
     { name: "session", usage: "/session [name]", summary: "Show this session, or go to the named one; a new name makes a new session.", settingsSection: "session" },
     { name: "fork", usage: "/fork [name]", summary: "Fork this session into a child that keeps its history, and go there." },
     { name: "parent", usage: "/parent", summary: "Hop to the bound session's parent (Alt-h)." },

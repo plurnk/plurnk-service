@@ -364,7 +364,7 @@ describe("{§acp-action-binding} plurnk-acp actions & options", { concurrency: t
         }
     });
 
-    test("{§acp-overview} {§acp-action-binding} {§contract-representations} {§acp-http-authorization}: session/list directory, slash commands, _plurnk/action, op.exec, session.rollback, and discovery contract", async () => {
+    test("{§acp-overview} {§acp-action-binding} {§contract-representations} {§acp-http-authorization}: session/list directory, slash commands, _plurnk/action, op.exec, session/rewind, and discovery contract", async () => {
         const h = await createHarness();
         try {
             const updates: SessionUpdate[] = [];
@@ -387,13 +387,7 @@ describe("{§acp-action-binding} plurnk-acp actions & options", { concurrency: t
                 assert.equal(discovered.schemaVersion, 1);
                 assert.equal("notifications" in discovered, false);
                 assert.ok(discovered.actions["workspace.mcp.list"]);
-                assert.equal(discovered.actions["workspace.rollback"], undefined);
                 assert.equal(discovered.actions["op.parse"], undefined);
-                assert.equal(discovered.actions["session.rollback"]?.scope, "session");
-                assert.equal(
-                    discovered.actions["session.rollback"]?.outputSchema.$ref,
-                    "https://schemas.plurnk.xyz/v0/RollbackReport.json",
-                );
                 Validator.assertAcpDiscovery(discovered);
 
                 const loops = await ctx.request<{
@@ -440,12 +434,11 @@ describe("{§acp-action-binding} plurnk-acp actions & options", { concurrency: t
                 assert.equal(parsedBad.results[0]?.problem?.status, 400);
                 assert.equal(parsedBad.results[0]?.problem?.recovery, 'plurnk.read({ path: "file.txt" })');
 
-                const rolledBack = await ctx.request<{ to: string }>("_plurnk/action", {
-                    kind: "session.rollback",
-                    workspace: "alpha",
-                    params: { to: "log:///1/1/1/note" },
+                const slashRewind = await ctx.request(methods.agent.session.prompt, {
+                    sessionId: "1#session1",
+                    prompt: [{ type: "command", name: "rewind", input: "after:1/1/1" } as unknown as { type: "text"; text: string }],
                 });
-                assert.equal(rolledBack.to, "log:///1/1/1/note");
+                assert.equal(typeof slashRewind.messageId, "string");
 
                 const mcpList = await ctx.request<Record<string, unknown>>("_plurnk/action", {
                     kind: "workspace.mcp.list",
@@ -1466,12 +1459,12 @@ describe("{§acp-action-binding} plurnk-acp actions & options", { concurrency: t
                 h.port.runLoopCalls.length = 0;
                 const delegatedSlashSpeech = await ctx.request(methods.agent.session.prompt, {
                     sessionId: session.sessionId,
-                    prompt: [{ type: "text", text: "/rollback 1/1/1/edit" }],
+                    prompt: [{ type: "text", text: "/rewind after:1/1/1" }],
                     _meta: { plurnk: { actor: "alice", messageId: "msg-alice-slash" } },
                 });
                 assert.equal(delegatedSlashSpeech.messageId, "msg-alice-slash");
                 assert.equal(h.port.runLoopCalls.length, 1);
-                assert.equal(h.port.runLoopCalls[0]?.prompt, "/rollback 1/1/1/edit");
+                assert.equal(h.port.runLoopCalls[0]?.prompt, "/rewind after:1/1/1");
                 assert.equal(
                     (delegatedSlashSpeech._meta as { plurnk?: { resource?: string; actor?: string } } | undefined)
                         ?.plurnk?.actor,
@@ -1485,8 +1478,8 @@ describe("{§acp-action-binding} plurnk-acp actions & options", { concurrency: t
                             prompt: [
                                 {
                                     type: "command",
-                                    name: "rollback",
-                                    input: "1/1/1/edit",
+                                    name: "rewind",
+                                    input: "after:1/1/1",
                                 } as unknown as { type: "text"; text: string },
                             ],
                             _meta: { plurnk: { actor: "alice", messageId: "msg-alice-cmd" } },

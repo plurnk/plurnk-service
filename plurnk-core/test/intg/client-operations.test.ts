@@ -13,7 +13,7 @@ import type Functionality from "../../src/server/Functionality.ts";
 import LoopDocs from "../../src/server/loopDocs.ts";
 import { PlurnkParser } from "@plurnk/plurnk-parser";
 import { Mock } from "@plurnk/plurnk-providers";
-import { type FindStatement, type PlurnkStatement, type FunctionalityListResult, type ExecStatement, type RollbackReport } from "@plurnk/plurnk-contracts";
+import { type FindStatement, type PlurnkStatement, type FunctionalityListResult, type ExecStatement, type RewindReport } from "@plurnk/plurnk-contracts";
 import { type ExecArgs, type RuntimeRegistration } from "@plurnk/plurnk-execs";
 import { type SchemeCtx, type SchemeHandler, type SchemeManifest, type SchemeResult } from "@plurnk/plurnk-schemes";
 import { OperationFailureError } from "../../src/core/results.ts";
@@ -1102,7 +1102,7 @@ test("{§core-extension-composition} {§executor-policy} {§question-tool}: PLUR
 });
 });
 
-describe("rollback", () => {
+describe("rewind", () => {
 const execFileP = promisify(execFile);
 const ORIGINAL = "one\ntwo\nthree\n";
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d, 0x49, 0x48, 0x44, 0x52]);
@@ -1116,12 +1116,12 @@ const parseOne = (source: string): PlurnkStatement => {
 
 const exists = async (path: string): Promise<boolean> => stat(path).then(() => true, () => false);
 
-test("{§log-wire-format} reversals land as one client operation of the acting person, latest first; patchless rows are skipped; drift stops it; a rollback is reversible", async (t) => {
+test("{§log-wire-format} rewindSession reverses rooted file patches latest first, truncates post-cursor history, restores curated projections, and operates cleanly on headless workspaces", async (t) => {
     serverProposals(t, "accept");
     const env = { PLURNK_SERVICE_GIT_ALLOWED: process.env.PLURNK_SERVICE_GIT_ALLOWED, PLURNK_SERVICE_GIT_AUTO: process.env.PLURNK_SERVICE_GIT_AUTO };
     process.env.PLURNK_SERVICE_GIT_ALLOWED = "1";
     process.env.PLURNK_SERVICE_GIT_AUTO = "1";
-    const root = await mkdtemp(join(tmpdir(), "rollback-"));
+    const root = await mkdtemp(join(tmpdir(), "rewind-"));
     const git = (args: string[]) => execFileP("git", args, { cwd: root, env: hermeticGitEnv() });
     await git(["init", "-q"]);
     await writeFile(join(root, "a.md"), ORIGINAL);
@@ -1129,11 +1129,16 @@ test("{§log-wire-format} reversals land as one client operation of the acting p
     await git(["add", "a.md", "bin.png"]);
     await git(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "commit", "-q", "--no-verify", "-m", "seed"]);
     const db = await openMigrated();
-    const workspaceId = await insertWorkspace(db, `rollback-${crypto.randomUUID()}`);
+    const workspaceId = await insertWorkspace(db, `rewind-${crypto.randomUUID()}`);
     await rootWorkspace(db, workspaceId, root);
     const model = await insertSession(db, workspaceId, null, "primary", "model");
     const loopId = await insertLoop(db, model, 1);
     const turnId = await insertTurn(db, loopId, 1, 102);
+    const headlessWs = await insertWorkspace(db, `rewind-headless-${crypto.randomUUID()}`);
+    const headlessSession = await insertSession(db, headlessWs, null, "headless", "model");
+    const hLoop = await insertLoop(db, headlessSession, 1);
+    const hTurn1 = await insertTurn(db, hLoop, 1, 200);
+    const hTurn2 = await insertTurn(db, hLoop, 2, 200);
     const daemon = new Daemon({ db, provider: null });
     await daemon.start();
     try {
@@ -1145,15 +1150,14 @@ test("{§log-wire-format} reversals land as one client operation of the acting p
             return sequence;
         };
         const content = (path: string) => readFile(join(root, path), "utf8");
-        const rollback = (to: string) => daemon.rollback({ workspaceId, sessionId: model, actor: TEST_OWNER, to });
-        // A person's client operations journal in the runtime session ({§connection-lifecycle}).
+        const rewind = (cursorId: string) => daemon.rewindSession({ workspaceId, sessionId: model, actor: TEST_OWNER, cursorId });
         const runtime = await daemon.ensureRuntimeSession(workspaceId);
         const personLoops = async () => (await daemon.listSessionLoops({ workspaceId, sessionId: runtime }))
             .filter(({ promptSource }) => promptSource === TEST_OWNER);
         const clientMutations = async () => {
             const operations = new Set((await personLoops()).map((loop) => loop.sequence));
-            return (await db.log_file_mutations_after.all<{ loop_seq: number; op: string; pathname: string | null; patch: string | null }>({
-                session_id: runtime, loop_seq: 0, turn_seq: 0, sequence: 0,
+            return (await db.log_file_mutations_after_id.all<{ loop_seq: number; op: string; pathname: string | null; patch: string | null }>({
+                session_id: runtime, through_id: 0,
             })).filter(({ loop_seq }) => operations.has(loop_seq)).map(({ op, pathname, patch }) => `${op} ${pathname} ${patch === null ? "no patch" : "patch"}`);
         };
 
@@ -1162,58 +1166,88 @@ test("{§log-wire-format} reversals land as one client operation of the acting p
         const second = await model_("await plurnk.edit({\"path\":\"a.md\",\"range\":\"3\",\"content\":\"THREE\"});");
         const created = await model_("await plurnk.edit({\"path\":\"new.md\",\"content\":\"hello\"});");
         const bytes = await model_("await plurnk.copy({\"from\":\"bin.png\",\"to\":\"bin2.png\"});");
+        await model_("await plurnk.kill({\"path\":\"log:///1/1/1\"});");
         assert.equal(await content("a.md"), "one\nTWO\nTHREE\n");
+        assert.equal((await daemon.readLog({ workspaceId, sessionId: model })).some((e) => e.sequence === 1), true);
+        assert.equal((await db.log_id_by_coordinate.get<{ id: number }>({ session_id: model, loop_seq: 1, turn_seq: 1, sequence: 1, max_id: null })), undefined, "1/1/1 was retired by post-cursor curation");
 
-        // Roll back to the first edit: the later edit and the creation are reversed, latest first; the
-        // byte write is skipped by name; the compensations are the client's rows, each with its patch.
-        const report = await rollback(`1/1/${first}`);
+        // Rewind to after:1/1/first: later edits and file creations reverse latest-first, post-cursor log rows
+        // (including the curation kill) truncate, and 1/1/1's active projection returns!
+        const report = await rewind(`after:1/1/${first}`);
         assert.deepEqual(report, {
-            to: `1/1/${first}`,
+            cursorId: `after:1/1/${first}`,
             restored: [
                 { coordinate: `1/1/${created}`, path: "new.md", action: "delete" },
                 { coordinate: `1/1/${second}`, path: "a.md", action: "update" },
             ],
             skipped: [{ coordinate: `1/1/${bytes}`, reason: "no-patch" }],
             stopped: null,
-        } satisfies RollbackReport);
+        } satisfies RewindReport);
         assert.equal(await content("a.md"), "one\nTWO\nthree\n");
         assert.equal(await exists(join(root, "new.md")), false);
         assert.equal(await exists(join(root, "bin2.png")), true, "a patchless row's effect stands");
-        assert.deepEqual(await clientMutations(), ["edit a.md patch", "kill new.md patch"], "every reversal is a row of the person's operation with a patch of its own");
+        assert.deepEqual(
+            (await daemon.readLog({ workspaceId, sessionId: model })).map((e) => e.sequence),
+            [first, 1],
+            "post-cursor log rows were truncated",
+        );
+        assert.notEqual(
+            await db.log_id_by_coordinate.get<{ id: number }>({ session_id: model, loop_seq: 1, turn_seq: 1, sequence: 1, max_id: null }),
+            undefined,
+            "post-cursor curation kill was undone and 1/1/1 is active again",
+        );
+        assert.deepEqual(await clientMutations(), ["edit a.md patch", "kill new.md patch"]);
         const [operation] = await personLoops();
-        assert.equal((await personLoops()).length, 1, "the reversals are one client operation, attributed to the acting person");
+        assert.equal((await personLoops()).length, 1);
         assert.equal(operation?.status, 200);
 
-        // Rolling back past the first edit: the rows an earlier rollback reversed are recognized and skipped,
-        // the first edit is reversed, and the original returns.
-        const toOrigin = await rollback("1/1/1");
+        // Bare coordinate spelling (/rewind 1/1/1) normalizes to after:1/1/1 and reverses `first`.
+        const toOrigin = await rewind("1/1/1");
+        assert.equal(toOrigin.cursorId, "after:1/1/1");
         assert.equal(toOrigin.stopped, null, JSON.stringify(toOrigin.stopped));
         assert.deepEqual(toOrigin.restored, [{ coordinate: `1/1/${first}`, path: "a.md", action: "update" }]);
-        assert.deepEqual(toOrigin.skipped, [
-            { coordinate: `1/1/${bytes}`, reason: "no-patch" },
-            { coordinate: `1/1/${created}`, reason: "already-reversed" },
-            { coordinate: `1/1/${second}`, reason: "already-reversed" },
-        ]);
+        assert.deepEqual(toOrigin.skipped, []);
         assert.equal(await content("a.md"), ORIGINAL);
-        assert.equal(await exists(join(root, "new.md")), false);
+        sequence = 1;
 
-        // Drift: a file changed outside the daemon stops the rollback at that row, restoring nothing for it.
+        // Drift: a file changed outside the daemon stops file reversal at that row while still rewinding session history.
         await model_("await plurnk.read({\"path\":\"a.md\",\"range\":\"1,-1\"});");
         const drifted = await model_("await plurnk.edit({\"path\":\"a.md\",\"range\":\"1\",\"content\":\"ONE\"});");
         await writeFile(join(root, "a.md"), "external\n");
-        const stopped = await rollback(`1/1/${bytes}`);
+        const stopped = await rewind("after:1/1/1");
         assert.deepEqual(stopped.restored, []);
         assert.equal(stopped.stopped?.reason, "drift");
         assert.equal(stopped.stopped?.coordinate, `1/1/${drifted}`);
         assert.equal(stopped.stopped?.path, "a.md");
         assert.equal(await content("a.md"), "external\n", "drift leaves the file alone");
+        assert.deepEqual((await daemon.readLog({ workspaceId, sessionId: model })).map((e) => e.sequence), [1]);
 
-        // Coordinates that name no row, and malformed ones, refuse by name.
-        for (const [to, code, status] of [["9/9/9", "coordinate-not-found", 404], ["yesterday", "coordinate-invalid", 400]] as const) {
-            const error = await rollback(to).then(() => null, (cause: unknown) => cause);
-            assert.ok(error instanceof OperationFailureError, `${to}: ${String(error)}`);
-            assert.equal(error.result.status, status);
-            assert.match(error.result.problem?.type ?? "", new RegExp(`/${code}$`, "u"));
+        // Headless workspace (project_root = null) rewinds turns and history cleanly without project-root-required.
+        await daemon.engine.dispatch({ statement: parseOne("await plurnk.note({\"text\":\"turn 1 plan\"});"), workspaceId: headlessWs, sessionId: headlessSession, loopId: hLoop, turnId: hTurn1, sequence: 1, origin: "model" });
+        await daemon.engine.dispatch({ statement: parseOne("await plurnk.note({\"text\":\"turn 2 rabbit hole\"});"), workspaceId: headlessWs, sessionId: headlessSession, loopId: hLoop, turnId: hTurn2, sequence: 1, origin: "model" });
+        const headlessReport = await daemon.rewindSession({
+            workspaceId: headlessWs,
+            sessionId: headlessSession,
+            actor: TEST_OWNER,
+            cursorId: "after:1/1/1",
+        });
+        assert.deepEqual(headlessReport, {
+            cursorId: "after:1/1/1",
+            restored: [],
+            skipped: [],
+            stopped: null,
+        });
+        assert.deepEqual(
+            (await daemon.readLog({ workspaceId: headlessWs, sessionId: headlessSession })).map((e) => `${e.loopSeq}/${e.turnSeq}/${e.sequence}`),
+            ["1/1/1"],
+        );
+
+        // Unknown and malformed cursors fail 400 cursor-invalid.
+        for (const cursorId of ["after:9/9/9", "before:1/1/1", "yesterday", ""]) {
+            const error = await rewind(cursorId).then(() => null, (cause: unknown) => cause);
+            assert.ok(error instanceof OperationFailureError, `${cursorId}: ${String(error)}`);
+            assert.equal(error.result.status, 400);
+            assert.match(error.result.problem?.type ?? "", /\/cursor-invalid$/u);
         }
     } finally {
         await daemon.stop();

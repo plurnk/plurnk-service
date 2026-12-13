@@ -159,7 +159,7 @@ describe("{§acp-daemon-client} {§operator-config-workspace-settings} plurnk-ac
                 await assert.rejects(
                     () => ctx.request(methods.agent.session.prompt, {
                         sessionId: created.sessionId,
-                        prompt: [{ type: "command", name: "rollback", input: "1/1/1/edit" } as unknown as { type: "text"; text: string }],
+                        prompt: [{ type: "command", name: "rewind", input: "after:1/1/1" } as unknown as { type: "text"; text: string }],
                         _meta: { plurnk: { messageId: "msg-tg-cmd", actor: "tg:12345" } },
                     }),
                     (err: unknown) => err instanceof RequestError && err.code === -32000 && (err.data as { type?: string } | undefined)?.type === "https://problems.plurnk.xyz/acp/actor-not-authorized",

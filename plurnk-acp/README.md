@@ -17,7 +17,7 @@ token:
 
 - `session/new` creates or attaches a workspace (`cwd`) and session, returning
   `configOptions` (`model`, `thought_level`, `child`, `persona`, `mode`, plus any `<family>:<alias>` Functionality selectors), `availableCommands` (`/mcp`,
-  `/skills`, `/personas`, `/members`, `/env`, `/schedule`, `/learn`, `/rollback`, `/share`, `/storage`, `/update`, plus enabled Agent Skills and MCP server prompts), and
+  `/skills`, `/personas`, `/members`, `/env`, `/schedule`, `/learn`, `/rewind`, `/share`, `/storage`, `/update`, plus enabled Agent Skills and MCP server prompts), and
   `_meta.plurnk`.
 - `session/resume` reopens an existing conversation, replays retained conversation history (or its recent loop window when `_meta.plurnk.window` is enabled) as standard
   `session/update` notifications ({§acp-history-window}), emits the current-state

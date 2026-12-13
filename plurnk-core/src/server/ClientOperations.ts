@@ -1,7 +1,7 @@
 // A person's client operations: each one an administrative loop in the workspace's runtime session with its own
-// cancellation scope, the statements it dispatches as client turns, its cancellation, and the rollback that runs as
-// one such operation. Split out of Daemon, which keeps the delegating port entry points.
-import { isRecord, Validator, type ClientEntryWriteResult, type PassiveStreamResult, type PlurnkStatement, type RollbackReport } from "@plurnk/plurnk-contracts";
+// cancellation scope, the statements it dispatches as client turns, its cancellation, and the file reversals that
+// session rewind runs as one such operation. Split out of Daemon, which keeps the delegating port entry points.
+import { isRecord, Validator, type ClientEntryWriteResult, type PassiveStreamResult, type PlurnkStatement, type RewindReport } from "@plurnk/plurnk-contracts";
 import type { Mimetypes } from "@plurnk/plurnk-mimetypes/runtime";
 import { parsePath } from "@plurnk/plurnk-parser";
 import ChannelWrite, { type StreamEventNotify } from "../core/ChannelWrite.ts";
@@ -18,7 +18,7 @@ import Results, { OperationFailureError, type SchemeResult } from "../core/resul
 import ClientInput from "./client-input.ts";
 import { daemonFailure } from "./daemon-results.ts";
 import Envelope from "./envelope.ts";
-import Rollback from "./Rollback.ts";
+import Rewind from "./Rewind.ts";
 import type StorageAccounting from "./StorageAccounting.ts";
 import type WorkspaceResidency from "./WorkspaceResidency.ts";
 
@@ -318,21 +318,58 @@ export default class ClientOperations {
         }, this.#loops.get(loopId)?.scope.signal);
     }
 
-    // {§log-wire-format} {§methods-workspace-create} — the compensations are one client operation of the acting person
-    // ({§connection-lifecycle}): attributed to that person and, being that person's decision, never routed for review.
-    async rollback(args: { workspaceId: number; sessionId: number; actor: string; to: string }): Promise<RollbackReport> {
-        const workspaceId = ClientInput.assertId("session.rollback", "workspaceId", args.workspaceId);
-        const sessionId = ClientInput.assertId("session.rollback", "sessionId", args.sessionId);
-        const actor = ClientInput.assertActor("session.rollback", args.actor);
-        if (typeof args.to !== "string") throw daemonFailure("daemon:rollback", "coordinate-invalid", 400, "The rollback coordinate must be a string.", {});
-        await this.#assertSessionOwned(workspaceId, sessionId);
-        const report = await this.#clientOperation({ workspaceId, actor, contextSessionId: sessionId }, (dispatch) => Rollback.run({
-            db: this.#db,
-            projectRoot: async (id) => (await this.#db.envelope_get_workspace.get<{ project_root: string | null }>({ id }))?.project_root ?? null,
-            executorTags: (id) => this.#engine.executorTags(id),
-            apply: async (statement) => await dispatch(statement),
-        }, { workspaceId, sessionId, to: args.to }));
-        return Validator.assertRollbackReport(report);
+    // {§log-wire-format} {§methods-workspace-create} — rewind `sessionId`'s conversation history and, when rooted,
+    // reverse settled file mutations after `throughId` as one client operation of the acting person ({§connection-lifecycle}).
+    async rewindSession(args: {
+        readonly workspaceId: number;
+        readonly sessionId: number;
+        readonly actor: string;
+        readonly cursorId: string;
+        readonly throughId: number;
+    }): Promise<RewindReport> {
+        const { workspaceId, sessionId, actor, cursorId, throughId } = args;
+        const root = (await this.#db.envelope_get_workspace.get<{ project_root: string | null }>({ id: workspaceId }))?.project_root ?? null;
+        let fileOutcome: Awaited<ReturnType<typeof Rewind.reverseFiles>> = { restored: [], skipped: [], stopped: null };
+        if (root !== null) {
+            const candidateRows = await this.#db.log_file_mutations_after_id.all<{ patch: string | null }>({
+                session_id: sessionId,
+                through_id: throughId,
+            });
+            if (candidateRows.some((r) => r.patch !== null)) {
+                fileOutcome = await this.#clientOperation(
+                    { workspaceId, actor, contextSessionId: sessionId },
+                    (dispatch) =>
+                        Rewind.reverseFiles(
+                            {
+                                db: this.#db,
+                                projectRoot: async () => root,
+                                executorTags: (id) => this.#engine.executorTags(id),
+                                apply: async (statement) => await dispatch(statement),
+                            },
+                            { workspaceId, sessionId, throughId },
+                        ),
+                );
+            } else if (candidateRows.length > 0) {
+                fileOutcome = await Rewind.reverseFiles(
+                    {
+                        db: this.#db,
+                        projectRoot: async () => root,
+                        executorTags: (id) => this.#engine.executorTags(id),
+                        apply: async () => {
+                            throw new Error("patchless file rows never dispatch reversing statements");
+                        },
+                    },
+                    { workspaceId, sessionId, throughId },
+                );
+            }
+        }
+        await Rewind.truncateHistory(this.#db, sessionId, throughId);
+        return Validator.assertRewindReport({
+            cursorId,
+            restored: fileOutcome.restored,
+            skipped: fileOutcome.skipped,
+            stopped: fileOutcome.stopped,
+        });
     }
 
     // {§methods} {§storage-quota} Write or append a client-writable virtual Extended Storage entry (`session://` or `workspace:///`).

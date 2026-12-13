@@ -246,6 +246,15 @@ export default class DrainSupervisor {
         return settlement;
     }
 
+    async cancelSessionForRewind(sessionId: number, throughId: number, reason: string): Promise<void> {
+        const settlement = this.#trackSettlement(
+            this.#cancelSessionOnlyForRewind(sessionId, throughId, reason),
+            `cancelRewind(${sessionId})`,
+        );
+        await settlement;
+        await this.awaitSessionsDrained([sessionId]);
+    }
+
     cancel(sessionId: number, reason: string = "user_cancelled"): boolean {
         const hadDrain = this.#peekSession(sessionId)?.isDraining === true;
         const hadWork = hadDrain || this.#hasActiveStreams(sessionId);
@@ -363,6 +372,30 @@ export default class DrainSupervisor {
             ];
             if (held.length === 0) await announce();
             else void this.#trackSettlement(Promise.allSettled(held).then(announce), `announce(${loopId})`);
+        }
+    }
+
+    async #cancelSessionOnlyForRewind(sessionId: number, throughId: number, reason: string): Promise<void> {
+        const owner = await this.#db.drain_get_session_workspace.get<{ workspace_id: number }>({
+            session_id: sessionId,
+        });
+        if (owner === undefined) return;
+        const { loops, subscriptions, drains } = await this.#admission.prepareRewindCancel(
+            owner.workspace_id,
+            sessionId,
+            throughId,
+            reason,
+        );
+        await this.#engine.cancelRehydratedProposalsForLoops?.(loops.map((l) => l.loopId));
+        const openSubs = subscriptions.get(sessionId) ?? [];
+        await Promise.all(openSubs.map(({ id }) => this.#engine.cancelSubscription(id)));
+        const proc = this.#peekSession(sessionId);
+        const barriers = [
+            ...(drains.has(sessionId) ? [drains.get(sessionId)!] : []),
+            ...(proc === undefined ? [] : openSubs.map(({ id }) => proc.awaitStreamConcluded(id))),
+        ];
+        if (barriers.length > 0) {
+            await Promise.allSettled(barriers);
         }
     }
 

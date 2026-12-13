@@ -39,7 +39,6 @@ import type {
     PassiveStreamResult,
     ProposalProjection,
     ProviderAccounting,
-    RollbackReport,
     ScheduleRunResult,
     ScheduleStatus,
     ScheduledToolCall,
@@ -477,12 +476,6 @@ export interface PlurnkActionMap {
             readonly limit?: number;
         };
         readonly result: { readonly prompts: readonly string[] };
-    };
-    readonly "session.rollback": {
-        readonly params: AcpActionTargetParams & {
-            readonly to: string;
-        };
-        readonly result: RollbackReport;
     };
     readonly "session.loops": {
         readonly params: AcpActionTargetParams & {

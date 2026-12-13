@@ -13,10 +13,11 @@ import {
     type ListSessionsResponse,
     type NewSessionResponse,
     type ResumeSessionResponse,
+    type RewindSessionResponse,
     type SessionUpdate,
     type UnarchiveSessionResponse,
 } from "@agentclientprotocol/sdk/experimental/v2/unstable";
-import { isDefaultExteriorActor, isRecord, lifecycleOfLoopStatus, selectSessionLoop } from "@plurnk/plurnk-contracts";
+import { isDefaultExteriorActor, isRecord, lifecycleOfLoopStatus, parseExteriorActor, selectSessionLoop } from "@plurnk/plurnk-contracts";
 import { broadcastConfigOptionsUpdate } from "../events.ts";
 import { projectInboxItems, readAllLogEntries } from "../log-entry-projection.ts";
 import { parseReplayCursorId, type ReplayCursor } from "../replay.ts";
@@ -31,6 +32,7 @@ import {
 } from "../session-options.ts";
 import { listSessionsOverview, parseOverviewRequest } from "../session-overview.ts";
 import {
+    OWNER_ADDRESS,
     applyAcpMcpServers,
     applySystemPrompt,
     assertSinglePortSecurity,
@@ -51,7 +53,7 @@ import { cancelSubtreeWork, removeBoundSubtree, toEpochMs, type AgentPeerRuntime
 
 export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRuntime): void => {
     const { peer, mcpBridge, notifyWorkspaceCommandsChanged } = rt;
-    const { seam, opts, peers, gates, optionSync, httpOrigin, notifyPeerSession, broadcastSessionUpdate } = rt.host;
+    const { seam, opts, peers, gates, optionSync, httpOrigin, requestSubject, notifyPeerSession, broadcastSessionUpdate } = rt.host;
 
     app.onRequest(methods.agent.session.new, async (ctx): Promise<NewSessionResponse> => {
         peer.client = ctx.client;
@@ -745,6 +747,67 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
                         sessionId: forked.sessionId,
                         sessionName,
                     },
+                },
+            };
+        } catch (err) {
+            throw toRequestError(err);
+        }
+    });
+
+    app.onRequest(methods.agent.session.rewind, async (ctx): Promise<RewindSessionResponse> => {
+        peer.client = ctx.client;
+        try {
+            if (peer.supportsRewind !== true) {
+                throw new RequestError(
+                    -32602,
+                    "Client did not advertise 'capabilities.session.rewind' during initialize.",
+                );
+            }
+            const rawCursorId: unknown = ctx.params.cursorId;
+            if (typeof rawCursorId !== "string" || rawCursorId.trim().length === 0) {
+                throw new RequestError(-32602, "Rewind 'cursorId' must be a non-empty string.");
+            }
+            const bound =
+                peer.sessions.get(ctx.params.sessionId) ??
+                (await resolveSessionBinding(
+                    seam,
+                    httpOrigin(),
+                    peer,
+                    ctx.params.sessionId,
+                    undefined,
+                    false,
+                    undefined,
+                    opts.historyPageChars,
+                ));
+            const verifiedSubject = requestSubject?.() ?? peer.subject ?? null;
+            const callerActor =
+                typeof verifiedSubject === "string" && verifiedSubject.trim().length > 0
+                    ? (parseExteriorActor(verifiedSubject, "acp")?.uri ??
+                      `acp://${encodeURIComponent(verifiedSubject.trim())}`)
+                    : OWNER_ADDRESS;
+            const report = await seam.rewindSession({
+                workspaceId: bound.workspaceId,
+                sessionId: bound.sessionId,
+                actor: callerActor,
+                cursorId: rawCursorId,
+            });
+            for (const p of peers) {
+                const notifiedIds = new Set<string>();
+                for (const s of p.sessions.values()) {
+                    if (s.workspaceId !== bound.workspaceId || s.sessionId !== bound.sessionId) continue;
+                    s.translator.rewindToCursor(report.cursorId);
+                    if (p.supportsRewind === true && !notifiedIds.has(s.acpSessionId)) {
+                        notifiedIds.add(s.acpSessionId);
+                        notifyPeerSession(p, s.acpSessionId, {
+                            sessionUpdate: "session_rewound",
+                            cursorId: report.cursorId,
+                        });
+                    }
+                }
+            }
+            return {
+                _meta: {
+                    plurnk: report,
                 },
             };
         } catch (err) {

@@ -68,6 +68,7 @@ export default class SessionTranslator {
     readonly #plan: PlanTracker;
     #reasoningMode: "inline" | "link" = "inline";
     #bodiesMode: "inline" | "link" = "inline";
+    #supportsRewind = false;
 
     constructor(args: {
         readonly acpSessionId: string;
@@ -77,6 +78,7 @@ export default class SessionTranslator {
         readonly origin?: string;
         readonly reasoningMode?: "inline" | "link";
         readonly bodiesMode?: "inline" | "link";
+        readonly supportsRewind?: boolean;
         readonly historyPageChars?: number;
         readonly streamTombstones?: number;
     }) {
@@ -95,6 +97,9 @@ export default class SessionTranslator {
         }
         if (args.bodiesMode !== undefined) {
             this.#bodiesMode = args.bodiesMode;
+        }
+        if (args.supportsRewind === true) {
+            this.#supportsRewind = true;
         }
         this.#streams = new StreamCorrelationTracker(args.streamTombstones);
         this.#plan = new PlanTracker(args.acpSessionId);
@@ -115,9 +120,16 @@ export default class SessionTranslator {
     configureModes(modes: {
         readonly reasoning?: "inline" | "link";
         readonly bodies?: "inline" | "link";
+        readonly supportsRewind?: boolean;
     }): void {
         if (modes.reasoning !== undefined) this.#reasoningMode = modes.reasoning;
         if (modes.bodies !== undefined) this.#bodiesMode = modes.bodies;
+        if (modes.supportsRewind !== undefined) this.#supportsRewind = modes.supportsRewind;
+    }
+
+    rewindToCursor(cursorId: string): void {
+        this.#streams.rewindToCursor(cursorId);
+        this.#plan.clear();
     }
 
     #emitCursor(updates: AcpSessionUpdate[], cursorId: string, anchor: CursorAnchor): void {
@@ -128,7 +140,7 @@ export default class SessionTranslator {
                 sessionUpdate: "cursor_update",
                 cursorId,
                 anchor,
-                capabilities: { fork: {} },
+                capabilities: this.#supportsRewind ? { fork: {}, rewind: {} } : { fork: {} },
             },
         });
     }
