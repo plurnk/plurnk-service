@@ -3,8 +3,64 @@ import type { RuntimeInvocation as RuntimeInvocationDecl } from "./types.ts";
 
 const objectOf = (value: unknown): JsonSchema => isRecord(value) ? value : {};
 
+interface NumericBound {
+    readonly value: number;
+    readonly exclusive: boolean;
+}
+
+const finiteNumber = (value: unknown): number | undefined =>
+    typeof value === "number" && Number.isFinite(value) ? value : undefined;
+
+const lowerBoundOf = (prop: JsonSchema): NumericBound | null => {
+    const ex = finiteNumber(prop.exclusiveMinimum);
+    if (ex !== undefined) return { value: ex, exclusive: true };
+    const min = finiteNumber(prop.minimum);
+    if (min === undefined) return null;
+    const isExclusive = prop.exclusiveMinimum === true;
+    if (!isExclusive && min <= Number.MIN_SAFE_INTEGER) return null;
+    return { value: min, exclusive: isExclusive };
+};
+
+const upperBoundOf = (prop: JsonSchema): NumericBound | null => {
+    const ex = finiteNumber(prop.exclusiveMaximum);
+    if (ex !== undefined) return { value: ex, exclusive: true };
+    const max = finiteNumber(prop.maximum);
+    if (max === undefined) return null;
+    const isExclusive = prop.exclusiveMaximum === true;
+    if (!isExclusive && max >= Number.MAX_SAFE_INTEGER) return null;
+    return { value: max, exclusive: isExclusive };
+};
+
+const numericBoundsSuffix = (prop: JsonSchema): string => {
+    const low = lowerBoundOf(prop);
+    const high = upperBoundOf(prop);
+    if (low !== null && high !== null) {
+        return `[${low.exclusive ? ">" : ""}${low.value}..${high.exclusive ? "<" : ""}${high.value}]`;
+    }
+    if (low !== null) return `[${low.exclusive ? ">" : ">="}${low.value}]`;
+    if (high !== null) return `[${high.exclusive ? "<" : "<="}${high.value}]`;
+    return "";
+};
+
+const declaresNumeric = (prop: JsonSchema): boolean => {
+    const type = prop.type;
+    const declared = Array.isArray(type) ? type : [type];
+    return declared.includes("integer") || declared.includes("number");
+};
+
+const formatScalarDefault = (prop: JsonSchema): string | undefined => {
+    if (!Object.hasOwn(prop, "default") || prop.const !== undefined) return undefined;
+    const value = prop.default;
+    if (value === null || typeof value === "boolean") return JSON.stringify(value);
+    if (typeof value === "number") return Number.isFinite(value) ? JSON.stringify(value) : undefined;
+    if (typeof value === "string" && value.length <= 32 && !/[\r\n\t]/u.test(value)) {
+        return JSON.stringify(value);
+    }
+    return undefined;
+};
+
 const defaultValue = (property: JsonSchema): unknown => {
-    if (typeof property.const === "string") return property.const;
+    if (property.const !== undefined) return property.const;
     const choices = property.enum;
     if (Array.isArray(choices) && choices.length > 0) {
         return choices[0];
@@ -12,7 +68,28 @@ const defaultValue = (property: JsonSchema): unknown => {
     const type = property.type;
     const declared = Array.isArray(type) ? type : [type];
     if (declared.includes("string")) return "";
-    if (declared.includes("number") || declared.includes("integer")) return 0;
+    if (declared.includes("number") || declared.includes("integer")) {
+        const scalarDefault = finiteNumber(property.default);
+        if (scalarDefault !== undefined) return scalarDefault;
+        const isInt = declared.includes("integer") && !declared.includes("number");
+        const low = lowerBoundOf(property);
+        const high = upperBoundOf(property);
+        if (low !== null) {
+            const minCandidate = low.exclusive
+                ? (isInt
+                    ? Math.floor(low.value) + 1
+                    : (high !== null && high.value <= low.value + 1 ? (low.value + high.value) / 2 : low.value + 1))
+                : (isInt ? Math.ceil(low.value) : low.value);
+            if (minCandidate > 0) return minCandidate;
+        }
+        if (high !== null) {
+            const maxCandidate = high.exclusive
+                ? (isInt ? Math.ceil(high.value) - 1 : high.value - 1)
+                : (isInt ? Math.floor(high.value) : high.value);
+            if (maxCandidate < 0) return maxCandidate;
+        }
+        return 0;
+    }
     if (declared.includes("boolean")) return false;
     if (declared.includes("array")) return [];
     if (declared.includes("object")) return {};
@@ -34,6 +111,11 @@ const resolveLocalDef = (root: JsonSchema, fragment: string): JsonSchema | undef
     return isRecord(candidate) ? candidate : undefined;
 };
 
+const mergeRefSiblings = (outer: JsonSchema, resolved: JsonSchema): JsonSchema => {
+    const { $ref: _ref, ...siblings } = outer as Record<string, unknown>;
+    return Object.keys(siblings).length === 0 ? resolved : { ...resolved, ...siblings };
+};
+
 const dereference = (prop: JsonSchema, root?: JsonSchema): JsonSchema => {
     if (typeof prop.$ref === "string") {
         const [baseUri, fragment] = prop.$ref.split("#", 2);
@@ -42,10 +124,11 @@ const dereference = (prop: JsonSchema, root?: JsonSchema): JsonSchema => {
             if (fragment !== undefined && fragment.length > 0) {
                 const resolved = resolveLocalDef(targetRoot, fragment);
                 if (resolved !== undefined) {
-                    return isRecord(targetRoot.$defs) ? { ...resolved, $defs: targetRoot.$defs } : resolved;
+                    const withDefs = isRecord(targetRoot.$defs) ? { ...resolved, $defs: targetRoot.$defs } : resolved;
+                    return mergeRefSiblings(prop, withDefs);
                 }
             } else {
-                return targetRoot;
+                return mergeRefSiblings(prop, targetRoot);
             }
         }
     }
@@ -79,6 +162,27 @@ const hasStructuredDetail = (raw: JsonSchema, root?: JsonSchema): boolean => {
         || (isStringEnum(items.enum) && items.enum.length > 1);
 };
 
+const hasNumericBounds = (raw: JsonSchema, root?: JsonSchema): boolean => {
+    const prop = dereference(raw, root);
+    if (declaresNumeric(prop) && numericBoundsSuffix(prop) !== "") return true;
+    const union = Array.isArray(prop.oneOf) ? prop.oneOf : Array.isArray(prop.anyOf) ? prop.anyOf : null;
+    if (union !== null && union.length <= 4) {
+        if (union.some((branch) => {
+            const resolved = dereference(objectOf(branch), prop);
+            return declaresNumeric(resolved) && numericBoundsSuffix(resolved) !== "";
+        })) return true;
+    }
+    const items = dereference(objectOf(prop.items), prop);
+    return declaresNumeric(items) && numericBoundsSuffix(items) !== "";
+};
+
+const formatOptionalProperty = (name: string, raw: JsonSchema, depth: number, root?: JsonSchema): string => {
+    const prop = dereference(raw, root);
+    const sig = propertySignature(prop, depth, root);
+    const def = formatScalarDefault(prop);
+    return def === undefined ? `${name}?: ${sig}` : `${name}?: ${sig} = ${def}`;
+};
+
 const propertySignature = (raw: JsonSchema, depth = 0, root?: JsonSchema): string => {
     const prop = dereference(raw, root);
     if (isStringEnum(prop.enum)) {
@@ -109,8 +213,12 @@ const propertySignature = (raw: JsonSchema, depth = 0, root?: JsonSchema): strin
         const nestedReqSet = new Set(nestedReq);
         const optionalKeys = Object.keys(nestedProps).filter((key) => !nestedReqSet.has(key));
         const ordered = [...nestedReq, ...optionalKeys];
-        const parts = ordered.slice(0, 6).map((key) =>
-            `${key}${nestedReqSet.has(key) ? "" : "?"}: ${propertySignature(objectOf(nestedProps[key]), 1, prop)}`);
+        const parts = ordered.slice(0, 6).map((key) => {
+            const child = objectOf(nestedProps[key]);
+            return nestedReqSet.has(key)
+                ? `${key}: ${propertySignature(child, 1, prop)}`
+                : formatOptionalProperty(key, child, 1, prop);
+        });
         if (ordered.length > 6) parts.push(`… +${ordered.length - 6} opt`);
         return `{${parts.join(", ")}}`;
     }
@@ -120,7 +228,12 @@ const propertySignature = (raw: JsonSchema, depth = 0, root?: JsonSchema): strin
             return branches.map((branch) => propertySignature(branch, 0, prop)).join("|");
         }
     }
-    if (declared.length > 0) return declared.join("|");
+    if (declared.length > 0) {
+        const bounds = numericBoundsSuffix(prop);
+        return bounds === ""
+            ? declared.join("|")
+            : declared.map((entry) => (entry === "integer" || entry === "number") ? `${entry}${bounds}` : entry).join("|");
+    }
     const union = Array.isArray(prop.oneOf)
         ? prop.oneOf
         : Array.isArray(prop.anyOf)
@@ -175,8 +288,12 @@ export default class ToolInputSchema {
         const handledSet = new Set(required);
         const requiredNotes: string[] = [];
         for (const name of required) {
-            const prop = objectOf(properties[name]);
-            if ((isStringEnum(prop.enum) && prop.enum.length > 1) || hasStructuredDetail(prop, resolved)) {
+            const prop = dereference(objectOf(properties[name]), resolved);
+            if (
+                (isStringEnum(prop.enum) && prop.enum.length > 1)
+                || hasNumericBounds(prop, resolved)
+                || hasStructuredDetail(prop, resolved)
+            ) {
                 requiredNotes.push(`${name}: ${propertySignature(prop, 0, resolved)}`);
             }
         }
@@ -191,7 +308,7 @@ export default class ToolInputSchema {
         }
         const optionalKeys = Object.keys(properties).filter((key) => !handledSet.has(key));
         const optionalNotes = optionalKeys.slice(0, 16).map((name) =>
-            `${name}?: ${propertySignature(objectOf(properties[name]), 0, resolved)}`);
+            formatOptionalProperty(name, objectOf(properties[name]), 0, resolved));
         if (optionalKeys.length > 16) optionalNotes.push(`… +${optionalKeys.length - 16} opt`);
         if (requiredNotes.length === 0 && optionalNotes.length === 0) return undefined;
         const combined = requiredNotes.length > 0 && optionalNotes.length > 0

@@ -94,7 +94,16 @@ export const toolResultBody = async (result: ToolResultShape, runtime: string, e
 
 // {§executor-results} — a JSON array exactly as long as the page the call asked for, or
 // the tool's default page, is a full page: the receipt says so, and nothing more.
-const PAGE_ARGUMENTS = Object.freeze(["per_page", "page_size", "pageSize", "limit"]);
+const PAGE_ARGUMENTS = Object.freeze([
+    "per_page",
+    "page_size",
+    "pageSize",
+    "page_limit",
+    "pageLimit",
+    "max_results",
+    "maxResults",
+    "limit",
+]);
 
 const pageReceipt = (
     args: Readonly<Record<string, unknown>>,
