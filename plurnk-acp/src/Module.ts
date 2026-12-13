@@ -27,6 +27,7 @@ import {
 import {
     InFlightTracker,
     attachSseKeepAlive,
+    scheduleBearerExpiry,
     type ApplicationPort,
     type WorkspaceFileLiveSession,
 } from "@plurnk/plurnk-contracts/port";
@@ -585,6 +586,7 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                 }
                 attachSseKeepAlive(req, res, {
                     heartbeatMs: this.#opts.heartbeatMs,
+                    ...(admission.expiresAt !== undefined ? { expiresAt: admission.expiresAt } : {}),
                     requireEventStreamHeader: true,
                     onClose: () => {
                         this.#sseResponses.delete(res);
@@ -670,7 +672,7 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
             writeSocketProblem(socket, parsedPassive.problem);
             return;
         }
-        let closeWs: (() => void) | undefined;
+        let closeWs: ((code?: number, reason?: string) => void) | undefined;
         const wsOrigin = this.#httpOrigin(req);
         const app = createConnectionAgent(this.#agentContext(wsOrigin), {
             subject: admission.subject,
@@ -678,7 +680,8 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
             ...(admission.name !== undefined ? { name: admission.name } : {}),
             ...(admission.scopes !== undefined ? { scopes: admission.scopes } : {}),
             canDelegateActor: admission.canDelegateActor === true,
-            closeTransport: () => closeWs?.(),
+            ...(admission.expiresAt !== undefined ? { expiresAt: admission.expiresAt } : {}),
+            closeTransport: (code, reason) => closeWs?.(code, reason),
             ...(parsedPassive.passive
                 ? {
                       onRpcRequest: async <T>(method: string, params: unknown, run: () => Promise<T>): Promise<T> => {
@@ -737,13 +740,18 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                 if (parsedPassive.passive) {
                     this.#passiveSockets.add(ws);
                 }
-                closeWs = () => {
+                closeWs = (code = 1008, reason = "Connection closed") => {
                     try {
-                        ws.close(1008, "Connection closed");
+                        ws.close(code, reason);
                     } catch {
                         ws.terminate();
                     }
                 };
+                const stopExpiry = scheduleBearerExpiry(admission.expiresAt, () => {
+                    closeWs?.(1008, "token_expired");
+                });
+                ws.once("close", stopExpiry);
+                ws.once("error", stopExpiry);
                 upgrade.accept(ws);
             });
         } catch {
@@ -770,6 +778,7 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
             readonly handle?: string;
             readonly name?: string;
             readonly scopes?: readonly string[];
+            readonly expiresAt?: number;
         },
     ): Promise<void> {
         if (typeof this.#seam.openWorkspaceFileLiveSession !== "function") {
@@ -928,6 +937,14 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                     return;
                 }
                 ws.on("message", (rawData, isBinary) => {
+                    if (admission.expiresAt !== undefined && Date.now() >= admission.expiresAt) {
+                        try {
+                            ws.close(1008, "token_expired");
+                        } catch {
+                            ws.terminate();
+                        }
+                        return;
+                    }
                     if (isBinary) {
                         const bytes = rawData instanceof ArrayBuffer
                             ? new Uint8Array(rawData)
@@ -945,11 +962,20 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                     }
                 });
                 let closed = false;
+                let stopExpiry = (): void => {};
                 const detach = (): void => {
                     if (closed) return;
                     closed = true;
+                    stopExpiry();
                     void liveSession.close();
                 };
+                stopExpiry = scheduleBearerExpiry(admission.expiresAt, () => {
+                    try {
+                        ws.close(1008, "token_expired");
+                    } catch {
+                        ws.terminate();
+                    }
+                });
                 ws.once("close", detach);
                 ws.once("error", detach);
             });

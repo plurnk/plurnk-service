@@ -28,6 +28,7 @@ import {
     type McpRequestContext,
     type McpRouteTarget,
 } from "./EventBus.ts";
+import { BEARER_TOKEN_EXPIRED_REASON } from "./HttpExchange.ts";
 
 const TASK_ID_PREFIX = "plurnk_";
 
@@ -851,6 +852,7 @@ export class DelegationCoordinator {
         };
 
         const cancelIfAuthorized = (): void => {
+            if (signal?.reason === BEARER_TOKEN_EXPIRED_REASON) return;
             if (handle.isFullWorkspaceAuthority || handle.callerOwnsLoop) {
                 void seam
                     .cancelSession({

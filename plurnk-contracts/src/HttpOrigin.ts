@@ -353,6 +353,7 @@ export type BearerAdmission =
           readonly name?: string;
           readonly scopes?: readonly string[];
           readonly canDelegateActor?: boolean;
+          readonly expiresAt?: number;
       }
     | { readonly ok: false; readonly problem: ProblemDetails; readonly challenge: string };
 
@@ -554,5 +555,8 @@ export const admitBearerRequest = async (
         ...(claims.name !== undefined ? { name: claims.name } : {}),
         ...(claims.scopes !== undefined ? { scopes: claims.scopes } : {}),
         ...(claims.canDelegateActor === true ? { canDelegateActor: true } : {}),
+        ...(typeof claims.expiresAt === "number" && Number.isFinite(claims.expiresAt)
+            ? { expiresAt: claims.expiresAt }
+            : {}),
     };
 };

@@ -3,6 +3,7 @@
 import { STATUS_CODES, type IncomingMessage, type ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 import type { ProblemDetails } from "./types.generated.ts";
+import { MAX_TIMER_MS } from "./types.ts";
 
 /**
  * {§http-admission} Writes an RFC 9457 `application/problem+json` HTTP response when headers
@@ -51,14 +52,54 @@ export const writeUpgradeProblem = (
 
 export interface SseKeepAliveOptions {
     readonly heartbeatMs: number;
+    readonly expiresAt?: number;
     readonly requireEventStreamHeader?: boolean;
     readonly onClose?: () => void;
 }
 
 /**
+ * {§credential-authority} {§http-admission} Schedules a bounded `.unref()`ed timer that invokes
+ * `onExpire` once when `expiresAt` (epoch ms) elapses, slicing waits longer than `MAX_TIMER_MS`
+ * and returning an idempotent cancellation callback.
+ */
+export const scheduleBearerExpiry = (
+    expiresAt: number | undefined,
+    onExpire: () => void,
+): (() => void) => {
+    if (typeof expiresAt !== "number" || !Number.isFinite(expiresAt)) {
+        return () => {};
+    }
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const tick = (): void => {
+        timer = null;
+        if (cancelled) return;
+        const remaining = expiresAt - Date.now();
+        if (remaining <= 0) {
+            cancelled = true;
+            onExpire();
+            return;
+        }
+        arm(remaining);
+    };
+    const arm = (remaining: number): void => {
+        timer = setTimeout(tick, Math.max(0, Math.min(MAX_TIMER_MS, remaining)));
+        timer.unref?.();
+    };
+    arm(expiresAt - Date.now());
+    return () => {
+        cancelled = true;
+        if (timer !== null) {
+            clearTimeout(timer);
+            timer = null;
+        }
+    };
+};
+
+/**
  * {§http-admission} Disables the Node HTTP socket idle timeout on an SSE stream, schedules an
- * `.unref()`ed `: heartbeat\n\n` interval when `heartbeatMs > 0`, and returns an idempotent `close()`
- * callback wired to `req`/`res` close and error events.
+ * `.unref()`ed `: heartbeat\n\n` interval when `heartbeatMs > 0`, enforces optional `expiresAt`
+ * bearer expiry, and returns an idempotent `close()` callback wired to `req`/`res` close and error events.
  */
 export const attachSseKeepAlive = (
     req: IncomingMessage,
@@ -80,9 +121,11 @@ export const attachSseKeepAlive = (
         timer.unref?.();
     }
     let closed = false;
+    let stopExpiry = (): void => {};
     const cleanup = (): void => {
         if (closed) return;
         closed = true;
+        stopExpiry();
         if (timer !== null) {
             clearInterval(timer);
             timer = null;
@@ -92,6 +135,12 @@ export const attachSseKeepAlive = (
         res.off("error", cleanup);
         options.onClose?.();
     };
+    stopExpiry = scheduleBearerExpiry(options.expiresAt, () => {
+        if (!res.writableEnded && !res.destroyed) {
+            res.end();
+        }
+        cleanup();
+    });
     req.on("close", cleanup);
     res.on("close", cleanup);
     res.on("error", cleanup);

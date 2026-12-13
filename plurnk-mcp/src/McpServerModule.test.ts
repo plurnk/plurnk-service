@@ -76,6 +76,7 @@ interface FakeHarnessOptions {
                     readonly name?: string;
                     readonly canDelegateActor?: boolean;
                     readonly scopes?: readonly string[];
+                    readonly ttlMs?: number;
                 }
             >
         >;
@@ -527,7 +528,7 @@ const createHarness = async (t: TestContext, options: FakeHarnessOptions = {}) =
             ...(found.name !== undefined ? { name: found.name } : {}),
             ...(found.canDelegateActor === true ? { canDelegateActor: true } : {}),
             scopes: found.scopes ?? ["openid"],
-            expiresAt: Date.now() + 60_000,
+            expiresAt: Date.now() + (found.ttlMs ?? 60_000),
         };
     };
 
@@ -2323,4 +2324,102 @@ test("{§mcp-http-server} /mcp[/<workspace>] exposes SEP-2640 io.modelcontextpro
         updatedAlphaListing.skills.map((s) => s.uri),
         ["skill://audit/SKILL.md", "skill://plurnk/SKILL.md", "skill://triage/SKILL.md"],
     );
+});
+
+test("{§mcp-http-server} {§credential-authority}: /mcp SSE streams close cleanly on bearer expiresAt without cancelling running loops", async (t) => {
+    const h = await createHarness(t, {
+        auth: {
+            scopesSupported: ["openid", "session"],
+            tokens: {
+                "long-token": { subject: "agent/peer", scopes: ["session"], ttlMs: 60_000 },
+                "short-sse-token": { subject: "agent/peer", scopes: ["session"], ttlMs: 90 },
+            },
+        },
+        onRunLoop: () => {
+            // Keep loop running past token expiry
+        },
+    });
+
+    // 1. 2026-07-28 subscriptions/listen SSE stream ends cleanly when expiresAt elapses
+    let currentToken = "long-token";
+    const lc = new Client(
+        { name: "exp-2026", version: "1.0.0" },
+        { versionNegotiation: { mode: "auto" } },
+    );
+    await lc.connect(
+        new StreamableHTTPClientTransport(new URL(`${h.baseUrl}/mcp`), {
+            fetch: (input, init) => {
+                const headers = new Headers(init?.headers);
+                headers.set("authorization", `Bearer ${currentToken}`);
+                return fetch(input, { ...init, headers });
+            },
+        }),
+    );
+    t.after(async () => {
+        await lc.close();
+    });
+    currentToken = "short-sse-token";
+    const sub = await lc.listen({ resourcesListChanged: true });
+    await new Promise<void>((resolve) => setTimeout(resolve, 140));
+    assert.equal(h.mod.quiescence().blockers.length, 0, "expired subscriptions/listen SSE releases active exchange");
+    await sub.close();
+    assert.deepEqual(h.cancelledSessions, []);
+
+    // 2. 2025-era stateful session GET /mcp SSE and SSE progress-streaming tools/call close on expiresAt without calling cancelSession
+    const initRes = await fetch(`${h.baseUrl}/mcp`, {
+        method: "POST",
+        headers: {
+            authorization: "Bearer long-token",
+            "content-type": "application/json",
+            accept: "application/json, text/event-stream",
+        },
+        body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "initialize",
+            params: {
+                protocolVersion: "2025-06-18",
+                capabilities: {},
+                clientInfo: { name: "exp-legacy", version: "1.0.0" },
+            },
+        }),
+    });
+    assert.equal(initRes.status, 200);
+    const mcpSessionId = initRes.headers.get("mcp-session-id");
+    assert.ok(mcpSessionId);
+    await initRes.text();
+
+    const getSseRes = await fetch(`${h.baseUrl}/mcp`, {
+        method: "GET",
+        headers: {
+            authorization: "Bearer short-sse-token",
+            accept: "text/event-stream",
+            "mcp-session-id": mcpSessionId,
+        },
+    });
+    assert.equal(getSseRes.status, 200);
+    await getSseRes.text();
+
+    const sendRes = await fetch(`${h.baseUrl}/mcp`, {
+        method: "POST",
+        headers: {
+            authorization: "Bearer short-sse-token",
+            "content-type": "application/json",
+            accept: "application/json, text/event-stream",
+            "mcp-session-id": mcpSessionId,
+        },
+        body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 2,
+            method: "tools/call",
+            params: {
+                name: "send",
+                arguments: { text: "keep working past token expiry" },
+                _meta: { progressToken: "prog-1" },
+            },
+        }),
+    });
+    assert.equal(sendRes.status, 200);
+    await sendRes.text();
+    assert.deepEqual(h.cancelledSessions, []);
 });

@@ -3,7 +3,13 @@ import { EventEmitter } from "node:events";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 import test from "node:test";
-import { InFlightTracker, attachSseKeepAlive, writeHttpProblem, writeUpgradeProblem } from "./ApplicationPort.ts";
+import {
+    InFlightTracker,
+    attachSseKeepAlive,
+    scheduleBearerExpiry,
+    writeHttpProblem,
+    writeUpgradeProblem,
+} from "./ApplicationPort.ts";
 import Problems from "./Problems.ts";
 
 test("{§http-admission} writeHttpProblem and writeUpgradeProblem serialize RFC 9457 Problem Details safely", () => {
@@ -110,4 +116,43 @@ test("{§http-admission} attachSseKeepAlive and InFlightTracker manage SSE heart
     await tracker.drain();
     assert.equal(await tracked, "done");
     assert.equal(tracker.size, 0);
+
+    // scheduleBearerExpiry and attachSseKeepAlive expiresAt enforcement + cancellation
+    let expiredCalls = 0;
+    const cancelNever = scheduleBearerExpiry(undefined, () => {
+        expiredCalls += 1;
+    });
+    cancelNever();
+    const cancelFuture = scheduleBearerExpiry(Date.now() + 5_000, () => {
+        expiredCalls += 1;
+    });
+    cancelFuture();
+
+    const expiredDone = Promise.withResolvers<void>();
+    scheduleBearerExpiry(Date.now() + 15, () => {
+        expiredCalls += 1;
+        expiredDone.resolve();
+    });
+    await expiredDone.promise;
+    assert.equal(expiredCalls, 1);
+
+    let sseEnded = false;
+    const sseClosed = Promise.withResolvers<void>();
+    const expReq = new EventEmitter();
+    const expRes = Object.assign(new EventEmitter(), {
+        headersSent: true,
+        writableEnded: false,
+        destroyed: false,
+        end: () => {
+            sseEnded = true;
+            expRes.writableEnded = true;
+        },
+    });
+    attachSseKeepAlive(expReq as unknown as IncomingMessage, expRes as unknown as ServerResponse, {
+        heartbeatMs: 0,
+        expiresAt: Date.now() + 15,
+        onClose: () => sseClosed.resolve(),
+    });
+    await sseClosed.promise;
+    assert.equal(sseEnded, true);
 });

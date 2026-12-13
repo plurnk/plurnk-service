@@ -2,6 +2,7 @@ import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
 import { createRequire } from "node:module";
+import { WebSocket } from "ws";
 import {
     McpOverAcpProvider,
     methods,
@@ -1102,6 +1103,93 @@ describe("{§acp-http-authorization} plurnk-acp HTTP & auth", { concurrency: tru
                     403,
                 );
             });
+        } finally {
+            await h.close();
+        }
+    });
+
+    test("{§acp-http-authorization} {§acp-session-owner} {§credential-authority}: live WebSocket /acp, /files/live, and GET /acp SSE close on bearer expiresAt without cancelling loops", async () => {
+        const h = await createHarness({ authMode: "oauth" });
+        let cancelled = false;
+        h.port.cancelSession = async () => {
+            cancelled = true;
+        };
+        let liveSessionClosed = false;
+        h.port.openWorkspaceFileLiveSession = async ({ path, actor, peer }) => {
+            peer.sendText(JSON.stringify({ type: "ready", epoch: "ep-exp", path, actor: actor ?? null }));
+            return {
+                epoch: "ep-exp",
+                path,
+                mimetype: "text/markdown",
+                revision: { hash: "rev1", fingerprint: "1:1:1" },
+                actor: actor ?? null,
+                receiveBinary: () => {},
+                receiveText: () => {},
+                close: async () => {
+                    liveSessionClosed = true;
+                },
+            };
+        };
+        try {
+            // 1. WebSocket /acp closes with 1008 "token_expired" when expiresAt elapses without calling cancelSession
+            const acpClose = await new Promise<{ readonly code: number; readonly reason: string }>((resolve, reject) => {
+                const ws = new WebSocket(h.wsUrl, ["acp", "bearer.expiring-acp-80"]);
+                ws.once("open", () => {
+                    ws.send(
+                        JSON.stringify({
+                            jsonrpc: "2.0",
+                            id: 1,
+                            method: methods.agent.initialize,
+                            params: { protocolVersion: PROTOCOL_VERSION, info: { name: "exp-test", version: "1.0.0" } },
+                        }),
+                    );
+                });
+                ws.once("close", (code, reason) => resolve({ code, reason: reason.toString("utf8") }));
+                ws.once("error", reject);
+            });
+            assert.equal(acpClose.code, 1008);
+            assert.equal(acpClose.reason, "token_expired");
+            assert.equal(cancelled, false);
+
+            // 2. WebSocket /acp/1/files/live closes with 1008 "token_expired" and tears down room peer
+            const liveClose = await new Promise<{ readonly code: number; readonly reason: string }>((resolve, reject) => {
+                const ws = new WebSocket(`${h.wsUrl}/1/files/live?path=README.md`, ["bearer.expiring-files-80"]);
+                ws.once("close", (code, reason) => resolve({ code, reason: reason.toString("utf8") }));
+                ws.once("error", reject);
+            });
+            assert.equal(liveClose.code, 1008);
+            assert.equal(liveClose.reason, "token_expired");
+            await waitFor(() => liveSessionClosed);
+
+            // 3. GET /acp SSE stream ends cleanly when expiresAt elapses
+            const initRes = await fetch(h.baseUrl, {
+                method: "POST",
+                headers: {
+                    authorization: "Bearer valid-token",
+                    "content-type": "application/json",
+                },
+                body: JSON.stringify({
+                    jsonrpc: "2.0",
+                    id: 1,
+                    method: "initialize",
+                    params: { protocolVersion: 2, info: { name: "sse-exp", version: "1.0.0" } },
+                }),
+            });
+            assert.equal(initRes.status, 200);
+            const connId = initRes.headers.get("acp-connection-id");
+            assert.ok(connId);
+            await initRes.text();
+
+            const sseRes = await fetch(h.baseUrl, {
+                headers: {
+                    authorization: "Bearer expiring-acp-80",
+                    accept: "text/event-stream",
+                    "acp-connection-id": connId,
+                },
+            });
+            assert.equal(sseRes.status, 200);
+            const sseText = await sseRes.text();
+            assert.match(sseText, /: heartbeat/u);
         } finally {
             await h.close();
         }

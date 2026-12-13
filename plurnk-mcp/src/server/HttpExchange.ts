@@ -20,6 +20,7 @@ import {
     type ScopedRouteParseResult,
     type SessionCapabilityScope,
 } from "@plurnk/plurnk-contracts";
+import { scheduleBearerExpiry } from "@plurnk/plurnk-contracts/port";
 import type { McpRequestContext, McpRouteTarget } from "./EventBus.ts";
 
 export const isInitializePayload = (parsedBody: unknown): boolean =>
@@ -158,6 +159,8 @@ export const readRequestBody = async (req: IncomingMessage): Promise<Buffer> => 
     return Buffer.concat(chunks);
 };
 
+export const BEARER_TOKEN_EXPIRED_REASON = "bearer_token_expired";
+
 export interface ActiveHttpExchange {
     readonly controller: AbortController;
     readonly res: ServerResponse;
@@ -168,6 +171,8 @@ const writeWebResponse = async (
     res: ServerResponse,
     response: Response,
     signal: AbortSignal,
+    expiresAt?: number,
+    onBearerExpired?: () => void,
 ): Promise<void> => {
     if (res.headersSent || res.writableEnded || res.destroyed) return;
     const headerObj: Record<string, string> = {};
@@ -187,6 +192,14 @@ const writeWebResponse = async (
         res.end();
         return;
     }
+    const stopExpiry = isEventStream
+        ? scheduleBearerExpiry(expiresAt, () => {
+              onBearerExpired?.();
+              if (!res.writableEnded && !res.destroyed) {
+                  res.end();
+              }
+          })
+        : () => {};
     const reader = response.body.getReader();
     const abortSub = addAbortListener(signal, () => {
         void reader.cancel().catch(() => undefined);
@@ -204,6 +217,7 @@ const writeWebResponse = async (
             }
         }
     } finally {
+        stopExpiry();
         abortSub[Symbol.dispose]();
         if (!res.writableEnded && !res.destroyed) {
             res.end();
@@ -224,6 +238,7 @@ export const serveHttpExchange = async (args: {
     readonly handle?: string;
     readonly name?: string;
     readonly canDelegateActor?: boolean;
+    readonly expiresAt?: number;
     readonly capabilityScope?: SessionCapabilityScope;
     readonly dispatch: (webRequest: Request) => Promise<Response>;
 }): Promise<void> => {
@@ -240,6 +255,7 @@ export const serveHttpExchange = async (args: {
         handle,
         name,
         canDelegateActor,
+        expiresAt,
         capabilityScope,
         dispatch,
     } = args;
@@ -292,7 +308,11 @@ export const serveHttpExchange = async (args: {
             },
             () => dispatch(webRequest),
         );
-        await writeWebResponse(req, res, response, controller.signal);
+        await writeWebResponse(req, res, response, controller.signal, expiresAt, () => {
+            if (!controller.signal.aborted) {
+                controller.abort(BEARER_TOKEN_EXPIRED_REASON);
+            }
+        });
     } finally {
         req.off("aborted", onAbort);
         res.off("close", onResponseClose);

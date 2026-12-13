@@ -343,6 +343,7 @@ export default class NotificationsEndpoint implements DaemonModule {
         this.#connections.add(conn);
         stopKeepAlive = attachSseKeepAlive(req, res, {
             heartbeatMs,
+            ...(admitted.expiresAt !== undefined ? { expiresAt: admitted.expiresAt } : {}),
             onClose: conn.close,
         });
 
