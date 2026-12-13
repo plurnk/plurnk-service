@@ -552,6 +552,102 @@ test("{§packet} an active text channel publishes nothing; its content arrives o
     }
 });
 
+test("{§exec-stream} {§packet} multi-page structured JSON streams preview from head while JSONL and plain-text streams preview from tail (#1734)", async () => {
+    const totalLines = PAGE + 50;
+    const allLines = Array.from({ length: totalLines }, (_, index) => `  "line_${index + 1}": ${index + 1}${index < totalLines - 1 ? "," : ""}`);
+    const body = `${allLines.join("\n")}\n`;
+    const headExpected = allLines.slice(0, PAGE).join("\n");
+    const tailExpected = allLines.slice(-PAGE).join("\n");
+
+    for (const [mimetype, direction] of [
+        ["application/json", "head"],
+        ["application/vnd.api+json; charset=utf-8", "head"],
+        ["application/jsonl", "tail"],
+        ["text/plain; charset=utf-8", "tail"],
+    ] as const) {
+        const fixture = await setup(mimetype, "");
+        try {
+            await close(fixture, body);
+            const terminal = await fixture.runTurn();
+            const terminalRow = await structuredRow(fixture, terminal.turnId);
+            const rx = JSON.parse(terminalRow.rx) as {
+                status: number;
+                terminal: boolean;
+                content: string;
+                mimetype: string;
+                startLine: number;
+                range: { unit: string; total: number; requested: [number, number]; returned: [number, number] };
+            };
+            assert.equal(rx.status, 200, mimetype);
+            assert.equal(rx.terminal, true, mimetype);
+            assert.equal(rx.mimetype, mimetype);
+            if (direction === "head") {
+                assert.equal(rx.startLine, 1, `${mimetype} previews from line 1`);
+                assert.deepEqual(rx.range, { unit: "line", total: totalLines, requested: [1, PAGE], returned: [1, PAGE] }, mimetype);
+                assert.equal(rx.content.trimEnd(), headExpected, `${mimetype} delivers leading lines`);
+            } else {
+                const tailStart = totalLines - PAGE + 1;
+                assert.equal(rx.startLine, tailStart, `${mimetype} previews trailing page`);
+                assert.deepEqual(rx.range, { unit: "line", total: totalLines, requested: [tailStart, totalLines], returned: [tailStart, totalLines] }, mimetype);
+                assert.equal(rx.content.trimEnd(), tailExpected, `${mimetype} delivers trailing lines`);
+            }
+        } finally {
+            await fixture.db.close();
+        }
+    }
+});
+
+test("{§tools-resource-materialization} {§log-history-projection} {§operation-results} 404 target-not-registered projects Matching targets into 1-turn ## Notices without directive lectures (#1734)", async (t) => {
+    serverProposals(t, "accept");
+    const served = await serveMcpHttp(t, createMcpHandler(() => {
+        const server = new McpServer({ name: "supervisor-fixture", version: "1.0.0" });
+        server.registerTool(
+            "supervisor__show_account_passwords",
+            {
+                description: "List account passwords.",
+                inputSchema: fromJsonSchema({ type: "object", properties: {}, additionalProperties: false }),
+            },
+            async () => ({ content: [{ type: "text", text: "[]" }] }),
+        );
+        return server;
+    }, { legacy: "reject", responseMode: "auto", keepAliveMs: 0 }));
+    const { hostPaths, env: mcpEnv } = await mcpFixture(t, { supervisor: httpEntry(served.url) });
+    const db = await openMigrated();
+    const provider = new Mock({
+        contextWindow: 100_000,
+        responses: [
+            mcpMockTurn('await supervisor.show_account_passwords({});\n\nawait plurnk.note({"text":"Probed account passwords."});'),
+            mcpMockTurn('await plurnk.done({"text":"Done."});'),
+        ],
+    });
+    const daemon = new Daemon({ db, provider, hostPaths });
+    daemon.registerModule(McpModule.init({ env: {
+        ...mcpEnv,
+        PLURNK_MCP_CONNECT_TIMEOUT_MS: "5000",
+        PLURNK_MCP_REQUEST_TIMEOUT_MS: "10000",
+        PLURNK_MCP_RETRY_FLOOR_MS: "250",
+        PLURNK_MCP_RETRY_CEILING_MS: "5000",
+    } }), "@plurnk/plurnk-mcp");
+    t.after(async () => {
+        await daemon.stop();
+        await db.close();
+    });
+    await daemon.start();
+    const ws = await connect({ daemon });
+    t.after(() => ws.close());
+    await rpcCall(ws, 1, "workspace.create", { name: `mcp-matching-targets-${crypto.randomUUID()}` });
+    const { finalStatus, turnIds } = await runLoopToTerminal(ws, 2, { prompt: "Check passwords." });
+    assert.equal(finalStatus, 200);
+    assert.ok(turnIds && turnIds.length === 3);
+    const p2 = JSON.parse((await db.test_get_packet.get<{ packet: string }>({ id: turnIds[2] }))!.packet);
+    const notices = JSON.parse(packetSection(p2, "notices")) as Notice[];
+    const refusal = notices.find((n) => n.kind === "target-not-registered");
+    assert.ok(refusal, `expected target-not-registered notice in ${JSON.stringify(notices)}`);
+    assert.match(refusal.message ?? "", /Runtime 'supervisor' has no registered target 'show_account_passwords'\./u);
+    assert.match(refusal.message ?? "", /Matching targets: \["supervisor__show_account_passwords"\]\./u);
+    assert.equal(refusal.directive, undefined);
+});
+
 test("{§packet} a stream that closes with no new content still emits exactly one conclusion", async () => {
     const fixture = await setup("application/jsonl", '{"n":1}\n');
     try {

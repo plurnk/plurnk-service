@@ -317,6 +317,9 @@ test("{§operator-config-precedence} validateValue enforces typed constraints at
     assert.equal(ConfigPolicy.validateValue("PLURNK_SERVICE_TOOL_PARAM_CHARS", "0"), "0");
     assert.equal(ConfigPolicy.validateValue("PLURNK_SERVICE_TOOL_PARAM_CHARS", "512"), "512");
     failsInvalid("PLURNK_SERVICE_TOOL_PARAM_CHARS", "-1");
+    assert.equal(ConfigPolicy.validateValue("PLURNK_SERVICE_MATCHING_TARGETS_MAX", "0"), "0");
+    assert.equal(ConfigPolicy.validateValue("PLURNK_SERVICE_MATCHING_TARGETS_MAX", "8"), "8");
+    failsInvalid("PLURNK_SERVICE_MATCHING_TARGETS_MAX", "-1");
     assert.equal(ConfigPolicy.validateValue("PLURNK_SERVICE_WORKSPACE_QUOTA_BYTES", "-1"), "-1");
     assert.equal(ConfigPolicy.validateValue("PLURNK_SERVICE_WORKSPACE_QUOTA_BYTES", "1048576"), "1048576");
     failsInvalid("PLURNK_SERVICE_WORKSPACE_QUOTA_BYTES", "0");

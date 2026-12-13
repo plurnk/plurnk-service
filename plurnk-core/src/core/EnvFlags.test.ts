@@ -231,6 +231,7 @@ test("{§operator-config-precedence} the template ships no double policy, no act
     assert.equal(env.get("PLURNK_SERVICE_BUDGET_OUTLIER_TOKENS"), "32768", "heavy single-row outliers surface on large-window budgets");
     assert.equal(env.get("PLURNK_SERVICE_NOTE_REASONING_TOKENS"), "1024", "tactical note reminders gate on substantive turn reasoning");
     assert.equal(env.get("PLURNK_SERVICE_TOOL_PARAM_CHARS"), "512", "pull-tier runtime pages project parameter descriptions up to 512 code points");
+    assert.equal(env.get("PLURNK_SERVICE_MATCHING_TARGETS_MAX"), "8", "404 target-not-registered attaches up to 8 matching targets");
     assert.equal(env.get("PLURNK_SERVICE_FILE_MATERIALIZE_MAX_BYTES"), "104857600", "filesystem snapshots ship with a 100 MiB safety ceiling");
 });
 

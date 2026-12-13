@@ -1303,6 +1303,123 @@ test("{§tools-resource-materialization} runtime reference document follows a ru
     }
 });
 
+test("{§tools-resource-materialization} {§operation-results} 404 target-not-registered attaches bounded matchingTargets without workflow lectures (#1734)", async (t) => {
+    const toolTargets = [
+        "supervisor__show_account_passwords",
+        "supervisor__show_profile",
+        "supervisor__complete_task",
+        "issue/read",
+        "issue/write",
+    ];
+    const executor: Executor = {
+        runtime: "supervisor",
+        glyph: "?",
+        get manifest(): SchemeManifest {
+            return { ...schemeManifest("supervisor", { results: "application/json" }, "results"), volatile: true };
+        },
+        get defaultChannel() { return "results"; },
+        get channels() { return { results: { mimetype: "application/json" } }; },
+        async run(args: ExecArgs) {
+            args.setState("results", "closed");
+            return { status: 200 };
+        },
+        async probe() { return { available: true }; },
+        effect() { return "pure"; },
+        toolRegistry() {
+            return {
+                tools: toolTargets.map((target) => ({
+                    target,
+                    summary: `Invoke ${target}.`,
+                    invocation: {
+                        body: { role: "JSON arguments", required: true },
+                        target: { role: "Tool target", required: true, kind: "literal" as const },
+                        signature: "{}",
+                    },
+                })),
+            };
+        },
+    };
+    const executors = new ExecutorRegistry(new Map([[
+        "supervisor",
+        {
+            executor,
+            namespaceOwner: { kind: "module" as const, name: "supervisor fixture" },
+            glyph: "?",
+            summary: "Supervisor fixture.",
+            invocation: INVOCATIONS.registrytool,
+            details: "",
+            resourcesPath: "/tools",
+            available: true,
+            detail: undefined,
+        },
+    ]]));
+    const db = await openMigrated();
+    const schemes = new SchemeRegistry();
+    schemes.registerRuntimeSchemes(executors);
+    const engine = new Engine({ db, schemes });
+    engine.setExecutors(executors);
+    t.after(async () => {
+        await schemes.close();
+        await db.close();
+    });
+    const workspaceId = await insertWorkspace(db, `exec-matching-${crypto.randomUUID()}`);
+    const sessionId = await insertSession(db, workspaceId);
+    const loopId = await insertLoop(db, sessionId, 1, "target hints");
+    const turnId = await insertTurn(db, loopId, 1, 102);
+    let sequence = 0;
+    const dispatch = (target: string) => engine.dispatch({
+        statement: statement("supervisor", target, "{}"),
+        workspaceId,
+        sessionId,
+        loopId,
+        turnId,
+        sequence: ++sequence,
+        origin: "model",
+    });
+
+    // Delimiter-stripped FastMCP name resolves exact prefixed match without workflow lecture or availableTargets dump.
+    const stripped = await dispatch("show_account_passwords");
+    assert.equal(stripped.status, 404);
+    assert.equal(stripped.problem?.recovery, undefined);
+    assert.equal("availableTargets" in (stripped.problem ?? {}), false);
+    assert.deepEqual(stripped.problem?.matchingTargets, ["supervisor__show_account_passwords"]);
+
+    // Delimiter variant (`issue_read` vs `issue/read`) ranks normalized equality ahead of broader matches.
+    const delimiterVariant = await dispatch("issue_read");
+    assert.equal(delimiterVariant.status, 404);
+    assert.deepEqual(delimiterVariant.problem?.matchingTargets, ["issue/read"]);
+
+    // CamelCase suffix (`showAccountPasswords`) and substring (`show`) rank deterministically.
+    const camelSuffix = await dispatch("showAccountPasswords");
+    assert.deepEqual(camelSuffix.problem?.matchingTargets, ["supervisor__show_account_passwords"]);
+
+    const substring = await dispatch("show");
+    assert.deepEqual(substring.problem?.matchingTargets, [
+        "supervisor__show_account_passwords",
+        "supervisor__show_profile",
+    ]);
+
+    // Unrelated guess omits matchingTargets altogether.
+    const unrelated = await dispatch("play_spotify_track");
+    assert.equal(unrelated.status, 404);
+    assert.equal("matchingTargets" in (unrelated.problem ?? {}), false);
+    assert.equal("availableTargets" in (unrelated.problem ?? {}), false);
+
+    // PLURNK_SERVICE_MATCHING_TARGETS_MAX bounds and disables (`0`) candidate hints.
+    const prior = process.env.PLURNK_SERVICE_MATCHING_TARGETS_MAX;
+    t.after(() => {
+        if (prior === undefined) delete process.env.PLURNK_SERVICE_MATCHING_TARGETS_MAX;
+        else process.env.PLURNK_SERVICE_MATCHING_TARGETS_MAX = prior;
+    });
+    process.env.PLURNK_SERVICE_MATCHING_TARGETS_MAX = "1";
+    const capped = await dispatch("show");
+    assert.deepEqual(capped.problem?.matchingTargets, ["supervisor__show_account_passwords"]);
+
+    process.env.PLURNK_SERVICE_MATCHING_TARGETS_MAX = "0";
+    const disabled = await dispatch("show_account_passwords");
+    assert.equal("matchingTargets" in (disabled.problem ?? {}), false);
+});
+
 test("{§executor-discovery} required and unsupported buckets are refused before execution", async () => {
     const ctx = await wire();
     try {
