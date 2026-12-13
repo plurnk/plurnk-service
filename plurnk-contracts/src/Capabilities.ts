@@ -903,14 +903,12 @@ const FILES_ONLY_ALLOWED_ACTIONS: ReadonlySet<string> = new Set([
     "workspace.files.write",
     "workspace.files.move",
     "workspace.files.delete",
-    "workspace.files.untrack",
 ]);
 
 const FILES_ONLY_WRITE_ACTIONS: ReadonlySet<string> = new Set([
     "workspace.files.write",
     "workspace.files.move",
     "workspace.files.delete",
-    "workspace.files.untrack",
 ]);
 
 export const isAllowedFilesOnlyAcpAction = (kind: string): boolean =>

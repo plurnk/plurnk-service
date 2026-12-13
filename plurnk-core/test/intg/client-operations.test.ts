@@ -1118,9 +1118,8 @@ const exists = async (path: string): Promise<boolean> => stat(path).then(() => t
 
 test("{§log-wire-format} rewindSession reverses rooted file patches latest first, truncates post-cursor history, restores curated projections, and operates cleanly on headless workspaces", async (t) => {
     serverProposals(t, "accept");
-    const env = { PLURNK_SERVICE_GIT_ALLOWED: process.env.PLURNK_SERVICE_GIT_ALLOWED, PLURNK_SERVICE_GIT_AUTO: process.env.PLURNK_SERVICE_GIT_AUTO };
+    const env = { PLURNK_SERVICE_GIT_ALLOWED: process.env.PLURNK_SERVICE_GIT_ALLOWED };
     process.env.PLURNK_SERVICE_GIT_ALLOWED = "1";
-    process.env.PLURNK_SERVICE_GIT_AUTO = "1";
     const root = await mkdtemp(join(tmpdir(), "rewind-"));
     const git = (args: string[]) => execFileP("git", args, { cwd: root, env: hermeticGitEnv() });
     await git(["init", "-q"]);

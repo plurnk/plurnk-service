@@ -268,6 +268,9 @@ test("{§workspace-files} live Yjs rooms sync peers, enforce verified awareness 
                     actor: "alice",
                     authenticated: true,
                 });
+                // Server room Y.Doc clears its local awareness state so zero phantom "Collaborator" peer exists before real peers publish awareness.
+                assert.deepEqual([...alice.awareness.getStates().keys()], [alice.doc.clientID]);
+
                 const bob = await connectMockYjsPeer(daemon, {
                     workspaceId: wsId,
                     path: "bylaws.md",
@@ -275,7 +278,11 @@ test("{§workspace-files} live Yjs rooms sync peers, enforce verified awareness 
                     authenticated: true,
                 });
                 assert.equal(alice.session.epoch, bob.session.epoch);
-                assert.match(alice.ytext.toJSON(), /Clause 1: Original\./u);
+                assert.equal(
+                    alice.ytext.toJSON(),
+                    ["# Bylaws", "", "Clause 1: Original.", "", "Clause 2: Footer."].join("\n"),
+                    "room Y.Text frames logical lines without a phantom trailing blank line",
+                );
 
                 // Awareness anti-spoofing: Bob attempts to claim name "alice", server overwrites to verified "bob".
                 bob.publishAwareness({ user: { name: "alice", color: "#148800" }, cursor: { anchor: 0, head: 0 } });
@@ -326,17 +333,16 @@ test("{§workspace-files} live Yjs rooms sync peers, enforce verified awareness 
                     { timeoutMs: 5000 },
                 );
 
-                const finalCombined = [
+                const finalLogical = [
                     "# Bylaws",
                     "",
                     "Clause 1: Alice live edit.",
                     "",
                     "Clause 2: Model updated footer.",
-                    "",
                 ].join("\n");
-                assert.equal(alice.ytext.toJSON(), finalCombined);
-                assert.equal(bob.ytext.toJSON(), finalCombined);
-                assert.equal(await readFile(join(projectDir, "bylaws.md"), "utf8"), finalCombined);
+                assert.equal(alice.ytext.toJSON(), finalLogical);
+                assert.equal(bob.ytext.toJSON(), finalLogical);
+                assert.equal(await readFile(join(projectDir, "bylaws.md"), "utf8"), `${finalLogical}\n`);
 
                 const logRows = await daemon.readLog({ workspaceId: wsId, sessionId: sessId });
                 assert.ok(
@@ -350,6 +356,20 @@ test("{§workspace-files} live Yjs rooms sync peers, enforce verified awareness 
                     (ok) => ok,
                     { timeoutMs: 3000 },
                 );
+
+                // Excluding bylaws.md via workspace.members.add evicts open live rooms with 4004 file-removed.
+                await daemon.invokeModuleAction(
+                    "workspace.members.add",
+                    { files: ["!bylaws.md"] },
+                    { scope: "workspace", workspaceId: wsId },
+                );
+                await waitForDb(
+                    async () => alice.closedWith !== null && bob.closedWith !== null,
+                    (ok) => ok,
+                    { timeoutMs: 3000 },
+                );
+                assert.deepEqual(alice.closedWith, { code: 4004, reason: "file-removed" });
+                assert.deepEqual(bob.closedWith, { code: 4004, reason: "file-removed" });
 
                 await alice.disconnect();
                 await bob.disconnect();
@@ -413,7 +433,7 @@ test("{§workspace-files} live rooms surface 507 quota-exceeded on flush without
 
                 // Exceed workspace quota (32 bytes) -> flush emits flush-error (507) while keeping peer's Y.Doc text intact!
                 peer.doc.transact(() => {
-                    peer.ytext.insert(peer.ytext.length, "A".repeat(200));
+                    peer.ytext.insert(peer.ytext.length, `\n${"A".repeat(200)}`);
                 });
                 await waitForDb(
                     async () => peer.controlMessages.some((m) => m.type === "flush-error"),

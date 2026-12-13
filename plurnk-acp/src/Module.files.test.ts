@@ -22,7 +22,7 @@ interface StoredFile {
     bytes: Buffer;
     mimetype: string;
     revision: WorkspaceFileRevision;
-    origin: "git" | "members" | "create";
+    rule: string;
     writable: boolean;
 }
 
@@ -38,7 +38,7 @@ const problemError = (
 };
 
 describe("{§workspace-files} plurnk-acp workspace.files actions and HTTP file routes", { concurrency: true }, () => {
-    test("{§workspace-files} {§acp-action-binding}: discover advertises all 6 workspace.files.* actions and _plurnk/action round-trips without a session", async () => {
+    test("{§workspace-files} {§acp-action-binding}: discover advertises all 5 workspace.files.* actions and _plurnk/action round-trips without a session", async () => {
         const h = await createHarness();
         try {
             const store = new Map<string, StoredFile>([
@@ -48,7 +48,7 @@ describe("{§workspace-files} plurnk-acp workspace.files actions and HTTP file r
                         bytes: Buffer.from("# Hello\n", "utf8"),
                         mimetype: "text/markdown",
                         revision: { hash: "rev1", fingerprint: "1:8:1" },
-                        origin: "git",
+                        rule: "git:**",
                         writable: true,
                     },
                 ],
@@ -63,7 +63,7 @@ describe("{§workspace-files} plurnk-acp workspace.files actions and HTTP file r
                     mimetype: entry.mimetype,
                     editable: entry.mimetype.startsWith("text/"),
                     writable: entry.writable,
-                    origin: entry.origin,
+                    rule: entry.rule,
                     revision: entry.revision,
                 }));
                 return { projectRootKind: "project", items, offset: 0, total: items.length };
@@ -90,7 +90,7 @@ describe("{§workspace-files} plurnk-acp workspace.files actions and HTTP file r
                 }
                 const bytes = Buffer.from(content, "utf8");
                 const revision = { hash: `rev-${bytes.length}`, fingerprint: `1:${bytes.length}:2` };
-                store.set(path, { bytes, mimetype: "text/markdown", revision, origin: existing?.origin ?? "create", writable: true });
+                store.set(path, { bytes, mimetype: "text/markdown", revision, rule: existing?.rule ?? path, writable: true });
                 return { path, created: !existing, sizeBytes: bytes.length, mimetype: "text/markdown", revision };
             };
             h.port.moveWorkspaceFile = async ({ from, to }) => {
@@ -106,10 +106,6 @@ describe("{§workspace-files} plurnk-acp workspace.files actions and HTTP file r
                 store.delete(path);
                 return { path, reclaimedBytes: existing.bytes.length };
             };
-            h.port.untrackWorkspaceFile = async ({ path }) => {
-                store.delete(path);
-                return { path, mode: "excluded" };
-            };
 
             const stream = createWebSocketStream(h.wsUrl, { WebSocket: WsConstructor });
             await createAcpClient().connectWith(stream, async (ctx) => {
@@ -122,17 +118,17 @@ describe("{§workspace-files} plurnk-acp workspace.files actions and HTTP file r
                     "workspace.files.write",
                     "workspace.files.move",
                     "workspace.files.delete",
-                    "workspace.files.untrack",
                 ]) {
                     assert.ok(name in discovered.actions, `discover advertises ${name}`);
                     assert.equal(discovered.actions[name]?.scope, "workspace");
                 }
 
-                // All 6 workspace.files.* actions run directly with workspaceId and zero active sessions.
+                // All 5 workspace.files.* actions run directly with workspaceId and zero active sessions.
                 const listed = Validator.assertWorkspaceFilesListResult(
                     await ctx.request("_plurnk/action", { kind: "workspace.files.list", workspaceId: 1, params: {} }),
                 );
                 assert.equal(listed.items.length, 1);
+                assert.equal(listed.items[0]?.rule, "git:**");
 
                 const read = Validator.assertWorkspaceFileReadResult(
                     await ctx.request("_plurnk/action", { kind: "workspace.files.read", workspaceId: 1, params: { path: "README.md" } }),
@@ -172,16 +168,7 @@ describe("{§workspace-files} plurnk-acp workspace.files actions and HTTP file r
                 );
                 assert.equal(moved.to, "DOCS.md");
 
-                const untracked = Validator.assertWorkspaceFileUntrackResult(
-                    await ctx.request("_plurnk/action", {
-                        kind: "workspace.files.untrack",
-                        workspaceId: 1,
-                        params: { path: "DOCS.md" },
-                    }),
-                );
-                assert.equal(untracked.mode, "excluded");
-
-                // Re-create then delete.
+                // Create then delete.
                 await ctx.request("_plurnk/action", {
                     kind: "workspace.files.write",
                     workspaceId: 1,
@@ -215,7 +202,7 @@ describe("{§workspace-files} plurnk-acp workspace.files actions and HTTP file r
                         bytes: Buffer.from("# Doc\n", "utf8"),
                         mimetype: "text/markdown",
                         revision: { hash: "hash-md", fingerprint: "1:6:1" },
-                        origin: "git",
+                        rule: "git:**",
                         writable: true,
                     },
                 ],
@@ -225,7 +212,7 @@ describe("{§workspace-files} plurnk-acp workspace.files actions and HTTP file r
                         bytes: Buffer.from("<svg><script>alert(1)</script></svg>", "utf8"),
                         mimetype: "image/svg+xml",
                         revision: { hash: "hash-svg", fingerprint: "2:36:1" },
-                        origin: "create",
+                        rule: "assets/diagram.svg",
                         writable: true,
                     },
                 ],
@@ -235,7 +222,7 @@ describe("{§workspace-files} plurnk-acp workspace.files actions and HTTP file r
                         bytes: Buffer.from("<h1>Hi</h1>", "utf8"),
                         mimetype: "text/html",
                         revision: { hash: "hash-html", fingerprint: "3:11:1" },
-                        origin: "create",
+                        rule: "pages/index.html",
                         writable: true,
                     },
                 ],
@@ -275,7 +262,7 @@ describe("{§workspace-files} plurnk-acp workspace.files actions and HTTP file r
                     bytes,
                     mimetype,
                     revision,
-                    origin: existing?.origin ?? "create",
+                    rule: existing?.rule ?? path,
                     writable: true,
                 });
                 return {
@@ -438,7 +425,7 @@ describe("{§workspace-files} plurnk-acp workspace.files actions and HTTP file r
                         mimetype: "text/markdown",
                         editable: true,
                         writable: true,
-                        origin: "members",
+                        rule: "docs/**",
                         mtimeMs: 1_733_000_000_000,
                         revision: { hash: "h1", fingerprint: "1:5:1" },
                     },

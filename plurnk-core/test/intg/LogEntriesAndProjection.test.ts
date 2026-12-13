@@ -55,9 +55,8 @@ const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0
 
 const runtime = async (t: TestContext) => {
     serverProposals(t, "accept");
-    const env = { PLURNK_SERVICE_GIT_ALLOWED: process.env.PLURNK_SERVICE_GIT_ALLOWED, PLURNK_SERVICE_GIT_AUTO: process.env.PLURNK_SERVICE_GIT_AUTO };
+    const env = { PLURNK_SERVICE_GIT_ALLOWED: process.env.PLURNK_SERVICE_GIT_ALLOWED };
     process.env.PLURNK_SERVICE_GIT_ALLOWED = "1";
-    process.env.PLURNK_SERVICE_GIT_AUTO = "1";
     const root = await mkdtemp(join(tmpdir(), "log-mutation-patch-"));
     const git = (args: string[]) => execFileP("git", args, { cwd: root, env: hermeticGitEnv() });
     await git(["init", "-q"]);

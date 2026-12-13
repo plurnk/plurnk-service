@@ -1,18 +1,16 @@
 // {§workspace-files} Workspace project file operations (`file:///` only): list, collaborative UTF-8 read/write,
-// move/rename, quota-exempt delete, membership-only untrack, and streaming binary download/upload.
+// move/rename, quota-exempt delete, and streaming binary download/upload.
 // Honors {§membership}, {§fs-namespace}, {§file-snapshot-revision}, {§storage-quota}, and ProjectRootPolicy.
 
 import {
     Validator,
     errnoCode,
-    isRecord,
     type WorkspaceFileChangedNotification,
     type WorkspaceFileDeleteResult,
     type WorkspaceFileMoveResult,
     type WorkspaceFileReadResult,
     type WorkspaceFileRevision,
     type WorkspaceFileSummary,
-    type WorkspaceFileUntrackResult,
     type WorkspaceFileWriteResult,
     type WorkspaceFilesListResult,
 } from "@plurnk/plurnk-contracts";
@@ -33,14 +31,13 @@ import FilePublication from "../core/FilePublication.ts";
 import FileSnapshot, { type FileRevision } from "../core/FileSnapshot.ts";
 import GitMembership, { type FileCreationAdmission, type OverlayResolution, type OverlayRow } from "../core/git-membership.ts";
 import type HostPaths from "../core/HostPaths.ts";
+import { governingRuleOf } from "../core/members-rules.ts";
 import MembershipMaterialization from "../core/MembershipMaterialization.ts";
 import Namespace from "../core/namespace.ts";
-import PathGlob from "../core/PathGlob.ts";
 import ProjectRootPolicy, { type ParsedProjectRootPolicy } from "../core/ProjectRootPolicy.ts";
 import Results, { OperationFailureError } from "../core/results.ts";
 import type { PlurnkSchemeContext } from "../core/scheme-types.ts";
 import EntryCrud from "../schemes/_entry-crud.ts";
-import type Functionality from "./Functionality.ts";
 import type StorageAccounting from "./StorageAccounting.ts";
 
 export interface WorkspaceFilesDeps {
@@ -48,7 +45,6 @@ export interface WorkspaceFilesDeps {
     readonly mimetypes: Mimetypes;
     readonly hostPaths: HostPaths;
     readonly storageAccounting: StorageAccounting;
-    readonly functionality: Functionality;
     readonly warmWorkspaceDerivations: (workspaceId: number, signal?: AbortSignal) => Promise<void>;
     readonly notifyFileChanged: (payload: WorkspaceFileChangedNotification) => void;
 }
@@ -86,12 +82,6 @@ const safeLstat = async (target: string): Promise<Stats | null> => {
     }
 };
 
-const isInstructionFile = (rel: string): boolean =>
-    rel === "AGENTS.md"
-    || rel.endsWith("/AGENTS.md")
-    || rel === "AGENTS.local.md"
-    || rel.endsWith("/AGENTS.local.md");
-
 const bytesSourceOf = (bytes: Buffer): ByteSource => ({
     size: async () => bytes.length,
     read: async (start, end) => bytes.subarray(start - 1, end),
@@ -119,7 +109,6 @@ export default class WorkspaceFiles {
     readonly #mimetypes: Mimetypes;
     readonly #hostPaths: HostPaths;
     readonly #storageAccounting: StorageAccounting;
-    readonly #functionality: Functionality;
     readonly #warmWorkspaceDerivations: (workspaceId: number, signal?: AbortSignal) => Promise<void>;
     readonly #notifyFileChanged: (payload: WorkspaceFileChangedNotification) => void;
 
@@ -128,7 +117,6 @@ export default class WorkspaceFiles {
         this.#mimetypes = deps.mimetypes;
         this.#hostPaths = deps.hostPaths;
         this.#storageAccounting = deps.storageAccounting;
-        this.#functionality = deps.functionality;
         this.#warmWorkspaceDerivations = deps.warmWorkspaceDerivations;
         this.#notifyFileChanged = deps.notifyFileChanged;
     }
@@ -199,6 +187,18 @@ export default class WorkspaceFiles {
             return resolved.canonical;
         } catch {
             return null;
+        }
+    }
+
+    async isWritableMember(workspaceId: number, path: string): Promise<boolean> {
+        try {
+            const { root, realRoot, policy } = await this.#requireProjectRoot(workspaceId);
+            const resolved = await this.#resolvePath(root, realRoot, policy, path);
+            if (!resolved.exists) return false;
+            const { rule } = await this.#assertExistingMember(workspaceId, resolved.rel, resolved.requested);
+            return this.#isWritable(resolved.rel, rule, policy, realRoot, resolved.canonical);
+        } catch {
+            return false;
         }
     }
 
@@ -314,7 +314,6 @@ export default class WorkspaceFiles {
     async #resolveMemberOverlay(workspaceId: number, signal?: AbortSignal): Promise<{
         readonly overlay: OverlayResolution;
         readonly creationKeys: ReadonlySet<string>;
-        readonly definitionMatched: ReadonlySet<string>;
     }> {
         const constraints = await this.#db.crud_list_workspace_constraints.all<OverlayRow>({ workspace_id: workspaceId });
         const creationKeys = new Set(
@@ -324,34 +323,26 @@ export default class WorkspaceFiles {
         if (overlay === null) {
             throw fail(400, "project-root-required", "This workspace has no project folder.", { workspaceId });
         }
-        const definitionMatched = new Set<string>();
-        for (const paths of overlay.scans.values()) {
-            for (const p of paths) definitionMatched.add(p);
-        }
-        return { overlay, creationKeys, definitionMatched };
+        return { overlay, creationKeys };
     }
 
-    #originOf(
+    #ruleOf(
         path: string,
         overlay: OverlayResolution,
         creationKeys: ReadonlySet<string>,
-        definitionMatched: ReadonlySet<string>,
-    ): "git" | "members" | "create" {
-        if (definitionMatched.has(path)) return "members";
-        if (overlay.tracked.has(path)) return "git";
-        if (creationKeys.has(path)) return "create";
-        return "members";
+    ): string {
+        return governingRuleOf(path, overlay.scans, overlay.tracked, creationKeys);
     }
 
     #isWritable(
         rel: string,
-        origin: "git" | "members" | "create",
+        rule: string,
         policy: ParsedProjectRootPolicy,
         realRoot: string,
         canonical: string,
     ): boolean {
         const isMount = rel.startsWith("../");
-        if (isMount && origin === "git") return false;
+        if (isMount && rule === "git:**") return false;
         if (policy.mode === "confined") {
             if (isMount) return false;
             const relBare = relative(realRoot, canonical);
@@ -367,9 +358,9 @@ export default class WorkspaceFiles {
         signal?: AbortSignal,
     ): Promise<{
         readonly overlay: OverlayResolution;
-        readonly origin: "git" | "members" | "create";
+        readonly rule: string;
     }> {
-        const { overlay, creationKeys, definitionMatched } = await this.#resolveMemberOverlay(workspaceId, signal);
+        const { overlay, creationKeys } = await this.#resolveMemberOverlay(workspaceId, signal);
         if (!overlay.members.includes(rel)) {
             const occupant = await safeLstat(requested);
             if (occupant?.isDirectory()) {
@@ -386,7 +377,7 @@ export default class WorkspaceFiles {
         }
         return {
             overlay,
-            origin: this.#originOf(rel, overlay, creationKeys, definitionMatched),
+            rule: this.#ruleOf(rel, overlay, creationKeys),
         };
     }
 
@@ -449,7 +440,7 @@ export default class WorkspaceFiles {
             });
         }
         const { root, realRoot, policy } = await this.#requireProjectRoot(args.workspaceId);
-        const { overlay, creationKeys, definitionMatched } = await this.#resolveMemberOverlay(args.workspaceId, args.signal);
+        const { overlay, creationKeys } = await this.#resolveMemberOverlay(args.workspaceId, args.signal);
 
         const rawPrefix = args.prefix?.trim().replace(/^\/+/u, "") ?? "";
         const rawQuery = args.query?.trim().toLowerCase() ?? "";
@@ -501,15 +492,15 @@ export default class WorkspaceFiles {
                 : await FileMaterialization.detectMimetype(observed.canonical, this.#mimetypes);
             const sizeBytes = Number(observed.stats.size);
             const binary = await MimetypeBinary.isBinaryMimetype(mimetype, this.#mimetypes);
-            const origin = this.#originOf(rel, overlay, creationKeys, definitionMatched);
-            const writable = this.#isWritable(rel, origin, policy, realRoot, observed.canonical);
+            const rule = this.#ruleOf(rel, overlay, creationKeys);
+            const writable = this.#isWritable(rel, rule, policy, realRoot, observed.canonical);
             return {
                 path: rel,
                 sizeBytes,
                 mimetype,
                 editable: !binary && (editMax < 0 || sizeBytes <= editMax),
                 writable,
-                origin,
+                rule,
                 mtimeMs: Number(observed.stats.mtimeNs / 1_000_000n),
                 revision: {
                     hash: sameSnapshot ? decoded.hash : null,
@@ -539,7 +530,7 @@ export default class WorkspaceFiles {
     }): Promise<WorkspaceFileReadResult> {
         const { root, realRoot, policy } = await this.#requireProjectRoot(args.workspaceId);
         const resolved = await this.#resolvePath(root, realRoot, policy, args.path);
-        const { origin } = await this.#assertExistingMember(args.workspaceId, resolved.rel, resolved.requested, args.signal);
+        const { rule } = await this.#assertExistingMember(args.workspaceId, resolved.rel, resolved.requested, args.signal);
 
         const observed = await FileSnapshot.observe(resolved.requested);
         if (observed === null) {
@@ -579,7 +570,7 @@ export default class WorkspaceFiles {
             });
         }
 
-        const writable = this.#isWritable(resolved.rel, origin, policy, realRoot, acquired.canonical);
+        const writable = this.#isWritable(resolved.rel, rule, policy, realRoot, acquired.canonical);
         return Validator.assertWorkspaceFileReadResult({
             path: resolved.rel,
             mimetype,
@@ -629,12 +620,12 @@ export default class WorkspaceFiles {
                 if (!observed.stats.isFile()) {
                     throw fail(403, "path-is-directory", `'${resolved.rel}' is a directory.`, { path: resolved.rel });
                 }
-                const { overlay, creationKeys, definitionMatched } = await this.#resolveMemberOverlay(args.workspaceId, args.signal);
+                const { overlay, creationKeys } = await this.#resolveMemberOverlay(args.workspaceId, args.signal);
                 if (!overlay.members.includes(resolved.rel)) {
                     throw fail(403, "path-occupied-by-nonmember", `A non-member file already occupies '${resolved.rel}'.`, { path: resolved.rel });
                 }
-                const origin = this.#originOf(resolved.rel, overlay, creationKeys, definitionMatched);
-                if (!this.#isWritable(resolved.rel, origin, policy, realRoot, observed.canonical)) {
+                const rule = this.#ruleOf(resolved.rel, overlay, creationKeys);
+                if (!this.#isWritable(resolved.rel, rule, policy, realRoot, observed.canonical)) {
                     throw fail(403, "member-read-only", `The mounted member '${resolved.rel}' is read-only.`, { path: resolved.rel });
                 }
                 const current = await FileSnapshot.acquire(currentResolved.requested, null);
@@ -765,8 +756,8 @@ export default class WorkspaceFiles {
 
         const lockOrder = [fromResolved.canonical, toResolved.canonical].toSorted();
         const runMove = async (): Promise<WorkspaceFileMoveResult> => {
-            const { overlay, origin } = await this.#assertExistingMember(args.workspaceId, fromResolved.rel, fromResolved.requested, args.signal);
-            if (!this.#isWritable(fromResolved.rel, origin, policy, realRoot, fromResolved.canonical)) {
+            const { overlay, rule } = await this.#assertExistingMember(args.workspaceId, fromResolved.rel, fromResolved.requested, args.signal);
+            if (!this.#isWritable(fromResolved.rel, rule, policy, realRoot, fromResolved.canonical)) {
                 throw fail(403, "member-read-only", `The mounted member '${fromResolved.rel}' is read-only.`, { path: fromResolved.rel });
             }
             const current = await FileSnapshot.acquire(fromResolved.requested, null);
@@ -872,8 +863,8 @@ export default class WorkspaceFiles {
         const resolved = await this.#resolvePath(root, realRoot, policy, args.path);
 
         return FileSnapshot.serialize(resolved.canonical, async () => {
-            const { origin } = await this.#assertExistingMember(args.workspaceId, resolved.rel, resolved.requested, args.signal);
-            if (!this.#isWritable(resolved.rel, origin, policy, realRoot, resolved.canonical)) {
+            const { rule } = await this.#assertExistingMember(args.workspaceId, resolved.rel, resolved.requested, args.signal);
+            if (!this.#isWritable(resolved.rel, rule, policy, realRoot, resolved.canonical)) {
                 throw fail(403, "member-read-only", `The mounted member '${resolved.rel}' is read-only.`, { path: resolved.rel });
             }
             const current = await FileSnapshot.acquire(resolved.requested, null);
@@ -911,101 +902,6 @@ export default class WorkspaceFiles {
                 path: resolved.rel,
                 reclaimedBytes: Math.max(collected.reclaimedBytes, Number(current.stats.size)),
             });
-        });
-    }
-
-    // {§workspace-files} Remove from workspace membership without modifying disk or Git.
-    async untrack(args: {
-        readonly workspaceId: number;
-        readonly path: string;
-        readonly actor?: string;
-        readonly signal?: AbortSignal;
-    }): Promise<WorkspaceFileUntrackResult> {
-        const { root, realRoot, policy } = await this.#requireProjectRoot(args.workspaceId);
-        const resolved = await this.#resolvePath(root, realRoot, policy, args.path);
-        const { overlay, creationKeys } = await this.#resolveMemberOverlay(args.workspaceId, args.signal);
-        if (!overlay.members.includes(resolved.rel)) {
-            throw fail(404, "entry-not-member", `'${resolved.rel}' is not a member of this workspace.`, { path: resolved.rel });
-        }
-
-        const listed = await this.#functionality.invokeAction(
-            "workspace.members.list",
-            {},
-            { scope: "workspace", workspaceId: args.workspaceId },
-        );
-        const defs: Array<{ readonly alias: string; readonly origin: string; readonly enabled: boolean }> = [];
-        if (isRecord(listed.body) && Array.isArray(listed.body.definitions)) {
-            for (const item of listed.body.definitions) {
-                if (
-                    isRecord(item)
-                    && typeof item.alias === "string"
-                    && typeof item.origin === "string"
-                    && typeof item.state === "string"
-                ) {
-                    defs.push({ alias: item.alias, origin: item.origin, enabled: item.state !== "disabled" });
-                }
-            }
-        }
-
-        const exactWorkspaceDefs: string[] = [];
-        let coveredByOtherRule = overlay.tracked.has(resolved.rel) || isInstructionFile(resolved.rel);
-
-        for (const def of defs) {
-            if (!def.enabled || def.alias.startsWith("!")) continue;
-            const pattern = Namespace.canonicalize(def.alias, root) ?? def.alias;
-            if (!PathGlob.matches(resolved.rel, pattern)) continue;
-            if (def.origin === "workspace" && pattern === resolved.rel) {
-                exactWorkspaceDefs.push(def.alias);
-            } else {
-                coveredByOtherRule = true;
-            }
-        }
-
-        // Remove the cached entry row before warming derivations so indexGitMembership does not
-        // misclassify this client untrack as an external filesystem deletion.
-        await EntryCrud.deleteEntry({ authority: "", pathname: resolved.rel }, this.#schemeContext(args.workspaceId, args.signal), "file");
-
-        const hadCreationRecord = creationKeys.has(resolved.rel);
-        let mode: "removed-rule" | "excluded";
-        if (!coveredByOtherRule && (hadCreationRecord || exactWorkspaceDefs.length > 0)) {
-            if (hadCreationRecord) {
-                await GitMembership.removeCreationRecord(this.#db, args.workspaceId, resolved.rel);
-            }
-            for (const alias of exactWorkspaceDefs) {
-                await this.#functionality.invokeAction(
-                    "workspace.members.remove",
-                    { file: alias },
-                    { scope: "workspace", workspaceId: args.workspaceId },
-                );
-            }
-            if (exactWorkspaceDefs.length === 0) {
-                await this.#warmWorkspaceDerivations(args.workspaceId, args.signal);
-            }
-            mode = "removed-rule";
-        } else {
-            if (hadCreationRecord) {
-                await GitMembership.removeCreationRecord(this.#db, args.workspaceId, resolved.rel);
-            }
-            const excludeGlob = `!${PathGlob.escape(resolved.rel)}`;
-            await this.#functionality.invokeAction(
-                "workspace.members.add",
-                { files: [excludeGlob] },
-                { scope: "workspace", workspaceId: args.workspaceId },
-            );
-            mode = "excluded";
-        }
-
-        MembershipMaterialization.invalidate(this.#db, args.workspaceId, resolved.rel);
-        this.#notifyFileChanged({
-            workspaceId: args.workspaceId,
-            paths: [resolved.rel],
-            source: "client",
-            event: "untrack",
-            ...(args.actor !== undefined && args.actor.length > 0 ? { actor: args.actor } : {}),
-        });
-        return Validator.assertWorkspaceFileUntrackResult({
-            path: resolved.rel,
-            mode,
         });
     }
 
@@ -1090,12 +986,12 @@ export default class WorkspaceFiles {
                 if (!observed.stats.isFile()) {
                     throw fail(403, "path-is-directory", `'${resolved.rel}' is a directory.`, { path: resolved.rel });
                 }
-                const { overlay, creationKeys, definitionMatched } = await this.#resolveMemberOverlay(args.workspaceId, args.signal);
+                const { overlay, creationKeys } = await this.#resolveMemberOverlay(args.workspaceId, args.signal);
                 if (!overlay.members.includes(resolved.rel)) {
                     throw fail(403, "path-occupied-by-nonmember", `A non-member file already occupies '${resolved.rel}'.`, { path: resolved.rel });
                 }
-                const origin = this.#originOf(resolved.rel, overlay, creationKeys, definitionMatched);
-                if (!this.#isWritable(resolved.rel, origin, policy, realRoot, observed.canonical)) {
+                const rule = this.#ruleOf(resolved.rel, overlay, creationKeys);
+                if (!this.#isWritable(resolved.rel, rule, policy, realRoot, observed.canonical)) {
                     throw fail(403, "member-read-only", `The mounted member '${resolved.rel}' is read-only.`, { path: resolved.rel });
                 }
                 const current = await FileSnapshot.acquire(currentResolved.requested, null);

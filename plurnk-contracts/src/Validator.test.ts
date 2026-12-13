@@ -1654,7 +1654,7 @@ test("{§workspace-files} WorkspaceFile* and workspace/file-changed schemas vali
             mimetype: "text/markdown",
             editable: true,
             writable: true,
-            origin: "git" as const,
+            rule: "git:**",
             mtimeMs: 1733000000000,
             revision: rev,
         }],
@@ -1677,10 +1677,6 @@ test("{§workspace-files} WorkspaceFile* and workspace/file-changed schemas vali
 
     const del = { path: "docs/bylaws.md", reclaimedBytes: 4096 };
     assert.equal(Validator.assertWorkspaceFileDeleteResult(del), del);
-
-    const untrack = { path: "docs/bylaws.md", mode: "excluded" as const };
-    assert.equal(Validator.assertWorkspaceFileUntrackResult(untrack), untrack);
-    assert.throws(() => Validator.assertWorkspaceFileUntrackResult({ path: "docs/bylaws.md", mode: "git-rm" }), TypeError);
 
     const fileChanged = {
         id: 7,

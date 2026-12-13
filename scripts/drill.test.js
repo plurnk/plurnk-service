@@ -19,7 +19,7 @@ const operatorEnvironment = resolve(root, "scripts", "operator-environment.sh");
 const LANES = ["plurnk-core", "plurnk-acp", "plurnk-schedule"];
 const expectedProfile = {
     PLURNK_SERVICE_FILES_ITEMS: "-1",
-    PLURNK_SERVICE_GIT_AUTO: "1",
+    PLURNK_MEMBERS_git_ENABLED: "1",
     PLURNK_SERVICE_PROPOSALS: "accept",
     PLURNK_SERVICE_POLICY: "",
     PLURNK_SERVICE_ROOTS: "project",
@@ -36,7 +36,7 @@ const parseProfile = (source) => Object.fromEntries(source
     .map((line) => line.trim())
     .filter((line) => line !== "" && !line.startsWith("#"))
     .map((line) => {
-        const match = line.match(/^([A-Z][A-Z0-9_]*)=(.*)$/);
+        const match = line.match(/^([A-Z][A-Za-z0-9_]*)=(.*)$/);
         assert.ok(match !== null, `invalid test-profile line: ${line}`);
         return [match[1], match[2]];
     }));
@@ -392,13 +392,13 @@ test("{§credential-authority} the candidate daemon loads the same profile below
         profileArg,
         "--input-type=module",
         "--eval",
-        "process.stdout.write(JSON.stringify({ model: process.env.PLURNK_MODEL, files: process.env.PLURNK_SERVICE_FILES_ITEMS, git: process.env.PLURNK_SERVICE_GIT_AUTO, policy: process.env.PLURNK_SERVICE_POLICY }))",
+        "process.stdout.write(JSON.stringify({ model: process.env.PLURNK_MODEL, files: process.env.PLURNK_SERVICE_FILES_ITEMS, git: process.env.PLURNK_MEMBERS_git_ENABLED, policy: process.env.PLURNK_SERVICE_POLICY }))",
     ], {
         encoding: "utf8",
         env: {
             ...cleanEnv,
             PLURNK_MODEL: "spark",
-            PLURNK_SERVICE_GIT_AUTO: "0",
+            PLURNK_MEMBERS_git_ENABLED: "0",
             PLURNK_SERVICE_POLICY: "/bench/candidate-policy.md",
         },
     });

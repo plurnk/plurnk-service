@@ -413,8 +413,7 @@ export const dispatchBuiltinAction = async (args: {
         kind === "workspace.files.read" ||
         kind === "workspace.files.write" ||
         kind === "workspace.files.move" ||
-        kind === "workspace.files.delete" ||
-        kind === "workspace.files.untrack"
+        kind === "workspace.files.delete"
     ) {
         const evaluated = evaluatePrincipalCapabilities(verifiedScopes, {
             scopesSupported: seam.credentials.face()?.scopesSupported,
@@ -580,32 +579,18 @@ export const dispatchBuiltinAction = async (args: {
             };
         }
 
-        if (kind === "workspace.files.delete") {
-            if (typeof seam.deleteWorkspaceFile !== "function") {
-                throw RequestError.internalError({ detail: "workspace.files.delete is not supported by this daemon." });
-            }
-            const expectedRevision = isRecord(params.expectedRevision)
-                ? Validator.assertWorkspaceFileRevision(params.expectedRevision)
-                : undefined;
-            return {
-                handled: true,
-                result: await seam.deleteWorkspaceFile({
-                    workspaceId,
-                    path: typeof params.path === "string" ? params.path : "",
-                    ...(expectedRevision === undefined ? {} : { expectedRevision }),
-                    ...actorExt,
-                }),
-            };
+        if (typeof seam.deleteWorkspaceFile !== "function") {
+            throw RequestError.internalError({ detail: "workspace.files.delete is not supported by this daemon." });
         }
-
-        if (typeof seam.untrackWorkspaceFile !== "function") {
-            throw RequestError.internalError({ detail: "workspace.files.untrack is not supported by this daemon." });
-        }
+        const expectedRevision = isRecord(params.expectedRevision)
+            ? Validator.assertWorkspaceFileRevision(params.expectedRevision)
+            : undefined;
         return {
             handled: true,
-            result: await seam.untrackWorkspaceFile({
+            result: await seam.deleteWorkspaceFile({
                 workspaceId,
                 path: typeof params.path === "string" ? params.path : "",
+                ...(expectedRevision === undefined ? {} : { expectedRevision }),
                 ...actorExt,
             }),
         };

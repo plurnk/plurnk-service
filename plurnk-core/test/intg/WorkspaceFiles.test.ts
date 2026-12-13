@@ -118,7 +118,6 @@ const withWorkspaceDaemon = async (
         PLURNK_SERVICE_WORKSPACE_QUOTA_BYTES: "-1",
         PLURNK_SERVICE_STORAGE_QUOTA_SCOPE: "all",
         PLURNK_SERVICE_STORAGE_HEADROOM_BYTES: "0",
-        PLURNK_SERVICE_GIT_AUTO: "1",
         ...options.env,
     }, async () => {
         const db = await openMigrated(dbPath);
@@ -225,7 +224,6 @@ test("{§workspace-files} headless workspace returns projectRootKind=headless an
             daemon.writeWorkspaceFile({ workspaceId, path: "notes.md", content: "hello\n" }),
             daemon.moveWorkspaceFile({ workspaceId, from: "a.md", to: "b.md" }),
             daemon.deleteWorkspaceFile({ workspaceId, path: "a.md" }),
-            daemon.untrackWorkspaceFile({ workspaceId, path: "a.md" }),
             daemon.openWorkspaceFileDownload({ workspaceId, path: "a.md" }),
             daemon.uploadWorkspaceFile({ workspaceId, path: "a.bin", stream: Readable.from([Buffer.from("hi")]) }),
         ]) {
@@ -236,7 +234,7 @@ test("{§workspace-files} headless workspace returns projectRootKind=headless an
     });
 });
 
-test("{§workspace-files} rooted Git and non-Git lifecycle: list, read, optimistic write, move, untrack, upload, download, and confinement", async () => {
+test("{§workspace-files} rooted Git and non-Git lifecycle: list with governing rule attribution, read, optimistic write, move, membership rules curation, upload, download, and confinement", async () => {
     await withWorkspaceDaemon({
         env: {
             PLURNK_SERVICE_FILE_EDIT_MAX_BYTES: "4096",
@@ -253,16 +251,24 @@ test("{§workspace-files} rooted Git and non-Git lifecycle: list, read, optimist
             "docs/report[1].md": "bracket filename\n",
         });
         await writeFile(join(projectRoot, "untracked.md"), "not a member\n", "utf8");
+        await writeFile(join(projectRoot, "AGENTS.local.md"), "# Local rules\n", "utf8");
         await symlink(outsideFile, join(projectRoot, "escape.txt"));
 
         const workspaceId = await insertWorkspace(db, "collab-repo");
         await rootWorkspace(db, workspaceId, projectRoot);
 
-        // 1. List with filtering, prefix, and pagination.
+        // 1. List with filtering, prefix, pagination, and governing rule attribution.
         const all = await daemon.listWorkspaceFiles({ workspaceId });
         assert.equal(all.projectRootKind, "project");
-        assert.deepEqual(all.items.map((i) => i.path), ["README.md", "docs/guide.md", "docs/report[1].md"]);
-        assert.equal(all.items[0]?.origin, "git");
+        assert.deepEqual(
+            all.items.map((i) => `${i.path}:${i.rule}`),
+            [
+                "AGENTS.local.md:**/AGENTS.local.md",
+                "README.md:git:**",
+                "docs/guide.md:git:**",
+                "docs/report[1].md:git:**",
+            ],
+        );
         assert.equal(all.items[0]?.editable, true);
         assert.equal(all.items[0]?.writable, true);
 
@@ -273,14 +279,14 @@ test("{§workspace-files} rooted Git and non-Git lifecycle: list, read, optimist
         assert.equal(paged1.items.length, 2);
         assert.equal(paged1.nextOffset, 2);
         const paged2 = await daemon.listWorkspaceFiles({ workspaceId, limit: 2, offset: paged1.nextOffset });
-        assert.equal(paged2.items.length, 1);
+        assert.equal(paged2.items.length, 2);
         assert.equal(paged2.nextOffset, undefined);
 
         // Vanished Git-tracked member on disk does not corrupt total or nextOffset pagination invariants!
         await rm(join(projectRoot, "docs/guide.md"));
         const pagedWithVanished = await daemon.listWorkspaceFiles({ workspaceId, limit: 1, offset: 0 });
         Validator.assertWorkspaceFilesListResult(pagedWithVanished);
-        assert.equal(pagedWithVanished.total, 2);
+        assert.equal(pagedWithVanished.total, 3);
         assert.equal(pagedWithVanished.items.length, 1);
         assert.equal(pagedWithVanished.nextOffset, 1);
         await writeFile(join(projectRoot, "docs/guide.md"), "# Guide\n", "utf8");
@@ -427,25 +433,40 @@ test("{§workspace-files} rooted Git and non-Git lifecycle: list, read, optimist
         }));
         assert.equal(oversizedUpload.status, 413);
 
-        // 7. Untrack removes membership without modifying disk or Git (both removed-rule and excluded + bracket escaping).
-        const eventsBeforeUntrack = fileEvents.length;
-        const untrackedCreated = await daemon.untrackWorkspaceFile({ workspaceId, path: "docs/bylaws-v2.md" });
-        assert.equal(untrackedCreated.mode, "removed-rule");
-        assert.equal(await exists(join(projectRoot, "docs/bylaws-v2.md")), true, "untrack preserves disk file");
-
-        const untrackedGit = await daemon.untrackWorkspaceFile({ workspaceId, path: "docs/report[1].md" });
-        assert.equal(untrackedGit.mode, "excluded");
-        assert.equal(await exists(join(projectRoot, "docs/report[1].md")), true, "untrack preserves Git-tracked file on disk");
-        const untrackEvents = fileEvents.slice(eventsBeforeUntrack);
-        assert.equal(untrackEvents.some((e) => e.source === "external"), false, "untrack emits no spurious external event");
-        assert.deepEqual(
-            untrackEvents.map((e) => `${e.source}:${e.event}:${e.paths.join(",")}`),
-            ["client:untrack:docs/bylaws-v2.md", "client:untrack:docs/report[1].md"],
+        // 7. Created files project as visible workspace rules in workspace.members.list and can be removed/excluded via workspace.members.* without modifying disk.
+        const beforeMembers = await daemon.invokeModuleAction(
+            "workspace.members.list",
+            {},
+            { scope: "workspace", workspaceId },
+        ) as { definitions: Array<{ alias: string; origin: string; state: string }> };
+        assert.ok(
+            beforeMembers.definitions.some((d) => d.alias === "docs/bylaws-v2.md" && d.origin === "workspace"),
+            "created file projects as a first-class workspace members rule",
+        );
+        const beforeFiles = await daemon.listWorkspaceFiles({ workspaceId });
+        assert.equal(
+            beforeFiles.items.find((i) => i.path === "docs/bylaws-v2.md")?.rule,
+            "docs/bylaws-v2.md",
         );
 
-        const afterUntrack = await daemon.listWorkspaceFiles({ workspaceId });
-        assert.equal(afterUntrack.items.some((i) => i.path === "docs/bylaws-v2.md"), false);
-        assert.equal(afterUntrack.items.some((i) => i.path === "docs/report[1].md"), false);
+        await daemon.invokeModuleAction(
+            "workspace.members.remove",
+            { file: "docs/bylaws-v2.md" },
+            { scope: "workspace", workspaceId },
+        );
+        assert.equal(await exists(join(projectRoot, "docs/bylaws-v2.md")), true, "removing created rule preserves disk file");
+
+        await daemon.invokeModuleAction(
+            "workspace.members.add",
+            { files: ["!docs/report\\[1\\].md"] },
+            { scope: "workspace", workspaceId },
+        );
+        assert.equal(await exists(join(projectRoot, "docs/report[1].md")), true, "excluding Git-tracked file preserves disk file");
+
+        const afterRules = await daemon.listWorkspaceFiles({ workspaceId });
+        assert.equal(afterRules.items.some((i) => i.path === "docs/bylaws-v2.md"), false);
+        assert.equal(afterRules.items.some((i) => i.path === "docs/report[1].md"), false);
+        assert.equal(fileEvents.some((e) => (e.event as string) === "untrack"), false);
     });
 });
 

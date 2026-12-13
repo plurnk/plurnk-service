@@ -1,7 +1,35 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import * as Y from "yjs";
-import { applyMinimalYTextDiff, mergeConcurrentRoomAndDisk } from "./WorkspaceFileRooms.ts";
+import {
+    applyMinimalYTextDiff,
+    joinTrailingEol,
+    mergeConcurrentRoomAndDisk,
+    splitTrailingEol,
+} from "./WorkspaceFileRooms.ts";
+
+test("{§workspace-files} splitTrailingEol and joinTrailingEol frame logical lines losslessly across POSIX LF, CRLF, empty, and noeol files", () => {
+    // 2-line POSIX LF file -> 2 logical lines ("a\nb"), no phantom line 3
+    assert.deepEqual(splitTrailingEol("a\nb\n"), { logicalText: "a\nb", eol: "\n" });
+    assert.equal(joinTrailingEol("a\nb", "\n"), "a\nb\n");
+
+    // 2-line CRLF file
+    assert.deepEqual(splitTrailingEol("a\r\nb\r\n"), { logicalText: "a\r\nb", eol: "\r\n" });
+    assert.equal(joinTrailingEol("a\r\nb", "\r\n"), "a\r\nb\r\n");
+
+    // Empty file defaults to POSIX LF when non-empty text is later typed, and stays 0 bytes when left empty
+    assert.deepEqual(splitTrailingEol(""), { logicalText: "", eol: "\n" });
+    assert.equal(joinTrailingEol("", "\n"), "");
+    assert.equal(joinTrailingEol("first line", "\n"), "first line\n");
+
+    // Intentional trailing blank line ("a\n\n") keeps 2 logical lines ("a\n")
+    assert.deepEqual(splitTrailingEol("a\n\n"), { logicalText: "a\n", eol: "\n" });
+    assert.equal(joinTrailingEol("a\n", "\n"), "a\n\n");
+
+    // Explicit noeol file ("a\nb") preserves missing trailing newline
+    assert.deepEqual(splitTrailingEol("a\nb"), { logicalText: "a\nb", eol: "" });
+    assert.equal(joinTrailingEol("a\nb!", ""), "a\nb!");
+});
 
 test("{§workspace-files} applyMinimalYTextDiff preserves relative Yjs cursor anchors across single-hunk, multi-hunk, and surrogate-pair edits", () => {
     const doc = new Y.Doc();

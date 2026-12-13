@@ -418,21 +418,6 @@ export const BUILTIN_ACTIONS: Readonly<
             $ref: "https://schemas.plurnk.xyz/v0/WorkspaceFileDeleteResult.json",
         },
     },
-    "workspace.files.untrack": {
-        scope: "workspace",
-        inputSchema: {
-            type: "object",
-            required: ["path"],
-            additionalProperties: false,
-            properties: {
-                ...TARGET_PROPS,
-                path: { type: "string", minLength: 1 },
-            },
-        },
-        outputSchema: {
-            $ref: "https://schemas.plurnk.xyz/v0/WorkspaceFileUntrackResult.json",
-        },
-    },
     "workspace.prompts": {
         scope: "workspace",
         inputSchema: {

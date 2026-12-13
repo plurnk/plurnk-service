@@ -57,7 +57,6 @@ import type {
     WorkspaceFileReadResult,
     WorkspaceFileRevision,
     WorkspaceFilesListResult,
-    WorkspaceFileUntrackResult,
     WorkspaceFileWriteResult,
 } from "@plurnk/plurnk-contracts";
 import type {
@@ -403,8 +402,12 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
             retainWorkspace: (workspaceId) => this.#residency.retain(workspaceId),
             preparationChanged: (workspaceId, preparation) =>
                 this.#notifications.emitRuntimeStream(workspaceId, "workspace/preparation", { workspaceId, preparation }),
-            functionalityChanged: (workspaceId, sessionId, family) =>
-                this.#notifications.broadcast(workspaceId === null ? "all" : { workspaceId }, "functionality/changed", { workspaceId, sessionId, family }),
+            functionalityChanged: (workspaceId, sessionId, family) => {
+                this.#notifications.broadcast(workspaceId === null ? "all" : { workspaceId }, "functionality/changed", { workspaceId, sessionId, family });
+                if (family === "members" && workspaceId !== null) {
+                    void this.#workspaceFileRooms.reconcileWorkspaceMembership(workspaceId);
+                }
+            },
             authorizationCompleted: (workspaceId, family, aliases) =>
                 notifyFunctionalityAuthorizationCompleted(this.#db, this.#engine, this.#drains, workspaceId, family, aliases),
         });
@@ -508,7 +511,6 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
             mimetypes: this.#mimetypes,
             hostPaths: this.#hostPaths,
             storageAccounting: this.#storageAccounting,
-            functionality: this.#functionality,
             warmWorkspaceDerivations: (workspaceId, signal) => this.#engine.warmWorkspaceDerivations(workspaceId, signal),
             notifyFileChanged: (payload) => {
                 this.#notifications.broadcast({ workspaceId: payload.workspaceId }, "workspace/file-changed", payload);
@@ -1316,23 +1318,6 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
             this.#workspaceFiles.delete({
                 ...args,
                 workspaceId,
-                ...(actor === undefined ? {} : { actor }),
-            }),
-        );
-    }
-
-    untrackWorkspaceFile(args: {
-        readonly workspaceId: number;
-        readonly path: string;
-        readonly actor?: string;
-    }): Promise<WorkspaceFileUntrackResult> {
-        this.#syncEnvironment();
-        const workspaceId = ClientInput.assertId("workspace.files.untrack", "workspaceId", args.workspaceId);
-        const actor = normalizeFileChangeActor(args.actor);
-        return this.#workspaceFileRooms.withWorkspaceOperation(workspaceId, () =>
-            this.#workspaceFiles.untrack({
-                workspaceId,
-                path: args.path,
                 ...(actor === undefined ? {} : { actor }),
             }),
         );

@@ -18,6 +18,7 @@ import type { PacketSectionDraft } from "@plurnk/plurnk-schemes";
 import { acceptedKinds } from "./attachments.ts";
 import AmbientMembers, { AUTO_ADD_KEY } from "./AmbientMembers.ts";
 import GitMembership from "./git-membership.ts";
+import { effectiveMembersRuleCount } from "./members-rules.ts";
 import ProjectRootPolicy from "./ProjectRootPolicy.ts";
 import WorkspaceConfig from "./WorkspaceConfig.ts";
 // Shared module imported by both Engine and the digest, so wire
@@ -117,9 +118,9 @@ export default class PacketBuilder {
         }
         if (!rootAdmitted) return null;
 
-        const [memberRows, ruleRow, effectiveAutoAdd] = await Promise.all([
+        const [memberRows, rules, effectiveAutoAdd] = await Promise.all([
             this.#db.engine_packet_member_paths.all<{ pathname: string }>({ workspace_id: workspaceId }),
-            this.#db.engine_packet_member_rules.get<{ rules: number }>({ workspace_id: workspaceId }),
+            effectiveMembersRuleCount(this.#db, workspaceId, projectRoot),
             WorkspaceConfig.readEffectiveKey(this.#db, workspaceId, AUTO_ADD_KEY),
         ]);
         let autoAdd = false;
@@ -180,7 +181,7 @@ export default class PacketBuilder {
 
         return {
             members: memberRows.length,
-            rules: ruleRow?.rules ?? 0,
+            rules,
             autoAdd,
             rootNonMembers: {
                 files: nonMemberFiles,

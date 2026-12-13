@@ -182,14 +182,14 @@ export default class FunctionalityState {
     ): Promise<Map<string, EffectiveDefinition>> {
         if (identity.scope === "service") {
             const host: EffectiveDefinition[] = (await adapter.available({ scope: "service" }))
-                .map((entry) => ({ ...entry, origin: "host" as const }));
+                .map((entry) => ({ ...entry, origin: entry.origin ?? ("host" as const) }));
             return FunctionalityState.#overlay(adapter, host, state, "service", false);
         }
         const workspaceId = identity.workspaceId;
         const local = FunctionalityState.localOrigin(identity);
         if (local === "workspace") {
             const host: EffectiveDefinition[] = (await adapter.available({ workspaceId, scope: "workspace" }))
-                .map((entry) => ({ ...entry, origin: "host" as const }));
+                .map((entry) => ({ ...entry, origin: entry.origin ?? ("host" as const) }));
             if (!supportsServiceScope(adapter)) {
                 return FunctionalityState.#overlay(adapter, host, state, "workspace", false);
             }
@@ -208,12 +208,12 @@ export default class FunctionalityState {
             : supportsServiceScope(adapter)
                 ? [...FunctionalityState.#overlay(
                     adapter,
-                    (await adapter.available(identity)).map((entry) => ({ ...entry, origin: "host" as const })),
+                    (await adapter.available(identity)).map((entry) => ({ ...entry, origin: entry.origin ?? ("host" as const) })),
                     await loaders.loadServiceState(),
                     "service",
                     false,
                 ).values()]
-                : (await adapter.available(identity)).map((entry) => ({ ...entry, origin: "host" as const }));
+                : (await adapter.available(identity)).map((entry) => ({ ...entry, origin: entry.origin ?? ("host" as const) }));
         return FunctionalityState.#overlay(adapter, lower, state, "session", inheritsWorkspace);
     }
 
@@ -278,8 +278,9 @@ export default class FunctionalityState {
                     if (caller === "operation" && adapter.assertOperationAllowed !== undefined) {
                         await adapter.assertOperationAllowed(verb, alias, current, identity);
                     }
+                    const persistedAtLocal = state.definitions[alias]?.origin === local;
                     const sameDefinition = isDeepStrictEqual(current?.definition, admission.definition);
-                    if (verb === "add" && current?.origin === local && !sameDefinition) {
+                    if (verb === "add" && persistedAtLocal && !sameDefinition) {
                         throw failure(adapter.family, "alias-exists", 409, `'${alias}' already has a different ${local} definition.`, {
                             alias,
                             recovery: adapter.addressing === undefined ? "Use replace with the complete definition to change it." : "Remove it, then add it again.",
@@ -287,7 +288,7 @@ export default class FunctionalityState {
                         });
                     }
                     definitions[alias] = { origin: local, definition: admission.definition, enabled: verb === "replace" || caller === "operation" ? current?.enabled ?? true : true };
-                    if (current?.origin !== local) status = 201;
+                    if (!persistedAtLocal) status = 201;
                     aliases.push(alias);
                 }
                 if (verb === "add" && adapter.coalescedOnAdd !== undefined) {

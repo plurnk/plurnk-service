@@ -49,6 +49,30 @@ interface RoomPeer {
     closed: boolean;
 }
 
+export type WorkspaceFileEol = "\n" | "\r\n" | "";
+
+/**
+ * {§workspace-files} Frame room text on logical lines (`TextCoordinates.logicalLines` / POSIX `endofline`),
+ * stripping one terminating EOL (`\r\n` or `\n`) in `Y.Text("content")` while preserving explicit `noeol` (`""`).
+ */
+export const splitTrailingEol = (
+    rawContent: string,
+): { readonly logicalText: string; readonly eol: WorkspaceFileEol } => {
+    if (rawContent.length === 0) {
+        return { logicalText: "", eol: "\n" };
+    }
+    if (rawContent.endsWith("\r\n")) {
+        return { logicalText: rawContent.slice(0, -2), eol: "\r\n" };
+    }
+    if (rawContent.endsWith("\n")) {
+        return { logicalText: rawContent.slice(0, -1), eol: "\n" };
+    }
+    return { logicalText: rawContent, eol: "" };
+};
+
+export const joinTrailingEol = (logicalText: string, eol: WorkspaceFileEol): string =>
+    logicalText.length === 0 ? "" : `${logicalText}${eol}`;
+
 interface LiveRoom {
     readonly key: string;
     readonly workspaceId: number;
@@ -59,7 +83,9 @@ interface LiveRoom {
     readonly ytext: Y.Text;
     readonly awareness: awarenessProtocol.Awareness;
     readonly peers: Set<RoomPeer>;
-    lastFlushedText: string;
+    eol: WorkspaceFileEol;
+    lastFlushedLogicalText: string;
+    lastFlushedDiskText: string;
     lastFlushedRevision: WorkspaceFileRevision;
     currentUtf8Bytes: number;
     dirty: boolean;
@@ -408,19 +434,14 @@ export default class WorkspaceFileRooms {
         for (const changedPath of payload.paths) {
             const room = this.#rooms.get(this.#roomKey(payload.workspaceId, changedPath));
             if (room === undefined || room.evicted) continue;
-            if (payload.event === "delete" || payload.event === "untrack") {
+            if (payload.event === "delete") {
                 this.#broadcastJson(room, {
                     type: "external-change",
-                    event: payload.event,
+                    event: "delete",
                     source: payload.source,
                     ...(payload.actor !== undefined ? { actor: payload.actor } : {}),
                 });
-                void this.#evictRoom(
-                    room,
-                    WS_CLOSE_REMOVED,
-                    payload.event === "delete" ? "file-deleted" : "file-untracked",
-                    false,
-                );
+                void this.#evictRoom(room, WS_CLOSE_REMOVED, "file-deleted", false);
                 continue;
             }
             if (payload.event === "write") {
@@ -430,6 +451,25 @@ export default class WorkspaceFileRooms {
                 void this.#enqueueRoomDiskSync(room, payload.source, payload.actor);
             }
         }
+    }
+
+    async reconcileWorkspaceMembership(workspaceId: number): Promise<void> {
+        const wsRooms = this.#roomsByWorkspace.get(workspaceId);
+        if (wsRooms === undefined || wsRooms.size === 0) return;
+        await Promise.allSettled(
+            [...wsRooms].map(async (room) => {
+                if (room.evicted) return;
+                const writableMember = await this.#workspaceFiles.isWritableMember(workspaceId, room.path);
+                if (!writableMember && !room.evicted) {
+                    this.#broadcastJson(room, {
+                        type: "external-change",
+                        event: "delete",
+                        source: "client",
+                    });
+                    await this.#evictRoom(room, WS_CLOSE_REMOVED, "file-removed", false);
+                }
+            }),
+        );
     }
 
     async openSession(args: {
@@ -563,12 +603,14 @@ export default class WorkspaceFileRooms {
             readonly revision: WorkspaceFileRevision;
         },
     ): Promise<LiveRoom> {
+        const { logicalText, eol } = splitTrailingEol(initial.content);
         const doc = new Y.Doc();
         const ytext = doc.getText("content");
-        if (initial.content.length > 0) {
-            ytext.insert(0, initial.content);
+        if (logicalText.length > 0) {
+            ytext.insert(0, logicalText);
         }
         const awareness = new awarenessProtocol.Awareness(doc);
+        awareness.setLocalState(null);
         const checkTimer: unknown = Reflect.get(awareness, "_checkInterval");
         if (
             typeof checkTimer === "object"
@@ -589,7 +631,9 @@ export default class WorkspaceFileRooms {
             ytext,
             awareness,
             peers: new Set<RoomPeer>(),
-            lastFlushedText: initial.content,
+            eol,
+            lastFlushedLogicalText: logicalText,
+            lastFlushedDiskText: initial.content,
             lastFlushedRevision: initial.revision,
             currentUtf8Bytes: Buffer.byteLength(initial.content, "utf8"),
             dirty: false,
@@ -608,15 +652,16 @@ export default class WorkspaceFileRooms {
 
         doc.on("update", (update: Uint8Array, origin: unknown) => {
             if (room.evicted) return;
-            const currentText = room.ytext.toJSON();
-            room.currentUtf8Bytes = Buffer.byteLength(currentText, "utf8");
+            const currentLogical = room.ytext.toJSON();
+            const currentDisk = joinTrailingEol(currentLogical, room.eol);
+            room.currentUtf8Bytes = Buffer.byteLength(currentDisk, "utf8");
             const frame = encodeSyncUpdate(update);
             for (const peer of room.peers) {
                 if (peer === origin || peer.closed) continue;
                 this.#sendBinary(peer, frame);
             }
             if (origin !== "disk-sync") {
-                room.dirty = currentText !== room.lastFlushedText;
+                room.dirty = currentDisk !== room.lastFlushedDiskText;
                 if (this.#isRoomPeer(origin) && origin.actor !== null) {
                     room.dirtyActor = origin.actor;
                 }
@@ -929,7 +974,10 @@ export default class WorkspaceFileRooms {
                         ),
                     };
                 }
-                const projectedBytes = Buffer.byteLength(scratch.getText("content").toJSON(), "utf8");
+                const projectedBytes = Buffer.byteLength(
+                    joinTrailingEol(scratch.getText("content").toJSON(), room.eol),
+                    "utf8",
+                );
                 if (projectedBytes > editMax) {
                     return {
                         ok: false,
@@ -1121,16 +1169,17 @@ export default class WorkspaceFileRooms {
     }
 
     async #executeFlushPass(room: LiveRoom): Promise<void> {
-        const snapshotText = room.ytext.toJSON();
-        if (snapshotText === room.lastFlushedText) {
+        const snapshotDisk = joinTrailingEol(room.ytext.toJSON(), room.eol);
+        if (snapshotDisk === room.lastFlushedDiskText) {
             room.dirty = false;
             return;
         }
         const actor = room.dirtyActor;
 
         for (let pass = 0; pass < 2; pass += 1) {
-            const textToWrite = room.ytext.toJSON();
-            if (textToWrite === room.lastFlushedText) {
+            const logicalToWrite = room.ytext.toJSON();
+            const diskToWrite = joinTrailingEol(logicalToWrite, room.eol);
+            if (diskToWrite === room.lastFlushedDiskText) {
                 room.dirty = false;
                 return;
             }
@@ -1139,14 +1188,15 @@ export default class WorkspaceFileRooms {
                 const written = await this.#workspaceFiles.write({
                     workspaceId: room.workspaceId,
                     path: room.path,
-                    content: textToWrite,
+                    content: diskToWrite,
                     expectedRevision: room.lastFlushedRevision,
                     ...(actor !== undefined ? { actor } : {}),
                 });
-                room.lastFlushedText = textToWrite;
+                room.lastFlushedLogicalText = logicalToWrite;
+                room.lastFlushedDiskText = diskToWrite;
                 room.lastFlushedRevision = written.revision;
                 room.mimetype = written.mimetype;
-                room.dirty = room.ytext.toJSON() !== room.lastFlushedText;
+                room.dirty = joinTrailingEol(room.ytext.toJSON(), room.eol) !== room.lastFlushedDiskText;
                 if (!room.dirty) {
                     room.dirtyActor = undefined;
                 }
@@ -1224,23 +1274,28 @@ export default class WorkspaceFileRooms {
             return false;
         }
 
-        const currentRoomText = room.ytext.toJSON();
-        const mergedText = mergeConcurrentRoomAndDisk(
-            room.lastFlushedText,
-            currentRoomText,
-            diskRead.content,
+        const parsedDisk = splitTrailingEol(diskRead.content);
+        const currentRoomLogical = room.ytext.toJSON();
+        const mergedLogical = mergeConcurrentRoomAndDisk(
+            room.lastFlushedLogicalText,
+            currentRoomLogical,
+            parsedDisk.logicalText,
         );
-        room.lastFlushedText = diskRead.content;
+        if (diskRead.content.length > 0) {
+            room.eol = parsedDisk.eol;
+        }
+        room.lastFlushedLogicalText = parsedDisk.logicalText;
+        room.lastFlushedDiskText = diskRead.content;
         room.lastFlushedRevision = diskRead.revision;
         room.mimetype = diskRead.mimetype;
 
-        if (mergedText !== currentRoomText) {
+        if (mergedLogical !== currentRoomLogical) {
             room.doc.transact(() => {
-                applyMinimalYTextDiff(room.ytext, mergedText);
+                applyMinimalYTextDiff(room.ytext, mergedLogical);
             }, "disk-sync");
         }
 
-        room.dirty = room.ytext.toJSON() !== room.lastFlushedText;
+        room.dirty = joinTrailingEol(room.ytext.toJSON(), room.eol) !== room.lastFlushedDiskText;
         if (room.dirty && !room.evicted) {
             this.#scheduleDebouncedFlush(room);
         }

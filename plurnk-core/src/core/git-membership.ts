@@ -1,7 +1,7 @@
 // SPEC {§membership} D4 — git-ls-files workspace membership. {§membership}
 //
-// When a workspace's `project_root` is a git working tree, the git-tracked
-// files (`git ls-files`) are workspace MEMBERS without any definition.
+// When a workspace's `project_root` is a git working tree and `git:**` is active,
+// the git-tracked files (`git ls-files`) are workspace MEMBERS.
 // This module resolves that membership and (when token accounting is
 // available) materializes active members' model-readable representation into a body channel,
 // so they appear in the entry catalog (FIND-served) and are READ-able.
@@ -10,7 +10,7 @@
 //   D1 — workspace identity lives on the workspace (project_root).
 //   D3 — disk co-location: members are channel-less markers until materialized;
 //        disk stays the truth.
-//   D4 — git present → ls-files membership. Git absent → no ambient fs-walk;
+//   D4 — git present + `git:**` → ls-files membership. Git absent → no ambient fs-walk;
 //        member definitions and creation records remain the membership substrate.
 //        The overlay (workspace_constraints: include | exclude) composes here:
 //        `(ls-files ∪ include) − exclude` ({§membership-auto-add}).
@@ -26,8 +26,8 @@ import { execFile, spawn } from "node:child_process";
 import { declaredFilterProgram, gitOutputMaxBytes, hermeticGitEnv } from "./git-env.ts";
 import { promisify } from "node:util";
 import { readdir, stat } from "node:fs/promises";
-import { homedir } from "node:os";
 import { dirname, join, resolve, relative, isAbsolute } from "node:path";
+import HostPaths from "./HostPaths.ts";
 import PathGlob from "./PathGlob.ts";
 import type { Db } from "./Db.ts";
 import type { PlurnkSchemeContext } from "./scheme-types.ts";
@@ -36,6 +36,11 @@ import Namespace from "./namespace.ts";
 import FileCreationPolicy from "./file-creation-policy.ts";
 import MembershipMaterialization from "./MembershipMaterialization.ts";
 import ProjectRootPolicy, { type ParsedProjectRootPolicy } from "./ProjectRootPolicy.ts";
+import {
+    effectiveMembersOverlayRows,
+    gitInnerPattern,
+    isGitRule,
+} from "./members-rules.ts";
 
 // {§file-snapshot-revision} — a disk divergence captured at pre-turn:
 // the entry's content before the Git-membership refresh versus its materialized
@@ -230,7 +235,7 @@ export default class GitMembership {
         trustedRoot?: string,
     ): Promise<string | null> {
         const wsEnv = await WorkspaceConfig.resolve(db, workspaceId);
-        if (wsEnv.PLURNK_SERVICE_GIT_ALLOWED !== "1" || wsEnv.PLURNK_SERVICE_GIT_AUTO !== "1") return null;
+        if (wsEnv.PLURNK_SERVICE_GIT_ALLOWED !== "1") return null;
         return (await GitMembership.#automaticRepository(root, signal, trustedRoot)).repository;
     }
 
@@ -289,7 +294,13 @@ export default class GitMembership {
 
     // The exclusion (`!glob`) covering the path, if one does: it outranks every inclusion and every instruction standard.
     static async exclusionOf(db: Db, workspaceId: number, key: string): Promise<string | null> {
-        return (await db.crud_constraint_excluding.get<{ glob: string }>({ workspace_id: workspaceId, key }))?.glob ?? null;
+        const root = await GitMembership.#loadWorkspaceRoot(db, workspaceId);
+        const rows = await effectiveMembersOverlayRows(db, workspaceId, root);
+        return rows
+            .filter((r) => r.effect === "exclude")
+            .map((r) => r.glob)
+            .toSorted()
+            .find((glob) => PathGlob.matches(key, glob)) ?? null;
     }
 
     // {§membership} entry (3): a standards-backed instruction file (AGENTS.md) is
@@ -347,9 +358,20 @@ export default class GitMembership {
                 };
             }
         }
-        const includedByDefinition =
-            (await db.crud_constraint_including_by_definition.get({ workspace_id: workspaceId, key })) !== undefined;
-        if (!FileCreationPolicy.admits(scope, outsideRoot && !includedByDefinition)) {
+        const effectiveRows = await effectiveMembersOverlayRows(db, workspaceId, root);
+        const includedByExplicitDefinition = effectiveRows.some(
+            (r) =>
+                r.effect === "include"
+                && r.source === "members"
+                && !isGitRule(r.glob)
+                && r.glob !== "**/AGENTS.md"
+                && r.glob !== "**/AGENTS.local.md"
+                && PathGlob.matches(key, r.glob),
+        );
+        const isLocalAgentsPath = !outsideRoot && (key === "AGENTS.local.md" || key.endsWith("/AGENTS.local.md"));
+        const coveredByAgentsLocalRule = isLocalAgentsPath
+            && effectiveRows.some((r) => r.effect === "include" && r.glob === "**/AGENTS.local.md");
+        if (!FileCreationPolicy.admits(scope, outsideRoot && !includedByExplicitDefinition)) {
             return {
                 ok: false,
                 code: scope === "none" ? "file-create-disabled" : "file-create-outside-scope",
@@ -380,11 +402,16 @@ export default class GitMembership {
             };
         }
 
-        if (includedByDefinition) {
+        if (includedByExplicitDefinition) {
             return { ok: true, incorporation: "definition" };
         }
 
         const repository = await GitMembership.#governingRepository(db, workspaceId, root, key, signal);
+        if (coveredByAgentsLocalRule) {
+            const rootRepo = await GitMembership.#activeAutomaticRepository(db, workspaceId, root, signal);
+            const inSameBoundary = repository === rootRepo && !key.split("/").some((seg) => seg === "node_modules" || seg.startsWith("."));
+            return { ok: true, incorporation: inSameBoundary ? "definition" : "creation" };
+        }
         if (repository !== null) {
             const ignored = await GitMembership.#isIgnoredByRepository(root, repository, key, signal);
             if (ignored === true) {
@@ -482,36 +509,29 @@ export default class GitMembership {
         const modelGlobs = [...new Set(constraints.filter((c) => c.effect === "include" && c.source === "model").map((c) => c.glob))]
             .filter((pattern) => !definitionGlobs.includes(pattern));
 
-        // The repository containing project_root is the sole Git substrate.
-        // PLURNK_SERVICE_GIT_ALLOWED=0 narrows most-restrictive-wins across host -> service -> workspace;
-        // PLURNK_SERVICE_GIT_AUTO=0 disables automatic Git membership.
+        // {§membership} {§operator-config-workspace-settings}: PLURNK_SERVICE_GIT_ALLOWED=0 narrows
+        // most-restrictive-wins across host -> service -> workspace; `git:**` is a first-class members rule.
         const wsEnv = await WorkspaceConfig.resolve(db, workspaceId);
-        const gitAutoAllowed =
-            wsEnv.PLURNK_SERVICE_GIT_ALLOWED === "1"
-            && wsEnv.PLURNK_SERVICE_GIT_AUTO === "1";
+        const gitAllowed = wsEnv.PLURNK_SERVICE_GIT_ALLOWED === "1";
+        const hasRootGitRule = definitionGlobs.includes("git:**") || modelGlobs.includes("git:**");
         let gitMembers: string[] = [];
         let repository: string | null = null;
         let refusedFilter: string | null = null;
-        if (gitAutoAllowed) {
-            ({ repository, refusedFilter } = await GitMembership.#automaticRepository(root, signal));
-            if (repository !== null) {
-                gitMembers = await GitMembership.#projectMembers(root, repository, signal);
+        if (gitAllowed) {
+            const autoRepo = await GitMembership.#automaticRepository(root, signal);
+            repository = autoRepo.repository;
+            if (hasRootGitRule) {
+                refusedFilter = autoRepo.refusedFilter;
+                if (repository !== null) {
+                    gitMembers = await GitMembership.#projectMembers(root, repository, signal);
+                }
             }
         }
 
-        const scans = new Map<string, string[]>();
-        const exactIncluded = new Set<string>();
-        for (const pattern of definitionGlobs) {
-            const scan = await GitMembership.#scanIncluded(root, [pattern], signal, gitAutoAllowed);
-            scans.set(pattern, scan);
-            if (!PathSyntax.hasGlob(pattern)) {
-                for (const pathname of scan) exactIncluded.add(pathname);
-            }
-        }
-        const defined = [...scans.values()].flat();
+        const isUnrootedHome = repository === null && resolve(root) === new HostPaths().home;
         const repos = new Map<string, Promise<string | null>>([[root, Promise.resolve(repository)]]);
         const governingRepo = async (pathname: string): Promise<string | null> => {
-            if (!gitAutoAllowed) return null;
+            if (!gitAllowed) return null;
             const dir = await GitMembership.#governingDirectory(root, pathname);
             let cached = repos.get(dir);
             if (cached === undefined) {
@@ -524,8 +544,40 @@ export default class GitMembership {
             const targetRepo = await governingRepo(pathname);
             return targetRepo === null ? null : GitMembership.#isIgnoredByRepository(root, targetRepo, pathname, signal);
         };
+
+        const scans = new Map<string, string[]>();
+        const exactIncluded = new Set<string>();
+        const defined: string[] = [];
         const admitted: string[] = [];
         const masked: string[] = [];
+
+        for (const pattern of definitionGlobs) {
+            if (pattern === "git:**") {
+                scans.set(pattern, gitMembers);
+                continue;
+            }
+            if (pattern === "**/AGENTS.md" || pattern === "**/AGENTS.local.md") {
+                const targetName = pattern === "**/AGENTS.local.md" ? "AGENTS.local.md" : "AGENTS.md";
+                const rawMatches = await GitMembership.#scanInstructionPattern(root, targetName, signal, isUnrootedHome);
+                scans.set(pattern, rawMatches);
+                if (pattern === "**/AGENTS.local.md") {
+                    defined.push(...rawMatches);
+                } else {
+                    for (const pathname of rawMatches) {
+                        if ((await ignoredBy(pathname)) === true) masked.push(pathname);
+                        else defined.push(pathname);
+                    }
+                }
+                continue;
+            }
+            const scan = await GitMembership.#scanIncluded(root, [pattern], signal, gitAllowed, repository, isUnrootedHome);
+            scans.set(pattern, scan);
+            defined.push(...scan);
+            if (!isGitRule(pattern) && !PathSyntax.hasGlob(pattern)) {
+                for (const pathname of scan) exactIncluded.add(pathname);
+            }
+        }
+
         for (const pathname of await GitMembership.#scanCreations(root, creationKeys, signal)) {
             if ((await ignoredBy(pathname)) === true) masked.push(pathname);
             else {
@@ -536,8 +588,30 @@ export default class GitMembership {
         // {§tools-resource-materialization} {§membership}: exact file inclusions and patterns explicitly targeting
         // an ignored directory bypass .gitignore; broad wildcard model globs respect .gitignore working-set curation.
         for (const pattern of modelGlobs) {
-            const scan = await GitMembership.#scanIncluded(root, [pattern], signal, gitAutoAllowed);
+            if (pattern === "git:**") {
+                scans.set(pattern, gitMembers);
+                continue;
+            }
+            if (pattern === "**/AGENTS.md" || pattern === "**/AGENTS.local.md") {
+                const targetName = pattern === "**/AGENTS.local.md" ? "AGENTS.local.md" : "AGENTS.md";
+                const rawMatches = await GitMembership.#scanInstructionPattern(root, targetName, signal, isUnrootedHome);
+                scans.set(pattern, rawMatches);
+                if (pattern === "**/AGENTS.local.md") {
+                    admitted.push(...rawMatches);
+                } else {
+                    for (const pathname of rawMatches) {
+                        if ((await ignoredBy(pathname)) === true) masked.push(pathname);
+                        else admitted.push(pathname);
+                    }
+                }
+                continue;
+            }
+            const scan = await GitMembership.#scanIncluded(root, [pattern], signal, gitAllowed, repository, isUnrootedHome);
             scans.set(pattern, scan);
+            if (isGitRule(pattern)) {
+                admitted.push(...scan);
+                continue;
+            }
             const staticPrefix = ProjectRootPolicy.staticPrefixOfGlob(pattern);
             const explicitTarget = !PathSyntax.hasGlob(pattern)
                 || (staticPrefix.length > 0 && (await ignoredBy(staticPrefix)) === true);
@@ -549,22 +623,18 @@ export default class GitMembership {
                 }
             }
         }
-        // {§session-initialization-entry} — project AGENTS.md and AGENTS.local.md (root and nested)
-        // are admitted at their real project paths unless excluded (or gitignored for AGENTS.md).
-        for (const pathname of await GitMembership.#scanInstructionFiles(root, signal)) {
-            if (pathname === "AGENTS.local.md" || pathname.endsWith("/AGENTS.local.md")) {
-                admitted.push(pathname);
-            } else if ((await ignoredBy(pathname)) !== true) {
-                admitted.push(pathname);
-            }
-        }
         const included = [...new Set([...defined, ...admitted])]; // {§membership-auto-add}
         const includedSet = new Set(included);
         const unincludedMasked = [...new Set(masked)].filter((pathname) => !includedSet.has(pathname));
         return { root, gitMembers, included, exactIncluded, masked: unincludedMasked, excludeGlobs, scans, refusedFilter };
     }
 
-    static async #scanInstructionFiles(root: string, signal: AbortSignal | undefined): Promise<string[]> {
+    static async #scanInstructionPattern(
+        root: string,
+        targetName: "AGENTS.md" | "AGENTS.local.md",
+        signal: AbortSignal | undefined,
+        rootOnly = false,
+    ): Promise<string[]> {
         const out: string[] = [];
         const walk = async (relativeDir: string): Promise<void> => {
             if (signal?.aborted) return;
@@ -574,9 +644,9 @@ export default class GitMembership {
                 if (signal?.aborted) return;
                 const childRelative = relativeDir.length === 0 ? entry.name : `${relativeDir}/${entry.name}`;
                 if (entry.isDirectory()) {
-                    if (entry.name.startsWith(".") || entry.name === "node_modules") continue;
+                    if (rootOnly || entry.name.startsWith(".") || entry.name === "node_modules") continue;
                     await walk(childRelative);
-                } else if (entry.isFile() && (entry.name === "AGENTS.md" || entry.name === "AGENTS.local.md")) {
+                } else if (entry.isFile() && entry.name === targetName) {
                     out.push(childRelative);
                 }
             }
@@ -618,7 +688,8 @@ export default class GitMembership {
         const root = await GitMembership.#loadWorkspaceRoot(db, workspaceId);
         if (root === null) return { members: [], removed: [] };
         await GitMembership.#removeMissingCreationRecords(db, workspaceId, root);
-        const constraints = await db.crud_list_workspace_constraints.all<OverlayRow>({ workspace_id: workspaceId });
+        const stored = await db.crud_list_workspace_constraints.all<OverlayRow>({ workspace_id: workspaceId });
+        const constraints = await effectiveMembersOverlayRows(db, workspaceId, root, stored);
         const inputs = await GitMembership.#resolveOverlayInputs(db, workspaceId, signal, constraints);
         if (inputs === null) return { members: [], removed: [] };   // headless — no disk surface to resolve
         const { gitMembers: members, included, exactIncluded, masked, excludeGlobs, refusedFilter } = inputs;
@@ -686,7 +757,7 @@ export default class GitMembership {
                 ? [literal]
                 : [];
         }
-        const constraints = await db.crud_list_workspace_constraints.all<OverlayRow>({ workspace_id: workspaceId });
+        const constraints = await effectiveMembersOverlayRows(db, workspaceId, root);
         const excludeGlobs = constraints.filter((c) => c.effect === "exclude").map((c) => c.glob);
         const repository = await GitMembership.#activeAutomaticRepository(db, workspaceId, root, signal);
         const absDirectory = directory === "" ? root : resolve(root, directory);
@@ -751,7 +822,7 @@ export default class GitMembership {
         } catch {
             return false;
         }
-        const constraints = await db.crud_list_workspace_constraints.all<OverlayRow>({ workspace_id: workspaceId });
+        const constraints = await effectiveMembersOverlayRows(db, workspaceId, root);
         return !constraints.some((c) => c.effect === "exclude" && !PathSyntax.hasGlob(c.glob) && PathGlob.matches(key, c.glob));
     }
 
@@ -781,8 +852,11 @@ export default class GitMembership {
         rows: readonly OverlayRow[] | undefined,
         signal: AbortSignal | undefined,
     ): Promise<OverlayResolution | null> {
+        const workspaceRoot = await GitMembership.#loadWorkspaceRoot(db, workspaceId);
         const stored = await db.crud_list_workspace_constraints.all<OverlayRow>({ workspace_id: workspaceId });
-        const constraints = rows === undefined ? stored : [...stored.filter((row) => row.source === "create"), ...rows];
+        const constraints = rows === undefined
+            ? await effectiveMembersOverlayRows(db, workspaceId, workspaceRoot, stored)
+            : [...stored.filter((row) => row.source === "create"), ...rows];
         const inputs = await GitMembership.#resolveOverlayInputs(db, workspaceId, signal, constraints);
         if (inputs === null) return null;
         const { root, gitMembers, included, exactIncluded, masked, excludeGlobs, scans } = inputs;
@@ -818,8 +892,7 @@ export default class GitMembership {
         // a path re-included.
         const [source = "", line = "", pattern = ""] = (await GitMembership.#checkIgnore(repository, [repositoryPath], true, signal)).split("\u0000");
         if (source.length === 0 || pattern.startsWith("!")) return null;
-        const home = homedir();
-        const file = isAbsolute(source) && (source === home || source.startsWith(`${home}/`)) ? `~/${relative(home, source)}` : source;
+        const file = isAbsolute(source) ? new HostPaths().abbreviateUserPath(source) : source;
         return { file, line: Number(line) };
     }
 
@@ -839,8 +912,20 @@ export default class GitMembership {
     }
 
     // The files one include pattern names on disk — the members family's preview of an `add`.
-    static scanPattern(root: string, pattern: string, signal: AbortSignal | undefined): Promise<string[]> {
-        return GitMembership.#scanIncluded(root, [pattern], signal);
+    static async scanPattern(
+        db: Db,
+        workspaceId: number,
+        root: string,
+        pattern: string,
+        signal: AbortSignal | undefined,
+    ): Promise<string[]> {
+        const wsEnv = await WorkspaceConfig.resolve(db, workspaceId);
+        const gitAllowed = wsEnv.PLURNK_SERVICE_GIT_ALLOWED === "1";
+        const repository = gitAllowed
+            ? (await GitMembership.#automaticRepository(root, signal)).repository
+            : null;
+        const isUnrootedHome = repository === null && resolve(root) === new HostPaths().home;
+        return GitMembership.#scanIncluded(root, [pattern], signal, gitAllowed, repository, isUnrootedHome);
     }
 
     // Which of `paths` the active repository ignores, in one `git check-ignore` pass per governing repository.
@@ -850,7 +935,7 @@ export default class GitMembership {
         const root = await GitMembership.#loadWorkspaceRoot(db, workspaceId);
         if (root === null) return ignored;
         const wsEnv = await WorkspaceConfig.resolve(db, workspaceId);
-        if (wsEnv.PLURNK_SERVICE_GIT_ALLOWED !== "1" || wsEnv.PLURNK_SERVICE_GIT_AUTO !== "1") return ignored;
+        if (wsEnv.PLURNK_SERVICE_GIT_ALLOWED !== "1") return ignored;
         const repoByDir = new Map<string, string | null>();
         const keysByRepo = new Map<string, Map<string, string>>();
         for (const key of paths) {
@@ -918,18 +1003,48 @@ export default class GitMembership {
         root: string,
         patterns: string[],
         signal: AbortSignal | undefined,
-        gitAutoOverride?: boolean,
+        gitAllowedOverride?: boolean,
+        rootRepositoryOverride?: string | null,
+        isUnrootedHome = false,
     ): Promise<string[]> {
         const policy = GitMembership.#policyFailClosed();
         if (policy.mode === "none") return [];
         if (policy.mode === "confined" && !(await ProjectRootPolicy.isWithinDirectory(policy.base, root))) return [];
         const matches = new Set<string>();
-        const gitAllowed = process.env.PLURNK_SERVICE_GIT_ALLOWED === "1";
-        const gitAuto = gitAutoOverride ?? (
-            gitAllowed && process.env.PLURNK_SERVICE_GIT_AUTO === "1"
-        );
-        let rootRepository: string | null | undefined;
+        const gitAllowed = gitAllowedOverride ?? (process.env.PLURNK_SERVICE_GIT_ALLOWED === "1");
+        let rootRepository: string | null | undefined = rootRepositoryOverride;
         for (const pattern of patterns) {
+            if (pattern === "**/AGENTS.md" || pattern === "**/AGENTS.local.md") {
+                const targetName = pattern === "**/AGENTS.local.md" ? "AGENTS.local.md" : "AGENTS.md";
+                for (const matched of await GitMembership.#scanInstructionPattern(root, targetName, signal, isUnrootedHome)) {
+                    matches.add(matched);
+                }
+                continue;
+            }
+            if (isGitRule(pattern)) {
+                if (!gitAllowed) continue;
+                const inner = gitInnerPattern(pattern);
+                const staticPrefix = ProjectRootPolicy.staticPrefixOfGlob(inner);
+                if (policy.mode === "confined") {
+                    if (GitMembership.#isOutsidePattern(inner)) continue;
+                    if (staticPrefix.length > 0 && !(await ProjectRootPolicy.isWithinDirectory(root, resolve(root, staticPrefix)))) {
+                        continue;
+                    }
+                }
+                const absDir = staticPrefix.length === 0 ? root : resolve(root, staticPrefix);
+                if ((await stat(absDir).catch(() => null))?.isDirectory() !== true) continue;
+                const { repository } = await GitMembership.#automaticRepository(absDir, signal, root);
+                if (repository === null) continue;
+                if (inner !== "**" && staticPrefix.length > 0 && absDir !== repository && !(await ProjectRootPolicy.isWithinDirectory(repository, absDir))) {
+                    continue;
+                }
+                for (const tracked of await GitMembership.#projectMembers(root, repository, signal)) {
+                    if (inner === "**" || PathGlob.matches(tracked, inner)) {
+                        matches.add(tracked);
+                    }
+                }
+                continue;
+            }
             const staticPrefix = ProjectRootPolicy.staticPrefixOfGlob(pattern);
             if (policy.mode === "confined") {
                 if (GitMembership.#isOutsidePattern(pattern)) continue;
@@ -945,24 +1060,21 @@ export default class GitMembership {
                         const { repository } = await GitMembership.#automaticRepository(absDir, signal, root);
                         if (repository !== null && absDir === repository) {
                             if (pattern === "**") {
-                                if (!gitAuto) {
-                                    for (const tracked of await GitMembership.#projectMembers(root, repository, signal)) {
-                                        matches.add(tracked);
-                                    }
-                                    continue;
+                                for (const tracked of await GitMembership.#projectMembers(root, repository, signal)) {
+                                    matches.add(tracked);
                                 }
-                            } else {
-                                if (!pattern.startsWith("../") && rootRepository === undefined) {
-                                    rootRepository = gitAuto
-                                        ? (await GitMembership.#automaticRepository(root, signal)).repository
-                                        : null;
+                                continue;
+                            }
+                            if (!pattern.startsWith("../") && rootRepository === undefined) {
+                                rootRepository = gitAllowed
+                                    ? (await GitMembership.#automaticRepository(root, signal)).repository
+                                    : null;
+                            }
+                            if (pattern.startsWith("../") || repository !== rootRepository) {
+                                for (const tracked of await GitMembership.#projectMembers(root, repository, signal)) {
+                                    matches.add(tracked);
                                 }
-                                if (pattern.startsWith("../") || repository !== rootRepository) {
-                                    for (const tracked of await GitMembership.#projectMembers(root, repository, signal)) {
-                                        matches.add(tracked);
-                                    }
-                                    continue;
-                                }
+                                continue;
                             }
                         }
                     }

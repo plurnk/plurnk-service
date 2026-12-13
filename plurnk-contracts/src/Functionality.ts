@@ -57,6 +57,7 @@ export interface FunctionalityAdmission<Definition extends object = object> exte
 // enabledness; a workspace's durable state may override the enabledness only.
 export interface FunctionalityServiceDefinition<Definition extends object = object> extends FunctionalityDefinitionSource<Definition> {
     readonly enabled: boolean;
+    readonly origin?: FunctionalityOrigin;
     readonly provenance?: FunctionalityProvenance;
     // Source-specific interpretation, owned by the adapter; never persisted as a local definition.
     readonly context?: object;

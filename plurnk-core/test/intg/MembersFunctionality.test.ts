@@ -84,7 +84,7 @@ const memberOf = async (db: Db, workspaceId: number, pathname: string): Promise<
 for (const decision of ["auto", "accept", "reject"] as const) test(`{§op-methods-op-dispatch} members ${decision} settles before a READ in the same model turn`, { timeout: 30_000 }, async (t) => {
     serverProposals(t, decision === "auto" ? "accept" : "review");
     const root = await gitProject();
-    await withEnv({ PLURNK_SERVICE_GIT_AUTO: "1", PLURNK_SERVICE_EFFECT_READ: decision === "auto" ? "accept" : "review" }, async () => {
+    await withEnv({ PLURNK_SERVICE_EFFECT_READ: decision === "auto" ? "accept" : "review" }, async () => {
         const db = await openMigrated();
         const provider = new Mock({ contextWindow: 1_000_000, responses: [
             mcpMockTurn([
@@ -230,7 +230,6 @@ test("{§tools-resource-materialization} {§functionality-replacement} client an
     const root = await gitProject();
     await withEnv({
         PLURNK_SERVICE_GIT_ALLOWED: "1",
-        PLURNK_SERVICE_GIT_AUTO: "1",
         PLURNK_MEMBERS_docs: "docs/**",
         PLURNK_MEMBERS_ENABLED: "1",
     }, async () => {
@@ -275,17 +274,31 @@ test("{§tools-resource-materialization} {§functionality-replacement} client an
             // The baseline: tracked is a member, loose is not ({§membership}).
             assert.equal(await memberOf(db, workspaceId, "README.md"), true);
             assert.equal(await memberOf(db, workspaceId, "loose.md"), false, "an untracked file is dark until added");
-            // Service definitions from the operator's env ride like PLURNK_MCP_*: docs/** is enabled by
-            // default, named by its glob, and list says what it resolved to and which key declared it.
-            assert.deepEqual(await states(), ["docs/**:host:dormant"]);
+            // Service definitions from the operator's env and .env.defaults ride like PLURNK_MCP_*:
+            // git:**, **/AGENTS.md, **/AGENTS.local.md, and docs/** are enabled by default, named by their glob,
+            // and list says what each resolved to and which key declared it.
+            assert.deepEqual(await states(), [
+                "**/AGENTS.local.md:host:dormant",
+                "**/AGENTS.md:host:dormant",
+                "docs/**:host:dormant",
+                "git:***:host:dormant".replace("***", "**"),
+            ]);
             await invoke("enable", { file: "docs/**" });
-            assert.deepEqual(await states(), ["docs/**:host:active"]);
+            assert.deepEqual(await states(), [
+                "**/AGENTS.local.md:host:active",
+                "**/AGENTS.md:host:active",
+                "docs/**:host:active",
+                "git:**:host:active",
+            ]);
             const invalid = await problemOf(() => invoke("add", { alias: "docs", definition: { glob: "docs/**" } }));
             assert.equal(invalid.type, "https://problems.plurnk.xyz/functionality/arguments-invalid", "an alias-named body is not the add input");
             assert.equal((await problemOf(() => invoke("enable", { alias: "docs" }))).type, "https://problems.plurnk.xyz/functionality/arguments-invalid");
             assert.equal((await problemOf(() => invoke("add", { files: [] }))).type, "https://problems.plurnk.xyz/functionality/arguments-invalid", "add names at least one glob");
-            assert.deepEqual((await definitions())[0]?.definition, { glob: "docs/**", provenance: { kind: "host-configuration" } });
-            assert.deepEqual((await definitions() as Array<{ provenance?: object }>)[0]?.provenance, { kind: "environment", source: "PLURNK_MEMBERS_docs" });
+            const docsDef = (await definitions()).find((d) => d.alias === "docs/**");
+            assert.deepEqual(docsDef?.definition, { glob: "docs/**", provenance: { kind: "host-configuration" } });
+            assert.deepEqual((docsDef as { provenance?: object } | undefined)?.provenance, { kind: "environment", source: "PLURNK_MEMBERS_docs" });
+            const gitDef = (await definitions()).find((d) => d.alias === "git:**");
+            assert.deepEqual(gitDef?.detail, { effect: "include", pattern: "git:**", matched: 3, files: [".gitignore", "README.md", "big/tokenizer.json"], ignored: 0 });
             await daemon.settleFunctionality(workspaceId);
             // {§functionality-model-projection} — the tool doc and schema teach tracked-or-picked and the scope
             // lattice alongside the generated family tool, from plurnk-core/docs/members.md.
@@ -302,7 +315,7 @@ test("{§tools-resource-materialization} {§functionality-replacement} client an
 
             assert.equal(await memberOf(db, workspaceId, "docs/guide.md"), true, "an enabled service definition projects onto the overlay");
             assert.ok((await rows(db, workspaceId)).includes("include docs/** members"), "a human-authored definition projects with source members");
-            assert.deepEqual((await definitions())[0]?.detail, { effect: "include", pattern: "docs/**", matched: 1, files: ["docs/guide.md"], ignored: 0 });
+            assert.deepEqual((await definitions()).find((d) => d.alias === "docs/**")?.detail, { effect: "include", pattern: "docs/**", matched: 1, files: ["docs/guide.md"], ignored: 0 });
             // {§tools-resource-materialization} — the document is named by the glob, percent-encoded as one segment.
             await operate("await plurnk.read({\"path\":\"plurnk:///members/docs%2F%2A%2A.md\",\"range\":\"1,-1\"});");
             const doc = (await db.engine_list_workspace_entries.all<{ scheme: string; pathname: string; channel: string; content: string }>({ workspace_id: workspaceId }))
@@ -353,7 +366,12 @@ test("{§tools-resource-materialization} {§functionality-replacement} client an
             assert.equal((await discover("README.md")).detail?.verdict, "member");
             assert.equal((await discover("nope.md")).detail?.verdict, "absent");
             assert.equal(await memberOf(db, workspaceId, "loose.md"), false, "discover admits nothing");
-            assert.deepEqual(await states(), ["docs/**:host:active"], "discover records nothing");
+            assert.deepEqual(await states(), [
+                "**/AGENTS.local.md:host:active",
+                "**/AGENTS.md:host:active",
+                "docs/**:host:active",
+                "git:**:host:active",
+            ], "discover records nothing");
             // {§functionality-replacement} `query` is the one input: `source` is refused by the
             // shared schema check, and a query naming no path or pattern by the family itself.
             assert.equal((await problemOf(() => invoke("discover", { source: "README.md" }))).type, "https://problems.plurnk.xyz/functionality/arguments-invalid");
@@ -369,7 +387,13 @@ test("{§tools-resource-materialization} {§functionality-replacement} client an
             assert.deepEqual(added.definitions?.map(({ alias, origin, state }) => `${alias}:${origin}:${state}`), ["loose.md:workspace:active"]);
             await daemon.settleFunctionality(workspaceId);
             assert.equal(await memberOf(db, workspaceId, "loose.md"), true, "a client-added glob admits the file");
-            assert.deepEqual(await states(), ["docs/**:host:active", "loose.md:workspace:active"]);
+            assert.deepEqual(await states(), [
+                "**/AGENTS.local.md:host:active",
+                "**/AGENTS.md:host:active",
+                "docs/**:host:active",
+                "git:**:host:active",
+                "loose.md:workspace:active",
+            ]);
             assert.deepEqual((await definitions()).find((d) => d.alias === "loose.md")?.detail, { effect: "include", pattern: "loose.md", matched: 1, files: ["loose.md"], ignored: 0 });
             // Reapplying a definition is idempotent (200); naming it twice in one add is one definition.
             const again = await invoke<Receipt>("add", { files: ["loose.md", " loose.md "] });
@@ -520,7 +544,7 @@ test("{§tools-resource-materialization} {§fs-namespace} a glob spelled absolut
         await mkdir(dir, { recursive: true });
         for (const name of ["relative.md", "absolute.md", "excluded.md"]) await writeFile(join(dir, name), `${dir}/${name}\n`);
     }
-    await withEnv({ PLURNK_SERVICE_GIT_ALLOWED: "1", PLURNK_SERVICE_GIT_AUTO: "1", PLURNK_MEMBERS_ENABLED: "1" }, async () => {
+    await withEnv({ PLURNK_SERVICE_GIT_ALLOWED: "1", PLURNK_MEMBERS_ENABLED: "1" }, async () => {
         const db = await openMigrated();
         const workspaceId = await insertWorkspace(db, `members-beyond-${crypto.randomUUID()}`);
         await rootWorkspace(db, workspaceId, root);
@@ -573,7 +597,7 @@ test("{§tools-resource-materialization} {§fs-write-surface}: outside-root Git 
         await writeFile(join(dir, "untracked.md"), "untracked\n");
         await writeFile(join(dir, "ignored.log"), "secret\n");
     }
-    await withEnv({ PLURNK_SERVICE_GIT_ALLOWED: "1", PLURNK_SERVICE_GIT_AUTO: "1", PLURNK_SERVICE_FILE_CREATE_SCOPE: "root", PLURNK_MEMBERS_ENABLED: "1" }, async () => {
+    await withEnv({ PLURNK_SERVICE_GIT_ALLOWED: "1", PLURNK_SERVICE_FILE_CREATE_SCOPE: "root", PLURNK_MEMBERS_ENABLED: "1" }, async () => {
         const db = await openMigrated();
         const workspaceId = await insertWorkspace(db, `members-gitdir-${crypto.randomUUID()}`);
         await rootWorkspace(db, workspaceId, root);
@@ -627,7 +651,6 @@ test("{§membership} {§session-initialization-entry} {§tools-resource-material
 
     await withEnv({
         PLURNK_SERVICE_GIT_ALLOWED: "1",
-        PLURNK_SERVICE_GIT_AUTO: "1",
         PLURNK_SERVICE_FILE_CREATE_SCOPE: "root",
         PLURNK_MEMBERS_AUTO_ADD: "1",
         PLURNK_MEMBERS_ENABLED: "1",
@@ -723,7 +746,6 @@ test("{§packet-assembly} {§packet-inject} {§tools-resource-materialization}: 
 
     await withEnv({
         PLURNK_SERVICE_GIT_ALLOWED: "1",
-        PLURNK_SERVICE_GIT_AUTO: "1",
         PLURNK_SERVICE_FILE_CREATE_SCOPE: "root",
         PLURNK_MEMBERS_AUTO_ADD: "1",
         PLURNK_MEMBERS_ENABLED: "1",
@@ -776,11 +798,11 @@ test("{§packet-assembly} {§packet-inject} {§tools-resource-materialization}: 
             // 1. Headless workspace omits ## Members completely.
             assert.equal(await membersSectionOf(headlessWs, headlessSession, headlessLoop), null);
 
-            // 2. Git-rooted workspace reports tracked members (.gitignore + README.md = 2), non-ignored rootNonMembers (scratch.txt + vendor/), and git status.
+            // 2. Git-rooted workspace reports tracked members (.gitignore + README.md = 2), 3 default host rules, non-ignored rootNonMembers (scratch.txt + vendor/), and git status.
             const gitMembersFooter = await membersSectionOf(gitWs, gitSession, gitLoop);
             assert.deepEqual(gitMembersFooter, {
                 members: 2,
-                rules: 0,
+                rules: 3,
                 autoAdd: true,
                 rootNonMembers: { files: 1, dirs: 1 },
                 git: {
@@ -793,10 +815,10 @@ test("{§packet-assembly} {§packet-inject} {§tools-resource-materialization}: 
                 },
             });
 
-            // 3. Non-Git home workspace initially has 0 members, 2 root non-member files (.bashrc, notes.txt), 2 root non-member dirs (Downloads, ptl), and git: null.
+            // 3. Non-Git home workspace initially has 0 members, 3 default host rules (git:** sits at 0 files without crawling disk), 2 root non-member files (.bashrc, notes.txt), 2 root non-member dirs (Downloads, ptl), and git: null.
             assert.deepEqual(await membersSectionOf(homeWs, homeSession, homeLoop), {
                 members: 0,
-                rules: 0,
+                rules: 3,
                 autoAdd: true,
                 rootNonMembers: { files: 2, dirs: 2 },
                 git: null,
@@ -821,7 +843,7 @@ test("{§packet-assembly} {§packet-inject} {§tools-resource-materialization}: 
 
             const listedAfterAdd = await daemon.invokeModuleAction("workspace.members.list", {}, workspaceContext(homeWs)) as { definitions: Definition[] };
             assert.deepEqual(
-                listedAfterAdd.definitions.map((d) => d.alias),
+                listedAfterAdd.definitions.filter((d) => d.origin === "workspace").map((d) => d.alias),
                 ["!ptl/repo/secret.md", "ptl/repo/**"],
                 "piecemeal model-proposal rule ptl/repo/a.md was coalesced into ptl/repo/** while preserving !ptl/repo/secret.md",
             );
@@ -830,7 +852,7 @@ test("{§packet-assembly} {§packet-inject} {§tools-resource-materialization}: 
             assert.equal(await memberOf(db, homeWs, "ptl/repo/secret.md"), false, "exclusion still wins");
             assert.equal(await memberOf(db, homeWs, "ptl/repo/untracked.md"), false, "git ls-files skips untracked files");
 
-            // Create a new file inside ptl/repo (`source = 'create'`).
+            // Create a new file inside ptl/repo (already covered by `ptl/repo/**`).
             const createdInRepo = await operate("await plurnk.edit({\"path\":\"ptl/repo/created.md\",\"content\":\"new\"});") as { status: number };
             assert.equal(createdInRepo.status, 200);
             assert.equal(await memberOf(db, homeWs, "ptl/repo/created.md"), true);
@@ -838,7 +860,7 @@ test("{§packet-assembly} {§packet-inject} {§tools-resource-materialization}: 
             // `ptl` now contains active members, so rootNonMembers.dirs drops from 2 to 1 (only Downloads remains empty of members).
             assert.deepEqual(await membersSectionOf(homeWs, homeSession, homeLoop), {
                 members: 4, // .gitignore, a.md, b.md, created.md
-                rules: 2,   // !ptl/repo/secret.md, ptl/repo/**
+                rules: 5,   // 3 default host rules + !ptl/repo/secret.md + ptl/repo/**
                 autoAdd: true,
                 rootNonMembers: { files: 2, dirs: 1 },
                 git: null,
@@ -857,13 +879,17 @@ test("{§packet-assembly} {§packet-inject} {§tools-resource-materialization}: 
             await daemon.invokeModuleAction("workspace.members.remove", { file: "ptl/repo" }, workspaceContext(homeWs));
             await daemon.settleFunctionality(homeWs);
             const listedAfterRemove = await daemon.invokeModuleAction("workspace.members.list", {}, workspaceContext(homeWs)) as { definitions: Definition[] };
-            assert.deepEqual(listedAfterRemove.definitions, [], "entire ptl/repo subtree rules purged");
+            assert.deepEqual(
+                listedAfterRemove.definitions.filter((d) => d.origin === "workspace"),
+                [],
+                "entire ptl/repo subtree workspace rules purged",
+            );
             assert.equal(await memberOf(db, homeWs, "ptl/repo/a.md"), false);
             assert.equal(await memberOf(db, homeWs, "ptl/repo/b.md"), false);
             assert.equal(await memberOf(db, homeWs, "ptl/repo/created.md"), false, "creation record under ptl/repo/ was also evicted from membership");
             assert.deepEqual(await membersSectionOf(homeWs, homeSession, homeLoop), {
                 members: 0,
-                rules: 0,
+                rules: 3,
                 autoAdd: true,
                 rootNonMembers: { files: 2, dirs: 2 },
                 git: null,

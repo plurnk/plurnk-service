@@ -347,9 +347,3 @@ FROM entries
 WHERE workspace_id = $workspace_id
   AND scheme = 'file'
   AND authority = '';
-
--- PREP: engine_packet_member_rules
-SELECT COUNT(*) AS rules
-FROM workspace_constraints
-WHERE workspace_id = $workspace_id
-  AND source IN ('members', 'model');

@@ -487,18 +487,18 @@ test("{§membership} overlapping startup and turn membership requests coalesce i
     });
 });
 
-test("{§membership} PLURNK_SERVICE_GIT_AUTO=0 leaves definitions as the only grantor", async () => {
+test("{§membership} PLURNK_MEMBERS_git_ENABLED=0 leaves non-git definitions as the only grantor", async () => {
     await withGitWorkspace(async (_root, ctx, db, trackedPath) => {
-        const prev = process.env.PLURNK_SERVICE_GIT_AUTO;
-        process.env.PLURNK_SERVICE_GIT_AUTO = "0";
+        const prev = process.env.PLURNK_MEMBERS_git_ENABLED;
+        process.env.PLURNK_MEMBERS_git_ENABLED = "0";
         try {
             await GitMembership.resolveGitMembership(db, ctx.workspaceId, undefined);
             const member = await db.crud_find_workspace_entry.get<{ id: number }>({
                 workspace_id: ctx.workspaceId, scheme: "file", authority: "", pathname: trackedPath,
             });
-            assert.equal(member, undefined, "AUTO=0 stops the repository from admitting its own tracked files");
+            assert.equal(member, undefined, "disabling git:** stops the repository from admitting its own tracked files");
         } finally {
-            if (prev === undefined) delete process.env.PLURNK_SERVICE_GIT_AUTO; else process.env.PLURNK_SERVICE_GIT_AUTO = prev;
+            if (prev === undefined) delete process.env.PLURNK_MEMBERS_git_ENABLED; else process.env.PLURNK_MEMBERS_git_ENABLED = prev;
         }
     });
 });
@@ -1346,7 +1346,6 @@ test("{§membership} automatic inspection refuses a supplied repository declarin
     const marker = join(base, "FILTER-RAN");
     const db = await openMigrated();
     const priorAllowed = process.env.PLURNK_SERVICE_GIT_ALLOWED;
-    const priorAuto = process.env.PLURNK_SERVICE_GIT_AUTO;
     try {
         await mkdir(repo);
         await git(["init", "-q"], repo);
@@ -1379,7 +1378,6 @@ test("{§membership} automatic inspection refuses a supplied repository declarin
         const workspaceId = await insertWorkspace(db, `filter-${crypto.randomUUID()}`);
         await rootWorkspace(db, workspaceId, repo);
         process.env.PLURNK_SERVICE_GIT_ALLOWED = "1";
-        process.env.PLURNK_SERVICE_GIT_AUTO = "1";
         assert.equal(await GitState.status(db, workspaceId, undefined), null, "status answers as for a non-repository");
         const sessionId = await insertSession(db, workspaceId);
         const loopId = await insertLoop(db, sessionId, 1);
@@ -1429,8 +1427,6 @@ test("{§membership} automatic inspection refuses a supplied repository declarin
     } finally {
         if (priorAllowed === undefined) delete process.env.PLURNK_SERVICE_GIT_ALLOWED;
         else process.env.PLURNK_SERVICE_GIT_ALLOWED = priorAllowed;
-        if (priorAuto === undefined) delete process.env.PLURNK_SERVICE_GIT_AUTO;
-        else process.env.PLURNK_SERVICE_GIT_AUTO = priorAuto;
         await db.close();
         await rm(base, { recursive: true, force: true });
     }
@@ -1669,9 +1665,7 @@ const execFileP = promisify(execFile);
 
 test("{§tools-resource-materialization} an ignored or excluded AGENTS.md is never projected; the standard does not outrank .gitignore or an exclusion", async () => {
     const priorAllowed = process.env.PLURNK_SERVICE_GIT_ALLOWED;
-    const priorAuto = process.env.PLURNK_SERVICE_GIT_AUTO;
     process.env.PLURNK_SERVICE_GIT_ALLOWED = "1";
-    process.env.PLURNK_SERVICE_GIT_AUTO = "1";
     const priorMembers = process.env.PLURNK_MEMBERS_no_hidden;
     const priorEnabled = process.env.PLURNK_MEMBERS_ENABLED;
     process.env.PLURNK_MEMBERS_no_hidden = "!packages/hidden/**";   // an operator exclusion ({§tools-resource-materialization})
@@ -1708,8 +1702,6 @@ test("{§tools-resource-materialization} an ignored or excluded AGENTS.md is nev
         await rm(dir, { recursive: true, force: true });
         if (priorAllowed === undefined) delete process.env.PLURNK_SERVICE_GIT_ALLOWED;
         else process.env.PLURNK_SERVICE_GIT_ALLOWED = priorAllowed;
-        if (priorAuto === undefined) delete process.env.PLURNK_SERVICE_GIT_AUTO;
-        else process.env.PLURNK_SERVICE_GIT_AUTO = priorAuto;
         if (priorMembers === undefined) delete process.env.PLURNK_MEMBERS_no_hidden;
         else process.env.PLURNK_MEMBERS_no_hidden = priorMembers;
         if (priorEnabled === undefined) delete process.env.PLURNK_MEMBERS_ENABLED;
