@@ -562,6 +562,10 @@ test("{§diagnostic-observation} Problems creates canonical typed occurrences", 
             pathname: "missing.txt",
         },
     );
+    assert.equal(
+        Problems.create("scheme:docs_peer", "entry-not-found", 404, "Missing.").type,
+        "https://problems.plurnk.xyz/scheme/docs_peer/entry-not-found",
+    );
     assert.throws(
         () => Problems.create("Scheme/File", "not-found", 404, "Missing."),
         /problem owner must be/,
