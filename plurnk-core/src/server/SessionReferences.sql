@@ -8,9 +8,9 @@ BEGIN
         MAX(COALESCE((SELECT MAX(id) FROM workspaces), 0), COALESCE((SELECT seq FROM entity_sequences WHERE name = 'workspaces'), 0)) + 1,
         NEW.workspace_name
     );
-    INSERT INTO sessions (id, workspace_id, name, origin)
+    INSERT INTO sessions (id, workspace_id, name, origin, capability_scope)
     SELECT MAX(COALESCE((SELECT MAX(id) FROM sessions), 0), COALESCE((SELECT seq FROM entity_sequences WHERE name = 'sessions'), 0)) + 1,
-           id, NEW.session_name, 'model'
+           id, NEW.session_name, 'model', NEW.capability_scope
     FROM workspaces WHERE name = NEW.workspace_name;
     INSERT INTO session_references (namespace, reference, session_id)
     SELECT NEW.namespace, NEW.reference, w.id
@@ -21,6 +21,13 @@ END;
 -- PREP: session_reference_allocate
 INSERT INTO session_reference_allocations (namespace, reference, workspace_name, session_name)
 SELECT $namespace, $reference, $workspace_name, $session_name
+WHERE NOT EXISTS (SELECT 1 FROM session_references WHERE namespace = $namespace AND reference = $reference)
+  AND NOT EXISTS (SELECT 1 FROM workspaces WHERE name = $workspace_name)
+RETURNING namespace, reference;
+
+-- PREP: session_reference_allocate_scoped
+INSERT INTO session_reference_allocations (namespace, reference, workspace_name, session_name, capability_scope)
+SELECT $namespace, $reference, $workspace_name, $session_name, $capability_scope
 WHERE NOT EXISTS (SELECT 1 FROM session_references WHERE namespace = $namespace AND reference = $reference)
   AND NOT EXISTS (SELECT 1 FROM workspaces WHERE name = $workspace_name)
 RETURNING namespace, reference;

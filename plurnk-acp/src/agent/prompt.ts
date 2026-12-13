@@ -15,7 +15,9 @@ import {
     formatExteriorActorInput,
     isDefaultExteriorActor,
     isRecord,
+    isSessionCapabilitySubset,
     parseExteriorActor,
+    sanitizeActorHandle,
     type ExteriorActorProfile,
     type MessageResource,
     type ProblemDetails,
@@ -28,9 +30,12 @@ import {
     type ResolvedPromptCommand,
 } from "../session-commands.ts";
 import {
+    assertPeerSessionCeiling,
     extractPlurnkMeta,
+    parseRequestedSessionScope,
     registerAcpSessionOwner,
     resolveSessionBinding,
+    throwAcpInsufficientScope,
     toRequestError,
 } from "../sessions.ts";
 import {
@@ -71,7 +76,30 @@ export const registerSessionPromptHandler = (app: AgentApp, rt: AgentPeerRuntime
                           },
                       }
                     : ctx.params._meta;
+            const activeScopes = rt.activeScopes();
             const existingBound = peer.sessions.get(ctx.params.sessionId);
+            if (existingBound !== undefined) {
+                const { ceiling } = assertPeerSessionCeiling(
+                    seam,
+                    activeScopes,
+                    existingBound.workspaceId,
+                    existingBound.capabilityScope,
+                    existingBound.sessionName,
+                );
+                if (plurnkMeta.scopes !== undefined) {
+                    const requested = parseRequestedSessionScope(
+                        plurnkMeta.scopes,
+                        ceiling,
+                        existingBound.workspaceId,
+                    );
+                    if (!isSessionCapabilitySubset(existingBound.capabilityScope, requested)) {
+                        throwAcpInsufficientScope(
+                            [`acp:${existingBound.workspaceId}`],
+                            `Session '${existingBound.sessionName}' holds capabilities outside the requested _meta.plurnk.scopes.`,
+                        );
+                    }
+                }
+            }
             const bound = existingBound
                 ?? (await resolveSessionBinding(
                     seam,
@@ -82,6 +110,7 @@ export const registerSessionPromptHandler = (app: AgentApp, rt: AgentPeerRuntime
                     true,
                     bindingMeta,
                     opts.historyPageChars,
+                    activeScopes,
                 ));
             if (
                 existingBound !== undefined &&
@@ -158,7 +187,7 @@ export const registerSessionPromptHandler = (app: AgentApp, rt: AgentPeerRuntime
                 if (!isDefaultExteriorActor(principalId)) {
                     actorProfile = {
                         id: principalId,
-                        handle: verifiedHandle ?? principalId,
+                        handle: verifiedHandle ?? parsedSubject?.handle ?? sanitizeActorHandle(principalId) ?? "actor",
                         ...(verifiedName !== undefined ? { name: verifiedName } : {}),
                     };
                 }
@@ -357,6 +386,7 @@ export const registerSessionPromptHandler = (app: AgentApp, rt: AgentPeerRuntime
                     verifiedSubject,
                     verifiedHandle,
                     verifiedName,
+                    activeScopes,
                 );
                 broadcastSessionUpdate(bound.workspaceId, bound.sessionId, (s) => [
                     {

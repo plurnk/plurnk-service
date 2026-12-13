@@ -4,6 +4,8 @@ import type SchemeRegistry from "./SchemeRegistry.ts";
 import type LiveSubscriptions from "./LiveSubscriptions.ts";
 import type DataStatementRunner from "./DataStatementRunner.ts";
 import type { DeleteEntryResult, EntryData, ReadEntryResult, WriteEntryResult } from "../schemes/_entry-crud.ts";
+import EntryCrud from "../schemes/_entry-crud.ts";
+import ToolResources from "./ToolResources.ts";
 import type { PlurnkSchemeContext, SchemeManifest, WriterTier } from "./scheme-types.ts";
 import type { ClientEntryAcquisition, ComputedClientChannel, DispatchResult, SchemeWithEntryAddress } from "./Dispatcher.ts";
 import EntryAddressBinding, { type BoundEntryAddress as ResolvedDataEntryAddress, type EntryAddressResolution as PreparedRepresentation } from "./EntryAddressBinding.ts";
@@ -268,13 +270,50 @@ export default class EntryRepresentation {
                     const retained = await new DbMessageCaps(ctx, routedScheme).prepare(neutral.raw);
                     if (retained.status >= 400 && retained.status !== 404) return { kind: "refused", result: retained };
                 }
-                const rendered = resolved.address.scheme === "file"
-                    ? entryAddress("file", "", resolved.address.pathname, await this.#workspaceRoot(workspaceId))
+                const address = resolved.address;
+                const rendered = address.scheme === "file"
+                    ? entryAddress("file", "", address.pathname, await this.#workspaceRoot(workspaceId))
                     : renderAuthoredTarget(neutral);
+                const visible = (address.scheme === "mcp" || address.scheme === "workspace")
+                    && ctx.referenceVisibility !== undefined
+                    ? await ctx.referenceVisibility(address.scheme)
+                    : undefined;
+                if (visible !== undefined && !visible(address.pathname)) return null;
+                if (
+                    visible !== undefined
+                    && address.scheme === "mcp"
+                    && (address.pathname.endsWith(".md") || address.pathname.endsWith(".json"))
+                ) {
+                    const stored = await EntryCrud.readEntry(
+                        { authority: address.authority, pathname: address.pathname },
+                        ctx,
+                        address.scheme,
+                    );
+                    if (stored.entry === null) return null;
+                    let changed = false;
+                    const channels = Object.fromEntries(await Promise.all(
+                        Object.entries(stored.entry.channels).map(async ([name, ch]) => {
+                            const filtered = await ToolResources.filterDocumentForVisibleTools(
+                                address.pathname,
+                                ch.content,
+                                visible,
+                            );
+                            if (filtered !== ch.content) changed = true;
+                            return [name, { ...ch, content: filtered }];
+                        }),
+                    ));
+                    if (changed) {
+                        return {
+                            kind: "computed",
+                            target: rendered,
+                            channels: this.#computedChannels({ representation: { ...stored.entry, channels } }),
+                        };
+                    }
+                }
                 return { kind: "stored", address: {
-                    scheme: resolved.address.scheme,
-                    authority: resolved.address.authority,
-                    pathname: resolved.address.pathname,
+                    scheme: address.scheme,
+                    authority: address.authority,
+                    pathname: address.pathname,
                     target: rendered,
                 } };
             } catch (error) {

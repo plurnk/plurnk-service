@@ -8,6 +8,7 @@ import {
     admitBrowserOrigin,
     buildCorsHeaders,
     createInsufficientScopeRefusal,
+    hasAnySessionAccess,
     hydrateWatchState,
     isDaemonNotificationEvent,
     isRecord,
@@ -219,7 +220,7 @@ export default class NotificationsEndpoint implements DaemonModule {
 
         const capabilities = evaluatePrincipalFromCredentials(admitted.scopes, this.#seam.credentials);
         const fullAuthority = isPrincipalFullAuthority(capabilities);
-        if (!fullAuthority && parsedRoute.sessionSegment !== undefined) {
+        if (!fullAuthority && !hasAnySessionAccess(capabilities) && parsedRoute.sessionSegment !== undefined) {
             const refusal = createInsufficientScopeRefusal({
                 domain: "daemon:notifications",
                 codePrefix: "daemon/notifications",

@@ -13,6 +13,7 @@ import {
     effectiveWorkspaceFileAccess,
     evaluatePrincipalCapabilities,
     globalFilesAccessCeiling,
+    hasWorkspaceSessionAccess,
     isApplicationRuntimeStreamEvent,
     isDefaultExteriorActor,
     isRecord,
@@ -336,6 +337,20 @@ export const createHarness = async (options?: {
             return {
                 subject: "owner-acp",
                 scopes: ["openid", "acp"],
+                expiresAt: Date.now() + 60_000,
+            };
+        }
+        if (token === "wag-session-ws1-token") {
+            return {
+                subject: "agent/7f3d9as3",
+                scopes: ["session:1", "files:read:1", "exec:python3"],
+                expiresAt: Date.now() + 60_000,
+            };
+        }
+        if (token === "acp-ws1-token") {
+            return {
+                subject: "ws1-admin",
+                scopes: ["acp:1"],
                 expiresAt: Date.now() + 60_000,
             };
         }
@@ -847,7 +862,7 @@ export const createHarness = async (options?: {
             }
             return null;
         },
-        ensureSessionReference: async ({ namespace, reference }) => {
+        ensureSessionReference: async ({ namespace, reference, capabilityScope }) => {
             const key = `${namespace}\0${reference}`;
             const bound = sessionRefs.get(key);
             if (bound !== undefined) return bound;
@@ -879,6 +894,7 @@ export const createHarness = async (options?: {
                 kind: "root",
                 lifecycle: "idle",
                 archivedAt: null,
+                capabilityScope: capabilityScope ?? null,
             };
             sessions.push(created);
             const target = { workspaceId: createdWs.id, sessionId: created.id };
@@ -964,8 +980,9 @@ export const createHarness = async (options?: {
             return base
                 .filter(
                     (w) =>
-                        w.projectRoot !== null &&
-                        effectiveWorkspaceFileAccess(evaluated.capabilities, w.id) !== "none",
+                        hasWorkspaceSessionAccess(evaluated.capabilities, w.id) ||
+                        (w.projectRoot !== null &&
+                            effectiveWorkspaceFileAccess(evaluated.capabilities, w.id) !== "none"),
                 )
                 .map((w) => ({
                     ...w,
@@ -1200,7 +1217,7 @@ export const createHarness = async (options?: {
                 },
             };
         },
-        forkSession: async ({ workspaceId, sessionId, fromSessionId, cursorId, name }) => {
+        forkSession: async ({ workspaceId, sessionId, fromSessionId, cursorId, name, capabilityScope }) => {
             const donorId = fromSessionId ?? sessionId;
             const donorEntries = logs
                 .filter((e) => e.sessionId === donorId)
@@ -1280,6 +1297,10 @@ export const createHarness = async (options?: {
                 kind: "fork",
                 lifecycle: "idle",
                 archivedAt: null,
+                capabilityScope:
+                    capabilityScope !== undefined
+                        ? capabilityScope
+                        : (sessions.find((s) => s.id === donorId)?.capabilityScope ?? null),
             };
             sessions.push(created);
             let nextLogId = Math.max(0, ...logs.map((e) => e.id)) + 1;
@@ -1302,7 +1323,7 @@ export const createHarness = async (options?: {
                 sourceSessionId: donorId,
             };
         },
-        createSession: async ({ workspaceId, name }) => {
+        createSession: async ({ workspaceId, name, capabilityScope }) => {
             if (name === "_plurnk") {
                 const err: ProblemError = new Error("Reserved session name");
                 err.problem = {
@@ -1327,6 +1348,7 @@ export const createHarness = async (options?: {
                 kind: "root",
                 lifecycle: "idle",
                 archivedAt: null,
+                capabilityScope: capabilityScope ?? null,
             };
             sessions.push(created);
             return { sessionId: created.id, sessionName: created.name };

@@ -228,7 +228,9 @@ const startComposedDaemon = async (
         else process.env[key] = value;
     }
 
-    daemon.registerModule(createAuthModule(), "@plurnk/plurnk-auth");
+    for (const authMod of createAuthModule()) {
+        daemon.registerModule(authMod, "@plurnk/plurnk-auth");
+    }
     daemon.registerModule(createAcpModule(), "@plurnk/plurnk-acp");
     for (const mcpMod of createMcpModules()) {
         daemon.registerModule(mcpMod, "@plurnk/plurnk-mcp");

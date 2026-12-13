@@ -2,13 +2,18 @@
 
 import type { AsyncLocalStorage } from "node:async_hooks";
 import type { ServerEvent, ServerEventBus } from "@modelcontextprotocol/server";
-import { isRecord } from "@plurnk/plurnk-contracts";
+import {
+    isRecord,
+    sessionAllowsHostExec,
+    type SessionCapabilityScope,
+} from "@plurnk/plurnk-contracts";
 
 export interface McpRouteTarget {
     readonly workspaceId: number;
     readonly sessionId: number;
     readonly runtimeSessionId: number;
     readonly isModelSession: boolean;
+    readonly capabilityScope?: SessionCapabilityScope;
 }
 
 export interface McpCallerClaims {
@@ -16,7 +21,34 @@ export interface McpCallerClaims {
     readonly handle?: string;
     readonly name?: string;
     readonly canDelegateActor?: boolean;
+    readonly capabilityScope?: SessionCapabilityScope;
 }
+
+const PLURNK_ADMIN_TOOLS: ReadonlySet<string> = new Set([
+    "env",
+    "mcp",
+    "members",
+    "personas",
+    "schedule",
+    "skills",
+    "storage",
+]);
+
+export const isPlurnkToolPermitted = (
+    toolName: string,
+    capabilityScope: SessionCapabilityScope | undefined,
+): boolean => {
+    if (capabilityScope === undefined || capabilityScope === null || capabilityScope.includes("acp")) {
+        return true;
+    }
+    if (PLURNK_ADMIN_TOOLS.has(toolName)) {
+        return false;
+    }
+    if (toolName === "sh" || toolName === "js" || toolName === "python3") {
+        return sessionAllowsHostExec(capabilityScope, toolName);
+    }
+    return true;
+};
 
 export interface McpRequestContext extends McpCallerClaims {
     readonly target: McpRouteTarget;

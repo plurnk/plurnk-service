@@ -22,9 +22,11 @@ import { ErrorDetail } from "@plurnk/plurnk-execs";
 import type ServerConnection from "./client.ts";
 import { AuthorizationRequiredError, awaitsSignIn, type ServerCatalog } from "./client.ts";
 import { isDeterministicMcpFailure } from "./attachment.ts";
+import type { McpCallerContext } from "./openWork.ts";
 import ResourceContent from "./ResourceContent.ts";
 import ContentProjection from "./ContentProjection.ts";
 import { resourcePath } from "./resource-uri.ts";
+import { runWithWagCaller } from "./wag.ts";
 
 const ROOT = "/";
 const RESOURCES = "/resources";
@@ -165,6 +167,7 @@ interface ResourceStreamWatcher {
     readonly root: string;
     readonly entries: EntryCaps;
     readonly meta: Readonly<Record<string, unknown>> | undefined;
+    readonly workloadSubject: string | undefined;
     readonly subscription: StreamSubscription;
 }
 
@@ -175,13 +178,14 @@ interface PassiveResourceWatcher {
     readonly target: string;
     readonly entries: EntryCaps;
     readonly meta: Readonly<Record<string, unknown>> | undefined;
+    readonly workloadSubject: string | undefined;
 }
 
 export default class McpResources {
     readonly #server: string;
     readonly #connection: ServerConnection;
     readonly #catalog: ServerCatalog;
-    readonly #resolveCallerMeta: ((workspaceId: number, sessionId: number) => Promise<Readonly<Record<string, unknown>> | undefined>) | undefined;
+    readonly #resolveCallerContext: ((workspaceId: number, sessionId: number) => Promise<McpCallerContext>) | undefined;
     readonly #openStreams: boolean;
     readonly #passiveStreams: PassiveStreamSink | undefined;
     readonly #resourceStreams = new Map<string, ResourceStreamWatcher>();
@@ -191,7 +195,7 @@ export default class McpResources {
         server: string,
         connection: ServerConnection,
         catalog: ServerCatalog,
-        resolveCallerMeta?: (workspaceId: number, sessionId: number) => Promise<Readonly<Record<string, unknown>> | undefined>,
+        resolveCallerContext?: (workspaceId: number, sessionId: number) => Promise<McpCallerContext>,
         openStreams = true,
         previous?: McpResources,
         passiveStreams?: PassiveStreamSink,
@@ -199,7 +203,7 @@ export default class McpResources {
         this.#server = server;
         this.#connection = connection;
         this.#catalog = catalog;
-        this.#resolveCallerMeta = resolveCallerMeta;
+        this.#resolveCallerContext = resolveCallerContext;
         this.#openStreams = openStreams;
         this.#passiveStreams = passiveStreams;
         if (previous !== undefined) {
@@ -239,11 +243,13 @@ export default class McpResources {
         if (watcher !== undefined && !watcher.subscription.aborted) {
             this.#resourceStreams.delete(uri);
             try {
-                const updated = await this.#connection.readResource(
-                    uri,
-                    watcher.subscription,
-                    undefined,
-                    watcher.meta,
+                const updated = await runWithWagCaller(watcher.workloadSubject, () =>
+                    this.#connection.readResource(
+                        uri,
+                        watcher.subscription,
+                        undefined,
+                        watcher.meta,
+                    ),
                 );
                 if (watcher.subscription.aborted) return;
                 await this.#writeResourceResult(watcher.root, updated, watcher.entries);
@@ -274,11 +280,13 @@ export default class McpResources {
         const passive = this.#passiveWatchers.get(uri);
         if (passive === undefined) return;
         try {
-            const updated = await this.#connection.readResource(
-                uri,
-                undefined,
-                undefined,
-                passive.meta,
+            const updated = await runWithWagCaller(passive.workloadSubject, () =>
+                this.#connection.readResource(
+                    uri,
+                    undefined,
+                    undefined,
+                    passive.meta,
+                ),
             );
             const names = new ResourceNames();
             const paths: string[] = [];
@@ -455,10 +463,14 @@ export default class McpResources {
         } catch (cause) {
             throw new ResourceAddressError(`Invalid encoded MCP skill address '${pathname}'.`, { cause });
         }
+        const callerContext = this.#resolveCallerContext === undefined
+            ? {}
+            : await this.#resolveCallerContext(ctx.workspaceId, ctx.sessionId);
         const catalogSkills = this.#catalog.skills ?? [];
         const skill =
             catalogSkills.find((s) => s.frontmatter.name === skillName)
-            ?? (await this.#connection.skills(ctx.signal)).find((s) => s.frontmatter.name === skillName);
+            ?? (await runWithWagCaller(callerContext.workloadSubject, () => this.#connection.skills(ctx.signal)))
+                .find((s) => s.frontmatter.name === skillName);
         if (skill === undefined) {
             throw new EntryOperationFailure(
                 Results.failure(
@@ -475,10 +487,12 @@ export default class McpResources {
                 ),
             );
         }
-        const file = await this.#connection.readSkill(
-            skill,
-            relPath === "SKILL.md" ? undefined : relPath,
-            ctx.signal,
+        const file = await runWithWagCaller(callerContext.workloadSubject, () =>
+            this.#connection.readSkill(
+                skill,
+                relPath === "SKILL.md" ? undefined : relPath,
+                ctx.signal,
+            ),
         );
         const bodyChannel =
             file.text !== undefined
@@ -543,15 +557,17 @@ export default class McpResources {
             }
             args[key] = value;
         }
-        const meta = this.#resolveCallerMeta === undefined
-            ? undefined
-            : await this.#resolveCallerMeta(ctx.workspaceId, ctx.sessionId);
-        const result = await this.#connection.getPrompt(
-            name,
-            Object.keys(args).length === 0 ? undefined : args,
-            ctx.signal,
-            (interaction, signal) => ctx.interactions.request(interaction, signal),
-            meta,
+        const callerContext = this.#resolveCallerContext === undefined
+            ? {}
+            : await this.#resolveCallerContext(ctx.workspaceId, ctx.sessionId);
+        const result = await runWithWagCaller(callerContext.workloadSubject, () =>
+            this.#connection.getPrompt(
+                name,
+                Object.keys(args).length === 0 ? undefined : args,
+                ctx.signal,
+                (interaction, signal) => ctx.interactions.request(interaction, signal),
+                callerContext.meta,
+            ),
         );
         const names = new ResourceNames();
         const messages = [];
@@ -623,14 +639,18 @@ export default class McpResources {
         } catch (cause) {
             throw new ResourceAddressError(`Invalid encoded MCP resource address '${pathname}'.`, { cause });
         }
-        const meta = this.#resolveCallerMeta === undefined
-            ? undefined
-            : await this.#resolveCallerMeta(ctx.workspaceId, ctx.sessionId);
-        const result = await this.#connection.readResource(
-            uri,
-            ctx.signal,
-            (interaction, signal) => ctx.interactions.request(interaction, signal),
-            meta,
+        const callerContext = this.#resolveCallerContext === undefined
+            ? {}
+            : await this.#resolveCallerContext(ctx.workspaceId, ctx.sessionId);
+        const meta = callerContext.meta;
+        const workloadSubject = callerContext.workloadSubject;
+        const result = await runWithWagCaller(workloadSubject, () =>
+            this.#connection.readResource(
+                uri,
+                ctx.signal,
+                (interaction, signal) => ctx.interactions.request(interaction, signal),
+                meta,
+            ),
         );
         const root = `${RESOURCE_PREFIX}${encoded}`;
         const subscribable = this.#catalog.capabilities.resources?.subscribe === true && pathname === root;
@@ -659,6 +679,7 @@ export default class McpResources {
                 target,
                 entries: ctx.entries,
                 meta,
+                workloadSubject,
             });
         }
         if (willOpenActiveStream && "subscriptions" in ctx && ctx.subscriptions !== undefined) {
@@ -689,6 +710,7 @@ export default class McpResources {
                 root,
                 entries: ctx.entries,
                 meta,
+                workloadSubject,
                 subscription,
             });
         }

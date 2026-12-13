@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import type { CredentialAuthority, CredentialFace } from "@plurnk/plurnk-contracts";
+import type { CredentialAuthority, CredentialFace, WorkloadIdentityAuthority, WorkloadIdentityFace } from "@plurnk/plurnk-contracts";
 import { exportJWK, generateKeyPair, SignJWT, type JWK } from "jose";
 import Module, { type AuthPort, type ModuleOptions } from "../src/Module.ts";
 
@@ -11,7 +11,11 @@ export const FLOOR: NodeJS.ProcessEnv = {
     PLURNK_AUTH_CALLBACK: "",
     PLURNK_AUTH_SCOPES: "openid profile email",
     PLURNK_AUTH_USERS: "",
+    PLURNK_AUTH_WORKLOADS: "",
     PLURNK_AUTH_DELEGATES: "",
+    PLURNK_AUTH_WAG_ISSUER: "",
+    PLURNK_AUTH_WAG_TTL_SECONDS: "300",
+    PLURNK_AUTH_WAG_ISSUERS: "",
     PLURNK_AUTH_ALLOW_ORIGIN: "*",
 };
 
@@ -32,10 +36,23 @@ export const makeCredentials = (): CredentialAuthority => {
     };
 };
 
+export const makeWorkloadIdentity = (): WorkloadIdentityAuthority => {
+    let published: WorkloadIdentityFace | null = null;
+    return {
+        publish(face: WorkloadIdentityFace): void {
+            if (published !== null) throw new Error("A workload identity face is already published.");
+            published = face;
+        },
+        face(): WorkloadIdentityFace | null {
+            return published;
+        },
+    };
+};
+
 export interface MockOidcProvider {
     readonly issuer: string;
     readonly jwksUri: string;
-    sign(claims: Record<string, unknown>, options?: { expiresInSec?: number; useWrongKey?: boolean; omitExp?: boolean; issuer?: string }): Promise<string>;
+    sign(claims: Record<string, unknown>, options?: { expiresInSec?: number; useWrongKey?: boolean; omitExp?: boolean; issuer?: string; typ?: string }): Promise<string>;
     setDiscoveryMode(mode: "oidc" | "rfc8414" | "broken" | "mismatch-issuer" | "insecure-jwks"): void;
     close(): Promise<void>;
 }
@@ -110,7 +127,11 @@ export const startMockOidcProvider = async (pathPrefix = ""): Promise<MockOidcPr
         async sign(claims, options = {}) {
             const key = options.useWrongKey === true ? rogue.privateKey : primary.privateKey;
             const jwt = new SignJWT(claims)
-                .setProtectedHeader({ alg: "ES256", kid: "key-1" })
+                .setProtectedHeader({
+                    alg: "ES256",
+                    kid: "key-1",
+                    ...(options.typ === undefined ? {} : { typ: options.typ }),
+                })
                 .setIssuer(options.issuer ?? issuer)
                 .setIssuedAt();
             if (options.omitExp !== true) {
@@ -129,15 +150,18 @@ export interface HostedAuthModule {
     readonly module: Module;
     readonly base: string;
     readonly credentials: CredentialAuthority;
+    readonly workloadIdentity: WorkloadIdentityAuthority;
     close(): Promise<void>;
 }
 
 export const bootAuthModule = async (
     env: Record<string, string> = {},
-    options: Omit<ModuleOptions, "env"> = {},
+    options: Omit<ModuleOptions, "env"> & { readonly stateDir?: string } = {},
 ): Promise<HostedAuthModule> => {
     const credentials = makeCredentials();
-    const mod = Module.create({ env: { ...FLOOR, ...env }, ...options });
+    const workloadIdentity = makeWorkloadIdentity();
+    const { stateDir, ...moduleOpts } = options;
+    const mod = Module.create({ env: { ...FLOOR, ...env }, ...moduleOpts });
     const routes = new Map<string, Parameters<AuthPort["registerHttpRoute"]>[1]>();
     const server = createServer((req, res) => {
         const pathname = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
@@ -154,9 +178,15 @@ export const bootAuthModule = async (
     const { port } = server.address() as AddressInfo;
     const httpAddress = () => ({ host: "127.0.0.1", port });
     try {
-        mod.setup({ credentials, httpAddress });
+        mod.setup({
+            credentials,
+            workloadIdentity,
+            httpAddress,
+            ...(stateDir === undefined ? {} : { serviceStateDirectory: async () => stateDir }),
+        });
         mod.start({
             credentials,
+            workloadIdentity,
             httpAddress,
             registerHttpRoute: (prefix, handler) => {
                 routes.set(prefix, handler);
@@ -171,6 +201,7 @@ export const bootAuthModule = async (
         module: mod,
         base: `http://127.0.0.1:${port}`,
         credentials,
+        workloadIdentity,
         async close() {
             mod.stop();
             await mod.close();

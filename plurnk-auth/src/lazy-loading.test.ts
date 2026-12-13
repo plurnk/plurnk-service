@@ -17,8 +17,8 @@ test("{§auth-oauth} importing and creating the auth daemon module defers jose u
         "  return next(url, ctx);",
         "}});",
         `const { default: createModule } = await import(${JSON.stringify(modulePath)});`,
-        "const mod = createModule();",
-        "if (mod.mounts.length !== 0) throw new Error('expected unauthenticated module without issuer');",
+        "const mods = createModule();",
+        "if (!Array.isArray(mods) || mods.some((m) => m.mounts.length !== 0)) throw new Error('expected unauthenticated modules without issuer');",
         "console.log(JSON.stringify([...loaded].toSorted()));",
     ].join(" ");
     const { stdout } = await runExecFile(process.execPath, [

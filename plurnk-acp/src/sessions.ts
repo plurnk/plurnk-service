@@ -13,15 +13,24 @@ import {
 } from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import {
     Problems,
+    createInsufficientScopeRefusal,
+    deriveWorkspaceSessionCapabilityScope,
+    evaluatePrincipalCapabilities,
+    intersectSessionCapabilityScopes,
     isRecord,
     isSafeInteger,
+    isSessionCapabilitySubset,
+    isWorkspaceFullAuthority,
+    normalizeSessionCapabilityScope,
     type ApplicationSessionProjection,
     type ClientInteractionProjection,
     type ExteriorActorInput,
     type ExteriorActorObject,
+    type PrincipalCapabilities,
     type ProblemDetails,
     type ProposalProjection,
     type ProviderAccounting,
+    type SessionCapabilityScope,
 } from "@plurnk/plurnk-contracts";
 import type { ApplicationPort } from "@plurnk/plurnk-contracts/port";
 import type { AcpDescendantState } from "./client.ts";
@@ -39,6 +48,7 @@ export interface BoundSession {
     readonly projectLabel: string | null;
     readonly sessionId: number;
     readonly sessionName: string;
+    readonly capabilityScope: SessionCapabilityScope;
     readonly translator: SessionTranslator;
     background: BackgroundWork[];
     foregroundState: "idle" | "running" | "requires_action";
@@ -556,6 +566,7 @@ export const extractPlurnkMeta = (meta: unknown): {
     readonly reply?: boolean;
     readonly wake?: boolean;
     readonly reference?: { readonly namespace: string; readonly reference: string };
+    readonly scopes?: readonly string[];
 } => {
     if (!isRecord(meta) || !isRecord(meta.plurnk)) return {};
     const p = meta.plurnk;
@@ -688,6 +699,15 @@ export const extractPlurnkMeta = (meta: unknown): {
             throw RequestError.invalidParams({ detail: "_meta.plurnk.reference must be a non-empty string or { namespace?, reference }." });
         }
     }
+    let scopes: readonly string[] | undefined;
+    if (p.scopes !== undefined && p.scopes !== null) {
+        if (!Array.isArray(p.scopes) || !p.scopes.every((s): s is string => typeof s === "string")) {
+            throw RequestError.invalidParams({
+                detail: "_meta.plurnk.scopes must be an array of capability scope strings.",
+            });
+        }
+        scopes = p.scopes;
+    }
     return {
         ...(workspaceId !== undefined ? { workspaceId } : {}),
         ...(workspaceName !== undefined ? { workspaceName } : {}),
@@ -717,6 +737,7 @@ export const extractPlurnkMeta = (meta: unknown): {
         ...(reply !== undefined ? { reply } : {}),
         ...(wake !== undefined ? { wake } : {}),
         ...(reference !== undefined ? { reference } : {}),
+        ...(scopes !== undefined ? { scopes } : {}),
     };
 };
 
@@ -831,6 +852,110 @@ export const resolveWorkspace = async (
     }
 };
 
+export const throwAcpInsufficientScope = (
+    requiredScopes: readonly string[],
+    detail?: string,
+): never => {
+    throw toRequestError({
+        problem: createInsufficientScopeRefusal({
+            domain: "acp",
+            codePrefix: "acp",
+            requiredScopes,
+            ...(detail === undefined ? {} : { detail }),
+        }).problem,
+    });
+};
+
+export const evaluatePeerCapabilities = (
+    seam: ApplicationPort,
+    scopes: readonly string[] | undefined,
+): PrincipalCapabilities => {
+    const evaluated = evaluatePrincipalCapabilities(scopes, {
+        scopesSupported: seam.credentials.face()?.scopesSupported,
+    });
+    if (!evaluated.ok) {
+        return throwAcpInsufficientScope(evaluated.requiredScopes);
+    }
+    return evaluated.capabilities;
+};
+
+export const assertPeerWorkspaceCeiling = (
+    seam: ApplicationPort,
+    scopes: readonly string[] | undefined,
+    workspaceId: number,
+): { readonly capabilities: PrincipalCapabilities; readonly ceiling: SessionCapabilityScope } => {
+    const capabilities = evaluatePeerCapabilities(seam, scopes);
+    const derived = deriveWorkspaceSessionCapabilityScope(capabilities, workspaceId);
+    if (!derived.allowed) {
+        return throwAcpInsufficientScope([`acp:${workspaceId}`, `session:${workspaceId}`]);
+    }
+    return { capabilities, ceiling: derived.scope };
+};
+
+export const assertPeerSessionCeiling = (
+    seam: ApplicationPort,
+    scopes: readonly string[] | undefined,
+    workspaceId: number,
+    sessionScope: SessionCapabilityScope,
+    sessionName?: string,
+): { readonly capabilities: PrincipalCapabilities; readonly ceiling: SessionCapabilityScope } => {
+    const { capabilities, ceiling } = assertPeerWorkspaceCeiling(seam, scopes, workspaceId);
+    if (!isSessionCapabilitySubset(sessionScope, ceiling)) {
+        return throwAcpInsufficientScope(
+            [`acp:${workspaceId}`],
+            sessionName !== undefined
+                ? `Session '${sessionName}' holds capabilities outside the bearer token's capability scope.`
+                : "Target session holds capabilities outside the bearer token's capability scope.",
+        );
+    }
+    return { capabilities, ceiling };
+};
+
+export const parseRequestedSessionScope = (
+    requestedScopes: readonly string[] | undefined,
+    ceiling: SessionCapabilityScope,
+    workspaceId: number,
+): SessionCapabilityScope => {
+    if (requestedScopes === undefined) {
+        return ceiling;
+    }
+    const normalized = normalizeSessionCapabilityScope(requestedScopes);
+    if (!normalized.ok) {
+        const problem = Problems.create(
+            "acp",
+            "capability-scope-invalid",
+            400,
+            `Invalid _meta.plurnk.scopes: ${normalized.malformedScopes.join(", ")}.`,
+            {
+                malformedScopes: [...normalized.malformedScopes],
+                retryable: false,
+            },
+        );
+        throw new RequestError(-32602, `${problem.detail} (capability-scope-invalid)`, {
+            ...problem,
+            problem,
+        });
+    }
+    if (!isSessionCapabilitySubset(normalized.scope, ceiling)) {
+        return throwAcpInsufficientScope(
+            [`acp:${workspaceId}`],
+            "Requested _meta.plurnk.scopes exceed the bearer token's capability scope.",
+        );
+    }
+    return intersectSessionCapabilityScopes(ceiling, normalized.scope);
+};
+
+export const assertPeerWorkspaceFullAuthority = (
+    seam: ApplicationPort,
+    scopes: readonly string[] | undefined,
+    workspaceId: number,
+): void => {
+    const capabilities = evaluatePeerCapabilities(seam, scopes);
+    if (!isWorkspaceFullAuthority(capabilities, workspaceId)) {
+        throwAcpInsufficientScope([`acp:${workspaceId}`]);
+    }
+};
+
 export const throwSessionNotFound = (sessionId: string): never => {
     const problem = Problems.create("acp", "session-not-found", 404, `Session '${sessionId}' does not exist.`);
     throw new RequestError(
@@ -845,6 +970,7 @@ export const lookupSessionTarget = async (
     rawSessionId: string,
     cwd?: string,
     meta?: unknown,
+    activeScopes?: readonly string[],
 ): Promise<{
     readonly workspaceId: number;
     readonly workspaceName: string;
@@ -907,6 +1033,15 @@ export const lookupSessionTarget = async (
             if (session === null) {
                 return throwSessionNotFound(rawSessionId);
             }
+            if (activeScopes !== undefined) {
+                assertPeerSessionCeiling(
+                    seam,
+                    activeScopes,
+                    attached.workspaceId,
+                    session.capabilityScope ?? null,
+                    session.name,
+                );
+            }
             return {
                 workspaceId: attached.workspaceId,
                 workspaceName: attached.workspaceName,
@@ -946,6 +1081,15 @@ export const lookupSessionTarget = async (
     if (session === null) {
         return throwSessionNotFound(rawSessionId);
     }
+    if (activeScopes !== undefined) {
+        assertPeerSessionCeiling(
+            seam,
+            activeScopes,
+            workspaceId,
+            session.capabilityScope ?? null,
+            session.name,
+        );
+    }
     return {
         workspaceId,
         workspaceName,
@@ -980,9 +1124,59 @@ export const resolveSessionBinding = async (
     createIfMissing: boolean,
     meta?: unknown,
     historyPageChars?: number,
+    activeScopes?: readonly string[],
 ): Promise<BoundSession> => {
     const plurnkMeta = extractPlurnkMeta(meta);
     const allowCreate = plurnkMeta.create ?? createIfMissing;
+    const effectiveScopes = activeScopes ?? peer.scopes;
+    const peerCapabilities = evaluatePeerCapabilities(seam, effectiveScopes);
+    const hasGlobalCreate = peerCapabilities.acp || peerCapabilities.fullAuthority;
+    const allowCreateWorkspace = allowCreate && hasGlobalCreate;
+    const resolveScopedWorkspace = async (): Promise<{
+        readonly workspaceId: number;
+        readonly workspaceName: string;
+        readonly projectRoot: string | null;
+        readonly projectLabel: string | null;
+    }> => {
+        try {
+            return await resolveWorkspace(
+                seam,
+                cwd,
+                plurnkMeta.workspaceId,
+                plurnkMeta.workspaceName,
+                allowCreateWorkspace,
+                plurnkMeta.projectRoot,
+                plurnkMeta.config,
+            );
+        } catch (err) {
+            const problem = extractProblemFromError(err);
+            if (problem !== null && problem.status === 404 && !hasGlobalCreate) {
+                if (
+                    cwd === undefined &&
+                    plurnkMeta.workspaceId === undefined &&
+                    plurnkMeta.workspaceName === undefined &&
+                    plurnkMeta.projectRoot === undefined
+                ) {
+                    const granted = await seam.listWorkspaces({ archived: false, scopes: effectiveScopes });
+                    const matching = granted.find(
+                        (ws) => deriveWorkspaceSessionCapabilityScope(peerCapabilities, ws.id).allowed,
+                    );
+                    if (matching !== undefined) {
+                        return {
+                            workspaceId: matching.id,
+                            workspaceName: matching.name,
+                            projectRoot: matching.projectRoot ?? null,
+                            projectLabel: matching.projectLabel ?? null,
+                        };
+                    }
+                }
+                if (allowCreate) {
+                    return throwAcpInsufficientScope(["acp"]);
+                }
+            }
+            throw err;
+        }
+    };
 
     let workspaceId: number;
     let workspaceName: string;
@@ -1036,15 +1230,7 @@ export const resolveSessionBinding = async (
             requestedSessionName = session.name;
         } else {
             try {
-                const resolved = await resolveWorkspace(
-                    seam,
-                    cwd,
-                    plurnkMeta.workspaceId,
-                    plurnkMeta.workspaceName,
-                    allowCreate,
-                    plurnkMeta.projectRoot,
-                    plurnkMeta.config,
-                );
+                const resolved = await resolveScopedWorkspace();
                 workspaceId = resolved.workspaceId;
                 workspaceName = resolved.workspaceName;
                 projectRoot = resolved.projectRoot;
@@ -1087,15 +1273,7 @@ export const resolveSessionBinding = async (
                 requestedSessionName = existingSession.name;
             }
         } else {
-            const resolved = await resolveWorkspace(
-                seam,
-                cwd,
-                plurnkMeta.workspaceId,
-                plurnkMeta.workspaceName,
-                allowCreate,
-                plurnkMeta.projectRoot,
-                plurnkMeta.config,
-            );
+            const resolved = await resolveScopedWorkspace();
             workspaceId = resolved.workspaceId;
             workspaceName = resolved.workspaceName;
             projectRoot = resolved.projectRoot;
@@ -1103,21 +1281,19 @@ export const resolveSessionBinding = async (
             requestedSessionName = plurnkMeta.sessionName;
         }
     } else {
-        const resolved = await resolveWorkspace(
-            seam,
-            cwd,
-            plurnkMeta.workspaceId,
-            plurnkMeta.workspaceName,
-            allowCreate,
-            plurnkMeta.projectRoot,
-            plurnkMeta.config,
-        );
+        const resolved = await resolveScopedWorkspace();
         workspaceId = resolved.workspaceId;
         workspaceName = resolved.workspaceName;
         projectRoot = resolved.projectRoot;
         projectLabel = resolved.projectLabel;
         requestedSessionName = plurnkMeta.sessionName;
     }
+
+    const derived = deriveWorkspaceSessionCapabilityScope(peerCapabilities, workspaceId);
+    if (!derived.allowed) {
+        return throwAcpInsufficientScope([`acp:${workspaceId}`, `session:${workspaceId}`]);
+    }
+    const requestedScope = parseRequestedSessionScope(plurnkMeta.scopes, derived.scope, workspaceId);
 
     const takeControl = plurnkMeta.control !== false;
     if (takeControl) {
@@ -1140,25 +1316,41 @@ export const resolveSessionBinding = async (
             workspaceId,
             ...(requestedSessionName !== undefined ? { name: requestedSessionName } : {}),
             ...(takeControl ? { owner: OWNER_ADDRESS } : {}),
+            ...(requestedScope !== null ? { capabilityScope: requestedScope } : {}),
         });
         session = await seam.readSession({
             workspaceId,
             identity: { id: created.sessionId },
         });
         if (session === null) throw new Error(`Failed to read newly created session ${created.sessionId}`);
-    } else if (takeControl) {
-        if (session.archivedAt !== null) {
-            await seam.setSessionArchived({
+    } else {
+        const existingScope = session.capabilityScope ?? null;
+        if (!isSessionCapabilitySubset(existingScope, derived.scope)) {
+            return throwAcpInsufficientScope(
+                [`acp:${workspaceId}`],
+                `Session '${session.name}' holds capabilities outside the bearer token's capability scope.`,
+            );
+        }
+        if (plurnkMeta.scopes !== undefined && !isSessionCapabilitySubset(existingScope, requestedScope)) {
+            return throwAcpInsufficientScope(
+                [`acp:${workspaceId}`],
+                `Session '${session.name}' holds capabilities outside the requested _meta.plurnk.scopes.`,
+            );
+        }
+        if (takeControl) {
+            if (session.archivedAt !== null) {
+                await seam.setSessionArchived({
+                    workspaceId,
+                    sessionId: session.id,
+                    archived: false,
+                });
+            }
+            await seam.claimSessionOwner({
                 workspaceId,
                 sessionId: session.id,
-                archived: false,
+                owner: OWNER_ADDRESS,
             });
         }
-        await seam.claimSessionOwner({
-            workspaceId,
-            sessionId: session.id,
-            owner: OWNER_ADDRESS,
-        });
     }
 
     if (plurnkMeta.reference !== undefined && typeof seam.bindSessionReference === "function") {
@@ -1204,6 +1396,7 @@ export const resolveSessionBinding = async (
         projectLabel,
         sessionId: session.id,
         sessionName: session.name,
+        capabilityScope: session.capabilityScope ?? null,
         translator,
         background: existingBound?.background ?? [],
         foregroundState: existingBound?.foregroundState ?? "idle",

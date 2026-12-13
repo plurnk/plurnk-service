@@ -1,4 +1,6 @@
 {
+    "plurnk-auth/src/Module.ts:MAX_TOKEN_FORM_BYTES": "wire protocol safety bound (64 KiB) on unauthenticated RFC 7523 POST /auth/token form bodies",
+    "plurnk-auth/src/WagTokenExchange.ts:MAX_REPLAY_ENTRIES": "bounded in-memory cap on single-use WAG jti replay entries between expiry sweeps; assertion TTL is PLURNK_AUTH_WAG_TTL_SECONDS",
     "plurnk-contracts/src/NotificationsClient.ts:SSE_RECONNECT_MAX_MS": "upper clamp on exponential SSE reconnect backoff when callers omit reconnectMaxMs",
     "plurnk-contracts/src/NotificationsClient.ts:SSE_RECONNECT_MS": "WHATWG Server-Sent Events default reconnection time when the server sends no retry: field; callers override via reconnectBaseMs",
     "plurnk-contracts/src/OAuthClient.ts:OAUTH_TIMEOUT_MS": "browser OAuth SDK fallback bound on IdP HTTP and Web Lock waits when callers omit timeoutMs; browser bundles have no process.env",
@@ -26,6 +28,8 @@
     "plurnk-mcp/src/mcp-watchdog.mjs:SHUTDOWN_GRACE_MS": "the stdio watchdog's graceful-exit slack before it kills its server",
     "plurnk-mcp/src/tasks.ts:MINIMUM_POLL_INTERVAL_MS": "the least poll interval the adapter will honour from a Task server",
     "plurnk-mcp/src/tasks.ts:OWN_POLL_INTERVAL_MS": "the adapter's cadence when a Task server suggests none; the server's suggestion is the real control",
+    "plurnk-mcp/src/wag.ts:MAX_CACHED_SUBJECT_TOKENS": "bounded per-connection LRU cap on cached (subject, scope) exchanged WAG access tokens",
+    "plurnk-mcp/src/wag.ts:REFRESH_SKEW_MS": "proactive pre-expiry wire-transit margin before an authorization server's expires_in boundary",
     "plurnk-meta/src/observe.ts:MAX_STRING_LENGTH": "telemetry attribute truncation: bounds a span attribute, changes no behaviour",
     "plurnk-mimetypes-application-pdf/src/ApplicationPdf.ts:SCAN_LIMIT": "bound on a page-tree scan that keeps a pathological file cheap; PLURNK_MIMETYPES_BINARY_INPUT_MAX_BYTES admits the file",
     "plurnk-mimetypes/src/TextCoordinates.ts:LINE_PREVIEW_CODEPOINTS": "length of a line excerpt inside a range error message",

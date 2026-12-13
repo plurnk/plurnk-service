@@ -41,6 +41,7 @@ RETURNING id, name;
 -- PREP: envelope_get_session_by_id
 SELECT id, name, workspace_id, created_at, origin, owner,
        parent_session_id AS parentSessionId, archived_at, title, persona,
+       provider_identity, capability_scope,
        CASE WHEN fork_event_boundary IS NOT NULL THEN 'fork'
             WHEN parent_session_id IS NOT NULL THEN 'work'
             ELSE 'root' END AS kind,
@@ -52,6 +53,7 @@ WHERE id = $id;
 -- PREP: envelope_get_session_by_name
 SELECT id, name, workspace_id, created_at, origin, owner,
        parent_session_id AS parentSessionId, archived_at, title, persona,
+       provider_identity, capability_scope,
        CASE WHEN fork_event_boundary IS NOT NULL THEN 'fork'
             WHEN parent_session_id IS NOT NULL THEN 'work'
             ELSE 'root' END AS kind,
@@ -63,6 +65,7 @@ WHERE workspace_id = $workspace_id AND name = $name;
 -- PREP: envelope_list_sessions_for_workspace
 -- {§machine-processes} $archived: null lists every session, 1 only archived ones, 0 only unarchived ones.
 SELECT id, name, created_at, origin, owner, parent_session_id AS parentSessionId, archived_at, title, persona,
+       provider_identity, capability_scope,
        CASE WHEN fork_event_boundary IS NOT NULL THEN 'fork'
             WHEN parent_session_id IS NOT NULL THEN 'work'
             ELSE 'root' END AS kind,

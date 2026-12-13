@@ -45,6 +45,7 @@ import {
     isRecord,
     Validator,
     type McpServerDefinition,
+    type WorkloadIdentityFace,
 } from "@plurnk/plurnk-contracts";
 import {
     GuardBlockedError,
@@ -85,6 +86,7 @@ import {
     driveServerTask,
     serverSupportsTasks,
 } from "./tasks.ts";
+import { WagAuthProvider, currentWagCallerSubject, runWithWagCaller } from "./wag.ts";
 
 // A request leg's params are proved by the protocol's schema and forwarded whole: the continuation state an
 // input-required round appends rides beside the fields the schema names ({§mcp-host-composition}).
@@ -127,6 +129,7 @@ interface ResolvedHttpDefinition {
     readonly headers?: Record<string, string>;
     readonly authProvider?: AuthProvider | OAuthClientProvider;
     readonly oauthProvider?: InteractiveOAuthProvider;
+    readonly wagProvider?: WagAuthProvider;
     readonly cachePartition: string;
     // {§oauth-client-credentials} — the connection advertises the extension
     // capability only when its definition holds a client-credentials grant.
@@ -161,6 +164,9 @@ export interface ServerConnectionOptions {
     readonly onAuthorizationRequired?: () => void;
     // {§mcp-transports} Optional shared workspace stdio watchdog supervisor.
     readonly watchdog?: StdioWatchdog;
+    // {§mcp-wag} Daemon workload identity signer and default workload subject (`agent/<provider_identity>`).
+    readonly workloadIdentity?: () => WorkloadIdentityFace | null;
+    readonly defaultWorkloadSubject?: string;
 }
 
 export type { ClientInteractionHandler };
@@ -207,7 +213,14 @@ const clientOwnedHeader = (name: string): boolean =>
 const resolveDefinition = (
     source: McpServerDefinition,
     environ: NodeJS.ProcessEnv,
-    { alias = "mcp", cwd: defaultCwd, oauthRedirectUrl, oauthGrant }: ServerConnectionOptions,
+    {
+        alias = "mcp",
+        cwd: defaultCwd,
+        oauthRedirectUrl,
+        oauthGrant,
+        workloadIdentity,
+        defaultWorkloadSubject,
+    }: ServerConnectionOptions,
 ): ResolvedDefinition => {
     const definition = readDefinition(source, alias);
     const field = `MCP server '${alias}'`;
@@ -276,6 +289,25 @@ const resolveDefinition = (
             cachePartition: `client:${authorization.clientId}`,
         };
     }
+    if (authorization?.type === "wag") {
+        const wagProvider = new WagAuthProvider({
+            alias,
+            serverUrl: url,
+            ...(authorization.scope === undefined ? {} : { scope: authorization.scope }),
+            ...(authorization.issuer === undefined ? {} : { expectedIssuer: authorization.issuer }),
+            ...(authorization.audience === undefined ? {} : { audience: authorization.audience }),
+            defaultSubject: defaultWorkloadSubject ?? "agent/service",
+            getWorkloadIdentity: workloadIdentity ?? (() => null),
+        });
+        return {
+            type: "streamable-http",
+            url,
+            ...(headers === undefined ? {} : { headers }),
+            authProvider: wagProvider,
+            wagProvider,
+            cachePartition: `wag:${authorization.audience ?? authorization.issuer ?? url}`,
+        };
+    }
     // {§oauth-continuation} — the registration and tokens are the grant's, which outlives this connection; the PKCE
     // verifier and callback state are this provider's. All of it is process memory.
     const oauthProvider = new InteractiveOAuthProvider({
@@ -283,7 +315,9 @@ const resolveDefinition = (
         redirectConfigured: configuredRedirect !== undefined,
         ...(authorization?.scope === undefined ? {} : { scope: authorization.scope }),
         ...(authorization?.issuer === undefined ? {} : { issuer: authorization.issuer }),
-        ...(authorization?.authorizationParams === undefined ? {} : { authorizationParams: authorization.authorizationParams }),
+        ...(authorization?.type === "oauth" && authorization.authorizationParams !== undefined
+            ? { authorizationParams: authorization.authorizationParams }
+            : {}),
         ...(authorization !== undefined && "clientMetadataUrl" in authorization ? { clientMetadataUrl: authorization.clientMetadataUrl } : {}),
         ...(authorization !== undefined && "clientId" in authorization
             ? { clientId: authorization.clientId, clientSecret: expandReferences(authorization.clientSecret, environ, `${field}.clientSecret`) }
@@ -345,6 +379,7 @@ const openTransport = (
         readonly allowedHosts?: readonly string[] | null;
         readonly maxBytes?: number;
         readonly watchdog: StdioWatchdog;
+        readonly bindWagFetch?: boolean;
     },
 ): WatchdogStdioTransport | StreamableHTTPClientTransport => {
     if (definition.type === "streamable-http") {
@@ -446,7 +481,11 @@ const openTransport = (
                 fetch: transportFetch,
             },
         );
-        authorizationFetches.set(transport, createFetchWithInit(transportFetch, requestInit));
+        const boundFetch = createFetchWithInit(transportFetch, requestInit);
+        authorizationFetches.set(transport, boundFetch);
+        if (policy.bindWagFetch !== false) {
+            definition.wagProvider?.bindFetch(boundFetch);
+        }
         return transport;
     }
     // {§mcp-transports} — stdio servers spawn through the per-workspace multiplexed
@@ -737,6 +776,7 @@ export default class ServerConnection {
     readonly #options: ServerConnectionOptions;
     readonly #diagnostics: PreparationDiagnostics;
     #client: Promise<OpenClient> | undefined;
+    readonly #wagSubjectClients = new Map<string, Promise<OpenClient>>();
     #pendingAuthorization: {
         readonly transport: StreamableHTTPClientTransport;
         readonly provider: InteractiveOAuthProvider;
@@ -848,6 +888,59 @@ export default class ServerConnection {
         return pending;
     }
 
+    async #openForCaller(): Promise<OpenClient> {
+        const primary = await this.#open();
+        if (
+            this.#resolved.type !== "streamable-http"
+            || this.#resolved.wagProvider === undefined
+            || !(primary.transport instanceof StreamableHTTPClientTransport)
+            || primary.transport.sessionId === undefined
+        ) {
+            return primary;
+        }
+        const callerSubject = currentWagCallerSubject();
+        if (callerSubject === undefined || callerSubject === this.#resolved.wagProvider.defaultSubject) {
+            return primary;
+        }
+        const existing = this.#wagSubjectClients.get(callerSubject);
+        if (existing !== undefined) {
+            return existing;
+        }
+        const definition = this.#resolved;
+        const pending = runWithWagCaller(callerSubject, async () => {
+            if (this.#closed) throw new Error(`MCP server '${this.#alias}' connection is closed.`);
+            const transport = openTransport(definition, this.#options.environment, {
+                enforcePublicOnly: this.#options.publicOnly === true,
+                enforceHttpsOnly: this.#options.httpsOnly === true,
+                allowedHosts: this.#options.allowedHosts ?? null,
+                maxBytes: maxResponseBytes(this.#environ),
+                watchdog: this.#watchdog(),
+                bindWagFetch: false,
+            });
+            return openClient(this.#alias, definition, this.#environ, this.#options, transport);
+        }).catch((cause: unknown) => {
+            if (this.#wagSubjectClients.get(callerSubject) === pending) {
+                this.#wagSubjectClients.delete(callerSubject);
+            }
+            throw cause;
+        });
+        this.#wagSubjectClients.set(callerSubject, pending);
+        while (this.#wagSubjectClients.size > 32) {
+            const oldestKey = this.#wagSubjectClients.keys().next().value;
+            if (oldestKey === undefined || oldestKey === callerSubject) break;
+            const evicted = this.#wagSubjectClients.get(oldestKey);
+            this.#wagSubjectClients.delete(oldestKey);
+            void evicted?.then(
+                async ({ client: connected, subscriptions }) => {
+                    await subscriptions.retire();
+                    await connected.close();
+                },
+                () => undefined,
+            );
+        }
+        return pending;
+    }
+
     async connect(): Promise<Client> {
         return (await this.#open()).client;
     }
@@ -918,7 +1011,7 @@ export default class ServerConnection {
         const signal = owner === undefined ? this.#abort.signal : AbortSignal.any([owner, this.#abort.signal]);
         try {
             signal.throwIfAborted();
-            const opened = await this.#open();
+            const opened = await this.#openForCaller();
             signal.throwIfAborted();
             try {
                 return await run(opened, signal);
@@ -1179,7 +1272,11 @@ export default class ServerConnection {
                 timeout: requestTimeoutMs(this.#environ),
                 requestLeg: (params, options, retry) => client.readResource(
                     READ_RESOURCE_PARAMS.parse(params),
-                    retry ? { ...options, cacheMode: "refresh" } : options,
+                    this.#resolved.type === "streamable-http" && this.#resolved.wagProvider !== undefined
+                        ? { ...options, cacheMode: "bypass" }
+                        : retry
+                          ? { ...options, cacheMode: "refresh" }
+                          : options,
                 ),
             });
         }, signal);
@@ -1270,6 +1367,17 @@ export default class ServerConnection {
             closures.push(client.then(
                 async ({ client: connected, subscriptions }) => {
                     // {§mcp-setup} — active Task cleanup still needs the transport.
+                    await Promise.all([...this.#requests, subscriptions.retire()]);
+                    await connected.close();
+                },
+                () => undefined,
+            ));
+        }
+        const wagClients = [...this.#wagSubjectClients.values()];
+        this.#wagSubjectClients.clear();
+        for (const subjectClient of wagClients) {
+            closures.push(subjectClient.then(
+                async ({ client: connected, subscriptions }) => {
                     await Promise.all([...this.#requests, subscriptions.retire()]);
                     await connected.close();
                 },

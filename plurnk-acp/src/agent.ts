@@ -12,6 +12,7 @@ import {
 import {
     createInsufficientScopeRefusal,
     evaluatePrincipalCapabilities,
+    hasAnySessionAccess,
     isAllowedFilesOnlyAcpAction,
     isRecord,
     type ProblemDetails,
@@ -46,7 +47,7 @@ export const createConnectionAgent = (
         for (const p of peers) {
             if (p.client === null || p.lastAuthStatusJson === json) continue;
             const peerEval = evaluatePrincipalCapabilities(p.scopes, { scopesSupported });
-            if (!peerEval.ok || (!peerEval.capabilities.acp && !peerEval.capabilities.fullAuthority)) {
+            if (!peerEval.ok || !hasAnySessionAccess(peerEval.capabilities)) {
                 continue;
             }
             p.lastAuthStatusJson = json;
@@ -166,7 +167,7 @@ export const createConnectionAgent = (
                             }).problem,
                         });
                     }
-                    if (!evaluated.capabilities.acp && !evaluated.capabilities.fullAuthority) {
+                    if (!hasAnySessionAccess(evaluated.capabilities)) {
                         if (method === "_plurnk/action") {
                             const kind = isRecord(params) && typeof params.kind === "string" ? params.kind : "";
                             if (!isAllowedFilesOnlyAcpAction(kind)) {
@@ -202,7 +203,12 @@ export const createConnectionAgent = (
         const evaluated = evaluatePrincipalCapabilities(activeScopes, {
             scopesSupported: seam.credentials.face()?.scopesSupported,
         });
-        if (!evaluated.ok || (!evaluated.capabilities.acp && !evaluated.capabilities.fullAuthority)) {
+        if (
+            !evaluated.ok ||
+            (!evaluated.capabilities.acp &&
+                !evaluated.capabilities.fullAuthority &&
+                evaluated.capabilities.acpWorkspaces.size === 0)
+        ) {
             return;
         }
         return mcpCaller.handleNotification(ctx);
@@ -229,6 +235,7 @@ export const createConnectionAgent = (
         mcpBridge,
         actionCallbacks,
         notifyWorkspaceCommandsChanged,
+        activeScopes: () => (host.requestScopes ? host.requestScopes(peer.scopes) : peer.scopes),
     };
 
     registerConfigAndCancelHandlers(app, rt);

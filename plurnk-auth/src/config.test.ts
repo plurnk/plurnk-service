@@ -6,13 +6,19 @@ import { resolveModuleOptions } from "./config.ts";
 test("[{§auth-configuration}] plurnk-auth defaults to disabled when PLURNK_AUTH_ISSUER is empty and validates package-owned knobs", () => {
     assert.deepEqual(resolveModuleOptions({ env: FLOOR }), {
         authenticates: false,
+        hostsJwks: false,
+        hostsWagTokenEndpoint: false,
         issuer: "",
         clientId: "",
         audience: "",
         callbackUrl: "",
         scopes: ["openid", "profile", "email"],
         allowedUsers: [],
+        allowedWorkloads: [],
         delegates: [],
+        wagIssuer: "",
+        wagTtlSeconds: 300,
+        wagIssuers: [],
         allowOrigin: "*",
     });
 
@@ -22,18 +28,25 @@ test("[{§auth-configuration}] plurnk-auth defaults to disabled when PLURNK_AUTH
             PLURNK_AUTH_ISSUER: "https://Accounts.Google.com",
             PLURNK_AUTH_CLIENT_ID: "12345.apps.googleusercontent.com",
             PLURNK_AUTH_USERS: " alice@example.com , 10987654321 ",
+            PLURNK_AUTH_WORKLOADS: " agent/* , spiffe://example/* ",
             PLURNK_AUTH_DELEGATES: " bridge-a , bridge-b , bridge-a ",
         },
     });
     assert.deepEqual(google, {
         authenticates: true,
+        hostsJwks: false,
+        hostsWagTokenEndpoint: false,
         issuer: "https://accounts.google.com",
         clientId: "12345.apps.googleusercontent.com",
         audience: "12345.apps.googleusercontent.com",
         callbackUrl: "",
         scopes: ["openid", "profile", "email"],
         allowedUsers: ["alice@example.com", "10987654321"],
+        allowedWorkloads: ["agent/*", "spiffe://example/*"],
         delegates: ["bridge-a", "bridge-b"],
+        wagIssuer: "",
+        wagTtlSeconds: 300,
+        wagIssuers: [],
         allowOrigin: "*",
     });
 
@@ -72,13 +85,19 @@ test("[{§auth-configuration}] explicit ModuleOptions override environment value
     });
     assert.deepEqual(overridden, {
         authenticates: true,
+        hostsJwks: false,
+        hostsWagTokenEndpoint: false,
         issuer: "https://id.example.com",
         clientId: "web-client",
         audience: "https://plurnk.example.com/acp",
         callbackUrl: "https://web.example.com/auth/callback",
         scopes: ["openid", "email"],
         allowedUsers: ["operator@example.com"],
+        allowedWorkloads: [],
         delegates: ["plurnkbot-bridge"],
+        wagIssuer: "",
+        wagTtlSeconds: 300,
+        wagIssuers: [],
         allowOrigin: "https://web.example.com",
         fetch: customFetch,
     });
@@ -140,5 +159,26 @@ test("[{§auth-configuration}] explicit ModuleOptions override environment value
     assert.deepEqual(
         resolveModuleOptions({ env: { ...FLOOR, PLURNK_AUTH_SCOPES: "openid acp files:read files:write:12" } }).scopes,
         ["openid", "acp", "files:read", "files:write:12"],
+    );
+    const wagCfg = resolveModuleOptions({
+        env: {
+            ...FLOOR,
+            PLURNK_AUTH_WAG_ISSUER: "https://plurnk-a.example.com/",
+            PLURNK_AUTH_WAG_TTL_SECONDS: "180",
+            PLURNK_AUTH_WAG_ISSUERS: "https://agents.example.com=session:1 files:read:1 mcp:github:list_issues, https://peer.example.com=acp",
+        },
+    });
+    assert.equal(wagCfg.authenticates, true);
+    assert.equal(wagCfg.hostsJwks, true);
+    assert.equal(wagCfg.hostsWagTokenEndpoint, true);
+    assert.equal(wagCfg.wagIssuer, "https://plurnk-a.example.com");
+    assert.equal(wagCfg.wagTtlSeconds, 180);
+    assert.deepEqual(wagCfg.wagIssuers, [
+        { issuer: "https://agents.example.com", scopes: ["session:1", "files:read:1", "mcp:github:list_issues"] },
+        { issuer: "https://peer.example.com", scopes: ["acp"] },
+    ]);
+    assert.throws(
+        () => resolveModuleOptions({ env: { ...FLOOR, PLURNK_AUTH_WAG_ISSUERS: "https://agents.example.com=files:bad" } }),
+        /PLURNK_AUTH_WAG_ISSUERS contains malformed capability scope\(s\): files:bad/u,
     );
 });

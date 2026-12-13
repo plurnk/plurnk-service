@@ -35,6 +35,8 @@ import {
     OWNER_ADDRESS,
     applyAcpMcpServers,
     applySystemPrompt,
+    assertPeerSessionCeiling,
+    assertPeerWorkspaceFullAuthority,
     assertSinglePortSecurity,
     buildBackgroundWork,
     buildSessionDescendants,
@@ -42,6 +44,7 @@ import {
     formatSessionId,
     isDescendantSession,
     lookupSessionTarget,
+    parseRequestedSessionScope,
     resolveSessionBinding,
     selectBoundSessionForTarget,
     toAcpUsage,
@@ -59,6 +62,7 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
         peer.client = ctx.client;
         try {
             assertSinglePortSecurity(ctx.params);
+            const activeScopes = rt.activeScopes();
             const bound = await resolveSessionBinding(
                 seam,
                 httpOrigin(),
@@ -68,7 +72,20 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
                 true,
                 ctx.params._meta,
                 opts.historyPageChars,
+                activeScopes,
             );
+            const hasAdditionalDirs =
+                Array.isArray(ctx.params.additionalDirectories) && ctx.params.additionalDirectories.length > 0;
+            const hasMcpServers =
+                Array.isArray(ctx.params.mcpServers) && ctx.params.mcpServers.length > 0;
+            const hasWorkspaceScopedOptions =
+                Array.isArray(ctx.params.configOptions) &&
+                ctx.params.configOptions.some(
+                    (opt) => isRecord(opt) && typeof opt.configId === "string" && isWorkspaceScopedConfigId(opt.configId),
+                );
+            if (hasAdditionalDirs || hasMcpServers || hasWorkspaceScopedOptions) {
+                assertPeerWorkspaceFullAuthority(seam, activeScopes, bound.workspaceId);
+            }
             peer.suppressInitialOptionUpdates = (peer.suppressInitialOptionUpdates ?? 0) + 1;
             try {
                 await applyAdditionalDirectories(
@@ -136,7 +153,11 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
                             preparation: seam.workspacePreparationStatus(bound.workspaceId),
                             activity: seam.workspaceDerivationStatus(bound.workspaceId),
                         },
-                        session: { id: bound.sessionId, name: bound.sessionName },
+                        session: {
+                            id: bound.sessionId,
+                            name: bound.sessionName,
+                            capabilityScope: bound.capabilityScope,
+                        },
                         status: {
                             model: modelInfo.model,
                             childModel: modelInfo.childModel,
@@ -191,6 +212,7 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
                 false,
                 ctx.params._meta,
                 opts.historyPageChars,
+                rt.activeScopes(),
             );
             if (shouldReplay) {
                 bound.heldUpdates = [];
@@ -552,7 +574,11 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
                             preparation: seam.workspacePreparationStatus(bound.workspaceId),
                             activity: seam.workspaceDerivationStatus(bound.workspaceId),
                         },
-                        session: { id: bound.sessionId, name: bound.sessionName },
+                        session: {
+                            id: bound.sessionId,
+                            name: bound.sessionName,
+                            capabilityScope: bound.capabilityScope,
+                        },
                         status: {
                             lifecycle,
                             model: modelInfo.model,
@@ -587,7 +613,7 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
         try {
             const origin = httpOrigin();
             const query = parseOverviewRequest(ctx.params.cwd, ctx.params._meta, ctx.params.archived);
-            return await listSessionsOverview(seam, opts, origin, query);
+            return await listSessionsOverview(seam, opts, origin, query, rt.activeScopes());
         } catch (err) {
             throw toRequestError(err);
         }
@@ -596,7 +622,13 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
     app.onRequest(methods.agent.session.archive, async (ctx): Promise<ArchiveSessionResponse> => {
         peer.client = ctx.client;
         try {
-            const target = await lookupSessionTarget(seam, ctx.params.sessionId, undefined, ctx.params._meta);
+            const target = await lookupSessionTarget(
+                seam,
+                ctx.params.sessionId,
+                undefined,
+                ctx.params._meta,
+                rt.activeScopes(),
+            );
             const allSessions = await seam.listSessions(target.workspaceId);
             const subtreeIds = new Set<number>([target.session.id]);
             for (const s of allSessions) {
@@ -620,7 +652,13 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
     app.onRequest(methods.agent.session.unarchive, async (ctx): Promise<UnarchiveSessionResponse> => {
         peer.client = ctx.client;
         try {
-            const target = await lookupSessionTarget(seam, ctx.params.sessionId, undefined, ctx.params._meta);
+            const target = await lookupSessionTarget(
+                seam,
+                ctx.params.sessionId,
+                undefined,
+                ctx.params._meta,
+                rt.activeScopes(),
+            );
             await seam.setSessionArchived({
                 workspaceId: target.workspaceId,
                 sessionId: target.session.id,
@@ -635,7 +673,13 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
     app.onRequest(methods.agent.session.delete, async (ctx): Promise<DeleteSessionResponse> => {
         peer.client = ctx.client;
         try {
-            const target = await lookupSessionTarget(seam, ctx.params.sessionId, undefined, ctx.params._meta);
+            const target = await lookupSessionTarget(
+                seam,
+                ctx.params.sessionId,
+                undefined,
+                ctx.params._meta,
+                rt.activeScopes(),
+            );
             const allSessions = await seam.listSessions(target.workspaceId);
             const subtreeIds = new Set<number>([target.session.id]);
             for (const s of allSessions) {
@@ -670,8 +714,19 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
             ) {
                 throw new RequestError(-32602, "Fork 'cursorId' must be a non-empty string or null.");
             }
+            const activeScopes = rt.activeScopes();
             const plurnkMeta = extractPlurnkMeta(ctx.params._meta);
-            const parent = peer.sessions.get(ctx.params.sessionId)
+            const cachedParent = peer.sessions.get(ctx.params.sessionId);
+            if (cachedParent !== undefined) {
+                assertPeerSessionCeiling(
+                    seam,
+                    activeScopes,
+                    cachedParent.workspaceId,
+                    cachedParent.capabilityScope,
+                    cachedParent.sessionName,
+                );
+            }
+            const parent = cachedParent
                 ?? (await resolveSessionBinding(
                     seam,
                     httpOrigin(),
@@ -681,7 +736,30 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
                     false,
                     undefined,
                     opts.historyPageChars,
+                    activeScopes,
                 ));
+            const { ceiling } = assertPeerSessionCeiling(
+                seam,
+                activeScopes,
+                parent.workspaceId,
+                parent.capabilityScope,
+                parent.sessionName,
+            );
+            const requestedForkScope = parseRequestedSessionScope(
+                plurnkMeta.scopes,
+                ceiling,
+                parent.workspaceId,
+            );
+            const hasMcpServers =
+                Array.isArray(ctx.params.mcpServers) && ctx.params.mcpServers.length > 0;
+            const hasWorkspaceScopedOptions =
+                Array.isArray(ctx.params.configOptions) &&
+                ctx.params.configOptions.some(
+                    (opt) => isRecord(opt) && typeof opt.configId === "string" && isWorkspaceScopedConfigId(opt.configId),
+                );
+            if (hasMcpServers || hasWorkspaceScopedOptions) {
+                assertPeerWorkspaceFullAuthority(seam, activeScopes, parent.workspaceId);
+            }
             let fromSessionId: number | undefined;
             if (plurnkMeta.fromSession !== undefined) {
                 const donorTarget = await lookupSessionTarget(
@@ -689,6 +767,7 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
                     plurnkMeta.fromSession,
                     ctx.params.cwd,
                     { plurnk: { workspaceId: parent.workspaceId } },
+                    activeScopes,
                 );
                 if (donorTarget.workspaceId !== parent.workspaceId) {
                     throw new RequestError(-32602, "Fork donor session must belong to the same workspace.");
@@ -701,6 +780,7 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
                 ...(fromSessionId !== undefined ? { fromSessionId } : {}),
                 ...(typeof rawCursorId === "string" ? { cursorId: rawCursorId } : {}),
                 ...(plurnkMeta.sessionName !== undefined ? { name: plurnkMeta.sessionName } : {}),
+                ...(requestedForkScope !== null ? { capabilityScope: requestedForkScope } : {}),
             });
             const forkedSession = await seam.readSession({
                 workspaceId: parent.workspaceId,
@@ -717,6 +797,7 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
                 false,
                 undefined,
                 opts.historyPageChars,
+                activeScopes,
             );
             peer.suppressInitialOptionUpdates = (peer.suppressInitialOptionUpdates ?? 0) + 1;
             try {
@@ -746,6 +827,7 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
                     plurnk: {
                         sessionId: forked.sessionId,
                         sessionName,
+                        capabilityScope: forkedBound.capabilityScope,
                     },
                 },
             };
@@ -767,8 +849,19 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
             if (typeof rawCursorId !== "string" || rawCursorId.trim().length === 0) {
                 throw new RequestError(-32602, "Rewind 'cursorId' must be a non-empty string.");
             }
+            const activeScopes = rt.activeScopes();
+            const cachedBound = peer.sessions.get(ctx.params.sessionId);
+            if (cachedBound !== undefined) {
+                assertPeerSessionCeiling(
+                    seam,
+                    activeScopes,
+                    cachedBound.workspaceId,
+                    cachedBound.capabilityScope,
+                    cachedBound.sessionName,
+                );
+            }
             const bound =
-                peer.sessions.get(ctx.params.sessionId) ??
+                cachedBound ??
                 (await resolveSessionBinding(
                     seam,
                     httpOrigin(),
@@ -778,6 +871,7 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
                     false,
                     undefined,
                     opts.historyPageChars,
+                    activeScopes,
                 ));
             const verifiedSubject = requestSubject?.() ?? peer.subject ?? null;
             const callerActor =
@@ -819,6 +913,7 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
         peer.client = ctx.client;
         const bound = peer.sessions.get(ctx.params.sessionId);
         if (bound !== undefined) {
+            assertPeerSessionCeiling(seam, rt.activeScopes(), bound.workspaceId, bound.capabilityScope, bound.sessionName);
             removeBoundSubtree(gates, bound.workspaceId, new Set([bound.sessionId]), [peer]);
         } else {
             peer.sessions.delete(ctx.params.sessionId);

@@ -1,5 +1,6 @@
-// {§auth-oauth} {§module-contract} — this package's daemon module entry ({§module-lifecycle}):
-// the optional OIDC / OAuth 2.1 resource server reads its settings from the assembled environment.
-import Module from "./Module.ts";
+// {§auth-oauth} {§auth-wag} {§workload-identity} {§module-contract} — this package's daemon module entry ({§module-lifecycle}):
+// the zero-mount workload identity signer and the optional OIDC / OAuth 2.1 / WAG HTTP module.
+import Module, { type ModuleOptions, type WorkloadIdentityModule } from "./Module.ts";
 
-export default (): Module => Module.create();
+export default (options?: ModuleOptions): readonly [WorkloadIdentityModule, Module] =>
+    Module.createModules(options);

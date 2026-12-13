@@ -1,6 +1,15 @@
 // WORK and FORK dispatch: the session creation and control statements, split out of Dispatcher.
-import { EFFORTS, Validator, type ApplicationPersonaProjection, type Effort, type ForkStatement, type WorkStatement } from "@plurnk/plurnk-contracts";
+import {
+    EFFORTS,
+    Validator,
+    type ApplicationPersonaProjection,
+    type Effort,
+    type ForkStatement,
+    type SessionCapabilityScope,
+    type WorkStatement,
+} from "@plurnk/plurnk-contracts";
 import type { Db } from "./Db.ts";
+import SessionCapabilities from "./SessionCapabilities.ts";
 import SessionName, { SessionNameError, SessionNameConflictError } from "./SessionName.ts";
 import SessionControlAddress from "./SessionControlAddress.ts";
 import Fork from "./fork.ts";
@@ -78,7 +87,11 @@ export default class SessionControlHandler {
             });
         }
 
-        const hasSpawnOptions = statement.persona !== undefined || statement.model !== undefined || statement.effort !== undefined;
+        const hasSpawnOptions =
+            statement.persona !== undefined ||
+            statement.model !== undefined ||
+            statement.effort !== undefined ||
+            statement.scopes !== undefined;
 
         // {§session-scheme} — work to a name a session holds is the voice door ({§session-scheme}):
         // the body is that session's message and nothing is created.
@@ -271,7 +284,7 @@ export default class SessionControlHandler {
         return this.#failure(
             "spawn-options-existing-session",
             409,
-            `Session '${name}' already exists; persona, model, and effort apply only when creating a new session.`,
+            `Session '${name}' already exists; persona, model, effort, and scopes apply only when creating a new session.`,
             {},
             {
                 operation: "work",
@@ -317,7 +330,25 @@ export default class SessionControlHandler {
         persona: string | undefined,
         donorSessionId?: number,
     ): Promise<{ readonly id: number } | DispatchResult> {
-        const claim = (options: { workspaceId: number; parentSessionId?: number; owner?: string; persona?: string }) => name === undefined
+        const effective = await SessionCapabilities.resolveEffective(this.#db, ctx);
+        const childCheck = await SessionCapabilities.resolveChildScope({
+            db: this.#db,
+            op: statement.op,
+            callerSessionId: effective.sessionId,
+            callerScope: effective.scope,
+            ...(statement.scopes === undefined ? {} : { requestedScopes: statement.scopes }),
+            ...(donorSessionId === undefined ? {} : { donorSessionId }),
+        });
+        if (!childCheck.ok) return childCheck.result;
+        const childScope: SessionCapabilityScope = childCheck.scope;
+
+        const claim = (options: {
+            workspaceId: number;
+            parentSessionId?: number;
+            owner?: string;
+            persona?: string;
+            capabilityScope?: SessionCapabilityScope;
+        }) => name === undefined
             ? SessionName.claimAuto(this.#db, options)
             : SessionName.claimNamed(this.#db, name, options);
         if (ctx.client === undefined) {
@@ -328,13 +359,21 @@ export default class SessionControlHandler {
                         ctx.sessionId,
                         name,
                         persona,
-                        donorSessionId === undefined ? undefined : { sourceSessionId: donorSessionId },
+                        {
+                            ...(donorSessionId === undefined ? {} : { sourceSessionId: donorSessionId }),
+                            capabilityScope: childScope,
+                        },
                     ),
                 };
             }
             const parent = await this.#db.session_get.get<{ workspace_id: number }>({ id: ctx.sessionId });
             if (parent?.workspace_id !== ctx.workspaceId) throw new Error("session control: parent is absent from this workspace");
-            return claim({ workspaceId: ctx.workspaceId, parentSessionId: ctx.sessionId, ...(persona === undefined ? {} : { persona }) });
+            return claim({
+                workspaceId: ctx.workspaceId,
+                parentSessionId: ctx.sessionId,
+                capabilityScope: childScope,
+                ...(persona === undefined ? {} : { persona }),
+            });
         }
         if (statement.op === "fork") {
             const acted = ctx.client.contextSessionId ?? donorSessionId ?? null;
@@ -349,13 +388,21 @@ export default class SessionControlHandler {
                     acted,
                     name,
                     persona,
-                    donorSessionId === undefined ? undefined : { sourceSessionId: donorSessionId },
+                    {
+                        ...(donorSessionId === undefined ? {} : { sourceSessionId: donorSessionId }),
+                        capabilityScope: childScope,
+                    },
                 ),
             };
         }
         const person = await this.#db.envelope_client_operation_person.get<{ person: string }>({ loop_id: ctx.loopId });
         if (person === undefined) throw new Error("session control: a client operation's loop names no person");
         await SessionOwners.admit(this.#db, ctx.workspaceId, person.person);
-        return claim({ workspaceId: ctx.workspaceId, owner: person.person, ...(persona === undefined ? {} : { persona }) });
+        return claim({
+            workspaceId: ctx.workspaceId,
+            owner: person.person,
+            capabilityScope: childScope,
+            ...(persona === undefined ? {} : { persona }),
+        });
     }
 }

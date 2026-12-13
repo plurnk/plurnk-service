@@ -2,7 +2,10 @@
 // Workspace and session envelope operations, listing, overview, hiding, references, and forking.
 
 import {
+    intersectSessionCapabilityScopes,
     isSafeInteger,
+    isSessionCapabilitySubset,
+    normalizeSessionCapabilityScope,
     type ApplicationGauge,
     type ApplicationLoopProjection,
     type ApplicationPersonaProjection,
@@ -19,6 +22,7 @@ import {
     type ClientEnvelope,
     type DaemonNotificationEvent,
     type DaemonNotificationPayloadMap,
+    type SessionCapabilityScope,
     type SessionOwner,
 } from "@plurnk/plurnk-contracts";
 import type { ApplicationPort } from "@plurnk/plurnk-contracts/port";
@@ -215,10 +219,12 @@ export default class WorkspacePlaces {
                 { retryable: false },
             );
         }
-        type Row = Omit<ApplicationSessionProjection, "createdAt" | "archivedAt" | "lifecycle"> & {
+        type Row = Omit<ApplicationSessionProjection, "createdAt" | "archivedAt" | "lifecycle" | "capabilityScope" | "workloadSubject"> & {
             workspace_id: number;
             created_at: string;
             archived_at: string | null;
+            provider_identity?: string;
+            capability_scope?: string | null;
             loopObservations: string;
         };
         // {§session-scheme} — a lookup is no minting door: it resolves any name a listing returns,
@@ -689,14 +695,41 @@ export default class WorkspacePlaces {
         }
         await this.#storageAccounting?.()?.assertWriteAdmitted({ workspaceId, operation: "session.create" });
         const parentSessionId = args.parentSessionId === undefined ? undefined : ClientInput.assertId("session.create", "parentSessionId", args.parentSessionId);
+        let parentScope: SessionCapabilityScope = null;
         if (parentSessionId !== undefined) {
             if (args.owner !== undefined) throw daemonFailure("session:owner", "child-owner-inherited", 400,
                 "A child inherits its parent's owner.", { workspaceId, parentSessionId });
             const parent = await this.readSession({ workspaceId, identity: { id: parentSessionId } });
             if (parent === null) throw daemonFailure("session:owner", "session-not-found", 404,
                 `Parent session ${parentSessionId} does not belong to workspace ${workspaceId}.`, { workspaceId, parentSessionId });
+            parentScope = parent.capabilityScope ?? null;
         } else if (args.owner !== undefined) {
             await SessionOwners.registered(this.#db, workspaceId, args.owner);
+        }
+        let resolvedCapabilityScope: SessionCapabilityScope | undefined;
+        if (args.capabilityScope !== undefined) {
+            const normalized = normalizeSessionCapabilityScope(args.capabilityScope);
+            if (!normalized.ok) {
+                throw daemonFailure(
+                    "session:capability",
+                    "capability-scope-invalid",
+                    400,
+                    `Invalid session capability scope(s): ${normalized.malformedScopes.join(", ")}.`,
+                    { workspaceId, malformedScopes: [...normalized.malformedScopes], retryable: false },
+                );
+            }
+            if (!isSessionCapabilitySubset(normalized.scope, parentScope)) {
+                throw daemonFailure(
+                    "session:capability",
+                    "insufficient-scope",
+                    403,
+                    "Requested child session scopes exceed the parent session's capability envelope.",
+                    { workspaceId, ...(parentSessionId === undefined ? {} : { parentSessionId }), retryable: false },
+                );
+            }
+            resolvedCapabilityScope = normalized.scope;
+        } else if (parentSessionId !== undefined) {
+            resolvedCapabilityScope = parentScope;
         }
         let matchedPersona: ApplicationPersonaProjection | null = null;
         if (args.persona !== undefined && args.persona !== null) {
@@ -722,7 +755,17 @@ export default class WorkspacePlaces {
             }
         }
         let session;
-        try { session = await Envelope.createModelSession(this.#db, workspaceId, name, parentSessionId, args.owner, matchedPersona?.name ?? null); }
+        try {
+            session = await Envelope.createModelSession(
+                this.#db,
+                workspaceId,
+                name,
+                parentSessionId,
+                args.owner,
+                matchedPersona?.name ?? null,
+                resolvedCapabilityScope,
+            );
+        }
         catch (error) {
             if (name === undefined || !(error instanceof SessionNameConflictError)) throw error;
             throw await this.#sessionNameConflict(workspaceId, name);
@@ -810,6 +853,7 @@ export default class WorkspacePlaces {
         fromSessionId?: number;
         cursorId?: string | null;
         name?: string;
+        capabilityScope?: readonly string[] | null;
     }): Promise<{ sessionId: number; sessionName: string | null; parentSessionId: number; sourceSessionId?: number }> {
         const workspaceId = ClientInput.assertId("run.fork", "workspaceId", args.workspaceId);
         const sessionId = ClientInput.assertId("run.fork", "sessionId", args.sessionId);
@@ -821,6 +865,45 @@ export default class WorkspacePlaces {
         await this.#sessionModels().assertModelSession(workspaceId, sessionId);
         if (sourceSessionId !== sessionId) {
             await this.#sessionModels().assertModelSession(workspaceId, sourceSessionId);
+        }
+        const parentSession = await this.readSession({ workspaceId, identity: { id: sessionId } });
+        const donorSession = sourceSessionId === sessionId
+            ? parentSession
+            : await this.readSession({ workspaceId, identity: { id: sourceSessionId } });
+        const parentScope: SessionCapabilityScope = parentSession?.capabilityScope ?? null;
+        const donorScope: SessionCapabilityScope = donorSession?.capabilityScope ?? null;
+        if (sourceSessionId !== sessionId && !isSessionCapabilitySubset(donorScope, parentScope)) {
+            throw daemonFailure(
+                "session:capability",
+                "insufficient-scope",
+                403,
+                `Donor session ${sourceSessionId} holds capabilities outside session ${sessionId}'s capability envelope.`,
+                { workspaceId, sessionId, sourceSessionId, retryable: false },
+            );
+        }
+        const ceilingScope = intersectSessionCapabilityScopes(parentScope, donorScope);
+        let resolvedForkScope: SessionCapabilityScope = ceilingScope;
+        if (args.capabilityScope !== undefined) {
+            const normalized = normalizeSessionCapabilityScope(args.capabilityScope);
+            if (!normalized.ok) {
+                throw daemonFailure(
+                    "session:capability",
+                    "capability-scope-invalid",
+                    400,
+                    `Invalid session capability scope(s): ${normalized.malformedScopes.join(", ")}.`,
+                    { workspaceId, malformedScopes: [...normalized.malformedScopes], retryable: false },
+                );
+            }
+            if (!isSessionCapabilitySubset(normalized.scope, ceilingScope)) {
+                throw daemonFailure(
+                    "session:capability",
+                    "insufficient-scope",
+                    403,
+                    "Requested forked session scopes exceed the source session's capability envelope.",
+                    { workspaceId, sessionId, sourceSessionId, retryable: false },
+                );
+            }
+            resolvedForkScope = normalized.scope;
         }
         await this.#storageAccounting?.()?.assertWriteAdmitted({ workspaceId, operation: "session.fork" });
         let throughLogEntryId: number | null = null;
@@ -852,6 +935,7 @@ export default class WorkspacePlaces {
             branchSessionId = await Fork.fork(this.#db, sessionId, name, undefined, {
                 sourceSessionId,
                 throughLogEntryId,
+                capabilityScope: resolvedForkScope,
             });
         } catch (error) {
             if (name === undefined || !(error instanceof SessionNameConflictError)) throw error;

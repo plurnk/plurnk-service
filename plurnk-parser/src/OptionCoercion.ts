@@ -554,7 +554,7 @@ export const NOTE_COLLISION_KEYS: ReadonlySet<string> = new Set([
     "command", "cmd", "script", "code", "cwd", "args", "env",
     "edits", "oldText", "old_string", "old_text", "old", "newText", "new_string", "new_text", "replace", "replacement", "pattern", "matcher",
     "from", "source", "src", "to", "destination", "dest",
-    "recipient", "recipients", "attachments", "headers", "actor", "reply", "wake", "prompt", "persona", "model", "effort",
+    "recipient", "recipients", "attachments", "headers", "actor", "reply", "wake", "prompt", "persona", "model", "effort", "scopes",
     "seconds", "duration", "timeoutMs", "timeout_ms", "ms", "remote",
 ]);
 
@@ -563,7 +563,7 @@ export const DELEGATION_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 export const SPAWN_DELEGATION_KEYS: ReadonlySet<string> = new Set([
-    ...DELEGATION_KEYS, "persona", "model", "effort",
+    ...DELEGATION_KEYS, "persona", "model", "effort", "scopes",
 ]);
 
 export const FORK_DELEGATION_KEYS: ReadonlySet<string> = new Set([

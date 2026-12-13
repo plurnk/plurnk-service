@@ -41,6 +41,7 @@ export interface AgentPeerRuntime {
     readonly mcpBridge: McpOverAcpHttpBridge;
     readonly actionCallbacks: PlurnkActionCallbacks;
     readonly notifyWorkspaceCommandsChanged: (workspaceId: number, excludePeer?: AcpPeer) => Promise<void>;
+    readonly activeScopes: () => readonly string[] | undefined;
 }
 
 export const toEpochMs = (ts: string | number | null | undefined): number | null => {

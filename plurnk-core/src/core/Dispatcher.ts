@@ -2,7 +2,7 @@ import { parsePath } from "@plurnk/plurnk-parser";
 import { ConfigurationError, Knob } from "@plurnk/plurnk-meta";
 import WorkspaceConfig from "./WorkspaceConfig.ts";
 import AmbientMembers from "./AmbientMembers.ts";
-import { TurnDisposition, PathSyntax, Validator, isExecution, isRecord } from "@plurnk/plurnk-contracts";
+import { TurnDisposition, PathSyntax, UNKNOWN_POSITION, Validator, isExecution, isRecord } from "@plurnk/plurnk-contracts";
 import Turn from "./Turn.ts";
 import type { BareStatement, DispositionStatement, DoneStatement, EditStatement, FailStatement, FindStatement, KillStatement, ParsedPath, PlurnkStatement, ReadStatement, SendStatement } from "@plurnk/plurnk-contracts";
 import type { Mimetypes } from "@plurnk/plurnk-mimetypes/runtime";
@@ -69,7 +69,10 @@ export type DispatchContext = {
     origin: WriterTier;
     // {§connection-lifecycle} — a person's client operation: the session whose log its `log:///`
     // addresses read (null: none).
-    client?: { readonly contextSessionId: number | null };
+    client?: {
+        readonly contextSessionId: number | null;
+        readonly capabilityScope?: readonly string[] | null;
+    };
     // The append-only log boundary visible when this admitted program entered
     // execution. Direct single-operation dispatch captures its own boundary.
     logSelectionMaxId?: number;
@@ -1104,29 +1107,64 @@ export default class Dispatcher {
     // owner its dispatch would use, writing no row. An exact-target 404 selects nothing and is omitted; any other
     // refusal counts as selecting so its dispatch reports it.
     async selects(survey: FindStatement, ids: { workspaceId: number; sessionId: number; loopId: number; turnId: number; origin: WriterTier }): Promise<boolean> {
-        const found = await ResourceBindings.using(this.#schemes, this.#buildSchemeCtx(ids),
+        const rawCtx = this.#buildSchemeCtx(ids);
+        if ((await this.#admission.admit(survey, rawCtx)) !== null) return false;
+        const found = await ResourceBindings.using(this.#schemes, rawCtx,
             (ctx) => this.#dataRun.run(schemeNameOf(survey.target), survey, ctx));
         if (found.status === 404) return false;
         return found.status >= 300 || !Array.isArray(found.results) || found.results.length > 0;
     }
 
-    readClientEntry(context: {
+    async readClientEntry(context: {
         target: ParsedPath;
         workspaceId: number;
         sessionId: number;
     }): Promise<ClientEntryAcquisition | null> {
+        if (context.sessionId > 0) {
+            const rawCtx = this.#buildSchemeCtx({
+                workspaceId: context.workspaceId,
+                sessionId: context.sessionId,
+                loopId: 0,
+                turnId: 0,
+                origin: "client",
+                client: { contextSessionId: context.sessionId },
+            });
+            const denial = await this.#admission.admit({
+                op: "read",
+                aside: null,
+                target: context.target,
+                headers: null,
+                lineMarker: null,
+                matcher: null,
+                body: null,
+                position: UNKNOWN_POSITION,
+            }, rawCtx);
+            if (denial !== null) {
+                return { kind: "refused", result: denial };
+            }
+        }
         return this.#entries.readClientEntry(context);
     }
 
-    findClientEntries(context: {
+    async findClientEntries(context: {
         statement: FindStatement;
         workspaceId: number;
         sessionId: number;
     }): Promise<DispatchResult> {
         const { statement, workspaceId, sessionId } = context;
+        const rawCtx = this.#buildSchemeCtx({
+            workspaceId,
+            sessionId,
+            loopId: 0,
+            turnId: 0,
+            origin: "client",
+            ...(sessionId > 0 ? { client: { contextSessionId: sessionId } } : {}),
+        });
+        const denial = await this.#admission.admit(statement, rawCtx);
+        if (denial !== null) return denial;
         return ResourceBindings.using(
             this.#schemes,
-            this.#buildSchemeCtx({ workspaceId, sessionId, loopId: 0, turnId: 0, origin: "client" }),
+            rawCtx,
             (ctx) => this.#dataRun.run(schemeNameOf(statement.target), statement, ctx),
         );
     }
@@ -1147,7 +1185,7 @@ export default class Dispatcher {
     // and never re-derive.
     #buildSchemeCtx(ids: {
         workspaceId: number; sessionId: number; loopId: number; turnId: number; sequence?: number; origin: WriterTier;
-        client?: { readonly contextSessionId: number | null };
+        client?: { readonly contextSessionId: number | null; readonly capabilityScope?: readonly string[] | null };
     }): PlurnkSchemeContext {
         const { workspaceId, sessionId, loopId, turnId, sequence, origin, client } = ids;
         const context: PlurnkSchemeContext = {
@@ -1183,14 +1221,14 @@ export default class Dispatcher {
                 { workspaceId, sessionId, loopId, turnId, ...(entryId === undefined ? {} : { entryId }) },
                 signal,
             ),
-            referenceVisibility: () => this.#admission.referenceVisibility(context),
+            referenceVisibility: (scheme) => this.#admission.referenceVisibility(context, scheme),
             executors: this.#executors(),
         };
         return context;
     }
 
-    referenceVisibility(ctx: PlurnkSchemeContext): Promise<(pathname: string) => boolean> {
-        return this.#admission.referenceVisibility(ctx);
+    referenceVisibility(ctx: PlurnkSchemeContext, scheme?: string): Promise<(pathname: string) => boolean> {
+        return this.#admission.referenceVisibility(ctx, scheme);
     }
 
     writeEmissionAttempt(params: {

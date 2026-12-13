@@ -2,7 +2,7 @@ import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import createAcpModule from "@plurnk/plurnk-acp/module";
-import createAuthModule from "@plurnk/plurnk-auth/module";
+import createAuthModules from "@plurnk/plurnk-auth/module";
 import { errnoCode, isRecord } from "@plurnk/plurnk-contracts";
 import { configuredDefinitions, validateConfiguration as validateMcp } from "@plurnk/plurnk-mcp";
 import createMcpModules from "@plurnk/plurnk-mcp/module";
@@ -95,7 +95,7 @@ const FIRST_PARTY_MODULES: ReadonlyArray<{
     readonly create: () => readonly DaemonModule<HostSetupSeam>[] | Promise<readonly DaemonModule<HostSetupSeam>[]>;
 }> = [
     { owner: "@plurnk/plurnk-acp", create: () => [createAcpModule()] },
-    { owner: "@plurnk/plurnk-auth", create: () => [createAuthModule()] },
+    { owner: "@plurnk/plurnk-auth", create: createAuthModules },
     { owner: "@plurnk/plurnk-mcp", create: createMcpModules },
     { owner: "@plurnk/plurnk-otel", create: () => loadOptionalModule("@plurnk/plurnk-otel", "@plurnk/plurnk-otel/module") },
     { owner: "@plurnk/plurnk-personas", create: () => [createPersonasModule()] },

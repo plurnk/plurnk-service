@@ -9,10 +9,22 @@ import {
     type RegisteredTool,
     type WebStandardStreamableHTTPServerTransport,
 } from "@modelcontextprotocol/server";
-import { Problems, type ClientEntryChannel, type EntryReadResult } from "@plurnk/plurnk-contracts";
+import {
+    Problems,
+    isRecord,
+    sessionAllowsFiles,
+    type ClientEntryChannel,
+    type EntryReadResult,
+    type SessionCapabilityScope,
+} from "@plurnk/plurnk-contracts";
 import type { ApplicationPort } from "@plurnk/plurnk-contracts/port";
 import { MimetypeClassifier } from "@plurnk/plurnk-schemes";
-import { logCoordinateOf, type McpCallerClaims, type McpRouteTarget } from "./EventBus.ts";
+import {
+    isPlurnkToolPermitted,
+    logCoordinateOf,
+    type McpCallerClaims,
+    type McpRouteTarget,
+} from "./EventBus.ts";
 
 export interface LegacyMcpSession {
     sessionId: string | null;
@@ -72,8 +84,10 @@ export const registerMcpResources = (args: {
     readonly target: McpRouteTarget;
     readonly era: "modern" | "legacy";
     readonly legacySession?: LegacyMcpSession;
+    readonly capabilityScope?: SessionCapabilityScope;
 }): void => {
     const { server, seam, target, era, legacySession } = args;
+    const capabilityScope = args.capabilityScope ?? legacySession?.claims.capabilityScope ?? target.capabilityScope;
     const { workspaceId, sessionId, runtimeSessionId } = target;
 
     if (era === "legacy") {
@@ -140,12 +154,42 @@ export const registerMcpResources = (args: {
         "Overview and invocation signatures for all Plurnk server tools.",
         "text/markdown",
     );
-    registerFixedEntryResource(
+    server.registerResource(
         "plurnk-catalog",
         "mcp:///plurnk.json",
-        "Plurnk Tool Catalog",
-        "JSON tool definitions for all Plurnk server tools.",
-        "application/json",
+        {
+            title: "Plurnk Tool Catalog",
+            description: "JSON tool definitions for all Plurnk server tools.",
+            mimeType: "application/json",
+        },
+        async (uri) => {
+            const read = await seam.readEntry({ workspaceId, sessionId, target: "mcp:///plurnk.json" });
+            const channel = requireEntryChannel(uri.href, read);
+            let text = channel.content;
+            if (
+                capabilityScope !== undefined &&
+                capabilityScope !== null &&
+                !capabilityScope.includes("acp")
+            ) {
+                try {
+                    const parsed: unknown = JSON.parse(channel.content);
+                    if (isRecord(parsed) && Array.isArray(parsed.tools)) {
+                        const filtered = parsed.tools.filter(
+                            (item) =>
+                                isRecord(item) &&
+                                typeof item.name === "string" &&
+                                isPlurnkToolPermitted(item.name, capabilityScope),
+                        );
+                        text = JSON.stringify({ ...parsed, tools: filtered }, null, 2);
+                    }
+                } catch {
+                    // Leave raw catalog text if malformed.
+                }
+            }
+            return {
+                contents: [{ uri: uri.href, mimeType: "application/json", text }],
+            };
+        },
     );
     registerFixedEntryResource(
         "plurnk-status",
@@ -271,6 +315,9 @@ export const registerMcpResources = (args: {
                     { uri: uri.href, status: 400 },
                 );
             }
+            if (!isPlurnkToolPermitted(tool, capabilityScope)) {
+                throw new ResourceNotFoundError(uri.href, `Tool schema not found for '${tool}'.`);
+            }
             const read = await seam.readEntry({
                 workspaceId,
                 sessionId,
@@ -292,6 +339,13 @@ export const registerMcpResources = (args: {
             mimeType: "text/plain",
         },
         async (uri, variables) => {
+            if (capabilityScope !== undefined && !sessionAllowsFiles(capabilityScope, "read")) {
+                throw new ProtocolError(
+                    ProtocolErrorCode.InvalidParams,
+                    `Session capability scope does not grant 'files:read'.`,
+                    { uri: uri.href, status: 403 },
+                );
+            }
             const rawPath = Array.isArray(variables.path) ? variables.path.join("/") : (variables.path ?? "");
             const read = await seam.readEntry({
                 workspaceId,

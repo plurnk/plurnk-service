@@ -21,6 +21,7 @@ import {
 import { UnavailableServerExecutor, runtimeDecl, runtimeServerSummary } from "./McpExecutor.ts";
 import { OAuthSetupError } from "./oauth.ts";
 import PreparationDiagnostics, { type PreparationDiagnostic } from "./PreparationDiagnostics.ts";
+import { WagExchangeError } from "./wag.ts";
 
 // {§mcp-module} Bounded, secret-redacted diagnostic fallback when ServerConnection fails before construction.
 export const describePreparationCause = (
@@ -118,6 +119,22 @@ export const preparationError = (
                 ...(authorization.issuer === undefined
                     ? {}
                     : { issuer: authorization.issuer }),
+                retryable: false,
+            },
+            completeCause,
+        );
+    }
+    const wagRejected = causeOf(cause, WagExchangeError);
+    if (authorization?.type === "wag" && (wagRejected !== undefined || isClientCredentialsRejection(cause))) {
+        return actionError(
+            "oauth-wag-failed",
+            502,
+            wagRejected?.message ?? `MCP server '${alias}' rejected the workload authorization grant.`,
+            {
+                server: alias,
+                type: definition.type,
+                ...(authorization.issuer === undefined ? {} : { issuer: authorization.issuer }),
+                ...(authorization.audience === undefined ? {} : { audience: authorization.audience }),
                 retryable: false,
             },
             completeCause,

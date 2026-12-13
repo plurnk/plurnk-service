@@ -677,7 +677,7 @@ export default class Exec extends CoreSchemeAdapterBase implements Pick<SchemeHa
         }
 
         const isQuestion = runtime === "plurnk" && target === "question";
-        const stream = await Exec.#openStreamEntry(core, runtime, pathname, isQuestion);
+        const stream = await Exec.#openStreamEntry(core, runtime, pathname, isQuestion, target);
         if ("status" in stream) return stream;
         const { resolved, entryId } = stream;
         const { subscriptionId, controller, lifecycle } = await this.#bindSpawnLifecycle({
@@ -797,6 +797,7 @@ export default class Exec extends CoreSchemeAdapterBase implements Pick<SchemeHa
         runtime: string,
         pathname: string,
         isQuestion = false,
+        target: string | null = null,
     ): Promise<{ resolved: RegistryEntry; entryId: number } | ApplyOutcome> {
         if (core.executors === undefined) {
             throw new InvalidOperationResultError("An accepted execution proposal has no executor registry.");
@@ -815,9 +816,14 @@ export default class Exec extends CoreSchemeAdapterBase implements Pick<SchemeHa
                 state: decl.defaultState ?? "active",
             };
         }
+        const effectiveSessionId = core.client?.contextSessionId ?? core.sessionId;
         const seed: EntryData = {
             channels: seedChannels,
-            ...(isQuestion ? { attributes: { question: 1 } } : {}),
+            attributes: {
+                sessionId: effectiveSessionId,
+                ...(target === null ? {} : { target }),
+                ...(isQuestion ? { question: 1 } : {}),
+            },
         };
         // {§exec} — all execution stream entries live under `exec:///<runtime>/<id>`.
         const { entryId } = await EntryCrud.writeEntry({ authority: "", pathname }, seed, core, Exec.manifest.name, {
@@ -944,7 +950,8 @@ export default class Exec extends CoreSchemeAdapterBase implements Pick<SchemeHa
         const { runtime, body, cwd, target, statementEnv, ctx, pathname, entryId, lifecycle, signal, tempPath, coordinate, onInteractionEntered } = opts;
         // {§functionality-model-projection} — a module or Core-owned runtime may bind the invoking Session.
         // The framework's ExecArgs carries no Session identity, so Core binds it here, at the operation.
-        const executor = opts.executor.forContext?.(ctx.workspaceId, ctx.sessionId, ctx.writer) ?? opts.executor;
+        const effectiveSessionId = ctx.client?.contextSessionId ?? ctx.sessionId;
+        const executor = opts.executor.forContext?.(ctx.workspaceId, effectiveSessionId, ctx.writer) ?? opts.executor;
         const db = ctx.db;
         let queue: Promise<void> = Promise.resolve();
         const enqueue = (op: () => Promise<void>): void => {

@@ -11,11 +11,25 @@ export interface OidcVerifierOptions {
     readonly issuer: string;
     readonly audience: string;
     readonly allowedUsers: readonly string[];
+    readonly allowedWorkloads?: readonly string[];
     readonly delegates?: readonly string[];
     readonly fetch?: typeof globalThis.fetch;
 }
 
 const stripTrailingSlashes = (value: string): string => value.replace(/\/+$/u, "");
+
+const matchesWorkloadPattern = (sub: string, patterns: readonly string[]): boolean =>
+    patterns.some((pattern) =>
+        pattern.endsWith("*")
+            ? sub.startsWith(pattern.slice(0, -1))
+            : sub === pattern,
+    );
+
+export const isForbiddenBearerJwtTyp = (typ: string | undefined): boolean => {
+    if (typ === undefined) return false;
+    const lower = typ.trim().toLowerCase();
+    return lower === "oauth-wag+jwt" || lower === "application/oauth-wag+jwt";
+};
 
 const discoveryUrls = (issuer: string): readonly string[] => {
     const parsed = new URL(issuer);
@@ -49,6 +63,7 @@ export default class OidcVerifier {
     readonly #audience: string;
     readonly #allowedSubs: ReadonlySet<string>;
     readonly #allowedEmails: ReadonlySet<string>;
+    readonly #allowedWorkloads: readonly string[];
     readonly #delegates: ReadonlySet<string>;
     readonly #fetch: typeof globalThis.fetch;
     #jwksPromise: Promise<RemoteJWKSet> | null = null;
@@ -59,6 +74,7 @@ export default class OidcVerifier {
         this.#audience = options.audience;
         this.#allowedSubs = new Set(options.allowedUsers);
         this.#allowedEmails = new Set(options.allowedUsers.map((u) => u.toLowerCase()));
+        this.#allowedWorkloads = options.allowedWorkloads ?? [];
         this.#delegates = new Set(options.delegates ?? []);
         this.#fetch = options.fetch ?? globalThis.fetch;
     }
@@ -113,17 +129,22 @@ export default class OidcVerifier {
         const trimmed = token.trim();
         if (trimmed.length === 0) return null;
         let payload: Awaited<ReturnType<typeof jwtVerify>>["payload"];
+        let protectedHeader: Awaited<ReturnType<typeof jwtVerify>>["protectedHeader"];
         try {
             const jwks = await this.#jwks();
             const issuerVariants = this.#issuer === this.#issuerNormalized
                 ? [this.#issuer, `${this.#issuer}/`]
                 : [this.#issuer, this.#issuerNormalized];
-            ({ payload } = await jwtVerify(trimmed, jwks, {
+            ({ payload, protectedHeader } = await jwtVerify(trimmed, jwks, {
                 issuer: issuerVariants,
                 ...(this.#audience.length > 0 ? { audience: this.#audience } : {}),
                 requiredClaims: ["sub", "exp"],
             }));
         } catch {
+            return null;
+        }
+        // RFC 8725 explicit-typing defense: never accept an unexchanged single-use WAG grant as a resource bearer token.
+        if (isForbiddenBearerJwtTyp(protectedHeader.typ)) {
             return null;
         }
 
@@ -135,10 +156,11 @@ export default class OidcVerifier {
             : undefined;
         const emailVerified = payload.email_verified === true;
 
-        if (this.#allowedSubs.size > 0) {
+        if (this.#allowedSubs.size > 0 || this.#allowedWorkloads.length > 0) {
             const subAdmitted = this.#allowedSubs.has(sub);
             const emailAdmitted = emailVerified && email !== undefined && this.#allowedEmails.has(email.toLowerCase());
-            if (!subAdmitted && !emailAdmitted) return null;
+            const workloadAdmitted = matchesWorkloadPattern(sub, this.#allowedWorkloads);
+            if (!subAdmitted && !emailAdmitted && !workloadAdmitted) return null;
         }
 
         const rawScope = payload.scope;
@@ -164,7 +186,8 @@ export default class OidcVerifier {
                 : undefined) ??
             (typeof payload.nickname === "string" ? sanitizeActorHandle(payload.nickname) : undefined) ??
             (name !== undefined ? sanitizeActorHandle(name, { lowercase: true }) : undefined) ??
-            (emailLocalPart !== undefined ? sanitizeActorHandle(emailLocalPart, { lowercase: true }) : undefined);
+            (emailLocalPart !== undefined ? sanitizeActorHandle(emailLocalPart, { lowercase: true }) : undefined) ??
+            (sub.includes("/") ? sanitizeActorHandle(sub) : undefined);
 
         return {
             subject: sub,

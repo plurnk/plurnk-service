@@ -104,7 +104,14 @@ const extractSpawnOptions = (
     record: Readonly<Record<string, unknown>>,
     recovery: string,
     pos: Position,
-): { readonly from?: ParsedPath | null; readonly persona?: string; readonly model?: string; readonly effort?: string } => {
+    tier: LoweringContext["tier"],
+): {
+    readonly from?: ParsedPath | null;
+    readonly persona?: string;
+    readonly model?: string;
+    readonly effort?: string;
+    readonly scopes?: string[];
+} => {
     const readOpt = (field: "persona" | "model" | "effort"): string | undefined => {
         const raw = record[field];
         if (raw === undefined || raw === null || raw === "") return undefined;
@@ -125,6 +132,24 @@ const extractSpawnOptions = (
             from = parsed;
         }
     }
+    let scopes: string[] | undefined;
+    if (record.scopes !== undefined && record.scopes !== null) {
+        if (Array.isArray(record.scopes)) {
+            const items: string[] = [];
+            for (const item of record.scopes) {
+                if (typeof item !== "string" || item.trim().length === 0) {
+                    throw new PlurnkParseError(pos.line, pos.column, "visitor", `${op} scopes must be an array of non-empty capability scope strings.`, "error", recovery);
+                }
+                items.push(item.trim());
+            }
+            scopes = items;
+        } else if (tier === "model" && typeof record.scopes === "string") {
+            const trimmed = record.scopes.trim();
+            scopes = trimmed.length === 0 ? [] : trimmed.split(/\s+/u);
+        } else {
+            throw new PlurnkParseError(pos.line, pos.column, "visitor", `${op} scopes must be an array of non-empty capability scope strings.`, "error", recovery);
+        }
+    }
     const persona = readOpt("persona");
     const model = readOpt("model");
     const effort = readOpt("effort");
@@ -133,6 +158,7 @@ const extractSpawnOptions = (
         ...(persona === undefined ? {} : { persona }),
         ...(model === undefined ? {} : { model }),
         ...(effort === undefined ? {} : { effort }),
+        ...(scopes === undefined ? {} : { scopes }),
     };
 };
 
@@ -148,13 +174,13 @@ export const buildDelegation = (
     if (typeof args[0] === "string" && typeof args[1] === "string") {
         const target = op === "bare" ? null : parsePath(args[0], pos);
         const trailingOpts = op !== "bare" && isRecord(args[2])
-            ? (ctx.checkKeys(args[2], allowedKeys, `plurnk.${op}`, recovery, pos), extractSpawnOptions(op, args[2], recovery, pos))
+            ? (ctx.checkKeys(args[2], allowedKeys, `plurnk.${op}`, recovery, pos), extractSpawnOptions(op, args[2], recovery, pos, ctx.tier))
             : {};
         return ctx.emitStatement({ op, aside: defaultAside, target, lineMarker: null, body: ctx.coerceArgString(args, 1), ...trailingOpts, position: pos });
     }
     if (typeof args[0] === "string") {
         const trailingOpts = op !== "bare" && isRecord(args[1])
-            ? (ctx.checkKeys(args[1], allowedKeys, `plurnk.${op}`, recovery, pos), extractSpawnOptions(op, args[1], recovery, pos))
+            ? (ctx.checkKeys(args[1], allowedKeys, `plurnk.${op}`, recovery, pos), extractSpawnOptions(op, args[1], recovery, pos, ctx.tier))
             : {};
         return ctx.emitStatement({ op, aside: defaultAside, target: null, lineMarker: null, body: ctx.coerceArgString(args, 0), ...trailingOpts, position: pos });
     }
@@ -191,7 +217,7 @@ export const buildDelegation = (
             throw new PlurnkParseError(pos.line, pos.column, "visitor", `${op} target must be a URI string.`, "error", recovery);
         }
         const target = typeof rawTarget === "string" && rawTarget.length > 0 ? parsePath(rawTarget, pos) : null;
-        const spawnOpts = op === "bare" ? {} : extractSpawnOptions(op, first, recovery, pos);
+        const spawnOpts = op === "bare" ? {} : extractSpawnOptions(op, first, recovery, pos, ctx.tier);
         return ctx.emitStatement({ op, aside: ctx.resolveAside(first), target, lineMarker: null, body, ...spawnOpts, position: pos });
     }
     return ctx.emitStatement({ op, aside: defaultAside, target: null, lineMarker: null, body: "", position: pos });

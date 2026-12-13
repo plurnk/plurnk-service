@@ -14,6 +14,7 @@ import type {
     ClientInteractionRequest,
     ClientInteractionResolution,
     Notice,
+    SessionCapabilityScope,
     WorkspaceFileChangedNotification,
 } from "@plurnk/plurnk-contracts";
 
@@ -69,7 +70,10 @@ export interface PlurnkSchemeContext {
     readonly signal: AbortSignal | undefined;
     // {§connection-lifecycle} — present on a person's client operation: the session whose log its
     // `log:///` addresses read, or null when the person acts for none.
-    readonly client?: { readonly contextSessionId: number | null };
+    readonly client?: {
+        readonly contextSessionId: number | null;
+        readonly capabilityScope?: SessionCapabilityScope;
+    };
     // {§file-snapshot-revision}: a selected file revision survives composed mutations and approval.
     readonly fileRevision?: string;
     readonly streamEventNotify?: StreamEventNotify;
@@ -104,7 +108,7 @@ export interface PlurnkSchemeContext {
     readonly pushNotice?: (notice: Notice) => void;
     // {§question-tool} — the asking session's face of the shared reserved tree. Absent in
     // bare fixtures, which register no interaction runtime to hide.
-    readonly referenceVisibility?: () => Promise<(pathname: string) => boolean>;
+    readonly referenceVisibility?: (scheme?: string) => Promise<(pathname: string) => boolean>;
     // Standard client-owned interaction, bound to this exact operation by
     // Engine. Public handlers receive it through SchemeCtx.interactions.
     readonly requestInteraction?: (

@@ -6,6 +6,7 @@ import ExecOutputScheme from "../schemes/ExecOutputScheme.ts";
 import PassiveStreams from "./PassiveStreams.ts";
 import { execRouteOf } from "../schemes/exec-runtime.ts";
 import Results from "./results.ts";
+import SessionCapabilities from "./SessionCapabilities.ts";
 import SessionOwners from "./SessionOwners.ts";
 import { schemeNameOf } from "./plurnk-uri.ts";
 import type { PlurnkSchemeContext, WriterTier } from "./scheme-types.ts";
@@ -257,6 +258,15 @@ export default class DispatchAdmission {
         if (writable !== null) return writable;
         const dynamicWritable = await this.#checkDynamicPassiveWritable(statement, ctx);
         if (dynamicWritable !== null) return dynamicWritable;
+        const matcherDenial = DispatchAdmission.unreadableMatcher(statement);
+        if (matcherDenial !== null) return matcherDenial;
+        const capabilityDenial = await SessionCapabilities.admitStatement({
+            db: this.#db,
+            schemes: this.#schemes,
+            statement,
+            ctx,
+        });
+        if (capabilityDenial !== null) return capabilityDenial;
         if (isExecution(statement)) {
             const executors = this.#executors();
             const route = execRouteOf(statement);
@@ -289,8 +299,6 @@ export default class DispatchAdmission {
                 }
             }
         }
-        const matcherDenial = DispatchAdmission.unreadableMatcher(statement);
-        if (matcherDenial !== null) return matcherDenial;
         return this.#checkStorageQuota(statement, ctx);
     }
 
@@ -368,8 +376,19 @@ export default class DispatchAdmission {
         return null;
     }
 
-    referenceVisibility(ctx: PlurnkSchemeContext): Promise<(pathname: string) => boolean> {
-        return SessionOwners.referenceVisibility(this.#db, ctx.workspaceId, ctx.sessionId, this.#executors());
+    async referenceVisibility(ctx: PlurnkSchemeContext, scheme?: string): Promise<(pathname: string) => boolean> {
+        const [ownerVisibility, effective] = await Promise.all([
+            SessionOwners.referenceVisibility(this.#db, ctx.workspaceId, ctx.sessionId, this.#executors()),
+            SessionCapabilities.resolveEffective(this.#db, ctx),
+        ]);
+        if (effective.scope === null) return ownerVisibility;
+        return (pathname: string) =>
+            ownerVisibility(pathname) &&
+            SessionCapabilities.isReferenceDocumentVisible(
+                effective.scope,
+                pathname,
+                scheme,
+            );
     }
 
     // Session control is FORK/WORK (grammar 0.74.55), not COPY — its body

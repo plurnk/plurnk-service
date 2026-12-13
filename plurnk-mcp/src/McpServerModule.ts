@@ -25,6 +25,8 @@ import {
 import {
     admitRequest,
     applyCorsHeaders,
+    evaluateMcpBearerCapabilities,
+    insufficientMcpScopeRefusal,
     isInitializePayload,
     isRecognizedMcpPost,
     mcpHttpProblem,
@@ -305,6 +307,9 @@ export default class McpServerModule implements DaemonModule<never> {
             writeHttpProblem(res, admission.problem, { "www-authenticate": admission.challenge });
             return;
         }
+        const capabilities = evaluateMcpBearerCapabilities(this.#seam.credentials, admission.scopes);
+        const buildInsufficientScope = (requiredScopes: readonly string[], detail?: string) =>
+            insufficientMcpScopeRefusal(this.#seam.credentials, req, requiredScopes, detail);
 
         const hostHeader = typeof req.headers.host === "string" && req.headers.host.trim().length > 0
             ? req.headers.host.trim()
@@ -354,12 +359,20 @@ export default class McpServerModule implements DaemonModule<never> {
                     this.#seam,
                     parsedRoute.workspaceSegment,
                     parsedRoute.sessionSegment,
-                    false,
+                    {
+                        allowAutoCreate: false,
+                        capabilities,
+                        buildInsufficientScope,
+                    },
                 );
             } catch (cause) {
                 const problem = Problems.fromError(cause);
                 if (problem !== null) {
-                    writeHttpProblem(res, problem);
+                    const challenge: Readonly<Record<string, string>> | undefined =
+                        isRecord(cause) && typeof cause.challenge === "string"
+                            ? { "www-authenticate": cause.challenge }
+                            : undefined;
+                    writeHttpProblem(res, problem, challenge);
                     return;
                 }
                 throw cause;
@@ -382,6 +395,7 @@ export default class McpServerModule implements DaemonModule<never> {
                 ...(admission.handle !== undefined ? { handle: admission.handle } : {}),
                 ...(admission.name !== undefined ? { name: admission.name } : {}),
                 ...(admission.canDelegateActor === true ? { canDelegateActor: true } : {}),
+                ...(target.capabilityScope !== undefined ? { capabilityScope: target.capabilityScope } : {}),
                 dispatch: (webRequest) => legacySession.transport.handleRequest(webRequest),
             });
             return;
@@ -406,12 +420,20 @@ export default class McpServerModule implements DaemonModule<never> {
                 this.#seam,
                 parsedRoute.workspaceSegment,
                 parsedRoute.sessionSegment,
-                allowAutoCreate,
+                {
+                    allowAutoCreate,
+                    capabilities,
+                    buildInsufficientScope,
+                },
             );
         } catch (cause) {
             const problem = Problems.fromError(cause);
             if (problem !== null) {
-                writeHttpProblem(res, problem);
+                const challenge: Readonly<Record<string, string>> | undefined =
+                    isRecord(cause) && typeof cause.challenge === "string"
+                        ? { "www-authenticate": cause.challenge }
+                        : undefined;
+                writeHttpProblem(res, problem, challenge);
                 return;
             }
             throw cause;
@@ -431,6 +453,7 @@ export default class McpServerModule implements DaemonModule<never> {
             ...(admission.handle !== undefined ? { handle: admission.handle } : {}),
             ...(admission.name !== undefined ? { name: admission.name } : {}),
             ...(admission.canDelegateActor === true ? { canDelegateActor: true } : {}),
+            ...(target.capabilityScope !== undefined ? { capabilityScope: target.capabilityScope } : {}),
             dispatch: async (webRequest) => {
                 const legacy = await runtime.module.isLegacyRequest(webRequest, hasParsedBody ? parsedBody : undefined);
                 if (!legacy) {
@@ -465,6 +488,7 @@ export default class McpServerModule implements DaemonModule<never> {
                         ...(admission.handle !== undefined ? { handle: admission.handle } : {}),
                         ...(admission.name !== undefined ? { name: admission.name } : {}),
                         ...(admission.canDelegateActor === true ? { canDelegateActor: true } : {}),
+                        ...(target.capabilityScope !== undefined ? { capabilityScope: target.capabilityScope } : {}),
                     };
                     return this.#serveLegacyInitialize(runtime, webRequest, parsedBody, claims, target);
                 }
@@ -616,6 +640,11 @@ export default class McpServerModule implements DaemonModule<never> {
             ...(reqCtx?.handle !== undefined ? { handle: reqCtx.handle } : {}),
             ...(reqCtx?.name !== undefined ? { name: reqCtx.name } : {}),
             ...(reqCtx?.canDelegateActor === true ? { canDelegateActor: true } : {}),
+            ...(reqCtx?.capabilityScope !== undefined
+                ? { capabilityScope: reqCtx.capabilityScope }
+                : target.capabilityScope !== undefined
+                  ? { capabilityScope: target.capabilityScope }
+                  : {}),
         };
         const mcpPkg: unknown = createRequire(import.meta.url)("../package.json");
         const version =
@@ -633,7 +662,16 @@ export default class McpServerModule implements DaemonModule<never> {
         );
         await this.#syncTools(runtime, server, target, fallbackClaims, legacySession?.registeredTools);
         runtime.catalogSkills.attachServerSkills({ seam: this.#seam, server, target });
-        runtime.module.registerMcpResources({ server, seam: this.#seam, target, era, legacySession });
+        runtime.module.registerMcpResources({
+            server,
+            seam: this.#seam,
+            target,
+            era,
+            legacySession,
+            ...(fallbackClaims.capabilityScope !== undefined
+                ? { capabilityScope: fallbackClaims.capabilityScope }
+                : {}),
+        });
         return server;
     }
 }

@@ -199,6 +199,11 @@ const CORE_OPERATION_SPECS: readonly CoreOperationToolSpec[] = [
                 persona: { type: "string", minLength: 1, description: "Optional workspace persona name bound to the newly created child session." },
                 model: { type: "string", minLength: 1, description: "Optional model alias or provider/model selector for the newly created child session." },
                 effort: { type: "string", enum: [...EFFORTS], description: "Optional reasoning effort for the newly created child session." },
+                scopes: {
+                    type: "array",
+                    items: { type: "string", minLength: 1 },
+                    description: "Optional capability scope ceiling for the newly created child session (subset of this session's scopes, e.g. [\"files:read\", \"mcp:exampleServer:exampleTool\"]; [] grants zero external I/O).",
+                },
             },
             examples: [
                 { target: "session://exampleSessionName", text: "Describe the child's complete task in the prompt." },
@@ -222,6 +227,11 @@ const CORE_OPERATION_SPECS: readonly CoreOperationToolSpec[] = [
                 persona: { type: "string", minLength: 1, description: "Optional workspace persona name overriding the inherited persona on the forked session." },
                 model: { type: "string", minLength: 1, description: "Optional model alias or provider/model selector overriding the inherited model." },
                 effort: { type: "string", enum: [...EFFORTS], description: "Optional reasoning effort overriding the inherited effort." },
+                scopes: {
+                    type: "array",
+                    items: { type: "string", minLength: 1 },
+                    description: "Optional capability scope ceiling for the forked child session (subset of this session's and the donor's scopes, e.g. [\"files:read\", \"mcp:exampleServer:exampleTool\"]; [] grants zero external I/O).",
+                },
             },
             examples: [
                 { target: "session://branchSession", text: "Explore the alternative approach from our current state." },

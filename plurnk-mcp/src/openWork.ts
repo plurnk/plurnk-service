@@ -48,6 +48,11 @@ export interface SyntheticEnvContext {
     readonly stateDir?: string;
 }
 
+export interface McpCallerContext {
+    readonly meta?: Readonly<Record<string, unknown>>;
+    readonly workloadSubject?: string;
+}
+
 export const withSyntheticEnv = (
     baseEnv: NodeJS.ProcessEnv,
     context: SyntheticEnvContext,
@@ -326,26 +331,46 @@ export class OpenWorkCoordinator {
         this.#pending.clear();
     }
 
-    async resolveCallerMeta(
+    async resolveCallerContext(
         workspaceId: number,
         sessionId: number,
         fallbackWorkspaceName?: string,
-    ): Promise<Readonly<Record<string, unknown>> | undefined> {
-        if (workspaceId <= 0 || sessionId <= 0) return undefined;
+    ): Promise<McpCallerContext> {
+        if (workspaceId <= 0 || sessionId <= 0) return {};
         const seam = this.#seam;
         if (seam === null) {
-            return fallbackWorkspaceName === undefined ? undefined : { plurnkWorkspace: fallbackWorkspaceName };
+            return fallbackWorkspaceName === undefined
+                ? {}
+                : { meta: { plurnkWorkspace: fallbackWorkspaceName } };
         }
         const [workspaces, session] = await Promise.all([
             seam.listWorkspaces(),
             seam.readSession({ workspaceId, identity: { id: sessionId } }).catch(() => null),
         ]);
         const workspaceName = workspaces.find((ws) => ws.id === workspaceId)?.name ?? fallbackWorkspaceName;
-        if (workspaceName === undefined && session === null) return undefined;
+        const meta =
+            workspaceName === undefined && session === null
+                ? undefined
+                : {
+                      ...(workspaceName === undefined ? {} : { plurnkWorkspace: workspaceName }),
+                      ...(session === null ? {} : { plurnkSession: session.name }),
+                  };
+        const workloadSubject =
+            session !== null && typeof session.workloadSubject === "string" && session.workloadSubject.length > 0
+                ? session.workloadSubject
+                : undefined;
         return {
-            ...(workspaceName === undefined ? {} : { plurnkWorkspace: workspaceName }),
-            ...(session === null ? {} : { plurnkSession: session.name }),
+            ...(meta === undefined ? {} : { meta }),
+            ...(workloadSubject === undefined ? {} : { workloadSubject }),
         };
+    }
+
+    async resolveCallerMeta(
+        workspaceId: number,
+        sessionId: number,
+        fallbackWorkspaceName?: string,
+    ): Promise<Readonly<Record<string, unknown>> | undefined> {
+        return (await this.resolveCallerContext(workspaceId, sessionId, fallbackWorkspaceName)).meta;
     }
 
     async ensureWorkspace(name: string): Promise<{ readonly id: number; readonly name: string }> {

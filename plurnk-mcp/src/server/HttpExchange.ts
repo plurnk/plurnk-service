@@ -7,12 +7,18 @@ import {
     Problems,
     admitBearerRequest,
     buildCorsHeaders,
+    createInsufficientScopeRefusal,
+    evaluatePrincipalCapabilities,
+    hasAnySessionAccess,
     isRecord,
     parseScopedRoute,
     type BearerAdmission,
     type CredentialAuthority,
+    type InsufficientScopeRefusal,
+    type PrincipalCapabilities,
     type ProblemDetails,
     type ScopedRouteParseResult,
+    type SessionCapabilityScope,
 } from "@plurnk/plurnk-contracts";
 import type { McpRequestContext, McpRouteTarget } from "./EventBus.ts";
 
@@ -128,15 +134,49 @@ export const writeJsonRpcHttpError = (
     res.end(body);
 };
 
-export const admitRequest = (
+export const evaluateMcpBearerCapabilities = (
+    credentials: CredentialAuthority,
+    scopes: readonly string[] | undefined,
+): PrincipalCapabilities | null => {
+    const face = credentials.face();
+    if (face === null) return null;
+    const evaluated = evaluatePrincipalCapabilities(scopes, {
+        scopesSupported: face.scopesSupported,
+    });
+    return evaluated.ok ? evaluated.capabilities : null;
+};
+
+export const insufficientMcpScopeRefusal = (
     credentials: CredentialAuthority,
     req: IncomingMessage,
-): Promise<BearerAdmission> =>
-    admitBearerRequest(credentials, req, {
+    requiredScopes: readonly string[],
+    detail?: string,
+): InsufficientScopeRefusal =>
+    createInsufficientScopeRefusal({
         domain: "mcp:http",
         codePrefix: "mcp/http",
-        requiredScopes: ["acp"],
+        resourceOrigin: credentials.face()?.issuer(req),
+        requiredScopes,
+        ...(detail === undefined ? {} : { detail }),
     });
+
+export const admitRequest = async (
+    credentials: CredentialAuthority,
+    req: IncomingMessage,
+): Promise<BearerAdmission> => {
+    const admission = await admitBearerRequest(credentials, req, {
+        domain: "mcp:http",
+        codePrefix: "mcp/http",
+    });
+    if (!admission.ok) {
+        return admission;
+    }
+    const capabilities = evaluateMcpBearerCapabilities(credentials, admission.scopes);
+    if (capabilities !== null && !hasAnySessionAccess(capabilities)) {
+        return insufficientMcpScopeRefusal(credentials, req, ["acp"]);
+    }
+    return admission;
+};
 
 export const parseRouteSegments = (pathname: string): ScopedRouteParseResult =>
     parseScopedRoute(pathname, {
@@ -221,6 +261,7 @@ export const serveHttpExchange = async (args: {
     readonly handle?: string;
     readonly name?: string;
     readonly canDelegateActor?: boolean;
+    readonly capabilityScope?: SessionCapabilityScope;
     readonly dispatch: (webRequest: Request) => Promise<Response>;
 }): Promise<void> => {
     const {
@@ -236,6 +277,7 @@ export const serveHttpExchange = async (args: {
         handle,
         name,
         canDelegateActor,
+        capabilityScope,
         dispatch,
     } = args;
     const controller = new AbortController();
@@ -283,6 +325,7 @@ export const serveHttpExchange = async (args: {
                 ...(handle !== undefined ? { handle } : {}),
                 ...(name !== undefined ? { name } : {}),
                 ...(canDelegateActor === true ? { canDelegateActor: true } : {}),
+                ...(capabilityScope !== undefined ? { capabilityScope } : {}),
             },
             () => dispatch(webRequest),
         );

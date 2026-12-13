@@ -41,8 +41,8 @@ const RESERVED_ACTOR_NAMES: ReadonlySet<string> = new Set([
 const EXTERIOR_ACTOR_SCHEMES: ReadonlySet<string> = new Set(["acp", "mcp"]);
 const ALLOWED_ACTOR_OBJECT_KEYS: ReadonlySet<string> = new Set(["id", "handle", "name"]);
 
-// Bare exterior actor identifiers forbid whitespace, ASCII control chars, and URI structural delimiters.
-const isValidActorId = (value: string): boolean => {
+// Bare exterior actor handles (used in `message://<session>/<handle>_<seq>`) forbid `/`, whitespace, ASCII control chars, and URI structural delimiters.
+const isValidActorHandle = (value: string): boolean => {
     if (value.length === 0 || value.length > 256) return false;
     if (value === "_plurnk" || value === "." || value === "..") return false;
     if (!value.isWellFormed()) return false;
@@ -51,6 +51,28 @@ const isValidActorId = (value: string): boolean => {
         if (code <= 0x20 || code === 0x7f) return false;
     }
     return !/[/?#\\]/u.test(value);
+};
+
+// Durable exterior actor identifiers admit hierarchical `/` segments (such as WAG `agent/<id>` subjects)
+// while forbidding scheme markers (`://`), empty or dot segments, whitespace, ASCII control chars, and `[?#\\]`.
+const isValidActorId = (value: string): boolean => {
+    if (value.length === 0 || value.length > 256) return false;
+    if (value === "_plurnk" || value === "." || value === "..") return false;
+    if (!value.isWellFormed() || value.includes("://")) return false;
+    for (let i = 0; i < value.length; i += 1) {
+        const code = value.charCodeAt(i);
+        if (code <= 0x20 || code === 0x7f) return false;
+    }
+    if (/[?#\\]/u.test(value)) return false;
+    if (!value.includes("/")) return true;
+    const segments = value.split("/");
+    return segments.every(
+        (segment) =>
+            segment.length > 0 &&
+            segment !== "." &&
+            segment !== ".." &&
+            segment !== "_plurnk",
+    );
 };
 
 const isValidDisplayName = (value: string): boolean => {
@@ -116,7 +138,7 @@ export const sanitizeActorHandle = (
         !bounded.isWellFormed() ||
         UNNAMED_EXTERIOR_ACTORS.has(bounded) ||
         RESERVED_ACTOR_NAMES.has(bounded) ||
-        !isValidActorId(bounded)
+        !isValidActorHandle(bounded)
     ) {
         return undefined;
     }
@@ -190,9 +212,13 @@ export const parseExteriorActor = (
     if (typeof raw === "string") {
         const parsed = parseActorIdAndScheme(raw, defaultScheme);
         if (parsed === null) return null;
+        const handle = isValidActorHandle(parsed.id)
+            ? parsed.id
+            : sanitizeActorHandle(parsed.id);
+        if (handle === undefined) return null;
         return {
             id: parsed.id,
-            handle: parsed.id,
+            handle,
             scheme: parsed.scheme,
             uri: `${parsed.scheme}://${encodeURIComponent(parsed.id)}`,
         };
@@ -211,7 +237,7 @@ export const parseExteriorActor = (
     if (obj.handle !== undefined && obj.handle !== null) {
         if (typeof obj.handle !== "string") return null;
         const trimmedHandle = obj.handle.trim();
-        if (!isValidActorId(trimmedHandle) || isDefaultExteriorActor(trimmedHandle)) return null;
+        if (!isValidActorHandle(trimmedHandle) || isDefaultExteriorActor(trimmedHandle)) return null;
         explicitHandle = trimmedHandle;
     }
 
@@ -226,7 +252,8 @@ export const parseExteriorActor = (
     const handle =
         explicitHandle ??
         (explicitName !== undefined ? sanitizeActorHandle(explicitName, { lowercase: true }) : undefined) ??
-        parsed.id;
+        (isValidActorHandle(parsed.id) ? parsed.id : sanitizeActorHandle(parsed.id));
+    if (handle === undefined) return null;
 
     return {
         id: parsed.id,
@@ -373,8 +400,9 @@ export const normalizeExteriorActorProfiles = (raw: unknown): ExteriorActorProfi
     for (const item of raw) {
         if (!isPlainRecord(item)) continue;
         const id = typeof item.id === "string" ? item.id.trim() : "";
-        const handle = typeof item.handle === "string" ? item.handle.trim() : "";
-        if (id.length === 0 || handle.length === 0 || isDefaultExteriorActor(id) || id === "_plurnk") continue;
+        const rawHandle = typeof item.handle === "string" ? item.handle.trim() : "";
+        const handle = isValidActorHandle(rawHandle) ? rawHandle : (sanitizeActorHandle(rawHandle) ?? "");
+        if (id.length === 0 || !isValidActorId(id) || handle.length === 0 || isDefaultExteriorActor(id) || id === "_plurnk") continue;
         if (seen.has(id)) continue;
         seen.add(id);
         const name = typeof item.name === "string" ? item.name.trim() : "";

@@ -8,9 +8,9 @@ import {
     type RegisteredTool,
     type jsonSchemaValidator,
 } from "@modelcontextprotocol/server";
-import { Validator, isRecord, type JsonSchema } from "@plurnk/plurnk-contracts";
+import { Validator, isRecord, type JsonSchema, type SessionCapabilityScope } from "@plurnk/plurnk-contracts";
 import type { ApplicationPort } from "@plurnk/plurnk-contracts/port";
-import type { McpCallerClaims, McpRouteTarget } from "./EventBus.ts";
+import { isPlurnkToolPermitted, type McpCallerClaims, type McpRouteTarget } from "./EventBus.ts";
 
 export interface CompiledCatalogToolEntry {
     readonly name: string;
@@ -78,7 +78,14 @@ export class CatalogToolCache {
         seam: ApplicationPort,
         workspaceId: number,
         sessionId: number,
+        capabilityScope?: SessionCapabilityScope,
     ): Promise<readonly CompiledCatalogToolEntry[]> {
+        const filterPermitted = (
+            tools: readonly CompiledCatalogToolEntry[],
+        ): readonly CompiledCatalogToolEntry[] =>
+            capabilityScope === undefined || capabilityScope === null || capabilityScope.includes("acp")
+                ? tools
+                : tools.filter((tool) => isPlurnkToolPermitted(tool.name, capabilityScope));
         const cacheKey = `${workspaceId}:${sessionId}`;
         const catalogRead = await seam.readEntry({
             workspaceId,
@@ -98,7 +105,7 @@ export class CatalogToolCache {
         if (cached !== undefined && cached.rawContent === rawContent) {
             this.#cache.delete(cacheKey);
             this.#cache.set(cacheKey, cached);
-            return cached.tools;
+            return filterPermitted(cached.tools);
         }
         try {
             const parsed: unknown = JSON.parse(rawContent);
@@ -152,7 +159,7 @@ export class CatalogToolCache {
                 const oldest = this.#cache.keys().next().value;
                 if (oldest !== undefined) this.#cache.delete(oldest);
             }
-            return out;
+            return filterPermitted(out);
         } catch {
             this.#cache.delete(cacheKey);
             return [];
@@ -168,7 +175,8 @@ export class CatalogToolCache {
         readonly registry?: Map<string, RegisteredTool>;
     }): Promise<void> {
         const { seam, server, target, fallbackClaims, invokeTool, registry } = args;
-        const tools = await this.read(seam, target.workspaceId, target.sessionId);
+        const effectiveScope = fallbackClaims.capabilityScope ?? target.capabilityScope;
+        const tools = await this.read(seam, target.workspaceId, target.sessionId, effectiveScope);
         if (registry !== undefined) {
             const nextNames = new Set(tools.map((tool) => tool.name));
             for (const [name, handle] of [...registry.entries()]) {

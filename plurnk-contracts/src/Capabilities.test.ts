@@ -3,23 +3,54 @@ import test from "node:test";
 import {
     NEUTRAL_IDENTITY_SCOPES,
     configuredCapabilityScopes,
+    deriveWorkspaceSessionCapabilityScope,
     effectiveWorkspaceFileAccess,
     evaluatePrincipalCapabilities,
+    hasAnySessionAccess,
     hasConfiguredCapabilityScopes,
+    hasWorkspaceSessionAccess,
+    intersectSessionCapabilityScopes,
     isCapabilityNamespaceScope,
     isMalformedCapabilityScope,
+    isSessionCapabilitySubset,
+    isWorkspaceFullAuthority,
     globalFilesAccessCeiling,
     hasAnyWorkspaceFileGrant,
     isAllowedFilesOnlyAcpAction,
     listGrantedWorkspaceFileCapabilities,
+    normalizeSessionCapabilityScope,
     parseCapabilityScope,
+    parseStoredSessionCapabilityScope,
     requiredWorkspaceCapabilityForFileAction,
     satisfiesAnyCapabilityScope,
     satisfiesCapabilityScope,
+    serializeSessionCapabilityScope,
+    sessionAllowsAnyMcpToolOnServer,
+    sessionAllowsFiles,
+    sessionAllowsHostExec,
+    sessionAllowsMcpServer,
+    sessionAllowsMcpTool,
+    sessionAllowsNet,
 } from "./Capabilities.ts";
 
 test("{§credential-authority} {§http-admission} parseCapabilityScope classifies valid capability, neutral identity, and malformed namespace scopes", () => {
     assert.deepEqual(parseCapabilityScope("acp"), { kind: "acp", raw: "acp" });
+    assert.deepEqual(parseCapabilityScope("acp:1"), { kind: "acp-workspace", raw: "acp:1", workspaceId: 1 });
+    assert.deepEqual(parseCapabilityScope("session"), { kind: "session-all", raw: "session" });
+    assert.deepEqual(parseCapabilityScope("session:7"), { kind: "session-workspace", raw: "session:7", workspaceId: 7 });
+    assert.deepEqual(parseCapabilityScope("exec"), { kind: "exec-all", raw: "exec" });
+    assert.deepEqual(parseCapabilityScope("exec:sh"), { kind: "exec-runtime", raw: "exec:sh", runtime: "sh" });
+    assert.deepEqual(parseCapabilityScope("exec:python3"), { kind: "exec-runtime", raw: "exec:python3", runtime: "python3" });
+    assert.deepEqual(parseCapabilityScope("mcp"), { kind: "mcp-all", raw: "mcp" });
+    assert.deepEqual(parseCapabilityScope("mcp:github"), { kind: "mcp-server", raw: "mcp:github", server: "github" });
+    assert.deepEqual(parseCapabilityScope("mcp:github:issues/list"), {
+        kind: "mcp-tool",
+        raw: "mcp:github:issues/list",
+        server: "github",
+        tool: "issues/list",
+    });
+    assert.deepEqual(parseCapabilityScope("net"), { kind: "net", raw: "net", access: "write" });
+    assert.deepEqual(parseCapabilityScope("net:read"), { kind: "net", raw: "net:read", access: "read" });
     assert.deepEqual(parseCapabilityScope("files:read"), { kind: "files-all", raw: "files:read", access: "read" });
     assert.deepEqual(parseCapabilityScope("files:write"), { kind: "files-all", raw: "files:write", access: "write" });
     assert.deepEqual(parseCapabilityScope("files:read:12"), {
@@ -43,8 +74,23 @@ test("{§credential-authority} {§http-admission} parseCapabilityScope classifie
 
     const malformed = [
         "acp:read",
-        "acp:1",
+        "acp:0",
+        "acp:1:extra",
         "acp ",
+        "session:0",
+        "session:read",
+        "session:1:extra",
+        "exec:",
+        "exec:bash",
+        "exec:sh:extra",
+        "mcp:",
+        "mcp:plurnk",
+        "mcp:BadUpper",
+        "mcp:github:",
+        "mcp:github:a:b",
+        "net:",
+        "net:admin",
+        "net:read:1",
         "files",
         "files:",
         "files:admin",
@@ -216,7 +262,7 @@ test("{§credential-authority} {§workspace-files} allowlist, global ceiling, an
     }
 
     // Uppercase namespace typos and whitespace-embedded capability tokens refuse as malformed rather than widening (#1719)
-    for (const bad of ["ACP", "FILES:read", "FILES:read:12", "openid files:read:1", "foo acp:bad", "files:read:9007199254740992"]) {
+    for (const bad of ["ACP", "FILES:read", "FILES:read:12", "EXEC:sh", "MCP:github", "NET:read", "SESSION:1", "openid files:read:1", "foo acp:bad", "files:read:9007199254740992"]) {
         assert.equal(parseCapabilityScope(bad).kind, "malformed", bad);
         const ev = evaluatePrincipalCapabilities([bad], {});
         assert.equal(ev.ok, false, bad);
@@ -224,4 +270,96 @@ test("{§credential-authority} {§workspace-files} allowlist, global ceiling, an
             assert.equal(ev.reason, "malformed-capability-scope", bad);
         }
     }
+});
+
+test("{§session-capability-scope} {§credential-authority} session capability semilattice normalizes, meets, orders, and projects inbound workspace ceilings (#1726)", () => {
+    assert.deepEqual(normalizeSessionCapabilityScope(null), { ok: true, scope: null });
+    assert.deepEqual(normalizeSessionCapabilityScope(undefined), { ok: true, scope: null });
+    assert.deepEqual(normalizeSessionCapabilityScope(["acp", "files:read"]), { ok: true, scope: null });
+    assert.deepEqual(normalizeSessionCapabilityScope([]), { ok: true, scope: [] });
+    assert.deepEqual(normalizeSessionCapabilityScope(["session"]), { ok: true, scope: [] });
+    assert.deepEqual(
+        normalizeSessionCapabilityScope([
+            "files:read",
+            "files:write",
+            "exec:python3",
+            "exec",
+            "mcp:github:list_issues",
+            "mcp:github",
+            "mcp:linear:create_issue",
+            "net:read",
+        ]),
+        {
+            ok: true,
+            scope: ["exec", "files:write", "mcp:github", "mcp:linear:create_issue", "net:read"],
+        },
+    );
+    assert.deepEqual(normalizeSessionCapabilityScope(["files:read:1", "openid"]), {
+        ok: false,
+        malformedScopes: ["files:read:1", "openid"],
+    });
+
+    // Storage round-trip
+    assert.equal(serializeSessionCapabilityScope(null), null);
+    assert.equal(parseStoredSessionCapabilityScope(null), null);
+    const serialized = serializeSessionCapabilityScope(["mcp:github:list_issues", "files:read"]);
+    assert.equal(serialized, '["files:read","mcp:github:list_issues"]');
+    assert.deepEqual(parseStoredSessionCapabilityScope(serialized), ["files:read", "mcp:github:list_issues"]);
+
+    // Semilattice meet (a ⊓ b) & subset order (child ⊆ parent)
+    const top = null;
+    const parent = ["exec:python3", "exec:sh", "files:write", "mcp:github", "mcp:linear:list", "net"];
+    const child = ["exec:python3", "files:read", "mcp:github:issues", "net:read"];
+    const hermetic: readonly string[] = [];
+
+    assert.equal(isSessionCapabilitySubset(parent, top), true);
+    assert.equal(isSessionCapabilitySubset(top, parent), false);
+    assert.equal(isSessionCapabilitySubset(child, parent), true);
+    assert.equal(isSessionCapabilitySubset(parent, child), false);
+    assert.equal(isSessionCapabilitySubset(hermetic, child), true);
+    assert.equal(isSessionCapabilitySubset(["exec:js"], parent), false);
+    assert.equal(isSessionCapabilitySubset(["mcp:linear:delete"], parent), false);
+
+    assert.deepEqual(
+        intersectSessionCapabilityScopes(
+            ["exec", "files:write", "mcp:github", "net"],
+            ["exec:python3", "files:read", "mcp:github:list_issues", "mcp:stripe", "net:read"],
+        ),
+        ["exec:python3", "files:read", "mcp:github:list_issues", "net:read"],
+    );
+
+    // Enforcement predicates on `child`
+    assert.equal(sessionAllowsFiles(child, "read"), true);
+    assert.equal(sessionAllowsFiles(child, "write"), false);
+    assert.equal(sessionAllowsHostExec(child, "python3"), true);
+    assert.equal(sessionAllowsHostExec(child, "sh"), false);
+    assert.equal(sessionAllowsMcpServer(child, "github"), false);
+    assert.equal(sessionAllowsAnyMcpToolOnServer(child, "github"), true);
+    assert.equal(sessionAllowsAnyMcpToolOnServer(child, "stripe"), false);
+    assert.equal(sessionAllowsMcpTool(child, "github", "issues"), true);
+    assert.equal(sessionAllowsMcpTool(child, "github", "secrets"), false);
+    assert.equal(sessionAllowsNet(child, "read"), true);
+    assert.equal(sessionAllowsNet(child, "write"), false);
+
+    // Inbound principal -> workspace session ceiling projection
+    const passiveRo = evaluatePrincipalCapabilities(["files:read:1"]);
+    const wagAttenuated = evaluatePrincipalCapabilities(["session:1", "files:read:1", "mcp:github:list_issues", "net:read"]);
+    const wsAdmin = evaluatePrincipalCapabilities(["acp:1"]);
+    assert.ok(passiveRo.ok && wagAttenuated.ok && wsAdmin.ok);
+    assert.equal(hasAnySessionAccess(passiveRo.capabilities), false);
+    assert.deepEqual(deriveWorkspaceSessionCapabilityScope(passiveRo.capabilities, 1), { allowed: false });
+
+    assert.equal(hasAnySessionAccess(wagAttenuated.capabilities), true);
+    assert.equal(hasWorkspaceSessionAccess(wagAttenuated.capabilities, 1), true);
+    assert.equal(hasWorkspaceSessionAccess(wagAttenuated.capabilities, 2), false);
+    assert.deepEqual(deriveWorkspaceSessionCapabilityScope(wagAttenuated.capabilities, 1), {
+        allowed: true,
+        scope: ["files:read", "mcp:github:list_issues", "net:read"],
+    });
+    assert.deepEqual(deriveWorkspaceSessionCapabilityScope(wagAttenuated.capabilities, 2), { allowed: false });
+
+    assert.equal(isWorkspaceFullAuthority(wsAdmin.capabilities, 1), true);
+    assert.equal(isWorkspaceFullAuthority(wsAdmin.capabilities, 2), false);
+    assert.deepEqual(deriveWorkspaceSessionCapabilityScope(wsAdmin.capabilities, 1), { allowed: true, scope: null });
+    assert.deepEqual(deriveWorkspaceSessionCapabilityScope(wsAdmin.capabilities, 2), { allowed: false });
 });

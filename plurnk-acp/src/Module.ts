@@ -15,8 +15,11 @@ import { methods, type SessionUpdate } from "@agentclientprotocol/sdk/experiment
 import {
     Problems,
     createInsufficientScopeRefusal,
+    deriveWorkspaceSessionCapabilityScope,
     evaluatePrincipalCapabilities,
+    hasWorkspaceSessionAccess,
     isRecord,
+    isSessionCapabilitySubset,
     resolvePublicOrigin,
     satisfiesCapabilityScope,
     type ProblemDetails,
@@ -380,23 +383,40 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
         const fullAuthority = evaluated.ok && (evaluated.capabilities.acp || evaluated.capabilities.fullAuthority);
 
         if (isEntryRead && entryMatch !== null) {
+            const targetWorkspaceId = Number(entryMatch[1]);
+            const targetSessionId = Number(entryMatch[2]);
             if (!fullAuthority) {
-                const refusal = createInsufficientScopeRefusal({
-                    domain: "acp:http",
-                    codePrefix: "acp/http",
-                    resourceOrigin: this.#httpOrigin(req),
-                    requiredScopes: ["acp"],
-                });
-                res.setHeader("www-authenticate", refusal.challenge);
-                writeHttpProblem(res, refusal.problem);
-                return;
+                const derived = evaluated.ok
+                    ? deriveWorkspaceSessionCapabilityScope(evaluated.capabilities, targetWorkspaceId)
+                    : { allowed: false as const };
+                const targetSession = derived.allowed
+                    ? await this.#seam.readSession({
+                          workspaceId: targetWorkspaceId,
+                          identity: { id: targetSessionId },
+                      })
+                    : null;
+                if (
+                    !derived.allowed ||
+                    (targetSession !== null &&
+                        !isSessionCapabilitySubset(targetSession.capabilityScope ?? null, derived.scope))
+                ) {
+                    const refusal = createInsufficientScopeRefusal({
+                        domain: "acp:http",
+                        codePrefix: "acp/http",
+                        resourceOrigin: this.#httpOrigin(req),
+                        requiredScopes: [`acp:${targetWorkspaceId}`],
+                    });
+                    res.setHeader("www-authenticate", refusal.challenge);
+                    writeHttpProblem(res, refusal.problem);
+                    return;
+                }
             }
             this.#trackHttpRequest(res);
             await handleEntryRoute(
                 this.#seam,
                 res,
-                Number(entryMatch[1]),
-                Number(entryMatch[2]),
+                targetWorkspaceId,
+                targetSessionId,
                 url,
                 req.method === "HEAD" ? "HEAD" : "GET",
             );
@@ -420,15 +440,26 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                     );
                     return;
                 }
-                if (
-                    isFileUpload &&
-                    (!evaluated.ok || !satisfiesCapabilityScope(evaluated.capabilities, `files:write:${workspaceId}`))
-                ) {
+                const requiredFileScope = isFileUpload ? `files:write:${workspaceId}` : `files:read:${workspaceId}`;
+                if (!evaluated.ok || !satisfiesCapabilityScope(evaluated.capabilities, requiredFileScope)) {
+                    if (isFileDownload && (!evaluated.ok || !hasWorkspaceSessionAccess(evaluated.capabilities, workspaceId))) {
+                        writeHttpProblem(
+                            res,
+                            Problems.create(
+                                "core",
+                                "workspace-not-found",
+                                404,
+                                `Workspace ${workspaceId} does not exist.`,
+                                { code: "core/workspace-not-found" },
+                            ),
+                        );
+                        return;
+                    }
                     const refusal = createInsufficientScopeRefusal({
                         domain: "acp:http",
                         codePrefix: "acp/http",
                         resourceOrigin: this.#httpOrigin(req),
-                        requiredScopes: [`files:write:${workspaceId}`],
+                        requiredScopes: [requiredFileScope],
                     });
                     res.setHeader("www-authenticate", refusal.challenge);
                     writeHttpProblem(res, refusal.problem);
@@ -461,16 +492,33 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
 
         const messagesMatch = /^\/acp\/([1-9]\d*)\/([1-9]\d*)\/messages$/.exec(url.pathname);
         if (messagesMatch !== null && req.method === "GET") {
+            const targetWorkspaceId = Number(messagesMatch[1]);
+            const targetSessionId = Number(messagesMatch[2]);
             if (!fullAuthority) {
-                const refusal = createInsufficientScopeRefusal({
-                    domain: "acp:http",
-                    codePrefix: "acp/http",
-                    resourceOrigin: this.#httpOrigin(req),
-                    requiredScopes: ["acp"],
-                });
-                res.setHeader("www-authenticate", refusal.challenge);
-                writeHttpProblem(res, refusal.problem);
-                return;
+                const derived = evaluated.ok
+                    ? deriveWorkspaceSessionCapabilityScope(evaluated.capabilities, targetWorkspaceId)
+                    : { allowed: false as const };
+                const targetSession = derived.allowed
+                    ? await this.#seam.readSession({
+                          workspaceId: targetWorkspaceId,
+                          identity: { id: targetSessionId },
+                      })
+                    : null;
+                if (
+                    !derived.allowed ||
+                    (targetSession !== null &&
+                        !isSessionCapabilitySubset(targetSession.capabilityScope ?? null, derived.scope))
+                ) {
+                    const refusal = createInsufficientScopeRefusal({
+                        domain: "acp:http",
+                        codePrefix: "acp/http",
+                        resourceOrigin: this.#httpOrigin(req),
+                        requiredScopes: [`acp:${targetWorkspaceId}`],
+                    });
+                    res.setHeader("www-authenticate", refusal.challenge);
+                    writeHttpProblem(res, refusal.problem);
+                    return;
+                }
             }
             this.#trackHttpRequest(res);
             await handleMessagesRoute(
@@ -478,8 +526,8 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                 this.#opts,
                 this.#httpOrigin(req),
                 res,
-                Number(messagesMatch[1]),
-                Number(messagesMatch[2]),
+                targetWorkspaceId,
+                targetSessionId,
                 url,
             );
             return;
