@@ -115,6 +115,7 @@ import Rewind from "./Rewind.ts";
 import ConfigService, { type ConfigCascadeBridge } from "./ConfigService.ts";
 import ConfigurationDiagnostics from "./ConfigurationDiagnostics.ts";
 import Credentials from "./Credentials.ts";
+import WorkloadIdentity from "./WorkloadIdentity.ts";
 import { startDaemonLifecycle, stopDaemon } from "./DaemonLifecycle.ts";
 import { readDaemonUsageStatus } from "./ServiceUsage.ts";
 import DaemonModules from "./DaemonModules.ts";
@@ -249,6 +250,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
     readonly #http: HttpListener | null; // {§http-host}
     readonly serviceVersion = SERVICE_VERSION;
     readonly credentials: Credentials; // {§credential-authority} {§methods}
+    readonly workloadIdentity: WorkloadIdentity; // {§workload-identity}
     #discoveryCwd: string;
     #started = false; // {§module-lifecycle}
     readonly #modules: DaemonModules;
@@ -317,6 +319,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         this.#configuration = configuration;
         this.#reloadEnvironment = reloadEnvironment;
         this.credentials = new Credentials();
+        this.workloadIdentity = new WorkloadIdentity();
         this.#storage = new WorkspaceStorage(db, hostPaths);
         this.#storageAccounting = new StorageAccounting({
             db,
@@ -932,6 +935,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         workspaceId: number;
         actor: string;
         contextSessionId?: number;
+        capabilityScope?: readonly string[] | null;
         statements: PlurnkStatement[];
         onLoop?: (loop: { sessionId: number; loopId: number }) => void;
     }): Promise<Array<{ status: number; [key: string]: unknown }>> {
@@ -1349,6 +1353,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         fromSessionId?: number;
         cursorId?: string | null;
         name?: string;
+        capabilityScope?: readonly string[] | null;
     }): Promise<{ sessionId: number; sessionName: string | null; parentSessionId: number; sourceSessionId?: number }> {
         this.#syncEnvironment();
         return this.#places.forkSession(args);

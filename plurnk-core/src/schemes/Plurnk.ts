@@ -364,7 +364,7 @@ export default class Plurnk extends CoreSchemeAdapterBase {
             return this.#resolveSessionJson(pathname, core);
         }
         const path = EntryManifest.toPath("plurnk", "", pathname, null);
-        const visible = core.referenceVisibility !== undefined ? await core.referenceVisibility() : undefined;
+        const visible = core.referenceVisibility !== undefined ? await core.referenceVisibility("plurnk") : undefined;
         const stored = visible !== undefined && !visible(pathname)
             ? { status: 404, entry: null }
             : await EntryCrud.readEntry({ authority: "", pathname }, core, "plurnk");

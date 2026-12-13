@@ -473,7 +473,7 @@ export default class EntryOps {
         const path = EntryManifest.toPath(scheme, authority, pathname, projectRoot);
         const identity = EntryManifest.channelPath({ scheme, authority, pathname }, selectedChannel, manifest.defaultChannel, projectRoot);
         const visible = (scheme === "mcp" || scheme === "plurnk" || scheme === "workspace") && ctx.referenceVisibility !== undefined
-            ? await ctx.referenceVisibility()
+            ? await ctx.referenceVisibility(scheme)
             : undefined;
         const storedMeta = visible !== undefined && !visible(pathname)
             ? { status: 404, entryId: null, channels: {} }

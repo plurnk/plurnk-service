@@ -993,7 +993,10 @@ test("{§notifications} {§application-session-observation} {§methods-workspace
             lifecycle: "idle",
             // {§machine-processes} — unarchived.
             archivedAt: null,
+            capabilityScope: null,
+            workloadSubject: projectedContext.workloadSubject,
         });
+        assert.match(projectedContext.workloadSubject ?? "", /^agent\/[0-9a-f]{32}$/u);
         assert.equal(typeof projectedContext.createdAt, "string");
         // {§methods-workspace-create} — an omitted parent filter returns every lineage
         // position; the child is listed beside its root, not hidden behind it.
@@ -1022,7 +1025,10 @@ test("{§notifications} {§application-session-observation} {§methods-workspace
             kind: "fork",
             lifecycle: "idle",
             archivedAt: null,
+            capabilityScope: null,
+            workloadSubject: children[0]?.workloadSubject,
         });
+        assert.match(children[0]?.workloadSubject ?? "", /^agent\/[0-9a-f]{32}$/u);
 
         const terminated: Array<{ loopId: number }> = [];
         const packets: Array<{ sessionId: number; loopId: number; packetCount: number }> = [];

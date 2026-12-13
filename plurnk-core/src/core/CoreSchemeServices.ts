@@ -39,7 +39,7 @@ export interface CoreSchemeServices {
         ctx: PlurnkSchemeContext,
     ) => Promise<EntryAddressResolution | null>;
     readonly readExecSource: (statement: ReadStatement, ctx: PlurnkSchemeContext) => Promise<ExecSource>;
-    readonly referenceVisibility: (ctx: PlurnkSchemeContext) => Promise<(pathname: string) => boolean>;
+    readonly referenceVisibility: (ctx: PlurnkSchemeContext, scheme?: string) => Promise<(pathname: string) => boolean>;
     readonly requestInteraction: (
         request: ClientInteractionRequest,
         ids: { workspaceId: number; sessionId: number; loopId: number; turnId: number; entryId?: number },
@@ -131,7 +131,7 @@ export abstract class CoreSchemeAdapterBase implements CoreSchemeAdapter {
             defaultChannelFor: (scheme) => services.defaultChannelFor(scheme, ctx.workspaceId),
             settleDerivations: () => services.settleDerivations(this.coreContext(ctx)),
             pushNotice: (notice) => services.pushNotice(ctx.workspaceId, ctx.sessionId, ctx.loopId, notice),
-            referenceVisibility: () => services.referenceVisibility(this.coreContext(ctx)),
+            referenceVisibility: (scheme) => services.referenceVisibility(this.coreContext(ctx), scheme),
             requestInteraction: (request, signal = ctx.signal, entryId) => services.requestInteraction(request, {
                 workspaceId: ctx.workspaceId,
                 sessionId: ctx.sessionId,

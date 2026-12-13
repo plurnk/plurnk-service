@@ -929,3 +929,8 @@ WHEN NEW.status = 500
 BEGIN
     SELECT RAISE(ABORT, 'recovery settlement fixture');
 END;
+
+-- PREP: test_mutate_session_capability_scope
+UPDATE sessions
+SET capability_scope = $capability_scope
+WHERE id = $id;

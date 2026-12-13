@@ -12,7 +12,15 @@ import Results, { OperationFailureError, type SchemeResult } from "../core/resul
 import LoopLifecycle from "../core/LoopLifecycle.ts";
 import SessionName from "../core/SessionName.ts";
 import WorkspaceConfig from "../core/WorkspaceConfig.ts";
-import { lifecycleOfLoopStatus, selectSessionLoop, type ApplicationSessionKind, type ClientEnvelope, type LoopLifecycle as SessionLifecycle } from "@plurnk/plurnk-contracts";
+import {
+    lifecycleOfLoopStatus,
+    parseStoredSessionCapabilityScope,
+    selectSessionLoop,
+    type ApplicationSessionKind,
+    type ClientEnvelope,
+    type LoopLifecycle as SessionLifecycle,
+    type SessionCapabilityScope,
+} from "@plurnk/plurnk-contracts";
 
 const envelopeFailure = (
     owner: string,
@@ -47,6 +55,8 @@ export interface SessionRow {
     archivedAt: string | null;
     title?: string | null;
     persona?: string | null;
+    capabilityScope?: readonly string[] | null;
+    workloadSubject?: string;
     // {§application-session-observation}
     kind: ApplicationSessionKind;
     lifecycle: SessionLifecycle;
@@ -62,6 +72,8 @@ interface RawSessionQueryRow {
     archived_at: string | null;
     title?: string | null;
     persona?: string | null;
+    provider_identity?: string;
+    capability_scope?: string | null;
     kind: ApplicationSessionKind;
     loopObservations: string;
 }
@@ -74,20 +86,35 @@ export const sessionLifecycle = (loopObservations: string): SessionLifecycle => 
 
 export const projectSessionRow = <T extends RawSessionQueryRow>(
     row: T,
-): Omit<T, "created_at" | "archived_at" | "loopObservations" | "title" | "persona"> & {
+): Omit<T, "created_at" | "archived_at" | "loopObservations" | "title" | "persona" | "provider_identity" | "capability_scope"> & {
     createdAt: string;
     archivedAt: string | null;
     lifecycle: SessionLifecycle;
     title?: string;
     persona?: string;
+    capabilityScope: readonly string[] | null;
+    workloadSubject?: string;
 } => {
-    const { created_at: createdAt, archived_at: archivedAt, loopObservations, title, persona, ...rest } = row;
+    const {
+        created_at: createdAt,
+        archived_at: archivedAt,
+        loopObservations,
+        title,
+        persona,
+        provider_identity: providerIdentity,
+        capability_scope: rawCapabilityScope,
+        ...rest
+    } = row;
     return {
         ...rest,
         createdAt,
         archivedAt,
         ...(typeof title === "string" ? { title } : {}),
         ...(typeof persona === "string" ? { persona } : {}),
+        capabilityScope: parseStoredSessionCapabilityScope(rawCapabilityScope),
+        ...(typeof providerIdentity === "string" && providerIdentity.length > 0
+            ? { workloadSubject: `agent/${providerIdentity}` }
+            : {}),
         lifecycle: sessionLifecycle(loopObservations),
     };
 };
@@ -174,8 +201,23 @@ export default class Envelope {
     // ({§connection-lifecycle}). The module resolves and retains the binding.
     // {§methods-workspace-create}: a fresh session is a named, empty-log, model-origin session,
     // distinct from a history-copying fork.
-    static async createModelSession(db: Db, workspaceId: number, name?: string, parentSessionId?: number, owner?: string, persona?: string | null): Promise<{ id: number; name: string }> {
-        const options = { workspaceId, parentSessionId, owner, ...(persona === undefined ? {} : { persona }), origin: "model" as const };
+    static async createModelSession(
+        db: Db,
+        workspaceId: number,
+        name?: string,
+        parentSessionId?: number,
+        owner?: string,
+        persona?: string | null,
+        capabilityScope?: SessionCapabilityScope,
+    ): Promise<{ id: number; name: string }> {
+        const options = {
+            workspaceId,
+            parentSessionId,
+            owner,
+            ...(persona === undefined ? {} : { persona }),
+            ...(capabilityScope === undefined ? {} : { capabilityScope }),
+            origin: "model" as const,
+        };
         return name === undefined
             ? SessionName.claimAuto(db, options)
             : SessionName.claimNamed(db, name, options);

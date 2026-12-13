@@ -135,6 +135,7 @@ export default class ClientOperations {
         workspaceId: number;
         actor: string;
         contextSessionId?: number;
+        capabilityScope?: readonly string[] | null;
         statements: PlurnkStatement[];
         onLoop?: (loop: { sessionId: number; loopId: number }) => void;
     }): Promise<Array<{ status: number; [key: string]: unknown }>> {
@@ -146,11 +147,20 @@ export default class ClientOperations {
         if (contextSessionId !== undefined) await this.#assertModelSession(workspaceId, contextSessionId);
         const { statements } = args;
         if (statements.length === 0) return [];
-        return await this.#clientOperation({ workspaceId, actor, contextSessionId, onLoop: args.onLoop }, async (dispatch) => {
-            const results: Array<{ status: number; [key: string]: unknown }> = [];
-            for (const statement of statements) results.push(await dispatch(statement));
-            return results;
-        });
+        return await this.#clientOperation(
+            {
+                workspaceId,
+                actor,
+                contextSessionId,
+                ...(args.capabilityScope === undefined ? {} : { capabilityScope: args.capabilityScope }),
+                onLoop: args.onLoop,
+            },
+            async (dispatch) => {
+                const results: Array<{ status: number; [key: string]: unknown }> = [];
+                for (const statement of statements) results.push(await dispatch(statement));
+                return results;
+            },
+        );
     }
 
     // {§connection-lifecycle} One client operation: the runtime session's administrative loop with its own
@@ -160,11 +170,12 @@ export default class ClientOperations {
             workspaceId: number;
             actor: string;
             contextSessionId: number | undefined;
+            capabilityScope?: readonly string[] | null;
             onLoop?: (loop: { sessionId: number; loopId: number }) => void;
         },
         body: (dispatch: (statement: PlurnkStatement) => Promise<{ status: number; [key: string]: unknown }>) => Promise<T>,
     ): Promise<T> {
-        const { workspaceId, actor, contextSessionId } = operation;
+        const { workspaceId, actor, contextSessionId, capabilityScope } = operation;
         const sessionId = await RuntimeSession.ensure(this.#db, workspaceId);
         const releaseCapabilities = await this.#residency.acquire(workspaceId);
         try {
@@ -181,6 +192,7 @@ export default class ClientOperations {
                     return await this.#dispatchClientStatement({
                         workspaceId, sessionId, loopId, statement,
                         contextSessionId: contextSessionId ?? null,
+                        ...(capabilityScope === undefined ? {} : { capabilityScope }),
                     });
                 });
                 signal.throwIfAborted();
@@ -282,9 +294,14 @@ export default class ClientOperations {
     }
 
     async #dispatchClientStatement(args: {
-        workspaceId: number; sessionId: number; loopId: number; statement: PlurnkStatement; contextSessionId: number | null;
+        workspaceId: number;
+        sessionId: number;
+        loopId: number;
+        statement: PlurnkStatement;
+        contextSessionId: number | null;
+        capabilityScope?: readonly string[] | null;
     }): Promise<{ status: number; [key: string]: unknown }> {
-        const { workspaceId, sessionId, loopId, statement, contextSessionId } = args;
+        const { workspaceId, sessionId, loopId, statement, contextSessionId, capabilityScope } = args;
         return this.#workspaceGate.withTurn(workspaceId, sessionId, async () => {
             await this.#residency.reconcile(workspaceId);
             const { id: turnId } = await Turn.open(this.#db, {
@@ -296,7 +313,11 @@ export default class ClientOperations {
                 const entryIds: number[] = [];
                 const result = await this.#engine.dispatch({
                     statement, workspaceId, sessionId, loopId, turnId, sequence: 1,
-                    origin: "client", client: { contextSessionId },
+                    origin: "client",
+                    client: {
+                        contextSessionId,
+                        ...(capabilityScope === undefined ? {} : { capabilityScope }),
+                    },
                     onDispatch: (logEntryId: number) => { entryIds.push(logEntryId); } });
                 await Turn.complete(this.#db, turnId, result.status);
                 turnOpen = false;

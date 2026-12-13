@@ -265,11 +265,18 @@ export default class ToolResources {
         visible: (pathname: string) => boolean | Promise<boolean>,
     ): Promise<string | undefined> {
         if (aside === undefined || !pathname.endsWith(".md") || pathname.slice(1).includes("/")) return aside;
-        if (pathname === "/plurnk.md" && !(await visible("/plurnk/question.json"))) {
-            aside = aside.replace(
-                ", workspace configuration, and user questions.",
-                ", and workspace configuration.",
-            );
+        if (pathname === "/plurnk.md") {
+            const [hasQuestion, hasAdmin] = await Promise.all([
+                visible("/plurnk/question.json"),
+                visible("/plurnk/env.json"),
+            ]);
+            if (!hasQuestion && !hasAdmin) {
+                aside = aside.replace(", workspace configuration, and user questions.", ".");
+            } else if (!hasQuestion) {
+                aside = aside.replace(", workspace configuration, and user questions.", ", and workspace configuration.");
+            } else if (!hasAdmin) {
+                aside = aside.replace(", workspace configuration, and user questions.", ", and user questions.");
+            }
         }
         const match = /^(?:([\s\S]*) )?Tools: ([^\n]+)\.$/u.exec(aside);
         if (match === null) return aside;

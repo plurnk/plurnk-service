@@ -1,4 +1,4 @@
-import { SESSION_NAME } from "@plurnk/plurnk-contracts";
+import { SESSION_NAME, serializeSessionCapabilityScope, type SessionCapabilityScope } from "@plurnk/plurnk-contracts";
 import { randomBytes } from "node:crypto";
 import type { Db } from "./Db.ts";
 
@@ -15,6 +15,7 @@ interface AutoSessionOptions {
     owner?: string;
     forkSnapshot?: boolean;
     persona?: string | null;
+    capabilityScope?: SessionCapabilityScope;
 }
 
 export class SessionNameConflictError extends Error {
@@ -65,6 +66,10 @@ export default class SessionName {
             parentSessionId,
             forkSnapshot = false,
         } = options;
+        const hasCapabilityScope = options.capabilityScope !== undefined ? 1 : 0;
+        const serializedScope = options.capabilityScope !== undefined
+            ? serializeSessionCapabilityScope(options.capabilityScope)
+            : null;
         while (true) {
             const claimed = await db.session_name_claim.get<SessionNameClaim>({
                 workspace_id: workspaceId,
@@ -75,12 +80,18 @@ export default class SessionName {
                 owner: options.owner ?? "_plurnk",
                 fork_snapshot: forkSnapshot ? 1 : 0,
                 persona: options.persona ?? null,
+                has_capability_scope: hasCapabilityScope,
+                capability_scope: serializedScope,
             });
             if (claimed !== undefined) return claimed;
         }
     }
 
     static async claimNamed(db: Db, name: string, options: AutoSessionOptions): Promise<SessionNameClaim> {
+        const hasCapabilityScope = options.capabilityScope !== undefined ? 1 : 0;
+        const serializedScope = options.capabilityScope !== undefined
+            ? serializeSessionCapabilityScope(options.capabilityScope)
+            : null;
         const claimed = await db.session_name_claim.get<SessionNameClaim>({
             workspace_id: options.workspaceId,
             name: SessionName.assert(name),
@@ -90,6 +101,8 @@ export default class SessionName {
             owner: options.owner ?? "_plurnk",
             fork_snapshot: options.forkSnapshot ? 1 : 0,
             persona: options.persona ?? null,
+            has_capability_scope: hasCapabilityScope,
+            capability_scope: serializedScope,
         });
         if (claimed === undefined) throw new SessionNameConflictError(name);
         return claimed;

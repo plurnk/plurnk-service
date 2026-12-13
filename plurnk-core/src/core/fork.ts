@@ -2,7 +2,12 @@
 // The branch's claimed row is the fork: sessions_fork_copies_history copies the donor's
 // history inside that INSERT ({§machine-processes}, fork.sql).
 
-import { isRecord } from "@plurnk/plurnk-contracts";
+import {
+    intersectSessionCapabilityScopes,
+    isRecord,
+    parseStoredSessionCapabilityScope,
+    type SessionCapabilityScope,
+} from "@plurnk/plurnk-contracts";
 import type { Db } from "./Db.ts";
 import SessionName from "./SessionName.ts";
 
@@ -12,6 +17,7 @@ const BARE_COORDINATE_PATTERN = /^(?:log:\/\/\/)?([1-9]\d*)\/([1-9]\d*)\/([1-9]\
 export interface ForkOptions {
     readonly sourceSessionId?: number;
     readonly throughLogEntryId?: number | null;
+    readonly capabilityScope?: SessionCapabilityScope;
 }
 
 export class ForkCursorInvalidError extends Error {
@@ -32,14 +38,22 @@ export default class Fork {
         persona?: string | null,
         forkOptions?: ForkOptions,
     ): Promise<number> {
-        const parent = await db.session_get.get<{ workspace_id: number }>({ id: parentSessionId });
+        const parent = await db.session_capability_by_id.get<{ workspace_id: number; capability_scope: string | null }>({ id: parentSessionId });
         if (parent === undefined) throw new Error(`fork: session ${parentSessionId} not found`);
         const sourceSessionId = forkOptions?.sourceSessionId ?? parentSessionId;
+        let effectiveScope: SessionCapabilityScope = parseStoredSessionCapabilityScope(parent.capability_scope);
         if (sourceSessionId !== parentSessionId) {
-            const donor = await db.session_get.get<{ workspace_id: number }>({ id: sourceSessionId });
+            const donor = await db.session_capability_by_id.get<{ workspace_id: number; capability_scope: string | null }>({ id: sourceSessionId });
             if (donor === undefined || donor.workspace_id !== parent.workspace_id) {
                 throw new Error(`fork: donor session ${sourceSessionId} does not belong to workspace ${parent.workspace_id}`);
             }
+            effectiveScope = intersectSessionCapabilityScopes(
+                effectiveScope,
+                parseStoredSessionCapabilityScope(donor.capability_scope),
+            );
+        }
+        if (forkOptions?.capabilityScope !== undefined) {
+            effectiveScope = intersectSessionCapabilityScopes(effectiveScope, forkOptions.capabilityScope);
         }
         // {§execution-output-identity} The same allocator serves addressless WORK and FORK.
         const options = {
@@ -48,6 +62,7 @@ export default class Fork {
             forkSourceSessionId: sourceSessionId,
             forkThroughLogEntryId: forkOptions?.throughLogEntryId ?? null,
             forkSnapshot: true,
+            capabilityScope: effectiveScope,
             ...(persona === undefined ? {} : { persona }),
         } as const;
         const branch = name === undefined

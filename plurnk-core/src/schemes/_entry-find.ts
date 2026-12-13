@@ -925,7 +925,7 @@ export default class EntryFind {
     > {
         const scheme = EntryCrud.identityScheme(manifest);
         const visible = address.visible ?? ((scheme === "mcp" || scheme === "plurnk" || scheme === "workspace")
-            ? await ctx.referenceVisibility?.()
+            ? await ctx.referenceVisibility?.(scheme)
             : undefined);
         const effectiveAddress: FindAddress = visible === undefined ? address : { ...address, visible };
         let match = await EntryFind.#matchPathnames(statement, ctx, manifest, effectiveAddress);

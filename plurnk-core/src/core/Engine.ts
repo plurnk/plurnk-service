@@ -253,7 +253,7 @@ export default class Engine {
             settleDerivations: (context) => this.#queueWorkspaceWarm(context, true, false, true),
             resolveEntryAddress: (target, ctx) => this.#dispatcher.bindEntryAddress(target, ctx),
             readExecSource: (statement, ctx) => this.#dispatcher.readExecSource(statement, ctx),
-            referenceVisibility: (ctx) => this.#dispatcher.referenceVisibility(ctx),
+            referenceVisibility: (ctx, scheme) => this.#dispatcher.referenceVisibility(ctx, scheme),
             requestInteraction: (request, ids, signal) => this.#interactions.request(request, ids, signal),
             liveSubscriptions: this.#liveSubscriptions,
             ...(hostPaths === undefined ? {} : { hostPaths }),

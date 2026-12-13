@@ -5,6 +5,7 @@ import {
     effectiveWorkspaceFileAccess,
     evaluatePrincipalCapabilities,
     globalFilesAccessCeiling,
+    hasWorkspaceSessionAccess,
     listGrantedWorkspaceFileCapabilities,
     sanitizeActorDisplayName,
     type ApplicationDaemonPolicy,
@@ -46,8 +47,17 @@ const RESTRICTED_NOTIFICATION_EVENTS: ReadonlySet<string> = new Set([
 const FAIL_CLOSED_CAPABILITIES: PrincipalCapabilities = {
     fullAuthority: false,
     acp: false,
+    acpWorkspaces: new Set(),
+    sessionAll: false,
+    sessionWorkspaces: new Set(),
     filesAll: "none",
     filesByWorkspace: new Map(),
+    execAll: false,
+    execRuntimes: new Set(),
+    mcpAll: false,
+    mcpServers: new Set(),
+    mcpToolsByServer: new Map(),
+    netAccess: "none",
     hasRecognizedCapability: true,
     malformedScopes: [],
 };
@@ -143,10 +153,11 @@ export const filterWorkspacesForPrincipal = async <T extends WorkspaceAuthorizat
     const out: Array<T & { readonly capabilities?: readonly GrantedFileCapability[] }> = [];
     for (const ws of workspaces) {
         const access = await resolvePrincipalWorkspaceFileAccess(capabilities, ws, options);
-        if (access === "none") continue;
+        const sessionGranted = hasWorkspaceSessionAccess(capabilities, ws.id);
+        if (access === "none" && !sessionGranted) continue;
         out.push({
             ...ws,
-            capabilities: listGrantedWorkspaceFileCapabilities(capabilities, ws.id),
+            capabilities: access === "none" ? [] : listGrantedWorkspaceFileCapabilities(capabilities, ws.id),
         });
     }
     return out;
@@ -160,13 +171,16 @@ export const isPrincipalNotificationVisible = (
     if (isPrincipalFullAuthority(capabilities)) {
         return true;
     }
-    if (!RESTRICTED_NOTIFICATION_EVENTS.has(notification.event)) {
-        return false;
-    }
     if (notification.workspaceId === null) {
         return false;
     }
-    return grantedWorkspaceIds.has(notification.workspaceId);
+    if (!grantedWorkspaceIds.has(notification.workspaceId)) {
+        return false;
+    }
+    if (hasWorkspaceSessionAccess(capabilities, notification.workspaceId)) {
+        return true;
+    }
+    return RESTRICTED_NOTIFICATION_EVENTS.has(notification.event);
 };
 
 export const normalizeFileChangeActor = (actor: string | undefined): string | undefined => {
