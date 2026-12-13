@@ -2,6 +2,7 @@
 // compose through one family; lifecycle verbs and persistence belong to the coordinator.
 import { errnoCode, isRecord } from "@plurnk/plurnk-contracts";
 import type {
+    FunctionalityCaller,
     FunctionalityCandidate,
     FunctionalityDefinitionSource,
     FunctionalityDiscoverQuery,
@@ -190,7 +191,11 @@ export default class EnvFunctionality implements FunctionalityAdapter<never, Run
             .toSorted((left, right) => left.alias.localeCompare(right.alias));
     }
 
-    async discover(query: FunctionalityDiscoverQuery, identity: FunctionalityIdentity): Promise<readonly FunctionalityCandidate[]> {
+    async discover(
+        query: FunctionalityDiscoverQuery,
+        identity: FunctionalityIdentity,
+        caller: FunctionalityCaller = "operation",
+    ): Promise<readonly FunctionalityCandidate[]> {
         // The catalog is filtered to what a Session may set (#586, the converged shape): plurnk's own
         // configuration and provider credential names are the operator's, refused by `add`, and would
         // only bury the few names that matter under the operator's knobs.
@@ -202,7 +207,9 @@ export default class EnvFunctionality implements FunctionalityAdapter<never, Run
         if (query.source !== undefined && !files.some(({ owner }) => owner === query.source)) {
             throw actionError("source-unknown", 400, `'${query.source}' is not a package in the configuration catalog.`, {
                 source: query.source,
-                recovery: 'mcp({ server: "plurnk", tool: "env", aside: "...", arguments: {} })',
+                recovery: caller === "operation"
+                    ? 'mcp({ server: "plurnk", tool: "env", aside: "...", arguments: {} })'
+                    : "Omit source to list all discoverable packages and variables.",
             });
         }
         return EnvCatalog.candidates(files, {

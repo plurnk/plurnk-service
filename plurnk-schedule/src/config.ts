@@ -76,12 +76,13 @@ export const scheduleLimitProblem = (
         "schedule:functionality",
         "schedule-limit-exceeded",
         409,
-        `Workspace active timed schedule limit (${workspaceLimit}) reached; disable, complete, or remove an existing timed schedule before arming '${alias}'.`,
+        `Workspace active timed schedule limit (${workspaceLimit}) reached.`,
         {
             stage: "schedule-functionality",
             alias,
             scope: "workspace",
             limit: workspaceLimit,
+            recovery: `Disable, complete, or remove an existing timed schedule before arming '${alias}'.`,
             retryable: false,
         },
     )
@@ -89,11 +90,12 @@ export const scheduleLimitProblem = (
         "schedule:functionality",
         "schedule-limit-exceeded",
         409,
-        `Active timed schedule capacity is full; disable, complete, or remove an existing timed schedule before arming '${alias}'.`,
+        "Active timed schedule capacity is full.",
         {
             stage: "schedule-functionality",
             alias,
             scope: "service",
+            recovery: `Disable, complete, or remove an existing timed schedule before arming '${alias}'.`,
             retryable: false,
         },
     ));

@@ -524,7 +524,7 @@ export default class WorkspaceFiles {
                 path: resolved.rel,
                 observedBytes: sizeBytes,
                 maximumBytes: editMax,
-                recovery: "Download or replace this file via HTTP /acp/:workspaceId/files.",
+                recovery: "Download or upload this file directly instead of opening it in the inline editor.",
             });
         }
 
@@ -544,7 +544,7 @@ export default class WorkspaceFiles {
             throw fail(415, "binary-read-unsupported", `File '${resolved.rel}' (${mimetype}) is binary and cannot be opened in the text editor.`, {
                 path: resolved.rel,
                 mimetype,
-                recovery: "Download this file via GET /acp/:workspaceId/files.",
+                recovery: "Download this file directly instead of opening it in the text editor.",
             });
         }
 

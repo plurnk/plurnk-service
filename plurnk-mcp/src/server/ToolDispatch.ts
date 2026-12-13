@@ -5,6 +5,7 @@ import {
     Problems,
     actorsMatch,
     formatExteriorActorInput,
+    formatProblemSummary,
     isDefaultExteriorActor,
     isExecution,
     isRecord,
@@ -181,21 +182,19 @@ const isHostEffectInvocation = (statement: PlurnkStatement, readOnlyHint?: boole
 
 const formatFailure = (result: Readonly<Record<string, unknown>>): string => {
     const problem = isRecord(result.problem) ? result.problem : null;
+    if (problem !== null) {
+        const formatted = formatProblemSummary(problem);
+        if (formatted.length > 0) return formatted;
+    }
     const detail =
-        typeof problem?.detail === "string"
-            ? problem.detail
-            : typeof result.detail === "string"
-              ? result.detail
-              : typeof result.message === "string"
-                ? result.message
-                : typeof result.content === "string"
-                  ? result.content
-                  : JSON.stringify(result);
-    const recovery =
-        typeof problem?.recovery === "string" && problem.recovery.length > 0
-            ? `\nRecovery: ${problem.recovery}`
-            : "";
-    return `${detail}${recovery}`;
+        typeof result.detail === "string"
+            ? result.detail
+            : typeof result.message === "string"
+              ? result.message
+              : typeof result.content === "string"
+                ? result.content
+                : JSON.stringify(result);
+    return detail;
 };
 
 const formatSuccess = (result: Readonly<Record<string, unknown>>): string => {
@@ -510,13 +509,9 @@ export const executeMcpToolCall = async (args: {
     } catch (cause) {
         const problem = Problems.fromError(cause);
         if (problem !== null) {
-            const recovery =
-                typeof problem.recovery === "string" && problem.recovery.length > 0
-                    ? `\nRecovery: ${problem.recovery}`
-                    : "";
             return {
                 isError: true,
-                content: [{ type: "text", text: `${problem.detail}${recovery}` }],
+                content: [{ type: "text", text: formatProblemSummary(problem) }],
             };
         }
         console.error("MCP tool dispatch failed unexpectedly:", cause);

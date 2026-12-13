@@ -20,6 +20,7 @@ import {
     UnsupportedEffortError,
 } from "@plurnk/plurnk-providers";
 import ConfigurationError from "@plurnk/plurnk-meta/configuration-error";
+import OperatorConfig from "../core/OperatorConfig.ts";
 import ProviderInstantiate from "../core/ProviderInstantiate.ts";
 import WorkspaceConfig from "../core/WorkspaceConfig.ts";
 import { resolveLoopRoute } from "./loop-model.ts";
@@ -55,6 +56,20 @@ const providerNotConfigured = (): OperationFailureError => new OperationFailureE
         retryable: false,
     },
 ));
+
+const scrubProviderDiagnostic = (cause: unknown, env: NodeJS.ProcessEnv): string | null => {
+    const raw = cause instanceof Error ? cause.message.trim() : typeof cause === "string" ? cause.trim() : "";
+    if (raw.length === 0) return null;
+    let scrubbed = raw
+        .replace(/(https?:\/\/)([^/?#@\s]+)@/giu, "$1<redacted>@")
+        .replace(/\b(Bearer|Basic|Token)\s+\S+/giu, "$1 <redacted>");
+    for (const [key, value] of Object.entries(env)) {
+        if (typeof value === "string" && value.length >= 4 && OperatorConfig.isSecretKey(key, env)) {
+            scrubbed = scrubbed.replaceAll(value, "<redacted>");
+        }
+    }
+    return scrubbed;
+};
 
 export default class SessionModels {
     readonly #db: Db;
@@ -365,7 +380,7 @@ export default class SessionModels {
                             model: spec.model,
                             endpointKey: serviceEndpointKey,
                             stage: "provider-selection",
-                            recovery: `Configure the required credential at service scope via service.config.set, or unset '${serviceEndpointKey}'.`,
+                            recovery: `Configure the required credential at service scope, or unset '${serviceEndpointKey}'.`,
                             retryable: false,
                         },
                     );
@@ -397,6 +412,7 @@ export default class SessionModels {
                 );
             }
             console.error(`${modelRouteLabel(spec)} could not be instantiated:`, cause);
+            const diagnostic = scrubProviderDiagnostic(cause, { ...process.env, ...this.#hostEnv?.() });
             throw daemonFailure(
                 "daemon:provider",
                 "provider-unavailable",
@@ -407,6 +423,7 @@ export default class SessionModels {
                     provider: spec.provider,
                     model: spec.model,
                     stage: "provider-selection",
+                    ...(diagnostic === null ? {} : { diagnostic }),
                     retryable: false },
             );
         }

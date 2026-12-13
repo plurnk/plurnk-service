@@ -582,7 +582,11 @@ export default class Module implements DaemonModule<SetupSeam> {
         try {
             definition = readDefinition(rawDefinition, alias);
         } catch (cause) {
-            throw actionError("definition-invalid", 400, "The MCP server definition is invalid.", { retryable: false }, cause);
+            const diag = cause instanceof Error ? cause.message.trim() : String(cause).trim();
+            throw actionError("definition-invalid", 400, "The MCP server definition is invalid.", {
+                ...(diag.length > 0 && diag !== "The MCP server definition is invalid." ? { diagnostic: diag } : {}),
+                retryable: false,
+            }, cause);
         }
         await assertWorkspaceDefinitionPolicy(this.#env, alias, definition);
         if (identity !== undefined && identity.scope !== "service" && definition.plurnkWorkspace !== undefined) {

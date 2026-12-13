@@ -333,7 +333,7 @@ export default class ConfigPolicy {
                     status: 403,
                     code: "config-family-managed",
                     detail: `${key} belongs to the '${hostOnly.family}' Functionality family and cannot be edited through config.`,
-                    recovery: `Manage this definition through service.${hostOnly.family}.* or workspace.${hostOnly.family}.* actions.`,
+                    recovery: `Manage this definition through service-scope or workspace-scope ${hostOnly.family} settings.`,
                     extensions: { key, scope, family: hostOnly.family },
                 };
             }
@@ -367,7 +367,7 @@ export default class ConfigPolicy {
                 status: 403,
                 code: "config-secret-service-only",
                 detail: `${key} is a secret key and may only be stored at service scope.`,
-                recovery: "Store credentials at service scope (service.config.set) so they stay encrypted outside plurnk.db.",
+                recovery: "Store credentials at service scope so they stay encrypted outside plurnk.db.",
                 extensions: { key, scope },
             };
         }
@@ -382,7 +382,7 @@ export default class ConfigPolicy {
             detail: `${key} has no session scope.`,
             recovery: WORKSPACE_KEYS.has(key)
                 ? "Set this key at workspace or service scope."
-                : "Set this key at service scope (service.config.set).",
+                : "Set this key at service scope.",
             extensions: { key, scope: "session", sessionKeys: [...SESSION_KEYS] },
         };
     }
@@ -401,7 +401,7 @@ export default class ConfigPolicy {
                 status: 400,
                 code: "config-scope-unsupported",
                 detail: `${key} is a daemon-wide configuration key and has no workspace scope.`,
-                recovery: "Set this key at service scope (service.config.set).",
+                recovery: "Set this key at service scope.",
                 extensions: { key, scope, workspaceKeys: [...WORKSPACE_KEYS] },
             };
         }

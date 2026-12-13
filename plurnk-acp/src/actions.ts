@@ -47,7 +47,10 @@ export const handlePlurnkAction = async (
     scopes?: readonly string[],
 ): Promise<unknown> => {
     if (!isRecord(rawParams) || typeof rawParams.kind !== "string") {
-        throw RequestError.invalidParams({ detail: "_plurnk/action requires a string 'kind'." });
+        const problem = Problems.create("acp", "invalid-params", 400, "_plurnk/action requires a string 'kind'.", {
+            retryable: false,
+        });
+        throw new RequestError(-32602, problem.detail, { ...problem, problem });
     }
     const verifiedSubject = subject ?? peer?.subject ?? null;
     const verifiedHandle = handle ?? peer?.handle;
@@ -94,7 +97,14 @@ export const handlePlurnkAction = async (
     if (builtin !== undefined) {
         const validation = Validator.validateJsonSchemaInstance(builtin.inputSchema, params);
         if (!validation.valid) {
-            throw new RequestError(-32602, formatParameterRejection(kind, validation.errors));
+            const problem = Problems.create(
+                "acp",
+                "arguments-invalid",
+                400,
+                formatParameterRejection(kind, validation.errors),
+                { errors: validation.errors, retryable: false },
+            );
+            throw new RequestError(-32602, problem.detail, { ...problem, problem });
         }
     }
 
@@ -127,6 +137,7 @@ export const handlePlurnkAction = async (
             "unknown-action",
             404,
             `Unknown _plurnk/action kind '${kind}'.`,
+            { retryable: false },
         );
         throw toRequestError({ problem });
     }
@@ -163,7 +174,14 @@ export const handlePlurnkAction = async (
     if (isRecord(registered.inputSchema)) {
         const validation = Validator.validateJsonSchemaInstance(registered.inputSchema, actionParams);
         if (!validation.valid) {
-            throw new RequestError(-32602, formatParameterRejection(kind, validation.errors));
+            const problem = Problems.create(
+                "acp",
+                "arguments-invalid",
+                400,
+                formatParameterRejection(kind, validation.errors),
+                { errors: validation.errors, retryable: false },
+            );
+            throw new RequestError(-32602, problem.detail, { ...problem, problem });
         }
     }
 
