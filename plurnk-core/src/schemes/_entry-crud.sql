@@ -213,6 +213,17 @@ WHERE workspace_id = $workspace_id AND effect = 'include' AND glob = $glob AND s
 DELETE FROM workspace_constraints
 WHERE workspace_id = $workspace_id AND source IN ('members', 'model');
 
+-- PREP: crud_list_create_workspace_constraints
+SELECT glob
+FROM workspace_constraints
+WHERE workspace_id = $workspace_id AND source = 'create';
+
+-- PREP: crud_delete_create_workspace_constraints
+DELETE FROM workspace_constraints
+WHERE workspace_id = $workspace_id
+  AND source = 'create'
+  AND glob IN (SELECT value FROM json_each($globs));
+
 -- PREP: crud_insert_family_workspace_constraints
 -- The family's projected rows land as one set ($rows is a JSON array of {effect, glob, source}). A
 -- projected row never overwrites a creation record ({§fs-write-surface}); the family deleted its

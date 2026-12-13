@@ -924,8 +924,9 @@ export default class GitMembership {
         if (policy.mode === "none") return [];
         if (policy.mode === "confined" && !(await ProjectRootPolicy.isWithinDirectory(policy.base, root))) return [];
         const matches = new Set<string>();
+        const gitAllowed = process.env.PLURNK_SERVICE_GIT_ALLOWED === "1";
         const gitAuto = gitAutoOverride ?? (
-            process.env.PLURNK_SERVICE_GIT_ALLOWED === "1" && process.env.PLURNK_SERVICE_GIT_AUTO === "1"
+            gitAllowed && process.env.PLURNK_SERVICE_GIT_AUTO === "1"
         );
         let rootRepository: string | null | undefined;
         for (const pattern of patterns) {
@@ -936,23 +937,32 @@ export default class GitMembership {
                     continue;
                 }
             }
-            if (gitAuto && pattern.endsWith("/**")) {
-                const dirKey = pattern.slice(0, -3);
+            if (gitAllowed && (pattern === "**" || pattern.endsWith("/**"))) {
+                const dirKey = pattern === "**" ? "." : pattern.slice(0, -3);
                 if (dirKey.length > 0 && !PathSyntax.hasGlob(dirKey)) {
                     const absDir = resolve(root, dirKey);
                     if ((await stat(absDir).catch(() => null))?.isDirectory() === true) {
                         const { repository } = await GitMembership.#automaticRepository(absDir, signal, root);
                         if (repository !== null && absDir === repository) {
-                            if (!pattern.startsWith("../") && rootRepository === undefined) {
-                                rootRepository = (await GitMembership.#automaticRepository(root, signal)).repository;
-                            }
-                            if (pattern.startsWith("../") || repository !== rootRepository) {
-                                for (const tracked of await GitMembership.#projectMembers(root, repository, signal)) {
-                                    if (PathGlob.matches(tracked, pattern)) {
+                            if (pattern === "**") {
+                                if (!gitAuto) {
+                                    for (const tracked of await GitMembership.#projectMembers(root, repository, signal)) {
                                         matches.add(tracked);
                                     }
+                                    continue;
                                 }
-                                continue;
+                            } else {
+                                if (!pattern.startsWith("../") && rootRepository === undefined) {
+                                    rootRepository = gitAuto
+                                        ? (await GitMembership.#automaticRepository(root, signal)).repository
+                                        : null;
+                                }
+                                if (pattern.startsWith("../") || repository !== rootRepository) {
+                                    for (const tracked of await GitMembership.#projectMembers(root, repository, signal)) {
+                                        matches.add(tracked);
+                                    }
+                                    continue;
+                                }
                             }
                         }
                     }

@@ -12,14 +12,18 @@ import { contentWeight } from "./content-weight.ts";
 import FunctionalityManager, { plurnkRuntimeDecl } from "../server/FunctionalityManager.ts";
 import PlurnkSkill from "../server/PlurnkSkill.ts";
 import { readGlobalAgents, readGlobalLocalAgents, readSystemPolicy } from "./packet-inject.ts";
-import { readFile } from "node:fs/promises";
+import { readdir, readFile, stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import type { PacketSectionDraft } from "@plurnk/plurnk-schemes";
 import { acceptedKinds } from "./attachments.ts";
+import AmbientMembers, { AUTO_ADD_KEY } from "./AmbientMembers.ts";
+import GitMembership from "./git-membership.ts";
+import ProjectRootPolicy from "./ProjectRootPolicy.ts";
+import WorkspaceConfig from "./WorkspaceConfig.ts";
 // Shared module imported by both Engine and the digest, so wire
 // projection and digest projection are structurally one function — no
 // drift between wire and digest possible.
-import PacketWire, { type StoredLogRow } from "./packet-wire.ts";
+import PacketWire, { type MembersStatusView, type StoredLogRow } from "./packet-wire.ts";
 import PacketRowFacts from "./packet-row-facts.ts";
 import type { PacketAttachment, RequestPacket, StoredPacketSection } from "./StoredPacket.ts";
 
@@ -92,6 +96,98 @@ export default class PacketBuilder {
 
     setFunctionalityDocuments(documents: (workspaceId: number) => Array<{ family: string; pathname: string; content: string }>): void {
         this.#functionalityDocuments = documents;
+    }
+
+    async #buildMembersStatus(
+        workspaceId: number,
+        projectRoot: string | null,
+        gitStatus: GitStatus | null,
+    ): Promise<MembersStatusView | null> {
+        if (projectRoot === null) return null;
+        let rootAdmitted = true;
+        try {
+            const policy = ProjectRootPolicy.parse(process.env, this.#hostPaths?.home);
+            if (policy.mode === "none") {
+                rootAdmitted = false;
+            } else if (policy.mode === "confined") {
+                rootAdmitted = await ProjectRootPolicy.isWithinDirectory(policy.base, projectRoot);
+            }
+        } catch {
+            rootAdmitted = false;
+        }
+        if (!rootAdmitted) return null;
+
+        const [memberRows, ruleRow, effectiveAutoAdd] = await Promise.all([
+            this.#db.engine_packet_member_paths.all<{ pathname: string }>({ workspace_id: workspaceId }),
+            this.#db.engine_packet_member_rules.get<{ rules: number }>({ workspace_id: workspaceId }),
+            WorkspaceConfig.readEffectiveKey(this.#db, workspaceId, AUTO_ADD_KEY),
+        ]);
+        let autoAdd = false;
+        try {
+            autoAdd = AmbientMembers.enabled({
+                ...process.env,
+                ...(effectiveAutoAdd === undefined ? {} : { [AUTO_ADD_KEY]: effectiveAutoAdd }),
+            });
+        } catch {
+            autoAdd = false;
+        }
+
+        const rootMemberFiles = new Set<string>();
+        const rootMemberDirs = new Set<string>();
+        for (const { pathname } of memberRows) {
+            const rel = pathname.startsWith("/") ? pathname.slice(1) : pathname;
+            if (rel.length === 0 || rel === ".." || rel.startsWith("../")) continue;
+            const slash = rel.indexOf("/");
+            if (slash < 0) {
+                rootMemberFiles.add(rel);
+            } else {
+                rootMemberDirs.add(rel.slice(0, slash));
+            }
+        }
+
+        let nonMemberFiles = 0;
+        let nonMemberDirs = 0;
+        const dirents = await readdir(projectRoot, { withFileTypes: true }).catch(() => null);
+        if (dirents !== null && dirents.length > 0) {
+            const classified: Array<{ readonly name: string; readonly kind: "file" | "dir" }> = [];
+            for (const entry of dirents) {
+                if (entry.name === ".git") continue;
+                if (entry.isFile()) {
+                    classified.push({ name: entry.name, kind: "file" });
+                } else if (entry.isDirectory()) {
+                    classified.push({ name: entry.name, kind: "dir" });
+                } else if (entry.isSymbolicLink()) {
+                    const resolvedStat = await stat(resolve(projectRoot, entry.name)).catch(() => null);
+                    if (resolvedStat?.isFile()) classified.push({ name: entry.name, kind: "file" });
+                    else if (resolvedStat?.isDirectory()) classified.push({ name: entry.name, kind: "dir" });
+                }
+            }
+            if (classified.length > 0) {
+                const probePaths = classified.map((item) => item.name);
+                const ignored = await GitMembership.ignoredSubset(this.#db, workspaceId, probePaths, undefined).catch(
+                    () => new Set<string>(),
+                );
+                for (const item of classified) {
+                    if (ignored.has(item.name)) continue;
+                    if (item.kind === "file") {
+                        if (!rootMemberFiles.has(item.name)) nonMemberFiles += 1;
+                    } else if (!rootMemberDirs.has(item.name)) {
+                        nonMemberDirs += 1;
+                    }
+                }
+            }
+        }
+
+        return {
+            members: memberRows.length,
+            rules: ruleRow?.rules ?? 0,
+            autoAdd,
+            rootNonMembers: {
+                files: nonMemberFiles,
+                dirs: nonMemberDirs,
+            },
+            git: gitStatus,
+        };
     }
 
     curationBudgetFor(packet: RequestPacket): number | null {
@@ -358,6 +454,7 @@ export default class PacketBuilder {
             ? null
             : await this.#storageStatus(workspaceId, sessionId);
         const storageGauge = StorageReadout.render(currentStorage, workspaceId);
+        const membersStatus = await this.#buildMembersStatus(workspaceId, projectRoot, gitStatus);
         const defaults: PacketSectionDraft[] = [
             { name: "definition", slot: "system", header: null, content: system_definition },
             // {§packet-assembly} — global AGENTS(.local).md (or PLURNK_SERVICE_POLICY), project-root
@@ -369,7 +466,7 @@ export default class PacketBuilder {
             // The per-turn status clump follows the log ({§packet-assembly}) and runs from ambient
             // state to what this turn owes to feedback on the last one: the nearer the end,
             // the more a section asks of this turn.
-            { name: "git", slot: "user", header: "Git", content: PacketWire.renderGit(gitStatus) },
+            { name: "members", slot: "user", header: "Members", content: PacketWire.renderMembers(membersStatus) },
             // {§tokenomics} — the model's word for curation weight is tokens; this is never provider admission.
             { name: "budget", slot: "user", header: "Log Curation", content: initialBudgetDraft },
             // {§storage-quota} — joins only at pressure or exceeded; empty renders nothing.

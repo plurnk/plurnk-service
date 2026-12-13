@@ -7,7 +7,7 @@
 // — the one truth every session sees ({§membership}).
 import { stat } from "node:fs/promises";
 import { resolve } from "node:path";
-import { errnoCode, PathSyntax, isRecord, type FunctionalityCandidate, type FunctionalityDiscoverPage, type FunctionalityDiscoverQuery, type FunctionalityFamilyHandle, type FunctionalityIdentity, type FunctionalityOrigin, type JsonSchema, type FunctionalityAdmission, type FunctionalityCaller, type FunctionalityOutcome, type FunctionalityPreparation, type FunctionalityPrepared, type FunctionalityServiceDefinition } from "@plurnk/plurnk-contracts";
+import { errnoCode, PathSyntax, isRecord, type FunctionalityCandidate, type FunctionalityDefinitionSource, type FunctionalityDiscoverPage, type FunctionalityDiscoverQuery, type FunctionalityFamilyHandle, type FunctionalityIdentity, type FunctionalityOrigin, type JsonSchema, type FunctionalityAdmission, type FunctionalityCaller, type FunctionalityOutcome, type FunctionalityPreparation, type FunctionalityPrepared, type FunctionalityServiceDefinition } from "@plurnk/plurnk-contracts";
 import { FunctionalityResourceFacet, type RuntimeSchemeFacet } from "@plurnk/plurnk-schemes";
 import type { Db } from "../core/Db.ts";
 import { ConfigurationError, Knob, ResourceEnvironment } from "@plurnk/plurnk-meta";
@@ -215,6 +215,61 @@ const isFile = async (path: string): Promise<boolean> => {
     }
 };
 
+const isDirectory = async (path: string): Promise<boolean> => {
+    try {
+        return (await stat(path)).isDirectory();
+    } catch (cause) {
+        const code = errnoCode(cause);
+        if (code === "ENOENT" || code === "ENOTDIR") return false;
+        throw cause;
+    }
+};
+
+const canonicalizeDirectoryGlob = async (rawGlob: string, root: string | null): Promise<string> => {
+    const trimmed = rawGlob.trim();
+    const excl = isExclusion(trimmed);
+    const prefix = excl ? "!" : "";
+    const rawPattern = patternOf(trimmed);
+    if (rawPattern.length === 0) return trimmed;
+    if (rawPattern === "." || rawPattern === "./") return `${prefix}**`;
+    if (rawPattern.endsWith("/")) {
+        const stripped = rawPattern.replace(/\/+$/u, "");
+        if (stripped.length === 0 || stripped === ".") return `${prefix}**`;
+        if (!PathSyntax.hasGlob(stripped)) {
+            const canonical = keyPattern(stripped, root);
+            return canonical === "." || canonical.length === 0 ? `${prefix}**` : `${prefix}${canonical}/**`;
+        }
+        return trimmed;
+    }
+    if (root !== null && !PathSyntax.hasGlob(rawPattern)) {
+        const canonical = keyPattern(rawPattern, root);
+        if (canonical === "." || canonical.length === 0) return `${prefix}**`;
+        if (await isDirectory(resolve(root, canonical))) {
+            return `${prefix}${canonical}/**`;
+        }
+    }
+    return trimmed;
+};
+
+const subtreePrefixOfGlob = (glob: string, root: string | null): string | null => {
+    if (isExclusion(glob)) return null;
+    const canonical = keyPattern(patternOf(glob), root);
+    if (canonical === "**") return "";
+    if (canonical.endsWith("/**")) {
+        const prefix = canonical.slice(0, -3);
+        if (!PathSyntax.hasGlob(prefix)) return prefix;
+    }
+    return null;
+};
+
+const isAliasInSubtree = (alias: string, prefix: string, root: string | null): boolean => {
+    const canonical = keyPattern(patternOf(alias), root);
+    if (prefix === "") {
+        return !outsideRoot(canonical);
+    }
+    return canonical === prefix || canonical.startsWith(`${prefix}/`);
+};
+
 const SCHEME_OWNER = "members:resource";
 
 const globOfPathname = (pathname: string): string | null => {
@@ -314,8 +369,8 @@ export default class MembersFunctionality implements FunctionalityAdapter<never,
             throw refuse("project-root-forbidden", 403, "File membership is disabled while project roots are forbidden by operator policy.", {});
         }
         const raw = query.query!;
-        const glob = raw.trim();
-        if (patternOf(glob).length === 0) {
+        const trimmed = raw.trim();
+        if (patternOf(trimmed).length === 0) {
             throw refuse("query-invalid", 400, `'${raw}' names no path or pattern.`, {
                 recovery: "Supply a path such as `docs/guide.md` or a pattern such as `docs/**`.",
             });
@@ -324,6 +379,7 @@ export default class MembersFunctionality implements FunctionalityAdapter<never,
         if (overlay === null) {
             throw refuse("headless", 409, "The workspace has no project root, so there are no file members.", {});
         }
+        const glob = await canonicalizeDirectoryGlob(trimmed, overlay.root);
         if (rootPolicy.mode === "confined") {
             const pattern = keyPattern(patternOf(glob), overlay.root);
             const staticPrefix = ProjectRootPolicy.staticPrefixOfGlob(pattern);
@@ -331,8 +387,8 @@ export default class MembersFunctionality implements FunctionalityAdapter<never,
                 outsideRoot(pattern)
                 || (staticPrefix.length > 0 && !(await ProjectRootPolicy.isWithinDirectory(overlay.root, resolve(overlay.root, staticPrefix))))
             ) {
-                throw refuse("members-confined", 403, `Operator policy confines file membership to the workspace project root; '${glob}' resolves outside it.`, {
-                    glob,
+                throw refuse("members-confined", 403, `Operator policy confines file membership to the workspace project root; '${trimmed}' resolves outside it.`, {
+                    glob: trimmed,
                 });
             }
         }
@@ -447,9 +503,7 @@ export default class MembersFunctionality implements FunctionalityAdapter<never,
         if (identity.scope === "service") {
             throw refuse("scope-unsupported", 400, "Members is workspace-scoped.", { retryable: false });
         }
-        const root = rootPolicy.mode === "confined"
-            ? await GitMembership.workspaceRoot(this.#db, identity.workspaceId)
-            : null;
+        const root = await GitMembership.workspaceRoot(this.#db, identity.workspaceId);
         if (rootPolicy.mode === "confined") {
             if (root === null) {
                 throw refuse("members-confined", 403, "File membership requires a confined workspace project root.", {});
@@ -460,13 +514,14 @@ export default class MembersFunctionality implements FunctionalityAdapter<never,
         }
         const admitted = new Map<string, FunctionalityAdmission<MembersDefinition>>();
         for (const raw of files) {
-            const glob = raw.trim();
-            const pattern = patternOf(glob);
-            if (pattern.length === 0) {
+            const trimmed = raw.trim();
+            if (patternOf(trimmed).length === 0) {
                 throw refuse("definition-invalid", 400, `'${raw}' names no pattern; \`!\` alone excludes nothing.`, {
                     recovery: "Name a pattern such as `docs/**` or `!**/*.lock`.",
                 });
             }
+            const glob = await canonicalizeDirectoryGlob(trimmed, root);
+            const pattern = patternOf(glob);
             if (rootPolicy.mode === "confined" && root !== null) {
                 const canonical = keyPattern(pattern, root);
                 const staticPrefix = ProjectRootPolicy.staticPrefixOfGlob(canonical);
@@ -474,8 +529,8 @@ export default class MembersFunctionality implements FunctionalityAdapter<never,
                     outsideRoot(canonical)
                     || (staticPrefix.length > 0 && !(await ProjectRootPolicy.isWithinDirectory(root, resolve(root, staticPrefix))))
                 ) {
-                    throw refuse("members-confined", 403, `Operator policy confines file membership to the workspace project root; '${glob}' resolves outside it.`, {
-                        glob,
+                    throw refuse("members-confined", 403, `Operator policy confines file membership to the workspace project root; '${trimmed}' resolves outside it.`, {
+                        glob: trimmed,
                         recovery: "Name a path or glob inside the workspace project root.",
                     });
                 }
@@ -489,6 +544,107 @@ export default class MembersFunctionality implements FunctionalityAdapter<never,
             });
         }
         return [...admitted.values()];
+    }
+
+    async coalescedOnAdd(
+        admittedAliases: readonly string[],
+        definitions: Readonly<Record<string, { readonly origin: FunctionalityOrigin; readonly definition?: object; readonly enabled: boolean }>>,
+        identity: FunctionalityIdentity,
+    ): Promise<readonly string[]> {
+        if (identity.scope === "service") return [];
+        const root = await GitMembership.workspaceRoot(this.#db, identity.workspaceId);
+        const dirGlobs = admittedAliases
+            .filter((alias) => subtreePrefixOfGlob(alias, root) !== null)
+            .map((alias) => keyPattern(patternOf(alias), root));
+        if (dirGlobs.length === 0) return [];
+        const admittedSet = new Set(admittedAliases);
+        const retired: string[] = [];
+        for (const [alias, record] of Object.entries(definitions)) {
+            if (admittedSet.has(alias) || record.origin !== "workspace" || isExclusion(alias)) continue;
+            const provenance = isRecord(record.definition) && isRecord(record.definition.provenance)
+                ? record.definition.provenance.kind
+                : undefined;
+            if (provenance !== "model-proposal") continue;
+            const canonical = keyPattern(patternOf(alias), root);
+            if (PathSyntax.hasGlob(canonical)) continue;
+            if (dirGlobs.some((dirGlob) => PathGlob.matches(canonical, dirGlob))) {
+                retired.push(alias);
+            }
+        }
+        return retired;
+    }
+
+    async resolveSelection(
+        verb: "enable" | "disable" | "remove",
+        rawAlias: string,
+        identity: FunctionalityIdentity,
+        effective: ReadonlyMap<string, { readonly origin: FunctionalityOrigin; readonly definition: object; readonly enabled: boolean }>,
+    ): Promise<readonly string[]> {
+        if (identity.scope === "service") return [rawAlias];
+        const root = await GitMembership.workspaceRoot(this.#db, identity.workspaceId);
+        const canonical = await canonicalizeDirectoryGlob(rawAlias, root);
+        if (verb === "enable" || verb === "disable") {
+            if (effective.has(rawAlias)) return [rawAlias];
+            if (effective.has(canonical)) return [canonical];
+            return [canonical];
+        }
+        const subtreePrefix = subtreePrefixOfGlob(canonical, root);
+        if (subtreePrefix === null) {
+            if (effective.has(rawAlias)) return [rawAlias];
+            if (effective.has(canonical)) return [canonical];
+            return [];
+        }
+        const matchedAll: string[] = [];
+        const matchedWorkspace: string[] = [];
+        for (const [alias, entry] of effective) {
+            if (alias === rawAlias || alias === canonical || isAliasInSubtree(alias, subtreePrefix, root)) {
+                matchedAll.push(alias);
+                if (entry.origin === "workspace") matchedWorkspace.push(alias);
+            }
+        }
+        if (matchedWorkspace.length > 0) {
+            return matchedWorkspace;
+        }
+        if (matchedAll.length > 0) {
+            const direct = matchedAll.find((alias) => alias === rawAlias || alias === canonical);
+            if (direct !== undefined) return [direct];
+        }
+        const createRows = await this.#db.crud_list_create_workspace_constraints.all<{ glob: string }>({
+            workspace_id: identity.workspaceId,
+        });
+        const hasCreateInSubtree = createRows.some(({ glob }) => isAliasInSubtree(glob, subtreePrefix, root));
+        if (hasCreateInSubtree) {
+            return [canonical];
+        }
+        return [];
+    }
+
+    async forget(definition: FunctionalityDefinitionSource<MembersDefinition>, identity: FunctionalityIdentity): Promise<void> {
+        if (identity.scope === "service") return;
+        const root = await GitMembership.workspaceRoot(this.#db, identity.workspaceId);
+        const subtreePrefix = subtreePrefixOfGlob(definition.alias, root);
+        if (subtreePrefix === null) {
+            const canonical = keyPattern(patternOf(definition.alias), root);
+            if (!isExclusion(definition.alias) && !PathSyntax.hasGlob(canonical)) {
+                await this.#db.crud_delete_create_workspace_constraints.run({
+                    workspace_id: identity.workspaceId,
+                    globs: JSON.stringify([canonical]),
+                });
+            }
+            return;
+        }
+        const createRows = await this.#db.crud_list_create_workspace_constraints.all<{ glob: string }>({
+            workspace_id: identity.workspaceId,
+        });
+        const matchingCreates = createRows
+            .map(({ glob }) => glob)
+            .filter((glob) => isAliasInSubtree(glob, subtreePrefix, root));
+        if (matchingCreates.length > 0) {
+            await this.#db.crud_delete_create_workspace_constraints.run({
+                workspace_id: identity.workspaceId,
+                globs: JSON.stringify(matchingCreates),
+            });
+        }
     }
 
     // {§tools-resource-materialization} — project this workspace's enabled definitions:

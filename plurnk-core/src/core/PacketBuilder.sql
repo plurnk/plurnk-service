@@ -340,3 +340,16 @@ ORDER BY
         WHEN e.scheme = 'file' AND e.pathname IN ('AGENTS.local.md', '/AGENTS.local.md') THEN 2
         ELSE 3
     END;
+
+-- PREP: engine_packet_member_paths
+SELECT pathname
+FROM entries
+WHERE workspace_id = $workspace_id
+  AND scheme = 'file'
+  AND authority = '';
+
+-- PREP: engine_packet_member_rules
+SELECT COUNT(*) AS rules
+FROM workspace_constraints
+WHERE workspace_id = $workspace_id
+  AND source IN ('members', 'model');

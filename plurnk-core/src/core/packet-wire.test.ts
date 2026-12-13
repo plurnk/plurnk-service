@@ -60,13 +60,22 @@ test("{§emission-history}: an empty stored section emits no heading, placeholde
     ]);
 });
 
-test("{§packet}: structured section content directly follows its heading, including Git", () => {
+test("{§packet}: structured section content directly follows its heading, including Members", () => {
     for (const header of ["Notices", "Open Work"]) {
         assert.equal(PacketWire.renderSection({ header, content: "[]" }), `## ${header}\n[]`);
     }
-    const git = PacketWire.renderGit({ branch: "main", ahead: 0, behind: 0, staged: 0, unstaged: 0, untracked: 0 });
-    assert.equal(git, '{"branch":"main","ahead":0,"behind":0,"staged":0,"unstaged":0,"untracked":0}');
-    assert.equal(PacketWire.renderSection({ header: "Git", content: git }), `## Git\n${git}`);
+    const members = PacketWire.renderMembers({
+        members: 3,
+        rules: 1,
+        autoAdd: true,
+        rootNonMembers: { files: 2, dirs: 1 },
+        git: { branch: "main", ahead: 0, behind: 0, staged: 0, unstaged: 0, untracked: 0 },
+    });
+    assert.equal(
+        members,
+        '{"members":3,"rules":1,"autoAdd":true,"rootNonMembers":{"files":2,"dirs":1},"git":{"branch":"main","ahead":0,"behind":0,"staged":0,"unstaged":0,"untracked":0}}',
+    );
+    assert.equal(PacketWire.renderSection({ header: "Members", content: members }), `## Members\n${members}`);
 });
 
 test("{§message-arrival}: the operator's message is named for the model; every other sender shows its address", () => {
@@ -457,21 +466,40 @@ const creationReceipt = (context: string) => {
     };
 };
 
-test("{§packet-inject}: Git packet state renders counts-only JSON without file lists", () => {
-    assert.equal(PacketWire.renderGit(null), "");
-    const out = PacketWire.renderGit({
-        branch: "main", ahead: 1, behind: 0, staged: 1, unstaged: 1, untracked: 3,
+test("{§packet-inject}: Members packet state renders counts-only JSON for Git, non-Git, and headless workspaces", () => {
+    assert.equal(PacketWire.renderMembers(null), "");
+    const out = PacketWire.renderMembers({
+        members: 12,
+        rules: 2,
+        autoAdd: true,
+        rootNonMembers: { files: 4, dirs: 3 },
+        git: { branch: "main", ahead: 1, behind: 0, staged: 1, unstaged: 1, untracked: 3 },
     });
     assert.equal(
         out,
-        '{"branch":"main","ahead":1,"behind":0,"staged":1,"unstaged":1,"untracked":3}',
+        '{"members":12,"rules":2,"autoAdd":true,"rootNonMembers":{"files":4,"dirs":3},"git":{"branch":"main","ahead":1,"behind":0,"staged":1,"unstaged":1,"untracked":3}}',
     );
-    const unborn = PacketWire.renderGit({
-        branch: "main", unborn: true, ahead: 0, behind: 0, staged: 0, unstaged: 0, untracked: 0,
+    const unborn = PacketWire.renderMembers({
+        members: 0,
+        rules: 0,
+        autoAdd: false,
+        rootNonMembers: { files: 1, dirs: 0 },
+        git: { branch: "main", unborn: true, ahead: 0, behind: 0, staged: 0, unstaged: 0, untracked: 0 },
     });
     assert.equal(
         unborn,
-        '{"branch":"main","unborn":true,"ahead":0,"behind":0,"staged":0,"unstaged":0,"untracked":0}',
+        '{"members":0,"rules":0,"autoAdd":false,"rootNonMembers":{"files":1,"dirs":0},"git":{"branch":"main","unborn":true,"ahead":0,"behind":0,"staged":0,"unstaged":0,"untracked":0}}',
+    );
+    const nonGit = PacketWire.renderMembers({
+        members: 5,
+        rules: 1,
+        autoAdd: true,
+        rootNonMembers: { files: 10, dirs: 6 },
+        git: null,
+    });
+    assert.equal(
+        nonGit,
+        '{"members":5,"rules":1,"autoAdd":true,"rootNonMembers":{"files":10,"dirs":6},"git":null}',
     );
 });
 
@@ -2250,8 +2278,8 @@ test("{§packet-assembly}: userCachePrefixes isolates historical pre-emission lo
         attributions: [],
         sections: [
             { name: "definition", slot: "system", header: null, content: "The language", weight: 0 },
-            { name: "log", slot: "user", header: "Log", content: "### log:///1/1/1/send · 8\n1: ## Session\n2: ## Git", weight: 0 },
-            { name: "git", slot: "user", header: "Git", content: '{"branch":"main"}', weight: 0 },
+            { name: "log", slot: "user", header: "Log", content: "### log:///1/1/1/send · 8\n1: ## Session\n2: ## Members", weight: 0 },
+            { name: "members", slot: "user", header: "Members", content: '{"members":1}', weight: 0 },
             { name: "session", slot: "user", header: "Session", content: '{"turn":1}', weight: 0 },
         ],
     };
@@ -2269,10 +2297,10 @@ test("{§packet-assembly}: userCachePrefixes isolates historical pre-emission lo
         attributions: [],
         sections: [
             { name: "definition", slot: "system", header: null, content: "The language", weight: 0 },
-            { name: "log", slot: "user", header: "Log", content: "### log:///1/1/1/send · 8\n1: ## Session\n2: ## Git", weight: 0 },
+            { name: "log", slot: "user", header: "Log", content: "### log:///1/1/1/send · 8\n1: ## Session\n2: ## Members", weight: 0 },
             { name: "log/1/1/2", slot: "user", header: null, content: "### log:///1/1/2/emission (ops://s1/1/1)", weight: 0 },
             { name: "emission-history/1/1/2", slot: "assistant", header: null, content: "await plurnk.kill({\"path\":\"log:///1/1/0\"});", weight: 0 },
-            { name: "git", slot: "user", header: "Git", content: '{"branch":"main"}', weight: 0 },
+            { name: "members", slot: "user", header: "Members", content: '{"members":1}', weight: 0 },
             { name: "session", slot: "user", header: "Session", content: '{"turn":2}', weight: 0 },
         ],
     };
@@ -2287,7 +2315,7 @@ test("{§packet-assembly}: userCachePrefixes isolates historical pre-emission lo
     const turn2Hist1Len = turn2Prefixes?.[1]?.kind === "chars" ? turn2Prefixes[1].length : 0;
     assert.equal(turn2Wire[1].content.slice(0, turn2Hist1Len), turn1Durable, "replayed user log block matches prior turn's cached prefix byte for byte");
     assert.equal(turn2Wire[1].content.slice(turn1Durable.length), "\n\n### log:///1/1/2/emission (ops://s1/1/1)");
-    assert.equal(turn1Volatile, '\n\n## Git\n{"branch":"main"}\n\n## Session\n{"turn":1}');
+    assert.equal(turn1Volatile, '\n\n## Members\n{"members":1}\n\n## Session\n{"turn":1}');
 
     // Bound native image attachment in the final user message reports exact durable part count before status parts,
     // and when replayed as a historical turn before a later emission, preserves those exact leading parts.
@@ -2311,7 +2339,7 @@ test("{§packet-assembly}: userCachePrefixes isolates historical pre-emission lo
             { name: "log/1/1/2", slot: "user", header: null, content: "### log:///1/1/2/emission (ops://s1/1/1)", weight: 0 },
             { name: "emission-history/1/1/2", slot: "assistant", header: null, content: "await plurnk.read({\"path\":\"shot.png\"});", weight: 0 },
             { name: "log/1/2/1", slot: "user", header: null, content: "### log:///1/2/1/read · 100", weight: 0 },
-            { name: "git", slot: "user", header: "Git", content: '{"branch":"main"}', weight: 0 },
+            { name: "members", slot: "user", header: "Members", content: '{"members":1}', weight: 0 },
             { name: "session", slot: "user", header: "Session", content: '{"turn":2}', weight: 0 },
         ],
     };
@@ -2328,7 +2356,7 @@ test("{§packet-assembly}: userCachePrefixes isolates historical pre-emission lo
     assert.equal(finalParts.length, 5);
     assert.equal(finalParts[2].type, "file");
     assert.equal(finalParts[3].type, "text");
-    assert.match(finalParts[3].text, /^\n\n## Git\n/u);
+    assert.match(finalParts[3].text, /^\n\n## Members\n/u);
 });
 
 test("{§exec-stream} {§env-functionality}: settled stream READ receipts project admitted $PLURNK_ENV variable names and omit env when none mutated", () => {

@@ -290,11 +290,22 @@ export default class FunctionalityState {
                     if (current?.origin !== local) status = 201;
                     aliases.push(alias);
                 }
+                if (verb === "add" && adapter.coalescedOnAdd !== undefined) {
+                    for (const retiredAlias of await adapter.coalescedOnAdd(aliases, definitions, identity)) {
+                        if (!aliases.includes(retiredAlias) && definitions[retiredAlias]?.origin === local) {
+                            delete definitions[retiredAlias];
+                        }
+                    }
+                }
                 break;
             }
             case "enable":
             case "disable": {
-                const alias = FunctionalityState.selected(adapter, input);
+                const rawAlias = FunctionalityState.selected(adapter, input);
+                const resolved = adapter.resolveSelection !== undefined
+                    ? await adapter.resolveSelection(verb, rawAlias, identity, effective)
+                    : [rawAlias];
+                const alias = resolved[0] ?? rawAlias;
                 const current = effective.get(alias);
                 if (current === undefined) throw failure(adapter.family, "alias-unknown", 404, `'${alias}' is not available to ${here}.`, { alias, retryable: false });
                 if (caller === "operation" && adapter.assertOperationAllowed !== undefined) {
@@ -307,19 +318,33 @@ export default class FunctionalityState {
                 break;
             }
             case "remove": {
-                const alias = FunctionalityState.selected(adapter, input);
-                const current = effective.get(alias);
-                if (current === undefined) throw failure(adapter.family, "alias-unknown", 404, `'${alias}' is not available to ${here}.`, { alias, retryable: false });
-                if (caller === "operation" && adapter.assertOperationAllowed !== undefined) {
-                    await adapter.assertOperationAllowed(verb, alias, current, identity);
+                const rawAlias = FunctionalityState.selected(adapter, input);
+                const resolved = adapter.resolveSelection !== undefined
+                    ? await adapter.resolveSelection("remove", rawAlias, identity, effective)
+                    : [rawAlias];
+                if (resolved.length === 0) {
+                    throw failure(adapter.family, "alias-unknown", 404, `'${rawAlias}' is not available to ${here}.`, { alias: rawAlias, retryable: false });
                 }
-                if (current.origin === "host") throw failure(adapter.family, "alias-host-owned", 409, `'${alias}' is host-configured and cannot be removed in ${here}.`, { alias, retryable: false });
-                if (current.origin === "service" && local !== "service") throw failure(adapter.family, "alias-service-owned", 409, `'${alias}' is a service definition; remove it in service scope or disable it here.`, { alias, retryable: false });
-                if (current.origin !== local) throw failure(adapter.family, "alias-workspace-owned", 409, `'${alias}' is a workspace definition; remove it in workspace scope or disable it here.`, { alias, retryable: false });
-                await adapter.forget?.({ alias, definition: current.definition }, identity);
-                delete definitions[alias];
-                removed = true;
-                aliases.push(alias);
+                for (const alias of resolved) {
+                    const current = effective.get(alias);
+                    if (current === undefined) {
+                        // Subtree creation-record-only eviction (`source = 'create'`) settled by `forget`.
+                        await adapter.forget?.({ alias, definition: {} }, identity);
+                        removed = true;
+                        aliases.push(alias);
+                        continue;
+                    }
+                    if (caller === "operation" && adapter.assertOperationAllowed !== undefined) {
+                        await adapter.assertOperationAllowed(verb, alias, current, identity);
+                    }
+                    if (current.origin === "host") throw failure(adapter.family, "alias-host-owned", 409, `'${alias}' is host-configured and cannot be removed in ${here}.`, { alias, retryable: false });
+                    if (current.origin === "service" && local !== "service") throw failure(adapter.family, "alias-service-owned", 409, `'${alias}' is a service definition; remove it in service scope or disable it here.`, { alias, retryable: false });
+                    if (current.origin !== local) throw failure(adapter.family, "alias-workspace-owned", 409, `'${alias}' is a workspace definition; remove it in workspace scope or disable it here.`, { alias, retryable: false });
+                    await adapter.forget?.({ alias, definition: current.definition }, identity);
+                    delete definitions[alias];
+                    removed = true;
+                    aliases.push(alias);
+                }
                 break;
             }
             default: throw new Error(`unreachable verb ${verb}`);

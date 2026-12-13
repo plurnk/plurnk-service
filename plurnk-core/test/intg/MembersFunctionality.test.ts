@@ -13,7 +13,10 @@ import { promisify } from "node:util";
 import { PlurnkParser } from "@plurnk/plurnk-parser";
 import { type PlurnkStatement } from "@plurnk/plurnk-contracts";
 import { OperationFailureError } from "../../src/core/results.ts";
-import { insertWorkspace, openMigrated, insertSession, rootWorkspace } from "./_db.ts";
+import { insertWorkspace, openMigrated, insertSession, insertLoop, rootWorkspace } from "./_db.ts";
+import GitState from "../../src/core/git-state.ts";
+import PacketBuilder from "../../src/core/PacketBuilder.ts";
+import SchemeRegistry from "../../src/core/SchemeRegistry.ts";
 import { Mock } from "@plurnk/plurnk-providers";
 import { makeMockResponse, fixtureExecutors, mcpMockTurn } from "./_mock.ts";
 import { waitForDb } from "./_rpc.ts";
@@ -674,6 +677,197 @@ test("{§membership} {§session-initialization-entry} {§tools-resource-material
             const readIgnored = await operate("await plurnk.read({\"path\":\"sub/ignored.log\"});") as { status: number; content?: string | null };
             assert.equal(readIgnored.status, 200, "explicit exact READ of a gitignored file inside the submodule auto-admits it");
             assert.match(readIgnored.content ?? "", /ignored in sub/u);
+        } finally {
+            await daemon.stop();
+            await db.close();
+        }
+    });
+});
+
+test("{§packet-assembly} {§packet-inject} {§tools-resource-materialization}: ## Members footer summarizes rooted Git and non-Git workspaces (omitted when headless), and directory paths canonicalize, coalesce piecemeal model rules, and purge subtrees on remove (#1722)", { timeout: 60_000 }, async (t) => {
+    serverProposals(t, "accept");
+    const homeRoot = await mkdtemp(join(tmpdir(), "plurnk-members-home-"));
+    const gitRoot = await mkdtemp(join(tmpdir(), "plurnk-members-gitroot-"));
+    t.after(async () => {
+        await rm(homeRoot, { recursive: true, force: true });
+        await rm(gitRoot, { recursive: true, force: true });
+    });
+
+    // Non-Git home-style root containing loose root files/dirs and a nested Git repo `ptl/repo`.
+    const nestedRepo = join(homeRoot, "ptl", "repo");
+    await mkdir(nestedRepo, { recursive: true });
+    await mkdir(join(homeRoot, "Downloads"), { recursive: true });
+    await writeFile(join(homeRoot, ".bashrc"), "# bash\n");
+    await writeFile(join(homeRoot, "notes.txt"), "home notes\n");
+
+    const gitIn = (cwd: string, args: string[]) => execFileP("git", args, { cwd, env: hermeticGitEnv() });
+    await gitIn(nestedRepo, ["init", "-q", "-b", "main"]);
+    await writeFile(join(nestedRepo, ".gitignore"), "ignored.log\n");
+    await writeFile(join(nestedRepo, "a.md"), "# a\n");
+    await writeFile(join(nestedRepo, "b.md"), "# b\n");
+    await writeFile(join(nestedRepo, "secret.md"), "# secret\n");
+    await gitIn(nestedRepo, ["add", ".gitignore", "a.md", "b.md", "secret.md"]);
+    await gitIn(nestedRepo, ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "commit", "-q", "--no-verify", "-m", "chore: seed nested"]);
+    await writeFile(join(nestedRepo, "untracked.md"), "untracked\n");
+    await writeFile(join(nestedRepo, "ignored.log"), "ignored\n");
+
+    // Separate Git-rooted workspace with 1 tracked file, 1 gitignored root file, 1 untracked root file, and 1 non-member dir.
+    await gitIn(gitRoot, ["init", "-q", "-b", "main"]);
+    await writeFile(join(gitRoot, ".gitignore"), "build.log\n");
+    await writeFile(join(gitRoot, "README.md"), "# git root\n");
+    await gitIn(gitRoot, ["add", ".gitignore", "README.md"]);
+    await gitIn(gitRoot, ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "commit", "-q", "--no-verify", "-m", "chore: seed gitroot"]);
+    await writeFile(join(gitRoot, "build.log"), "ignored\n");
+    await writeFile(join(gitRoot, "scratch.txt"), "untracked root\n");
+    await mkdir(join(gitRoot, "vendor"), { recursive: true });
+
+    await withEnv({
+        PLURNK_SERVICE_GIT_ALLOWED: "1",
+        PLURNK_SERVICE_GIT_AUTO: "1",
+        PLURNK_SERVICE_FILE_CREATE_SCOPE: "root",
+        PLURNK_MEMBERS_AUTO_ADD: "1",
+        PLURNK_MEMBERS_ENABLED: "1",
+    }, async () => {
+        const db = await openMigrated();
+        const homeWs = await insertWorkspace(db, `home-${crypto.randomUUID()}`);
+        await rootWorkspace(db, homeWs, homeRoot);
+        const homeSession = await insertSession(db, homeWs, null, "home-model", "model");
+        await ownSession(db, homeWs, homeSession);
+        const homeLoop = await insertLoop(db, homeSession, 1);
+
+        const gitWs = await insertWorkspace(db, `git-${crypto.randomUUID()}`);
+        await rootWorkspace(db, gitWs, gitRoot);
+        const gitSession = await insertSession(db, gitWs, null, "git-model", "model");
+        await ownSession(db, gitWs, gitSession);
+        const gitLoop = await insertLoop(db, gitSession, 1);
+
+        const headlessWs = await insertWorkspace(db, `headless-${crypto.randomUUID()}`);
+        const headlessSession = await insertSession(db, headlessWs, null, "headless-model", "model");
+        await ownSession(db, headlessWs, headlessSession);
+        const headlessLoop = await insertLoop(db, headlessSession, 1);
+
+        const daemon = new Daemon({ db, provider: null });
+        await daemon.start();
+        try {
+            await daemon.engine.warmWorkspaceDerivations(homeWs);
+            await daemon.engine.warmWorkspaceDerivations(gitWs);
+            const builder = new PacketBuilder({
+                db,
+                schemes: new SchemeRegistry(),
+                executors: () => undefined,
+            });
+            const mockProvider = new Mock({ contextWindow: 100_000, responses: [] });
+            const membersSectionOf = async (wsId: number, sId: number, lId: number) => {
+                const gitStatus = await GitState.status(db, wsId, undefined);
+                const pkt = await builder.buildRequestPacket({
+                    initialMessages: [],
+                    workspaceId: wsId,
+                    sessionId: sId,
+                    loopId: lId,
+                    currentTurnSeq: 1,
+                    provider: mockProvider,
+                    gitStatus,
+                });
+                const sec = pkt.sections.find((s) => s.name === "members");
+                assert.equal(pkt.sections.some((s) => s.name === "git"), false, "retired git section is absent");
+                return sec === undefined || sec.content.length === 0 ? null : (JSON.parse(sec.content) as Record<string, unknown>);
+            };
+
+            // 1. Headless workspace omits ## Members completely.
+            assert.equal(await membersSectionOf(headlessWs, headlessSession, headlessLoop), null);
+
+            // 2. Git-rooted workspace reports tracked members (.gitignore + README.md = 2), non-ignored rootNonMembers (scratch.txt + vendor/), and git status.
+            const gitMembersFooter = await membersSectionOf(gitWs, gitSession, gitLoop);
+            assert.deepEqual(gitMembersFooter, {
+                members: 2,
+                rules: 0,
+                autoAdd: true,
+                rootNonMembers: { files: 1, dirs: 1 },
+                git: {
+                    branch: "main",
+                    ahead: 0,
+                    behind: 0,
+                    staged: 0,
+                    unstaged: 0,
+                    untracked: 1,
+                },
+            });
+
+            // 3. Non-Git home workspace initially has 0 members, 2 root non-member files (.bashrc, notes.txt), 2 root non-member dirs (Downloads, ptl), and git: null.
+            assert.deepEqual(await membersSectionOf(homeWs, homeSession, homeLoop), {
+                members: 0,
+                rules: 0,
+                autoAdd: true,
+                rootNonMembers: { files: 2, dirs: 2 },
+                git: null,
+            });
+
+            // 4. Piecemeal auto-add of ptl/repo/a.md + client exclusion !ptl/repo/secret.md, then discover & bulk add of directory `ptl/repo` (canonicalized to `ptl/repo/**`).
+            const operate = (program: string) => modelOperation(daemon, db, { workspaceId: homeWs, sessionId: homeSession, statement: parseOne(program) });
+            const autoRead = await operate("await plurnk.read({\"path\":\"ptl/repo/a.md\"});") as { status: number };
+            assert.equal(autoRead.status, 200);
+            await daemon.settleFunctionality(homeWs);
+
+            await daemon.invokeModuleAction("workspace.members.add", { files: ["!ptl/repo/secret.md"] }, workspaceContext(homeWs));
+            await daemon.settleFunctionality(homeWs);
+
+            const discoveredDir = await daemon.invokeModuleAction("workspace.members.discover", { query: "ptl/repo" }, workspaceContext(homeWs)) as { candidates: Candidate[] };
+            assert.equal(discoveredDir.candidates[0]?.alias, "ptl/repo/**");
+            assert.equal(discoveredDir.candidates[0]?.provenance.kind, "preview");
+
+            const addedDir = await daemon.invokeModuleAction("workspace.members.add", { files: ["ptl/repo"] }, workspaceContext(homeWs)) as Receipt;
+            await daemon.settleFunctionality(homeWs);
+            assert.equal(addedDir.definitions?.[0]?.alias, "ptl/repo/**");
+
+            const listedAfterAdd = await daemon.invokeModuleAction("workspace.members.list", {}, workspaceContext(homeWs)) as { definitions: Definition[] };
+            assert.deepEqual(
+                listedAfterAdd.definitions.map((d) => d.alias),
+                ["!ptl/repo/secret.md", "ptl/repo/**"],
+                "piecemeal model-proposal rule ptl/repo/a.md was coalesced into ptl/repo/** while preserving !ptl/repo/secret.md",
+            );
+            assert.equal(await memberOf(db, homeWs, "ptl/repo/a.md"), true);
+            assert.equal(await memberOf(db, homeWs, "ptl/repo/b.md"), true);
+            assert.equal(await memberOf(db, homeWs, "ptl/repo/secret.md"), false, "exclusion still wins");
+            assert.equal(await memberOf(db, homeWs, "ptl/repo/untracked.md"), false, "git ls-files skips untracked files");
+
+            // Create a new file inside ptl/repo (`source = 'create'`).
+            const createdInRepo = await operate("await plurnk.edit({\"path\":\"ptl/repo/created.md\",\"content\":\"new\"});") as { status: number };
+            assert.equal(createdInRepo.status, 200);
+            assert.equal(await memberOf(db, homeWs, "ptl/repo/created.md"), true);
+
+            // `ptl` now contains active members, so rootNonMembers.dirs drops from 2 to 1 (only Downloads remains empty of members).
+            assert.deepEqual(await membersSectionOf(homeWs, homeSession, homeLoop), {
+                members: 4, // .gitignore, a.md, b.md, created.md
+                rules: 2,   // !ptl/repo/secret.md, ptl/repo/**
+                autoAdd: true,
+                rootNonMembers: { files: 2, dirs: 1 },
+                git: null,
+            });
+
+            // 5. Disable & re-enable by directory path (`ptl/repo` -> `ptl/repo/**`).
+            await daemon.invokeModuleAction("workspace.members.disable", { file: "ptl/repo" }, workspaceContext(homeWs));
+            await daemon.settleFunctionality(homeWs);
+            assert.equal(await memberOf(db, homeWs, "ptl/repo/b.md"), false);
+
+            await daemon.invokeModuleAction("workspace.members.enable", { file: "ptl/repo" }, workspaceContext(homeWs));
+            await daemon.settleFunctionality(homeWs);
+            assert.equal(await memberOf(db, homeWs, "ptl/repo/b.md"), true);
+
+            // 6. Remove by directory path (`ptl/repo`) purges `ptl/repo/**`, narrower workspace rules under `ptl/repo/`, AND `source = 'create'` creation records under `ptl/repo/`!
+            await daemon.invokeModuleAction("workspace.members.remove", { file: "ptl/repo" }, workspaceContext(homeWs));
+            await daemon.settleFunctionality(homeWs);
+            const listedAfterRemove = await daemon.invokeModuleAction("workspace.members.list", {}, workspaceContext(homeWs)) as { definitions: Definition[] };
+            assert.deepEqual(listedAfterRemove.definitions, [], "entire ptl/repo subtree rules purged");
+            assert.equal(await memberOf(db, homeWs, "ptl/repo/a.md"), false);
+            assert.equal(await memberOf(db, homeWs, "ptl/repo/b.md"), false);
+            assert.equal(await memberOf(db, homeWs, "ptl/repo/created.md"), false, "creation record under ptl/repo/ was also evicted from membership");
+            assert.deepEqual(await membersSectionOf(homeWs, homeSession, homeLoop), {
+                members: 0,
+                rules: 0,
+                autoAdd: true,
+                rootNonMembers: { files: 2, dirs: 2 },
+                git: null,
+            });
         } finally {
             await daemon.stop();
             await db.close();

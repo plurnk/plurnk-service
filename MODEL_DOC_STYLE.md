@@ -10,7 +10,7 @@ Place every fact at the cheapest recurrence tier where a capable or weak model c
 
 | Tier | Surface | Recurrence Cost | Scope |
 | --- | --- | --- | --- |
-| 0. Uncached volatile tail | `## Git`, `## Log Curation`, `## Storage Quota`, `## Session`, `## Open Work`, `## Notices` | Re-tokenized uncached on every turn | Live coordinates, active obligations, and active pressure gauges only; omitted (`0` tokens) when nominal or empty. Zero static prose or resource inventories. |
+| 0. Uncached volatile tail | `## Members`, `## Log Curation`, `## Storage Quota`, `## Session`, `## Open Work`, `## Notices` | Re-tokenized uncached on every turn | Live coordinates, active obligations, and active pressure gauges only; omitted (`0` tokens) when nominal or empty. Zero static prose or resource inventories. |
 | 1. System card | `plurnk-contracts/plurnk.md` | Prefix-cached once per loop | Universal loop invariant only. Zero tool, scheme, or workflow tutorials. |
 | 2. Turn-0 index | `mcp:///plurnk.md`, `done.json#$.examples`, `pattern.md#//table[1]` | Prefix-cached once per session | One-line tool index and irreducible address/range primitives that cannot be inferred from field names (`@a1b2c,1,@a1b2c,1` insert, per-command `$PLURNK_ENV`, fixed turn-1 initialization). Zero edge cases or admin guides. |
 | 3. Pull schemas & chapters | `mcp:///plurnk/<tool>.json` (`docs/*.md`), `skill://plurnk/**` | Paid only when pulled by `read` | Complete argument table, address forms, lifecycle states, and status codes for that surface, ordered most-common first. |

@@ -919,7 +919,7 @@ test("{§packet-assembly} the initial wire preserves canonical order without inv
         // append-mostly history precedes per-turn status and open message pointers.
         const slot = (s: string): string[] => packet.sections.filter((x) => x.slot === s).map((x) => x.name);
         assert.deepEqual(slot("system"), ["definition", "system-policy"], "the stable system prefix has no injected resource catalog");
-        assert.deepEqual(slot("user"), ["log", "git", "budget", "session", "work", "notices"]);
+        assert.deepEqual(slot("user"), ["log", "members", "budget", "session", "work", "notices"]);
         assert.deepEqual(slot("assistant"), []);
         assert.equal(packet.sections.find((section) => section.name === "work")?.header, "Open Work");
         assert.equal(packet.sections.find((section) => section.name === "budget")?.header, "Log Curation");

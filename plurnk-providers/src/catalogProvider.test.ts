@@ -1640,12 +1640,12 @@ test("{§provider-request-authority} cataloged openai-compatible providers proje
 test("{§provider-sdk-boundary} conversation cache write policy places bounded prefix breakpoints across Anthropic, MiniMax Anthropic, OpenRouter Anthropic, and Bedrock Claude while preserving prior-turn cached blocks and bare suppression", async (t) => {
     const turn1Log = "## Log\n\n### log:///1/1/1/send · 8\nShip it.";
     const turn1Emission = "\n\n### log:///1/1/2/emission (ops://s1/1/1)";
-    const turn1Status = "\n\n## Git\n{\"branch\":\"main\"}\n\n## Session\n{\"turn\":1}";
+    const turn1Status = "\n\n## Members\n{\"members\":3}\n\n## Session\n{\"turn\":1}";
     const turn2Log = "### log:///1/1/3/read · 12\n1:const x = 1;";
     const turn2Emission = "\n\n### log:///1/2/1/emission (ops://s1/1/2)";
-    const turn2Status = "\n\n## Git\n{\"branch\":\"main\"}\n\n## Session\n{\"turn\":2}";
+    const turn2Status = "\n\n## Members\n{\"members\":3}\n\n## Session\n{\"turn\":2}";
     const turn3Log = "### log:///1/2/2/read · 10\n1:const y = 2;";
-    const turn3Status = "\n\n## Git\n{\"branch\":\"main\"}\n\n## Session\n{\"turn\":3}";
+    const turn3Status = "\n\n## Members\n{\"members\":3}\n\n## Session\n{\"turn\":3}";
 
     await t.test("{§provider-sdk-boundary} anthropic-messages multi-turn historical block preservation, 3-breakpoint bound, status-only tail, native parts, and bare suppression", async (t) => {
         const requests: Record<string, unknown>[] = [];

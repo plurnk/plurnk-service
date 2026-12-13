@@ -7,7 +7,7 @@ Membership curates the workspace's active working set (`(tracked ∪ include ∪
 | A file is a member because | How it got there |
 | --- | --- |
 | git tracks it | Committed or staged (`git ls-files`), refreshed every turn |
-| a definition includes it | An enabled `members` path or glob definition (for example `docs/**`, addressable at `members:///docs/**`); exact `!path` exclusions win over all inclusions, while exact path inclusions override `.gitignore` and wildcard `!glob` curation |
+| a definition includes it | An enabled `members` path, directory, or glob definition (for example `docs/**` or a directory `docs`, canonicalized to `docs/**` and addressable at `members:///docs/**`; `.` canonicalizes to `**`, and a directory that is a Git repository enrolls its tracked `git ls-files`); exact `!path` exclusions win over all inclusions, while exact path inclusions override `.gitignore` and wildcard `!glob` curation |
 | plurnk created it | An accepted `edit`, `copy`, or `move` created it (`PLURNK_SERVICE_FILE_CREATE_SCOPE`); `kill` retires the creation record |
 
 ## Confinement
@@ -29,10 +29,10 @@ When `PLURNK_SERVICE_PROJECT_ROOT_BASE` confines workspace project roots, `membe
 | `members` arguments | Effect |
 | --- | --- |
 | `{}` | List definitions with origin (`host`, `service`, or `workspace`), enabledness, and matched file count (also readable via `find` / `read` on `members:///*`). |
-| `{"discover": "build/report.json"}` | Explain a path's membership status or preview a glob. |
-| `{"path": "build/*.json"}` | Admit one path/glob or an array of paths/globs (or `edit` `members:///build/*.json`). |
+| `{"discover": "build/report.json"}` | Explain a path's membership status or preview a directory or glob. |
+| `{"path": "build/*.json"}` | Admit one path, directory, or glob (or an array; adding a directory `<dir>` canonicalizes to `<dir>/**` and coalesces piecemeal single-file model rules inside `<dir>/`, or `edit` `members:///build/*.json`). |
 | `{"path": "build/*.json", "enabled": false}` | Disable (`false`) or re-enable (`true`) one definition or an array of definitions. |
-| `{"path": "build/*.json", "remove": true}` | Remove one workspace definition or an array of definitions and restore inheritance (or `kill` `members:///build/*.json`). |
+| `{"path": "build/*.json", "remove": true}` | Remove one workspace definition or purge an entire `<dir>` / `<dir>/**` subtree's workspace rules and creation records (or `kill` `members:///build/*.json`). |
 
 ## Concurrent edits
 
