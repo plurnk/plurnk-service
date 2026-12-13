@@ -625,7 +625,7 @@ const NOTICE = `[${JSON.stringify({
     level: "warn",
     kind: "continued_without_note",
     source: "engine:turn",
-    directive: "YOU MUST distill and persist EVERY new conclusion, finding, and plan into notes in parallel tool calls every turn. All prior-turn reasoning, conclusions, findings, and plans that aren't persistently recorded in notes will be lost.",
+    directive: "YOU MUST distill and persist EVERY new conclusion, finding, and plan into notes in parallel tool calls every turn. All conclusions, findings, and plans that aren't persistently recorded in notes will be lost.",
     message: "The turn continued without a `note`.",
 })}]`;
 

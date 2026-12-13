@@ -560,7 +560,7 @@ test("{§functionality-model-projection} {§tools-resource-materialization} rend
     assert.ok(indexDoc);
     assert.match(
         indexDoc.content,
-        /^`note` `\{"text": ""\}` — Distill and persist conclusions, findings, and plans across turns \(prior turn reasoning is not replayed\)\.$/m,
+        /^`note` `\{"text": ""\}` — Distill and persist conclusions, findings, and plans across turns\.$/m,
     );
     assert.match(
         indexDoc.content,
@@ -580,7 +580,7 @@ test("{§functionality-model-projection} {§tools-resource-materialization} rend
     );
     assert.match(
         indexDoc.content,
-        /^`edit` `\{"path": ""\}` — Create a file or entry, or edit existing text by pattern or 1-based range \("@a1b2c" from read's N<@hash> gutter, "@a1b2c,@d3e4f", "@a1b2c,1,@a1b2c,1" to insert before @a1b2c, "1,-1", "0" to prepend, "-1" to append\)\./m,
+        /^`edit` `\{"path": ""\}` — Create a file or entry, or edit existing text by pattern or 1-based range \("@a1b2c" from read's N<@hash> gutter, "@a1b2c,@d3e4f", "@a1b2c,1,@a1b2c,1" to insert before @a1b2c, "1,-1", "0" to prepend line\(s\), "-1" to append line\(s\)\)\./m,
     );
     assert.match(
         indexDoc.content,

@@ -44,7 +44,7 @@ const CORE_OPERATION_SPECS: readonly CoreOperationToolSpec[] = [
     {
         op: "note",
         target: "note",
-        summary: "Distill and persist conclusions, findings, and plans across turns (prior turn reasoning is not replayed).",
+        summary: "Distill and persist conclusions, findings, and plans across turns.",
         inputSchema: {
             type: "object",
             additionalProperties: false,
@@ -56,7 +56,7 @@ const CORE_OPERATION_SPECS: readonly CoreOperationToolSpec[] = [
                 { text: "Finding: parseConfig (src/config.ts:42) returns null on empty input instead of throwing. Plan: inspect call sites in src/index.ts next." },
             ],
         },
-        details: "Prior turn reasoning traces are omitted from subsequent packets; only `note` entries persist your reasoning conclusions, findings, and plans across turns. Each note records an immutable `note://<session>/<loop>/<turn>/<item>` source and an active `log:///<loop>/<turn>/<item>/note` row; `kill` on `log:///<loop>/<turn>/<item>` curates the active log row.",
+        details: "Each note records an immutable `note://<session>/<loop>/<turn>/<item>` source and an active `log:///<loop>/<turn>/<item>/note` row; `kill` on `log:///<loop>/<turn>/<item>` curates the active log row.",
     },
     {
         op: "find",
@@ -103,7 +103,7 @@ const CORE_OPERATION_SPECS: readonly CoreOperationToolSpec[] = [
     {
         op: "edit",
         target: "edit",
-        summary: "Create a file or entry, or edit existing text by pattern or 1-based range (\"@a1b2c\" from read's N<@hash> gutter, \"@a1b2c,@d3e4f\", \"@a1b2c,1,@a1b2c,1\" to insert before @a1b2c, \"1,-1\", \"0\" to prepend, \"-1\" to append).",
+        summary: "Create a file or entry, or edit existing text by pattern or 1-based range (\"@a1b2c\" from read's N<@hash> gutter, \"@a1b2c,@d3e4f\", \"@a1b2c,1,@a1b2c,1\" to insert before @a1b2c, \"1,-1\", \"0\" to prepend line(s), \"-1\" to append line(s)).",
         inputSchema: {
             type: "object",
             additionalProperties: false,
