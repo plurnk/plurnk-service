@@ -7,9 +7,10 @@ import { MimetypeClassifier } from "@plurnk/plurnk-schemes";
 import { MimetypeBinary } from "../content/index.ts";
 import type { Db } from "./Db.ts";
 import GitMembership from "./git-membership.ts";
+import { AUTO_ADD_KEY } from "./members-rules.ts";
 import type { AdmissionProposal, AmbientMembers as Seam } from "./scheme-types.ts";
 
-export const AUTO_ADD_KEY = "PLURNK_MEMBERS_AUTO_ADD";
+export { AUTO_ADD_KEY };
 // A candidate larger than this is listed and admitted by READ, never matched from disk.
 const TEXT_BYTES_MAX = 1 << 20;
 

@@ -20,14 +20,14 @@
         "WorkspaceFileSummary": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["path", "sizeBytes", "mimetype", "editable", "writable", "origin", "mtimeMs", "revision"],
+            "required": ["path", "sizeBytes", "mimetype", "editable", "writable", "rule", "mtimeMs", "revision"],
             "properties": {
                 "path": { "type": "string", "minLength": 1 },
                 "sizeBytes": { "type": "integer", "minimum": 0 },
                 "mimetype": { "type": "string", "minLength": 1 },
                 "editable": { "type": "boolean" },
                 "writable": { "type": "boolean" },
-                "origin": { "type": "string", "enum": ["git", "members", "create"] },
+                "rule": { "type": "string", "minLength": 1 },
                 "mtimeMs": { "type": "number", "minimum": 0 },
                 "revision": { "$ref": "https://schemas.plurnk.xyz/v0/WorkspaceFileRevision.json" }
             }

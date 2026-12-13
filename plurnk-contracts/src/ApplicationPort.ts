@@ -17,7 +17,6 @@ import type {
     WorkspaceFileReadResult,
     WorkspaceFileRevision,
     WorkspaceFilesListResult,
-    WorkspaceFileUntrackResult,
     WorkspaceFileWriteResult,
 } from "./types.generated.ts";
 import type { ExteriorActorProfile } from "./ActorIdentity.ts";
@@ -554,12 +553,6 @@ export interface ApplicationPort extends HttpHost {
         readonly expectedRevision?: WorkspaceFileRevision;
         readonly actor?: string;
     }): Promise<WorkspaceFileDeleteResult>;
-    /** {§workspace-files} Remove a file from workspace membership without modifying disk or Git. */
-    untrackWorkspaceFile?(args: {
-        readonly workspaceId: number;
-        readonly path: string;
-        readonly actor?: string;
-    }): Promise<WorkspaceFileUntrackResult>;
     /** {§workspace-files} Open a streaming binary download of one workspace member file without session binding. */
     openWorkspaceFileDownload?(args: {
         readonly workspaceId: number;

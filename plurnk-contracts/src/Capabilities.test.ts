@@ -207,7 +207,6 @@ test("{§credential-authority} {§workspace-files} allowlist, global ceiling, an
         "workspace.files.write",
         "workspace.files.move",
         "workspace.files.delete",
-        "workspace.files.untrack",
     ]) {
         assert.equal(isAllowedFilesOnlyAcpAction(allowed), true);
     }
@@ -234,7 +233,6 @@ test("{§credential-authority} {§workspace-files} allowlist, global ceiling, an
     assert.equal(requiredWorkspaceCapabilityForFileAction("workspace.files.write"), "files:write");
     assert.equal(requiredWorkspaceCapabilityForFileAction("workspace.files.move"), "files:write");
     assert.equal(requiredWorkspaceCapabilityForFileAction("workspace.files.delete"), "files:write");
-    assert.equal(requiredWorkspaceCapabilityForFileAction("workspace.files.untrack"), "files:write");
     assert.equal(requiredWorkspaceCapabilityForFileAction("workspace.list"), null);
     assert.equal(requiredWorkspaceCapabilityForFileAction("workspace.create"), null);
 

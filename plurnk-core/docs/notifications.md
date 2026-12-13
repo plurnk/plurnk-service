@@ -32,7 +32,7 @@ Every `data:` payload matches `@plurnk/plurnk-contracts/schema/DaemonNotificatio
 | Workspace | `workspace/renamed` | `<id>` | `null` | `{ id, name }` |
 | Workspace | `workspace/archived` | `<id>` | `null` | `{ id, archivedAt }` |
 | Workspace | `workspace/deleted` | `<id>` | `null` | `{ id, name, deletedFiles, reclaimedBytes }` |
-| Workspace | `workspace/file-changed` | `<id>` | `null` | `{ workspaceId, paths, source: "client" \| "model" \| "external", event: "create" \| "write" \| "move" \| "delete" \| "untrack" }` |
+| Workspace | `workspace/file-changed` | `<id>` | `null` | `{ workspaceId, paths, source: "client" \| "model" \| "external", event: "create" \| "write" \| "move" \| "delete" }` |
 | Storage | `storage/changed` | `null` | `null` | `{ state, scope, quotaBytes, pressureThreshold, headroomBytes, usedBytes, percent, reclaimableBytes, breakdown, measuredAt }` |
 | Config | `config/changed` | `<id> \| null` | `<id> \| null` | `{ workspaceId, sessionId?, scope: "service" \| "workspace" \| "session", key }` |
 | Functionality | `functionality/changed` | `<id> \| null` | `<id> \| null` | `{ workspaceId, sessionId, family }` (`personas`, `members`, `env`, `skills`, `schedule`, `mcp`) |

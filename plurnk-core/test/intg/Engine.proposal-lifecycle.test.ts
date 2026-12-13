@@ -984,7 +984,7 @@ const harness = async (t: TestContext, env: Record<string, string>) => {
     const sessionId = await insertSession(db, workspaceId, null, "model", "model");
     const restore = await (async () => {
         const overrides = {
-            PLURNK_SERVICE_GIT_ALLOWED: "1", PLURNK_SERVICE_GIT_AUTO: "1",
+            PLURNK_SERVICE_GIT_ALLOWED: "1",
             PLURNK_MEMBERS_ENABLED: "1", PLURNK_MEMBERS_no_two: "!loose2.md", PLURNK_MEMBERS_AUTO_ADD: "1", ...env,
         };
         const prior = new Map(Object.keys(overrides).map((key) => [key, process.env[key]]));

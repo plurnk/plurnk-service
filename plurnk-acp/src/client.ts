@@ -50,7 +50,6 @@ import type {
     WorkspaceFileMoveResult,
     WorkspaceFileReadResult,
     WorkspaceFileRevision,
-    WorkspaceFileUntrackResult,
     WorkspaceFileWriteResult,
     WorkspaceFilesListResult,
 } from "@plurnk/plurnk-contracts";
@@ -464,12 +463,6 @@ export interface PlurnkActionMap {
             readonly expectedRevision?: WorkspaceFileRevision;
         };
         readonly result: WorkspaceFileDeleteResult;
-    };
-    readonly "workspace.files.untrack": {
-        readonly params: AcpActionTargetParams & {
-            readonly path: string;
-        };
-        readonly result: WorkspaceFileUntrackResult;
     };
     readonly "workspace.prompts": {
         readonly params: AcpActionTargetParams & {

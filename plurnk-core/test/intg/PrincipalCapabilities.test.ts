@@ -415,7 +415,6 @@ test("{§credential-authority} {§workspace-files} {§operator-config-workspace-
         ["workspace.files.write", { workspaceId: ctx.ws2, path: "readme.md", content: "nope" }],
         ["workspace.files.move", { workspaceId: ctx.ws2, from: "readme.md", to: "moved.md" }],
         ["workspace.files.delete", { workspaceId: ctx.ws2, path: "readme.md" }],
-        ["workspace.files.untrack", { workspaceId: ctx.ws2, path: "readme.md" }],
     ] as const) {
         const res = await collabClient.request("_plurnk/action", { kind, params });
         const err = res.error as { data?: { problem?: { status?: number; code?: string } } } | undefined;

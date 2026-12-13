@@ -4,11 +4,11 @@ Membership curates the workspace's active working set (`(tracked ∪ include ∪
 
 ## What makes a file visible
 
-| A file is a member because | How it got there |
+| A file is a member because | Governing `members` rule |
 | --- | --- |
-| git tracks it | Committed or staged (`git ls-files`), refreshed every turn |
-| a definition includes it | An enabled `members` path, directory, or glob definition (for example `docs/**` or a directory `docs`, canonicalized to `docs/**` and addressable at `members:///docs/**`; `.` canonicalizes to `**`, and a directory that is a Git repository enrolls its tracked `git ls-files`); exact `!path` exclusions win over all inclusions, while exact path inclusions override `.gitignore` and wildcard `!glob` curation |
-| plurnk created it | An accepted `edit`, `copy`, or `move` created it (`PLURNK_SERVICE_FILE_CREATE_SCOPE`); `kill` retires the creation record |
+| git tracks it | Default `git:**` (`git ls-files` of the root repository when `PLURNK_SERVICE_GIT_ALLOWED` permits it, or `git:<dir>/**` / `<dir>/**` for an attached repository) |
+| a definition includes it | Default `**/AGENTS.md` (non-ignored instruction files) and `**/AGENTS.local.md` (local instruction files), or an enabled path, directory, or glob rule (`docs/**`, `docs` canonicalized to `docs/**`, `.` canonicalized to `**`, addressable at `members:///docs/**`); exact `!path` exclusions win over all inclusions, while exact path inclusions override `.gitignore` and wildcard `!glob` curation |
+| plurnk created it | An accepted `edit`, `copy`, or `move` (`PLURNK_SERVICE_FILE_CREATE_SCOPE`) registers a workspace rule for the created path when not already covered by an enabled rule; `kill` or `remove` retires it |
 
 ## Confinement
 
@@ -20,7 +20,7 @@ When `PLURNK_SERVICE_PROJECT_ROOT_BASE` confines workspace project roots, `membe
 
 | `provenance.kind` | `summary` |
 | --- | --- |
-| `member` | `` member — tracked by git ``, `` member — included by `docs/**` ``, or `` member — a creation record: plurnk wrote it `` |
+| `member` | `` member — tracked by git (`git:**`) `` or `` member — included by `docs/**` `` |
 | `candidate` | `` not a member — untracked; add this definition to include it `` |
 | `excluded` | `` not a member — excluded by `!glob`; only the user can lift it `` |
 | `ignored` | `` not a member — git ignores it (`.gitignore` line 4); add this definition to include it `` |

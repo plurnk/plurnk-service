@@ -230,7 +230,6 @@ describe("ProjectRootConfinement", () => {
             [PROJECT_ROOT_BASE_KEY]: base,
             PLURNK_SERVICE_FILE_CREATE_SCOPE: "namespace",
             PLURNK_SERVICE_GIT_ALLOWED: "1",
-            PLURNK_SERVICE_GIT_AUTO: "1",
         }, async () => {
             const daemon = new Daemon({ db, provider: null });
             await daemon.start();

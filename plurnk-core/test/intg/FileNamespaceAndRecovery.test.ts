@@ -762,9 +762,8 @@ type Row = { status_rx: number; rx: string };
 
 const runtime = async (t: TestContext) => {
     serverProposals(t, "accept");
-    const env = { PLURNK_SERVICE_GIT_ALLOWED: process.env.PLURNK_SERVICE_GIT_ALLOWED, PLURNK_SERVICE_GIT_AUTO: process.env.PLURNK_SERVICE_GIT_AUTO };
+    const env = { PLURNK_SERVICE_GIT_ALLOWED: process.env.PLURNK_SERVICE_GIT_ALLOWED };
     process.env.PLURNK_SERVICE_GIT_ALLOWED = "1";
-    process.env.PLURNK_SERVICE_GIT_AUTO = "1";
     const root = await mkdtemp(join(tmpdir(), "refusal-recovery-"));
     const git = (args: string[]) => execFileP("git", args, { cwd: root, env: hermeticGitEnv() });
     await git(["init", "-q"]);

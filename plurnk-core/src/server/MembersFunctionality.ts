@@ -10,39 +10,41 @@ import { resolve } from "node:path";
 import { errnoCode, PathSyntax, isRecord, type FunctionalityCandidate, type FunctionalityDefinitionSource, type FunctionalityDiscoverPage, type FunctionalityDiscoverQuery, type FunctionalityFamilyHandle, type FunctionalityIdentity, type FunctionalityOrigin, type JsonSchema, type FunctionalityAdmission, type FunctionalityCaller, type FunctionalityOutcome, type FunctionalityPreparation, type FunctionalityPrepared, type FunctionalityServiceDefinition } from "@plurnk/plurnk-contracts";
 import { FunctionalityResourceFacet, type RuntimeSchemeFacet } from "@plurnk/plurnk-schemes";
 import type { Db } from "../core/Db.ts";
-import { ConfigurationError, Knob, ResourceEnvironment } from "@plurnk/plurnk-meta";
+import { ConfigurationError, Knob } from "@plurnk/plurnk-meta";
 import type Engine from "../core/Engine.ts";
 import GitMembership, { type OverlayResolution, type OverlayRow } from "../core/git-membership.ts";
-import Namespace from "../core/namespace.ts";
-import AmbientMembers, { AUTO_ADD_KEY } from "../core/AmbientMembers.ts";
+import {
+    MEMBERS_FAMILY,
+    MEMBERS_OWNER,
+    gitInnerPattern,
+    governingRuleOf,
+    isExclusion,
+    isGitRule,
+    keyPattern,
+    outsideRoot,
+    patternOf,
+    rowOf,
+    serviceMembers,
+    validateMembersGlobSyntax,
+    type MembersDefinition,
+} from "../core/members-rules.ts";
 import ProjectRootPolicy, { type ParsedProjectRootPolicy } from "../core/ProjectRootPolicy.ts";
 import Results, { OperationFailureError } from "../core/results.ts";
 import PathGlob from "../core/PathGlob.ts";
 import Paths from "../Paths.ts";
 import type { FunctionalityAddressing, FunctionalityAdapter, FunctionalityDiscovery } from "@plurnk/plurnk-modules";
 
-const MEMBERS_FAMILY = "members";
-const MEMBERS_OWNER = "@plurnk/plurnk-core/members";
-const PREFIX = "PLURNK_MEMBERS_";
-// The operator's environment alias ({§tools-resource-materialization}); a definition's own name is its glob.
-const ALIAS = /^[a-z][a-z0-9-]*$/u;
+export { serviceMembers };
+
 // {§functionality-replacement} — the glob is the alias: one line, no surrounding whitespace.
 const GLOB = /^\S(?:[^\n]*\S)?$/u;
 const sampleSize = (): number => Knob.integer("PLURNK_SERVICE_MEMBERS_SAMPLE", 0);
 
-type MembersProvenance = {
-    readonly kind: "host-configuration" | "client-action" | "model-proposal";
-};
-type MembersDefinition = {
-    readonly glob: string;
-    readonly provenance?: MembersProvenance;
-};
 // What a preparation commits: the overlay rows its definitions project, for the workspace they belong to.
 interface MembersSnapshot {
     readonly workspaceId: number;
     readonly rows: readonly OverlayRow[];
 }
-type MembersSource = "members" | "model";
 // What one definition resolved to on disk: the members it admits or removes, and — for a model's
 // inclusion — the matches the repository's ignore rules refused.
 type MembersResolution = {
@@ -53,7 +55,7 @@ type MembersResolution = {
     readonly ignored: number;
 };
 
-const GLOB_DESCRIPTION = "A shell-path glob relative to the project root (`docs/**`, `*.md`, `../shared/*.json`). A leading `!` excludes matching members; an exclusion wins over every inclusion.";
+const GLOB_DESCRIPTION = "A shell-path glob relative to the project root (`docs/**`, `*.md`, `../shared/*.json`) or `git:**` / `git:<dir>/**` for tracked Git files. A leading `!` excludes matching members; an exclusion wins over every inclusion.";
 
 // {§functionality-replacement} — what `add` takes: the globs, each one definition.
 const ADD: JsonSchema = Object.freeze({
@@ -109,49 +111,6 @@ const refuse = (
     Results.failure("members:functionality", code, status, detail, {}, { family: MEMBERS_FAMILY, retryable: false, ...extensions }),
 );
 
-const isExclusion = (glob: string): boolean => glob.startsWith("!");
-const patternOf = (glob: string): string => (isExclusion(glob) ? glob.slice(1) : glob);
-
-// {§tools-resource-materialization} — each `PLURNK_MEMBERS_<alias>=<glob>` is one service definition named by
-// its glob; the environment key is its provenance. Two keys naming one glob fail by name.
-export const serviceMembers = (environ: NodeJS.ProcessEnv = process.env): FunctionalityServiceDefinition<MembersDefinition>[] => {
-    // {§membership-auto-add} — the family's own control is validated with its definitions, so `config
-    // check` fails by name before any dispatch reads it; an absent key is the dispatch's to report.
-    if (environ[AUTO_ADD_KEY] !== undefined) AmbientMembers.enabled(environ);
-    const environment = new ResourceEnvironment(PREFIX, { controls: ["AUTO_ADD"], settings: [] }, environ);
-    const declared = new Map<string, string>();
-    return [...environment.definitions].map(([alias, { key, value }]) => {
-        const glob = value.trim();
-        if (!ALIAS.test(alias)) throw new ConfigurationError(key, `${key} names an invalid members alias '${alias}'.`);
-        if (patternOf(glob).length === 0) throw new ConfigurationError(key, `${key} names no pattern.`);
-        const earlier = declared.get(glob);
-        if (earlier !== undefined) throw new ConfigurationError(key, `${key} repeats the definition '${glob}' of ${earlier}.`);
-        declared.set(glob, key);
-        return {
-            alias: glob,
-            definition: { glob, provenance: { kind: "host-configuration" } } satisfies MembersDefinition,
-            enabled: environment.enabled(alias),
-            provenance: { kind: "environment", source: key },
-        };
-    });
-};
-
-const outsideRoot = (pattern: string): boolean =>
-    pattern.startsWith("/") || pattern === ".." || pattern.startsWith("../") || pattern.includes("/../") || pattern.endsWith("/..");
-
-// {§tools-resource-materialization} A glob is matched against member keys, so its spelling is canonicalized as a path's is
-// ({§fs-namespace}): an absolute spelling and its root-relative one name the same files. Headless, it stays as written.
-const keyPattern = (pattern: string, root: string | null): string => (root === null ? null : Namespace.canonicalize(pattern, root)) ?? pattern;
-
-const sourceOf = (definition: MembersDefinition): MembersSource =>
-    definition.provenance?.kind === "model-proposal" ? "model" : "members";
-
-const rowOf = (definition: MembersDefinition, root: string | null): OverlayRow => ({
-    effect: isExclusion(definition.glob) ? "exclude" : "include",
-    glob: keyPattern(patternOf(definition.glob), root),
-    source: sourceOf(definition),
-});
-
 const count = (n: number, noun: string): string => `${n} ${noun}${n === 1 ? "" : "s"}`;
 const sample = (paths: readonly string[], limit = sampleSize()): string => (
     paths.length === 0 || limit <= 0 ? "" : `: ${paths.slice(0, limit).join(", ")}${paths.length > limit ? ", …" : ""}`
@@ -166,7 +125,9 @@ const resolutionOf = (definition: MembersDefinition, overlay: OverlayResolution 
     }
     const members = new Set(overlay.members);
     const files = (overlay.scans.get(pattern) ?? []).filter((path) => members.has(path));
-    const ignored = overlay.masked.filter((path) => PathGlob.matches(path, pattern)).length;
+    const ignored = isGitRule(pattern)
+        ? 0
+        : overlay.masked.filter((path) => PathGlob.matches(path, pattern)).length;
     return { effect, pattern, matched: files.length, files: files.slice(0, sampleSize()), ignored };
 };
 
@@ -231,6 +192,28 @@ const canonicalizeDirectoryGlob = async (rawGlob: string, root: string | null): 
     const prefix = excl ? "!" : "";
     const rawPattern = patternOf(trimmed);
     if (rawPattern.length === 0) return trimmed;
+    if (!excl && isGitRule(rawPattern)) {
+        const inner = gitInnerPattern(rawPattern).trim();
+        if (inner.length === 0) return "git:";
+        if (inner === "." || inner === "./" || inner === "**") return "git:**";
+        if (inner.endsWith("/")) {
+            const stripped = inner.replace(/\/+$/u, "");
+            if (stripped.length === 0 || stripped === ".") return "git:**";
+            if (!PathSyntax.hasGlob(stripped)) {
+                const canonical = keyPattern(stripped, root);
+                return canonical === "." || canonical.length === 0 ? "git:**" : `git:${canonical}/**`;
+            }
+            return `git:${inner}`;
+        }
+        if (root !== null && !PathSyntax.hasGlob(inner)) {
+            const canonical = keyPattern(inner, root);
+            if (canonical === "." || canonical.length === 0) return "git:**";
+            if (await isDirectory(resolve(root, canonical))) {
+                return `git:${canonical}/**`;
+            }
+        }
+        return keyPattern(`git:${inner}`, root);
+    }
     if (rawPattern === "." || rawPattern === "./") return `${prefix}**`;
     if (rawPattern.endsWith("/")) {
         const stripped = rawPattern.replace(/\/+$/u, "");
@@ -252,7 +235,7 @@ const canonicalizeDirectoryGlob = async (rawGlob: string, root: string | null): 
 };
 
 const subtreePrefixOfGlob = (glob: string, root: string | null): string | null => {
-    if (isExclusion(glob)) return null;
+    if (isExclusion(glob) || isGitRule(patternOf(glob))) return null;
     const canonical = keyPattern(patternOf(glob), root);
     if (canonical === "**") return "";
     if (canonical.endsWith("/**")) {
@@ -263,6 +246,7 @@ const subtreePrefixOfGlob = (glob: string, root: string | null): string | null =
 };
 
 const isAliasInSubtree = (alias: string, prefix: string, root: string | null): boolean => {
+    if (isGitRule(patternOf(alias))) return false;
     const canonical = keyPattern(patternOf(alias), root);
     if (prefix === "") {
         return !outsideRoot(canonical);
@@ -354,8 +338,28 @@ export default class MembersFunctionality implements FunctionalityAdapter<never,
         }
     }
 
-    async available(): Promise<readonly FunctionalityServiceDefinition<MembersDefinition>[]> {
-        return serviceMembers(this.#env);
+    async available(identity?: FunctionalityIdentity): Promise<readonly FunctionalityServiceDefinition<MembersDefinition>[]> {
+        const host = serviceMembers(this.#env);
+        if (identity === undefined || identity.scope === "service") {
+            return host;
+        }
+        const createRows = await this.#db.crud_list_create_workspace_constraints.all<{ glob: string }>({
+            workspace_id: identity.workspaceId,
+        });
+        if (createRows.length === 0) return host;
+        const hostAliases = new Set(host.map((entry) => entry.alias));
+        const createdDefs: FunctionalityServiceDefinition<MembersDefinition>[] = [];
+        for (const { glob } of createRows) {
+            const alias = PathGlob.escape(glob);
+            if (hostAliases.has(alias)) continue;
+            createdDefs.push({
+                alias,
+                origin: "workspace",
+                enabled: true,
+                definition: { glob: alias, provenance: { kind: "model-proposal" } },
+            });
+        }
+        return [...host, ...createdDefs];
     }
 
     // Introspection, never a catalog: a path answers why it is or is not visible; a glob previews
@@ -375,6 +379,10 @@ export default class MembersFunctionality implements FunctionalityAdapter<never,
                 recovery: "Supply a path such as `docs/guide.md` or a pattern such as `docs/**`.",
             });
         }
+        const syntax = validateMembersGlobSyntax(trimmed);
+        if (!syntax.ok) {
+            throw refuse("query-invalid", 400, syntax.detail, { recovery: syntax.recovery });
+        }
         const overlay = await GitMembership.resolveOverlay(this.#db, identity.workspaceId, undefined, undefined);
         if (overlay === null) {
             throw refuse("headless", 409, "The workspace has no project root, so there are no file members.", {});
@@ -382,7 +390,8 @@ export default class MembersFunctionality implements FunctionalityAdapter<never,
         const glob = await canonicalizeDirectoryGlob(trimmed, overlay.root);
         if (rootPolicy.mode === "confined") {
             const pattern = keyPattern(patternOf(glob), overlay.root);
-            const staticPrefix = ProjectRootPolicy.staticPrefixOfGlob(pattern);
+            const confinedTarget = isGitRule(pattern) ? gitInnerPattern(pattern) : pattern;
+            const staticPrefix = ProjectRootPolicy.staticPrefixOfGlob(confinedTarget);
             if (
                 outsideRoot(pattern)
                 || (staticPrefix.length > 0 && !(await ProjectRootPolicy.isWithinDirectory(overlay.root, resolve(overlay.root, staticPrefix))))
@@ -393,7 +402,7 @@ export default class MembersFunctionality implements FunctionalityAdapter<never,
             }
         }
         const previewLimit = query.limit ?? sampleSize();
-        const candidate = isExclusion(glob) || PathSyntax.hasGlob(glob)
+        const candidate = isExclusion(glob) || isGitRule(glob) || PathSyntax.hasGlob(glob)
             ? await this.#preview(glob, overlay, identity.workspaceId, previewLimit)
             : await this.#verdict(keyPattern(glob, overlay.root), overlay, identity.workspaceId);
         return { candidates: [candidate], total: 1 };
@@ -419,10 +428,12 @@ export default class MembersFunctionality implements FunctionalityAdapter<never,
                 },
             };
         }
-        const matched = (await GitMembership.scanPattern(overlay.root, pattern, undefined)).toSorted();
+        const matched = (await GitMembership.scanPattern(this.#db, workspaceId, overlay.root, pattern, undefined)).toSorted();
         const members = new Set(overlay.members);
         const fresh = matched.filter((path) => !members.has(path));
-        const ignored = await GitMembership.ignoredSubset(this.#db, workspaceId, fresh, undefined);
+        const ignored = isGitRule(pattern)
+            ? new Set<string>()
+            : await GitMembership.ignoredSubset(this.#db, workspaceId, fresh, undefined);
         return {
             ...candidate,
             summary: `would include ${count(fresh.length, "file")} (${matched.length - fresh.length} already members, ${ignored.size} gitignored)${sample(fresh, previewLimit)}`,
@@ -451,15 +462,19 @@ export default class MembersFunctionality implements FunctionalityAdapter<never,
             };
         }
         if (overlay.members.includes(key)) {
-            const definition = [...overlay.scans].find(([, paths]) => paths.includes(key))?.[0];
-            const via = overlay.tracked.has(key)
-                ? "tracked by git"
-                : definition !== undefined ? `included by \`${definition}\`` : "a creation record: plurnk wrote it";
+            const createRows = await this.#db.crud_list_create_workspace_constraints.all<{ glob: string }>({
+                workspace_id: workspaceId,
+            });
+            const creationKeys = new Set(createRows.map((r) => r.glob));
+            const rule = governingRuleOf(key, overlay.scans, overlay.tracked, creationKeys);
+            const via = isGitRule(rule)
+                ? `tracked by git (\`${rule}\`)`
+                : `included by \`${rule}\``;
             return {
                 ...candidate,
                 provenance: { kind: "member", source: key },
                 summary: `member — ${via}`,
-                detail: { kind: "verdict", verdict: "member", path: key, matched: 1, fresh: 0, alreadyMembers: 1, ignored: 0, files: [key] },
+                detail: { kind: "verdict", verdict: "member", path: key, matched: 1, fresh: 0, alreadyMembers: 1, ignored: 0, files: [key], rule },
             };
         }
         const exclusion = overlay.excludeGlobs.find((pattern) => PathGlob.matches(key, pattern));
@@ -515,16 +530,18 @@ export default class MembersFunctionality implements FunctionalityAdapter<never,
         const admitted = new Map<string, FunctionalityAdmission<MembersDefinition>>();
         for (const raw of files) {
             const trimmed = raw.trim();
-            if (patternOf(trimmed).length === 0) {
-                throw refuse("definition-invalid", 400, `'${raw}' names no pattern; \`!\` alone excludes nothing.`, {
-                    recovery: "Name a pattern such as `docs/**` or `!**/*.lock`.",
+            const syntax = validateMembersGlobSyntax(trimmed);
+            if (!syntax.ok) {
+                throw refuse("definition-invalid", 400, syntax.detail, {
+                    recovery: syntax.recovery,
                 });
             }
             const glob = await canonicalizeDirectoryGlob(trimmed, root);
             const pattern = patternOf(glob);
             if (rootPolicy.mode === "confined" && root !== null) {
                 const canonical = keyPattern(pattern, root);
-                const staticPrefix = ProjectRootPolicy.staticPrefixOfGlob(canonical);
+                const confinedTarget = isGitRule(canonical) ? gitInnerPattern(canonical) : canonical;
+                const staticPrefix = ProjectRootPolicy.staticPrefixOfGlob(confinedTarget);
                 if (
                     outsideRoot(canonical)
                     || (staticPrefix.length > 0 && !(await ProjectRootPolicy.isWithinDirectory(root, resolve(root, staticPrefix))))
@@ -556,19 +573,39 @@ export default class MembersFunctionality implements FunctionalityAdapter<never,
         const dirGlobs = admittedAliases
             .filter((alias) => subtreePrefixOfGlob(alias, root) !== null)
             .map((alias) => keyPattern(patternOf(alias), root));
-        if (dirGlobs.length === 0) return [];
         const admittedSet = new Set(admittedAliases);
         const retired: string[] = [];
-        for (const [alias, record] of Object.entries(definitions)) {
-            if (admittedSet.has(alias) || record.origin !== "workspace" || isExclusion(alias)) continue;
-            const provenance = isRecord(record.definition) && isRecord(record.definition.provenance)
-                ? record.definition.provenance.kind
-                : undefined;
-            if (provenance !== "model-proposal") continue;
-            const canonical = keyPattern(patternOf(alias), root);
-            if (PathSyntax.hasGlob(canonical)) continue;
-            if (dirGlobs.some((dirGlob) => PathGlob.matches(canonical, dirGlob))) {
-                retired.push(alias);
+        if (dirGlobs.length > 0) {
+            for (const [alias, record] of Object.entries(definitions)) {
+                if (admittedSet.has(alias) || record.origin !== "workspace" || isExclusion(alias)) continue;
+                const provenance = isRecord(record.definition) && isRecord(record.definition.provenance)
+                    ? record.definition.provenance.kind
+                    : undefined;
+                if (provenance !== "model-proposal") continue;
+                const canonical = keyPattern(patternOf(alias), root);
+                if (PathSyntax.hasGlob(canonical)) continue;
+                if (dirGlobs.some((dirGlob) => PathGlob.matches(canonical, dirGlob))) {
+                    retired.push(alias);
+                }
+            }
+        }
+        const createRows = await this.#db.crud_list_create_workspace_constraints.all<{ glob: string }>({
+            workspace_id: identity.workspaceId,
+        });
+        if (createRows.length > 0) {
+            const retiredCreates = createRows
+                .map(({ glob }) => glob)
+                .filter((glob) => {
+                    const escaped = PathGlob.escape(glob);
+                    if (admittedSet.has(glob) || admittedSet.has(escaped)) return true;
+                    const canonical = keyPattern(glob, root);
+                    return !PathSyntax.hasGlob(canonical) && dirGlobs.some((dirGlob) => PathGlob.matches(canonical, dirGlob));
+                });
+            if (retiredCreates.length > 0) {
+                await this.#db.crud_delete_create_workspace_constraints.run({
+                    workspace_id: identity.workspaceId,
+                    globs: JSON.stringify(retiredCreates),
+                });
             }
         }
         return retired;
@@ -625,11 +662,19 @@ export default class MembersFunctionality implements FunctionalityAdapter<never,
         const subtreePrefix = subtreePrefixOfGlob(definition.alias, root);
         if (subtreePrefix === null) {
             const canonical = keyPattern(patternOf(definition.alias), root);
-            if (!isExclusion(definition.alias) && !PathSyntax.hasGlob(canonical)) {
-                await this.#db.crud_delete_create_workspace_constraints.run({
+            if (!isExclusion(definition.alias)) {
+                const createRows = await this.#db.crud_list_create_workspace_constraints.all<{ glob: string }>({
                     workspace_id: identity.workspaceId,
-                    globs: JSON.stringify([canonical]),
                 });
+                const matching = createRows
+                    .map(({ glob }) => glob)
+                    .filter((glob) => glob === canonical || PathGlob.escape(glob) === canonical || PathGlob.escape(glob) === definition.alias);
+                if (matching.length > 0) {
+                    await this.#db.crud_delete_create_workspace_constraints.run({
+                        workspace_id: identity.workspaceId,
+                        globs: JSON.stringify(matching),
+                    });
+                }
             }
             return;
         }
@@ -693,6 +738,45 @@ export default class MembersFunctionality implements FunctionalityAdapter<never,
     }
 
     async #apply(workspaceId: number, rows: readonly OverlayRow[], signal?: AbortSignal): Promise<void> {
+        const [createRows, stateRow, root] = await Promise.all([
+            this.#db.crud_list_create_workspace_constraints.all<{ glob: string }>({ workspace_id: workspaceId }),
+            this.#db.workspace_module_state_get.get<{ state: string }>({
+                workspace_id: workspaceId,
+                namespace_owner: MEMBERS_OWNER,
+            }),
+            GitMembership.workspaceRoot(this.#db, workspaceId),
+        ]);
+        if (createRows.length > 0) {
+            let persistedKeys = new Set<string>();
+            if (stateRow !== undefined) {
+                try {
+                    const parsed: unknown = JSON.parse(stateRow.state);
+                    if (isRecord(parsed) && isRecord(parsed.definitions)) {
+                        persistedKeys = new Set(Object.keys(parsed.definitions));
+                    }
+                } catch {
+                    // ignore malformed state
+                }
+            }
+            const activeSubtreePrefixes = rows
+                .filter((row) => row.effect === "include")
+                .map((row) => subtreePrefixOfGlob(row.glob, root))
+                .filter((prefix): prefix is string => prefix !== null);
+            const retiredCreates = createRows
+                .map(({ glob }) => glob)
+                .filter(
+                    (glob) =>
+                        persistedKeys.has(glob)
+                        || persistedKeys.has(PathGlob.escape(glob))
+                        || activeSubtreePrefixes.some((prefix) => isAliasInSubtree(glob, prefix, root)),
+                );
+            if (retiredCreates.length > 0) {
+                await this.#db.crud_delete_create_workspace_constraints.run({
+                    workspace_id: workspaceId,
+                    globs: JSON.stringify(retiredCreates),
+                });
+            }
+        }
         await this.#db.crud_delete_family_workspace_constraints.run({ workspace_id: workspaceId });
         if (rows.length > 0) {
             await this.#db.crud_insert_family_workspace_constraints.run({

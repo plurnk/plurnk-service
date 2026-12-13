@@ -555,10 +555,9 @@ for (const standing of ["absent", "ignored", "untracked", "tracked", "excluded"]
     for (const withAgents of [true, false]) {
         const projected = standing !== "absent" && standing !== "excluded";
         test(`{§session-initialization-entry}: an AGENTS.local.md ${standing}${withAgents ? " beside AGENTS.md" : ""} is ${projected ? "delivered in system-policy" : "not projected"}`, async () => {
-            const prior = Object.fromEntries(["PLURNK_SERVICE_GIT_ALLOWED", "PLURNK_SERVICE_GIT_AUTO", "PLURNK_MEMBERS_ENABLED", "PLURNK_MEMBERS_no_local"]
+            const prior = Object.fromEntries(["PLURNK_SERVICE_GIT_ALLOWED", "PLURNK_MEMBERS_ENABLED", "PLURNK_MEMBERS_no_local"]
                 .map((key) => [key, process.env[key]]));
             process.env.PLURNK_SERVICE_GIT_ALLOWED = "1";
-            process.env.PLURNK_SERVICE_GIT_AUTO = "1";
             process.env.PLURNK_MEMBERS_ENABLED = "1";
             // An operator exclusion ({§tools-resource-materialization}).
             if (standing === "excluded") process.env.PLURNK_MEMBERS_no_local = "!**/AGENTS.local.md";
