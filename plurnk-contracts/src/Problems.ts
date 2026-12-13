@@ -3,7 +3,7 @@ import { isRecord } from "./guards.ts";
 import type { ProblemDetails, ProblemProjection } from "./types.generated.ts";
 
 const TYPE_ROOT = "https://problems.plurnk.xyz";
-const OWNER = /^[a-z][a-z0-9-]*(?::[a-z][a-z0-9-]*)*$/;
+const OWNER = /^[a-z][a-z0-9+._-]*(?::[a-z][a-z0-9+._-]*)*$/;
 const CODE = /^[a-z][a-z0-9-]*$/;
 
 export interface ProblemOptions {

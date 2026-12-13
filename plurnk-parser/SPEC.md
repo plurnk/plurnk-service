@@ -7,7 +7,7 @@
 | Entry point | Signature & input | Return & contract |
 | --- | --- | --- |
 | `PlurnkParser.lowerMcpCall(call, options?)` | Wire `{ name, arguments }` + `LowerToolCallOptions` (`executors`, `aside`, `tier`, `position`) | `ParseResult` (`items` of `{ kind: "statement", statement }` and `{ kind: "error", error, attempt? }`); defaults to `"model"` tier recovery ({§parse-recovery}, {§parser-lowering}). |
-| `PlurnkParser.lowerToolCall(service, tool, args?, options?)` | Inbound `/mcp` `(service, tool, args?)` + `LowerToolCallOptions` | `ParseResult` lowered through the shared call dispatcher; defaults to `"statements"` tier. |
+| `PlurnkParser.lowerToolCall(service, tool, args?, options?)` | Direct `(service, tool, args?)` + `LowerToolCallOptions` | `ParseResult` lowered through the shared call dispatcher; defaults to `"statements"` tier. |
 | `PlurnkParser.parseStatements(input, options?)` | Client or internal `<server>.<tool>(...)` statement source + `ParseOptions` (`executors`) | `ParseResult` over statement blocks and trailing comments/asides ({§expression-boundaries}). |
 | `PlurnkParser.toMcpCall(statement)` | One `PlurnkStatement` AST node | Canonical `McpToolCallPayload` (`{ server, tool, aside, arguments }`, with `aside: ""` when absent) for `assistant` `toolCalls` replay. |
 | `PlurnkParser.stringify(statements)` | `readonly PlurnkStatement[]` | Blank-line-separated `<server>.<tool>({}) // aside` source lines for `ops://` reflection. |
@@ -51,5 +51,5 @@
 
 | Boundary | Contract |
 | --- | --- |
-| Importers | Only the service's execution path (`plurnk-core`, `plurnk-acp`, `plurnk-mcp`, `plurnk-execs`) imports `@plurnk/plurnk-parser`; `@plurnk/plurnk-contracts` and `@plurnk/plurnk-providers` declare no dependency on `@plurnk/plurnk-parser`, `xpath`, or `json-p3`. |
+| Importers | Only the service's execution path (`plurnk-core`, `plurnk-acp`, `plurnk-execs`) imports `@plurnk/plurnk-parser`; `@plurnk/plurnk-contracts` and `@plurnk/plurnk-providers` declare no dependency on `@plurnk/plurnk-parser`, `xpath`, or `json-p3`. |
 | Build & tarball smoke | `npm run build` compiles `dist/` cleanly; `npm run test:installation` packs `@plurnk/plurnk-contracts` and `@plurnk/plurnk-parser`, installs them in a clean consumer, and verifies `PlurnkParser`, `parsePath`, the `plurnk-parser` CLI, and `esbuild` browser bundling. |

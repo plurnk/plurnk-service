@@ -21,10 +21,10 @@ PLURNK_MCP_forge_TOOLS=["issue_read","issue_search"]
 
 ## Inbound `/mcp` server
 
-Mounts `/mcp`, `/mcp/<workspace>`, and `/mcp/<workspace>/<session>` (`_plurnk` binds the runtime session):
+Mounts `/mcp`, `/mcp/<workspace>`, and `/mcp/<workspace>/<session>` (`_plurnk` rejected `400 session-reserved`; discovery and catalog reads never auto-create workspaces or sessions):
 
-- **Tools & approval gate:** Exposes `mcp:///plurnk.json` tools; `host`-effecting calls require effective workspace proposal policy `"accept"` (`"review"` and `"reject"` return `isError: true`).
-- **Resources & SEP-2640 skills:** Exposes `mcp:///plurnk.md`, `mcp:///plurnk.json`, `plurnk:///status.json`, `plurnk:///recent.json`, active `skill://<alias>/SKILL.md` manifests, templates (`skill://{+path}`, `log:///{loopSeq}/{turnSeq}/{sequence}/{op}`, `mcp:///plurnk/{tool}.json`, `workspace:///{+path}`), `skills/list`, `skills/get`, `resources/directory/read`, and route-scoped `subscriptions/listen`.
-- **Authorization:** Requires `Authorization: Bearer <token>` when `PLURNK_AUTH_ISSUER` is set, and requires the `acp` capability scope when capability scopes are configured (`403 insufficient_scope` for `files:*`-only tokens).
+- **Task-backed `send` delegation:** Exposes a singular `send` tool (`{ text, session?, attachments?, reply?, actor? }`) driving model sessions directly via `io.modelcontextprotocol/tasks` (`CreateTaskResult`, stateless durable `tasks/get`, shared-session-safe `tasks/cancel`) with `2025-era` blocking fallback and `notifications/progress`.
+- **Resources & SEP-2640 skills:** Exposes `skill://<alias>/SKILL.md` manifests, `skills/list`, `skills/get`, `resources/directory/read`, `skill://{+path}`, `plurnk:///messages/{session}/{loopId}/{replyId}/{index}/{+name}` reply `resource_link`s, `files:read`-gated `workspace:///{+path}`, pinned-route `plurnk:///status.json`, `plurnk:///recent.json`, and `log:///{loopSeq}/{turnSeq}/{sequence}/{op}`, and route-scoped `subscriptions/listen`.
+- **2×2 WAG / OAuth capability matrix:** `files:read` without `session` exposes `tools: []` plus `workspace:///` and `skill://` ($0 inference spend); `session` without `files:read` exposes `[send]`, `skill://`, and explicit reply `resource_link`s while refusing `workspace:///` (`403` black-box specialist encapsulation); combined or `acp` grants expose both.
 
 See [`SPEC.md`](SPEC.md) and [`.env.defaults`](.env.defaults).

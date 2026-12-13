@@ -28,9 +28,14 @@ const RECOGNIZED_MCP_METHODS: ReadonlySet<string> = new Set([
     "ping",
     "tools/list",
     "tools/call",
+    "tasks/get",
+    "tasks/cancel",
+    "skills/list",
+    "skills/get",
     "resources/list",
     "resources/templates/list",
     "resources/read",
+    "resources/directory/read",
     "resources/subscribe",
     "resources/unsubscribe",
     "subscriptions/listen",
@@ -146,6 +151,11 @@ export const evaluateMcpBearerCapabilities = (
     return evaluated.ok ? evaluated.capabilities : null;
 };
 
+export const hasAnyMcpSurfaceAccess = (capabilities: PrincipalCapabilities): boolean =>
+    hasAnySessionAccess(capabilities) ||
+    capabilities.filesAll !== "none" ||
+    capabilities.filesByWorkspace.size > 0;
+
 export const insufficientMcpScopeRefusal = (
     credentials: CredentialAuthority,
     req: IncomingMessage,
@@ -172,8 +182,8 @@ export const admitRequest = async (
         return admission;
     }
     const capabilities = evaluateMcpBearerCapabilities(credentials, admission.scopes);
-    if (capabilities !== null && !hasAnySessionAccess(capabilities)) {
-        return insufficientMcpScopeRefusal(credentials, req, ["acp"]);
+    if (capabilities !== null && !hasAnyMcpSurfaceAccess(capabilities)) {
+        return insufficientMcpScopeRefusal(credentials, req, ["acp", "session", "files:read"]);
     }
     return admission;
 };

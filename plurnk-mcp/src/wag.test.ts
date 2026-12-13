@@ -518,16 +518,6 @@ test("{§mcp-http-server} {§session-capability-scope} inbound /mcp enforces att
         verify: (tok) => face.verify(tok),
     };
 
-    const catalogJson = JSON.stringify({
-        tools: [
-            { name: "read", description: "Read entry", inputSchema: { type: "object", properties: { target: { type: "string" } } }, annotations: { readOnlyHint: true } },
-            { name: "edit", description: "Edit entry", inputSchema: { type: "object", properties: { target: { type: "string" }, content: { type: "string" } } } },
-            { name: "sh", description: "Shell", inputSchema: { type: "object", properties: { script: { type: "string" } } } },
-            { name: "env", description: "Env admin", inputSchema: { type: "object", properties: {} } },
-            { name: "schedule", description: "Schedule admin", inputSchema: { type: "object", properties: {} } },
-        ],
-    });
-
     const seam = {
         credentials,
         httpAddress: () => ({ host: "127.0.0.1", port: portNum }),
@@ -535,6 +525,7 @@ test("{§mcp-http-server} {§session-capability-scope} inbound /mcp enforces att
             routes.set(prefix, handler);
         },
         subscribeToEvents: () => () => {},
+        listModuleActions: () => [],
         attachWorkspace: async (q: { workspaceId?: number; name?: string }) => {
             if (q.workspaceId === 1 || q.name === "default") {
                 return { workspaceId: 1, workspaceName: "default", projectRoot: null, projectLabel: "default" };
@@ -554,7 +545,6 @@ test("{§mcp-http-server} {§session-capability-scope} inbound /mcp enforces att
             throw new Error("createWorkspace must not be called by attenuated tokens");
         },
         activateWorkspace: async () => {},
-        ensureRuntimeSession: async () => 999,
         listSessions: async (wsId: number) => sessions.filter((s) => s.workspaceId === wsId),
         readSession: async ({ workspaceId, identity }: { workspaceId: number; identity: { id?: number; name?: string } }) =>
             sessions.find(
@@ -578,19 +568,17 @@ test("{§mcp-http-server} {§session-capability-scope} inbound /mcp enforces att
                 workloadSubject: `agent/s-${sessions.length + 1}`,
             };
             sessions.push(created);
+            dispatchedScopes.push(created.capabilityScope);
             return { sessionId: created.id, sessionName: created.name };
         },
+        messageAdmission: async () => "new" as const,
+        runLoop: async () => ({
+            status: 200,
+            action: "published_passive" as const,
+            loopId: 1,
+            resource: "message://sandbox/1",
+        }),
         readEntry: async ({ target }: { target: string }) => {
-            if (target === "mcp:///plurnk.json") {
-                return {
-                    status: 200,
-                    entry: {
-                        channels: {
-                            body: { content: catalogJson, contentOffset: 0, contentLength: catalogJson.length, mimetype: "application/json", weight: 1, state: "static" },
-                        },
-                    },
-                };
-            }
             if (target === "workspace:///readme.md") {
                 return {
                     status: 200,
@@ -606,13 +594,13 @@ test("{§mcp-http-server} {§session-capability-scope} inbound /mcp enforces att
         findEntries: async () => ({ status: 200, entries: [] }),
         readLog: async () => [],
         readStreams: async () => [],
-        executorTags: () => ["sh", "js"],
-        readWorkspaceProposalPolicy: async () => ({ policy: "accept" as const, effective: "accept" as const }),
-        dispatchClientAction: async (req: { capabilityScope?: readonly string[] | null }) => {
-            dispatchedScopes.push(req.capabilityScope);
-            return [{ status: 200, content: "ok", mimetype: "text/plain" }];
-        },
-        cancelLoop: async () => true,
+        readMessages: async () => [],
+        readOpenMessages: async () => [],
+        readInbox: async () => [],
+        listSessionLoops: async () => [],
+        pendingProposals: async () => [],
+        pendingClientInteractions: async () => [],
+        cancelSession: async () => {},
     } as unknown as ApplicationPort;
 
     const mcpServerMod = McpServerModule.create();
@@ -634,18 +622,28 @@ test("{§mcp-http-server} {§session-capability-scope} inbound /mcp enforces att
         await new Promise<void>((resolve) => httpSrv.close(() => resolve()));
     });
 
-    // 1. Passive files:read:1 token without session authority is rejected 403
-    const filesOnlyRes = await fetch(`http://127.0.0.1:${portNum}/mcp/1`, {
+    // 1. Passive files:read:1 token without session authority is admitted on /mcp/1 with tools: [] and reads workspace:///readme.md, while /mcp/1/sandbox rejects 403
+    const filesClient = new Client({ name: "wag-files-only", version: "1.0.0" });
+    const filesTransport = new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${portNum}/mcp/1`), {
+        requestInit: { headers: { authorization: "Bearer files-only" } },
+    });
+    t.after(() => filesClient.close());
+    await filesClient.connect(filesTransport);
+    assert.deepEqual((await filesClient.listTools()).tools, []);
+    const passiveRead = await filesClient.readResource({ uri: "workspace:///readme.md" });
+    assert.equal((passiveRead.contents[0] as { text: string }).text, "hello wag");
+
+    const filesPinAttempt = await fetch(`http://127.0.0.1:${portNum}/mcp/1/sandbox`, {
         method: "POST",
         headers: {
             authorization: "Bearer files-only",
             "content-type": "application/json",
         },
-        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }),
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
     });
-    assert.equal(filesOnlyRes.status, 403);
+    assert.equal(filesPinAttempt.status, 403);
 
-    // 2. Cross-workspace /mcp/2, missing workspace auto-create /mcp/missing, and over-privileged /mcp/1/user all fail 403
+    // 2. Cross-workspace /mcp/2, missing workspace /mcp/missing, and over-privileged /mcp/1/user all fail 403
     for (const forbiddenPath of ["/mcp/2", "/mcp/missing", "/mcp/1/user"]) {
         const res = await fetch(`http://127.0.0.1:${portNum}${forbiddenPath}`, {
             method: "POST",
@@ -658,7 +656,7 @@ test("{§mcp-http-server} {§session-capability-scope} inbound /mcp enforces att
         assert.equal(res.status, 403, `expected 403 on ${forbiddenPath}`);
     }
 
-    // 3. Attenuated /mcp/1/sandbox auto-creates sandbox with capabilityScope: ["files:read"], filters tools, and forwards capabilityScope
+    // 3. Attenuated /mcp/1/sandbox exposes singular `[send]` without eager session creation, then lazily creates sandbox with capabilityScope: ["files:read"] on send
     const client = new Client({ name: "wag-peer", version: "1.0.0" });
     const transport = new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${portNum}/mcp/1/sandbox`), {
         requestInit: { headers: { authorization: "Bearer wag-ws1-read" } },
@@ -666,30 +664,36 @@ test("{§mcp-http-server} {§session-capability-scope} inbound /mcp enforces att
     t.after(() => client.close());
     await client.connect(transport);
 
+    const { tools } = await client.listTools();
+    assert.deepEqual(tools.map((tool) => tool.name), ["send"]);
+    assert.equal(
+        sessions.find((s) => s.name === "sandbox"),
+        undefined,
+        "tools/list must not eagerly create sandbox session",
+    );
+
+    const sendRes = await client.callTool({ name: "send", arguments: { text: "hello", reply: false } });
+    assert.equal(sendRes.isError, undefined);
     const createdSandbox = sessions.find((s) => s.name === "sandbox");
     assert.deepEqual(createdSandbox?.capabilityScope, ["files:read"]);
-
-    const { tools } = await client.listTools();
-    const names = tools.map((tool) => tool.name).toSorted();
-    assert.deepEqual(names, ["edit", "read"], "admin tools (env, schedule) and ungranted sh must be hidden");
-
-    await client.callTool({ name: "read", arguments: { target: "workspace:///readme.md" } });
     assert.deepEqual(dispatchedScopes.at(-1), ["files:read"]);
 
     const wsRead = await client.readResource({ uri: "workspace:///readme.md" });
     assert.equal((wsRead.contents[0] as { text: string }).text, "hello wag");
 
-    // 4. Token without files:read cannot read workspace:/// over resources/read
+    // 4. Black-box `session:1` token without `files:read` lists `[send]` and is refused `workspace:///` over resources/read
     const noFilesClient = new Client({ name: "wag-nofiles", version: "1.0.0" });
     const noFilesTransport = new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${portNum}/mcp/1`), {
         requestInit: { headers: { authorization: "Bearer wag-ws1-nofiles" } },
     });
     t.after(() => noFilesClient.close());
     await noFilesClient.connect(noFilesTransport);
+    assert.deepEqual((await noFilesClient.listTools()).tools.map((tool) => tool.name), ["send"]);
     await assert.rejects(
         () => noFilesClient.readResource({ uri: "workspace:///readme.md" }),
         /files:read/u,
     );
+    await filesClient.close();
     await noFilesClient.close();
     await client.close();
 });

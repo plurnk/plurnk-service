@@ -2,18 +2,20 @@
 
 import type { AsyncLocalStorage } from "node:async_hooks";
 import type { ServerEvent, ServerEventBus } from "@modelcontextprotocol/server";
-import {
-    isRecord,
-    sessionAllowsHostExec,
-    type SessionCapabilityScope,
-} from "@plurnk/plurnk-contracts";
+import { isRecord, type SessionCapabilityScope } from "@plurnk/plurnk-contracts";
 
 export interface McpRouteTarget {
-    readonly workspaceId: number;
-    readonly sessionId: number;
-    readonly runtimeSessionId: number;
-    readonly isModelSession: boolean;
-    readonly capabilityScope?: SessionCapabilityScope;
+    readonly workspaceId: number | null;
+    readonly workspaceName: string;
+    readonly pendingWorkspaceName?: string;
+    readonly sessionId: number | null;
+    readonly pinnedSessionName?: string;
+    readonly isPinnedSession: boolean;
+    readonly hasSessionAccess: boolean;
+    readonly hasFilesReadAccess: boolean;
+    readonly isFullWorkspaceAuthority: boolean;
+    readonly hasGlobalCreateAuthority: boolean;
+    readonly capabilityScope: SessionCapabilityScope;
 }
 
 export interface McpCallerClaims {
@@ -24,32 +26,6 @@ export interface McpCallerClaims {
     readonly capabilityScope?: SessionCapabilityScope;
 }
 
-const PLURNK_ADMIN_TOOLS: ReadonlySet<string> = new Set([
-    "env",
-    "mcp",
-    "members",
-    "personas",
-    "schedule",
-    "skills",
-    "storage",
-]);
-
-export const isPlurnkToolPermitted = (
-    toolName: string,
-    capabilityScope: SessionCapabilityScope | undefined,
-): boolean => {
-    if (capabilityScope === undefined || capabilityScope === null || capabilityScope.includes("acp")) {
-        return true;
-    }
-    if (PLURNK_ADMIN_TOOLS.has(toolName)) {
-        return false;
-    }
-    if (toolName === "sh" || toolName === "js" || toolName === "python3") {
-        return sessionAllowsHostExec(capabilityScope, toolName);
-    }
-    return true;
-};
-
 export interface McpRequestContext extends McpCallerClaims {
     readonly target: McpRouteTarget;
 }
@@ -57,23 +33,25 @@ export interface McpRequestContext extends McpCallerClaims {
 export interface PublishScope {
     readonly workspaceId: number;
     readonly sessionId?: number | null;
-    readonly allowRuntimeSession?: boolean;
+    readonly pinnedOnly?: boolean;
 }
 
 export const MCP_SERVER_SUBSCRIBED_EVENTS = Object.freeze([
+    "workspace/deleted",
     "functionality/changed",
     "session/created",
     "session/archived",
     "session/deleted",
     "session/titled",
     "session/policy",
+    "session/replied",
     "loop/started",
     "loop/parked",
     "loop/proposal",
     "loop/interaction",
     "loop/gate-settled",
     "loop/terminated",
-    "stream/concluded",
+    "notice/event",
 ] as const);
 
 export const logCoordinateOf = (row: Readonly<Record<string, unknown>> | undefined): string | null => {
@@ -148,8 +126,41 @@ export const workspaceMutationUrisOf = (entry: Readonly<Record<string, unknown>>
     return [...uris];
 };
 
+export const upgradeMaterializedTarget = (
+    existing: McpRouteTarget,
+    materialized: McpRouteTarget,
+): McpRouteTarget => {
+    if (materialized.workspaceId === null) return existing;
+    const sameWorkspace =
+        existing.workspaceId === materialized.workspaceId ||
+        (existing.workspaceId === null &&
+            (existing.pendingWorkspaceName ?? existing.workspaceName) === materialized.workspaceName);
+    if (!sameWorkspace) return existing;
+
+    const matchPinnedSession =
+        existing.isPinnedSession &&
+        existing.sessionId === null &&
+        materialized.sessionId !== null &&
+        existing.pinnedSessionName === materialized.pinnedSessionName;
+
+    const { pendingWorkspaceName: _droppedPending, ...rest } = existing;
+    return {
+        ...rest,
+        workspaceId: materialized.workspaceId,
+        workspaceName: materialized.workspaceName,
+        ...(matchPinnedSession
+            ? {
+                  sessionId: materialized.sessionId,
+                  ...(materialized.pinnedSessionName !== undefined
+                      ? { pinnedSessionName: materialized.pinnedSessionName }
+                      : {}),
+              }
+            : {}),
+    };
+};
+
 interface ScopedSubscription {
-    readonly target: McpRouteTarget;
+    target: McpRouteTarget;
     readonly listener: (event: ServerEvent) => void;
 }
 
@@ -161,10 +172,19 @@ export class RouteScopedEventBus implements ServerEventBus {
         this.#requestContext = requestContext;
     }
 
+    materializeTarget(materialized: McpRouteTarget): void {
+        for (const sub of this.#subscriptions) {
+            sub.target = upgradeMaterializedTarget(sub.target, materialized);
+        }
+    }
+
     publish(event: ServerEvent): void {
         const target = this.#requestContext.getStore()?.target;
-        if (target !== undefined) {
-            this.publishScoped(event, { workspaceId: target.workspaceId, sessionId: target.sessionId });
+        if (target !== undefined && target.workspaceId !== null) {
+            this.publishScoped(event, {
+                workspaceId: target.workspaceId,
+                sessionId: target.isPinnedSession ? target.sessionId : undefined,
+            });
             return;
         }
         for (const sub of this.#subscriptions) {
@@ -179,11 +199,11 @@ export class RouteScopedEventBus implements ServerEventBus {
     publishScoped(event: ServerEvent, scope: PublishScope): void {
         for (const sub of this.#subscriptions) {
             if (sub.target.workspaceId !== scope.workspaceId) continue;
+            if (scope.pinnedOnly === true && !sub.target.isPinnedSession) continue;
             if (scope.sessionId !== undefined && scope.sessionId !== null) {
-                const matchesSession = sub.target.sessionId === scope.sessionId;
-                const matchesRuntime =
-                    scope.allowRuntimeSession === true && sub.target.runtimeSessionId === scope.sessionId;
-                if (!matchesSession && !matchesRuntime) continue;
+                if (sub.target.isPinnedSession && sub.target.sessionId !== scope.sessionId) {
+                    continue;
+                }
             }
             try {
                 sub.listener(event);

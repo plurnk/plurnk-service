@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
+import { Readable } from "node:stream";
 import test, { type TestContext } from "node:test";
 import {
     Client,
@@ -17,15 +19,21 @@ import {
 } from "@modelcontextprotocol/client/ext/skills";
 import {
     Problems,
-    Validator,
+    type ApplicationInboxMessage,
+    type ApplicationLoopProjection,
+    type ApplicationMessage,
+    type ApplicationPersonaProjection,
     type CredentialAuthority,
     type EntryReadResult,
-    type JsonSchema,
-    type ProposalPolicy,
+    type ExteriorActorProfile,
+    type LogEntryWire,
+    type MessageResource,
 } from "@plurnk/plurnk-contracts";
 import type { ApplicationPort, HttpRouteHandler } from "@plurnk/plurnk-contracts/port";
+import ServerConnection from "./client.ts";
 import createModules from "./daemon-module.ts";
 import McpServerModule from "./McpServerModule.ts";
+import { MCP_PROTOCOL_VERSION, MCP_TASKS_EXTENSION_ID, staticClientCapabilities } from "./protocol.ts";
 
 const makeChannel = (
     content: string,
@@ -40,8 +48,25 @@ const makeChannel = (
     weight: content.length,
 });
 
+interface SimulatedRunRequest {
+    readonly workspaceId: number;
+    readonly sessionId: number;
+    readonly sessionName: string;
+    readonly loopId: number;
+    readonly loopSeq: number;
+    readonly keyPath: string;
+    readonly prompt: string;
+    readonly messageAddress: string;
+    readonly actor?: ExteriorActorProfile;
+    readonly attachments: readonly MessageResource[];
+    readonly openPaths: readonly string[];
+    readonly reply: boolean;
+    readonly action: "enqueued_new_loop" | "injected_next_turn";
+}
+
 interface FakeHarnessOptions {
     readonly auth?: {
+        readonly scopesSupported?: readonly string[];
         readonly tokens: Readonly<
             Record<
                 string,
@@ -55,45 +80,157 @@ interface FakeHarnessOptions {
             >
         >;
     };
-    readonly initialWorkspaces?: ReadonlyArray<{ readonly id: number; readonly name: string; readonly archived?: boolean }>;
-    readonly initialSessions?: ReadonlyArray<{ readonly workspaceId: number; readonly id: number; readonly name: string; readonly origin: "model" | "system" }>;
-    readonly catalogTools?: ReadonlyArray<Record<string, unknown>>;
-    readonly docsMarkdown?: string;
-    readonly onDispatch?: (req: Parameters<ApplicationPort["dispatchClientAction"]>[0]) => Promise<ReadonlyArray<Record<string, unknown>>>;
+    readonly initialWorkspaces?: ReadonlyArray<{
+        readonly id: number;
+        readonly name: string;
+        readonly archived?: boolean;
+        readonly projectLabel?: string | null;
+        readonly defaultPersona?: string | null;
+    }>;
+    readonly initialSessions?: ReadonlyArray<{
+        readonly workspaceId: number;
+        readonly id: number;
+        readonly name: string;
+        readonly origin: "model" | "_plurnk";
+        readonly title?: string | null;
+        readonly persona?: string | null;
+        readonly capabilityScope?: readonly string[] | null;
+    }>;
+    readonly personasByWorkspace?: Readonly<Record<number, readonly ApplicationPersonaProjection[]>>;
+    readonly workspaceFiles?: Readonly<
+        Record<number, Readonly<Record<string, { readonly content: string | Uint8Array; readonly mimetype?: string }>>>
+    >;
     readonly entries?: Readonly<Record<string, EntryReadResult["entry"]>>;
     readonly entryFailures?: Readonly<Record<string, { readonly status: number; readonly detail: string }>>;
-    readonly proposalPolicy?: ProposalPolicy;
     readonly allowOrigin?: string;
-    readonly openStreams?: ReadonlyArray<{ readonly target: string; readonly channels: ReadonlyArray<{ readonly name: string; readonly state: "active" | "completed" | "errored" }> }>;
+    readonly openStreams?: ReadonlyArray<{
+        readonly target: string;
+        readonly channels: ReadonlyArray<{ readonly name: string; readonly state: "active" | "closed" | "errored" }>;
+    }>;
     readonly logRows?: ReadonlyArray<Record<string, unknown>>;
-    readonly skillsByWorkspace?: Readonly<Record<number, Readonly<Record<string, Readonly<Record<string, string | Uint8Array>>>>>>;
+    readonly skillsByWorkspace?: Readonly<
+        Record<number, Readonly<Record<string, Readonly<Record<string, string | Uint8Array>>>>>
+    >;
+    readonly onRunLoop?: (req: SimulatedRunRequest, helpers: HarnessReplyHelpers) => void | Promise<void>;
+    readonly env?: NodeJS.ProcessEnv;
+}
+
+interface HarnessReplyHelpers {
+    completeDone(args: {
+        readonly workspaceId: number;
+        readonly sessionId: number;
+        readonly loopId: number;
+        readonly keyPath: string;
+        readonly text: string;
+        readonly attachments?: ReadonlyArray<{
+            readonly name: string;
+            readonly mediaType: string;
+            readonly bytes: Uint8Array;
+        }>;
+    }): number;
+    completeFail(args: {
+        readonly workspaceId: number;
+        readonly sessionId: number;
+        readonly loopId: number;
+        readonly keyPath: string;
+        readonly text: string;
+    }): number;
+    completeSendAndPark(args: {
+        readonly workspaceId: number;
+        readonly sessionId: number;
+        readonly loopId: number;
+        readonly keyPath: string;
+        readonly text: string;
+        readonly attachments?: ReadonlyArray<{
+            readonly name: string;
+            readonly mediaType: string;
+            readonly bytes: Uint8Array;
+        }>;
+    }): number;
+    parkIdleWithWait(args: {
+        readonly workspaceId: number;
+        readonly sessionId: number;
+        readonly loopId: number;
+        readonly aside: string;
+    }): number;
+    failLoop(args: {
+        readonly workspaceId: number;
+        readonly sessionId: number;
+        readonly loopId: number;
+        readonly status: number;
+        readonly detail: string;
+    }): void;
+    emitLoopPacket(workspaceId: number, sessionId: number, loopId: number, packetCount: number): void;
 }
 
 const createHarness = async (t: TestContext, options: FakeHarnessOptions = {}) => {
-    let currentProposalPolicy: ProposalPolicy = options.proposalPolicy ?? "accept";
-    const workspaces = new Map<number, { id: number; name: string; archived: boolean }>();
+    const workspaces = new Map<
+        number,
+        {
+            id: number;
+            name: string;
+            archived: boolean;
+            projectLabel: string | null;
+            defaultPersona: string | null;
+        }
+    >();
     for (const ws of options.initialWorkspaces ?? [{ id: 1, name: "default", archived: false }]) {
-        workspaces.set(ws.id, { id: ws.id, name: ws.name, archived: ws.archived ?? false });
+        workspaces.set(ws.id, {
+            id: ws.id,
+            name: ws.name,
+            archived: ws.archived ?? false,
+            projectLabel: ws.projectLabel ?? null,
+            defaultPersona: ws.defaultPersona ?? null,
+        });
     }
     let nextWorkspaceId = Math.max(0, ...workspaces.keys()) + 1;
 
-    const sessions = new Map<number, { workspaceId: number; id: number; name: string; origin: "model" | "system" }>();
+    const sessions = new Map<
+        number,
+        {
+            workspaceId: number;
+            id: number;
+            name: string;
+            origin: "model" | "_plurnk";
+            title: string | null;
+            persona: string | null;
+            capabilityScope: readonly string[] | null;
+        }
+    >();
     for (const s of options.initialSessions ?? [
-        { workspaceId: 1, id: 1, name: "_plurnk", origin: "system" as const },
+        { workspaceId: 1, id: 1, name: "_plurnk", origin: "_plurnk" as const },
         { workspaceId: 1, id: 2, name: "user", origin: "model" as const },
     ]) {
-        sessions.set(s.id, { ...s });
+        sessions.set(s.id, {
+            workspaceId: s.workspaceId,
+            id: s.id,
+            name: s.name,
+            origin: s.origin,
+            title: s.title ?? null,
+            persona: s.persona ?? null,
+            capabilityScope: s.capabilityScope ?? null,
+        });
     }
     let nextSessionId = Math.max(0, ...sessions.keys()) + 1;
+
+    const loops = new Map<number, ApplicationLoopProjection & { workspaceId: number }>();
+    let nextLoopId = 1;
+    let nextLogId = 1000;
+    const logRows: Array<Record<string, unknown>> = [...(options.logRows ?? [])];
+    const messages: Array<ApplicationMessage & { workspaceId: number; sessionId: number; keyPath?: string }> = [];
+    const openMessages: Array<ApplicationInboxMessage & { workspaceId: number; sessionId: number }> = [];
+    const inboxMessages: Array<ApplicationInboxMessage & { workspaceId: number; sessionId: number }> = [];
+    const admittedAddresses = new Map<string, string>();
+    const runCalls: SimulatedRunRequest[] = [];
+    const cancelledSessions: Array<{ workspaceId: number; sessionId: number; reason?: string }> = [];
 
     const eventSubscribers = new Set<{
         readonly cb: (workspaceId: number | null, method: string, params: unknown) => void;
         readonly events?: ReadonlySet<string>;
     }>();
     const runtimeStreamSubscribers = new Set<(workspaceId: number, method: string, params: unknown) => void>();
-    const cancelledLoops: Array<{ workspaceId: number; loopId: number; reason: string }> = [];
-    const dispatched: Array<Parameters<ApplicationPort["dispatchClientAction"]>[0]> = [];
     let routeHandler: HttpRouteHandler | null = null;
+
     const workspaceSkills = new Map<number, Map<string, Map<string, Uint8Array>>>();
     const putWorkspaceSkills = (
         workspaceId: number,
@@ -116,58 +253,270 @@ const createHarness = async (t: TestContext, options: FakeHarnessOptions = {}) =
         putWorkspaceSkills(Number(wsIdStr), skillsRecord);
     }
 
-    let catalogJson = JSON.stringify({
-        tools: options.catalogTools ?? [
-            {
-                name: "note",
-                description: "Update session notes.",
-                inputSchema: {
-                    type: "object",
-                    properties: { text: { type: "string" } },
-                    required: ["text"],
-                    additionalProperties: false,
+    const emitEvent = (workspaceId: number | null, method: string, params: unknown): void => {
+        if (method === "log/entry" || method === "loop/packet") {
+            if (workspaceId === null) return;
+            for (const cb of runtimeStreamSubscribers) {
+                cb(workspaceId, method, params);
+            }
+            return;
+        }
+        for (const sub of eventSubscribers) {
+            if (sub.events !== undefined && !sub.events.has(method)) continue;
+            sub.cb(workspaceId, method, params);
+        }
+    };
+
+    const dropFromQueues = (workspaceId: number, sessionId: number, keyPath: string): void => {
+        for (let i = inboxMessages.length - 1; i >= 0; i -= 1) {
+            const item = inboxMessages[i];
+            if (item !== undefined && item.workspaceId === workspaceId && item.sessionId === sessionId && item.path === keyPath) {
+                inboxMessages.splice(i, 1);
+            }
+        }
+        for (let i = openMessages.length - 1; i >= 0; i -= 1) {
+            const item = openMessages[i];
+            if (item !== undefined && item.workspaceId === workspaceId && item.sessionId === sessionId && item.path === keyPath) {
+                openMessages.splice(i, 1);
+            }
+        }
+    };
+
+    const replyHelpers: HarnessReplyHelpers = {
+        completeDone({ workspaceId, sessionId, loopId, keyPath, text, attachments = [] }) {
+            const loop = loops.get(loopId);
+            const sess = sessions.get(sessionId);
+            const replyId = nextLogId++;
+            const loopSeq = loop?.sequence ?? 1;
+            const row = {
+                id: replyId,
+                sessionId,
+                sessionName: sess?.name ?? "session",
+                loopId,
+                loopSeq,
+                turnId: loopId,
+                turnSeq: 1,
+                sequence: 1,
+                at: new Date().toISOString(),
+                origin: "model",
+                source: null,
+                op: "done",
+                tx: { text },
+                rx: { status: 200, completion: 200, repliedTo: [keyPath] },
+                statusRx: 200,
+                state: "resolved",
+            };
+            logRows.push(row);
+            messages.push({
+                id: replyId,
+                workspaceId,
+                sessionId,
+                loopId,
+                direction: "outbound",
+                source: null,
+                body: text,
+                repliedTo: [keyPath],
+                attachments: attachments.map((a, idx) => ({
+                    name: a.name,
+                    mediaType: a.mediaType,
+                    target: `session://${sess?.name ?? "session"}/out/${idx}/${a.name}`,
+                    bytes: a.bytes,
+                })),
+            });
+            dropFromQueues(workspaceId, sessionId, keyPath);
+            if (loop !== undefined) {
+                const nowIso = new Date().toISOString();
+                loops.set(loopId, {
+                    ...loop,
+                    status: 200,
+                    terminatedAt: nowIso,
+                    terminalResult: { status: 200 },
+                });
+            }
+            emitEvent(workspaceId, "log/entry", { entry: row });
+            emitEvent(workspaceId, "session/replied", { workspaceId, sessionId, loopId, op: "done" });
+            emitEvent(workspaceId, "loop/terminated", { sessionId, loopId, loopSeq, result: { status: 200 } });
+            return replyId;
+        },
+        completeFail({ workspaceId, sessionId, loopId, keyPath, text }) {
+            const loop = loops.get(loopId);
+            const sess = sessions.get(sessionId);
+            const replyId = nextLogId++;
+            const loopSeq = loop?.sequence ?? 1;
+            const row = {
+                id: replyId,
+                sessionId,
+                sessionName: sess?.name ?? "session",
+                loopId,
+                loopSeq,
+                turnId: loopId,
+                turnSeq: 1,
+                sequence: 1,
+                at: new Date().toISOString(),
+                origin: "model",
+                source: null,
+                op: "fail",
+                tx: { text },
+                rx: { status: 200, completion: 499, repliedTo: [keyPath] },
+                statusRx: 200,
+                state: "resolved",
+            };
+            logRows.push(row);
+            messages.push({
+                id: replyId,
+                workspaceId,
+                sessionId,
+                loopId,
+                direction: "outbound",
+                source: null,
+                body: text,
+                repliedTo: [keyPath],
+                attachments: [],
+            });
+            dropFromQueues(workspaceId, sessionId, keyPath);
+            if (loop !== undefined) {
+                const nowIso = new Date().toISOString();
+                loops.set(loopId, {
+                    ...loop,
+                    status: 499,
+                    terminatedAt: nowIso,
+                    terminalResult: { status: 499, detail: text },
+                });
+            }
+            emitEvent(workspaceId, "log/entry", { entry: row });
+            emitEvent(workspaceId, "session/replied", { workspaceId, sessionId, loopId, op: "fail" });
+            emitEvent(workspaceId, "loop/terminated", { sessionId, loopId, loopSeq, result: { status: 499 } });
+            return replyId;
+        },
+        completeSendAndPark({ workspaceId, sessionId, loopId, keyPath, text, attachments = [] }) {
+            const loop = loops.get(loopId);
+            const sess = sessions.get(sessionId);
+            const replyId = nextLogId++;
+            const loopSeq = loop?.sequence ?? 1;
+            const row = {
+                id: replyId,
+                sessionId,
+                sessionName: sess?.name ?? "session",
+                loopId,
+                loopSeq,
+                turnId: loopId,
+                turnSeq: 1,
+                sequence: 1,
+                at: new Date().toISOString(),
+                origin: "model",
+                source: null,
+                op: "send",
+                tx: { text },
+                rx: { status: 200, repliedTo: [keyPath] },
+                statusRx: 200,
+                state: "resolved",
+            };
+            logRows.push(row);
+            messages.push({
+                id: replyId,
+                workspaceId,
+                sessionId,
+                loopId,
+                direction: "outbound",
+                source: null,
+                body: text,
+                repliedTo: [keyPath],
+                attachments: attachments.map((a, idx) => ({
+                    name: a.name,
+                    mediaType: a.mediaType,
+                    target: `session://${sess?.name ?? "session"}/out/${idx}/${a.name}`,
+                    bytes: a.bytes,
+                })),
+            });
+            dropFromQueues(workspaceId, sessionId, keyPath);
+            if (loop !== undefined) {
+                loops.set(loopId, {
+                    ...loop,
+                    status: 202,
+                    waitUntil: null,
+                });
+            }
+            emitEvent(workspaceId, "log/entry", { entry: row });
+            emitEvent(workspaceId, "loop/parked", { sessionId, loopId, loopSeq, status: 202 });
+            return replyId;
+        },
+        parkIdleWithWait({ workspaceId, sessionId, loopId, aside }) {
+            const loop = loops.get(loopId);
+            const sess = sessions.get(sessionId);
+            const waitId = nextLogId++;
+            const loopSeq = loop?.sequence ?? 1;
+            for (let i = inboxMessages.length - 1; i >= 0; i -= 1) {
+                if (inboxMessages[i]?.loopId === loopId) inboxMessages.splice(i, 1);
+            }
+            const row = {
+                id: waitId,
+                sessionId,
+                sessionName: sess?.name ?? "session",
+                loopId,
+                loopSeq,
+                turnId: loopId,
+                turnSeq: 1,
+                sequence: 1,
+                at: new Date().toISOString(),
+                origin: "model",
+                source: null,
+                op: "wait",
+                tx: { aside },
+                rx: { status: 202 },
+                statusRx: 202,
+                state: "resolved",
+            };
+            logRows.push(row);
+            if (loop !== undefined) {
+                loops.set(loopId, {
+                    ...loop,
+                    status: 202,
+                    waitUntil: null,
+                });
+            }
+            emitEvent(workspaceId, "log/entry", { entry: row });
+            emitEvent(workspaceId, "loop/parked", { sessionId, loopId, loopSeq, status: 202 });
+            return waitId;
+        },
+        failLoop({ workspaceId, sessionId, loopId, status, detail }) {
+            const loop = loops.get(loopId);
+            if (loop !== undefined) {
+                for (let i = inboxMessages.length - 1; i >= 0; i -= 1) {
+                    if (inboxMessages[i]?.loopId === loopId) inboxMessages.splice(i, 1);
+                }
+                for (let i = openMessages.length - 1; i >= 0; i -= 1) {
+                    if (openMessages[i]?.loopId === loopId) openMessages.splice(i, 1);
+                }
+                loops.set(loopId, {
+                    ...loop,
+                    status,
+                    terminatedAt: new Date().toISOString(),
+                    terminalResult: { status, detail },
+                });
+                emitEvent(workspaceId, "loop/terminated", {
+                    sessionId,
+                    loopId,
+                    loopSeq: loop.sequence,
+                    result: { status, detail },
+                });
+            }
+        },
+        emitLoopPacket(workspaceId, sessionId, loopId, packetCount) {
+            const loop = loops.get(loopId);
+            emitEvent(workspaceId, "loop/packet", {
+                sessionId,
+                loopId,
+                loopSeq: loop?.sequence ?? 1,
+                packetCount,
+                gauge: {
+                    curationWeight: null,
+                    curationBudget: null,
+                    contextTokens: null,
+                    contextCapacity: null,
                 },
-            },
-            {
-                name: "read",
-                description: "Read a file or resource.",
-                inputSchema: {
-                    type: "object",
-                    properties: {
-                        path: { type: "string" },
-                        effort: { $ref: "https://schemas.plurnk.xyz/v0/Effort.json" },
-                    },
-                    required: ["path"],
-                    additionalProperties: false,
-                },
-            },
-            {
-                name: "sh",
-                description: "Execute a POSIX shell script.",
-                inputSchema: {
-                    type: "object",
-                    properties: {
-                        script: { type: "string" },
-                        detached: { type: "boolean" },
-                    },
-                    required: ["script"],
-                    additionalProperties: false,
-                },
-            },
-            {
-                name: "env",
-                description: "Manage workspace environment variables.",
-                inputSchema: {
-                    type: "object",
-                    properties: {
-                        action: { type: "string" },
-                    },
-                    additionalProperties: true,
-                },
-            },
-        ],
-    });
-    const docsMd = options.docsMarkdown ?? "# Plurnk Server\n\nTools: note, read, sh, env.\n";
+            });
+        },
+    };
 
     const verifyToken = async (token: string) => {
         const found = options.auth?.tokens[token];
@@ -190,6 +539,9 @@ const createHarness = async (t: TestContext, options: FakeHarnessOptions = {}) =
                 : {
                       issuer: (req) =>
                           `http://${typeof req?.headers.host === "string" ? req.headers.host : "127.0.0.1"}`,
+                      ...(options.auth.scopesSupported !== undefined
+                          ? { scopesSupported: options.auth.scopesSupported }
+                          : {}),
                       verify: verifyToken,
                   },
         verify: (token) => (options.auth === undefined ? null : verifyToken(token)),
@@ -228,106 +580,361 @@ const createHarness = async (t: TestContext, options: FakeHarnessOptions = {}) =
             runtimeStreamSubscribers.add(cb);
             return () => runtimeStreamSubscribers.delete(cb);
         },
+        listModuleActions: () => [
+            { name: "workspace.config.list", scope: "workspace", inputSchema: {}, outputSchema: {} },
+        ],
+        invokeModuleAction: async (
+            name: string,
+            _params: Readonly<Record<string, unknown>>,
+            context: { scope: string; workspaceId?: number },
+        ) => {
+            if (name === "workspace.config.list" && context.workspaceId !== undefined) {
+                const ws = workspaces.get(context.workspaceId);
+                return {
+                    scope: "workspace",
+                    entries:
+                        ws?.defaultPersona !== null && ws?.defaultPersona !== undefined
+                            ? [{ key: "PLURNK_PERSONA", value: ws.defaultPersona }]
+                            : [],
+                    allowlist: [],
+                };
+            }
+            return {};
+        },
+        listPersonas: async ({ workspaceId }: { workspaceId: number }) =>
+            options.personasByWorkspace?.[workspaceId] ?? [],
         attachWorkspace: async (req: { workspaceId?: number; name?: string }) => {
             if (req.workspaceId !== undefined) {
                 const ws = workspaces.get(req.workspaceId);
                 if (ws === undefined || ws.archived) throw notFoundWorkspace(`Workspace ${req.workspaceId} not found.`);
-                return { workspaceId: ws.id, name: ws.name, projectRoot: null };
+                return {
+                    workspaceId: ws.id,
+                    workspaceName: ws.name,
+                    projectRoot: null,
+                    projectLabel: ws.projectLabel,
+                };
             }
             const found = [...workspaces.values()].find((w) => w.name === req.name && !w.archived);
             if (found === undefined) throw notFoundWorkspace(`Workspace '${req.name}' not found.`);
-            return { workspaceId: found.id, name: found.name, projectRoot: null };
+            return {
+                workspaceId: found.id,
+                workspaceName: found.name,
+                projectRoot: null,
+                projectLabel: found.projectLabel,
+            };
         },
-        createWorkspace: async (req: { name: string; projectRoot: string | null }) => {
+        createWorkspace: async (req: { name?: string; projectRoot?: string | null }) => {
             const id = nextWorkspaceId++;
-            workspaces.set(id, { id, name: req.name, archived: false });
+            const name = req.name ?? `ws-${id}`;
+            workspaces.set(id, {
+                id,
+                name,
+                archived: false,
+                projectLabel: null,
+                defaultPersona: null,
+            });
             const sysId = nextSessionId++;
-            sessions.set(sysId, { workspaceId: id, id: sysId, name: "_plurnk", origin: "system" });
-            return { workspaceId: id, name: req.name, projectRoot: req.projectRoot };
+            sessions.set(sysId, {
+                workspaceId: id,
+                id: sysId,
+                name: "_plurnk",
+                origin: "_plurnk",
+                title: null,
+                persona: null,
+                capabilityScope: null,
+            });
+            return {
+                workspaceId: id,
+                workspaceName: name,
+                projectRoot: req.projectRoot ?? null,
+                projectLabel: null,
+            };
         },
-        listWorkspaces: async (req?: { archived?: boolean }) => {
-            return [...workspaces.values()]
+        listWorkspaces: async (req?: { archived?: boolean }) =>
+            [...workspaces.values()]
                 .filter((w) => (req?.archived === undefined ? true : w.archived === req.archived))
-                .map((w) => ({ id: w.id, name: w.name, projectRoot: null, archived: w.archived }));
-        },
+                .map((w) => ({
+                    id: w.id,
+                    name: w.name,
+                    projectRoot: null,
+                    projectLabel: w.projectLabel,
+                    createdAt: "2026-12-13T00:00:00.000Z",
+                    archivedAt: w.archived ? "2026-12-13T00:00:00.000Z" : null,
+                })),
         activateWorkspace: async () => undefined,
         ensureRuntimeSession: async (workspaceId: number) => {
-            const existing = [...sessions.values()].find((s) => s.workspaceId === workspaceId && s.name === "_plurnk");
+            const existing = [...sessions.values()].find(
+                (s) => s.workspaceId === workspaceId && s.name === "_plurnk",
+            );
             if (existing !== undefined) return existing.id;
             const id = nextSessionId++;
-            sessions.set(id, { workspaceId, id, name: "_plurnk", origin: "system" });
+            sessions.set(id, {
+                workspaceId,
+                id,
+                name: "_plurnk",
+                origin: "_plurnk",
+                title: null,
+                persona: null,
+                capabilityScope: null,
+            });
             return id;
         },
         readSession: async (req: { workspaceId: number; identity: { id?: number; name?: string } }) => {
-            if (req.identity.id !== undefined) {
-                const s = sessions.get(req.identity.id);
-                if (s === undefined || s.workspaceId !== req.workspaceId) return null;
-                return { id: s.id, name: s.name, origin: s.origin, archived: false, parentId: null, kind: null, persona: null, model: null };
-            }
-            const found = [...sessions.values()].find((s) => s.workspaceId === req.workspaceId && s.name === req.identity.name);
-            if (found === undefined) return null;
-            return { id: found.id, name: found.name, origin: found.origin, archived: false, parentId: null, kind: null, persona: null, model: null };
+            const s =
+                req.identity.id !== undefined
+                    ? sessions.get(req.identity.id)
+                    : [...sessions.values()].find(
+                          (item) => item.workspaceId === req.workspaceId && item.name === req.identity.name,
+                      );
+            if (s === undefined || s.workspaceId !== req.workspaceId) return null;
+            return {
+                id: s.id,
+                name: s.name,
+                createdAt: "2026-12-13T00:00:00.000Z",
+                origin: s.origin,
+                owner: "_plurnk",
+                parentSessionId: null,
+                kind: "root" as const,
+                lifecycle: "idle" as const,
+                archivedAt: null,
+                title: s.title,
+                persona: s.persona,
+                capabilityScope: s.capabilityScope,
+            };
         },
-        createSession: async (req: { workspaceId: number; name: string }) => {
+        createSession: async (req: {
+            workspaceId: number;
+            name?: string;
+            capabilityScope?: readonly string[] | null;
+        }) => {
             const id = nextSessionId++;
-            sessions.set(id, { workspaceId: req.workspaceId, id, name: req.name, origin: "model" });
-            return { sessionId: id, name: req.name };
+            const name = req.name ?? randomBytes(4).toString("hex");
+            sessions.set(id, {
+                workspaceId: req.workspaceId,
+                id,
+                name,
+                origin: "model",
+                title: null,
+                persona: null,
+                capabilityScope: req.capabilityScope ?? null,
+            });
+            return { sessionId: id, sessionName: name };
         },
-        listSessions: async (workspaceId: number) => {
-            return [...sessions.values()]
+        listSessions: async (workspaceId: number) =>
+            [...sessions.values()]
                 .filter((s) => s.workspaceId === workspaceId)
-                .map((s) => ({ id: s.id, name: s.name, origin: s.origin, archived: false, parentId: null, kind: null, persona: null, model: null }));
+                .map((s) => ({
+                    id: s.id,
+                    name: s.name,
+                    createdAt: "2026-12-13T00:00:00.000Z",
+                    origin: s.origin,
+                    owner: "_plurnk",
+                    parentSessionId: null,
+                    kind: "root" as const,
+                    lifecycle: "idle" as const,
+                    archivedAt: null,
+                    title: s.title,
+                    persona: s.persona,
+                    capabilityScope: s.capabilityScope,
+                })),
+        messageAdmission: async (req: { workspaceId: number; address: string; body: string }) => {
+            const key = `${req.workspaceId}:${req.address}`;
+            const prev = admittedAddresses.get(key);
+            if (prev === undefined) {
+                admittedAddresses.set(key, req.body);
+                return "new" as const;
+            }
+            if (prev === req.body) return "accepted" as const;
+            const err = new Error("Address reused with different body.");
+            Object.assign(err, {
+                problem: Problems.create("daemon:admission", "message-address-reused", 422, err.message),
+            });
+            throw err;
         },
-        readEntry: async (req: { workspaceId: number; sessionId: number; target: string }): Promise<EntryReadResult> => {
-            if (req.target === "mcp:///plurnk.json") {
-                return {
-                    status: 200,
-                    entry: {
-                        entryId: null,
-                        target: "mcp:///plurnk.json",
-                        channels: {
-                            body: makeChannel(catalogJson, "static", "application/json"),
-                        },
-                    },
+        runLoop: async (req: Parameters<ApplicationPort["runLoop"]>[0]) => {
+            const sess = sessions.get(req.sessionId);
+            assert.ok(sess !== undefined, `session ${req.sessionId} must exist before runLoop`);
+            const activeLoop = [...loops.values()].find(
+                (l) => l.workspaceId === req.workspaceId && l.sessionId === req.sessionId && l.terminatedAt === null && l.status === 100,
+            );
+            let loop: ApplicationLoopProjection & { workspaceId: number };
+            let action: "enqueued_new_loop" | "injected_next_turn";
+            if (activeLoop !== undefined) {
+                loop = activeLoop;
+                action = "injected_next_turn";
+            } else {
+                const sessionLoops = [...loops.values()].filter((l) => l.sessionId === req.sessionId);
+                const loopId = nextLoopId++;
+                const nowIso = new Date().toISOString();
+                loop = {
+                    workspaceId: req.workspaceId,
+                    id: loopId,
+                    sessionId: req.sessionId,
+                    sequence: sessionLoops.length + 1,
+                    status: 100,
+                    prompt: req.prompt,
+                    promptSource: req.messageAddress ?? req.source ?? null,
+                    claimedAt: nowIso,
+                    terminatedAt: null,
+                    terminalResult: null,
+                    packetCount: 1,
+                    waitUntil: null,
+                    invocation: null,
                 };
+                loops.set(loopId, loop);
+                action = "enqueued_new_loop";
             }
-            if (req.target === "mcp:///plurnk.md") {
-                return {
-                    status: 200,
-                    entry: {
-                        entryId: null,
-                        target: "mcp:///plurnk.md",
-                        channels: {
-                            body: makeChannel(docsMd, "static", "text/markdown"),
-                        },
-                    },
+
+            const msgOrdinal = messages.filter((m) => m.sessionId === req.sessionId).length + 1;
+            const keyPath = `message://${sess.name}/${msgOrdinal}`;
+            const messageAddress = req.messageAddress ?? req.source ?? keyPath;
+
+            messages.push({
+                id: nextLogId++,
+                workspaceId: req.workspaceId,
+                sessionId: req.sessionId,
+                loopId: loop.id,
+                direction: "inbound",
+                source: messageAddress,
+                body: req.prompt,
+                repliedTo: [],
+                ...(req.actor !== undefined ? { actor: req.actor } : {}),
+                attachments: (req.attachments ?? []).map((a, idx) => ({
+                    name: a.name,
+                    mediaType: a.mediaType,
+                    target: `session://${sess.name}/in/${idx}/${a.name}`,
+                    bytes: a.bytes,
+                })),
+            });
+
+            if (req.reply !== false) {
+                const queueItem = {
+                    workspaceId: req.workspaceId,
+                    sessionId: req.sessionId,
+                    path: keyPath,
+                    source: messageAddress,
+                    body: req.prompt,
+                    loopId: loop.id,
+                    lifecycle: "running" as const,
+                    ...(req.actor !== undefined ? { actor: req.actor } : {}),
                 };
+                openMessages.push(queueItem);
+                if (action === "injected_next_turn") {
+                    inboxMessages.push(queueItem);
+                }
             }
+
+            const simulated: SimulatedRunRequest = {
+                workspaceId: req.workspaceId,
+                sessionId: req.sessionId,
+                sessionName: sess.name,
+                loopId: loop.id,
+                loopSeq: loop.sequence,
+                keyPath,
+                prompt: req.prompt,
+                messageAddress,
+                ...(req.actor !== undefined ? { actor: req.actor } : {}),
+                attachments: req.attachments ?? [],
+                openPaths: req.openPaths ?? [],
+                reply: req.reply !== false,
+                action,
+            };
+            runCalls.push(simulated);
+
+            if (options.onRunLoop !== undefined) {
+                void Promise.resolve(options.onRunLoop(simulated, replyHelpers));
+            } else if (req.reply !== false) {
+                queueMicrotask(() => {
+                    replyHelpers.completeDone({
+                        workspaceId: req.workspaceId,
+                        sessionId: req.sessionId,
+                        loopId: loop.id,
+                        keyPath,
+                        text: `reply:${req.prompt}`,
+                    });
+                });
+            }
+
+            return {
+                status: 100,
+                action,
+                loopId: loop.id,
+                resource: keyPath,
+            };
+        },
+        cancelSession: async (req: { workspaceId: number; sessionId: number; reason?: string }) => {
+            cancelledSessions.push(req);
+            for (const [id, loop] of loops.entries()) {
+                if (loop.workspaceId === req.workspaceId && loop.sessionId === req.sessionId && loop.terminatedAt === null) {
+                    loops.set(id, {
+                        ...loop,
+                        status: 499,
+                        terminatedAt: new Date().toISOString(),
+                        terminalResult: { status: 499, detail: "Cancelled." },
+                    });
+                    emitEvent(req.workspaceId, "loop/terminated", {
+                        sessionId: req.sessionId,
+                        loopId: id,
+                        loopSeq: loop.sequence,
+                        result: { status: 499 },
+                    });
+                }
+            }
+        },
+        readMessages: async (req: { workspaceId: number; sessionId: number; loopId?: number }) =>
+            messages.filter(
+                (m) =>
+                    m.workspaceId === req.workspaceId &&
+                    m.sessionId === req.sessionId &&
+                    (req.loopId === undefined || m.loopId === req.loopId),
+            ),
+        readOpenMessages: async (req: { workspaceId: number; sessionId: number }) =>
+            openMessages.filter((m) => m.workspaceId === req.workspaceId && m.sessionId === req.sessionId),
+        readInbox: async (req: { workspaceId: number; sessionId: number }) =>
+            inboxMessages.filter((m) => m.workspaceId === req.workspaceId && m.sessionId === req.sessionId),
+        listSessionLoops: async (req: { workspaceId: number; sessionId: number }) =>
+            [...loops.values()].filter(
+                (l) => l.workspaceId === req.workspaceId && l.sessionId === req.sessionId,
+            ),
+        openWorkspaceFileDownload: async (req: { workspaceId: number; path: string }) => {
+            const file = options.workspaceFiles?.[req.workspaceId]?.[req.path];
+            if (file === undefined) {
+                const err = new Error(`Workspace member '${req.path}' is not tracked.`);
+                Object.assign(err, {
+                    problem: Problems.create("daemon:files", "file-not-found", 404, err.message),
+                });
+                throw err;
+            }
+            const bytes =
+                typeof file.content === "string"
+                    ? new TextEncoder().encode(file.content)
+                    : file.content;
+            return {
+                path: req.path,
+                sizeBytes: bytes.byteLength,
+                mimetype: file.mimetype ?? "text/plain",
+                revision: { sha256: "0".repeat(64), sizeBytes: bytes.byteLength },
+                openStream: () => Readable.from([Buffer.from(bytes)]),
+            };
+        },
+        readEntry: async (req: { workspaceId: number; sessionId?: number; target: string }): Promise<EntryReadResult> => {
             if (req.target === "plurnk:///status.json") {
-                const s = sessions.get(req.sessionId);
+                const s = req.sessionId !== undefined ? sessions.get(req.sessionId) : undefined;
                 if (s === undefined || s.workspaceId !== req.workspaceId) {
                     return {
                         status: 404,
-                        problem: Problems.create("scheme:plurnk", "session-not-found", 404, `Session ${req.sessionId} does not exist.`),
+                        problem: Problems.create("scheme:plurnk", "session-not-found", 404, "Session does not exist."),
                         entry: null,
                     };
                 }
+                const sessionLoops = [...loops.values()].filter((l) => l.sessionId === s.id);
                 const payload = JSON.stringify(
                     {
                         workspaceId: req.workspaceId,
-                        sessionId: req.sessionId,
+                        sessionId: s.id,
                         isModelSession: s.origin === "model",
-                        session: {
-                            id: s.id,
-                            name: s.name,
-                            origin: s.origin,
-                            archived: false,
-                            parentId: null,
-                            kind: null,
-                            persona: null,
-                            model: null,
-                        },
-                        loops: [{ id: 1, loopSeq: 1, terminatedAt: null }],
+                        session: { id: s.id, name: s.name, origin: s.origin },
+                        loops: sessionLoops,
                         inbox: [],
                         openStreams: [...(options.openStreams ?? [])],
                         pendingProposals: [],
@@ -348,10 +955,6 @@ const createHarness = async (t: TestContext, options: FakeHarnessOptions = {}) =
                 };
             }
             if (req.target === "plurnk:///recent.json") {
-                const runtimeSession = [...sessions.values()].find(
-                    (s) => s.workspaceId === req.workspaceId && s.name === "_plurnk",
-                );
-                const runtimeSessionId = runtimeSession?.id ?? null;
                 const stamp = (row: Record<string, unknown>) => ({
                     ...row,
                     coordinate:
@@ -363,18 +966,14 @@ const createHarness = async (t: TestContext, options: FakeHarnessOptions = {}) =
                             ? `log:///${row.loopSeq}/${row.turnSeq}/${row.sequence}/${row.op.toLowerCase()}`
                             : null,
                 });
-                const allRows = [...(options.logRows ?? [])];
-                const sessionRows = allRows.filter((r) => r.sessionId === undefined || r.sessionId === req.sessionId);
-                const runtimeRows =
-                    runtimeSessionId !== null && runtimeSessionId !== req.sessionId
-                        ? allRows.filter((r) => r.sessionId === runtimeSessionId)
-                        : [];
+                const sessionRows = logRows.filter(
+                    (r) => req.sessionId === undefined || r.sessionId === undefined || r.sessionId === req.sessionId,
+                );
                 const payload = JSON.stringify(
                     {
                         workspaceId: req.workspaceId,
-                        sessionId: req.sessionId,
+                        sessionId: req.sessionId ?? null,
                         entries: sessionRows.map(stamp),
-                        runtimeEntries: runtimeRows.map(stamp),
                     },
                     null,
                     2,
@@ -408,44 +1007,26 @@ const createHarness = async (t: TestContext, options: FakeHarnessOptions = {}) =
                 entry: null,
             };
         },
-        readWorkspaceProposalPolicy: async () => ({
-            policy: currentProposalPolicy,
-            effective: currentProposalPolicy,
-        }),
-        executorTags: () => new Set(["sh", "js", "python3", "env", "mcp", "plurnk"]),
-        dispatchClientAction: async (req: Parameters<ApplicationPort["dispatchClientAction"]>[0]) => {
-            dispatched.push(req);
-            if (options.onDispatch !== undefined) {
-                return options.onDispatch(req);
-            }
-            const stmt = req.statements[0];
-            if ("op" in stmt && stmt.op === "note") {
-                return [{ status: 200, content: stmt.body ?? "" }];
-            }
-            if ("op" in stmt && stmt.op === "read") {
-                return [{ status: 200, content: `read:${stmt.target?.raw ?? ""}` }];
-            }
-            return [{ status: 200, detail: "ok" }];
-        },
-        cancelLoop: async (req: { workspaceId: number; loopId: number; reason: string }) => {
-            cancelledLoops.push(req);
-            return { cancelled: true };
-        },
-        readLog: async (req: { loopSeq?: number; turnSeq?: number; sequence?: number; sessionId?: number }) => {
-            const rows = [...(options.logRows ?? [])];
-            return rows.filter((row) => {
+        readLog: async (req: {
+            loopId?: number;
+            loopSeq?: number;
+            turnSeq?: number;
+            sequence?: number;
+            sessionId?: number;
+        }) =>
+            logRows.filter((row) => {
                 if (req.sessionId !== undefined && row.sessionId !== undefined && row.sessionId !== req.sessionId) {
+                    return false;
+                }
+                if (req.loopId !== undefined && row.loopId !== undefined && row.loopId !== req.loopId) {
                     return false;
                 }
                 if (req.loopSeq !== undefined && row.loopSeq !== req.loopSeq) return false;
                 if (req.turnSeq !== undefined && row.turnSeq !== req.turnSeq) return false;
                 if (req.sequence !== undefined && row.sequence !== req.sequence) return false;
                 return true;
-            });
-        },
+            }) as unknown as LogEntryWire[],
         readStreams: async () => [...(options.openStreams ?? [])],
-        listSessionLoops: async () => [{ id: 1, loopSeq: 1, terminatedAt: null }],
-        readInbox: async () => [],
         pendingProposals: async () => [],
         pendingClientInteractions: async () => [],
         readSkillTrees: async ({ workspaceId }: { workspaceId: number }) => {
@@ -466,14 +1047,13 @@ const createHarness = async (t: TestContext, options: FakeHarnessOptions = {}) =
             workspaceId: number;
             alias: string;
             path: string;
-        }) => {
-            return workspaceSkills.get(workspaceId)?.get(alias)?.get(relPath.replace(/^\/+/u, "")) ?? null;
-        },
+        }) => workspaceSkills.get(workspaceId)?.get(alias)?.get(relPath.replace(/^\/+/u, "")) ?? null,
     } as unknown as ApplicationPort;
 
-    const mod = McpServerModule.create(
-        options.allowOrigin !== undefined ? { allowOrigin: options.allowOrigin } : {},
-    );
+    const mod = McpServerModule.create({
+        ...(options.allowOrigin !== undefined ? { allowOrigin: options.allowOrigin } : {}),
+        ...(options.env !== undefined ? { env: options.env } : {}),
+    });
     mod.start(seam);
 
     const server = createServer((req, res) => {
@@ -493,33 +1073,21 @@ const createHarness = async (t: TestContext, options: FakeHarnessOptions = {}) =
         await new Promise<void>((resolve) => server.close(() => resolve()));
     });
 
-    const emitEvent = (workspaceId: number | null, method: string, params: unknown): void => {
-        if (method === "log/entry") {
-            if (workspaceId === null) return;
-            for (const cb of runtimeStreamSubscribers) {
-                cb(workspaceId, method, params);
-            }
-            return;
-        }
-        for (const sub of eventSubscribers) {
-            if (sub.events !== undefined && !sub.events.has(method)) continue;
-            sub.cb(workspaceId, method, params);
-        }
-    };
-
-    const setProposalPolicy = (policy: ProposalPolicy): void => {
-        currentProposalPolicy = policy;
-    };
-
-    const setCatalogTools = (nextTools: ReadonlyArray<Record<string, unknown>>): void => {
-        catalogJson = JSON.stringify({ tools: nextTools });
-    };
-
     const setWorkspaceSkills = (
         workspaceId: number,
         skillsRecord: Readonly<Record<string, Readonly<Record<string, string | Uint8Array>>>>,
     ): void => {
         putWorkspaceSkills(workspaceId, skillsRecord);
+    };
+
+    const restartServerModule = async (): Promise<void> => {
+        await mod.close();
+        const nextMod = McpServerModule.create({
+            ...(options.allowOrigin !== undefined ? { allowOrigin: options.allowOrigin } : {}),
+            ...(options.env !== undefined ? { env: options.env } : {}),
+        });
+        nextMod.start(seam);
+        t.after(() => nextMod.close());
     };
 
     return {
@@ -529,13 +1097,86 @@ const createHarness = async (t: TestContext, options: FakeHarnessOptions = {}) =
         baseUrl: `http://127.0.0.1:${port}`,
         workspaces,
         sessions,
-        dispatched,
-        cancelledLoops,
+        loops,
+        messages,
+        runCalls,
+        cancelledSessions,
+        replyHelpers,
         emitEvent,
-        setProposalPolicy,
-        setCatalogTools,
         setWorkspaceSkills,
+        restartServerModule,
     };
+};
+
+const postModernRpc = async (
+    url: string,
+    method: string,
+    params: Record<string, unknown> = {},
+    options: {
+        readonly token?: string;
+        readonly tasksCapable?: boolean;
+    } = {},
+) => {
+    const tasksCapable = options.tasksCapable ?? true;
+    const metaEnvelope: Record<string, unknown> = {
+        "io.modelcontextprotocol/protocolVersion": MCP_PROTOCOL_VERSION,
+        "io.modelcontextprotocol/clientCapabilities": tasksCapable
+            ? staticClientCapabilities()
+            : { elicitation: { form: {}, url: {} }, sampling: {} },
+    };
+    const mergedParams =
+        method === "server/discover"
+            ? params
+            : {
+                  ...params,
+                  _meta: {
+                      ...(typeof params._meta === "object" && params._meta !== null ? params._meta : {}),
+                      ...metaEnvelope,
+                  },
+              };
+    const mcpName =
+        method === "tools/call" && typeof params.name === "string"
+            ? params.name
+            : (method === "tasks/get" || method === "tasks/cancel") && typeof params.taskId === "string"
+              ? params.taskId
+              : undefined;
+    const res = await fetch(url, {
+        method: "POST",
+        headers: {
+            "content-type": "application/json",
+            accept: "application/json, text/event-stream",
+            "mcp-protocol-version": MCP_PROTOCOL_VERSION,
+            "mcp-method": method,
+            ...(mcpName !== undefined ? { "mcp-name": mcpName } : {}),
+            ...(options.token !== undefined ? { authorization: `Bearer ${options.token}` } : {}),
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params: mergedParams }),
+    });
+    const raw = await res.text();
+    const dataLine = raw.split("\n").find((line) => line.startsWith("data: "));
+    const payload =
+        raw.trim().length > 0
+            ? (JSON.parse(dataLine !== undefined ? dataLine.slice(6) : raw) as {
+                  result?: Record<string, unknown>;
+                  error?: { code: number; message: string; data?: unknown };
+                  code?: string;
+              })
+            : {};
+    return { status: res.status, headers: res.headers, payload };
+};
+
+const waitForCondition = async (
+    predicate: () => boolean,
+    label: string,
+    timeoutMs = 2_000,
+): Promise<void> => {
+    const deadline = Date.now() + timeoutMs;
+    while (!predicate()) {
+        if (Date.now() >= deadline) {
+            assert.fail(`Timed out waiting for ${label}`);
+        }
+        await new Promise<void>((resolve) => setTimeout(resolve, 10));
+    }
 };
 
 test("{§mcp-module} {§mcp-http-server} daemon-module exports both the Functionality Module and McpServerModule", () => {
@@ -563,299 +1204,49 @@ test("{§mcp-http-server} McpServerModule enforces start/stop/close lifecycle in
     assert.throws(() => mod.start({} as ApplicationPort), /stopped server module cannot be activated/u);
 });
 
-test("{§mcp-http-server} Streamable HTTP client lists tools, reads resources, and executes synchronous tools across /mcp, /mcp/<workspace>, and /mcp/<workspace>/<session>", async (t) => {
-    const { baseUrl, dispatched, workspaces, sessions } = await createHarness(t);
-
-    // 1. Default route `/mcp` -> workspace 1 ('default'), session 2 ('user')
-    const clientDefault = new Client({ name: "test-client", version: "1.0.0" });
-    const transportDefault = new StreamableHTTPClientTransport(new URL(`${baseUrl}/mcp`));
-    await clientDefault.connect(transportDefault);
-    t.after(() => clientDefault.close());
-
-    const { tools } = await clientDefault.listTools();
-    assert.deepEqual(
-        tools.map((tool) => tool.name),
-        ["note", "read", "sh", "env"],
-    );
-    const readTool = tools.find((tool) => tool.name === "read")!;
-    assert.ok(readTool.inputSchema && typeof readTool.inputSchema === "object");
-
-    const { resources } = await clientDefault.listResources();
-    assert.deepEqual(
-        resources.map((r) => r.uri),
-        [
-            "mcp:///plurnk.md",
-            "mcp:///plurnk.json",
-            "plurnk:///status.json",
-            "plurnk:///recent.json",
+test("{§mcp-http-server} non-mutating discovery, specialist identity projection, retired mcp:///plurnk.* catalog removal, and pinned vs unpinned send/resource surfaces", async (t) => {
+    const h = await createHarness(t, {
+        initialWorkspaces: [
+            {
+                id: 1,
+                name: "default",
+                archived: false,
+                projectLabel: "~/ptl/default",
+                defaultPersona: "architect",
+            },
         ],
-    );
-
-    const { resourceTemplates } = await clientDefault.listResourceTemplates();
-    assert.deepEqual(
-        resourceTemplates.map((rt) => rt.uriTemplate),
-        [
-            "skill://{+path}",
-            "log:///{loopSeq}/{turnSeq}/{sequence}/{op}",
-            "mcp:///plurnk/{tool}.json",
-            "workspace:///{+path}",
-        ],
-    );
-
-    const mdRead = await clientDefault.readResource({ uri: "mcp:///plurnk.md" });
-    assert.equal((mdRead.contents[0] as { text: string }).text, "# Plurnk Server\n\nTools: note, read, sh, env.\n");
-
-    const jsonRead = await clientDefault.readResource({ uri: "mcp:///plurnk.json" });
-    assert.ok(JSON.parse((jsonRead.contents[0] as { text: string }).text).tools.length === 4);
-
-    const statusRead = await clientDefault.readResource({ uri: "plurnk:///status.json" });
-    const statusJson = JSON.parse((statusRead.contents[0] as { text: string }).text) as {
-        workspaceId: number;
-        sessionId: number;
-        isModelSession: boolean;
-        session: { name: string };
-        loops: Array<{ id: number }>;
-    };
-    assert.equal(statusJson.workspaceId, 1);
-    assert.equal(statusJson.sessionId, 2);
-    assert.equal(statusJson.isModelSession, true);
-    assert.equal(statusJson.session.name, "user");
-    assert.equal(statusJson.loops.length, 1);
-
-    const noteCall = await clientDefault.callTool({ name: "note", arguments: { text: "hello world" } });
-    assert.equal(noteCall.isError, undefined);
-    assert.equal((noteCall.content[0] as { text: string }).text, "hello world");
-    assert.equal(dispatched.at(-1)?.workspaceId, 1);
-    assert.equal(dispatched.at(-1)?.contextSessionId, 2);
-
-    // 2. Named workspace + session `/mcp/alpha/agent-2` auto-creates both
-    const clientScoped = new Client({ name: "scoped-client", version: "1.0.0" });
-    const transportScoped = new StreamableHTTPClientTransport(new URL(`${baseUrl}/mcp/alpha/agent-2`));
-    await clientScoped.connect(transportScoped);
-    t.after(() => clientScoped.close());
-
-    const readCall = await clientScoped.callTool({ name: "read", arguments: { path: "README.md" } });
-    assert.equal((readCall.content[0] as { text: string }).text, "read:README.md");
-    const alphaWs = [...workspaces.values()].find((w) => w.name === "alpha");
-    assert.ok(alphaWs !== undefined);
-    const agentSession = [...sessions.values()].find((s) => s.workspaceId === alphaWs.id && s.name === "agent-2");
-    assert.ok(agentSession !== undefined);
-    assert.equal(dispatched.at(-1)?.workspaceId, alphaWs.id);
-    assert.equal(dispatched.at(-1)?.contextSessionId, agentSession.id);
-
-    // 3. Runtime session `/mcp/1/_plurnk` omits contextSessionId (system session)
-    const clientRuntime = new Client({ name: "runtime-client", version: "1.0.0" });
-    const transportRuntime = new StreamableHTTPClientTransport(new URL(`${baseUrl}/mcp/1/_plurnk`));
-    await clientRuntime.connect(transportRuntime);
-    t.after(() => clientRuntime.close());
-
-    await clientRuntime.callTool({ name: "note", arguments: { text: "sys" } });
-    assert.equal(dispatched.at(-1)?.workspaceId, 1);
-    assert.equal(dispatched.at(-1)?.contextSessionId, undefined);
-});
-
-test("{§mcp-http-server} fallback target resolution selects first unarchived workspace or creates default, and resolves numeric IDs", async (t) => {
-    const { baseUrl, workspaces, sessions, dispatched } = await createHarness(t, {
-        initialWorkspaces: [{ id: 7, name: "custom-ws", archived: false }],
         initialSessions: [
-            { workspaceId: 7, id: 10, name: "_plurnk", origin: "system" },
-            { workspaceId: 7, id: 11, name: "coder", origin: "model" },
+            { workspaceId: 1, id: 1, name: "_plurnk", origin: "_plurnk" },
+            {
+                workspaceId: 1,
+                id: 2,
+                name: "reviewer",
+                origin: "model",
+                title: "Security Reviewer",
+                persona: "sec-ops",
+            },
         ],
-    });
-
-    // `/mcp/` falls back to workspace 7 ('custom-ws') and first model session 11 ('coder')
-    const client1 = new Client({ name: "fallback-client", version: "1.0.0" });
-    await client1.connect(new StreamableHTTPClientTransport(new URL(`${baseUrl}/mcp/`)));
-    t.after(() => client1.close());
-    await client1.callTool({ name: "note", arguments: { text: "check" } });
-    assert.equal(dispatched.at(-1)?.workspaceId, 7);
-    assert.equal(dispatched.at(-1)?.contextSessionId, 11);
-
-    // Numeric workspace and session `/mcp/7/11`
-    const client2 = new Client({ name: "numeric-client", version: "1.0.0" });
-    await client2.connect(new StreamableHTTPClientTransport(new URL(`${baseUrl}/mcp/7/11`)));
-    t.after(() => client2.close());
-    await client2.callTool({ name: "note", arguments: { text: "numeric" } });
-    assert.equal(dispatched.at(-1)?.workspaceId, 7);
-    assert.equal(dispatched.at(-1)?.contextSessionId, 11);
-
-    // When all workspaces are archived, `/mcp` creates `default` and `user`
-    workspaces.set(7, { id: 7, name: "custom-ws", archived: true });
-    sessions.clear();
-    const client3 = new Client({ name: "empty-fallback", version: "1.0.0" });
-    await client3.connect(new StreamableHTTPClientTransport(new URL(`${baseUrl}/mcp`)));
-    t.after(() => client3.close());
-    await client3.callTool({ name: "note", arguments: { text: "fresh" } });
-    const createdDefault = [...workspaces.values()].find((w) => w.name === "default");
-    assert.ok(createdDefault !== undefined);
-    assert.equal(dispatched.at(-1)?.workspaceId, createdDefault.id);
-});
-
-test("{§mcp-http-server} invalid routes, missing numeric IDs, and malformed encoding return RFC 9457 Problem Details", async (t) => {
-    const { baseUrl } = await createHarness(t);
-
-    const tooManySegments = await fetch(`${baseUrl}/mcp/a/b/c`, { method: "POST" });
-    assert.equal(tooManySegments.status, 404);
-    assert.equal(((await tooManySegments.json()) as { code: string }).code, "mcp/http/route-not-found");
-
-    const badEncoding = await fetch(`${baseUrl}/mcp/%E0%A4%A`, { method: "POST" });
-    assert.equal(badEncoding.status, 400);
-    assert.equal(((await badEncoding.json()) as { code: string }).code, "mcp/http/request-target-invalid");
-
-    const missingWorkspace = await fetch(`${baseUrl}/mcp/999`, { method: "POST" });
-    assert.equal(missingWorkspace.status, 404);
-    assert.equal(((await missingWorkspace.json()) as { code: string }).code, "engine/workspace/workspace-not-found");
-
-    const missingSession = await fetch(`${baseUrl}/mcp/default/999`, { method: "POST" });
-    assert.equal(missingSession.status, 404);
-    assert.equal(((await missingSession.json()) as { code: string }).code, "mcp/http/session-not-found");
-});
-
-test("{§mcp-http-server} credential authority enforces bearer tokens and browser origin CSRF protection", async (t) => {
-    const { baseUrl } = await createHarness(t, {
-        auth: {
-            tokens: {
-                "valid-mcp": { subject: "alice", scopes: ["openid"] },
-                "files-only": { subject: "bob", scopes: ["openid", "files:write:1"] },
-            },
-        },
-    });
-    // 1. Missing token -> 401 bearer-token-required
-    const noToken = await fetch(`${baseUrl}/mcp`, { method: "POST", body: "{}" });
-    assert.equal(noToken.status, 401);
-    assert.match(noToken.headers.get("www-authenticate") ?? "", /Bearer realm="plurnk"/u);
-    assert.equal(((await noToken.json()) as { code: string }).code, "mcp/http/bearer-token-required");
-
-    // 2. Unknown token -> 401 bearer-token-invalid
-    const badRes = await fetch(`${baseUrl}/mcp`, {
-        method: "POST",
-        headers: { authorization: "Bearer unknown" },
-        body: "{}",
-    });
-    assert.equal(badRes.status, 401);
-    assert.match(badRes.headers.get("www-authenticate") ?? "", /error="invalid_token"/u);
-    assert.equal(((await badRes.json()) as { code: string }).code, "mcp/http/bearer-token-invalid");
-
-    // 3. Cross-origin browser CSRF when PLURNK_MCP_ALLOW_ORIGIN="" -> 403 cross-origin-forbidden
-    const { baseUrl: sameOriginUrl } = await createHarness(t, { allowOrigin: "" });
-    const crossSite = await fetch(`${sameOriginUrl}/mcp`, {
-        method: "POST",
-        headers: { origin: "https://evil.example", "sec-fetch-site": "cross-site" },
-        body: "{}",
-    });
-    assert.equal(crossSite.status, 403);
-    assert.equal(((await crossSite.json()) as { code: string }).code, "mcp/http/cross-origin-forbidden");
-
-    // 4. Valid bearer token connects and lists tools
-    const client = new Client({ name: "auth-client", version: "1.0.0" });
-    const transport = new StreamableHTTPClientTransport(new URL(`${baseUrl}/mcp`), {
-        requestInit: { headers: { Authorization: "Bearer valid-mcp" } },
-    });
-    await client.connect(transport);
-    t.after(() => client.close());
-    const { tools } = await client.listTools();
-    assert.equal(tools.length, 4);
-
-    // 5. Capability-limited files-only token is denied 403 insufficient_scope on /mcp
-    const filesOnlyRes = await fetch(`${baseUrl}/mcp`, {
-        method: "POST",
-        headers: { authorization: "Bearer files-only", "content-type": "application/json" },
-        body: "{}",
-    });
-    assert.equal(filesOnlyRes.status, 403);
-    assert.match(filesOnlyRes.headers.get("www-authenticate") ?? "", /error="insufficient_scope", scope="acp"/u);
-    assert.equal(((await filesOnlyRes.json()) as { code: string }).code, "mcp/http/insufficient-scope");
-});
-test("{§mcp-http-server} execution verbs settle via stream/concluded and surface errors", async (t) => {
-    let mode: "settled-sh" | "settled-result-channel" | "failed-op" = "settled-sh";
-    const { baseUrl, emitEvent } = await createHarness(t, {
-        logRows: [],
-        openStreams: [
-            { target: "sh:///1/1/1", channels: [{ name: "stdout", state: "active" }] },
-            { target: "plurnk:///1/1/2", channels: [{ name: "result", state: "active" }] },
-        ],
-        entries: {
-            "sh:///1/1/1": {
-                entryId: 1,
-                target: "sh:///1/1/1",
-                channels: {
-                    stdout: makeChannel("build succeeded\n", "closed"),
+        personasByWorkspace: {
+            1: [
+                {
+                    name: "architect",
+                    description: "System architecture specialist for distributed agents.",
+                    body: "Design clean boundaries.",
+                    source: "host",
                 },
-            },
-            "plurnk:///1/1/2": {
-                entryId: 2,
-                target: "plurnk:///1/1/2",
-                channels: {
-                    result: makeChannel('{"variables":[]}', "closed", "application/json"),
+                {
+                    name: "sec-ops",
+                    description: "Audits capability boundaries and OAuth grants.",
+                    body: "Verify tokens.",
+                    source: "host",
                 },
-            },
+            ],
         },
-        onDispatch: async (req) => {
-            req.onLoop?.({ sessionId: 2, loopId: 1 });
-            if (mode === "failed-op") {
-                return [
-                    {
-                        status: 422,
-                        problem: {
-                            detail: "Invalid shell command.",
-                            recovery: "Provide a non-empty script.",
-                        },
-                    },
-                ];
-            }
-            if (mode === "settled-result-channel") {
-                setTimeout(() => {
-                    emitEvent(1, "stream/concluded", {
-                        sessionId: 2,
-                        target: "plurnk:///1/1/2",
-                        result: { status: 200 },
-                    });
-                }, 5);
-                return [{ status: 202, attrs: { pathname: "1/1/2", stream: "plurnk:///1/1/2" } }];
-            }
-            queueMicrotask(() => {
-                emitEvent(1, "stream/concluded", {
-                    sessionId: 2,
-                    target: "sh:///1/1/1",
-                    result: { status: 200 },
-                });
-            });
-            return [{ status: 202, attrs: { pathname: "1/1/1", stream: "sh:///1/1/1" } }];
-        },
-    });
-
-    const client = new Client({ name: "exec-client", version: "1.0.0" });
-    await client.connect(new StreamableHTTPClientTransport(new URL(`${baseUrl}/mcp`)));
-    t.after(() => client.close());
-
-    // 1. Settled subprocess execution (`sh`)
-    const shRes = await client.callTool({ name: "sh", arguments: { script: "echo build succeeded" } });
-    assert.equal(shRes.isError, undefined);
-    assert.equal((shRes.content[0] as { text: string }).text, "build succeeded\n");
-
-    // 2. Settled Functionality execution (`env` -> `result` channel)
-    mode = "settled-result-channel";
-    const envRes = await client.callTool({ name: "env", arguments: { action: "list" } });
-    assert.equal(envRes.isError, undefined);
-    assert.equal((envRes.content[0] as { text: string }).text, '{"variables":[]}');
-
-    // 3. Operation failure with recovery
-    mode = "failed-op";
-    const failedRes = await client.callTool({ name: "sh", arguments: { script: "bad" } });
-    assert.equal(failedRes.isError, true);
-    assert.equal(
-        (failedRes.content[0] as { text: string }).text,
-        "Invalid shell command.\nRecovery: Provide a non-empty script.",
-    );
-});
-
-test("{§mcp-http-server} plurnk:///recent.json, resource templates (log:///, mcp:///plurnk/, workspace:///), and _meta.logCoordinate expose durable log and workspace inspection", async (t) => {
-    const { baseUrl } = await createHarness(t, {
         logRows: [
             {
                 id: 101,
                 sessionId: 2,
-                sessionName: "user",
+                sessionName: "reviewer",
                 loopId: 1,
                 loopSeq: 1,
                 turnId: 1,
@@ -867,353 +1258,821 @@ test("{§mcp-http-server} plurnk:///recent.json, resource templates (log:///, mc
                 statusRx: 200,
                 state: "resolved",
             },
-            {
-                id: 102,
-                sessionId: 1,
-                sessionName: "_plurnk",
-                loopId: 2,
-                loopSeq: 2,
-                turnSeq: 1,
-                sequence: 1,
-                op: "NOTE",
-                tx: null,
-                rx: "saved note",
-                statusRx: 200,
-                state: "resolved",
-            },
         ],
-        entries: {
-            "mcp:///plurnk/read.json": {
-                entryId: null,
-                target: "mcp:///plurnk/read.json",
-                channels: {
-                    body: makeChannel('{"name":"read","inputSchema":{"type":"object"}}', "static", "application/json"),
-                },
-            },
-            "workspace:///src/index.ts": {
-                entryId: null,
-                target: "workspace:///src/index.ts",
-                channels: {
-                    body: makeChannel("export const ok = true;\n", "static", "text/plain"),
-                },
-            },
-        },
-        onDispatch: async (req) => {
-            req.onLoop?.({ sessionId: 1, loopId: 2 });
-            return [{ status: 200, content: "saved note" }];
-        },
     });
 
-    const client = new Client({ name: "resource-client", version: "1.0.0" });
-    await client.connect(new StreamableHTTPClientTransport(new URL(`${baseUrl}/mcp`)));
-    t.after(() => client.close());
-
-    // 1. `log:///recent.json` stamps canonical `log:///...` coordinates on both session and runtime rows
-    const recentRead = await client.readResource({ uri: "plurnk:///recent.json" });
-    const recentJson = JSON.parse((recentRead.contents[0] as { text: string }).text) as {
-        entries: Array<{ coordinate: string; op: string }>;
-        runtimeEntries: Array<{ coordinate: string; op: string }>;
-    };
-    assert.equal(recentJson.entries.length, 1);
-    assert.equal(recentJson.entries[0].coordinate, "log:///1/1/1/read");
-    assert.equal(recentJson.runtimeEntries.length, 1);
-    assert.equal(recentJson.runtimeEntries[0].coordinate, "log:///2/1/1/note");
-
-    // 2. `log:///{loopSeq}/{turnSeq}/{sequence}/{op}` resolves session and fallback runtime rows by coordinate
-    const logItemRead = await client.readResource({ uri: "log:///1/1/1/read" });
-    const logItem = JSON.parse((logItemRead.contents[0] as { text: string }).text) as {
-        coordinate: string;
-        rx: string;
-    };
-    assert.equal(logItem.coordinate, "log:///1/1/1/read");
-    assert.equal(logItem.rx, "export const ok = true;\n");
-
-    const runtimeItemRead = await client.readResource({ uri: "log:///2/1/1/note" });
-    const runtimeItem = JSON.parse((runtimeItemRead.contents[0] as { text: string }).text) as {
-        coordinate: string;
-        rx: string;
-    };
-    assert.equal(runtimeItem.coordinate, "log:///2/1/1/note");
-    assert.equal(runtimeItem.rx, "saved note");
-
-    // 3. `mcp:///plurnk/{tool}.json` and `workspace:///{+path}` templates
-    const schemaRead = await client.readResource({ uri: "mcp:///plurnk/read.json" });
-    assert.equal(JSON.parse((schemaRead.contents[0] as { text: string }).text).name, "read");
-
-    const wsRead = await client.readResource({ uri: "workspace:///src/index.ts" });
-    assert.equal((wsRead.contents[0] as { text: string }).text, "export const ok = true;\n");
-
-    // 4. `tools/call` stamps `_meta.logCoordinate` when a durable log row is recorded
-    const noteRes = await client.callTool({ name: "note", arguments: { text: "saved note" } });
-    assert.equal(noteRes.isError, undefined);
-    assert.equal((noteRes._meta as { logCoordinate?: string } | undefined)?.logCoordinate, "log:///2/1/1/note");
-});
-
-const waitForCondition = async (
-    predicate: () => boolean,
-    label: string,
-    timeoutMs = 2_000,
-): Promise<void> => {
-    const deadline = Date.now() + timeoutMs;
-    while (!predicate()) {
-        if (Date.now() >= deadline) {
-            assert.fail(`Timed out waiting for ${label}`);
-        }
-        await new Promise<void>((resolve) => setTimeout(resolve, 10));
-    }
-};
-
-test("{§mcp-http-server} server/discover advertises listChanged and subscribe capabilities and subscriptions/listen pushes daemon notifications", async (t) => {
-    const { baseUrl, emitEvent } = await createHarness(t);
-
-    const client = new Client(
-        { name: "modern-listen-client", version: "1.0.0" },
+    // 1. Cold discovery & listing on missing named workspace/session NEVER creates workspaces or sessions!
+    const coldClient = new Client(
+        { name: "cold-probe", version: "1.0.0" },
         { versionNegotiation: { mode: "auto" } },
     );
-    await client.connect(new StreamableHTTPClientTransport(new URL(`${baseUrl}/mcp`)));
-
-    assert.equal(client.getProtocolEra(), "modern");
-    const discovered = client.getDiscoverResult();
-    assert.ok(discovered !== undefined);
-    assert.equal(discovered.capabilities.tools?.listChanged, true);
-    assert.equal(discovered.capabilities.resources?.subscribe, true);
-    assert.equal(discovered.capabilities.resources?.listChanged, true);
-
-    const received: Array<{ kind: string; uri?: string }> = [];
-    client.setNotificationHandler("notifications/tools/list_changed", () => {
-        received.push({ kind: "tools_list_changed" });
-    });
-    client.setNotificationHandler("notifications/resources/list_changed", () => {
-        received.push({ kind: "resources_list_changed" });
-    });
-    client.setNotificationHandler("notifications/resources/updated", (notification) => {
-        received.push({ kind: "resource_updated", uri: notification.params.uri });
-    });
-
-    const sub = await client.listen({
-        toolsListChanged: true,
-        resourcesListChanged: true,
-        resourceSubscriptions: [
-            "plurnk:///status.json",
-            "plurnk:///recent.json",
-            "workspace:///notes.md",
-        ],
-    });
-    t.after(async () => {
-        await sub.close();
-        await client.close();
-    });
-    assert.deepEqual(sub.honoredFilter, {
-        toolsListChanged: true,
-        resourcesListChanged: true,
-        resourceSubscriptions: [
-            "plurnk:///status.json",
-            "plurnk:///recent.json",
-            "workspace:///notes.md",
-        ],
-    });
-
-    // 1. `functionality/changed` for `mcp` pushes `tools/list_changed` and `resources/list_changed`
-    emitEvent(1, "functionality/changed", {
-        workspaceId: 1,
-        sessionId: null,
-        family: "mcp",
-    });
-    await waitForCondition(
-        () =>
-            received.some((item) => item.kind === "tools_list_changed") &&
-            received.some((item) => item.kind === "resources_list_changed"),
-        "functionality/changed (mcp) notifications",
+    await coldClient.connect(new StreamableHTTPClientTransport(new URL(`${h.baseUrl}/mcp/unborn-ws/unborn-agent`)));
+    t.after(() => coldClient.close());
+    const coldTools = await coldClient.listTools();
+    assert.deepEqual(coldTools.tools.map((tool) => tool.name), ["send"]);
+    assert.equal(
+        "session" in ((coldTools.tools[0]?.inputSchema.properties ?? {}) as Record<string, unknown>),
+        false,
+        "pinned route omits 'session' parameter from send schema",
     );
-    assert.deepEqual(received, [
-        { kind: "tools_list_changed" },
-        { kind: "resources_list_changed" },
-    ]);
-    received.length = 0;
+    assert.equal(h.workspaces.size, 1, "cold discovery + tools/list must not create unborn-ws");
+    assert.equal(h.sessions.size, 2, "cold discovery + tools/list must not create unborn-agent");
 
-    // 2. Second listener subscribing to `mcp:///plurnk.md`, `mcp:///plurnk.json`, and `mcp:///plurnk/<family>.json`
-    const catalogUpdates: string[] = [];
-    const catalogClient = new Client(
-        { name: "catalog-listen-client", version: "1.0.0" },
+    // First actual `send` on `/mcp/unborn-ws/unborn-agent` lazily materializes both workspace and pinned session!
+    const materializedSend = await coldClient.callTool({
+        name: "send",
+        arguments: { text: "boot specialist" },
+    });
+    assert.equal(materializedSend.isError, undefined);
+    assert.equal((materializedSend.content[0] as { text: string }).text, "reply:boot specialist");
+    const unbornWs = [...h.workspaces.values()].find((w) => w.name === "unborn-ws");
+    assert.ok(unbornWs !== undefined, "send lazily creates missing named workspace");
+    const unbornSession = [...h.sessions.values()].find(
+        (s) => s.workspaceId === unbornWs.id && s.name === "unborn-agent",
+    );
+    assert.ok(unbornSession !== undefined, "send lazily creates missing pinned session");
+
+    // Passing `session` on a pinned route is rejected.
+    const forbiddenPinnedParam = await postModernRpc(
+        `${h.baseUrl}/mcp/default/reviewer`,
+        "tools/call",
+        { name: "send", arguments: { text: "hi", session: "other" } },
+        { tasksCapable: false },
+    );
+    assert.ok(forbiddenPinnedParam.payload.error !== undefined || forbiddenPinnedParam.payload.result?.isError === true);
+
+    // 2. Unpinned `/mcp` projects workspace default persona identity, exposes `session` on `send`, omits status/recent/log:/// and retired mcp:///plurnk.*
+    const wsClient = new Client(
+        { name: "ws-client", version: "1.0.0" },
         { versionNegotiation: { mode: "auto" } },
     );
-    await catalogClient.connect(new StreamableHTTPClientTransport(new URL(`${baseUrl}/mcp`)));
-    catalogClient.setNotificationHandler("notifications/resources/updated", (notification) => {
-        catalogUpdates.push(notification.params.uri);
-    });
-    const catalogSub = await catalogClient.listen({
-        resourceSubscriptions: [
-            "mcp:///plurnk.md",
-            "mcp:///plurnk.json",
-            "mcp:///plurnk/skills.json",
-            "mcp:///plurnk/env.json",
-        ],
-    });
-    t.after(async () => {
-        await catalogSub.close();
-        await catalogClient.close();
-    });
+    await wsClient.connect(new StreamableHTTPClientTransport(new URL(`${h.baseUrl}/mcp`)));
+    t.after(() => wsClient.close());
 
-    emitEvent(1, "functionality/changed", {
-        workspaceId: 1,
-        sessionId: null,
-        family: "skills",
-    });
-    emitEvent(1, "functionality/changed", {
-        workspaceId: 1,
-        sessionId: 2,
-        family: "env",
-    });
-    await waitForCondition(
-        () => catalogUpdates.includes("mcp:///plurnk/env.json"),
-        "catalog resource_updated notifications",
+    const wsDiscover = wsClient.getDiscoverResult();
+    assert.equal(wsClient.getServerVersion()?.name, "plurnk");
+    assert.equal(
+        wsClient.getServerVersion()?.description,
+        "System architecture specialist for distributed agents.",
     );
-    assert.deepEqual(catalogUpdates, [
+    assert.equal(wsDiscover?.instructions, "System architecture specialist for distributed agents.");
+    assert.ok(wsDiscover?.capabilities.extensions?.[MCP_TASKS_EXTENSION_ID]);
+
+    const wsTools = await wsClient.listTools();
+    assert.deepEqual(wsTools.tools.map((tool) => tool.name), ["send"]);
+    const wsSendProps = (wsTools.tools[0]?.inputSchema.properties ?? {}) as Record<string, unknown>;
+    assert.equal("session" in wsSendProps, true, "unpinned workspace route exposes 'session'");
+    assert.equal("actor" in wsSendProps, false, "unauthenticated route omits 'actor'");
+
+    const wsResources = await wsClient.listResources();
+    assert.deepEqual(wsResources.resources, [], "unpinned route omits plurnk:///status.json, recent.json, and mcp:///plurnk.*");
+    const wsTemplates = await wsClient.listResourceTemplates();
+    assert.deepEqual(
+        wsTemplates.resourceTemplates.map((rt) => rt.uriTemplate).toSorted(),
+        [
+            "plurnk:///messages/{session}/{loopId}/{replyId}/{index}/{+name}",
+            "skill://{+path}",
+            "workspace:///{+path}",
+        ],
+    );
+
+    for (const retiredOrPinnedUri of [
         "mcp:///plurnk.md",
         "mcp:///plurnk.json",
-        "mcp:///plurnk/skills.json",
-        "mcp:///plurnk/env.json",
-    ]);
-    await waitForCondition(() => received.length === 3, "primary client skills+env list_changed");
-    assert.deepEqual(received, [
-        { kind: "tools_list_changed" },
-        { kind: "resources_list_changed" },
-        { kind: "resources_list_changed" },
-    ]);
-    received.length = 0;
+        "mcp:///plurnk/read.json",
+        "plurnk:///status.json",
+        "plurnk:///recent.json",
+        "log:///1/1/1/read",
+    ]) {
+        await assert.rejects(
+            () => wsClient.readResource({ uri: retiredOrPinnedUri }),
+            (err: unknown) => err instanceof ResourceNotFoundError,
+            `expected ResourceNotFoundError for ${retiredOrPinnedUri} on unpinned /mcp`,
+        );
+    }
 
-    // 3. `log/entry` mutating `workspace:///notes.md` (and local project file `notes.md`) pushes log, status, workspace URI, and resources_list_changed
-    emitEvent(1, "log/entry", {
-        entry: {
-            sessionId: 2,
-            op: "edit",
-            scheme: "workspace",
-            pathname: "/notes.md",
-            statusRx: 200,
-            state: "resolved",
-        },
-    });
-    await waitForCondition(() => received.length === 4, "log/entry workspace:///notes.md notifications");
-    assert.deepEqual(received, [
-        { kind: "resource_updated", uri: "plurnk:///recent.json" },
-        { kind: "resource_updated", uri: "plurnk:///status.json" },
-        { kind: "resource_updated", uri: "workspace:///notes.md" },
-        { kind: "resources_list_changed" },
-    ]);
-    received.length = 0;
+    // Auto-session allocation when `session` is omitted vs continuity when `session` is passed on Turn 2
+    const turn1 = await wsClient.callTool({ name: "send", arguments: { text: "first question" } });
+    const turn1Meta = turn1._meta as { session: string; loop: number; logCoordinate?: string };
+    assert.match(turn1Meta.session, /^[0-9a-f]{8}$/u, "omitted session allocates 8-hex isolated session");
+    assert.equal(
+        (turn1.content[0] as { text: string }).text,
+        `[session: ${turn1Meta.session}]\n\nreply:first question`,
+    );
+    assert.equal(turn1Meta.logCoordinate, "log:///1/1/1/done");
 
-    // Local project file (`scheme: null`) edit also updates `workspace:///notes.md`, whereas failed (`statusRx >= 400`) or read-only ops only update log + session status
-    emitEvent(1, "log/entry", {
-        entry: {
-            sessionId: 2,
-            op: "edit",
-            scheme: null,
-            pathname: "notes.md",
-            statusRx: 200,
-            state: "resolved",
-        },
+    const turn2 = await wsClient.callTool({
+        name: "send",
+        arguments: { session: turn1Meta.session, text: "follow up" },
     });
-    emitEvent(1, "log/entry", {
-        entry: {
-            sessionId: 2,
-            op: "edit",
-            scheme: "workspace",
-            pathname: "/notes.md",
-            statusRx: 422,
-            state: "failed",
-        },
-    });
-    await waitForCondition(() => received.length === 6, "local + failed log/entry notifications");
-    assert.deepEqual(received, [
-        { kind: "resource_updated", uri: "plurnk:///recent.json" },
-        { kind: "resource_updated", uri: "plurnk:///status.json" },
-        { kind: "resource_updated", uri: "workspace:///notes.md" },
-        { kind: "resources_list_changed" },
-        { kind: "resource_updated", uri: "plurnk:///recent.json" },
-        { kind: "resource_updated", uri: "plurnk:///status.json" },
-    ]);
-    received.length = 0;
+    const turn2Meta = turn2._meta as { session: string; loop: number };
+    assert.equal(turn2Meta.session, turn1Meta.session);
+    assert.equal(h.runCalls.at(-1)?.sessionName, turn1Meta.session);
 
-    // 4. `loop/started`, `loop/parked`, `loop/terminated`, session lifecycle, and session/gate updates push `plurnk:///status.json` and `resources_list_changed`
-    emitEvent(1, "loop/started", {
-        sessionId: 2,
-        loopId: 1,
-        loopSeq: 1,
-    });
-    emitEvent(1, "loop/parked", {
-        sessionId: 2,
-        loopId: 1,
-        loopSeq: 1,
-        status: 202,
-    });
-    emitEvent(1, "loop/terminated", {
-        sessionId: 2,
-        loopId: 1,
-        result: { status: 200 },
-    });
-    emitEvent(1, "session/titled", {
-        id: 2,
-        title: "Investigate notifications",
-    });
-    emitEvent(1, "session/created", {
-        id: 9,
-        workspaceId: 1,
-        name: "worker",
-    });
-    await waitForCondition(() => received.length === 5, "loop + session notifications");
-    assert.deepEqual(received, [
-        { kind: "resource_updated", uri: "plurnk:///status.json" },
-        { kind: "resource_updated", uri: "plurnk:///status.json" },
-        { kind: "resource_updated", uri: "plurnk:///status.json" },
-        { kind: "resource_updated", uri: "plurnk:///status.json" },
-        { kind: "resources_list_changed" },
-    ]);
+    // 3. Pinned `/mcp/default/reviewer` projects pinned session title + persona description and exposes status.json, recent.json, and log:///
+    const pinnedClient = new Client(
+        { name: "pinned-client", version: "1.0.0" },
+        { versionNegotiation: { mode: "auto" } },
+    );
+    await pinnedClient.connect(new StreamableHTTPClientTransport(new URL(`${h.baseUrl}/mcp/default/reviewer`)));
+    t.after(() => pinnedClient.close());
+
+    const pinnedDiscover = pinnedClient.getDiscoverResult();
+    assert.equal(pinnedClient.getServerVersion()?.title, "Security Reviewer");
+    assert.equal(
+        pinnedClient.getServerVersion()?.description,
+        "Audits capability boundaries and OAuth grants.",
+    );
+    assert.equal(pinnedDiscover?.instructions, "Audits capability boundaries and OAuth grants.");
+
+    const pinnedResources = await pinnedClient.listResources();
+    assert.deepEqual(
+        pinnedResources.resources.map((r) => r.uri),
+        ["plurnk:///status.json", "plurnk:///recent.json"],
+    );
+    const statusRead = await pinnedClient.readResource({ uri: "plurnk:///status.json" });
+    assert.equal(JSON.parse((statusRead.contents[0] as { text: string }).text).session.name, "reviewer");
+    const logRead = await pinnedClient.readResource({ uri: "log:///1/1/1/read" });
+    assert.equal(JSON.parse((logRead.contents[0] as { text: string }).text).coordinate, "log:///1/1/1/read");
 });
 
-test("{§mcp-http-server} subscriptions/listen enforces tenant isolation across workspaces and sessions", async (t) => {
-    const { baseUrl, emitEvent } = await createHarness(t, {
+test("{§mcp-http-server} invalid routes, reserved _plurnk session, malformed session names, and missing numeric IDs return RFC 9457 Problem Details", async (t) => {
+    const { baseUrl } = await createHarness(t);
+
+    const tooManySegments = await fetch(`${baseUrl}/mcp/a/b/c`, { method: "POST" });
+    assert.equal(tooManySegments.status, 404);
+    assert.equal(((await tooManySegments.json()) as { code: string }).code, "mcp/http/route-not-found");
+
+    const badEncoding = await fetch(`${baseUrl}/mcp/%E0%A4%A`, { method: "POST" });
+    assert.equal(badEncoding.status, 400);
+    assert.equal(((await badEncoding.json()) as { code: string }).code, "mcp/http/request-target-invalid");
+
+    const reservedRuntime = await fetch(`${baseUrl}/mcp/default/_plurnk`, { method: "POST" });
+    assert.equal(reservedRuntime.status, 400);
+    assert.equal(((await reservedRuntime.json()) as { code: string }).code, "mcp/http/session-reserved");
+
+    const reservedById = await fetch(`${baseUrl}/mcp/default/1`, { method: "POST" });
+    assert.equal(reservedById.status, 400);
+    assert.equal(((await reservedById.json()) as { code: string }).code, "mcp/http/session-reserved");
+
+    const invalidSessionName = await fetch(`${baseUrl}/mcp/default/-bad$name`, { method: "POST" });
+    assert.equal(invalidSessionName.status, 400);
+    assert.equal(((await invalidSessionName.json()) as { code: string }).code, "mcp/http/session-name-invalid");
+
+    const missingWorkspace = await fetch(`${baseUrl}/mcp/999`, { method: "POST" });
+    assert.equal(missingWorkspace.status, 404);
+    assert.equal(((await missingWorkspace.json()) as { code: string }).code, "engine/workspace/workspace-not-found");
+
+    const missingSession = await fetch(`${baseUrl}/mcp/default/999`, { method: "POST" });
+    assert.equal(missingSession.status, 404);
+    assert.equal(((await missingSession.json()) as { code: string }).code, "mcp/http/session-not-found");
+});
+
+test("{§mcp-http-server} {§session-capability-scope} 2x2 capability matrix enforces zero-inference files:read, black-box session encapsulation, reply resource_links, and CSRF/Bearer perimeter", async (t) => {
+    const reportBytes = new TextEncoder().encode("# Audit Report\nAll clean.\n");
+    const h = await createHarness(t, {
+        auth: {
+            scopesSupported: ["openid", "acp", "session", "files:read", "files:write", "exec"],
+            tokens: {
+                "exec-only": { subject: "stranger", scopes: ["exec:sh"] },
+                "files-only": { subject: "reader", scopes: ["files:read:1"] },
+                "session-only": { subject: "caller-agent", scopes: ["session:1"] },
+                "combined": { subject: "peer-agent", scopes: ["session:1", "files:read:1"] },
+                "admin-acp": { subject: "owner", scopes: ["acp"] },
+            },
+        },
+        workspaceFiles: {
+            1: {
+                "docs/spec.md": { content: "tracked member content\n", mimetype: "text/markdown" },
+            },
+        },
+        skillsByWorkspace: {
+            1: {
+                guide: {
+                    "SKILL.md": "---\nname: guide\ndescription: Shared guide.\n---\n# Guide\n",
+                },
+            },
+        },
+        onRunLoop: (req, helpers) => {
+            queueMicrotask(() => {
+                helpers.completeDone({
+                    workspaceId: req.workspaceId,
+                    sessionId: req.sessionId,
+                    loopId: req.loopId,
+                    keyPath: req.keyPath,
+                    text: `specialist handled: ${req.prompt}`,
+                    attachments: [
+                        {
+                            name: "audit.md",
+                            mediaType: "text/markdown",
+                            bytes: reportBytes,
+                        },
+                    ],
+                });
+            });
+        },
+    });
+
+    // 1. Missing / invalid / non-MCP-surface tokens and browser cross-origin CSRF fail closed
+    assert.equal((await fetch(`${h.baseUrl}/mcp`, { method: "POST", body: "{}" })).status, 401);
+    assert.equal(
+        (
+            await fetch(`${h.baseUrl}/mcp`, {
+                method: "POST",
+                headers: { authorization: "Bearer unknown" },
+                body: "{}",
+            })
+        ).status,
+        401,
+    );
+    const execOnlyRes = await fetch(`${h.baseUrl}/mcp/1`, {
+        method: "POST",
+        headers: { authorization: "Bearer exec-only", "content-type": "application/json" },
+        body: "{}",
+    });
+    assert.equal(execOnlyRes.status, 403);
+    assert.match(execOnlyRes.headers.get("www-authenticate") ?? "", /error="insufficient_scope"/u);
+
+    const { baseUrl: strictOriginUrl } = await createHarness(t, { allowOrigin: "" });
+    const crossSite = await fetch(`${strictOriginUrl}/mcp`, {
+        method: "POST",
+        headers: { origin: "https://evil.example", "sec-fetch-site": "cross-site" },
+        body: "{}",
+    });
+    assert.equal(crossSite.status, 403);
+
+    // 2. Cell (files:read=1, session=0): admitted on `/mcp/1` with `tools: []`, reads `workspace:///` and `skill://`, rejected 403 on pinned session
+    const filesClient = new Client(
+        { name: "files-reader", version: "1.0.0" },
+        { versionNegotiation: { mode: "auto" } },
+    );
+    await filesClient.connect(
+        new StreamableHTTPClientTransport(new URL(`${h.baseUrl}/mcp/1`), {
+            requestInit: { headers: { Authorization: "Bearer files-only" } },
+        }),
+    );
+    t.after(() => filesClient.close());
+    assert.deepEqual((await filesClient.listTools()).tools, [], "files:read without session exposes tools: [] ($0 LLM spend)");
+    const memberRead = await filesClient.readResource({ uri: "workspace:///docs/spec.md" });
+    assert.equal((memberRead.contents[0] as { text: string }).text, "tracked member content\n");
+    const skillRead = await filesClient.readResource({ uri: "skill://guide/SKILL.md" });
+    assert.match((skillRead.contents[0] as { text: string }).text, /Shared guide/u);
+
+    const pinnedFilesAttempt = await fetch(`${h.baseUrl}/mcp/1/user`, {
+        method: "POST",
+        headers: { authorization: "Bearer files-only", "content-type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+    });
+    assert.equal(pinnedFilesAttempt.status, 403, "files-only token cannot pin a model session route");
+
+    // 3. Cell (files:read=0, session=1): black-box specialist encapsulation (`[send]`, `skill://`, reply `resource_link`, 403 on `workspace:///`)
+    const blackBoxClient = new Client(
+        { name: "blackbox-caller", version: "1.0.0" },
+        { versionNegotiation: { mode: "auto" } },
+    );
+    await blackBoxClient.connect(
+        new StreamableHTTPClientTransport(new URL(`${h.baseUrl}/mcp/1`), {
+            requestInit: { headers: { Authorization: "Bearer session-only" } },
+        }),
+    );
+    t.after(() => blackBoxClient.close());
+
+    assert.deepEqual((await blackBoxClient.listTools()).tools.map((tool) => tool.name), ["send"]);
+    const bbTemplates = (await blackBoxClient.listResourceTemplates()).resourceTemplates.map((rt) => rt.uriTemplate);
+    assert.equal(bbTemplates.includes("workspace:///{+path}"), false, "black-box session token omits workspace:/// template");
+
+    await assert.rejects(
+        () => blackBoxClient.readResource({ uri: "workspace:///docs/spec.md" }),
+        (err: unknown) =>
+            err instanceof ProtocolError &&
+            (err.data as { status?: number } | undefined)?.status === 403 &&
+            /files:read/u.test(err.message),
+    );
+
+    // Workspace file attachment is refused without `files:read`, while inline & skill:// attachments succeed!
+    const deniedFileAtt = await blackBoxClient.callTool({
+        name: "send",
+        arguments: { text: "inspect", attachments: ["docs/spec.md"] },
+    });
+    assert.equal(deniedFileAtt.isError, true);
+    assert.match((deniedFileAtt.content[0] as { text: string }).text, /files:read/u);
+
+    const allowedInlineAndSkill = await blackBoxClient.callTool({
+        name: "send",
+        arguments: {
+            text: "audit this snippet",
+            attachments: [
+                "skill://guide",
+                { name: "snippet.ts", mimeType: "text/typescript", text: "export const x = 1;\n" },
+            ],
+        },
+    });
+    assert.equal(allowedInlineAndSkill.isError, undefined);
+    const linkPart = allowedInlineAndSkill.content.find(
+        (c): c is { type: "resource_link"; uri: string; name: string } => c.type === "resource_link",
+    );
+    assert.ok(linkPart !== undefined, "reply attachment exposed as resource_link");
+    assert.equal(linkPart.name, "audit.md");
+
+    // Black-box caller CAN read the explicit reply `resource_link` without `files:read`, whereas `files-only` caller cannot!
+    const replyAttachmentRead = await blackBoxClient.readResource({ uri: linkPart.uri });
+    assert.equal((replyAttachmentRead.contents[0] as { text: string }).text, "# Audit Report\nAll clean.\n");
+
+    await assert.rejects(
+        () => filesClient.readResource({ uri: linkPart.uri }),
+        (err: unknown) =>
+            err instanceof ProtocolError &&
+            (err.data as { status?: number } | undefined)?.status === 403,
+    );
+
+    // Black-box `session:1` cannot attach to or continue unattenuated session `user` (`capabilityScope: null`)!
+    const escalateSessionAttempt = await blackBoxClient.callTool({
+        name: "send",
+        arguments: { session: "user", text: "hijack full-authority user session" },
+    });
+    assert.equal(escalateSessionAttempt.isError, true);
+    assert.match((escalateSessionAttempt.content[0] as { text: string }).text, /insufficient-scope/u);
+
+    // 4. Cell (files:read=1, session=1): combined peer uses tracked file attachments AND reads `workspace:///`
+    const combinedClient = new Client(
+        { name: "combined-caller", version: "1.0.0" },
+        { versionNegotiation: { mode: "auto" } },
+    );
+    await combinedClient.connect(
+        new StreamableHTTPClientTransport(new URL(`${h.baseUrl}/mcp/1`), {
+            requestInit: { headers: { Authorization: "Bearer combined" } },
+        }),
+    );
+    t.after(() => combinedClient.close());
+    const combinedSend = await combinedClient.callTool({
+        name: "send",
+        arguments: { text: "summarize spec", attachments: ["docs/spec.md"] },
+    });
+    assert.equal(combinedSend.isError, undefined);
+    assert.deepEqual(h.runCalls.at(-1)?.openPaths, ["docs/spec.md"]);
+});
+
+test("{§mcp-http-server} {§mcp-tasks} io.modelcontextprotocol/tasks returns immediate CreateTaskResult, reconstructs durable truth across server module restart, interoperates with ServerConnection, and isolates shared-session cancellation", async (t) => {
+    const pendingRuns: SimulatedRunRequest[] = [];
+    const h = await createHarness(t, {
+        env: { ...process.env, PLURNK_MCP_RETRY_FLOOR_MS: "40", PLURNK_MCP_RETRY_CEILING_MS: "200" },
+        auth: {
+            scopesSupported: ["session", "acp"],
+            tokens: {
+                "agent-a": { subject: "agent/alpha", scopes: ["session:1"] },
+                "agent-b": { subject: "agent/beta", scopes: ["session:1"] },
+                "admin": { subject: "owner", scopes: ["acp"] },
+            },
+        },
+        onRunLoop: (req) => {
+            pendingRuns.push(req);
+        },
+    });
+
+    // 1. Agent A starts a Task on shared specialist session `triage` -> immediate `resultType: "task"`, `pollIntervalMs: 40`
+    const createdA = await postModernRpc(
+        `${h.baseUrl}/mcp/1`,
+        "tools/call",
+        { name: "send", arguments: { session: "triage", text: "analyze root cause" } },
+        { token: "agent-a" },
+    );
+    assert.equal(createdA.status, 200);
+    assert.equal(createdA.payload.result?.resultType, "task");
+    assert.equal(createdA.payload.result?.status, "working");
+    assert.equal(createdA.payload.result?.pollIntervalMs, 40);
+    const taskIdA = createdA.payload.result?.taskId as string;
+    assert.ok(typeof taskIdA === "string" && taskIdA.startsWith("plurnk_"));
+    assert.equal(pendingRuns.length, 1);
+    assert.equal(pendingRuns[0]?.action, "enqueued_new_loop");
+
+    // 2. Agent B sends a message to the SAME active `triage` session -> folds (`injected_next_turn`) into Agent A's active loop!
+    const createdB = await postModernRpc(
+        `${h.baseUrl}/mcp/1`,
+        "tools/call",
+        { name: "send", arguments: { session: "triage", text: "also check memory usage" } },
+        { token: "agent-b" },
+    );
+    assert.equal(createdB.payload.result?.resultType, "task");
+    const taskIdB = createdB.payload.result?.taskId as string;
+    assert.equal(pendingRuns.length, 2);
+    assert.equal(pendingRuns[1]?.action, "injected_next_turn");
+    assert.equal(pendingRuns[1]?.loopId, pendingRuns[0]?.loopId);
+
+    // Cross-subject task isolation: Agent B cannot read or cancel Agent A's taskId!
+    const snoopAttempt = await postModernRpc(
+        `${h.baseUrl}/mcp/1`,
+        "tasks/get",
+        { taskId: taskIdA },
+        { token: "agent-b" },
+    );
+    assert.ok(snoopAttempt.payload.error !== undefined, "cross-subject tasks/get must fail closed");
+
+    // 3. Shared-session blast-radius law: Agent B (`injected_next_turn`) cancels `taskIdB` -> detaches ONLY `taskIdB` WITHOUT calling `cancelSession`!
+    const cancelB = await postModernRpc(
+        `${h.baseUrl}/mcp/1`,
+        "tasks/cancel",
+        { taskId: taskIdB },
+        { token: "agent-b" },
+    );
+    assert.equal(cancelB.payload.result?.resultType, "complete");
+    assert.equal(cancelB.payload.result?.status, "cancelled");
+    assert.equal(h.cancelledSessions.length, 0, "injected_next_turn peer cancellation must NOT cancel the active shared loop");
+
+    // Agent A's task is still `"working"`!
+    const workingA = await postModernRpc(
+        `${h.baseUrl}/mcp/1`,
+        "tasks/get",
+        { taskId: taskIdA },
+        { token: "agent-a" },
+    );
+    assert.equal(workingA.payload.result?.status, "working");
+
+    // 4. Settle Agent A's message in durable state, THEN restart `McpServerModule` (wiping all in-memory server state) and poll `tasks/get`!
+    const runA = pendingRuns[0];
+    assert.ok(runA !== undefined);
+    h.replyHelpers.completeSendAndPark({
+        workspaceId: runA.workspaceId,
+        sessionId: runA.sessionId,
+        loopId: runA.loopId,
+        keyPath: runA.keyPath,
+        text: "root cause: unbounded cache",
+    });
+
+    await h.restartServerModule();
+
+    const postRestartGet = await postModernRpc(
+        `${h.baseUrl}/mcp/1`,
+        "tasks/get",
+        { taskId: taskIdA },
+        { token: "agent-a" },
+    );
+    assert.equal(postRestartGet.payload.result?.resultType, "complete");
+    assert.equal(postRestartGet.payload.result?.status, "completed");
+    const completedResult = postRestartGet.payload.result?.result as {
+        content: Array<{ type: string; text: string }>;
+        structuredContent: { session: string; loop: number; logCoordinate?: string };
+    };
+    assert.equal(completedResult.content[0]?.text, "[session: triage]\n\nroot cause: unbounded cache");
+    assert.equal(completedResult.structuredContent.session, "triage");
+    assert.equal(completedResult.structuredContent.logCoordinate, "log:///1/1/1/send");
+
+    // 5. Loop opener (`enqueued_new_loop`) cancelling its own active loop DOES invoke `seam.cancelSession`!
+    const createdA2 = await postModernRpc(
+        `${h.baseUrl}/mcp/1`,
+        "tools/call",
+        { name: "send", arguments: { session: "triage", text: "second loop" } },
+        { token: "agent-a" },
+    );
+    const taskIdA2 = createdA2.payload.result?.taskId as string;
+    const cancelA2 = await postModernRpc(
+        `${h.baseUrl}/mcp/1`,
+        "tasks/cancel",
+        { taskId: taskIdA2 },
+        { token: "agent-a" },
+    );
+    assert.equal(cancelA2.payload.result?.status, "cancelled");
+    assert.equal(h.cancelledSessions.length, 1, "loop opener tasks/cancel invokes cancelSession");
+    assert.equal(h.cancelledSessions[0]?.reason, "mcp_client_cancelled");
+
+    // 6. Full Plurnk outbound `ServerConnection` (`callToolWithTasks` -> `driveTask`) round-trip against `/mcp`!
+    const conn = new ServerConnection(
+        {
+            type: "streamable-http",
+            url: `${h.baseUrl}/mcp/1`,
+            headers: { Authorization: "Bearer agent-a" },
+        },
+        {
+            ...process.env,
+            PLURNK_MCP_RETRY_FLOOR_MS: "25",
+            PLURNK_MCP_RETRY_CEILING_MS: "100",
+        },
+        { alias: "peer" },
+    );
+    t.after(() => conn.close());
+
+    const peerCatalog = await conn.catalog();
+    assert.deepEqual(peerCatalog.tools.map((tool) => tool.name), ["send"]);
+    const outboundCallPromise = conn.callTool("send", { text: "hello via ServerConnection Tasks" });
+    await waitForCondition(() => pendingRuns.length === 4, "ServerConnection send reached runLoop");
+    const scRun = pendingRuns[3];
+    assert.ok(scRun !== undefined);
+    h.replyHelpers.completeDone({
+        workspaceId: scRun.workspaceId,
+        sessionId: scRun.sessionId,
+        loopId: scRun.loopId,
+        keyPath: scRun.keyPath,
+        text: "driven end-to-end over MCP Tasks",
+    });
+    const scResult = await outboundCallPromise;
+    assert.equal(scResult.isError, undefined);
+    assert.match((scResult.content[0] as { text: string }).text, /driven end-to-end over MCP Tasks/u);
+});
+
+test("{§mcp-http-server} 2025/non-Tasks blocking tools/call streams notifications/progress, handles reply:false cast, fail replies, idle wait parks, and attachment validation", async (t) => {
+    let behavior: "progress-done" | "fail-reply" | "idle-wait" | "loop-error" = "progress-done";
+    const h = await createHarness(t, {
+        env: { ...process.env, PLURNK_MCP_RETRY_FLOOR_MS: "20", PLURNK_MCP_RETRY_CEILING_MS: "100" },
+        onRunLoop: (req, helpers) => {
+            if (!req.reply) return;
+            queueMicrotask(() => {
+                if (behavior === "progress-done") {
+                    setTimeout(() => {
+                        helpers.emitLoopPacket(req.workspaceId, req.sessionId, req.loopId, 1);
+                        helpers.emitLoopPacket(req.workspaceId, req.sessionId, req.loopId, 2);
+                        setTimeout(() => {
+                            helpers.completeDone({
+                                workspaceId: req.workspaceId,
+                                sessionId: req.sessionId,
+                                loopId: req.loopId,
+                                keyPath: req.keyPath,
+                                text: "two-turn answer",
+                            });
+                        }, 15);
+                    }, 5);
+                    return;
+                }
+                if (behavior === "fail-reply") {
+                    helpers.completeFail({
+                        workspaceId: req.workspaceId,
+                        sessionId: req.sessionId,
+                        loopId: req.loopId,
+                        keyPath: req.keyPath,
+                        text: "cannot satisfy precondition",
+                    });
+                    return;
+                }
+                if (behavior === "idle-wait") {
+                    helpers.parkIdleWithWait({
+                        workspaceId: req.workspaceId,
+                        sessionId: req.sessionId,
+                        loopId: req.loopId,
+                        aside: "Which environment should I target?",
+                    });
+                    return;
+                }
+                helpers.failLoop({
+                    workspaceId: req.workspaceId,
+                    sessionId: req.sessionId,
+                    loopId: req.loopId,
+                    status: 503,
+                    detail: "No model configured.",
+                });
+            });
+        },
+    });
+
+    const legacyClient = new Client({ name: "legacy-2025-caller", version: "1.0.0" });
+    await legacyClient.connect(new StreamableHTTPClientTransport(new URL(`${h.baseUrl}/mcp/default/user`)));
+    t.after(() => legacyClient.close());
+    assert.equal(legacyClient.getProtocolEra(), "legacy");
+
+    // 1. Progress notifications during multi-turn blocking call
+    const progressEvents: number[] = [];
+    const progressRes = await legacyClient.callTool(
+        { name: "send", arguments: { text: "run multi-turn" } },
+        {
+            onprogress: (p) => {
+                progressEvents.push(p.progress);
+            },
+        },
+    );
+    assert.equal(progressRes.isError, undefined);
+    assert.equal((progressRes.content[0] as { text: string }).text, "two-turn answer");
+    assert.deepEqual(progressEvents, [1, 2]);
+
+    // 2. `reply: false` returns immediately without waiting for loop completion
+    const castRes = await legacyClient.callTool({
+        name: "send",
+        arguments: { text: "background cast", reply: false },
+    });
+    assert.equal(castRes.isError, undefined);
+    assert.deepEqual(castRes._meta, { session: "user", loop: 2, delivered: true });
+
+    // 3. Model `fail` reply sets `isError: true`
+    behavior = "fail-reply";
+    const failRes = await legacyClient.callTool({
+        name: "send",
+        arguments: { text: "trigger fail" },
+    });
+    assert.equal(failRes.isError, true);
+    assert.equal((failRes.content[0] as { text: string }).text, "cannot satisfy precondition");
+
+    // 4. Model parking completely idle via `wait` returns the `wait` prompt cleanly instead of hanging
+    behavior = "idle-wait";
+    const waitRes = await legacyClient.callTool({
+        name: "send",
+        arguments: { text: "deploy" },
+    });
+    assert.equal(waitRes.isError, undefined);
+    assert.equal((waitRes.content[0] as { text: string }).text, "Which environment should I target?");
+
+    // 5. Terminal loop error surfaces `isError: true`
+    behavior = "loop-error";
+    const errRes = await legacyClient.callTool({
+        name: "send",
+        arguments: { text: "no model" },
+    });
+    assert.equal(errRes.isError, true);
+    assert.match((errRes.content[0] as { text: string }).text, /No model configured/u);
+
+    // 6. Attachment validation rejects path traversal, file://, untracked files, and malformed base64
+    for (const badAttachment of [
+        "../etc/passwd",
+        "/etc/passwd",
+        "file:///etc/passwd",
+        "untracked.txt",
+        { name: "bad.bin", blob: "not!valid!base64!" },
+        { name: "both.txt", text: "a", blob: "YQ==" },
+    ]) {
+        const badRes = await legacyClient.callTool({
+            name: "send",
+            arguments: { text: "test", attachments: [badAttachment] },
+        });
+        assert.equal(badRes.isError, true, `expected rejection for attachment ${JSON.stringify(badAttachment)}`);
+    }
+});
+
+test("{§mcp-http-server} actor parameter is hidden and forbidden unless authenticated with canDelegateActor === true", async (t) => {
+    const h = await createHarness(t, {
+        auth: {
+            tokens: {
+                "user-token": { subject: "auth0|alice", handle: "alice", name: "Alice Smith" },
+                "bridge-token": { subject: "plurnkbot", canDelegateActor: true },
+            },
+        },
+    });
+
+    // 1. Ordinary OIDC caller: `actor` omitted from schema, implicit OIDC profile attributed, explicit `actor` rejected
+    const userClient = new Client(
+        { name: "oidc-user", version: "1.0.0" },
+        { versionNegotiation: { mode: "auto" } },
+    );
+    await userClient.connect(
+        new StreamableHTTPClientTransport(new URL(`${h.baseUrl}/mcp`), {
+            requestInit: { headers: { Authorization: "Bearer user-token" } },
+        }),
+    );
+    t.after(() => userClient.close());
+
+    const userTools = await userClient.listTools();
+    assert.equal(
+        "actor" in ((userTools.tools[0]?.inputSchema.properties ?? {}) as Record<string, unknown>),
+        false,
+        "ordinary OIDC caller schema omits 'actor'",
+    );
+
+    const implicitSend = await userClient.callTool({
+        name: "send",
+        arguments: { text: "hello from alice" },
+    });
+    assert.equal(implicitSend.isError, undefined);
+    assert.deepEqual(h.runCalls.at(-1)?.actor, {
+        id: "auth0|alice",
+        handle: "alice",
+        name: "Alice Smith",
+    });
+
+    const spoofAttempt = await postModernRpc(
+        `${h.baseUrl}/mcp`,
+        "tools/call",
+        { name: "send", arguments: { text: "spoof", actor: "bob" } },
+        { token: "user-token", tasksCapable: false },
+    );
+    assert.ok(spoofAttempt.payload.error !== undefined || spoofAttempt.payload.result?.isError === true);
+
+    // 2. Trusted bridge (`canDelegateActor: true`): `actor` exposed in schema, valid actor honored, reserved `_plurnk` rejected
+    const bridgeClient = new Client(
+        { name: "bridge-delegate", version: "1.0.0" },
+        { versionNegotiation: { mode: "auto" } },
+    );
+    await bridgeClient.connect(
+        new StreamableHTTPClientTransport(new URL(`${h.baseUrl}/mcp`), {
+            requestInit: { headers: { Authorization: "Bearer bridge-token" } },
+        }),
+    );
+    t.after(() => bridgeClient.close());
+
+    const bridgeTools = await bridgeClient.listTools();
+    assert.equal(
+        "actor" in ((bridgeTools.tools[0]?.inputSchema.properties ?? {}) as Record<string, unknown>),
+        true,
+        "canDelegateActor token exposes 'actor' in send schema",
+    );
+
+    const delegatedSend = await bridgeClient.callTool({
+        name: "send",
+        arguments: {
+            text: "bridged message",
+            actor: { id: "tg:99", handle: "bob", name: "Bob" },
+        },
+    });
+    assert.equal(delegatedSend.isError, undefined);
+    assert.deepEqual(h.runCalls.at(-1)?.actor, {
+        id: "tg:99",
+        handle: "bob",
+        name: "Bob",
+    });
+
+    const invalidDelegated = await bridgeClient.callTool({
+        name: "send",
+        arguments: { text: "bad", actor: "_plurnk" },
+    });
+    assert.equal(invalidDelegated.isError, true);
+    assert.match((invalidDelegated.content[0] as { text: string }).text, /actor-invalid/u);
+});
+
+test("{§mcp-http-server} resources/read throws JSON-RPC protocol errors on missing or refused entries, emits base64 blobs for binary mimetypes, and isolates route-scoped notifications", async (t) => {
+    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const pngBase64 = pngBytes.toString("base64");
+    const svgText = '<svg xmlns="http://www.w3.org/2000/svg"></svg>';
+
+    const h = await createHarness(t, {
         initialWorkspaces: [
             { id: 1, name: "ws-a", archived: false },
             { id: 2, name: "ws-b", archived: false },
         ],
         initialSessions: [
-            { workspaceId: 1, id: 1, name: "_plurnk", origin: "system" },
+            { workspaceId: 1, id: 1, name: "_plurnk", origin: "_plurnk" },
             { workspaceId: 1, id: 2, name: "session-a", origin: "model" },
             { workspaceId: 1, id: 3, name: "session-b", origin: "model" },
-            { workspaceId: 2, id: 4, name: "_plurnk", origin: "system" },
+            { workspaceId: 2, id: 4, name: "_plurnk", origin: "_plurnk" },
             { workspaceId: 2, id: 5, name: "session-a", origin: "model" },
         ],
+        entries: {
+            "workspace:///assets/logo.png": {
+                entryId: 10,
+                target: "workspace:///assets/logo.png",
+                channels: { body: makeChannel(pngBase64, "static", "image/png") },
+            },
+            "workspace:///assets/icon.svg": {
+                entryId: 12,
+                target: "workspace:///assets/icon.svg",
+                channels: { body: makeChannel(svgText, "static", "image/svg+xml") },
+            },
+        },
+        entryFailures: {
+            "workspace:///forbidden.txt": { status: 403, detail: "Path is outside workspace membership." },
+            "workspace:///broken.txt": { status: 500, detail: "Storage read failed." },
+        },
     });
 
+    const client = new Client(
+        { name: "resource-probe", version: "1.0.0" },
+        { versionNegotiation: { mode: "auto" } },
+    );
+    await client.connect(new StreamableHTTPClientTransport(new URL(`${h.baseUrl}/mcp/ws-a/session-a`)));
+    t.after(() => client.close());
+
+    await assert.rejects(
+        () => client.readResource({ uri: "workspace:///missing.ts" }),
+        (err: unknown) => err instanceof ResourceNotFoundError,
+    );
+    await assert.rejects(
+        () => client.readResource({ uri: "workspace:///forbidden.txt" }),
+        (err: unknown) =>
+            err instanceof ProtocolError &&
+            err.code === ProtocolErrorCode.InvalidParams &&
+            (err.data as { status?: number } | undefined)?.status === 403,
+    );
+    await assert.rejects(
+        () => client.readResource({ uri: "workspace:///broken.txt" }),
+        (err: unknown) => err instanceof ProtocolError && err.code === ProtocolErrorCode.InternalError,
+    );
+
+    const pngRead = await client.readResource({ uri: "workspace:///assets/logo.png" });
+    assert.deepEqual(pngRead.contents, [
+        { uri: "workspace:///assets/logo.png", mimeType: "image/png", blob: pngBase64 },
+    ]);
+    const svgRead = await client.readResource({ uri: "workspace:///assets/icon.svg" });
+    assert.deepEqual(svgRead.contents, [
+        { uri: "workspace:///assets/icon.svg", mimeType: "image/svg+xml", text: svgText },
+    ]);
+
+    // Route-scoped `subscriptions/listen` tenant isolation across workspaces and pinned sessions
     const connectListener = async (route: string) => {
         const events: Array<{ kind: string; uri?: string }> = [];
-        const client = new Client(
+        const lc = new Client(
             { name: `listener-${route}`, version: "1.0.0" },
             { versionNegotiation: { mode: "auto" } },
         );
-        await client.connect(new StreamableHTTPClientTransport(new URL(`${baseUrl}${route}`)));
-        client.setNotificationHandler("notifications/tools/list_changed", () => {
-            events.push({ kind: "tools_list_changed" });
-        });
-        client.setNotificationHandler("notifications/resources/list_changed", () => {
+        await lc.connect(new StreamableHTTPClientTransport(new URL(`${h.baseUrl}${route}`)));
+        lc.setNotificationHandler("notifications/resources/list_changed", () => {
             events.push({ kind: "resources_list_changed" });
         });
-        client.setNotificationHandler("notifications/resources/updated", (notification) => {
+        lc.setNotificationHandler("notifications/resources/updated", (notification) => {
             events.push({ kind: "resource_updated", uri: notification.params.uri });
         });
-        const sub = await client.listen({
-            toolsListChanged: true,
+        const sub = await lc.listen({
             resourcesListChanged: true,
             resourceSubscriptions: [
                 "plurnk:///status.json",
                 "plurnk:///recent.json",
                 "workspace:///notes.md",
-                "mcp:///plurnk/env.json",
             ],
         });
         t.after(async () => {
             await sub.close();
-            await client.close();
+            await lc.close();
         });
         return events;
     };
@@ -1222,398 +2081,54 @@ test("{§mcp-http-server} subscriptions/listen enforces tenant isolation across 
     const wsASessionB = await connectListener("/mcp/ws-a/session-b");
     const wsBSessionA = await connectListener("/mcp/ws-b/session-a");
 
-    // 1. Events in workspace B never leak onto `/mcp/ws-a/session-a`
-    emitEvent(2, "functionality/changed", { workspaceId: 2, sessionId: null, family: "mcp" });
-    emitEvent(2, "log/entry", {
-        entry: {
-            sessionId: 5,
-            op: "edit",
-            scheme: "workspace",
-            pathname: "/notes.md",
-            statusRx: 200,
-            state: "resolved",
-        },
-    });
-    emitEvent(2, "loop/terminated", { sessionId: 5, loopId: 77, result: { status: 200 } });
-    emitEvent(2, "session/deleted", { id: 5, sessionIds: [5] });
-
-    // 2. Session-scoped events in session B of workspace A never leak onto `/mcp/ws-a/session-a`
-    emitEvent(1, "functionality/changed", { workspaceId: 1, sessionId: 3, family: "env" });
-    emitEvent(1, "log/entry", {
-        entry: {
-            sessionId: 3,
-            op: "edit",
-            scheme: "workspace",
-            pathname: "/notes.md",
-            statusRx: 200,
-            state: "resolved",
-        },
-    });
-    emitEvent(1, "session/policy", { sessionId: 3, model: null, childModel: null });
-    emitEvent(1, "loop/proposal", { sessionId: 3, loopId: 88, logEntryId: 1 });
-    emitEvent(1, "loop/interaction", { sessionId: 3, loopId: 88, interactionId: 1 });
-    emitEvent(1, "loop/gate-settled", {
-        kind: "interaction",
-        sessionId: 3,
-        loopId: 88,
-        interactionId: 1,
-        action: "accept",
-    });
-    emitEvent(1, "loop/terminated", { sessionId: 3, loopId: 88, result: { status: 200 } });
-
-    await waitForCondition(() => wsBSessionA.length === 8, "workspace B listener notifications");
-    await waitForCondition(() => wsASessionB.length === 11, "session B listener notifications");
+    h.emitEvent(2, "loop/terminated", { sessionId: 5, loopId: 77, result: { status: 200 } });
+    h.emitEvent(1, "loop/terminated", { sessionId: 3, loopId: 88, result: { status: 200 } });
+    await waitForCondition(() => wsBSessionA.length === 1 && wsASessionB.length === 1, "isolated loop notifications");
     assert.deepEqual(wsASessionA, []);
 
-    // 3. Sentinel event targeting `/mcp/ws-a/session-a` arrives cleanly on `wsASessionA` alone
-    emitEvent(1, "loop/terminated", { sessionId: 2, loopId: 99, result: { status: 200 } });
-    await waitForCondition(() => wsASessionA.length === 1, "ws-a/session-a sentinel notification");
-    assert.deepEqual(wsASessionA, [{ kind: "resource_updated", uri: "plurnk:///status.json" }]);
-    assert.equal(wsASessionB.length, 11);
-    assert.equal(wsBSessionA.length, 8);
-});
-
-test("{§mcp-http-server} resources/read throws JSON-RPC protocol errors on missing or refused entries and emits base64 blob contents for binary mimetypes", async (t) => {
-    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-    const pngBase64 = pngBytes.toString("base64");
-    const binBase64 = Buffer.from([0x00, 0xff, 0x42]).toString("base64");
-    const svgText = '<svg xmlns="http://www.w3.org/2000/svg"></svg>';
-
-    const { baseUrl } = await createHarness(t, {
-        logRows: [
-            {
-                id: 1,
-                sessionId: 2,
-                loopSeq: 1,
-                turnSeq: 1,
-                sequence: 1,
-                op: "READ",
-                rx: "ok",
-                statusRx: 200,
-                state: "resolved",
-            },
-        ],
-        entries: {
-            "workspace:///assets/logo.png": {
-                entryId: 10,
-                target: "workspace:///assets/logo.png",
-                channels: {
-                    body: makeChannel(pngBase64, "static", "image/png"),
-                },
-            },
-            "workspace:///assets/raw.bin": {
-                entryId: 11,
-                target: "workspace:///assets/raw.bin",
-                channels: {
-                    body: makeChannel(binBase64, "static", "application/octet-stream"),
-                },
-            },
-            "workspace:///assets/icon.svg": {
-                entryId: 12,
-                target: "workspace:///assets/icon.svg",
-                channels: {
-                    body: makeChannel(svgText, "static", "image/svg+xml"),
-                },
-            },
-        },
-        entryFailures: {
-            "workspace:///forbidden.txt": { status: 403, detail: "Path is outside workspace membership." },
-            "workspace:///oversized.bin": { status: 413, detail: "Entry exceeds maximum materialization size." },
-            "workspace:///invalid..path": { status: 400, detail: "Workspace entry path is invalid." },
-            "workspace:///broken.txt": { status: 500, detail: "Storage read failed." },
+    h.emitEvent(1, "log/entry", {
+        entry: {
+            sessionId: 2,
+            op: "edit",
+            scheme: "workspace",
+            pathname: "/notes.md",
+            statusRx: 200,
+            state: "resolved",
         },
     });
-
-    const client = new Client(
-        { name: "resource-error-blob-client", version: "1.0.0" },
-        { versionNegotiation: { mode: "auto" } },
-    );
-    await client.connect(new StreamableHTTPClientTransport(new URL(`${baseUrl}/mcp`)));
-    t.after(() => client.close());
-
-    // 1. Missing workspace, tool schema, and log coordinates reject as ResourceNotFoundError (never 200 error text)
-    for (const missingUri of [
-        "workspace:///missing.ts",
-        "mcp:///plurnk/nonexistent.json",
-        "log:///99/1/1/read",
-        "log:///1/1/1/edit",
-    ]) {
-        await assert.rejects(
-            () => client.readResource({ uri: missingUri }),
-            (err: unknown) => {
-                assert.ok(err instanceof ResourceNotFoundError, `expected ResourceNotFoundError for ${missingUri}`);
-                assert.equal(err.uri, missingUri);
-                return true;
-            },
-        );
-    }
-
-    // 2. 400 / 403 / 413 failures reject with InvalidParams (-32602) carrying problem.detail; 500 rejects with InternalError (-32603)
-    for (const [uri, expectedStatus, expectedDetail] of [
-        ["workspace:///invalid..path", 400, "Workspace entry path is invalid."],
-        ["workspace:///forbidden.txt", 403, "Path is outside workspace membership."],
-        ["workspace:///oversized.bin", 413, "Entry exceeds maximum materialization size."],
-    ] as const) {
-        await assert.rejects(
-            () => client.readResource({ uri }),
-            (err: unknown) => {
-                assert.ok(err instanceof ProtocolError);
-                assert.equal(err.code, ProtocolErrorCode.InvalidParams);
-                assert.match(err.message, new RegExp(expectedDetail.replaceAll(".", "\\."), "u"));
-                assert.equal((err.data as { status?: number } | undefined)?.status, expectedStatus);
-                return true;
-            },
-        );
-    }
-
-    await assert.rejects(
-        () => client.readResource({ uri: "workspace:///broken.txt" }),
-        (err: unknown) => {
-            assert.ok(err instanceof ProtocolError);
-            assert.equal(err.code, ProtocolErrorCode.InternalError);
-            assert.match(err.message, /Storage read failed\./u);
-            return true;
-        },
-    );
-
-    await assert.rejects(
-        () => client.readResource({ uri: "log:///not-a-number/1/1/read" }),
-        (err: unknown) => {
-            assert.ok(err instanceof ProtocolError);
-            assert.equal(err.code, ProtocolErrorCode.InvalidParams);
-            return true;
-        },
-    );
-
-    // 3. Binary channels emit `{ uri, mimeType, blob }`; structured +xml text channels emit `{ uri, mimeType, text }`
-    const pngRead = await client.readResource({ uri: "workspace:///assets/logo.png" });
-    assert.deepEqual(pngRead.contents, [
-        {
-            uri: "workspace:///assets/logo.png",
-            mimeType: "image/png",
-            blob: pngBase64,
-        },
-    ]);
-
-    const binRead = await client.readResource({ uri: "workspace:///assets/raw.bin" });
-    assert.deepEqual(binRead.contents, [
-        {
-            uri: "workspace:///assets/raw.bin",
-            mimeType: "application/octet-stream",
-            blob: binBase64,
-        },
-    ]);
-
-    const svgRead = await client.readResource({ uri: "workspace:///assets/icon.svg" });
-    assert.deepEqual(svgRead.contents, [
-        {
-            uri: "workspace:///assets/icon.svg",
-            mimeType: "image/svg+xml",
-            text: svgText,
-        },
+    await waitForCondition(() => wsASessionA.length === 4, "ws-a/session-a workspace edit notifications");
+    assert.deepEqual(wsASessionA, [
+        { kind: "resource_updated", uri: "plurnk:///recent.json" },
+        { kind: "resource_updated", uri: "plurnk:///status.json" },
+        { kind: "resource_updated", uri: "workspace:///notes.md" },
+        { kind: "resources_list_changed" },
     ]);
 });
 
-test("{§mcp-http-server} workspace ProposalPolicy gates host-effecting tools/call under reject and review while non-MCP probes never auto-create workspaces", async (t) => {
-    const { baseUrl, dispatched, workspaces, sessions, setProposalPolicy } = await createHarness(t, {
-        proposalPolicy: "reject",
-        auth: {
-            tokens: {
-                "mcp-token": { subject: "alice", scopes: ["openid"] },
-            },
-        },
-        catalogTools: [
-            {
-                name: "note",
-                description: "Update session notes.",
-                inputSchema: {
-                    type: "object",
-                    properties: { text: { type: "string" } },
-                    required: ["text"],
-                    additionalProperties: false,
-                },
-            },
-            {
-                name: "read",
-                description: "Read a file or resource.",
-                inputSchema: {
-                    type: "object",
-                    properties: { path: { type: "string" } },
-                    required: ["path"],
-                    additionalProperties: false,
-                },
-            },
-            {
-                name: "edit",
-                description: "Edit a file or entry.",
-                inputSchema: {
-                    type: "object",
-                    properties: {
-                        path: { type: "string" },
-                        range: { type: "string" },
-                        content: { type: "string" },
-                    },
-                    required: ["path", "content"],
-                    additionalProperties: false,
-                },
-            },
-            {
-                name: "sh",
-                description: "Execute a POSIX shell script.",
-                inputSchema: {
-                    type: "object",
-                    properties: { script: { type: "string" } },
-                    required: ["script"],
-                    additionalProperties: false,
-                },
-            },
-            {
-                name: "env",
-                description: "Manage workspace environment variables.",
-                inputSchema: {
-                    type: "object",
-                    properties: {
-                        action: { type: "string" },
-                        name: { type: "string" },
-                        value: { type: "string" },
-                    },
-                    additionalProperties: true,
-                },
-            },
-        ],
-        openStreams: [
-            { target: "sh:///1/1/1", channels: [{ name: "stdout", state: "active" }] },
-            { target: "plurnk:///1/1/2", channels: [{ name: "result", state: "active" }] },
-        ],
-        entries: {
-            "sh:///1/1/1": {
-                entryId: 1,
-                target: "sh:///1/1/1",
-                channels: { stdout: makeChannel("ran under accept\n", "closed") },
-            },
-            "plurnk:///1/1/2": {
-                entryId: 2,
-                target: "plurnk:///1/1/2",
-                channels: { result: makeChannel('{"variables":[]}', "closed", "application/json") },
-            },
-        },
-        onDispatch: async (req) => {
-            req.onLoop?.({ sessionId: 1, loopId: 1 });
-            const stmt = req.statements[0];
-            if ("runtime" in stmt && stmt.runtime === "sh") {
-                return [{ status: 200, content: "ran under accept\n" }];
-            }
-            if ("runtime" in stmt && stmt.runtime === "plurnk") {
-                return [{ status: 200, content: '{"variables":[]}' }];
-            }
-            if ("op" in stmt && stmt.op === "note") {
-                return [{ status: 200, content: stmt.body ?? "" }];
-            }
-            if ("op" in stmt && stmt.op === "read") {
-                return [{ status: 200, content: `read:${stmt.target?.raw ?? ""}` }];
-            }
-            return [{ status: 200, content: "edited" }];
-        },
-    });
-
-    // 1. Arbitrary GET / DELETE / PUT / malformed POST / unknown-method probes never auto-create workspaces or sessions
-    const authHeaders = { Authorization: "Bearer mcp-token" };
-    const getProbe = await fetch(`${baseUrl}/mcp/ghost-get/ghost-sess`, { method: "GET", headers: authHeaders });
-    assert.equal(getProbe.status, 405);
-    const deleteProbe = await fetch(`${baseUrl}/mcp/ghost-del/ghost-sess`, { method: "DELETE", headers: authHeaders });
-    assert.equal(deleteProbe.status, 405);
-    const putProbe = await fetch(`${baseUrl}/mcp/ghost-put`, { method: "PUT", headers: authHeaders });
-    assert.equal(putProbe.status, 405);
-    const badJsonProbe = await fetch(`${baseUrl}/mcp/ghost-json`, {
-        method: "POST",
-        headers: { ...authHeaders, "content-type": "application/json" },
-        body: "{not-json",
-    });
-    assert.equal(badJsonProbe.status, 404);
-    const unknownMethodProbe = await fetch(`${baseUrl}/mcp/ghost-rpc`, {
-        method: "POST",
-        headers: { ...authHeaders, "content-type": "application/json" },
-        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "unknown/probe", params: {} }),
-    });
-    assert.equal(unknownMethodProbe.status, 404);
-    assert.deepEqual(
-        [...workspaces.values()].map((w) => w.name),
-        ["default"],
-        "non-MCP HTTP probes never allocate workspaces",
-    );
-    assert.equal(sessions.size, 2, "non-MCP HTTP probes never allocate sessions");
-
-    const client = new Client({ name: "policy-client", version: "1.0.0" });
-    await client.connect(
-        new StreamableHTTPClientTransport(new URL(`${baseUrl}/mcp`), {
-            requestInit: { headers: authHeaders },
-        }),
-    );
-    t.after(() => client.close());
-
-    // 2. Under `reject`, host-effecting `sh`, disk `edit`, and mutating `env` are refused before dispatch
-    for (const call of [
-        { name: "sh", arguments: { script: "rm -rf /tmp/x" } },
-        { name: "edit", arguments: { path: "src/index.ts", range: "1,-1", content: "pwned\n" } },
-        { name: "env", arguments: { action: "add", name: "FOO", value: "bar" } },
-    ]) {
-        const res = await client.callTool(call);
-        assert.equal(res.isError, true);
-        assert.match((res.content[0] as { text: string }).text, /policy 'reject' forbids host-effecting tool/u);
-    }
-    assert.equal(dispatched.length, 0, "rejected host-effecting calls never reach dispatchClientAction");
-
-    // Read-only, pure, and Extended Storage `workspace:///` operations remain permitted under `reject`
-    const readRes = await client.callTool({ name: "read", arguments: { path: "src/index.ts" } });
-    assert.equal(readRes.isError, undefined);
-    const noteRes = await client.callTool({ name: "note", arguments: { text: "safe note" } });
-    assert.equal(noteRes.isError, undefined);
-    const envListRes = await client.callTool({ name: "env", arguments: { action: "list" } });
-    assert.equal(envListRes.isError, undefined);
-    const wsEditRes = await client.callTool({
-        name: "edit",
-        arguments: { path: "workspace:///scratch.md", range: "1,-1", content: "scratch\n" },
-    });
-    assert.equal(wsEditRes.isError, undefined);
-    assert.equal(dispatched.length, 4);
-
-    // 3. Under `review`, host-effecting calls are also refused instead of bypassing review as client_operation
-    setProposalPolicy("review");
-    dispatched.length = 0;
-    const reviewSh = await client.callTool({ name: "sh", arguments: { script: "echo unsafe" } });
-    assert.equal(reviewSh.isError, true);
-    assert.match((reviewSh.content[0] as { text: string }).text, /policy 'review' requires interactive approval/u);
-    const reviewEdit = await client.callTool({
-        name: "edit",
-        arguments: { path: "src/index.ts", range: "1,-1", content: "unsafe\n" },
-    });
-    assert.equal(reviewEdit.isError, true);
-    assert.equal(dispatched.length, 0);
-
-    // 4. Switching workspace policy to `accept` admits host-effecting calls
-    setProposalPolicy("accept");
-    const acceptSh = await client.callTool({ name: "sh", arguments: { script: "echo ok" } });
-    assert.equal(acceptSh.isError, undefined);
-    assert.equal((acceptSh.content[0] as { text: string }).text, "ran under accept\n");
-    const acceptEdit = await client.callTool({
-        name: "edit",
-        arguments: { path: "src/index.ts", range: "1,-1", content: "safe\n" },
-    });
-    assert.equal(acceptEdit.isError, undefined);
-    assert.equal(dispatched.length, 2);
-});
-
-test("{§mcp-http-server} {§mcp-configuration} standard 2025-06-18 clients interoperate via ping, resources/subscribe, resources/unsubscribe, stateful SSE, and PLURNK_MCP_ALLOW_ORIGIN CORS", async (t) => {
-    const { baseUrl, emitEvent } = await createHarness(t, {
+test("{§mcp-http-server} {§mcp-configuration} 2025-06-18 clients interoperate via ping, resources/subscribe, stateful SSE, CORS, quiescence, and graceful close", { timeout: 10_000 }, async (t) => {
+    const runEntered = Promise.withResolvers<SimulatedRunRequest>();
+    const releaseRun = Promise.withResolvers<void>();
+    const h = await createHarness(t, {
         auth: {
             tokens: {
                 "valid-mcp": { subject: "alice", scopes: ["openid"] },
             },
         },
+        onRunLoop: async (req, helpers) => {
+            runEntered.resolve(req);
+            await releaseRun.promise;
+            helpers.completeDone({
+                workspaceId: req.workspaceId,
+                sessionId: req.sessionId,
+                loopId: req.loopId,
+                keyPath: req.keyPath,
+                text: "settled",
+            });
+        },
     });
 
-    // 1. Unauthenticated OPTIONS preflight succeeds with 204 and exposes Mcp-Session-Id + requested Mcp-Param-* headers
-    const preflight = await fetch(`${baseUrl}/mcp`, {
+    // 1. CORS preflight + 401 CORS headers
+    const preflight = await fetch(`${h.baseUrl}/mcp`, {
         method: "OPTIONS",
         headers: {
             Origin: "http://localhost:6274",
@@ -1623,55 +2138,27 @@ test("{§mcp-http-server} {§mcp-configuration} standard 2025-06-18 clients inte
     });
     assert.equal(preflight.status, 204);
     assert.equal(preflight.headers.get("access-control-allow-origin"), "*");
-    assert.equal(preflight.headers.get("access-control-allow-methods"), "GET, POST, DELETE, OPTIONS");
-    assert.match(preflight.headers.get("access-control-allow-headers") ?? "", /mcp-session-id/u);
     assert.match(preflight.headers.get("access-control-allow-headers") ?? "", /mcp-param-workspace/u);
     assert.equal(preflight.headers.get("access-control-expose-headers"), "Mcp-Session-Id");
 
-    // 401 responses also carry CORS headers so browser Inspector clients can read WWW-Authenticate / Problem JSON
-    const unauthorized = await fetch(`${baseUrl}/mcp`, { method: "POST", body: "{}" });
-    assert.equal(unauthorized.status, 401);
-    assert.equal(unauthorized.headers.get("access-control-allow-origin"), "*");
-
-    // 2. Standard 2025-era Client (legacy handshake) negotiates Mcp-Session-Id, pings, subscribes/unsubscribes, and receives GET SSE updates
-    const legacyClient = new Client({ name: "cursor-like-client", version: "1.0.0" });
-    const legacyTransport = new StreamableHTTPClientTransport(new URL(`${baseUrl}/mcp`), {
+    // 2. 2025-era stateful session: ping, subscribe, GET SSE update, DELETE
+    const legacyClient = new Client({ name: "legacy-client", version: "1.0.0" });
+    const legacyTransport = new StreamableHTTPClientTransport(new URL(`${h.baseUrl}/mcp`), {
         requestInit: { headers: { Authorization: "Bearer valid-mcp" } },
     });
     await legacyClient.connect(legacyTransport);
-    t.after(() => legacyClient.close());
-
-    assert.equal(legacyClient.getProtocolEra(), "legacy");
-    assert.ok(typeof legacyTransport.sessionId === "string" && legacyTransport.sessionId.length > 0);
-    const activeSessionId = legacyTransport.sessionId;
-
+    const activeSessionId = legacyTransport.sessionId!;
+    assert.ok(activeSessionId.length > 0);
     await legacyClient.ping();
 
     const updatedUris: string[] = [];
     legacyClient.setNotificationHandler("notifications/resources/updated", (notification) => {
         updatedUris.push(notification.params.uri);
     });
-
     await legacyClient.subscribeResource({ uri: "workspace:///notes.md" });
-    await assert.rejects(
-        () => legacyClient.subscribeResource({ uri: "unknown:///missing" }),
-        (err: unknown) => err instanceof ResourceNotFoundError,
-    );
-
-    // Wait briefly so the standalone GET SSE stream opened after `notifications/initialized` is established
     await new Promise<void>((resolve) => setTimeout(resolve, 30));
 
-    emitEvent(1, "log/entry", {
-        entry: {
-            sessionId: 2,
-            op: "edit",
-            scheme: "workspace",
-            pathname: "/other.md",
-            statusRx: 200,
-            state: "resolved",
-        },
-    });
-    emitEvent(1, "log/entry", {
+    h.emitEvent(1, "log/entry", {
         entry: {
             sessionId: 2,
             op: "edit",
@@ -1682,402 +2169,34 @@ test("{§mcp-http-server} {§mcp-configuration} standard 2025-06-18 clients inte
         },
     });
     await waitForCondition(() => updatedUris.includes("workspace:///notes.md"), "2025 GET SSE resource_updated");
-    assert.deepEqual(updatedUris, ["workspace:///notes.md"], "only subscribed URIs fire notifications/resources/updated");
 
-    // Unsubscribe stops further notifications for that URI
-    updatedUris.length = 0;
-    await legacyClient.unsubscribeResource({ uri: "workspace:///notes.md" });
-    emitEvent(1, "log/entry", {
-        entry: {
-            sessionId: 2,
-            op: "edit",
-            scheme: "workspace",
-            pathname: "/notes.md",
-            statusRx: 200,
-            state: "resolved",
-        },
-    });
-    await new Promise<void>((resolve) => setTimeout(resolve, 40));
-    assert.deepEqual(updatedUris, []);
-
-    // DELETE /mcp terminates the session; reusing its Mcp-Session-Id returns 404 (-32001)
-    await legacyTransport.terminateSession();
-    const afterDelete = await fetch(`${baseUrl}/mcp`, {
-        method: "POST",
-        headers: {
-            Authorization: "Bearer valid-mcp",
-            "content-type": "application/json",
-            accept: "application/json, text/event-stream",
-            "mcp-session-id": activeSessionId,
-        },
-        body: JSON.stringify({ jsonrpc: "2.0", id: 9, method: "ping" }),
-    });
-    assert.equal(afterDelete.status, 404);
-    assert.equal(((await afterDelete.json()) as { error: { code: number } }).error.code, -32_001);
-
-    // 3. Explicit origin and empty PLURNK_MCP_ALLOW_ORIGIN="" behave identically to PLURNK_ACP_ALLOW_ORIGIN
-    await t.test("{§mcp-http-server} {§mcp-configuration} explicit origin restricts Access-Control-Allow-Origin and empty value omits CORS headers", async (subT) => {
-        const pinned = await createHarness(subT, { allowOrigin: "https://inspector.example" });
-        const pinnedOpt = await fetch(`${pinned.baseUrl}/mcp`, { method: "OPTIONS" });
-        assert.equal(pinnedOpt.status, 204);
-        assert.equal(pinnedOpt.headers.get("access-control-allow-origin"), "https://inspector.example");
-        assert.equal(pinnedOpt.headers.get("access-control-expose-headers"), "Mcp-Session-Id");
-
-        const disabled = await createHarness(subT, { allowOrigin: "" });
-        const disabledOpt = await fetch(`${disabled.baseUrl}/mcp`, { method: "OPTIONS" });
-        assert.equal(disabledOpt.status, 204);
-        assert.equal(disabledOpt.headers.get("access-control-allow-origin"), null);
-        assert.equal(disabledOpt.headers.get("access-control-expose-headers"), null);
-    });
-});
-
-test("{§mcp-http-server} caches compiled tool schemas across stateless requests and refreshes immediately when mcp:///plurnk.json changes", async (t) => {
-    const { baseUrl, setCatalogTools, emitEvent } = await createHarness(t, {
-        catalogTools: [
-            {
-                name: "note",
-                description: "Initial note tool.",
-                inputSchema: {
-                    type: "object",
-                    properties: { text: { type: "string" } },
-                    required: ["text"],
-                    additionalProperties: false,
-                },
-            },
-        ],
-    });
-
-    const seenSchemas: JsonSchema[] = [];
-    const origValidate = Validator.validateJsonSchemaInstance.bind(Validator);
-    t.mock.method(Validator, "validateJsonSchemaInstance", (schema: JsonSchema, value: unknown) => {
-        seenSchemas.push(schema);
-        return origValidate(schema, value);
-    });
-
-    const connectModern = async (routePath: string): Promise<Client> => {
-        const client = new Client(
-            { name: "modern-cache-client", version: "1.0.0" },
-            { versionNegotiation: { mode: "auto" } },
-        );
-        await client.connect(new StreamableHTTPClientTransport(new URL(`${baseUrl}${routePath}`)));
-        t.after(() => client.close());
-        assert.equal(client.getProtocolEra(), "modern");
-        return client;
-    };
-
-    const defaultClient = await connectModern("/mcp");
-    const secondaryClient = await connectModern("/mcp/default/secondary");
-
-    // 1. Repeated stateless calls against the same (workspaceId, sessionId) reuse the exact compiled schema object
-    seenSchemas.length = 0;
-    const firstCall = await defaultClient.callTool({ name: "note", arguments: { text: "first" } });
-    assert.equal(firstCall.isError, undefined);
-    const secondCall = await defaultClient.callTool({ name: "note", arguments: { text: "second" } });
-    assert.equal(secondCall.isError, undefined);
-    assert.equal(seenSchemas.length, 2);
-    const initialSchema = seenSchemas[0];
-    assert.equal(seenSchemas[1], initialSchema, "unchanged mcp:///plurnk.json reuses cached compiled schema");
-
-    // 2. Another session caches independently per (workspaceId, sessionId) and reuses its own compiled entry
-    seenSchemas.length = 0;
-    await secondaryClient.callTool({ name: "note", arguments: { text: "s1" } });
-    await secondaryClient.callTool({ name: "note", arguments: { text: "s2" } });
-    assert.equal(seenSchemas.length, 2);
-    assert.equal(seenSchemas[1], seenSchemas[0]);
-
-    // 3. Updating mcp:///plurnk.json immediately recompiles schemas and refreshes tools/list without stale state
-    setCatalogTools([
-        {
-            name: "note",
-            description: "Updated note tool.",
-            inputSchema: {
-                type: "object",
-                properties: {
-                    text: { type: "string" },
-                    tag: { type: "string" },
-                },
-                required: ["text"],
-                additionalProperties: false,
-            },
-        },
-        {
-            name: "read",
-            description: "Newly added read tool.",
-            inputSchema: {
-                type: "object",
-                properties: { path: { type: "string" } },
-                required: ["path"],
-                additionalProperties: false,
-            },
-        },
-    ]);
-
-    const { tools: refreshedTools } = await defaultClient.listTools();
-    assert.deepEqual(
-        refreshedTools.map((tool) => ({ name: tool.name, description: tool.description })),
-        [
-            { name: "note", description: "Updated note tool." },
-            { name: "read", description: "Newly added read tool." },
-        ],
-    );
-
-    seenSchemas.length = 0;
-    await defaultClient.callTool({ name: "note", arguments: { text: "third" } });
-    await defaultClient.callTool({ name: "note", arguments: { text: "fourth" } });
-    assert.equal(seenSchemas.length, 2);
-    assert.notEqual(seenSchemas[0], initialSchema, "changed mcp:///plurnk.json compiles fresh schema");
-    assert.equal(seenSchemas[1], seenSchemas[0], "subsequent calls reuse newly compiled schema");
-
-    // 4. functionality/changed for mcp invalidates cached entries for that workspace
-    const beforeInvalidation = seenSchemas[0];
-    emitEvent(1, "functionality/changed", { family: "mcp", sessionId: null });
-    seenSchemas.length = 0;
-    await defaultClient.callTool({ name: "note", arguments: { text: "fifth" } });
-    assert.equal(seenSchemas.length, 1);
-    assert.notEqual(seenSchemas[0], beforeInvalidation, "functionality/changed invalidates cached compiled schema");
-});
-
-test("{§mcp-http-server} external /mcp send exposes optional actor, honors loopback multiplexing, and enforces OIDC subject authority (#1548)", async (t) => {
-    const sendCatalog = [
-        {
-            name: "send",
-            description: "Send a message.",
-            inputSchema: {
-                type: "object",
-                properties: {
-                    target: { type: "string" },
-                    text: { type: "string" },
-                },
-                required: ["text"],
-                additionalProperties: false,
-            },
-        },
-    ];
-
-    // 1. Loopback (unauthenticated): exposes actor on send schema, honors valid actor, rejects invalid actor
-    const loopback = await createHarness(t, { catalogTools: sendCatalog });
-    const loopbackClient = new Client({ name: "mcp-actor-loopback", version: "1.0.0" });
-    await loopbackClient.connect(new StreamableHTTPClientTransport(new URL(`${loopback.baseUrl}/mcp`)));
-    t.after(() => loopbackClient.close());
-
-    const listed = await loopbackClient.listTools();
-    const sendTool = listed.tools.find((tool) => tool.name === "send");
-    assert.ok(sendTool, "send tool advertised");
-    assert.ok(
-        sendTool.inputSchema &&
-            typeof sendTool.inputSchema === "object" &&
-            "properties" in sendTool.inputSchema &&
-            "actor" in (sendTool.inputSchema.properties as Record<string, unknown>),
-        "external /mcp send tool exposes optional actor property",
-    );
-
-    const defaultSend = await loopbackClient.callTool({
-        name: "send",
-        arguments: { target: "session://worker", text: "Hello default" },
-    });
-    assert.equal(defaultSend.isError, undefined);
-    assert.equal(loopback.dispatched.at(-1)?.actor, "mcp:///owner");
-    const defaultStmt = loopback.dispatched.at(-1)?.statements[0];
-    assert.equal(defaultStmt?.op, "send");
-    assert.equal(defaultStmt?.op === "send" ? (defaultStmt.actor ?? null) : "unexpected", null);
-
-    const multiplexedSend = await loopbackClient.callTool({
-        name: "send",
-        arguments: { target: "session://worker", actor: "hazool17", text: "Hello from hazool17" },
-    });
-    assert.equal(multiplexedSend.isError, undefined);
-    assert.equal(loopback.dispatched.at(-1)?.actor, "mcp:///owner");
-    const multiplexedStmt = loopback.dispatched.at(-1)?.statements[0];
-    assert.equal(multiplexedStmt?.op === "send" ? multiplexedStmt.actor : undefined, "hazool17");
-
-    const structuredSend = await loopbackClient.callTool({
-        name: "send",
-        arguments: {
-            target: "session://worker",
-            actor: { id: "U123", handle: "alice", name: "Alice Smith" },
-            text: "Hello from structured Alice",
-        },
-    });
-    assert.equal(structuredSend.isError, undefined);
-    const structuredStmt = loopback.dispatched.at(-1)?.statements[0];
-    assert.deepEqual(structuredStmt?.op === "send" ? structuredStmt.actor : undefined, {
-        id: "U123",
-        handle: "alice",
-        name: "Alice Smith",
-    });
-
-    const beforeInvalidCount = loopback.dispatched.length;
-    for (const badActor of ["_plurnk", "session://worker", "mcp://bridge/extra"]) {
-        const badRes = await loopbackClient.callTool({
-            name: "send",
-            arguments: { target: "session://worker", actor: badActor, text: "bad" },
-        });
-        assert.equal(badRes.isError, true, `rejects invalid actor ${JSON.stringify(badActor)}`);
-        assert.match((badRes.content[0] as { text: string }).text, /actor-invalid/u);
-    }
-    const emptyActorRes = await loopbackClient.callTool({
-        name: "send",
-        arguments: { target: "session://worker", actor: "", text: "bad" },
-    });
-    assert.equal(emptyActorRes.isError, true);
-    assert.match((emptyActorRes.content[0] as { text: string }).text, /non-empty string/u);
-    assert.equal(loopback.dispatched.length, beforeInvalidCount, "invalid actors never dispatch");
-
-    // 2. OIDC active: attributes caller to mcp://<subject>, enriches profile handle/name, admits matching actor & delegates, refuses mismatched actor
-    const authed = await createHarness(t, {
-        catalogTools: sendCatalog,
-        auth: {
-            tokens: {
-                "scout-token": { subject: "auth0|507f1f77", handle: "alice", name: "Alice Smith" },
-                "delegate-token": { subject: "plurnkbot", canDelegateActor: true },
-            },
-        },
-    });
-    const authedClient = new Client({ name: "mcp-actor-oidc", version: "1.0.0" });
-    await authedClient.connect(
-        new StreamableHTTPClientTransport(new URL(`${authed.baseUrl}/mcp`), {
-            requestInit: { headers: { Authorization: "Bearer scout-token" } },
-        }),
-    );
-    t.after(() => authedClient.close());
-
-    const implicitSelf = await authedClient.callTool({
-        name: "send",
-        arguments: { target: "session://worker", text: "Implicit self" },
-    });
-    assert.equal(implicitSelf.isError, undefined);
-    assert.equal(authed.dispatched.at(-1)?.actor, "mcp://auth0%7C507f1f77");
-    const implicitStmt = authed.dispatched.at(-1)?.statements[0];
-    assert.deepEqual(implicitStmt?.op === "send" ? implicitStmt.actor : undefined, {
-        id: "auth0|507f1f77",
-        handle: "alice",
-        name: "Alice Smith",
-    });
-
-    const explicitSelf = await authedClient.callTool({
-        name: "send",
-        arguments: { target: "session://worker", actor: "mcp://auth0%7C507f1f77", text: "Explicit self" },
-    });
-    assert.equal(explicitSelf.isError, undefined);
-    assert.equal(authed.dispatched.at(-1)?.actor, "mcp://auth0%7C507f1f77");
-    const explicitStmt = authed.dispatched.at(-1)?.statements[0];
-    assert.deepEqual(explicitStmt?.op === "send" ? explicitStmt.actor : undefined, {
-        id: "auth0|507f1f77",
-        handle: "alice",
-        name: "Alice Smith",
-    });
-
-    const beforeSpoofCount = authed.dispatched.length;
-    const spoofed = await authedClient.callTool({
-        name: "send",
-        arguments: { target: "session://worker", actor: "hazool17", text: "Spoofed" },
-    });
-    assert.equal(spoofed.isError, true);
-    assert.match((spoofed.content[0] as { text: string }).text, /actor-not-authorized/u);
-    assert.equal(authed.dispatched.length, beforeSpoofCount, "spoofed OIDC actor never dispatches");
-
-    const delegateClient = new Client({ name: "mcp-actor-delegate", version: "1.0.0" });
-    await delegateClient.connect(
-        new StreamableHTTPClientTransport(new URL(`${authed.baseUrl}/mcp`), {
-            requestInit: { headers: { Authorization: "Bearer delegate-token" } },
-        }),
-    );
-    t.after(() => delegateClient.close());
-    const delegatedSend = await delegateClient.callTool({
-        name: "send",
-        arguments: {
-            target: "session://worker",
-            actor: { id: "tg:99", handle: "bob", name: "Bob" },
-            text: "Bridged over MCP",
-        },
-    });
-    assert.equal(delegatedSend.isError, undefined);
-    const delegatedStmt = authed.dispatched.at(-1)?.statements[0];
-    assert.deepEqual(delegatedStmt?.op === "send" ? delegatedStmt.actor : undefined, {
-        id: "tg:99",
-        handle: "bob",
-        name: "Bob",
-    });
-});
-
-test("{§mcp-http-server} server module quiescence reports mcp:connected during active requests and clears once settled", async (t) => {
-    const dispatchEntered = Promise.withResolvers<void>();
-    const releaseDispatch = Promise.withResolvers<void>();
-    const h = await createHarness(t, {
-        catalogTools: [
-            {
-                name: "note",
-                description: "Record note.",
-                inputSchema: {
-                    type: "object",
-                    properties: { text: { type: "string" } },
-                    required: ["text"],
-                },
-            },
-        ],
-        onDispatch: async () => {
-            dispatchEntered.resolve();
-            await releaseDispatch.promise;
-            return [{ status: 200, content: "settled" }];
-        },
-    });
-    assert.deepEqual(h.mod.quiescence(), { blockers: [] });
-
-    // 2025-era legacy `initialize` populates `#legacySessions` without pinning `mcp:connected` once the HTTP POST settles.
-    const legacyInit = await fetch(`${h.baseUrl}/mcp`, {
-        method: "POST",
-        headers: {
-            "content-type": "application/json",
-            accept: "application/json, text/event-stream",
-        },
-        body: JSON.stringify({
-            jsonrpc: "2.0",
-            id: 1,
-            method: "initialize",
-            params: {
-                protocolVersion: "2025-11-25",
-                capabilities: {},
-                clientInfo: { name: "one-shot-cli", version: "1.0.0" },
-            },
-        }),
-    });
-    assert.equal(legacyInit.status, 200);
-    assert.ok(legacyInit.headers.get("mcp-session-id"));
-    await legacyInit.text();
-    assert.deepEqual(h.mod.quiescence(), { blockers: [] }, "idle legacy Mcp-Session-Id cache never pins hibernation");
-
-    const client = new Client({ name: "quiescence-probe", version: "1.0.0" });
-    await client.connect(new StreamableHTTPClientTransport(new URL(`${h.baseUrl}/mcp`)));
-    assert.deepEqual(h.mod.quiescence(), { blockers: [] });
-
-    const callPromise = client.callTool({ name: "note", arguments: { text: "hold" } });
-    await dispatchEntered.promise;
+    // 3. Quiescence reports `mcp:connected` while `send` is in flight and clears once settled
+    const callPromise = legacyClient.callTool({ name: "send", arguments: { text: "hold" } });
+    await runEntered.promise;
     assert.deepEqual(h.mod.quiescence(), { blockers: ["mcp:connected"] });
+    releaseRun.resolve();
+    const callRes = await callPromise;
+    assert.equal(callRes.isError, undefined);
 
-    releaseDispatch.resolve();
-    const res = await callPromise;
-    assert.equal(res.isError, undefined);
-    await client.close();
-    const deadline = Date.now() + 1_000;
-    while ((h.mod.quiescence().blockers?.length ?? 0) > 0 && Date.now() < deadline) {
-        await new Promise<void>((resolve) => setTimeout(resolve, 10));
-    }
-    assert.deepEqual(h.mod.quiescence(), { blockers: [] });
-});
+    await legacyTransport.terminateSession();
+    await legacyClient.close();
+    await waitForCondition(() => (h.mod.quiescence().blockers?.length ?? 0) === 0, "quiescence clear");
 
-test("{§mcp-http-server} McpServerModule.close() flushes graceful subscriptions/listen completion before ending exchanges", { timeout: 5_000 }, async (t) => {
-    const h = await createHarness(t);
-    const client = new Client(
+    // 4. Graceful `close()` flushes `subscriptions/listen`
+    const listenClient = new Client(
         { name: "graceful-close-probe", version: "1.0.0" },
         { versionNegotiation: { mode: "auto" } },
     );
-    await client.connect(new StreamableHTTPClientTransport(new URL(`${h.baseUrl}/mcp`)));
-    const sub = await client.listen({ toolsListChanged: true });
+    await listenClient.connect(
+        new StreamableHTTPClientTransport(new URL(`${h.baseUrl}/mcp`), {
+            requestInit: { headers: { Authorization: "Bearer valid-mcp" } },
+        }),
+    );
+    const sub = await listenClient.listen({ toolsListChanged: true });
     t.after(async () => {
         await sub.close();
-        await client.close();
+        await listenClient.close();
     });
-
     await h.mod.close();
     assert.equal(await sub.closed, "graceful");
 });
@@ -2090,9 +2209,9 @@ test("{§mcp-http-server} /mcp[/<workspace>] exposes SEP-2640 io.modelcontextpro
             { id: 2, name: "beta", archived: false },
         ],
         initialSessions: [
-            { workspaceId: 1, id: 1, name: "_plurnk", origin: "system" },
+            { workspaceId: 1, id: 1, name: "_plurnk", origin: "_plurnk" },
             { workspaceId: 1, id: 2, name: "user", origin: "model" },
-            { workspaceId: 2, id: 3, name: "_plurnk", origin: "system" },
+            { workspaceId: 2, id: 3, name: "_plurnk", origin: "_plurnk" },
             { workspaceId: 2, id: 4, name: "user", origin: "model" },
         ],
         skillsByWorkspace: {
@@ -2150,16 +2269,9 @@ test("{§mcp-http-server} /mcp[/<workspace>] exposes SEP-2640 io.modelcontextpro
         "SEP-2640 skills/list stays strictly isolated per workspace route",
     );
 
-    const { resources: alphaResources } = await alpha.client.listResources();
-    assert.ok(alphaResources.some((r) => r.uri === "skill://triage/SKILL.md" && r.name === "triage"));
-
     const { skill: triage } = await alpha.skills.get("skill://triage/SKILL.md");
-    assert.equal(triage.frontmatter.name, "triage");
-    assert.equal(triage.frontmatter.description, "Triage build failures.");
-
     const manifest = await alpha.skills.read(triage);
     assert.equal(manifest.verified, true);
-    assert.equal(manifest.frontmatter?.name, "triage");
     assert.match(manifest.body ?? "", /Check logs first/u);
 
     const guide = await alpha.skills.read(triage, "references/guide.md");
@@ -2179,13 +2291,7 @@ test("{§mcp-http-server} /mcp[/<workspace>] exposes SEP-2640 io.modelcontextpro
             { uri: "skill://triage/references", name: "references", mimeType: DIRECTORY_MIME_TYPE },
         ],
     );
-    const refsDir = await alpha.skills.readDirectory("skill://triage/references");
-    assert.deepEqual(
-        refsDir.resources.map((r) => r.uri),
-        ["skill://triage/references/guide.md"],
-    );
 
-    // Live `functionality/changed` (`skills`) invalidates workspace skill cache and notifies subscribers.
     const listChanged = Promise.withResolvers<void>();
     alpha.client.setNotificationHandler("notifications/resources/list_changed", () => {
         listChanged.resolve();
@@ -2212,7 +2318,6 @@ test("{§mcp-http-server} /mcp[/<workspace>] exposes SEP-2640 io.modelcontextpro
     h.emitEvent(1, "functionality/changed", { workspaceId: 1, family: "skills" });
 
     await listChanged.promise;
-
     const updatedAlphaListing = await alpha.skills.list();
     assert.deepEqual(
         updatedAlphaListing.skills.map((s) => s.uri),

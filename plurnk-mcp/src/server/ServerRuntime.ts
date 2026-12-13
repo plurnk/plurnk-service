@@ -8,4 +8,5 @@ export {
 } from "@modelcontextprotocol/server";
 export { registerMcpResources } from "./ResourceSurface.ts";
 export { CatalogSkillCache } from "./SkillCatalog.ts";
-export { CatalogToolCache } from "./ToolCatalog.ts";
+export { createTasksExtension } from "./TaskSurface.ts";
+export { CatalogToolCache, resolveMcpServerIdentity } from "./ToolCatalog.ts";

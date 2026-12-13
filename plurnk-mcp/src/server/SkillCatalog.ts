@@ -262,31 +262,31 @@ export class CatalogSkillCache {
     attachServerSkills(args: {
         readonly seam: ApplicationPort;
         readonly server: McpServer;
-        readonly target: McpRouteTarget;
+        readonly getTarget: () => McpRouteTarget;
     }): void {
-        const { seam, server, target } = args;
+        const { seam, server, getTarget } = args;
         const source: SkillSource = {
             list: async ({ cursor }) => {
-                const snapshot = await this.#readSnapshot(seam, target.workspaceId);
+                const snapshot = await this.#readSnapshot(seam, getTarget().workspaceId);
                 return { skills: sliceAfterCursor(snapshot.orderedSkills, cursor, (skill) => skill.uri) };
             },
             get: async (uri) => {
                 const normalized = normalizeLookupUri(uri);
                 if (normalized === null) return undefined;
-                const snapshot = await this.#readSnapshot(seam, target.workspaceId);
+                const snapshot = await this.#readSnapshot(seam, getTarget().workspaceId);
                 return snapshot.skillsByUri.get(normalized);
             },
-            read: async (uri) => this.#readSkillResource(seam, target, uri),
+            read: async (uri) => this.#readSkillResource(seam, getTarget(), uri),
             readDirectory: async (uri, { cursor }) => {
                 const normalized = normalizeLookupUri(uri);
                 if (normalized === null) return undefined;
-                const snapshot = await this.#readSnapshot(seam, target.workspaceId);
+                const snapshot = await this.#readSnapshot(seam, getTarget().workspaceId);
                 const children = snapshot.dirsByUri.get(normalized);
                 if (children === undefined) return undefined;
                 return { resources: sliceAfterCursor(children, cursor, (res) => res.uri) };
             },
             listResources: async () => {
-                const snapshot = await this.#readSnapshot(seam, target.workspaceId);
+                const snapshot = await this.#readSnapshot(seam, getTarget().workspaceId);
                 return [...snapshot.listedResources];
             },
         };
@@ -298,7 +298,10 @@ export class CatalogSkillCache {
         ext.attach(server);
     }
 
-    #readSnapshot(seam: ApplicationPort, workspaceId: number): Promise<WorkspaceSkillSnapshot> {
+    #readSnapshot(seam: ApplicationPort, workspaceId: number | null): Promise<WorkspaceSkillSnapshot> {
+        if (workspaceId === null) {
+            return Promise.resolve(assembleWorkspaceSnapshot([]));
+        }
         const existing = this.#snapshots.get(workspaceId);
         if (existing !== undefined) return existing;
         const pending = this.#buildWorkspaceSnapshot(seam, workspaceId).catch((error: unknown) => {
@@ -412,7 +415,9 @@ export class CatalogSkillCache {
     ): Promise<SkillReadResult | undefined> {
         const normalized = normalizeLookupUri(rawUri);
         if (normalized === null) return undefined;
-        const snapshot = await this.#readSnapshot(seam, target.workspaceId);
+        if (target.workspaceId === null) return undefined;
+        const workspaceId = target.workspaceId;
+        const snapshot = await this.#readSnapshot(seam, workspaceId);
         if (snapshot.dirsByUri.has(normalized)) {
             throw new ResourceNotFoundError(rawUri, `${rawUri} is a directory; use resources/directory/read`);
         }
@@ -421,8 +426,8 @@ export class CatalogSkillCache {
             // Fallback for direct `seam.readEntry` harnesses that do not implement `readSkillTrees`.
             if (seam.readSkillTrees === undefined) {
                 const entryRead = await seam.readEntry({
-                    workspaceId: target.workspaceId,
-                    sessionId: target.sessionId,
+                    workspaceId,
+                    ...(target.sessionId !== null ? { sessionId: target.sessionId } : {}),
                     target: normalized,
                 });
                 const ch =
@@ -441,17 +446,17 @@ export class CatalogSkillCache {
         const bytes =
             meta.immutableBytes ??
             (await seam.readSkillFileBytes?.({
-                workspaceId: target.workspaceId,
+                workspaceId,
                 alias: meta.alias,
                 path: meta.relPath,
             })) ??
             null;
         if (bytes === null) {
-            this.invalidate(target.workspaceId);
+            this.invalidate(workspaceId);
             return undefined;
         }
         if (bytes.byteLength !== meta.size || sha256Digest(bytes) !== meta.digest) {
-            this.invalidate(target.workspaceId);
+            this.invalidate(workspaceId);
             throw new ProtocolError(
                 ProtocolErrorCode.InternalError,
                 `${rawUri} changed since the skills catalog was loaded`,

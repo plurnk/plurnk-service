@@ -12,10 +12,11 @@ import type {
 import { Problems, admitBrowserOrigin, isRecord } from "@plurnk/plurnk-contracts";
 import { InFlightTracker, writeHttpProblem, type ApplicationPort } from "@plurnk/plurnk-contracts/port";
 import type { DaemonModule, ModuleQuiescence } from "@plurnk/plurnk-modules";
-import { allowOrigin as readAllowOrigin } from "./config.ts";
+import { allowOrigin as readAllowOrigin, retryPacing } from "./config.ts";
 import {
     MCP_SERVER_SUBSCRIBED_EVENTS,
     RouteScopedEventBus,
+    upgradeMaterializedTarget,
     workspaceMutationUrisOf,
     type McpCallerClaims,
     type McpRequestContext,
@@ -28,7 +29,6 @@ import {
     evaluateMcpBearerCapabilities,
     insufficientMcpScopeRefusal,
     isInitializePayload,
-    isRecognizedMcpPost,
     mcpHttpProblem,
     parseRouteSegments,
     readRequestBody,
@@ -42,7 +42,7 @@ import { resolveMcpRouteTarget } from "./server/RouteTarget.ts";
 import type * as ServerRuntimeModule from "./server/ServerRuntime.ts";
 import type { CatalogSkillCache } from "./server/SkillCatalog.ts";
 import type { CatalogToolCache } from "./server/ToolCatalog.ts";
-import { StreamCompletionTracker, executeMcpToolCall } from "./server/ToolDispatch.ts";
+import { DelegationCoordinator, executeMcpSend } from "./server/ToolDispatch.ts";
 
 interface LoadedServerRuntime {
     readonly module: typeof ServerRuntimeModule;
@@ -56,9 +56,27 @@ export interface McpServerModuleOptions {
     readonly env?: NodeJS.ProcessEnv;
 }
 
+const routeTargetsMatch = (a: McpRouteTarget, b: McpRouteTarget): boolean => {
+    const sameWorkspace =
+        a.workspaceId !== null && b.workspaceId !== null
+            ? a.workspaceId === b.workspaceId
+            : a.workspaceName === b.workspaceName;
+    if (!sameWorkspace || a.isPinnedSession !== b.isPinnedSession) {
+        return false;
+    }
+    if (!a.isPinnedSession) {
+        return true;
+    }
+    if (a.sessionId !== null && b.sessionId !== null) {
+        return a.sessionId === b.sessionId;
+    }
+    return a.pinnedSessionName !== undefined && a.pinnedSessionName === b.pinnedSessionName;
+};
+
 export default class McpServerModule implements DaemonModule<never> {
     readonly mounts: readonly string[] = Object.freeze(["/mcp"]);
     readonly #allowOrigin: string;
+    readonly #env: NodeJS.ProcessEnv | undefined;
     #seam!: ApplicationPort;
     #runtime: LoadedServerRuntime | null = null;
     #runtimePromise: Promise<LoadedServerRuntime> | null = null;
@@ -67,13 +85,14 @@ export default class McpServerModule implements DaemonModule<never> {
     readonly #legacySessions = new Map<string, LegacyMcpSession>();
     readonly #inFlight = new InFlightTracker();
     readonly #activeExchanges = new Set<ActiveHttpExchange>();
-    readonly #streamTracker = new StreamCompletionTracker();
+    readonly #delegations = new DelegationCoordinator();
     #offEvents: (() => void) | null = null;
     #offRuntimeStream: (() => void) | null = null;
     #activated = false;
     #stopped = false;
 
     private constructor(opts: McpServerModuleOptions) {
+        this.#env = opts.env;
         this.#allowOrigin =
             opts.allowOrigin === undefined ? readAllowOrigin(opts.env ?? process.env) : opts.allowOrigin;
     }
@@ -82,22 +101,30 @@ export default class McpServerModule implements DaemonModule<never> {
         return new McpServerModule(opts);
     }
 
+    #pollIntervalMs(): number {
+        return retryPacing(this.#env ?? process.env).floorMs;
+    }
+
     // Load `@modelcontextprotocol/server`, resource surface, and tool catalog lazily
     // on the first `/mcp` HTTP request so idle daemons retain zero MCP server SDK heap (#1578).
     #ensureRuntime(): Promise<LoadedServerRuntime> {
         if (this.#runtime !== null) return Promise.resolve(this.#runtime);
         if (this.#runtimePromise === null) {
-            const pending = import("./server/ServerRuntime.ts").then((mod): LoadedServerRuntime => {
-                const catalogTools = new mod.CatalogToolCache();
-                const catalogSkills = new mod.CatalogSkillCache();
-                const mcpHandler = mod.createMcpHandler((ctx) => this.#buildServer(ctx.era), { bus: this.#eventBus });
-                const loaded: LoadedServerRuntime = { module: mod, mcpHandler, catalogTools, catalogSkills };
-                this.#runtime = loaded;
-                return loaded;
-            }).catch((error: unknown) => {
-                if (this.#runtimePromise === pending) this.#runtimePromise = null;
-                throw error;
-            });
+            const pending = import("./server/ServerRuntime.ts")
+                .then((mod): LoadedServerRuntime => {
+                    const catalogTools = new mod.CatalogToolCache();
+                    const catalogSkills = new mod.CatalogSkillCache();
+                    const mcpHandler = mod.createMcpHandler((ctx) => this.#buildServer(ctx.era), {
+                        bus: this.#eventBus,
+                    });
+                    const loaded: LoadedServerRuntime = { module: mod, mcpHandler, catalogTools, catalogSkills };
+                    this.#runtime = loaded;
+                    return loaded;
+                })
+                .catch((error: unknown) => {
+                    if (this.#runtimePromise === pending) this.#runtimePromise = null;
+                    throw error;
+                });
             this.#runtimePromise = pending;
         }
         return this.#runtimePromise;
@@ -115,7 +142,7 @@ export default class McpServerModule implements DaemonModule<never> {
         );
         this.#offRuntimeStream =
             seam.subscribeToRuntimeStream?.((workspaceId, method, params) => {
-                if (method === "log/entry") {
+                if (method === "log/entry" || method === "loop/packet") {
                     this.#handleDaemonEvent(workspaceId, method, params);
                 }
             }) ?? null;
@@ -143,8 +170,10 @@ export default class McpServerModule implements DaemonModule<never> {
         this.#offEvents = null;
         this.#offRuntimeStream?.();
         this.#offRuntimeStream = null;
-        this.#streamTracker.abortAll();
-        const runtime = this.#runtime ?? (this.#runtimePromise === null ? null : await this.#runtimePromise.catch(() => null));
+        this.#delegations.abortAll();
+        const runtime =
+            this.#runtime ??
+            (this.#runtimePromise === null ? null : await this.#runtimePromise.catch(() => null));
         this.#runtime = null;
         this.#runtimePromise = null;
         runtime?.catalogTools.clear();
@@ -167,72 +196,69 @@ export default class McpServerModule implements DaemonModule<never> {
     }
 
     #handleDaemonEvent(workspaceId: number | null, method: string, params: unknown): void {
-        const runtime = this.#runtime;
-        if (runtime === null) return;
         if (!isRecord(params)) return;
         const resolvedWorkspaceId =
-            workspaceId ?? (typeof params.workspaceId === "number" ? params.workspaceId : null);
+            workspaceId ??
+            (typeof params.workspaceId === "number"
+                ? params.workspaceId
+                : method === "workspace/deleted" && typeof params.id === "number"
+                  ? params.id
+                  : null);
         if (resolvedWorkspaceId === null) return;
 
         switch (method) {
-            case "stream/concluded": {
+            case "loop/packet": {
                 const sessionId = typeof params.sessionId === "number" ? params.sessionId : null;
-                const target = typeof params.target === "string" ? params.target : null;
-                if (sessionId === null || target === null) return;
-                this.#streamTracker.recordConcluded(
-                    resolvedWorkspaceId,
-                    sessionId,
-                    target,
-                    isRecord(params.result) ? params.result : null,
-                );
+                const packetCount = typeof params.packetCount === "number" ? params.packetCount : null;
+                if (sessionId !== null && packetCount !== null) {
+                    this.#delegations.notifyLoopPacket(resolvedWorkspaceId, sessionId, packetCount);
+                }
                 return;
             }
             case "functionality/changed": {
+                const runtime = this.#runtime;
+                if (runtime === null) return;
                 const family =
                     typeof params.family === "string" && params.family.length > 0 ? params.family : null;
-                if (family === null) return;
-                const sessionId = typeof params.sessionId === "number" ? params.sessionId : null;
-                const scope: PublishScope = { workspaceId: resolvedWorkspaceId, sessionId };
-                if (family === "mcp" || family === "skills") {
-                    runtime.catalogTools.invalidate(resolvedWorkspaceId, sessionId);
-                    if (family === "skills") {
-                        runtime.catalogSkills.invalidate(resolvedWorkspaceId);
-                    }
-                    this.#eventBus.publishScoped({ kind: "tools_list_changed" }, scope);
-                    this.#eventBus.publishScoped({ kind: "resource_updated", uri: "mcp:///plurnk.md" }, scope);
-                    this.#eventBus.publishScoped({ kind: "resource_updated", uri: "mcp:///plurnk.json" }, scope);
+                if (family === "skills") {
+                    runtime.catalogSkills.invalidate(resolvedWorkspaceId);
+                    this.#eventBus.publishScoped(
+                        { kind: "resources_list_changed" },
+                        { workspaceId: resolvedWorkspaceId },
+                    );
                 }
-                this.#eventBus.publishScoped(
-                    { kind: "resource_updated", uri: `mcp:///plurnk/${family}.json` },
-                    scope,
-                );
-                this.#eventBus.publishScoped({ kind: "resources_list_changed" }, scope);
                 return;
             }
             case "log/entry": {
                 const entry = isRecord(params.entry) ? params.entry : params;
                 const sessionId = typeof entry.sessionId === "number" ? entry.sessionId : null;
+                this.#delegations.notifyActivity(resolvedWorkspaceId, sessionId);
+                const runtime = this.#runtime;
+                if (runtime === null) return;
                 if (sessionId !== null) {
                     this.#eventBus.publishScoped(
                         { kind: "resource_updated", uri: "plurnk:///recent.json" },
-                        { workspaceId: resolvedWorkspaceId, sessionId, allowRuntimeSession: true },
+                        { workspaceId: resolvedWorkspaceId, sessionId, pinnedOnly: true },
                     );
                     this.#eventBus.publishScoped(
                         { kind: "resource_updated", uri: "plurnk:///status.json" },
-                        { workspaceId: resolvedWorkspaceId, sessionId },
+                        { workspaceId: resolvedWorkspaceId, sessionId, pinnedOnly: true },
                     );
                 }
                 const mutatedUris = workspaceMutationUrisOf(entry);
                 if (mutatedUris.length > 0) {
-                    const mutationScope: PublishScope =
-                        sessionId !== null
-                            ? { workspaceId: resolvedWorkspaceId, sessionId, allowRuntimeSession: true }
-                            : { workspaceId: resolvedWorkspaceId };
+                    const mutationScope: PublishScope = { workspaceId: resolvedWorkspaceId };
                     for (const uri of mutatedUris) {
                         this.#eventBus.publishScoped({ kind: "resource_updated", uri }, mutationScope);
                     }
                     this.#eventBus.publishScoped({ kind: "resources_list_changed" }, mutationScope);
                 }
+                return;
+            }
+            case "session/replied":
+            case "notice/event": {
+                const sessionId = typeof params.sessionId === "number" ? params.sessionId : null;
+                this.#delegations.notifyActivity(resolvedWorkspaceId, sessionId);
                 return;
             }
             case "session/policy":
@@ -249,30 +275,36 @@ export default class McpServerModule implements DaemonModule<never> {
                         : typeof params.id === "number"
                           ? params.id
                           : null;
-                if (sessionId !== null) {
+                this.#delegations.notifyActivity(resolvedWorkspaceId, sessionId);
+                if (this.#runtime !== null && sessionId !== null) {
                     this.#eventBus.publishScoped(
                         { kind: "resource_updated", uri: "plurnk:///status.json" },
-                        { workspaceId: resolvedWorkspaceId, sessionId },
+                        { workspaceId: resolvedWorkspaceId, sessionId, pinnedOnly: true },
                     );
                 }
+                return;
+            }
+            case "workspace/deleted": {
+                this.#delegations.notifyActivity(resolvedWorkspaceId, null);
+                this.#runtime?.catalogSkills.invalidate(resolvedWorkspaceId);
                 return;
             }
             case "session/created":
             case "session/archived":
             case "session/deleted": {
-                if (method === "session/archived" || method === "session/deleted") {
-                    const removedSessionId =
-                        typeof params.id === "number"
-                            ? params.id
-                            : typeof params.sessionId === "number"
-                              ? params.sessionId
-                              : null;
-                    runtime.catalogTools.invalidate(resolvedWorkspaceId, removedSessionId);
+                const sessionId =
+                    typeof params.id === "number"
+                        ? params.id
+                        : typeof params.sessionId === "number"
+                          ? params.sessionId
+                          : null;
+                this.#delegations.notifyActivity(resolvedWorkspaceId, sessionId);
+                if (this.#runtime !== null) {
+                    this.#eventBus.publishScoped(
+                        { kind: "resources_list_changed" },
+                        { workspaceId: resolvedWorkspaceId },
+                    );
                 }
-                this.#eventBus.publishScoped(
-                    { kind: "resources_list_changed" },
-                    { workspaceId: resolvedWorkspaceId },
-                );
                 return;
             }
             default:
@@ -311,9 +343,10 @@ export default class McpServerModule implements DaemonModule<never> {
         const buildInsufficientScope = (requiredScopes: readonly string[], detail?: string) =>
             insufficientMcpScopeRefusal(this.#seam.credentials, req, requiredScopes, detail);
 
-        const hostHeader = typeof req.headers.host === "string" && req.headers.host.trim().length > 0
-            ? req.headers.host.trim()
-            : "127.0.0.1";
+        const hostHeader =
+            typeof req.headers.host === "string" && req.headers.host.trim().length > 0
+                ? req.headers.host.trim()
+                : "127.0.0.1";
         let url: URL;
         try {
             url = new URL(req.url ?? "/mcp", `http://${hostHeader}`);
@@ -348,72 +381,6 @@ export default class McpServerModule implements DaemonModule<never> {
                 ? rawSessionHeader.trim()
                 : null;
 
-        if (method === "GET" || method === "DELETE") {
-            if (mcpSessionId === null) {
-                writeJsonRpcHttpError(res, 405, -32_000, "Method not allowed.", { allow: "POST" });
-                return;
-            }
-            let target: McpRouteTarget;
-            try {
-                target = await resolveMcpRouteTarget(
-                    this.#seam,
-                    parsedRoute.workspaceSegment,
-                    parsedRoute.sessionSegment,
-                    {
-                        allowAutoCreate: false,
-                        capabilities,
-                        buildInsufficientScope,
-                    },
-                );
-            } catch (cause) {
-                const problem = Problems.fromError(cause);
-                if (problem !== null) {
-                    const challenge: Readonly<Record<string, string>> | undefined =
-                        isRecord(cause) && typeof cause.challenge === "string"
-                            ? { "www-authenticate": cause.challenge }
-                            : undefined;
-                    writeHttpProblem(res, problem, challenge);
-                    return;
-                }
-                throw cause;
-            }
-            const legacySession = this.#lookupLegacySession(mcpSessionId, admission.subject, target);
-            if (legacySession === null) {
-                writeJsonRpcHttpError(res, 404, -32_001, "Session not found");
-                return;
-            }
-            await serveHttpExchange({
-                activeExchanges: this.#activeExchanges,
-                requestContext: this.#requestContext,
-                req,
-                res,
-                url,
-                method,
-                bodyBuffer: null,
-                target,
-                subject: admission.subject,
-                ...(admission.handle !== undefined ? { handle: admission.handle } : {}),
-                ...(admission.name !== undefined ? { name: admission.name } : {}),
-                ...(admission.canDelegateActor === true ? { canDelegateActor: true } : {}),
-                ...(target.capabilityScope !== undefined ? { capabilityScope: target.capabilityScope } : {}),
-                dispatch: (webRequest) => legacySession.transport.handleRequest(webRequest),
-            });
-            return;
-        }
-
-        const bodyBuffer = await readRequestBody(req);
-        let parsedBody: unknown;
-        let hasParsedBody = false;
-        if (bodyBuffer.byteLength > 0) {
-            try {
-                parsedBody = JSON.parse(bodyBuffer.toString("utf8"));
-                hasParsedBody = true;
-            } catch {
-                hasParsedBody = false;
-            }
-        }
-
-        const allowAutoCreate = isRecognizedMcpPost(req, parsedBody, hasParsedBody);
         let target: McpRouteTarget;
         try {
             target = await resolveMcpRouteTarget(
@@ -421,7 +388,6 @@ export default class McpServerModule implements DaemonModule<never> {
                 parsedRoute.workspaceSegment,
                 parsedRoute.sessionSegment,
                 {
-                    allowAutoCreate,
                     capabilities,
                     buildInsufficientScope,
                 },
@@ -439,6 +405,47 @@ export default class McpServerModule implements DaemonModule<never> {
             throw cause;
         }
 
+        if (method === "GET" || method === "DELETE") {
+            if (mcpSessionId === null) {
+                writeJsonRpcHttpError(res, 405, -32_000, "Method not allowed.", { allow: "POST" });
+                return;
+            }
+            const legacySession = this.#lookupLegacySession(mcpSessionId, admission.subject, target);
+            if (legacySession === null) {
+                writeJsonRpcHttpError(res, 404, -32_001, "Session not found");
+                return;
+            }
+            await serveHttpExchange({
+                activeExchanges: this.#activeExchanges,
+                requestContext: this.#requestContext,
+                req,
+                res,
+                url,
+                method,
+                bodyBuffer: null,
+                target: legacySession.target,
+                subject: admission.subject,
+                ...(admission.handle !== undefined ? { handle: admission.handle } : {}),
+                ...(admission.name !== undefined ? { name: admission.name } : {}),
+                ...(admission.canDelegateActor === true ? { canDelegateActor: true } : {}),
+                capabilityScope: target.capabilityScope,
+                dispatch: (webRequest) => legacySession.transport.handleRequest(webRequest),
+            });
+            return;
+        }
+
+        const bodyBuffer = await readRequestBody(req);
+        let parsedBody: unknown;
+        let hasParsedBody = false;
+        if (bodyBuffer.byteLength > 0) {
+            try {
+                parsedBody = JSON.parse(bodyBuffer.toString("utf8"));
+                hasParsedBody = true;
+            } catch {
+                hasParsedBody = false;
+            }
+        }
+
         const runtime = await this.#ensureRuntime();
         await serveHttpExchange({
             activeExchanges: this.#activeExchanges,
@@ -453,9 +460,12 @@ export default class McpServerModule implements DaemonModule<never> {
             ...(admission.handle !== undefined ? { handle: admission.handle } : {}),
             ...(admission.name !== undefined ? { name: admission.name } : {}),
             ...(admission.canDelegateActor === true ? { canDelegateActor: true } : {}),
-            ...(target.capabilityScope !== undefined ? { capabilityScope: target.capabilityScope } : {}),
+            capabilityScope: target.capabilityScope,
             dispatch: async (webRequest) => {
-                const legacy = await runtime.module.isLegacyRequest(webRequest, hasParsedBody ? parsedBody : undefined);
+                const legacy = await runtime.module.isLegacyRequest(
+                    webRequest,
+                    hasParsedBody ? parsedBody : undefined,
+                );
                 if (!legacy) {
                     return runtime.mcpHandler.fetch(webRequest);
                 }
@@ -471,9 +481,12 @@ export default class McpServerModule implements DaemonModule<never> {
                         await this.#syncTools(
                             runtime,
                             legacySession.server,
-                            legacySession.target,
+                            () => legacySession.target,
                             legacySession.claims,
                             legacySession.registeredTools,
+                            (next) => {
+                                legacySession.target = next;
+                            },
                         );
                         legacySession.toolsDirty = false;
                     }
@@ -488,7 +501,7 @@ export default class McpServerModule implements DaemonModule<never> {
                         ...(admission.handle !== undefined ? { handle: admission.handle } : {}),
                         ...(admission.name !== undefined ? { name: admission.name } : {}),
                         ...(admission.canDelegateActor === true ? { canDelegateActor: true } : {}),
-                        ...(target.capabilityScope !== undefined ? { capabilityScope: target.capabilityScope } : {}),
+                        capabilityScope: target.capabilityScope,
                     };
                     return this.#serveLegacyInitialize(runtime, webRequest, parsedBody, claims, target);
                 }
@@ -507,11 +520,11 @@ export default class McpServerModule implements DaemonModule<never> {
             existing === undefined ||
             existing.closed ||
             existing.subject !== subject ||
-            existing.target.workspaceId !== target.workspaceId ||
-            existing.target.sessionId !== target.sessionId
+            !routeTargetsMatch(existing.target, target)
         ) {
             return null;
         }
+        existing.target = target;
         this.#legacySessions.delete(sessionId);
         this.#legacySessions.set(sessionId, existing);
         return existing;
@@ -604,21 +617,25 @@ export default class McpServerModule implements DaemonModule<never> {
     #syncTools(
         runtime: LoadedServerRuntime,
         server: McpServer,
-        target: McpRouteTarget,
+        getTarget: () => McpRouteTarget,
         fallbackClaims: McpCallerClaims,
         registry?: Map<string, RegisteredTool>,
+        onTargetMaterialized?: (next: McpRouteTarget) => void,
     ): Promise<void> {
+        const pollIntervalMs = this.#pollIntervalMs();
         return runtime.catalogTools.syncServerTools({
             seam: this.#seam,
             server,
-            target,
+            getTarget,
             fallbackClaims,
             registry,
             invokeTool: (call) =>
-                executeMcpToolCall({
+                executeMcpSend({
                     seam: this.#seam,
-                    streamTracker: this.#streamTracker,
+                    delegations: this.#delegations,
                     requestContext: this.#requestContext,
+                    pollIntervalMs,
+                    onTargetMaterialized,
                     ...call,
                 }),
         });
@@ -629,43 +646,77 @@ export default class McpServerModule implements DaemonModule<never> {
         legacySession?: LegacyMcpSession,
         loadedRuntime?: LoadedServerRuntime,
     ): Promise<McpServer> {
-        const runtime = loadedRuntime ?? await this.#ensureRuntime();
+        const runtime = loadedRuntime ?? (await this.#ensureRuntime());
         const reqCtx = this.#requestContext.getStore();
-        const target = legacySession?.target ?? reqCtx?.target;
-        if (target === undefined) {
+        let currentTarget = legacySession?.target ?? reqCtx?.target;
+        if (currentTarget === undefined) {
             throw new Error("plurnk-mcp: missing request target context");
         }
+        const getTarget = (): McpRouteTarget => legacySession?.target ?? currentTarget!;
+        const onTargetMaterialized = (next: McpRouteTarget): void => {
+            currentTarget = next;
+            if (legacySession !== undefined) {
+                legacySession.target = next;
+            }
+            this.#eventBus.materializeTarget(next);
+            for (const ls of this.#legacySessions.values()) {
+                ls.target = upgradeMaterializedTarget(ls.target, next);
+            }
+        };
         const fallbackClaims: McpCallerClaims = legacySession?.claims ?? {
             subject: reqCtx?.subject ?? null,
             ...(reqCtx?.handle !== undefined ? { handle: reqCtx.handle } : {}),
             ...(reqCtx?.name !== undefined ? { name: reqCtx.name } : {}),
             ...(reqCtx?.canDelegateActor === true ? { canDelegateActor: true } : {}),
-            ...(reqCtx?.capabilityScope !== undefined
-                ? { capabilityScope: reqCtx.capabilityScope }
-                : target.capabilityScope !== undefined
-                  ? { capabilityScope: target.capabilityScope }
-                  : {}),
+            capabilityScope:
+                reqCtx?.capabilityScope !== undefined
+                    ? reqCtx.capabilityScope
+                    : currentTarget.capabilityScope,
         };
         const mcpPkg: unknown = createRequire(import.meta.url)("../package.json");
         const version =
             isRecord(mcpPkg) && typeof mcpPkg.version === "string" && mcpPkg.version.length > 0
                 ? mcpPkg.version
                 : "4.0.0";
-        const server = new runtime.module.McpServer(
-            { name: "plurnk", version, title: "Plurnk" },
-            {
-                capabilities: {
-                    tools: { listChanged: true },
-                    resources: { subscribe: true, listChanged: true },
-                },
-            },
+        const identity = await runtime.module.resolveMcpServerIdentity(
+            this.#seam,
+            currentTarget,
+            version,
         );
-        await this.#syncTools(runtime, server, target, fallbackClaims, legacySession?.registeredTools);
-        runtime.catalogSkills.attachServerSkills({ seam: this.#seam, server, target });
+        const tasksExtension = runtime.module.createTasksExtension({
+            seam: this.#seam,
+            delegations: this.#delegations,
+            requestContext: this.#requestContext,
+            getTarget,
+            fallbackClaims,
+            pollIntervalMs: this.#pollIntervalMs(),
+            onTargetMaterialized,
+        });
+        const server = new runtime.module.McpServer(identity.serverInfo, {
+            ...(identity.instructions !== undefined ? { instructions: identity.instructions } : {}),
+            capabilities: {
+                tools: { listChanged: true },
+                resources: { subscribe: true, listChanged: true },
+            },
+            extensions: [tasksExtension],
+        });
+        await this.#syncTools(
+            runtime,
+            server,
+            getTarget,
+            fallbackClaims,
+            legacySession?.registeredTools,
+            onTargetMaterialized,
+        );
+        runtime.catalogSkills.attachServerSkills({
+            seam: this.#seam,
+            server,
+            getTarget,
+        });
         runtime.module.registerMcpResources({
             server,
             seam: this.#seam,
-            target,
+            getTarget,
             era,
             legacySession,
             ...(fallbackClaims.capabilityScope !== undefined

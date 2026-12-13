@@ -463,7 +463,17 @@ test("{§mcp-transports} {§mcp-http-server} half-closed client TCP FIN aborts i
                 url: new URL(req.url ?? "/mcp", "http://127.0.0.1"),
                 method: req.method ?? "POST",
                 bodyBuffer,
-                target: { workspaceId: 1, sessionId: 1, runtimeSessionId: 1, isModelSession: false },
+                target: {
+                    workspaceId: 1,
+                    workspaceName: "default",
+                    sessionId: null,
+                    isPinnedSession: false,
+                    hasSessionAccess: true,
+                    hasFilesReadAccess: true,
+                    isFullWorkspaceAuthority: true,
+                    hasGlobalCreateAuthority: true,
+                    capabilityScope: null,
+                },
                 subject: null,
                 dispatch: async (webRequest) => {
                     dispatched.resolve();

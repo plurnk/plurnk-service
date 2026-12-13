@@ -476,7 +476,8 @@ test("{§credential-authority} {§workspace-files} {§operator-config-workspace-
         { url: `${ctx.baseUrl}/share` },
         { url: `${ctx.baseUrl}/storage` },
         { url: `${ctx.baseUrl}/quiescence` },
-        { url: `${ctx.baseUrl}/mcp`, method: "POST", body: "{}" },
+        { url: `${ctx.baseUrl}/mcp/${ctx.ws3}`, method: "POST", body: "{}" },
+        { url: `${ctx.baseUrl}/mcp/${ctx.ws1}/session1`, method: "POST", body: "{}" },
     ];
     for (const ep of forbiddenRoutes) {
         const res = await fetch(ep.url, {
@@ -487,6 +488,23 @@ test("{§credential-authority} {§workspace-files} {§operator-config-workspace-
         assert.equal(res.status, 403, ep.url);
         assert.match(res.headers.get("www-authenticate") ?? "", /error="insufficient_scope"/u);
     }
+    // Granted `files:read` workspace route `/mcp/<ws2>` admits the collaborator with `tools: []` (zero inference spend).
+    const mcpFilesListRes = await fetch(`${ctx.baseUrl}/mcp/${ctx.ws2}`, {
+        method: "POST",
+        headers: {
+            authorization: `Bearer ${collabToken}`,
+            "content-type": "application/json",
+            accept: "application/json, text/event-stream",
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+    });
+    assert.equal(mcpFilesListRes.status, 200);
+    const mcpFilesRaw = await mcpFilesListRes.text();
+    const mcpFilesLine = mcpFilesRaw.split("\n").find((l) => l.startsWith("data: "));
+    const mcpFilesPayload = JSON.parse(mcpFilesLine !== undefined ? mcpFilesLine.slice(6) : mcpFilesRaw) as {
+        result?: { tools?: unknown[] };
+    };
+    assert.deepEqual(mcpFilesPayload.result?.tools, []);
 
     // 6. /notifications SSE filters to granted workspaces and carries ephemeral `actor: "collab"` without leaking `sub`.
     const fileEvents: WorkspaceFileChangedNotification[] = [];

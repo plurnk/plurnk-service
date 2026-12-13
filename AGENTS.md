@@ -64,9 +64,8 @@ extensions included in the default installation. The terminal client is a separa
   shared types and schemas, runtime-neutral Problems, operation results, Notices,
   and text coordinates.
 - `plurnk-parser` owns `mcp` wire-tool lowering and statement parsing (`PlurnkParser` and `parsePath`).
-  Its importers are the service's execution path, `plurnk-acp` (`parseStatements`, for client-authored blocks),
-  `plurnk-mcp` (`lowerToolCall`, for inbound `/mcp` tool calls) and `plurnk-execs`
-  (`parseStatements`, for runtime invocation); no other package parses statements or lowers `mcp` calls.
+  Its importers are the service's execution path (`plurnk-core`), `plurnk-acp` (`parseStatements`, for client-authored blocks),
+  and `plurnk-execs` (`parseStatements`, for runtime invocation); no other package parses statements or lowers `mcp` calls.
 - `plurnk-auth` owns the optional OIDC / OAuth 2.1 resource-server module
   (`/.well-known/oauth-protected-resource`) for the daemon's credential authority.
 - `plurnk-acp` owns the external ACP v2 client protocol (`/acp`) and translates between

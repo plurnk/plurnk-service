@@ -1,27 +1,32 @@
-// {§mcp-http-server} — Dynamic `mcp:///plurnk.json` tool catalog cache and `McpServer` registration.
+// {§mcp-http-server} — Singular `/mcp` `send` tool schema, specialist discovery identity, and `McpServer` registration.
 
 import {
     fromJsonSchema,
+    type CallToolResult,
     type JsonSchemaType,
     type JsonSchemaValidator,
     type McpServer,
     type RegisteredTool,
+    type ServerContext,
     type jsonSchemaValidator,
 } from "@modelcontextprotocol/server";
-import { Validator, isRecord, type JsonSchema, type SessionCapabilityScope } from "@plurnk/plurnk-contracts";
+import {
+    SESSION_NAME,
+    Validator,
+    isRecord,
+    type JsonSchema,
+} from "@plurnk/plurnk-contracts";
 import type { ApplicationPort } from "@plurnk/plurnk-contracts/port";
-import { isPlurnkToolPermitted, type McpCallerClaims, type McpRouteTarget } from "./EventBus.ts";
+import type { McpCallerClaims, McpRouteTarget } from "./EventBus.ts";
 
-export interface CompiledCatalogToolEntry {
-    readonly name: string;
-    readonly description?: string;
-    readonly inputSchema: ReturnType<typeof fromJsonSchema>;
-    readonly readOnlyHint?: boolean;
-}
-
-interface CachedCatalogTools {
-    readonly rawContent: string;
-    readonly tools: readonly CompiledCatalogToolEntry[];
+export interface McpServerIdentity {
+    readonly serverInfo: {
+        readonly name: "plurnk";
+        readonly version: string;
+        readonly title: string;
+        readonly description?: string;
+    };
+    readonly instructions?: string;
 }
 
 export type ToolInvokeCallback = (args: {
@@ -29,15 +34,10 @@ export type ToolInvokeCallback = (args: {
     readonly fallbackClaims: McpCallerClaims;
     readonly toolName: string;
     readonly rawArgs: unknown;
-    readonly readOnlyHint?: boolean;
-    readonly signal?: AbortSignal;
-}) => Promise<{
-    readonly isError?: boolean;
-    readonly _meta?: Record<string, unknown>;
-    readonly content: Array<{ readonly type: "text"; readonly text: string }>;
-}>;
+    readonly extra: ServerContext;
+}) => Promise<CallToolResult>;
 
-const plurnkJsonSchemaValidator: jsonSchemaValidator = {
+export const plurnkJsonSchemaValidator: jsonSchemaValidator = {
     getValidator<T>(schema: JsonSchemaType): JsonSchemaValidator<T> {
         return (input: unknown) => {
             const result = Validator.validateJsonSchemaInstance(schema, input);
@@ -54,173 +54,292 @@ const plurnkJsonSchemaValidator: jsonSchemaValidator = {
     },
 };
 
-export class CatalogToolCache {
-    readonly #cache = new Map<string, CachedCatalogTools>();
+const readDefaultWorkspacePersonaName = async (
+    seam: ApplicationPort,
+    workspaceId: number,
+): Promise<string | null> => {
+    try {
+        const actions = seam.listModuleActions();
+        if (!actions.some((a) => a.name === "workspace.config.list")) {
+            return null;
+        }
+        const raw = await seam.invokeModuleAction(
+            "workspace.config.list",
+            { query: "PLURNK_PERSONA" },
+            { scope: "workspace", workspaceId },
+        );
+        if (!isRecord(raw) || !Array.isArray(raw.entries)) return null;
+        const entry = raw.entries.find(
+            (item): item is Record<string, unknown> =>
+                isRecord(item) && item.key === "PLURNK_PERSONA",
+        );
+        const val = typeof entry?.value === "string" ? entry.value.trim() : "";
+        return val.length > 0 ? val : null;
+    } catch {
+        return null;
+    }
+};
 
-    clear(): void {
-        this.#cache.clear();
+export const resolveMcpServerIdentity = async (
+    seam: ApplicationPort,
+    target: McpRouteTarget,
+    version: string,
+): Promise<McpServerIdentity> => {
+    if (target.workspaceId === null) {
+        const wsName = target.pendingWorkspaceName ?? target.workspaceName;
+        const title =
+            target.isPinnedSession && target.pinnedSessionName !== undefined
+                ? `Plurnk (${wsName}/${target.pinnedSessionName})`
+                : wsName !== "default"
+                  ? `Plurnk (${wsName})`
+                  : "Plurnk";
+        return {
+            serverInfo: { name: "plurnk", version, title },
+        };
     }
 
-    invalidate(workspaceId: number, sessionId: number | null): void {
-        if (sessionId !== null) {
-            this.#cache.delete(`${workspaceId}:${sessionId}`);
-            return;
-        }
-        const prefix = `${workspaceId}:`;
-        for (const key of [...this.#cache.keys()]) {
-            if (key.startsWith(prefix)) {
-                this.#cache.delete(key);
-            }
-        }
-    }
+    const [workspaces, personas] = await Promise.all([
+        seam.listWorkspaces({ archived: false }).catch(() => []),
+        typeof seam.listPersonas === "function"
+            ? seam.listPersonas({ workspaceId: target.workspaceId }).catch(() => [])
+            : Promise.resolve([]),
+    ]);
+    const ws = workspaces.find((item) => item.id === target.workspaceId);
+    const wsName = ws?.name ?? target.workspaceName;
 
-    async read(
-        seam: ApplicationPort,
-        workspaceId: number,
-        sessionId: number,
-        capabilityScope?: SessionCapabilityScope,
-    ): Promise<readonly CompiledCatalogToolEntry[]> {
-        const filterPermitted = (
-            tools: readonly CompiledCatalogToolEntry[],
-        ): readonly CompiledCatalogToolEntry[] =>
-            capabilityScope === undefined || capabilityScope === null || capabilityScope.includes("acp")
-                ? tools
-                : tools.filter((tool) => isPlurnkToolPermitted(tool.name, capabilityScope));
-        const cacheKey = `${workspaceId}:${sessionId}`;
-        const catalogRead = await seam.readEntry({
-            workspaceId,
-            sessionId,
-            target: "mcp:///plurnk.json",
-        });
-        const catalogChannel =
-            catalogRead.entry !== null
-                ? (catalogRead.entry.channels.body ?? Object.values(catalogRead.entry.channels)[0])
+    if (target.isPinnedSession) {
+        const pinnedSession =
+            target.sessionId !== null
+                ? await seam
+                      .readSession({
+                          workspaceId: target.workspaceId,
+                          identity: { id: target.sessionId },
+                      })
+                      .catch(() => null)
+                : target.pinnedSessionName !== undefined
+                  ? await seam
+                        .readSession({
+                            workspaceId: target.workspaceId,
+                            identity: { name: target.pinnedSessionName },
+                        })
+                        .catch(() => null)
+                  : null;
+        const sessionTitle =
+            typeof pinnedSession?.title === "string" && pinnedSession.title.trim().length > 0
+                ? pinnedSession.title.trim()
+                : null;
+        const sessionLabel =
+            pinnedSession?.name ?? target.pinnedSessionName ?? "session";
+        const personaName =
+            (typeof pinnedSession?.persona === "string" && pinnedSession.persona.trim().length > 0
+                ? pinnedSession.persona.trim()
+                : null) ?? (await readDefaultWorkspacePersonaName(seam, target.workspaceId));
+        const persona =
+            personaName !== null
+                ? personas.find((p) => p.name === personaName)
                 : undefined;
-        if (catalogChannel === undefined || catalogChannel.content.length === 0) {
-            this.#cache.delete(cacheKey);
-            return [];
-        }
-        const rawContent = catalogChannel.content;
-        const cached = this.#cache.get(cacheKey);
-        if (cached !== undefined && cached.rawContent === rawContent) {
-            this.#cache.delete(cacheKey);
-            this.#cache.set(cacheKey, cached);
-            return filterPermitted(cached.tools);
-        }
-        try {
-            const parsed: unknown = JSON.parse(rawContent);
-            if (!isRecord(parsed) || !Array.isArray(parsed.tools)) {
-                this.#cache.delete(cacheKey);
-                return [];
-            }
-            const out: CompiledCatalogToolEntry[] = [];
-            for (const item of parsed.tools) {
-                if (!isRecord(item) || typeof item.name !== "string" || item.name.length === 0) continue;
-                const description =
-                    typeof item.description === "string" && item.description.length > 0
-                        ? item.description
-                        : undefined;
-                const baseSchema: JsonSchema = isRecord(item.inputSchema)
-                    ? item.inputSchema
-                    : { type: "object", additionalProperties: true };
-                const schema: JsonSchema =
-                    item.name === "send" && isRecord(baseSchema.properties)
-                        ? {
-                              ...baseSchema,
-                              properties: {
-                                  ...baseSchema.properties,
-                                  actor: {
-                                      type: ["string", "object"],
-                                      additionalProperties: false,
-                                      properties: {
-                                          id: { type: "string" },
-                                          handle: { type: ["string", "null"] },
-                                          name: { type: ["string", "null"] },
-                                      },
-                                      description:
-                                          "Optional exterior actor ID/URI (`<id>`, `mcp://<id>`, `acp://<id>`) or `{ id, handle?, name? }` profile when addressing `session://<name>`.",
-                                  },
-                              },
-                          }
-                        : baseSchema;
-                const inputSchema = fromJsonSchema(schema as JsonSchemaType, plurnkJsonSchemaValidator);
-                const readOnlyHint =
-                    isRecord(item.annotations) && item.annotations.readOnlyHint === true ? true : undefined;
-                out.push({
-                    name: item.name,
-                    ...(description !== undefined ? { description } : {}),
-                    inputSchema,
-                    ...(readOnlyHint !== undefined ? { readOnlyHint } : {}),
-                });
-            }
-            const compiled: CachedCatalogTools = { rawContent, tools: out };
-            this.#cache.set(cacheKey, compiled);
-            if (this.#cache.size > 256) {
-                const oldest = this.#cache.keys().next().value;
-                if (oldest !== undefined) this.#cache.delete(oldest);
-            }
-            return filterPermitted(out);
-        } catch {
-            this.#cache.delete(cacheKey);
-            return [];
-        }
+        const personaDescription =
+            typeof persona?.description === "string" && persona.description.trim().length > 0
+                ? persona.description.trim()
+                : undefined;
+        const title = sessionTitle ?? `Plurnk (${wsName}/${sessionLabel})`;
+        const description =
+            personaDescription ??
+            (sessionTitle !== null ? `${sessionTitle} (${wsName}/${sessionLabel}).` : undefined);
+        return {
+            serverInfo: {
+                name: "plurnk",
+                version,
+                title,
+                ...(description !== undefined ? { description } : {}),
+            },
+            ...(description !== undefined ? { instructions: description } : {}),
+        };
     }
 
-    async syncServerTools(args: {
+    const personaName = await readDefaultWorkspacePersonaName(seam, target.workspaceId);
+    const persona =
+        personaName !== null
+            ? personas.find((p) => p.name === personaName)
+            : undefined;
+    const personaDescription =
+        typeof persona?.description === "string" && persona.description.trim().length > 0
+            ? persona.description.trim()
+            : undefined;
+    const projectLabel =
+        typeof ws?.projectLabel === "string" && ws.projectLabel.trim().length > 0
+            ? ws.projectLabel.trim()
+            : undefined;
+    const title = wsName !== "default" ? `Plurnk (${wsName})` : "Plurnk";
+    const description =
+        personaDescription ??
+        (projectLabel !== undefined ? `Plurnk workspace '${wsName}' (${projectLabel}).` : undefined);
+    return {
+        serverInfo: {
+            name: "plurnk",
+            version,
+            title,
+            ...(description !== undefined ? { description } : {}),
+        },
+        ...(description !== undefined ? { instructions: description } : {}),
+    };
+};
+
+export const buildSendToolSchema = (options: {
+    readonly isPinnedSession: boolean;
+    readonly allowDelegatedActor: boolean;
+}): JsonSchema => ({
+    type: "object",
+    additionalProperties: false,
+    required: ["text"],
+    properties: {
+        text: {
+            type: "string",
+            description: "Message text delivered to the Plurnk agent session.",
+        },
+        ...(!options.isPinnedSession
+            ? {
+                  session: {
+                      type: "string",
+                      pattern: SESSION_NAME.source,
+                      description:
+                          "Optional session name to create or continue. Omit to allocate an isolated session.",
+                  },
+              }
+            : {}),
+        attachments: {
+            type: "array",
+            description:
+                "Optional attachments: skill:// URIs, workspace:/// URIs, tracked workspace-relative paths, or inline { name, mimeType?, text | blob } items.",
+            items: {
+                anyOf: [
+                    { type: "string", minLength: 1 },
+                    {
+                        type: "object",
+                        additionalProperties: false,
+                        required: ["name"],
+                        properties: {
+                            name: { type: "string", minLength: 1 },
+                            mimeType: { type: "string", minLength: 1 },
+                            text: { type: "string" },
+                            blob: { type: "string" },
+                        },
+                    },
+                ],
+            },
+        },
+        reply: {
+            type: "boolean",
+            description:
+                "Wait for the session's reply (default true). Set false for asynchronous fire-and-forget delivery.",
+        },
+        ...(options.allowDelegatedActor
+            ? {
+                  actor: {
+                      anyOf: [
+                          { type: "string", minLength: 1 },
+                          {
+                              type: "object",
+                              additionalProperties: false,
+                              required: ["id"],
+                              properties: {
+                                  id: { type: "string", minLength: 1 },
+                                  handle: { type: ["string", "null"] },
+                                  name: { type: ["string", "null"] },
+                              },
+                          },
+                      ],
+                      description:
+                          "Delegated exterior actor ID/URI (<id>, mcp://<id>, acp://<id>) or { id, handle?, name? } profile.",
+                  },
+              }
+            : {}),
+    },
+});
+
+export class CatalogToolCache {
+    clear(): void {
+        // Stateless singular `send` schema requires no entry cache.
+    }
+
+    invalidate(_workspaceId: number, _sessionId: number | null): void {
+        // Stateless singular `send` schema requires no entry cache.
+    }
+
+    syncServerTools(args: {
         readonly seam: ApplicationPort;
         readonly server: McpServer;
-        readonly target: McpRouteTarget;
+        readonly getTarget: () => McpRouteTarget;
         readonly fallbackClaims: McpCallerClaims;
         readonly invokeTool: ToolInvokeCallback;
         readonly registry?: Map<string, RegisteredTool>;
     }): Promise<void> {
-        const { seam, server, target, fallbackClaims, invokeTool, registry } = args;
-        const effectiveScope = fallbackClaims.capabilityScope ?? target.capabilityScope;
-        const tools = await this.read(seam, target.workspaceId, target.sessionId, effectiveScope);
+        const { seam, server, getTarget, fallbackClaims, invokeTool, registry } = args;
+        const target = getTarget();
+        if (!target.hasSessionAccess) {
+            if (registry !== undefined) {
+                for (const [name, handle] of [...registry.entries()]) {
+                    handle.remove();
+                    registry.delete(name);
+                }
+            }
+            return Promise.resolve();
+        }
+
+        const allowDelegatedActor =
+            seam.credentials.face() !== null && fallbackClaims.canDelegateActor === true;
+        const schema = buildSendToolSchema({
+            isPinnedSession: target.isPinnedSession,
+            allowDelegatedActor,
+        });
+        const inputSchema = fromJsonSchema(schema as JsonSchemaType, plurnkJsonSchemaValidator);
+        const description = target.isPinnedSession
+            ? "Send a message to this Plurnk agent session and return its reply."
+            : "Send a message to a Plurnk agent session in this workspace and return its reply. Omit 'session' to allocate an isolated session, or pass the returned session name on follow-up calls to continue it.";
+
         if (registry !== undefined) {
-            const nextNames = new Set(tools.map((tool) => tool.name));
             for (const [name, handle] of [...registry.entries()]) {
-                if (!nextNames.has(name)) {
+                if (name !== "send") {
                     handle.remove();
                     registry.delete(name);
                 }
             }
         }
-        for (const tool of tools) {
-            const existing = registry?.get(tool.name);
-            if (existing !== undefined) {
-                existing.update({
-                    description: tool.description,
-                    paramsSchema: tool.inputSchema,
-                    callback: async (rawArgs: unknown, extra: { mcpReq: { signal?: AbortSignal } }) =>
-                        invokeTool({
-                            target,
-                            fallbackClaims,
-                            toolName: tool.name,
-                            rawArgs,
-                            readOnlyHint: tool.readOnlyHint,
-                            signal: extra.mcpReq.signal,
-                        }),
-                });
-                continue;
-            }
-            const registered = server.registerTool(
-                tool.name,
-                {
-                    ...(tool.description !== undefined ? { description: tool.description } : {}),
-                    inputSchema: tool.inputSchema,
-                },
-                async (rawArgs, extra) =>
+
+        const existing = registry?.get("send");
+        if (existing !== undefined) {
+            existing.update({
+                description,
+                paramsSchema: inputSchema,
+                callback: async (rawArgs: unknown, extra: ServerContext) =>
                     invokeTool({
-                        target,
+                        target: getTarget(),
                         fallbackClaims,
-                        toolName: tool.name,
+                        toolName: "send",
                         rawArgs,
-                        readOnlyHint: tool.readOnlyHint,
-                        signal: extra.mcpReq.signal,
+                        extra,
                     }),
-            );
-            registry?.set(tool.name, registered);
+            });
+            return Promise.resolve();
         }
+
+        const registered = server.registerTool(
+            "send",
+            {
+                title: "Send Message",
+                description,
+                inputSchema,
+            },
+            async (rawArgs, extra) =>
+                invokeTool({
+                    target: getTarget(),
+                    fallbackClaims,
+                    toolName: "send",
+                    rawArgs,
+                    extra,
+                }),
+        );
+        registry?.set("send", registered);
+        return Promise.resolve();
     }
 }
