@@ -25,6 +25,8 @@ import { buildMcpResourceUri } from "./resource-uri.ts";
 import { HeaderDeclarationError } from "./protocolHeaders.ts";
 import ContentProjection from "./ContentProjection.ts";
 import type { ToolPolicy } from "./config.ts";
+import type { McpCallerContext } from "./openWork.ts";
+import { runWithWagCaller } from "./wag.ts";
 import { toolRegistry as presentTools } from "./ToolPresentation.ts";
 import { instructionsLead, summaryLine } from "./Summary.ts";
 
@@ -228,7 +230,7 @@ export default class McpExecutor extends BaseExecutor {
     #read: ReadonlySet<string> = new Set();
     #registry: RuntimeToolRegistry | null = null;
     readonly #retainWorkspace: () => () => void;
-    readonly #resolveCallerMeta: ((workspaceId: number, sessionId: number) => Promise<Readonly<Record<string, unknown>> | undefined>) | undefined;
+    readonly #resolveCallerContext: ((workspaceId: number, sessionId: number) => Promise<McpCallerContext>) | undefined;
     #catalog: ServerCatalog | null = null;
 
     constructor(
@@ -236,13 +238,13 @@ export default class McpExecutor extends BaseExecutor {
         connection: ServerConnection,
         retainWorkspace: () => () => void,
         policy: Partial<ToolPolicy> = {},
-        resolveCallerMeta?: (workspaceId: number, sessionId: number) => Promise<Readonly<Record<string, unknown>> | undefined>,
+        resolveCallerContext?: (workspaceId: number, sessionId: number) => Promise<McpCallerContext>,
     ) {
         super(metadata);
         this.#connection = connection;
         this.#tools = policy.tools ?? null;
         this.#retainWorkspace = retainWorkspace;
-        this.#resolveCallerMeta = resolveCallerMeta;
+        this.#resolveCallerContext = resolveCallerContext;
     }
 
     forContext(workspaceId: number, sessionId: number): Executor {
@@ -451,17 +453,19 @@ export default class McpExecutor extends BaseExecutor {
             if (tool === undefined) {
                 throw new Error(`MCP tool '${target}' is absent from the prepared catalog.`);
             }
-            const meta = caller === undefined || this.#resolveCallerMeta === undefined
-                ? undefined
-                : await this.#resolveCallerMeta(caller.workspaceId, caller.sessionId);
-            const result = await this.#connection.callTool(
-                target,
-                args,
-                signal,
-                (progress) => emit(progressNotice(runtime, target, progress)),
-                interact,
-                tool,
-                meta,
+            const callerContext = caller === undefined || this.#resolveCallerContext === undefined
+                ? {}
+                : await this.#resolveCallerContext(caller.workspaceId, caller.sessionId);
+            const result = await runWithWagCaller(callerContext.workloadSubject, () =>
+                this.#connection.callTool(
+                    target,
+                    args,
+                    signal,
+                    (progress) => emit(progressNotice(runtime, target, progress)),
+                    interact,
+                    tool,
+                    callerContext.meta,
+                ),
             );
             write("json", JSON.stringify(result, null, 2), "application/json");
             setState("json", "closed");

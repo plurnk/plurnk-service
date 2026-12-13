@@ -15,7 +15,13 @@ import {
 } from "@plurnk/plurnk-contracts";
 import type { ApplicationPort } from "@plurnk/plurnk-contracts/port";
 import { PlurnkParser } from "@plurnk/plurnk-parser";
-import { logCoordinateOf, type McpCallerClaims, type McpRequestContext, type McpRouteTarget } from "./EventBus.ts";
+import {
+    isPlurnkToolPermitted,
+    logCoordinateOf,
+    type McpCallerClaims,
+    type McpRequestContext,
+    type McpRouteTarget,
+} from "./EventBus.ts";
 
 const MCP_OWNER_ACTOR = "mcp:///owner";
 
@@ -326,6 +332,19 @@ export const executeMcpToolCall = async (args: {
     const verifiedHandle = reqStore?.handle ?? fallbackClaims.handle;
     const verifiedName = reqStore?.name ?? fallbackClaims.name;
     const canDelegateActor = (reqStore?.canDelegateActor ?? fallbackClaims.canDelegateActor) === true;
+    const capabilityScope =
+        reqStore?.capabilityScope ?? fallbackClaims.capabilityScope ?? target.capabilityScope;
+    if (!isPlurnkToolPermitted(toolName, capabilityScope)) {
+        return {
+            isError: true,
+            content: [
+                {
+                    type: "text",
+                    text: `Tool '${toolName}' is outside this session's capability scope. (insufficient-scope)`,
+                },
+            ],
+        };
+    }
     const normalizedArgs = isRecord(rawArgs) ? rawArgs : {};
     const executors = seam.executorTags(workspaceId);
     const parsed = PlurnkParser.lowerToolCall("plurnk", toolName, normalizedArgs, { executors });
@@ -460,6 +479,7 @@ export const executeMcpToolCall = async (args: {
             workspaceId,
             actor: callerActor,
             ...(isModelSession ? { contextSessionId: sessionId } : {}),
+            ...(capabilityScope !== undefined && capabilityScope !== null ? { capabilityScope } : {}),
             statements: [statement],
             onLoop: (loop) => {
                 capturedLoop = loop;

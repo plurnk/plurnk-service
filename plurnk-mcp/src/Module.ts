@@ -120,7 +120,7 @@ export interface ModuleOptions {
 
 // {§module-seam-slices} — the slices this module uses.
 type SetupSeam = Pick<ModuleSetupSeam,
-    "workspacePaths" | "servicePaths" | "operatorEnvironment" | "readServiceEnvironment" | "readWorkspaceEnvironment" | "workspaceStateDirectory" | "serviceStateDirectory" | "registerModuleAction">
+    "workspacePaths" | "servicePaths" | "operatorEnvironment" | "readServiceEnvironment" | "readWorkspaceEnvironment" | "workspaceStateDirectory" | "serviceStateDirectory" | "registerModuleAction" | "workloadIdentity">
     & FunctionalitySeam<RuntimeRegistration, RuntimeSchemeFacet>;
 
 export default class Module implements DaemonModule<SetupSeam> {
@@ -160,6 +160,7 @@ export default class Module implements DaemonModule<SetupSeam> {
     readonly #residentLeases = new Map<number, () => void>();
     readonly #operatorDefinitions = new Map<number, ReadonlyMap<string, McpServerDefinition>>();
     readonly #openWork = new OpenWorkCoordinator();
+    #workloadIdentity: ModuleSetupSeam["workloadIdentity"];
     #startSeam: StartSeam | undefined;
     #clientRuntimePromise: Promise<typeof ClientRuntimeModule> | null = null;
     #handle: FunctionalityFamilyHandle | undefined;
@@ -220,6 +221,7 @@ export default class Module implements DaemonModule<SetupSeam> {
     }
 
     async setup(seam: SetupSeam): Promise<void> {
+        this.#workloadIdentity = seam.workloadIdentity;
         this.#serviceEnvironment = seam.readServiceEnvironment === undefined ? undefined : () => seam.readServiceEnvironment!();
         this.#workspaceEnvironment = (workspaceId) => seam.readWorkspaceEnvironment(workspaceId);
         this.#operatorEnvironment = (source) => seam.operatorEnvironment(source);
@@ -750,6 +752,18 @@ export default class Module implements DaemonModule<SetupSeam> {
                 stateDir,
             };
             const grant = oauthRedirectUrl === undefined ? await this.#grantCoord.grantFor(workspaceId, binding) : undefined;
+            const runtimeSession =
+                workspaceId > 0 && this.#startSeam !== undefined
+                    ? await this.#startSeam.readSession({ workspaceId, identity: { name: "_plurnk" } }).catch(() => null)
+                    : null;
+            const defaultWorkloadSubject =
+                runtimeSession !== null &&
+                typeof runtimeSession.workloadSubject === "string" &&
+                runtimeSession.workloadSubject.length > 0
+                    ? runtimeSession.workloadSubject
+                    : workspaceId > 0
+                      ? `agent/workspace-${workspaceId}`
+                      : "agent/service";
             signal?.throwIfAborted();
             this.#assertOpen();
             const launchEnv = withSyntheticEnv(effectiveLaunchBaseEnv, syntheticContext);
@@ -763,6 +777,8 @@ export default class Module implements DaemonModule<SetupSeam> {
                 ...(enforceHttpsOnly ? { httpsOnly: true } : {}),
                 ...(allowedHosts === null ? {} : { allowedHosts }),
                 ...(definition.type === "stdio" ? { watchdog: this.#watchdogFor(workspaceId, rt) } : {}),
+                workloadIdentity: () => this.#workloadIdentity?.face() ?? null,
+                defaultWorkloadSubject,
                 resident: serverBinding.resident,
                 sample: (params, reqSignal) => this.#openWork.sample({
                     server: alias,
@@ -796,14 +812,14 @@ export default class Module implements DaemonModule<SetupSeam> {
                 },
             });
             this.#connections.add(candidate);
-            const callerMeta = (wsId: number, sessId: number) =>
-                this.#openWork.resolveCallerMeta(wsId, sessId, workspaceName);
+            const callerContext = (wsId: number, sessId: number) =>
+                this.#openWork.resolveCallerContext(wsId, sessId, workspaceName);
             const executor = new rt.McpExecutor(
                 { runtime: alias, glyph: "🔌" },
                 candidate,
                 () => this.#retain(workspaceId),
                 { tools: settings.tools },
-                callerMeta,
+                callerContext,
             );
             const availability = await executor.requireAvailable(signal);
             signal?.throwIfAborted();
@@ -821,7 +837,7 @@ export default class Module implements DaemonModule<SetupSeam> {
                 alias,
                 candidate,
                 executor.catalog,
-                callerMeta,
+                callerContext,
                 serverBinding.resident,
                 this.#resourceSchemes.get(candidate),
                 passiveStreams,
