@@ -1,3 +1,4 @@
+import { Knob } from "@plurnk/plurnk-meta";
 import { PlurnkParser } from "@plurnk/plurnk-parser";
 import { isExecution, isRecord, type JsonSchema } from "@plurnk/plurnk-contracts";
 import {
@@ -21,6 +22,7 @@ interface ToolSource {
     readonly registry: RuntimeToolRegistry | null;
     // {§tools-resource-materialization} — relative to the Session's generated root.
     readonly resourcesPath?: string;
+    readonly compactToolsIndex?: boolean;
 }
 
 const inlineCode = (value: string): string => {
@@ -413,16 +415,29 @@ export default class ToolResources {
             : tools.length === 1
                 ? summaryWitness(source.runtime, tools[0].invocation, tools[0].target, source.summary.description)
                 : multiToolSummary(tools.map(({ target }) => target), source.summary.description);
-        const toolInvocations = tools.map((tool) => ToolInputSchema.expression(
-            source.runtime,
-            tool.invocation,
-            {
-                exactTarget: tool.target,
-                aside: tool.summary,
-                includeSchemaNote: tool.invocation.inputSchema !== undefined,
-                body: invocationInput(tool.invocation) ?? null,
-            },
-        ));
+        const compactToolsIndex = source.compactToolsIndex ?? (source.runtime === "plurnk");
+        const paramChars = compactToolsIndex ? 0 : Knob.integer("PLURNK_SERVICE_TOOL_PARAM_CHARS", 0);
+        const toolInvocations = tools.map((tool) => {
+            const hasSchema = tool.invocation.inputSchema !== undefined;
+            const normalizedDetails = ToolInputSchema.asideText(tool.details ?? "");
+            const normalizedSummary = ToolInputSchema.asideText(tool.summary);
+            const hasExtraDetails = normalizedDetails.length > 0 && normalizedDetails !== normalizedSummary;
+            const showSchemaPath = !compactToolsIndex
+                && hasSchema
+                && (hasExtraDetails || ToolInputSchema.hasElidedDetail(tool.invocation.inputSchema, paramChars));
+            return ToolInputSchema.expression(
+                source.runtime,
+                tool.invocation,
+                {
+                    exactTarget: tool.target,
+                    aside: tool.summary,
+                    ...(showSchemaPath ? { schemaPath: `${scheme}://${schemaPath(tool.target)}` } : {}),
+                    includeSchemaNote: hasSchema,
+                    propertyDescriptionChars: paramChars,
+                    body: invocationInput(tool.invocation) ?? null,
+                },
+            );
+        });
         // A target's details nest as `## <target>`; their own headings demote
         // one level so the target heading stays the section boundary.
         const demote = (value: string): string => {
