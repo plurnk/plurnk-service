@@ -256,7 +256,7 @@ test("{§exec-stream} a failed execution with output on both channels is one fai
 test("{§executor-results} {§exec-stream} a nonzero exit reaches the model as the command's answer on its terminal READs", async (approvalContext) => {
     serverProposals(approvalContext, "accept");
     const mock = new Mock({ contextWindow: 100000, responses: [
-        makeMockResponse("await plurnk.sh({\"command\":\"printf 'partial output\\\\n'; printf 'compile diagnostic\\\\n' >&2; exit 3\"});\n\nawait plurnk.wait({\"text\":\"waiting\"});", 10),
+        makeMockResponse("await plurnk.note({\"text\":\"Running failing command to inspect stderr and exit code.\"});\n\nawait plurnk.sh({\"command\":\"printf 'partial output\\\\n'; printf 'compile diagnostic\\\\n' >&2; exit 3\"});\n\nawait plurnk.wait({\"text\":\"waiting\"});", 10),
         makeMockResponse("await plurnk.done({\"text\":\"failure observed\"});", 10),
     ] });
 

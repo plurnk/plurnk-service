@@ -97,8 +97,8 @@ test("{§log-history-projection} {§emission-history} {§tokenomics}: 100 succes
             contextWindow: 50_000,
             responses: [
                 rawTurn(notes),
-                rawTurn(kills),
-                rawTurn("await plurnk.kill({\"path\":\"log:///1/[2-3]/*\"});"),
+                rawTurn(`${kills}\n\nawait plurnk.note({"text":"retired 100 temporary notes"});`),
+                rawTurn("await plurnk.kill({\"path\":\"log:///1/[2-3]/*\"});\n\nawait plurnk.note({\"text\":\"collapsed prior turns\"});"),
                 rawTurn("await plurnk.done({\"text\":\"collapsed to one\"});"),
             ],
         });
@@ -132,9 +132,10 @@ test("{§log-history-projection} {§emission-history} {§tokenomics}: 100 succes
             })),
             [
                 { logPath: "log:///1/4/1/emission", retired: undefined, targets: undefined },
-                { logPath: "log:///1/4/2/kill", retired: 103, targets: undefined },
+                { logPath: "log:///1/4/2/kill", retired: 104, targets: undefined },
+                { logPath: "log:///1/4/3/note", retired: undefined, targets: undefined },
             ],
-            "100 prior kills + 2 emission announcements + inbound send collapsed into one single active count-only kill receipt",
+            "100 prior kills + turn-3 note + 2 emission announcements + inbound send collapsed into one single active count-only kill receipt",
         );
         const gauge4 = JSON.parse(packetSection(p4, "budget")) as { tokens: number; percent?: number; largest?: Array<{ path: string }> };
         assert.ok(gauge4.tokens > 0 && gauge4.tokens < p3Weight.tokens / 10, `100 kills collapsed O(N)->O(1): ${p3Weight.tokens} -> ${gauge4.tokens}`);
@@ -145,7 +146,7 @@ test("{§log-history-projection} {§emission-history} {§tokenomics}: 100 succes
         assert.equal(notices4[0]?.kind, "log_curated");
         assert.equal(
             notices4[0]?.message,
-            "200 kill (log:///1/[2-3]/*): Retired 103 log entries, including open message message://alice/00.",
+            "200 kill (log:///1/[2-3]/*): Retired 104 log entries, including open message message://alice/00.",
             "retiring unanswered message://alice/00 surfaces a one-turn warn notice without omitted-turn prefix",
         );
         assert.equal(
@@ -658,7 +659,7 @@ test("{§log-history-projection} {§exec-stream} {§operation-results}: stateles
         contextWindow: 100_000,
         responses: [
             rawTurn('plurnk.env({"alias":"FOO_VERSION","unexpected":true})\n\nplurnk.wait({})'),
-            rawTurn('plurnk.env({})\n\nplurnk.wait({})'),
+            rawTurn('plurnk.note({"text":"Corrected env arguments to list entries."})\n\nplurnk.env({})\n\nplurnk.wait({})'),
             rawTurn('plurnk.done({"text":"inspected env"})'),
         ],
     });

@@ -26,7 +26,8 @@ const parseFilesItems = (raw: string | undefined): number | null => {
 // {§session-initialization-entry} — the closing plan NOTE after the initialization surveys.
 const INITIALIZATION_CLOSING_NOTE: NoteStatement = {
     op: "note", aside: "plan", target: null, lineMarker: null,
-    body: "Resolve all Open Work.", position: UNKNOWN_POSITION,
+    body: "Surveyed workspace capabilities, reference docs, and root entries; next turn, inspect Open Work, distill findings and plans into notes alongside tool calls, and resolve every open obligation.",
+    position: UNKNOWN_POSITION,
 };
 
 export default class InitializationTurn {

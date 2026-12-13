@@ -44,7 +44,7 @@ const CORE_OPERATION_SPECS: readonly CoreOperationToolSpec[] = [
     {
         op: "note",
         target: "note",
-        summary: "Record conclusions, findings, and plans in working memory.",
+        summary: "Distill and persist conclusions, findings, and plans across turns (prior turn reasoning is not replayed).",
         inputSchema: {
             type: "object",
             additionalProperties: false,
@@ -53,10 +53,10 @@ const CORE_OPERATION_SPECS: readonly CoreOperationToolSpec[] = [
                 text: { type: "string", description: "Conclusion, finding, or plan to persist across turns." },
             },
             examples: [
-                { text: "example.ts line 42 returns null on an empty input." },
+                { text: "Finding: parseConfig (src/config.ts:42) returns null on empty input instead of throwing. Plan: inspect call sites in src/index.ts next." },
             ],
         },
-        details: "Each note records an immutable `note://<session>/<loop>/<turn>/<item>` source and an active `log:///<loop>/<turn>/<item>/note` row; `kill` on `log:///<loop>/<turn>/<item>` curates the active log row.",
+        details: "Prior turn reasoning traces are omitted from subsequent packets; only `note` entries persist your reasoning conclusions, findings, and plans across turns. Each note records an immutable `note://<session>/<loop>/<turn>/<item>` source and an active `log:///<loop>/<turn>/<item>/note` row; `kill` on `log:///<loop>/<turn>/<item>` curates the active log row.",
     },
     {
         op: "find",

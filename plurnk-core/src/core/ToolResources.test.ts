@@ -560,7 +560,7 @@ test("{§functionality-model-projection} {§tools-resource-materialization} rend
     assert.ok(indexDoc);
     assert.match(
         indexDoc.content,
-        /^`note` `\{"text": ""\}` — Record conclusions, findings, and plans in working memory\.$/m,
+        /^`note` `\{"text": ""\}` — Distill and persist conclusions, findings, and plans across turns \(prior turn reasoning is not replayed\)\.$/m,
     );
     assert.match(
         indexDoc.content,
