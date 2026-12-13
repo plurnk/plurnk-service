@@ -147,3 +147,58 @@ test("{§executor-discovery} targetSegment encodes reserved URI characters and r
         Validator.schemaByRef("https://schemas.plurnk.xyz/v0/McpOAuth.json"),
     ]);
 });
+
+test("{§executor-discovery} projects numeric bounds, scalar defaults, valid preview bounds, safe-integer sentinel elision, and string-default elision (#1731)", () => {
+    const zeroBasedPaged: JsonSchema = {
+        type: "object",
+        required: ["access_token"],
+        properties: {
+            query: { type: "string", default: "" },
+            page_index: { type: "integer", minimum: 0, default: 0 },
+            page_limit: { type: "integer", minimum: 1, maximum: 20, default: 5 },
+            sort_by: { anyOf: [{ type: "string" }, { type: "null" }], default: null },
+            access_token: { type: "string" },
+        },
+    };
+    assert.equal(ToolInputSchema.preview(zeroBasedPaged), '{"access_token": ""}');
+    assert.equal(
+        ToolInputSchema.asideNote(zeroBasedPaged),
+        '(query?: string = "", page_index?: integer[>=0] = 0, page_limit?: integer[1..20] = 5, sort_by?: string|null = null)',
+    );
+
+    const oneBasedAndBoundsMatrix: JsonSchema = {
+        type: "object",
+        required: ["page", "ratio", "negative_rank"],
+        properties: {
+            page: { type: "integer", minimum: 1 },
+            ratio: { type: "number", exclusiveMinimum: 0, maximum: 1 },
+            negative_rank: { type: "integer", maximum: -1 },
+            per_page: { type: "integer", minimum: 1, maximum: 100, default: 30 },
+            offset: { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
+            unbounded_safe: { type: "integer", minimum: Number.MIN_SAFE_INTEGER, maximum: Number.MAX_SAFE_INTEGER },
+            upper_inclusive: { type: "number", maximum: 50 },
+            upper_exclusive: { type: "integer", exclusiveMaximum: 10 },
+            half_open_right: { type: "number", minimum: 0, exclusiveMaximum: 1 },
+            open_both: { type: "number", exclusiveMinimum: 0, exclusiveMaximum: 1 },
+            draft04_exclusive: { type: "number", minimum: 0, exclusiveMinimum: true },
+            order: { $ref: "#/$defs/order", default: "asc" },
+            include_archived: { type: "boolean", default: false },
+            long_prompt: { type: "string", default: "a".repeat(33) },
+            multiline_note: { type: "string", default: "line1\nline2" },
+            nested: {
+                type: "object",
+                properties: {
+                    limit: { type: "integer", minimum: 1, maximum: 25, default: 10 },
+                },
+            },
+        },
+        $defs: {
+            order: { type: "string", enum: ["asc", "desc"] },
+        },
+    };
+    assert.equal(ToolInputSchema.preview(oneBasedAndBoundsMatrix), '{"page": 1, "ratio": 0.5, "negative_rank": -1}');
+    assert.equal(
+        ToolInputSchema.asideNote(oneBasedAndBoundsMatrix),
+        '(page: integer[>=1], ratio: number[>0..1], negative_rank: integer[<=-1]; per_page?: integer[1..100] = 30, offset?: integer[>=0], unbounded_safe?: integer, upper_inclusive?: number[<=50], upper_exclusive?: integer[<10], half_open_right?: number[0..<1], open_both?: number[>0..<1], draft04_exclusive?: number[>0], order?: "asc"|"desc" = "asc", include_archived?: boolean = false, long_prompt?: string, multiline_note?: string, nested?: {limit?: integer[1..25] = 10})',
+    );
+});

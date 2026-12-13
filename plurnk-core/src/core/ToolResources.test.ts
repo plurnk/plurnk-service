@@ -357,7 +357,7 @@ test("{§executor-discovery} catalogs required top-level fields in the skeleton,
     assert.equal(family?.pathname, "/gitea.md");
     assert.equal(detail?.scheme, "mcp");
     assert.equal(detail?.pathname, "/gitea/issue%2Fread.json");
-    assert.match(family.content, /^`issue\/read` `\{"repo_id": 0, "filter": \{\}, "labels": \[\], "mode": "open", "selector": null\}` — List issues\. \(filter: \{state\?: "open"\|"closed"\}, mode: "open"\|"all"; page\?: integer\)$/m);
+    assert.match(family.content, /^`issue\/read` `\{"repo_id": 1, "filter": \{\}, "labels": \[\], "mode": "open", "selector": null\}` — List issues\. \(repo_id: integer\[>=1\], filter: \{state\?: "open"\|"closed"\}, mode: "open"\|"all"; page\?: integer = 1\)$/m);
     assert.doesNotMatch(family.content, /Schema:/);
     assert.doesNotMatch(family.content, /oneOf|Selection|minItems/);
     const parsed = JSON.parse(detail.content) as Record<string, unknown>;
@@ -457,7 +457,7 @@ test("{§executor-discovery} general schema-backed runtimes also expose an on-de
     assert.equal(detail.scheme, "plurnk");
     assert.equal(detail.pathname, "/query/input.json");
     assert.ok(family.content.includes(`Schema: plurnk://${detail.pathname}`));
-    assert.ok(family.content.includes('{"repo_id": 0, "filter": {}, "labels": [], "mode": "open", "selector": null}'));
+    assert.ok(family.content.includes('{"repo_id": 1, "filter": {}, "labels": [], "mode": "open", "selector": null}'));
     assert.deepEqual((JSON.parse(detail.content) as Record<string, unknown>).properties, schema.properties);
 });
 

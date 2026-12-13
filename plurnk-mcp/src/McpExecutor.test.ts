@@ -226,6 +226,45 @@ test("{§executor-results} a tool result exactly as long as the page it asked fo
     assert.deepEqual(await run('{"per_page": 2, "shape": "text"}'), { status: 200, page: { size: 2, returned: 2 } }, "a JSON array in a text part counts the same");
     assert.deepEqual(await run('{"per_page": 5}'), { status: 200 }, "a shorter result is not a full page");
     assert.deepEqual(await run('{"shape": "object"}'), { status: 200 }, "a non-array result has no page");
+
+    for (const argName of ["page_size", "pageSize", "page_limit", "pageLimit", "max_results", "maxResults", "limit"]) {
+        const variantConnection = {
+            async catalog() {
+                return {
+                    protocolVersion: "2026-07-28",
+                    server: { name: "pager-variants", version: "1" },
+                    capabilities: {},
+                    tools: [{ name: "list", inputSchema: { type: "object", properties: { [argName]: { type: "integer", minimum: 1, maximum: 20, default: 5 } } } }],
+                    resources: [],
+                    resourceTemplates: [],
+                    prompts: [],
+                    unsupportedLists: [],
+                };
+            },
+            async callTool(_name: string, args: Record<string, unknown>) {
+                const requested = typeof args[argName] === "number" ? args[argName] : 5;
+                const items = Array.from({ length: Math.min(requested, 5) }, (_, index) => ({ id: index + 1 }));
+                return { content: [{ type: "text", text: JSON.stringify(items) }] };
+            },
+        } as unknown as ServerConnection;
+        const variantExec = new McpExecutor({ runtime: "pager", glyph: "🔌" }, variantConnection, retainWorkspace, { tools: ["list"] });
+        await variantExec.requireAvailable();
+        assert.deepEqual(
+            await variantExec.run(harness({ runtime: "pager", target: "list", body: "{}" }).args),
+            { status: 200, page: { size: 5, returned: 5 } },
+            `default ${argName} marks full page`,
+        );
+        assert.deepEqual(
+            await variantExec.run(harness({ runtime: "pager", target: "list", body: JSON.stringify({ [argName]: 4 }) }).args),
+            { status: 200, page: { size: 4, returned: 4 } },
+            `explicit ${argName} marks full page`,
+        );
+        assert.deepEqual(
+            await variantExec.run(harness({ runtime: "pager", target: "list", body: JSON.stringify({ [argName]: 20 }) }).args),
+            { status: 200 },
+            `partial ${argName} carries no page receipt`,
+        );
+    }
 });
 
 test("{§mcp-host-composition} a tool Problem names its runtime and tool and bounds the remote diagnostic", async () => {
