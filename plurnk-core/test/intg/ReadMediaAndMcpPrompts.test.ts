@@ -959,7 +959,11 @@ ${step("note")}`),
             assert.match(texts[1], /"role": "assistant"/u, "the supplied role remains visible as prompt data");
             // {§emission-history}: only admitted operations have assistant authorship.
             const initProgram = chatMessageText(provider.received[0][2]);
-            assert.match(initProgram, /"tool":"note","aside":"plan","arguments":\{"text":"Resolve all Open Work\."\}/u, "turn 1/1 replays the initialization survey as an assistant emission");
+            assert.match(
+                initProgram,
+                /"tool":"note","aside":"plan","arguments":\{"text":"Surveyed workspace capabilities, reference docs, and root entries; next turn, inspect Open Work, distill findings and plans into notes alongside tool calls, and resolve every open obligation\."\}/u,
+                "turn 1/1 replays the initialization survey as an assistant emission",
+            );
             const noted = (turnSeq: number, ordinal: number) => JSON.stringify({
                 id: `call_1_${turnSeq}_${ordinal}`,
                 name: "mcp",

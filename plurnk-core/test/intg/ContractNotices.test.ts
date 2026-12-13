@@ -220,7 +220,7 @@ test("{§slicer-text-algebra}: a zero-start READ delivers its body silently with
         const scopedRead = readStmt(urlPath("workspace", "/zero-start"));
         scopedRead.lineMarker = { marks: [0, 120] };
         const provider = new Mock({ contextWindow: 100000, responses: [
-            { assistant: { content: "", ops: [scopedRead], reasoning: null } },
+            { assistant: { content: "", ops: [scopedRead, noteStmt("read")], reasoning: null } },
             { assistant: { content: "", ops: [completeStmt("done")], reasoning: null } },
         ] });
         const first = await engine.runTurn({ provider, workspaceId, sessionId, loopId, messages: [] });

@@ -25,10 +25,16 @@ const journeys = Object.freeze({
         marker: "Exercise installed file publication and persistence.",
         programs: [{
             reasoning: "Create the project file.",
-            calls: [plurnkCall("edit", { path: "integrity.txt", text: "before" })],
+            calls: [
+                plurnkCall("note", { text: "Creating integrity.txt with initial text; next turn will replace it." }, "plan"),
+                plurnkCall("edit", { path: "integrity.txt", text: "before" }),
+            ],
         }, {
             reasoning: "Replace the observed file through its normal proposal path.",
-            calls: [plurnkCall("edit", { path: "integrity.txt", range: "1,-1", text: "after" })],
+            calls: [
+                plurnkCall("note", { text: "integrity.txt landed with 'before'; replacing range 1,-1 with 'after' and concluding next turn." }, "plan"),
+                plurnkCall("edit", { path: "integrity.txt", range: "1,-1", text: "after" }),
+            ],
         }, {
             reasoning: "The file operations have settled.",
             calls: [plurnkCall("done", { text: "The installed file journey is complete." })],

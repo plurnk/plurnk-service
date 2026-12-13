@@ -166,7 +166,7 @@ const windowOverflowFailure = (overflow: WindowOverflow): SchemeResult => Result
 // {§tokenomics} — over budget emits one packet-scoped notice (`budget_exceeded`); the gauge is the one home for the numbers.
 const OVER_BUDGET_DETAIL = "Context exceeds budget; new `read` and `find` bodies fail `413` until `log:///` items are retired or moved.";
 const OVER_BUDGET_DIRECTIVE = 'mcp({ server: "plurnk", tool: "kill", aside: "...", arguments: { path: "log:///..." } })';
-// {§operation-results} — said once, in the next packet, of a continuing turn that executed only non-`plurnk.*` calls.
+// {§operation-results} — said once, in the next packet, of a continuing turn that omitted `note`.
 const CONTINUED_WITHOUT_NOTE = "The turn continued without a `note`.";
 
 const INVALID_EMISSION_RECOVERY_MESSAGE = "Response rejected before dispatch; no operations were performed.";
@@ -1281,18 +1281,15 @@ export default class TurnRunner {
             onDispatch,
             onSettled,
         });
-        // {§operation-results} — a continuing turn that executes only non-`plurnk.*` external MCP expressions
-        // without any `plurnk.*` call is told so in the next packet — skipped on parked (`202`) turns,
+        // {§operation-results} — a continuing turn that executes work without a `note` is told so in the
+        // next packet — skipped on parked (`202`) or pure `wait`/`plurnk.question` suspension turns,
         // resolved Open Messages, or when another diagnostic/gate owns the turn.
         const ops = split.packetAssistant.ops;
         const cut = outputCut(emission, servedProvider);
-        const executors = this.#executors();
-        const isPlurnkCall = (statement: PlurnkStatement): boolean => {
-            if ("op" in statement && statement.op !== undefined) return true;
-            if (statement.runtime === "plurnk" || statement.target === null) return true;
-            if (statement.runtime === "sh" || statement.runtime === "js" || statement.runtime === "python3") return true;
-            return executors?.toolRegistry(statement.runtime, workspaceId) === null;
-        };
+        const hasNote = ops.some((statement) => "op" in statement && statement.op === "note");
+        const isQuestionOrWait = (statement: PlurnkStatement): boolean =>
+            ("op" in statement && statement.op === "wait")
+            || (!("op" in statement && statement.op !== undefined) && statement.runtime === "plurnk" && statement.target?.raw === "question");
         const unresolvedCount = ((await this.#db.message_unanswered_count.get<{ count: number }>({ loop_id: loopId }))?.count ?? 0);
         const onlyNotes = ops.length > 0 && ops.every((statement) => "op" in statement && statement.op === "note");
         if (executed.status === 102 && onlyNotes
@@ -1310,11 +1307,12 @@ export default class TurnRunner {
             });
         }
         if (executed.status === 102 && ops.length > 0
+            && !hasNote
+            && !ops.every(isQuestionOrWait)
             && cut === null
             && this.#packets.curationOverflow(request.packet) === null
             && split.recoverableParseErrors.length === 0
             && !executed.outcomes.some(({ status }) => status >= 400)
-            && !ops.some(isPlurnkCall)
             && unresolvedCount > 0
             && (await request.fit.remaining()) !== 0) {
             this.#notices.push(workspaceId, sessionId, loopId, {

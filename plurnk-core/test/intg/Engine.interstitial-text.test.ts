@@ -625,7 +625,7 @@ const NOTICE = `[${JSON.stringify({
     level: "warn",
     kind: "continued_without_note",
     source: "engine:turn",
-    directive: "Record conclusions, findings, and plans with `note` alongside tool calls.",
+    directive: "YOU MUST distill and persist EVERY new conclusion, finding, and plan into notes in parallel tool calls every turn. All prior turn reasoning conclusions, findings, and plans that aren't persistently recorded in notes will be lost.",
     message: "The turn continued without a `note`.",
 })}]`;
 
@@ -730,7 +730,7 @@ for (const parked of [false, true]) for (const location of ["absent", "content",
                     ? "a parked turn takes no continued_without_note warning before its awaited work settles"
                     : contentNote
                         ? "a NOTE in the program carries the turn forward"
-                        : "the turn after a continuing non-plurnk external tool turn with no plurnk.* call is told so, once");
+                        : "the turn after a continuing work turn with no note is told so, once");
             const sources = await db.test_turn_sources.all<{ turn_id: number; kind: string; content: string }>({ session_id: sessionId });
             assert.deepEqual(sources.filter(({ turn_id, kind }) => turn_id === first.turnId && kind === "note").map(({ content }) => content),
                 expectedNotes, "only content-authored memory persists; reasoning expressions stay inert");
@@ -742,29 +742,14 @@ for (const parked of [false, true]) for (const location of ["absent", "content",
     });
 }
 
-test("{§operation-results} {§op-shapes}: continuing non-plurnk external tool turns emit continued_without_note while plurnk.* turns stay silent", async (t) => {
+test("{§operation-results} {§op-shapes}: every continuing non-wait/question turn without a note emits continued_without_note while parallel notes and pure wait turns stay silent", async (t) => {
     serverProposals(t, "accept");
     const db = await openMigrated();
     try {
-        // 1. Continuing turn with only non-plurnk.* external MCP expressions emits continued_without_note
-        {
-            const workspaceId = await insertWorkspace(db, `external-op-${crypto.randomUUID()}`);
-            const sessionId = await insertSession(db, workspaceId, null, "alice");
-            const loopId = await insertLoop(db, sessionId, 1, "Query CRM and report.");
-            const { engine, schemes } = await makeCrmEngine(db);
-            const provider = new Mock({ contextWindow: 100_000, responses: [
-                mcpMockTurn('crm.crm_query({"soql":"SELECT Id FROM Case"})'),
-                mcpMockTurn('plurnk.done({"text":"Done."})'),
-            ] });
-            const first = await engine.runTurn({ workspaceId, sessionId, loopId, provider, messages: [] });
-            assert.equal(first.status, 102);
-            const final = await engine.runTurn({ workspaceId, sessionId, loopId, provider, messages: [] });
-            assert.equal(final.status, 200);
-            assert.equal(await noticesOf(db, final.turnId), NOTICE, "external-only continuing turn emits continued_without_note");
-            await quiesceExecs(schemes);
-        }
-        // 2. Every plurnk.* call on 102 stays silent without continued_without_note
+        // 1. Every continuing external or plurnk.* work turn on 102 without a note emits continued_without_note,
+        // and stays silent when paired with a parallel note.
         for (const [label, op] of [
+            ["external", 'crm.crm_query({"soql":"SELECT Id FROM Case"})'],
             ["find", 'plurnk.find({"path":"workspace:///*"})'],
             ["read", 'plurnk.read({"path":"workspace:///seed.txt"})'],
             ["edit", 'plurnk.edit({"path":"workspace:///edited.txt","text":"v1"})'],
@@ -774,20 +759,48 @@ test("{§operation-results} {§op-shapes}: continuing non-plurnk external tool t
             ["send", 'plurnk.send({"text":"progress update"})'],
             ["kill", 'crm.crm_query({"soql":"SELECT Id FROM Case"})\nplurnk.kill({"path":"workspace:///seed.txt"})'],
         ] as const) {
-            const workspaceId = await insertWorkspace(db, `plurnk-op-${label}-${crypto.randomUUID()}`);
-            await seedEntryWithChannel(db, { workspaceId, pathname: "/seed.txt", content: "seed" });
+            for (const withNote of [false, true] as const) {
+                const workspaceId = await insertWorkspace(db, `op-${label}-${withNote}-${crypto.randomUUID()}`);
+                await seedEntryWithChannel(db, { workspaceId, pathname: "/seed.txt", content: "seed" });
+                const sessionId = await insertSession(db, workspaceId, null, "alice");
+                const loopId = await insertLoop(db, sessionId, 1, "Inspect and report.");
+                const { engine, schemes } = await makeCrmEngine(db);
+                const turnEmission = withNote
+                    ? `plurnk.note({"text":"Distilled finding and next step."})\n${op}`
+                    : op;
+                const provider = new Mock({ contextWindow: 100_000, responses: [
+                    mcpMockTurn(turnEmission),
+                    mcpMockTurn('plurnk.done({"text":"Done."})'),
+                ] });
+                const first = await engine.runTurn({ workspaceId, sessionId, loopId, provider, messages: [] });
+                assert.equal(first.status, 102, `${label} (withNote=${withNote})`);
+                const final = await engine.runTurn({ workspaceId, sessionId, loopId, provider, messages: [] });
+                assert.equal(final.status, 200, `${label} (withNote=${withNote})`);
+                assert.equal(
+                    await noticesOf(db, final.turnId),
+                    withNote ? "" : NOTICE,
+                    withNote
+                        ? `${label} turn with parallel note stays silent`
+                        : `${label} turn without note emits continued_without_note`,
+                );
+                await quiesceExecs(schemes);
+            }
+        }
+        // 2. Pure wait turn returning 102 skips continued_without_note
+        {
+            const workspaceId = await insertWorkspace(db, `pure-wait-102-${crypto.randomUUID()}`);
             const sessionId = await insertSession(db, workspaceId, null, "alice");
-            const loopId = await insertLoop(db, sessionId, 1, "Inspect and report.");
+            const loopId = await insertLoop(db, sessionId, 1, "Wait and report.");
             const { engine, schemes } = await makeCrmEngine(db);
             const provider = new Mock({ contextWindow: 100_000, responses: [
-                mcpMockTurn(op),
+                mcpMockTurn('plurnk.wait({})'),
                 mcpMockTurn('plurnk.done({"text":"Done."})'),
             ] });
             const first = await engine.runTurn({ workspaceId, sessionId, loopId, provider, messages: [] });
-            assert.equal(first.status, 102, label);
+            assert.equal(first.status, 102);
             const final = await engine.runTurn({ workspaceId, sessionId, loopId, provider, messages: [] });
-            assert.equal(final.status, 200, label);
-            assert.equal(await noticesOf(db, final.turnId), "", `${label} plurnk.* turn stays silent without continued_without_note`);
+            assert.equal(final.status, 200);
+            assert.equal(await noticesOf(db, final.turnId), "", "pure wait turn skips continued_without_note");
             await quiesceExecs(schemes);
         }
     } finally { await db.close(); }

@@ -355,7 +355,7 @@ try {
     const fileRecord = JSON.parse(files.stdout);
     const fileOps = fileRecord.turns?.flatMap(({ ops }) => ops).filter(({ origin }) => origin === "model").map(({ op }) => op);
     if (fileRecord.finalStatus !== 200 || fileRecord.response !== "The installed file journey is complete."
-        || JSON.stringify(fileOps) !== JSON.stringify(["edit", "edit", "done"])
+        || JSON.stringify(fileOps) !== JSON.stringify(["note", "edit", "note", "edit", "done"])
         || await readFile(join(project, "integrity.txt"), "utf8") !== "after") {
         throw new Error(`installed file publication failed\n${files.stdout}\n${files.stderr}`);
     }
