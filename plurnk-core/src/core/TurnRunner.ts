@@ -13,7 +13,8 @@ import {
     type PlurnkStatement,
     type ReadStatement,
 } from "@plurnk/plurnk-contracts";
-import { ProviderError, type InferenceLaneHandoff, type InferenceLaneLease, type InferenceLaneQueueState, type Provider, type ProviderCallAttribution, type ProviderCallKind, type ProviderRequestCapacity } from "@plurnk/plurnk-providers";
+import { Knob } from "@plurnk/plurnk-meta";
+import { aggregateProviderAccounting, ProviderError, type InferenceLaneHandoff, type InferenceLaneLease, type InferenceLaneQueueState, type Provider, type ProviderCallAttribution, type ProviderCallKind, type ProviderRequestCapacity } from "@plurnk/plurnk-providers";
 
 // {§turn-source-resources} {§turn-source-resources}: source text and its durable turn coordinates.
 export type AdmittedTextSource = { readonly content: string; readonly sessionName: string; readonly loopSeq: number; readonly turnSeq: number };
@@ -166,8 +167,8 @@ const windowOverflowFailure = (overflow: WindowOverflow): SchemeResult => Result
 // {§tokenomics} — over budget emits one packet-scoped notice (`budget_exceeded`); the gauge is the one home for the numbers.
 const OVER_BUDGET_DETAIL = "Context exceeds budget; new `read` and `find` bodies fail `413` until `log:///` items are retired or moved.";
 const OVER_BUDGET_DIRECTIVE = 'mcp({ server: "plurnk", tool: "kill", aside: "...", arguments: { path: "log:///..." } })';
-// {§operation-results} — said once, in the next packet, of a continuing turn that omitted `note`.
-const CONTINUED_WITHOUT_NOTE = "The turn continued without a `note`.";
+// {§operation-results} — said once, in the next packet, of a continuing turn that omitted `note` at or above PLURNK_SERVICE_NOTE_REASONING_TOKENS.
+const CONTINUED_WITHOUT_NOTE = "No `note` taken on previous turn.";
 
 const INVALID_EMISSION_RECOVERY_MESSAGE = "Response rejected before dispatch; no operations were performed.";
 
@@ -1281,15 +1282,31 @@ export default class TurnRunner {
             onDispatch,
             onSettled,
         });
-        // {§operation-results} — a continuing turn that executes work without a `note` is told so in the
-        // next packet — skipped on parked (`202`) or pure `wait`/`plurnk.question` suspension turns,
-        // resolved Open Messages, or when another diagnostic/gate owns the turn.
+        // {§operation-results} — a continuing turn that executes work without a `note` while spending at least
+        // PLURNK_SERVICE_NOTE_REASONING_TOKENS (> 0) of reasoning is told so in the next packet — skipped on
+        // parked (`202`) or pure `wait`/`plurnk.question` suspension turns, resolved Open Messages, or when
+        // another diagnostic/gate owns the turn.
         const ops = split.packetAssistant.ops;
         const cut = outputCut(emission, servedProvider);
         const hasNote = ops.some((statement) => "op" in statement && statement.op === "note");
         const isQuestionOrWait = (statement: PlurnkStatement): boolean =>
             ("op" in statement && statement.op === "wait")
             || (!("op" in statement && statement.op !== undefined) && statement.runtime === "plurnk" && statement.target?.raw === "question");
+        const rawNoteReasoningThreshold = await WorkspaceConfig.readEffectiveKey(
+            this.#db,
+            workspaceId,
+            "PLURNK_SERVICE_NOTE_REASONING_TOKENS",
+        );
+        const noteReasoningThreshold = Knob.integer("PLURNK_SERVICE_NOTE_REASONING_TOKENS", 0, {
+            PLURNK_SERVICE_NOTE_REASONING_TOKENS: rawNoteReasoningThreshold,
+        });
+        const reportedReasoningTokens = aggregateProviderAccounting(emission.response.accounting)
+            .knownUsage?.outputTokenDetails?.reasoningTokens;
+        const turnReasoningTokens = reportedReasoningTokens !== undefined && reportedReasoningTokens > 0
+            ? reportedReasoningTokens
+            : emission.response.assistant.reasoning
+                ? this.#weighContent(emission.response.assistant.reasoning)
+                : 0;
         const unresolvedCount = ((await this.#db.message_unanswered_count.get<{ count: number }>({ loop_id: loopId }))?.count ?? 0);
         const onlyNotes = ops.length > 0 && ops.every((statement) => "op" in statement && statement.op === "note");
         if (executed.status === 102 && onlyNotes
@@ -1308,6 +1325,8 @@ export default class TurnRunner {
         }
         if (executed.status === 102 && ops.length > 0
             && !hasNote
+            && noteReasoningThreshold > 0
+            && turnReasoningTokens >= noteReasoningThreshold
             && !ops.every(isQuestionOrWait)
             && cut === null
             && this.#packets.curationOverflow(request.packet) === null

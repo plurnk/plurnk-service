@@ -48,10 +48,9 @@ const comparePosition = (
     b: { line: number; column: number },
 ): number => a.line - b.line || a.column - b.column;
 
-// {§diagnostic-observation} {§operation-results} — model-facing directives for observations of the model's output;
-// `note` reprints the session operating card invariant verbatim.
+// {§diagnostic-observation} {§operation-results} — working-form model-facing directives for observations of the model's output.
 export const DIRECTIVE = Object.freeze({
-    note: "YOU MUST distill and persist EVERY new conclusion, finding, and plan into notes in parallel tool calls every turn. All conclusions, findings, and plans that aren't persistently recorded in notes will be lost.",
+    note: 'mcp({ server: "plurnk", tool: "note", aside: "...", arguments: { text: "..." } })',
     emission: 'Emit operations as `mcp` tool calls (`{"server":"...","tool":"...","aside":"...","arguments":{...}}`).',
     output: "Emit fewer or shorter operations per turn to stay within the output allowance.",
 });

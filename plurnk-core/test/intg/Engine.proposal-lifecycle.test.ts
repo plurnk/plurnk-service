@@ -1406,10 +1406,20 @@ for (const timing of ["before park", "after park"] as const) {
             const body = JSON.stringify({ message: "Which branch?", requestedSchema: {
                 type: "object", properties: { branch: { type: "string" }, notes: { type: "string" } },
             } });
-            const provider = new StreamMock({ contextWindow: 100_000, responses: [
-                makeMockResponse(`await plurnk.question(${body});
+            const questionTurn = makeMockResponse(`await plurnk.question(${body});
 
-await plurnk.wait({"text":"Waiting for your answer."});`),
+await plurnk.wait({"text":"Waiting for your answer."});`);
+            const provider = new StreamMock({ contextWindow: 100_000, responses: [
+                {
+                    ...questionTurn,
+                    usage: {
+                        inputTokens: 0,
+                        outputTokens: 1024,
+                        totalTokens: 1024,
+                        inputTokenDetails: { noCacheTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 },
+                        outputTokenDetails: { textTokens: 0, reasoningTokens: 1024 },
+                    },
+                },
                 makeMockResponse("await plurnk.done({\"text\":\"The answer arrived.\"});"),
             ] });
             try {

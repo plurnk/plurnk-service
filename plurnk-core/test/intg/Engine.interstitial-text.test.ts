@@ -23,6 +23,7 @@ import { clientRead } from "./_client-read.ts";
 import { testExecutors, quiesceExecs } from "./_execs.ts";
 import { serverProposals } from "./_approval.ts";
 import ExecutorRegistry, { type RegistryEntry } from "../../src/core/ExecutorRegistry.ts";
+import WorkspaceConfig from "../../src/core/WorkspaceConfig.ts";
 import type { Executor } from "@plurnk/plurnk-execs";
 import type { SchemeManifest } from "../../src/core/types.ts";
 
@@ -620,14 +621,21 @@ test("{§share-packet-names}: selectors prune emitted evidence and each selectio
 describe("note-continuity", () => {
 type Row = { op: string | null; origin: string };
 
-// {§operation-results} {§diagnostic-observation} — the card's command as the notice's directive, in Notice[] JSON form.
+// {§operation-results} {§diagnostic-observation} — dry observation + working-form note directive, in Notice[] JSON form.
 const NOTICE = `[${JSON.stringify({
     level: "warn",
     kind: "continued_without_note",
     source: "engine:turn",
-    directive: "YOU MUST distill and persist EVERY new conclusion, finding, and plan into notes in parallel tool calls every turn. All conclusions, findings, and plans that aren't persistently recorded in notes will be lost.",
-    message: "The turn continued without a `note`.",
+    directive: 'mcp({ server: "plurnk", tool: "note", aside: "...", arguments: { text: "..." } })',
+    message: "No `note` taken on previous turn.",
 })}]`;
+
+const reasoningUsage = (reasoningTokens: number): NonNullable<MockResponse["usage"]> => ({
+    inputTokens: 100,
+    outputTokens: 100 + reasoningTokens,
+    totalTokens: 200 + reasoningTokens,
+    outputTokenDetails: { textTokens: 100, reasoningTokens },
+});
 
 const makeCrmEngine = async (db: Db, schemes = new SchemeRegistry()): Promise<{ engine: Engine; schemes: SchemeRegistry }> => {
     const base = await testExecutors();
@@ -711,6 +719,7 @@ for (const parked of [false, true]) for (const location of ["absent", "content",
             const provider = new Mock({ contextWindow: 100_000, responses: [
                 mcpMockTurn(`${contentNote ? 'plurnk.note({"text":"Kept from content."})\n' : ""}${operation}`, {
                     reasoning: reasoningNote ? 'plurnk.note({"text":"Kept from reasoning."})' : null,
+                    usage: reasoningUsage(1024),
                 }),
                 mcpMockTurn('plurnk.done({"text":"Done."})'),
             ] });
@@ -769,7 +778,7 @@ test("{§operation-results} {§op-shapes}: every continuing non-wait/question tu
                     ? `plurnk.note({"text":"Distilled finding and next step."})\n${op}`
                     : op;
                 const provider = new Mock({ contextWindow: 100_000, responses: [
-                    mcpMockTurn(turnEmission),
+                    mcpMockTurn(turnEmission, { usage: reasoningUsage(1024) }),
                     mcpMockTurn('plurnk.done({"text":"Done."})'),
                 ] });
                 const first = await engine.runTurn({ workspaceId, sessionId, loopId, provider, messages: [] });
@@ -793,7 +802,7 @@ test("{§operation-results} {§op-shapes}: every continuing non-wait/question tu
             const loopId = await insertLoop(db, sessionId, 1, "Wait and report.");
             const { engine, schemes } = await makeCrmEngine(db);
             const provider = new Mock({ contextWindow: 100_000, responses: [
-                mcpMockTurn('plurnk.wait({})'),
+                mcpMockTurn('plurnk.wait({})', { usage: reasoningUsage(1024) }),
                 mcpMockTurn('plurnk.done({"text":"Done."})'),
             ] });
             const first = await engine.runTurn({ workspaceId, sessionId, loopId, provider, messages: [] });
@@ -801,6 +810,42 @@ test("{§operation-results} {§op-shapes}: every continuing non-wait/question tu
             const final = await engine.runTurn({ workspaceId, sessionId, loopId, provider, messages: [] });
             assert.equal(final.status, 200);
             assert.equal(await noticesOf(db, final.turnId), "", "pure wait turn skips continued_without_note");
+            await quiesceExecs(schemes);
+        }
+    } finally { await db.close(); }
+});
+
+test("{§operation-results}: PLURNK_SERVICE_NOTE_REASONING_TOKENS gates continued_without_note across wire reasoningTokens, weighed reasoning text fallback, workspace overrides, and 0 disable", async (t) => {
+    serverProposals(t, "accept");
+    const db = await openMigrated();
+    try {
+        for (const [label, turnOptions, workspaceThreshold, expectNotice] of [
+            ["zero reasoning", {}, undefined, false],
+            ["wire 1023 below default 1024", { usage: reasoningUsage(1023) }, undefined, false],
+            ["short stub reasoning text", { reasoning: "Let me read lines 265-400." }, undefined, false],
+            ["wire 1024 with opaque null reasoning text", { reasoning: null, usage: reasoningUsage(1024) }, undefined, true],
+            ["weighed reasoning text >= 1024 without outputTokenDetails", { reasoning: "deduction step ".repeat(600) }, undefined, true],
+            ["weighed reasoning text >= 1024 when backend reports reasoningTokens=0", { reasoning: "deduction step ".repeat(600), usage: reasoningUsage(0) }, undefined, true],
+            ["workspace override 0 disables above default threshold", { usage: reasoningUsage(2048) }, "0", false],
+            ["workspace override 32 fires on moderate reasoning", { usage: reasoningUsage(32) }, "32", true],
+        ] as const) {
+            const workspaceId = await insertWorkspace(db, `note-thresh-${crypto.randomUUID()}`);
+            if (workspaceThreshold !== undefined) {
+                await WorkspaceConfig.put(db, workspaceId, "PLURNK_SERVICE_NOTE_REASONING_TOKENS", workspaceThreshold);
+            }
+            await seedEntryWithChannel(db, { workspaceId, pathname: "/seed.txt", content: "seed" });
+            const sessionId = await insertSession(db, workspaceId, null, "alice");
+            const loopId = await insertLoop(db, sessionId, 1, "Inspect and report.");
+            const { engine, schemes } = await makeCrmEngine(db);
+            const provider = new Mock({ contextWindow: 100_000, responses: [
+                mcpMockTurn('plurnk.read({"path":"workspace:///seed.txt"})', turnOptions),
+                mcpMockTurn('plurnk.done({"text":"Done."})'),
+            ] });
+            const first = await engine.runTurn({ workspaceId, sessionId, loopId, provider, messages: [] });
+            assert.equal(first.status, 102, label);
+            const final = await engine.runTurn({ workspaceId, sessionId, loopId, provider, messages: [] });
+            assert.equal(final.status, 200, label);
+            assert.equal(await noticesOf(db, final.turnId), expectNotice ? NOTICE : "", label);
             await quiesceExecs(schemes);
         }
     } finally { await db.close(); }
@@ -815,7 +860,7 @@ test("{§operation-results} {§loop-completion}: a turn that emits DONE beside u
         const context = { workspaceId, sessionId, loopId };
         const engine = new Engine({ db, schemes: new SchemeRegistry() });
         const provider = new Mock({ contextWindow: 100_000, responses: [
-            mcpMockTurn('await plurnk.edit({"path":"workspace:///result.txt","content":"ok"});\n\nawait plurnk.done({"text":"Done."});'),
+            mcpMockTurn('await plurnk.edit({"path":"workspace:///result.txt","content":"ok"});\n\nawait plurnk.done({"text":"Done."});', { usage: reasoningUsage(1024) }),
             { assistant: { content: "", reasoning: null } },
         ] });
         const first = await engine.runTurn({ ...context, provider, messages: [] });
@@ -843,7 +888,7 @@ test("{§operation-results}: continued_without_note is skipped when Open Message
             const loopId = await insertLoop(db, sessionId, 1);
             const { engine, schemes } = await makeCrmEngine(db);
             const provider = new Mock({ contextWindow: 100_000, responses: [
-                mcpMockTurn('crm.crm_query({"soql":"SELECT Id"})'),
+                mcpMockTurn('crm.crm_query({"soql":"SELECT Id"})', { usage: reasoningUsage(1024) }),
                 { assistant: { content: "", reasoning: null } },
             ] });
             assert.equal((await engine.runTurn({ workspaceId, sessionId, loopId, provider, messages: [] })).status, 102);
@@ -858,7 +903,7 @@ test("{§operation-results}: continued_without_note is skipped when Open Message
             const loopId = await insertLoop(db, sessionId, 1, "Query CRM.");
             const { engine, schemes } = await makeCrmEngine(db);
             const provider = new Mock({ contextWindow: 100_000, responses: [
-                mcpMockTurn('crm.unknown_tool({"soql":"SELECT Id"})'),
+                mcpMockTurn('crm.unknown_tool({"soql":"SELECT Id"})', { usage: reasoningUsage(1024) }),
                 mcpMockTurn('plurnk.done({"text":"Missing."})'),
             ] });
             assert.equal((await engine.runTurn({ workspaceId, sessionId, loopId, provider, messages: [] })).status, 102);
@@ -886,7 +931,7 @@ test("{§operation-results}: continued_without_note is skipped when Open Message
                         ...mcpToolCalls('crm.crm_query({"soql":"SELECT Id"})'),
                         { id: "bad_read", name: "mcp", arguments: { server: "plurnk", tool: "read", arguments: {} } },
                     ],
-                } },
+                }, usage: reasoningUsage(1024) },
                 mcpMockTurn('plurnk.done({"text":"Fixed."})'),
             ] });
             assert.equal((await engine.runTurn({ workspaceId, sessionId, loopId, provider, messages: [] })).status, 102);
@@ -904,7 +949,7 @@ test("{§operation-results}: continued_without_note is skipped when Open Message
             const loopId = await insertLoop(db, sessionId, 1, "Inspect.");
             const { engine, schemes } = await makeCrmEngine(db);
             const provider = new Mock({ contextWindow: 100_000, responses: [
-                mcpMockTurn('crm.crm_query({"soql":"SELECT Id"})', { finishReason: "length" }),
+                mcpMockTurn('crm.crm_query({"soql":"SELECT Id"})', { finishReason: "length", usage: reasoningUsage(1024) }),
                 mcpMockTurn('plurnk.done({"text":"Done."})'),
             ] });
             assert.equal((await engine.runTurn({ workspaceId, sessionId, loopId, provider, messages: [] })).status, 102);
@@ -930,7 +975,7 @@ test("{§operation-results}: continued_without_note is skipped when Open Message
                 process.env.PLURNK_PROVIDERS_OUTPUT_BUDGET = String(1_000_000 - 12_000);
                 delete process.env.PLURNK_PROVIDERS_REASONING_BUDGET;
                 tight = new Mock({ contextWindow: 1_000_000, responses: [
-                    mcpMockTurn('crm.crm_query({"soql":"SELECT Id"})'),
+                    mcpMockTurn('crm.crm_query({"soql":"SELECT Id"})', { usage: reasoningUsage(1024) }),
                     mcpMockTurn('plurnk.kill({"path":"log:///**/note"})'),
                 ] });
             } finally {
