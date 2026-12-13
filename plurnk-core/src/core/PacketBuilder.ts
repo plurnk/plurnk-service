@@ -782,6 +782,9 @@ export default class PacketBuilder {
             const anchorsHint = Array.isArray(rawProblem?.unresolvedAnchors) && rawProblem.unresolvedAnchors.length > 0
                 ? `Unresolved anchors: ${JSON.stringify(rawProblem.unresolvedAnchors)}.`
                 : null;
+            const matchingTargetsHint = Array.isArray(rawProblem?.matchingTargets) && rawProblem.matchingTargets.length > 0
+                ? `Matching targets: ${JSON.stringify(rawProblem.matchingTargets)}.`
+                : null;
             const recovery = typeof rawProblem?.recovery === "string" && rawProblem.recovery.length > 0
                 ? rawProblem.recovery
                 : null;
@@ -801,7 +804,7 @@ export default class PacketBuilder {
                 source: "engine:log",
                 kind,
                 level: "error",
-                message: [subject, detail, errorsHint, anchorsHint, diagnostic, streamHint].filter((part): part is string => part !== null && part.length > 0).join(" "),
+                message: [subject, detail, errorsHint, anchorsHint, matchingTargetsHint, diagnostic, streamHint].filter((part): part is string => part !== null && part.length > 0).join(" "),
                 ...(recovery === null ? {} : { directive: recovery }),
                 ...(position === undefined ? {} : { position }),
             });

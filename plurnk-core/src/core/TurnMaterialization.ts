@@ -23,6 +23,13 @@ import ChannelSegments from "./ChannelSegments.ts";
 import PacketWire, { type StoredLogRow } from "./packet-wire.ts";
 import { reserved, resultSize, unfitResult, type ContextFit } from "./ContextFit.ts";
 
+// {§exec-stream} — structured JSON outputs (`application/json` and `*/*+json`) carry their root envelope
+// and top-ranked items at the head; command and plain-text streams carry diagnostics at the tail (#1734).
+const execClosePreviewDirection = (mimetype: string): "head" | "tail" => {
+    const essence = mimetype.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+    return essence === "application/json" || essence.endsWith("+json") ? "head" : "tail";
+};
+
 export default class TurnMaterialization {
     readonly #db: Db;
     readonly #weighContent: (text: string) => number;
@@ -517,7 +524,7 @@ export default class TurnMaterialization {
             const targetParts = authorityParts(ch.authority);
             // {§exec-stream} — nothing publishes while a stream is active: the Open Work streams
             // list reports its size and growth ({§child-orientation}); the model READs any
-            // range it wants. At close, ONE foisted READ of the trailing preview page
+            // range it wants. At close, ONE foisted READ of the leading JSON or trailing stream preview page
             // ({§packet}, {§exec-stream}), whole when it fits the budget and
             // otherwise its size ({§tokenomics}) — with the extent, the terminal status and Problem,
             // initially visible.
@@ -533,6 +540,7 @@ export default class TurnMaterialization {
                     ? { ...facts, status: produced.status }
                     : { ...facts, status: 200 };
             const sequence = fromSequence + entryIds.length;
+            const previewDirection = execClosePreviewDirection(ch.mimetype);
             const page = ch.segmented === 1
                 ? await ChannelSegments.readSlice(this.#db, {
                     entryId: ch.entry_id,
@@ -541,9 +549,9 @@ export default class TurnMaterialization {
                     lines: ch.lines,
                     mimetype: ch.mimetype,
                     lineMarker: null,
-                    previewDirection: "tail",
+                    previewDirection,
                 })
-                : await ReadResolve.resolve({ content: ch.content, mimetype: ch.mimetype, lineMarker: null, previewDirection: "tail" });
+                : await ReadResolve.resolve({ content: ch.content, mimetype: ch.mimetype, lineMarker: null, previewDirection });
             const emptySiblings = siblings.get(ch.publication_id) ?? {};
             const whole = Results.assert({
                 ...terminal,

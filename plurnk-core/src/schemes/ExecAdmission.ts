@@ -4,6 +4,7 @@ import { stat } from "node:fs/promises";
 import { isAbsolute, resolve } from "node:path";
 import { errnoCode, type ExecStatement } from "@plurnk/plurnk-contracts";
 import type { Executor, RuntimeInvocationDecl } from "@plurnk/plurnk-execs";
+import { Knob } from "@plurnk/plurnk-meta";
 import { InvalidOperationResultError } from "@plurnk/plurnk-schemes";
 import ErrorDetail from "../core/ErrorDetail.ts";
 import type ExecutorRegistry from "../core/ExecutorRegistry.ts";
@@ -85,6 +86,53 @@ export const admitRuntime = (
     return resolved;
 };
 
+const TARGET_DELIMITERS = ["__", "_", "-", "/", "."] as const;
+
+const normalizeTargetToken = (value: string): string =>
+    value.toLowerCase().replace(/[^a-z0-9]+/gu, "");
+
+const hasDelimiterSuffix = (longer: string, shorter: string): boolean =>
+    shorter.length > 0 && TARGET_DELIMITERS.some((sep) => longer.endsWith(`${sep}${shorter}`));
+
+export const findMatchingTargets = (
+    requested: string,
+    available: readonly string[],
+    limit: number,
+): string[] => {
+    if (limit <= 0 || requested.length === 0 || available.length === 0) return [];
+    const lowerReq = requested.toLowerCase();
+    const normReq = normalizeTargetToken(requested);
+    const scored: Array<{ readonly target: string; readonly rank: number }> = [];
+    for (const target of available) {
+        const lowerTarget = target.toLowerCase();
+        const normTarget = normalizeTargetToken(target);
+        let rank: number | null = null;
+        if (lowerTarget === lowerReq || (normReq.length > 0 && normTarget === normReq)) {
+            rank = 0;
+        } else if (
+            hasDelimiterSuffix(lowerTarget, lowerReq)
+            || (lowerTarget.length >= 3 && hasDelimiterSuffix(lowerReq, lowerTarget))
+        ) {
+            rank = 1;
+        } else if (
+            (normReq.length >= 3 && normTarget.endsWith(normReq))
+            || (normTarget.length >= 3 && normReq.endsWith(normTarget))
+        ) {
+            rank = 2;
+        } else if (
+            normReq.length >= 3
+            && (normTarget.includes(normReq) || (normTarget.length >= 3 && normReq.includes(normTarget)))
+        ) {
+            rank = 3;
+        }
+        if (rank !== null) scored.push({ target, rank });
+    }
+    return scored
+        .toSorted((a, b) => a.rank - b.rank || a.target.localeCompare(b.target))
+        .slice(0, limit)
+        .map((entry) => entry.target);
+};
+
 export const admitTool = (
     executors: ExecutorRegistry,
     workspaceId: number,
@@ -96,6 +144,13 @@ export const admitTool = (
     const registeredTool = registry?.tools.find((tool) => tool.target === exactTarget);
     if (registry !== null && registeredTool === undefined) {
         const availableTargets = registry.tools.map((tool) => tool.target);
+        const matchingTargets = exactTarget === null
+            ? []
+            : findMatchingTargets(
+                exactTarget,
+                availableTargets,
+                Knob.integer("PLURNK_SERVICE_MATCHING_TARGETS_MAX", 0),
+            );
         const recovery = exactTarget === null && registry.tools.length > 0
             ? { recovery: ToolResources.expression(runtime, registry.tools[0].invocation, registry.tools[0].target) }
             : {};
@@ -110,6 +165,7 @@ export const admitTool = (
             {
                 runtime,
                 availableTargetCount: availableTargets.length,
+                ...(matchingTargets.length === 0 ? {} : { matchingTargets }),
                 ...recovery,
                 retryable: false,
             },
