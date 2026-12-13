@@ -62,7 +62,8 @@ export default class EnvFlags {
             }
             const envName = match[1];
             const defaultValue = EnvFlags.#stripQuotes(match[2].trim());
-            const description = buffer.length > 0 ? buffer.join(" ") : null;
+            const cleaned = buffer.length > 0 ? EnvCatalog.stripCitations(buffer.join(" ")) : "";
+            const description = cleaned.length > 0 ? cleaned : null;
             flags.push({ flagName: EnvFlags.#envNameToFlag(envName), envName, defaultValue, description });
             buffer = [];
         }
@@ -79,13 +80,15 @@ export default class EnvFlags {
     // flag's line; otherwise the env name and default carry the meaning.
     static formatFlagsHelp(flags: FlagDescriptor[]): string {
         if (flags.length === 0) return "";
+        const compactPreview = (value: string): string => value.length > 64 ? `${value.slice(0, 60)}…` : value;
         const lines: string[] = [];
         const flagWidth = Math.max(...flags.map((f) => f.flagName.length));
         for (const f of flags) {
             const pad = " ".repeat(Math.max(0, flagWidth - f.flagName.length) + 2);
+            const shownDefault = compactPreview(f.defaultValue);
             const trailer = f.description !== null
-                ? `${f.description}  (${f.envName}=${f.defaultValue})`
-                : `${f.envName}=${f.defaultValue}`;
+                ? `${f.description}  (${f.envName}=${shownDefault})`
+                : `${f.envName}=${shownDefault}`;
             lines.push(`  ${f.flagName}${pad}${trailer}`);
         }
         return lines.join("\n");

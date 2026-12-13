@@ -62,6 +62,16 @@ export default class EnvCatalog {
         return name.includes("<");
     }
 
+    static stripCitations(text: string): string {
+        return text
+            .replace(SPEC_CITATION_GROUP, "")
+            .replace(/;\s*(?:\{§[a-z0-9-]+\}(?:,\s*)?)+(?=\))/gu, "")
+            .replace(SPEC_CITATION, "")
+            .replace(/\s+([,.;:])/gu, "$1")
+            .replace(/\s{2,}/gu, " ")
+            .trim();
+    }
+
     // {§operator-config-precedence} Whether an installed package declares a key: by name, as a
     // declared name's `_` scope (a per-alias knob, `PLURNK_MODEL_<alias>`), or as a family member.
     static declares(files: readonly EnvDefaultsFile[]): (key: string) => boolean {
@@ -110,16 +120,14 @@ export default class EnvCatalog {
                 const preceding = lines.slice(0, -1);
                 const lastBlank = preceding.findLastIndex((line) => line.trim().length === 0);
                 const block = lastBlank === -1 ? preceding : preceding.slice(lastBlank + 1);
-                const summary = block
-                    .map((line) => line.trim().replace(/^#+\s*/u, ""))
-                    // A section header ("── Defaults ──────") introduces a region of the file, not
-                    // this key. It begins with a run of rule characters, which prose never does.
-                    .filter((line) => line.length > 0 && !/^[─═—–=_~*-]{2,}/u.test(line))
-                    .join(" ")
-                    .replace(SPEC_CITATION_GROUP, "")
-                    .replace(SPEC_CITATION, "")
-                    .replace(/\s{2,}/gu, " ")
-                    .trim();
+                const summary = EnvCatalog.stripCitations(
+                    block
+                        .map((line) => line.trim().replace(/^#+\s*/u, ""))
+                        // A section header ("── Defaults ──────") introduces a region of the file, not
+                        // this key. It begins with a run of rule characters, which prose never does.
+                        .filter((line) => line.length > 0 && !/^[─═—–=_~*-]{2,}/u.test(line))
+                        .join(" "),
+                );
                 if (term !== undefined) {
                     const lower = term.toLowerCase();
                     if (!declaration.name.toLowerCase().includes(lower) && !summary.toLowerCase().includes(lower)) continue;
