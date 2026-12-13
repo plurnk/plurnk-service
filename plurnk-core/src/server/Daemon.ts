@@ -67,6 +67,8 @@ import type {
     ShareExportDownload,
     ShareExportFormat,
     WorkspaceFileDownload,
+    WorkspaceFileLivePeer,
+    WorkspaceFileLiveSession,
 } from "@plurnk/plurnk-contracts/port";
 import type { RuntimeRegistration } from "@plurnk/plurnk-execs";
 import { Mimetypes } from "@plurnk/plurnk-mimetypes/runtime";
@@ -192,6 +194,7 @@ import {
     normalizeFileChangeActor,
     reflectDaemonPolicyForPrincipal,
 } from "./PrincipalAuthorization.ts";
+import WorkspaceFileRooms from "./WorkspaceFileRooms.ts";
 import WorkspaceFiles from "./WorkspaceFiles.ts";
 import WorkspaceStorage from "./WorkspaceStorage.ts";
 
@@ -273,6 +276,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
     readonly #storage: WorkspaceStorage;
     readonly #storageAccounting: StorageAccounting;
     readonly #workspaceFiles: WorkspaceFiles;
+    readonly #workspaceFileRooms: WorkspaceFileRooms;
     readonly #configuration: ConfigurationDiagnostics;
     readonly #configService: ConfigService;
     readonly #places: WorkspacePlaces;
@@ -442,6 +446,8 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
             checkStorageAdmission: (args) => this.#storageAccounting.checkWriteAdmission(args),
             noteStorageDeletion: (args) => this.#storageAccounting.noteContentDeletion(args),
             isStoragePressured: (workspaceId) => this.#storageAccounting.isPressured(workspaceId),
+            beforeWorkspaceOperation: (workspaceId) => this.#workspaceFileRooms.beginWorkspaceOperation(workspaceId),
+            afterWorkspaceExec: (workspaceId) => this.#workspaceFileRooms.syncWorkspaceFromDisk(workspaceId, "model"),
             hostResourceCache: (scheme, authority, tree) => (scheme === "skill" && authority === "plurnk" && tree instanceof PlurnkSkill ? this.#hostResourceCache : null),
             streamEventNotify: (workspaceId, event) => this.notifyStreamEvent(workspaceId, event),
             operationSettledNotify: (workspaceId, logEntryId) => this.#drains.operationSettled(workspaceId, logEntryId),
@@ -494,6 +500,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
             },
             fileChangedNotify: (payload) => {
                 this.#notifications.broadcast({ workspaceId: payload.workspaceId }, "workspace/file-changed", payload);
+                this.#workspaceFileRooms.onFileChanged(payload);
             },
         });
         this.#workspaceFiles = new WorkspaceFiles({
@@ -503,6 +510,14 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
             storageAccounting: this.#storageAccounting,
             functionality: this.#functionality,
             warmWorkspaceDerivations: (workspaceId, signal) => this.#engine.warmWorkspaceDerivations(workspaceId, signal),
+            notifyFileChanged: (payload) => {
+                this.#notifications.broadcast({ workspaceId: payload.workspaceId }, "workspace/file-changed", payload);
+                this.#workspaceFileRooms.onFileChanged(payload);
+            },
+        });
+        this.#workspaceFileRooms = new WorkspaceFileRooms({
+            workspaceFiles: this.#workspaceFiles,
+            noteActivity: () => this.noteActivity(),
             notifyFileChanged: (payload) => {
                 this.#notifications.broadcast({ workspaceId: payload.workspaceId }, "workspace/file-changed", payload);
             },
@@ -797,7 +812,10 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         return readPendingProposals(this.#engine, workspaceId);
     }
 
-    resolveProposal(logEntryId: number, resolution: ProposalResolution, owner: ApplicationOwnerIdentity): Promise<void> {
+    async resolveProposal(logEntryId: number, resolution: ProposalResolution, owner: ApplicationOwnerIdentity): Promise<void> {
+        if (typeof owner?.workspaceId === "number" && Number.isSafeInteger(owner.workspaceId) && owner.workspaceId > 0) {
+            await this.#workspaceFileRooms.flushWorkspace(owner.workspaceId);
+        }
         return resolvePendingProposal(this.#db, this.#engine, logEntryId, resolution, owner);
     }
 
@@ -1175,12 +1193,18 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         return this.#places.renameWorkspace(workspaceId, name);
     }
 
-    setWorkspaceArchived(args: { readonly workspaceId: number; readonly archived: boolean }): Promise<ApplicationWorkspaceArchiving> {
+    async setWorkspaceArchived(args: { readonly workspaceId: number; readonly archived: boolean }): Promise<ApplicationWorkspaceArchiving> {
+        if (args.archived && typeof args.workspaceId === "number" && Number.isSafeInteger(args.workspaceId) && args.workspaceId > 0) {
+            await this.#workspaceFileRooms.closeWorkspace(args.workspaceId, true);
+        }
         return this.#places.setWorkspaceArchived(args);
     }
 
-    deleteWorkspace(args: { readonly workspaceId: number; readonly deleteFiles?: boolean }): Promise<ApplicationWorkspaceDeletion> {
+    async deleteWorkspace(args: { readonly workspaceId: number; readonly deleteFiles?: boolean }): Promise<ApplicationWorkspaceDeletion> {
         this.#syncEnvironment();
+        if (typeof args.workspaceId === "number" && Number.isSafeInteger(args.workspaceId) && args.workspaceId > 0) {
+            await this.#workspaceFileRooms.closeWorkspace(args.workspaceId, false);
+        }
         return this.#places.deleteWorkspace(args);
     }
 
@@ -1224,7 +1248,9 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
     }): Promise<WorkspaceFilesListResult> {
         this.#syncEnvironment();
         const workspaceId = ClientInput.assertId("workspace.files.list", "workspaceId", args.workspaceId);
-        return this.#workspaceFiles.list({ ...args, workspaceId });
+        return this.#workspaceFileRooms.withWorkspaceFlush(workspaceId, () =>
+            this.#workspaceFiles.list({ ...args, workspaceId }),
+        );
     }
 
     readWorkspaceFile(args: {
@@ -1233,7 +1259,9 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
     }): Promise<WorkspaceFileReadResult> {
         this.#syncEnvironment();
         const workspaceId = ClientInput.assertId("workspace.files.read", "workspaceId", args.workspaceId);
-        return this.#workspaceFiles.read({ workspaceId, path: args.path });
+        return this.#workspaceFileRooms.withWorkspaceFlush(workspaceId, () =>
+            this.#workspaceFiles.read({ workspaceId, path: args.path }),
+        );
     }
 
     writeWorkspaceFile(args: {
@@ -1247,11 +1275,13 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         this.#syncEnvironment();
         const workspaceId = ClientInput.assertId("workspace.files.write", "workspaceId", args.workspaceId);
         const actor = normalizeFileChangeActor(args.actor);
-        return this.#workspaceFiles.write({
-            ...args,
-            workspaceId,
-            ...(actor === undefined ? {} : { actor }),
-        });
+        return this.#workspaceFileRooms.withWorkspaceOperation(workspaceId, () =>
+            this.#workspaceFiles.write({
+                ...args,
+                workspaceId,
+                ...(actor === undefined ? {} : { actor }),
+            }),
+        );
     }
 
     moveWorkspaceFile(args: {
@@ -1264,11 +1294,13 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         this.#syncEnvironment();
         const workspaceId = ClientInput.assertId("workspace.files.move", "workspaceId", args.workspaceId);
         const actor = normalizeFileChangeActor(args.actor);
-        return this.#workspaceFiles.move({
-            ...args,
-            workspaceId,
-            ...(actor === undefined ? {} : { actor }),
-        });
+        return this.#workspaceFileRooms.withWorkspaceOperation(workspaceId, () =>
+            this.#workspaceFiles.move({
+                ...args,
+                workspaceId,
+                ...(actor === undefined ? {} : { actor }),
+            }),
+        );
     }
 
     deleteWorkspaceFile(args: {
@@ -1280,11 +1312,13 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         this.#syncEnvironment();
         const workspaceId = ClientInput.assertId("workspace.files.delete", "workspaceId", args.workspaceId);
         const actor = normalizeFileChangeActor(args.actor);
-        return this.#workspaceFiles.delete({
-            ...args,
-            workspaceId,
-            ...(actor === undefined ? {} : { actor }),
-        });
+        return this.#workspaceFileRooms.withWorkspaceOperation(workspaceId, () =>
+            this.#workspaceFiles.delete({
+                ...args,
+                workspaceId,
+                ...(actor === undefined ? {} : { actor }),
+            }),
+        );
     }
 
     untrackWorkspaceFile(args: {
@@ -1295,11 +1329,13 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         this.#syncEnvironment();
         const workspaceId = ClientInput.assertId("workspace.files.untrack", "workspaceId", args.workspaceId);
         const actor = normalizeFileChangeActor(args.actor);
-        return this.#workspaceFiles.untrack({
-            workspaceId,
-            path: args.path,
-            ...(actor === undefined ? {} : { actor }),
-        });
+        return this.#workspaceFileRooms.withWorkspaceOperation(workspaceId, () =>
+            this.#workspaceFiles.untrack({
+                workspaceId,
+                path: args.path,
+                ...(actor === undefined ? {} : { actor }),
+            }),
+        );
     }
 
     openWorkspaceFileDownload(args: {
@@ -1308,7 +1344,9 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
     }): Promise<WorkspaceFileDownload> {
         this.#syncEnvironment();
         const workspaceId = ClientInput.assertId("workspace.files.download", "workspaceId", args.workspaceId);
-        return this.#workspaceFiles.openDownload({ workspaceId, path: args.path });
+        return this.#workspaceFileRooms.withWorkspaceFlush(workspaceId, () =>
+            this.#workspaceFiles.openDownload({ workspaceId, path: args.path }),
+        );
     }
 
     uploadWorkspaceFile(args: {
@@ -1323,10 +1361,31 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         this.#syncEnvironment();
         const workspaceId = ClientInput.assertId("workspace.files.upload", "workspaceId", args.workspaceId);
         const actor = normalizeFileChangeActor(args.actor);
-        return this.#workspaceFiles.upload({
-            ...args,
+        return this.#workspaceFileRooms.withWorkspaceOperation(workspaceId, () =>
+            this.#workspaceFiles.upload({
+                ...args,
+                workspaceId,
+                ...(actor === undefined ? {} : { actor }),
+            }),
+        );
+    }
+
+    openWorkspaceFileLiveSession(args: {
+        readonly workspaceId: number;
+        readonly path: string;
+        readonly actor?: string;
+        readonly authenticated?: boolean;
+        readonly peer: WorkspaceFileLivePeer;
+    }): Promise<WorkspaceFileLiveSession> {
+        this.#syncEnvironment();
+        const workspaceId = ClientInput.assertId("workspace.files.live", "workspaceId", args.workspaceId);
+        const actor = normalizeFileChangeActor(args.actor);
+        return this.#workspaceFileRooms.openSession({
             workspaceId,
+            path: args.path,
             ...(actor === undefined ? {} : { actor }),
+            ...(args.authenticated !== undefined ? { authenticated: args.authenticated } : {}),
+            peer: args.peer,
         });
     }
 
@@ -1533,6 +1592,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
             residency: this.#residency,
             functionality: this.#functionality,
             modules: this.#modules,
+            hasPendingFileRoomFlushes: () => this.#workspaceFileRooms.hasPendingFlushes(),
             lastActivityMs: this.#lastActivityMs,
             idleSinceMs: this.#idleSinceMs,
             setActivityTiming: (lastActivityMs, idleSinceMs) => {
@@ -1588,12 +1648,14 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
             isStarted: () => this.#started,
             storageStatus: (args) => this.storageStatus(args),
             deleteSession: (args) => this.deleteSession(args),
+            onFileChanged: (payload) => this.#workspaceFileRooms.onFileChanged(payload),
         });
     }
 
     async stop(deadline?: StopDeadline): Promise<void> {
         if (!this.#started) return;
         this.#started = false;
+        await this.#workspaceFileRooms.closeAll();
         await stopDaemon({
             db: this.#db,
             engine: this.#engine,
@@ -1655,20 +1717,26 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         );
     }
 
-    async readEntry(...args: Parameters<ClientReads["readEntry"]>): ReturnType<ClientReads["readEntry"]> {
-        return this.#reads.readEntry(...args);
+    readEntry(...args: Parameters<ClientReads["readEntry"]>): ReturnType<ClientReads["readEntry"]> {
+        return this.#workspaceFileRooms.withWorkspaceFlush(args[0].workspaceId, () =>
+            this.#reads.readEntry(...args),
+        );
     }
 
     async readLog(...args: Parameters<ClientReads["readLog"]>): ReturnType<ClientReads["readLog"]> {
         return this.#reads.readLog(...args);
     }
 
-    async readEntryChannel(...args: Parameters<ClientReads["readEntryChannel"]>): ReturnType<ClientReads["readEntryChannel"]> {
-        return this.#reads.readEntryChannel(...args);
+    readEntryChannel(...args: Parameters<ClientReads["readEntryChannel"]>): ReturnType<ClientReads["readEntryChannel"]> {
+        return this.#workspaceFileRooms.withWorkspaceFlush(args[0].workspaceId, () =>
+            this.#reads.readEntryChannel(...args),
+        );
     }
 
-    async writeEntry(...args: Parameters<ClientOperations["writeEntry"]>): ReturnType<ClientOperations["writeEntry"]> {
-        return this.#clientOperations.writeEntry(...args);
+    writeEntry(...args: Parameters<ClientOperations["writeEntry"]>): ReturnType<ClientOperations["writeEntry"]> {
+        return this.#workspaceFileRooms.withWorkspaceOperation(args[0].workspaceId, () =>
+            this.#clientOperations.writeEntry(...args),
+        );
     }
 
     async appendPassiveStream(...args: Parameters<ClientOperations["appendPassiveStream"]>): ReturnType<ClientOperations["appendPassiveStream"]> {
@@ -1679,8 +1747,10 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         return this.#clientOperations.closePassiveStream(...args);
     }
 
-    async findEntries(...args: Parameters<ClientReads["findEntries"]>): ReturnType<ClientReads["findEntries"]> {
-        return this.#reads.findEntries(...args);
+    findEntries(...args: Parameters<ClientReads["findEntries"]>): ReturnType<ClientReads["findEntries"]> {
+        return this.#workspaceFileRooms.withWorkspaceFlush(args[0].workspaceId, () =>
+            this.#reads.findEntries(...args),
+        );
     }
 
     async readSkillTrees(args: {

@@ -263,6 +263,7 @@ export const computeDaemonQuiescence = async (deps: {
     readonly residency: WorkspaceResidency;
     readonly functionality: Functionality;
     readonly modules: DaemonModules;
+    readonly hasPendingFileRoomFlushes?: () => boolean;
     readonly lastActivityMs: number;
     readonly idleSinceMs: number | null;
     readonly setActivityTiming: (lastActivityMs: number, idleSinceMs: number | null) => void;
@@ -291,6 +292,9 @@ export const computeDaemonQuiescence = async (deps: {
     }
     if (deps.engine.hasEphemeralClientInteractions()) {
         blockers.add("interaction:ephemeral");
+    }
+    if (deps.hasPendingFileRoomFlushes?.() === true) {
+        blockers.add("files:flushing");
     }
     const moduleQuiescence = await deps.modules.quiescence();
     for (const blocker of moduleQuiescence.blockers) {

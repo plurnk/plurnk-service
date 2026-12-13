@@ -24,7 +24,12 @@ import {
     satisfiesCapabilityScope,
     type ProblemDetails,
 } from "@plurnk/plurnk-contracts";
-import { InFlightTracker, attachSseKeepAlive, type ApplicationPort } from "@plurnk/plurnk-contracts/port";
+import {
+    InFlightTracker,
+    attachSseKeepAlive,
+    type ApplicationPort,
+    type WorkspaceFileLiveSession,
+} from "@plurnk/plurnk-contracts/port";
 import { MessageScheme, type SchemeRegistrationSeam } from "@plurnk/plurnk-schemes";
 import type { DaemonModule, ModuleQuiescence, ModuleSetupSeam } from "@plurnk/plurnk-modules";
 import { createConnectionAgent } from "./agent.ts";
@@ -622,8 +627,21 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
             writeSocketProblem(socket, serviceStoppingProblem());
             return;
         }
-        const url = new URL(req.url ?? "/acp", "http://listener");
-        if (url.pathname !== "/acp") {
+        let url: URL;
+        try {
+            url = new URL(req.url ?? "/acp", "http://listener");
+        } catch {
+            writeSocketProblem(
+                socket,
+                httpProblem("route-not-found", 404, "The requested ACP route does not exist.", {
+                    stage: "routing",
+                    retryable: false,
+                }),
+            );
+            return;
+        }
+        const liveFilesMatch = /^\/acp\/([1-9]\d*)\/files\/live$/.exec(url.pathname);
+        if (url.pathname !== "/acp" && liveFilesMatch === null) {
             writeSocketProblem(
                 socket,
                 httpProblem("route-not-found", 404, "The requested ACP route does not exist.", {
@@ -641,6 +659,10 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
         const admission = await admitRequest(this.#seam.credentials, req, true);
         if (!admission.ok) {
             writeSocketProblem(socket, admission.problem, { "WWW-Authenticate": admission.challenge });
+            return;
+        }
+        if (liveFilesMatch !== null) {
+            await this.#handleLiveFileUpgrade(req, socket, head, url, Number(liveFilesMatch[1]), admission);
             return;
         }
         const parsedPassive = parsePassiveQuery(url);
@@ -730,6 +752,214 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
             writeSocketProblem(
                 socket,
                 httpProblem("request-failed", 500, "Failed to upgrade ACP WebSocket connection.", {
+                    stage: "upgrade",
+                    retryable: false,
+                }),
+            );
+        }
+    }
+
+    async #handleLiveFileUpgrade(
+        req: IncomingMessage,
+        socket: Duplex,
+        head: Buffer,
+        url: URL,
+        workspaceId: number,
+        admission: {
+            readonly subject: string | null;
+            readonly handle?: string;
+            readonly name?: string;
+            readonly scopes?: readonly string[];
+        },
+    ): Promise<void> {
+        if (typeof this.#seam.openWorkspaceFileLiveSession !== "function") {
+            writeSocketProblem(
+                socket,
+                httpProblem("route-not-found", 404, "Live collaborative workspace files are not supported by this daemon.", {
+                    stage: "routing",
+                    retryable: false,
+                }),
+            );
+            return;
+        }
+        for (const key of url.searchParams.keys()) {
+            if (key !== "path" && key !== "access_token") {
+                writeSocketProblem(
+                    socket,
+                    httpProblem("files-query-invalid", 400, `Unsupported query parameter '${key}'.`, {
+                        stage: "validation",
+                        retryable: false,
+                    }),
+                );
+                return;
+            }
+        }
+        const filePath = url.searchParams.get("path");
+        if (!filePath || filePath.trim().length === 0) {
+            writeSocketProblem(
+                socket,
+                httpProblem("files-path-required", 400, "Query parameter 'path' is required.", {
+                    stage: "validation",
+                    retryable: false,
+                }),
+            );
+            return;
+        }
+
+        const authActive = this.#seam.credentials.face() !== null;
+        const evaluated = evaluatePrincipalCapabilities(admission.scopes, {
+            scopesSupported: this.#seam.credentials.face()?.scopesSupported,
+        });
+        const fullAuthority = evaluated.ok && (evaluated.capabilities.acp || evaluated.capabilities.fullAuthority);
+        if (!fullAuthority) {
+            const granted = await this.#seam.listWorkspaces({ scopes: admission.scopes });
+            if (!granted.some((w) => w.id === workspaceId)) {
+                writeSocketProblem(
+                    socket,
+                    Problems.create(
+                        "core",
+                        "workspace-not-found",
+                        404,
+                        `Workspace ${workspaceId} does not exist.`,
+                        { code: "core/workspace-not-found" },
+                    ),
+                );
+                return;
+            }
+            const requiredScope = `files:write:${workspaceId}`;
+            if (!evaluated.ok || !satisfiesCapabilityScope(evaluated.capabilities, requiredScope)) {
+                const refusal = createInsufficientScopeRefusal({
+                    domain: "acp:http",
+                    codePrefix: "acp/http",
+                    resourceOrigin: this.#httpOrigin(req),
+                    requiredScopes: [requiredScope],
+                });
+                writeSocketProblem(socket, refusal.problem, { "WWW-Authenticate": refusal.challenge });
+                return;
+            }
+        }
+
+        let liveWs: WebSocket | null = null;
+        const queuedFrames: Array<
+            | { readonly kind: "binary"; readonly frame: Uint8Array }
+            | { readonly kind: "text"; readonly frame: string }
+        > = [];
+        let pendingClose: { readonly code: number; readonly reason: string } | null = null;
+
+        let liveSession: WorkspaceFileLiveSession;
+        try {
+            const actor = admission.handle ?? admission.name;
+            liveSession = await this.#seam.openWorkspaceFileLiveSession({
+                workspaceId,
+                path: filePath,
+                ...(actor !== undefined ? { actor } : {}),
+                authenticated: authActive,
+                peer: {
+                    sendBinary: (frame: Uint8Array) => {
+                        if (liveWs === null) {
+                            queuedFrames.push({ kind: "binary", frame });
+                            return;
+                        }
+                        if (liveWs.readyState === liveWs.OPEN) {
+                            liveWs.send(frame, { binary: true });
+                        }
+                    },
+                    sendText: (frame: string) => {
+                        if (liveWs === null) {
+                            queuedFrames.push({ kind: "text", frame });
+                            return;
+                        }
+                        if (liveWs.readyState === liveWs.OPEN) {
+                            liveWs.send(frame, { binary: false });
+                        }
+                    },
+                    close: (code: number, reason: string) => {
+                        if (liveWs === null) {
+                            pendingClose = { code, reason };
+                            return;
+                        }
+                        try {
+                            liveWs.close(code, reason);
+                        } catch {
+                            liveWs.terminate();
+                        }
+                    },
+                },
+            });
+        } catch (cause) {
+            const problem = Problems.fromError(cause) ?? httpProblem(
+                "request-failed",
+                500,
+                "Failed to open live collaborative file room.",
+                { stage: "upgrade", retryable: false },
+            );
+            writeSocketProblem(socket, problem);
+            return;
+        }
+
+        let hasAccepted = false;
+        const onUpgradeFailed = (): void => {
+            if (hasAccepted) return;
+            socket.off("close", onUpgradeFailed);
+            socket.off("error", onUpgradeFailed);
+            void liveSession.close();
+        };
+        try {
+            socket.once("close", onUpgradeFailed);
+            socket.once("error", onUpgradeFailed);
+            this.#wss.handleUpgrade(req, socket, head, (ws) => {
+                hasAccepted = true;
+                socket.off("close", onUpgradeFailed);
+                socket.off("error", onUpgradeFailed);
+                this.#passiveSockets.add(ws);
+                liveWs = ws;
+                for (const item of queuedFrames) {
+                    if (ws.readyState !== ws.OPEN) break;
+                    ws.send(item.frame, { binary: item.kind === "binary" });
+                }
+                queuedFrames.length = 0;
+                if (pendingClose !== null) {
+                    try {
+                        ws.close(pendingClose.code, pendingClose.reason);
+                    } catch {
+                        ws.terminate();
+                    }
+                    void liveSession.close();
+                    return;
+                }
+                ws.on("message", (rawData, isBinary) => {
+                    if (isBinary) {
+                        const bytes = rawData instanceof ArrayBuffer
+                            ? new Uint8Array(rawData)
+                            : Array.isArray(rawData)
+                                ? new Uint8Array(Buffer.concat(rawData))
+                                : new Uint8Array(rawData.buffer, rawData.byteOffset, rawData.byteLength);
+                        liveSession.receiveBinary(bytes);
+                    } else {
+                        const text = Array.isArray(rawData)
+                            ? Buffer.concat(rawData).toString("utf8")
+                            : rawData instanceof ArrayBuffer
+                                ? Buffer.from(rawData).toString("utf8")
+                                : rawData.toString("utf8");
+                        liveSession.receiveText(text);
+                    }
+                });
+                let closed = false;
+                const detach = (): void => {
+                    if (closed) return;
+                    closed = true;
+                    void liveSession.close();
+                };
+                ws.once("close", detach);
+                ws.once("error", detach);
+            });
+        } catch {
+            socket.off("close", onUpgradeFailed);
+            socket.off("error", onUpgradeFailed);
+            await liveSession.close();
+            writeSocketProblem(
+                socket,
+                httpProblem("request-failed", 500, "Failed to upgrade live file WebSocket connection.", {
                     stage: "upgrade",
                     retryable: false,
                 }),

@@ -11,6 +11,7 @@
         "mimetype": { "type": "string", "minLength": 1 },
         "sizeBytes": { "type": "integer", "minimum": 0 },
         "writable": { "type": "boolean" },
+        "live": { "type": "boolean" },
         "revision": { "$ref": "https://schemas.plurnk.xyz/v0/WorkspaceFileRevision.json" },
         "content": { "type": "string" }
     }

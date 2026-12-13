@@ -55,6 +55,7 @@ export const startDaemonLifecycle = async (args: {
         readonly workspaceId: number;
         readonly sessionId: number;
     }) => Promise<ApplicationSessionDeletion>;
+    readonly onFileChanged?: (payload: DaemonNotificationPayloadMap["workspace/file-changed"]) => void;
 }): Promise<void> => {
     const {
         db,
@@ -75,6 +76,7 @@ export const startDaemonLifecycle = async (args: {
         isStarted,
         storageStatus,
         deleteSession,
+        onFileChanged,
     } = args;
     if (retention !== null) {
         const storage = await retention.prepareStorage();
@@ -119,6 +121,7 @@ export const startDaemonLifecycle = async (args: {
                 collectAfterDeletion: (workspaceId) => storageAccounting.collectAfterDeletion(workspaceId),
                 notifyFileChanged: (payload: DaemonNotificationPayloadMap["workspace/file-changed"]) => {
                     notifications.broadcast({ workspaceId: payload.workspaceId }, "workspace/file-changed", payload);
+                    onFileChanged?.(payload);
                 },
             },
         }),
