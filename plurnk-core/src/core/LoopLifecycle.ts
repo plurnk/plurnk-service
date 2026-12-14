@@ -1,5 +1,4 @@
 import type { Db } from "./Db.ts";
-import { Knob } from "@plurnk/plurnk-meta";
 import Results, { type SchemeResult } from "./results.ts";
 import ErrorDetail from "./ErrorDetail.ts";
 import SessionOwners from "./SessionOwners.ts";
@@ -118,27 +117,6 @@ export default class LoopLifecycle {
         if (execution === undefined || execution.startedAt !== null) return;
         execution.startedAt = performance.now();
         LoopLifecycle.#arm(execution);
-    }
-
-    async activeExecution(loopId: number): Promise<{ readonly elapsedMs: number; readonly budgetMs: number } | null> {
-        const live = this.#executions.get(loopId);
-        if (live !== undefined) {
-            return {
-                elapsedMs: LoopLifecycle.#elapsedOf(live),
-                budgetMs: live.budgetMs,
-            };
-        }
-        const row = await this.#db.lifecycle_execution_status.get<{
-            execution_budget_ms: number | null;
-            execution_elapsed_ms: number;
-        }>({ loop_id: loopId });
-        if (row === undefined) return null;
-        const budgetMs = row.execution_budget_ms ?? Knob.optionalInteger("PLURNK_SERVICE_LOOP_TIMEOUT_MS", 1);
-        if (budgetMs === null || budgetMs <= 0) return null;
-        return {
-            elapsedMs: row.execution_elapsed_ms,
-            budgetMs,
-        };
     }
 
     #stopExecution(loopId: number): number | null {
