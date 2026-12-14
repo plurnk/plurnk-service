@@ -128,8 +128,8 @@ export class CatalogStore {
         return this.#db.catalog_list_providers.all<ProviderRow>();
     }
 
-    listPopulatedProviders(): ProviderRow[] {
-        return this.#db.catalog_list_populated_providers.all<ProviderRow>();
+    listPopulatedProviders(toolCall: number | null = null): ProviderRow[] {
+        return this.#db.catalog_list_populated_providers.all<ProviderRow>({ tool_call: toolCall });
     }
 
     listProviderEnvs(): { env: string }[] {
@@ -165,9 +165,11 @@ export class CatalogStore {
         search: string,
         minInputCost: number | null,
         maxInputCost: number | null,
+        toolCall: number | null = null,
     ): number {
         return this.#db.catalog_query_models_count.get<{ total: number }>({
             providers: providersJson,
+            tool_call: toolCall,
             search,
             min_input_cost: minInputCost,
             max_input_cost: maxInputCost,
@@ -182,9 +184,11 @@ export class CatalogStore {
         sort: string,
         limit: number,
         offset: number,
+        toolCall: number | null = null,
     ): QueryModelRow[] {
         return this.#db.catalog_query_models.all<QueryModelRow>({
             providers: providersJson,
+            tool_call: toolCall,
             search,
             min_input_cost: minInputCost,
             max_input_cost: maxInputCost,

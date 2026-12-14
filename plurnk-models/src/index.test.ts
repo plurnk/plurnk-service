@@ -300,6 +300,17 @@ test("{§model-catalog-projection} listProviders, listCatalogProviders, and quer
     for (let i = 1; i < byContext.items.length; i += 1) {
         assert.ok(byContext.items[i - 1].info.contextWindow >= byContext.items[i].info.contextWindow, "context-desc sorts by contextWindow descending");
     }
+
+    const toolOnly = queryCatalog({ providers: allProviderIds, toolCall: true, offset: 0, limit: 50 });
+    assert.ok(toolOnly.total > 0);
+    assert.ok(toolOnly.items.every(({ info }) => info.toolCall));
+    const nonToolOnly = queryCatalog({ providers: allProviderIds, toolCall: false, offset: 0, limit: 50 });
+    assert.ok(nonToolOnly.total > 0, "non-tool-calling text models stay in catalog.db for direct bare resolution");
+    assert.ok(nonToolOnly.items.every(({ info }) => !info.toolCall));
+    const sampleNonTool = nonToolOnly.items[0];
+    assert.equal(lookup(sampleNonTool.provider.id, sampleNonTool.id)?.toolCall, false);
+    const toolProviders = listCatalogProviders({ toolCall: true });
+    assert.ok(toolProviders.length > 0 && toolProviders.length <= populatedProviders.length);
 });
 
 test("{§model-catalog-build} sealed catalog.db opens cleanly from an immutable 0444/0555 directory without WAL sidecars", async () => {
