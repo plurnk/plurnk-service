@@ -318,17 +318,18 @@ if (runPins) {
     const npmCore = npmLatest(CORE);
     const coreTip = localCore && npmCore ? (cmp(localCore, npmCore) >= 0 ? localCore : npmCore) : (localCore ?? npmCore);
     const peerStale = [];
-    for (const { slug, pj } of pkgs) {
+    for (const { slug, pj, standalone } of pkgs) {
         for (const [peerName, range] of Object.entries(pj.peerDependencies ?? {})) {
             if (peerName.startsWith("@plurnk/") && !/^\^\d+\.\d+\.\d+$/.test(range)) {
                 peerStale.push({ slug, msg: `peer "${peerName}: ${range}" must be single-major ^x.y.z` });
             }
         }
-        if (coreTip) {
+        const targetCore = standalone ? npmCore : coreTip;
+        if (targetCore) {
             const range = pj.peerDependencies?.[CORE];
             if (!range) continue;
-            const ok = satisfies(coreTip, range);
-            if (ok === false) peerStale.push({ slug, msg: `peer "${range}" rejects core ${coreTip}` });
+            const ok = satisfies(targetCore, range);
+            if (ok === false) peerStale.push({ slug, msg: `peer "${range}" rejects core ${targetCore}` });
         }
     }
     if (!peerStale.length) console.log(`  none — every peer range is single-major ^x.y.z and admits core ${coreTip}.`);
