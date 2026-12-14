@@ -1,4 +1,4 @@
-import { basename, extname } from "node:path";
+import { basename } from "node:path";
 import type { DetectInput, Registry } from "./types.ts";
 
 // Resolve a mimetype string from a path, explicit extension, or caller hint.
@@ -20,10 +20,15 @@ export function detect(input: DetectInput, registry: Registry): string | null {
         if (match !== undefined) return match;
     }
 
-    const ext = pickExt(input);
-    if (ext !== undefined) {
-        const match = registry.byExtension.get(normalizeExt(ext));
+    if (input.ext !== undefined && input.ext !== "") {
+        const match = registry.byExtension.get(normalizeExt(input.ext));
         if (match !== undefined) return match;
+    } else if (input.path !== undefined && input.path !== "") {
+        const leaf = basename(input.path);
+        for (let dot = leaf.indexOf(".", 1); dot > 0; dot = leaf.indexOf(".", dot + 1)) {
+            const match = registry.byExtension.get(leaf.slice(dot).toLowerCase());
+            if (match !== undefined) return match;
+        }
     }
 
     // Dotfile fallback. A file whose whole basename is a leading-dot name
@@ -49,15 +54,6 @@ export function emptyRegistry(): Registry {
         byExtension: new Map<string, string>(),
         byFilename: new Map<string, string>(),
     };
-}
-
-function pickExt(input: DetectInput): string | undefined {
-    if (input.ext !== undefined && input.ext !== "") return input.ext;
-    if (input.path !== undefined && input.path !== "") {
-        const fromPath = extname(input.path);
-        if (fromPath !== "") return fromPath;
-    }
-    return undefined;
 }
 
 function normalizeExt(ext: string): string {

@@ -1043,4 +1043,35 @@ describe("{§mimetype-symbol} reference mapping nests containers by dotted path"
         }
     });
 });
+
+describe("{§treesitter-runtime-gate} compound dotted extensions resolve longest-first before trailing extname", () => {
+    it("{§treesitter-runtime-gate} resolves report.sarif.json to application/sarif+json before .json", async () => {
+        const m = new Mimetypes({
+            discovery: makeDiscovery([
+                {
+                    mimetype: "application/json",
+                    glyph: "📋",
+                    packageName: "@plurnk/plurnk-mimetypes-application-json",
+                    projectionRevision: "2",
+                    extensions: [".json"],
+                    binary: false,
+                    source: "package",
+                },
+                {
+                    mimetype: "application/sarif+json",
+                    glyph: "🛡️",
+                    packageName: "@plurnk/plurnk-mimetypes-application-sarif",
+                    projectionRevision: "1",
+                    extensions: [".sarif", ".sarif.json"],
+                    binary: false,
+                    source: "package",
+                },
+            ]),
+        });
+        assert.equal(await m.detect({ path: "results/codeql.sarif.json" }), "application/sarif+json");
+        assert.equal(await m.detect({ path: "results/semgrep.sarif" }), "application/sarif+json");
+        assert.equal(await m.detect({ ext: ".sarif.json" }), "application/sarif+json");
+        assert.equal(await m.detect({ path: "package.json" }), "application/json");
+    });
+});
 }

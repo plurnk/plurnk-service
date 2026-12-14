@@ -35,6 +35,7 @@ const MIME_TO_EXT: Readonly<Record<string, string>> = Object.freeze({
     "text/yaml": ".yaml",
     "text/javascript": ".js",
     "application/json": ".json",
+    "application/sarif+json": ".sarif",
     "application/jsonl": ".jsonl",
     "application/x-ndjson": ".ndjson",
     "application/xml": ".xml",
@@ -90,6 +91,8 @@ const EXT_TO_MIME: Readonly<Record<string, string>> = Object.freeze({
     ".csv": "text/csv",
     ".tsv": "text/tab-separated-values",
     ".json": "application/json",
+    ".sarif": "application/sarif+json",
+    ".sarif.json": "application/sarif+json",
     ".jsonl": "application/jsonl",
     ".ndjson": "application/x-ndjson",
     ".xml": "application/xml",
@@ -180,13 +183,17 @@ export const extensionForMimetype = (mimetype: string): string => {
 export const mimetypeForExtension = (extOrPath: string): string | null => {
     const trimmed = extOrPath.trim();
     if (trimmed.length === 0) return null;
-    if (trimmed.startsWith(".") && !trimmed.includes("/") && !trimmed.includes("\\") && trimmed.indexOf(".", 1) === -1) {
-        return EXT_TO_MIME[trimmed.toLowerCase()] ?? null;
+    if (trimmed.startsWith(".") && !trimmed.includes("/") && !trimmed.includes("\\")) {
+        const direct = EXT_TO_MIME[trimmed.toLowerCase()];
+        if (direct !== undefined) return direct;
+        if (trimmed.indexOf(".", 1) === -1) return null;
     }
     const normalized = trimmed.replaceAll("\\", "/");
     const lastSlash = normalized.lastIndexOf("/");
     const leaf = lastSlash === -1 ? normalized : normalized.slice(lastSlash + 1);
-    const dot = leaf.lastIndexOf(".");
-    if (dot <= 0) return null;
-    return EXT_TO_MIME[leaf.slice(dot).toLowerCase()] ?? null;
+    for (let dot = leaf.indexOf(".", 1); dot > 0; dot = leaf.indexOf(".", dot + 1)) {
+        const matched = EXT_TO_MIME[leaf.slice(dot).toLowerCase()];
+        if (matched !== undefined) return matched;
+    }
+    return null;
 };
