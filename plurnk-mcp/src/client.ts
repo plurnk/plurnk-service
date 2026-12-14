@@ -1284,30 +1284,35 @@ export default class ServerConnection {
         meta?: Readonly<Record<string, unknown>>,
     ): Promise<ReadResourceResult> {
         return this.#request(async ({ client, subscriptions }, requestSignal) => {
-            if (!subscriptions.hasResource(uri)) {
-                await subscriptions.selectResource(uri, requestSignal);
+            const releaseSelection = !subscriptions.hasResource(uri)
+                ? await subscriptions.selectResource(uri, requestSignal)
+                : undefined;
+            try {
+                return await runInputRequiredRequest<ReadResourceResult>({
+                    server: this.#alias,
+                    operation: "resources/read",
+                    originalParams: {
+                        uri,
+                        ...(meta === undefined ? {} : { _meta: meta }),
+                    },
+                    signal: requestSignal,
+                    interact: interact ?? this.#options.interact,
+                    sample: this.#options.sample,
+                    meta,
+                    timeout: requestTimeoutMs(this.#environ),
+                    requestLeg: (params, options, retry) => client.readResource(
+                        READ_RESOURCE_PARAMS.parse(params),
+                        this.#resolved.type === "streamable-http" && this.#resolved.wagProvider !== undefined
+                            ? { ...options, cacheMode: "bypass" }
+                            : retry
+                              ? { ...options, cacheMode: "refresh" }
+                              : options,
+                    ),
+                });
+            } catch (error) {
+                releaseSelection?.();
+                throw error;
             }
-            return runInputRequiredRequest<ReadResourceResult>({
-                server: this.#alias,
-                operation: "resources/read",
-                originalParams: {
-                    uri,
-                    ...(meta === undefined ? {} : { _meta: meta }),
-                },
-                signal: requestSignal,
-                interact: interact ?? this.#options.interact,
-                sample: this.#options.sample,
-                meta,
-                timeout: requestTimeoutMs(this.#environ),
-                requestLeg: (params, options, retry) => client.readResource(
-                    READ_RESOURCE_PARAMS.parse(params),
-                    this.#resolved.type === "streamable-http" && this.#resolved.wagProvider !== undefined
-                        ? { ...options, cacheMode: "bypass" }
-                        : retry
-                          ? { ...options, cacheMode: "refresh" }
-                          : options,
-                ),
-            });
         }, signal);
     }
 

@@ -6,7 +6,7 @@ import { Results } from "@plurnk/plurnk-schemes";
 import { ERROR_DETAIL_LIMIT } from "@plurnk/plurnk-execs";
 import type { GetPromptResult, SubscriptionFilter } from "@modelcontextprotocol/client";
 import { SUBSCRIPTION_ID_META_KEY } from "@modelcontextprotocol/client";
-import { McpServer, createMcpHandler } from "@modelcontextprotocol/server";
+import { McpServer, ResourceNotFoundError, ResourceTemplate, createMcpHandler } from "@modelcontextprotocol/server";
 import { SkillsExtension, memorySkillFiles, type SkillSource } from "@modelcontextprotocol/server/ext/skills";
 import McpExecutor from "./McpExecutor.ts";
 import McpResources from "./McpResources.ts";
@@ -747,4 +747,94 @@ test("{§mcp-authority} {§mcp-subscriptions} buildMcpResourceUri formats canoni
         "plurnkbot:///resources/chat%3A%2F%2Fmedia%2F42%3Fsize%3Dorig",
     );
     assert.throws(() => buildMcpResourceUri("Invalid Alias!", "chat://media/1"), RangeError);
+});
+
+test("{§mcp-model-projection} {§mcp-subscriptions} resourceTemplates project RFC 6570 addressTemplate and missing MCP resources map to 404 without poisoning subscriptions", async (t) => {
+    const server = new McpServer(
+        { name: "template-srv", version: "1.0.0" },
+        { capabilities: { resources: { subscribe: true, listChanged: true } } },
+    );
+    server.registerResource(
+        "workspace-entry",
+        new ResourceTemplate("workspace:///{+path}", {
+            list: async () => ({
+                resources: [{ uri: "workspace:///handbook.md", name: "handbook.md", mimeType: "text/markdown" }],
+            }),
+        }),
+        { title: "Workspace Entry", mimeType: "text/markdown" },
+        async (uri, variables) => {
+            const rawPath = Array.isArray(variables.path) ? variables.path.join("/") : (variables.path ?? "");
+            if (rawPath === "handbook.md") {
+                return { contents: [{ uri: uri.href, mimeType: "text/markdown", text: "RELEASE_TOKEN=OK\n" }] };
+            }
+            throw new ResourceNotFoundError(uri.href);
+        },
+    );
+    const handler = createMcpHandler(() => server);
+    const served = await serveMcpHttp(t, handler);
+    const connection = new ServerConnection(httpServer("docs_peer", served.url), env);
+    const executor = new McpExecutor({ runtime: "docs_peer", glyph: "🔌" }, connection, retainWorkspace);
+    await executor.requireAvailable();
+    const resources = new McpResources("docs_peer", connection, executor.catalog);
+    try {
+        const { ctx, entries } = context();
+        assert.equal((await resources.prepareRepresentation(preparationRequest("/resources"), ctx)).status, 200);
+        const catalog = JSON.parse(entries.get("/resources")?.channels.body?.content ?? "{}") as {
+            resources: Array<{ uri: string; address: string }>;
+            resourceTemplates: Array<{ uriTemplate: string; addressTemplate: string }>;
+        };
+        assert.deepEqual(catalog.resources.map((r) => ({ uri: r.uri, address: r.address })), [
+            {
+                uri: "workspace:///handbook.md",
+                address: "echo://owner/resources/workspace%3A%2F%2F%2Fhandbook.md",
+            },
+        ]);
+        assert.deepEqual(
+            catalog.resourceTemplates.map((rt) => ({
+                uriTemplate: rt.uriTemplate,
+                addressTemplate: rt.addressTemplate,
+            })),
+            [
+                {
+                    uriTemplate: "workspace:///{+path}",
+                    addressTemplate: "echo://owner/resources/workspace%3A%2F%2F%2F{path}",
+                },
+            ],
+        );
+
+        const missing = await resources.prepareRepresentation(
+            preparationRequest("/resources/workspace%3A%2F%2F%2Fmissing.md"),
+            ctx,
+        );
+        assert.equal(missing.status, 404);
+        assert.equal(missing.problem?.type, "https://problems.plurnk.xyz/scheme/mcp/resource-not-found");
+        assert.equal(missing.problem?.retryable, false);
+
+        const schemeless = await resources.prepareRepresentation(
+            preparationRequest("/resources/handbook.md"),
+            ctx,
+        );
+        assert.equal(schemeless.status, 400);
+        assert.equal(schemeless.problem?.type, "https://problems.plurnk.xyz/scheme/mcp/resource-address-invalid");
+        assert.equal(schemeless.problem?.retryable, false);
+
+        const unsubscribableMissing = await resources.prepareRepresentation(
+            preparationRequest("/resources/unknown%3A%2F%2Fhandbook.md"),
+            ctx,
+        );
+        assert.equal(unsubscribableMissing.status, 404);
+        assert.equal(unsubscribableMissing.problem?.type, "https://problems.plurnk.xyz/scheme/mcp/resource-not-found");
+
+        const existing = await resources.prepareRepresentation(
+            preparationRequest("/resources/workspace%3A%2F%2F%2Fhandbook.md"),
+            ctx,
+        );
+        assert.equal(existing.status, 200);
+        assert.equal(
+            entries.get("/resources/workspace%3A%2F%2F%2Fhandbook.md")?.channels.body?.content,
+            "RELEASE_TOKEN=OK\n",
+        );
+    } finally {
+        await connection.close();
+    }
 });
