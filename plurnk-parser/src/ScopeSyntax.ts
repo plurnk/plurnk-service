@@ -6,6 +6,7 @@ const VALID_TEXT_SCOPE = /^(?:[1-9][0-9]*)?<(?:-?[0-9]+(?:\.[0-9]+)?|@[0-9A-Za-z
 
 const OFFSET_RECOVERY = 'range: "1,50"';
 const COLON_OFFSET_RECOVERY = 'range: "1,1,1,10"';
+const ANCHOR_INSERT_RECOVERY = 'range: "@a1b2c,1,@a1b2c,1"';
 
 const scopeRecovery = (raw: string): string =>
     raw.includes(":") ? COLON_OFFSET_RECOVERY : OFFSET_RECOVERY;
@@ -225,7 +226,14 @@ export const parseTextLineMarker = (raw: string, position: Position = { line: 0,
         return { marks: [marks[0], 1, marks[0], 1] };
     }
     if (marks.length === 2 && typeof marks[0] === "string" && marks[0].startsWith("@") && marks[1] === 1) {
-        return { marks: [marks[0]] };
+        throw new PlurnkParseError(
+            position.line,
+            position.column,
+            "visitor",
+            `Invalid range ${JSON.stringify(raw)}.`,
+            "error",
+            ANCHOR_INSERT_RECOVERY,
+        );
     }
     if (
         marks.length === 3

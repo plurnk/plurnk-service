@@ -32,11 +32,18 @@ test("{§session-wait-timing} {§loop-completion} WAIT distinguishes live work, 
         position: { line: 1, column: 1 },
     });
     const ctx = { sessionId: 1, loopId: 2, turnId: 3, origin: "model" as const };
-    const make = (hasLiveWork: boolean, hasPendingCompletions: boolean) => new TurnDispositionHandler({
-        db: {} as Db,
+    const make = (
+        hasLiveWork: boolean,
+        hasPendingCompletions: boolean,
+        { unanswered = 1, failures = 0, hasReply = false, pending = [] as Array<"receipts"> } = {},
+    ) => new TurnDispositionHandler({
+        db: {
+            message_unanswered_count: { get: async () => ({ count: unanswered }) },
+            message_turn_has_reply: { get: async () => (hasReply ? { ok: 1 } : undefined) },
+        } as unknown as Db,
         lifecycle: {} as LoopLifecycle,
-        unobservedFailureCount: async () => 0,
-        pendingSet: async () => ({ pending: [], receipts: [], unreadReceipts: 0 }),
+        unobservedFailureCount: async () => failures,
+        pendingSet: async () => ({ pending, receipts: [], unreadReceipts: pending.length }),
         hasLiveWork: async () => hasLiveWork,
         hasPendingCompletions: async () => hasPendingCompletions,
     });
@@ -52,6 +59,31 @@ test("{§session-wait-timing} {§loop-completion} WAIT distinguishes live work, 
         "live work with seconds=0 explicitly declines parking",
     );
     assert.deepEqual(
+        await make(false, false).handle(ctx, stmt(30)),
+        { status: 202, attrs: { waiting: 30 } },
+        "explicit positive seconds with unresolved messages, observed results, no reply send, and no failure requests timed parking (#1766)",
+    );
+    assert.deepEqual(
+        await make(false, false, { unanswered: 0 }).handle(ctx, stmt(30)),
+        { status: 102, detail: "Nothing is in flight. Continuing." },
+        "explicit positive seconds after all messages are resolved does not park",
+    );
+    assert.deepEqual(
+        await make(false, false, { failures: 1 }).handle(ctx, stmt(30)),
+        { status: 102, detail: "Nothing is in flight. Continuing." },
+        "explicit positive seconds alongside an unobserved turn failure does not park",
+    );
+    assert.deepEqual(
+        await make(false, false, { hasReply: true }).handle(ctx, stmt(30)),
+        { status: 102, detail: "Nothing is in flight. Continuing." },
+        "explicit positive seconds alongside a same-turn reply send lets message completion conclude rather than park",
+    );
+    assert.deepEqual(
+        await make(false, false, { pending: ["receipts"] }).handle(ctx, stmt(30)),
+        { status: 102, detail: "Nothing is in flight. Continuing." },
+        "explicit positive seconds alongside unobserved same-turn receipts delivers receipts before parking",
+    );
+    assert.deepEqual(
         await make(false, true).handle(ctx, stmt(null)),
         { status: 102, detail: "Pending results are ready. Continuing." },
         "completed work with undelivered results never claims nothing is in flight",
@@ -59,7 +91,12 @@ test("{§session-wait-timing} {§loop-completion} WAIT distinguishes live work, 
     assert.deepEqual(
         await make(false, false).handle(ctx, stmt(null)),
         { status: 102, detail: "Nothing is in flight. Continuing." },
-        "truly idle wait reports nothing in flight",
+        "truly idle untimed wait reports nothing in flight",
+    );
+    assert.deepEqual(
+        await make(false, false).handle(ctx, stmt(0)),
+        { status: 102, detail: "Nothing is in flight. Continuing." },
+        "idle seconds=0 wait reports nothing in flight",
     );
 
     const deadlocked = (openMessage?: string, hasLiveWork = true, hasPendingCompletions = false) => new TurnDispositionHandler({

@@ -220,7 +220,7 @@ describe("MatcherSyntax and ScopeSyntax", () => {
         assert.deepEqual(parseRangeMarker("10, +5"), { marks: [10, 15] });
         assert.deepEqual(parseRangeMarker("20, 5"), { marks: [20, 24] });
 
-        // parseTextLineMarker: row prefix `42<@abcde>`, `@210` line-number sigil, anchor `+N` offset folding, col-0 insert, single-line count `,1`, and tuple reordering
+        // parseTextLineMarker: row prefix `42<@abcde>`, `@210` line-number sigil, anchor `+N` offset folding, col-0 insert, and tuple reordering
         assert.deepEqual(parseTextLineMarker("42<@abcde>"), { marks: ["@abcde"] });
         assert.deepEqual(parseTextLineMarker("<@abcde>-<@fghij>"), { marks: ["@abcde", "@fghij"] });
         assert.deepEqual(parseTextLineMarker("@210,@220"), { marks: [210, 220] });
@@ -228,7 +228,6 @@ describe("MatcherSyntax and ScopeSyntax", () => {
         assert.deepEqual(parseTextLineMarker("@abcde-3,+3"), { marks: ["@abcde-3", "@abcde"] });
         assert.deepEqual(parseTextLineMarker("@abcde,0"), { marks: ["@abcde", 1, "@abcde", 1] });
         assert.deepEqual(parseTextLineMarker("@abcde,0,@abcde,0"), { marks: ["@abcde", 1, "@abcde", 1] });
-        assert.deepEqual(parseTextLineMarker("@abcde,1"), { marks: ["@abcde"] });
         assert.deepEqual(parseTextLineMarker("@abcde,@fghij,5"), { marks: ["@abcde", 5, "@fghij"] });
         assert.deepEqual(parseTextLineMarker("@abcde,@fghij,2,8"), { marks: ["@abcde", 2, "@fghij", 8] });
         assert.deepEqual(parseTextLineMarker("L2"), { marks: [2] });
@@ -275,6 +274,8 @@ describe("MatcherSyntax and ScopeSyntax", () => {
             [() => parseRangeMarker("0, +5"), /requires a positive start/u, 'range: "1,50"'],
             [() => parseTextLineMarker("not-a-range"), /^Invalid range "not-a-range"\.$/u, 'range: "1,50"'],
             [() => parseTextLineMarker("+5,@abcde"), /^Invalid range "\+5,@abcde"\.$/u, 'range: "1,50"'],
+            [() => parseTextLineMarker("@abcde,1"), /^Invalid range "@abcde,1"\.$/u, 'range: "@a1b2c,1,@a1b2c,1"'],
+            [() => parseTextLineMarker("<@ejnUA, 1>"), /^Invalid range "<@ejnUA, 1>"\.$/u, 'range: "@a1b2c,1,@a1b2c,1"'],
         ];
         for (const [fn, re, expectedRec] of badScopes) {
             assert.throws(fn, (err: unknown) => err instanceof PlurnkParseError && re.test(err.message) && err.recovery === expectedRec);

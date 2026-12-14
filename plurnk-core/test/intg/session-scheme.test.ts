@@ -1103,18 +1103,38 @@ test("{§loop-completion} WAIT: a live obligation parks; an empty join continues
         assert.equal(satisfied.detail, "Nothing is in flight. Continuing."); // {§operation-results}
         assert.equal((await db.test_get_loop_status.get<{ status: number }>({ id: loop }))?.status, 102, "the empty join is not terminal");
 
-        // {§op-shapes} — a duration never invents live work.
+        // {§session-wait-timing} — explicit positive seconds with unresolved Open Messages parks on the timer;
+        // zero seconds or resolved Open Messages continue at 102 without parking (#1766).
         const s3 = await insertWorkspace(db, `wait-scope-${crypto.randomUUID()}`);
         const run3 = await insertSession(db, s3);
         const loop3 = await insertLoop(db, run3, 1, "solo");
-        const turn3 = await insertTurn(db, loop3, 1, 200);
         const eng3 = new Engine({ db, schemes: new SchemeRegistry() });
-        const scoped = { ...dispositionStmt("wait", "standing by"), seconds: 600 };
-        const continued = await eng3.dispatch({ statement: scoped, workspaceId: s3, sessionId: run3, loopId: loop3, turnId: turn3, sequence: 1, origin: "model" });
-        assert.equal(continued.status, 102);
-        assert.equal(continued.problem, undefined);
-        assert.equal(continued.detail, "Nothing is in flight. Continuing."); // {§operation-results}
-        assert.equal((await db.test_get_loop_status.get<{ status: number }>({ id: loop3 }))?.status, 102, "no held-open 202");
+        const timedPark = await eng3.runTurn({
+            provider: new Mock({ contextWindow: 100_000, responses: [mcpMockTurn("await plurnk.wait({\"seconds\":600});")] }),
+            workspaceId: s3, sessionId: run3, loopId: loop3, messages: [],
+        });
+        assert.equal(timedPark.status, 202, "explicit positive seconds with unresolved Open Messages parks at 202");
+        assert.equal((await db.test_get_loop_status.get<{ status: number }>({ id: loop3 }))?.status, 202);
+
+        const s4 = await insertWorkspace(db, `wait-zero-${crypto.randomUUID()}`);
+        const run4 = await insertSession(db, s4);
+        const loop4 = await insertLoop(db, run4, 1);
+        const turn4 = await insertTurn(db, loop4, 1, 200);
+        const eng4 = new Engine({ db, schemes: new SchemeRegistry() });
+        const zeroWait = await eng4.dispatch({
+            statement: { ...dispositionStmt("wait", "standing by"), seconds: 0 },
+            workspaceId: s4, sessionId: run4, loopId: loop4, turnId: turn4, sequence: 1, origin: "model",
+        });
+        assert.equal(zeroWait.status, 102);
+        assert.equal(zeroWait.detail, "Nothing is in flight. Continuing.");
+        const resolvedWait = await eng4.dispatch({
+            statement: { ...dispositionStmt("wait", "standing by"), seconds: 600 },
+            workspaceId: s4, sessionId: run4, loopId: loop4, turnId: turn4, sequence: 2, origin: "model",
+        });
+        assert.equal(resolvedWait.status, 102);
+        assert.equal(resolvedWait.problem, undefined);
+        assert.equal(resolvedWait.detail, "Nothing is in flight. Continuing."); // {§operation-results}
+        assert.equal((await db.test_get_loop_status.get<{ status: number }>({ id: loop4 }))?.status, 102, "no held-open 202 without unresolved Open Messages");
     } finally { await db.close(); }
 });
 

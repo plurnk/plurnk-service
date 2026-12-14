@@ -731,6 +731,50 @@ test("{§emission-admission} deterministic sampling (temperature=0 or seed) shor
     }
 });
 
+test("{§emission-admission} {§diagnostic-observation} visitor argument refusal on a single mcp call short-circuits blind resampling and delivers parser recovery (#1766)", async () => {
+    const { db, workspaceId, sessionId, loopId, engine } = await setup();
+    try {
+        const provider = new AttemptWitness({
+            contextWindow: 100_000,
+            responses: [
+                {
+                    assistant: {
+                        content: "",
+                        reasoning: null,
+                        finishReason: "tool_calls",
+                        toolCalls: [{
+                            id: "bad_range",
+                            name: "mcp",
+                            arguments: JSON.stringify({
+                                server: "plurnk",
+                                tool: "edit",
+                                aside: "insert before line 3",
+                                arguments: { path: "workspace:///notes.md", range: "@1dUTY,1", text: "inserted" },
+                            }),
+                        }],
+                    },
+                },
+                valid("fixed with 4-coordinate range"),
+            ],
+        });
+        const result = await engine.runLoop({
+            provider,
+            workspaceId,
+            sessionId,
+            loopId,
+            maxStrikes: 3,
+            messages: [{ role: "user", content: "do the task" }],
+        });
+        assert.equal(result.result.status, 200);
+        assert.equal(provider.packets.length, 2, "visitor argument refusal on valid mcp JSON skips blind resampling");
+        const secondPacketText = (JSON.parse(provider.packets[1]) as Array<{ content?: string }>).map((m) => m.content ?? "").join("\n");
+        assert.match(secondPacketText, /Invalid range \\"@1dUTY,1\\"\./u);
+        assert.match(secondPacketText, /"directive":"range: \\"@a1b2c,1,@a1b2c,1\\""/u, "informed turn preserves diagnostic.recovery as directive");
+    } finally {
+        await db.close();
+    }
+});
+
 test("{§slot-order}: a malformed continuation statement preserves siblings without authorizing completion", async () => {
     const { db, workspaceId, sessionId, loopId, engine } = await setup();
     try {

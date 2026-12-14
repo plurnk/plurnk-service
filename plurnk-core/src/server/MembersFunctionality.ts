@@ -297,7 +297,7 @@ export default class MembersFunctionality implements FunctionalityAdapter<never,
     readonly family = MEMBERS_FAMILY;
     readonly namespaceOwner = MEMBERS_OWNER;
     readonly scopes = ["workspace"] as const;
-    readonly summary = "List or manage file membership.";
+    readonly summary = "List or manage file membership (`members:///<glob>`; when `autoAdd` is `true`, `read` or `find` on an on-disk path admits it automatically).";
     readonly definitionSchema = DEFINITION;
     readonly aliasPattern = GLOB;
     readonly addressing: FunctionalityAddressing = {

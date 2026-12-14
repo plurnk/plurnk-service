@@ -308,11 +308,15 @@ export default class ProviderAttemptRunner {
             const verdict = await this.#issueProviderCall(args, request, attempts, attempt);
             if (verdict === "admitted") break;
             if (verdict === "rejected") {
-                // {§emission-admission} — output-ceiling cuts (`finishReason === "length"`) and
-                // deterministic sampling (`temperature === 0` or fixed `seed`) cannot improve on an
-                // identical wire packet: surface the truncation or parser diagnostic immediately.
+                // {§emission-admission} — output-ceiling cuts (`finishReason === "length"`),
+                // deterministic sampling (`temperature === 0` or fixed `seed`), and visitor
+                // argument refusals on valid `mcp` frames cannot improve on an identical wire
+                // packet: surface the truncation or parser recovery diagnostic immediately.
                 const deterministic = attempts.activeProvider.temperature === 0 || attempts.activeProvider.seed !== undefined;
-                if (deterministic || attempts.split?.callMetadata.finishReason === "length") break;
+                const visitorRefusal = attempts.split !== undefined
+                    && attempts.split.parseErrors.length > 0
+                    && attempts.split.parseErrors.every((error) => error.source === "visitor");
+                if (deterministic || attempts.split?.callMetadata.finishReason === "length" || visitorRefusal) break;
                 attempt++;
             }
         }
