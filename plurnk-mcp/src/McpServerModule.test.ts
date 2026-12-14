@@ -2361,7 +2361,7 @@ test("{§mcp-http-server} {§credential-authority}: /mcp SSE streams close clean
     currentToken = "short-sse-token";
     const sub = await lc.listen({ resourcesListChanged: true });
     await new Promise<void>((resolve) => setTimeout(resolve, 140));
-    assert.equal(h.mod.quiescence().blockers.length, 0, "expired subscriptions/listen SSE releases active exchange");
+    assert.deepEqual(h.mod.quiescence()?.blockers ?? [], [], "expired subscriptions/listen SSE releases active exchange");
     await sub.close();
     assert.deepEqual(h.cancelledSessions, []);
 

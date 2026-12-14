@@ -253,7 +253,7 @@ export default class Module implements DaemonModule<SetupSeam> {
             ? null
             : {
                   ...this.#registry,
-                  operatorEnvironment: () => this.#operatorEnvironment("PLURNK_MCP_REGISTRY_AUTH"),
+                  operatorEnvironment: () => this.#operatorEnvironment(this.#env),
                   getWorkloadIdentity: () => this.#workloadIdentity?.face() ?? null,
               };
         this.#handle = seam.registerFunctionalityAdapter<McpServerDefinition, Snapshot>({
