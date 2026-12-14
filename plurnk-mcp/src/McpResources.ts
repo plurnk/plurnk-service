@@ -15,9 +15,10 @@ import {
     type SendStatement,
     type StreamSubscription,
 } from "@plurnk/plurnk-schemes";
+import { ResourceNotFoundError } from "@modelcontextprotocol/client";
 import { SkillVerificationError } from "@modelcontextprotocol/client/ext/skills";
 import { skillsCapabilityOf } from "@modelcontextprotocol/core/ext/skills";
-import { PathSyntax } from "@plurnk/plurnk-contracts";
+import { PathSyntax, isRecord } from "@plurnk/plurnk-contracts";
 import { ErrorDetail } from "@plurnk/plurnk-execs";
 import type ServerConnection from "./client.ts";
 import { AuthorizationRequiredError, awaitsSignIn, type ServerCatalog } from "./client.ts";
@@ -70,6 +71,44 @@ const promptPath = (name: string): string =>
 
 const skillPath = (name: string): string =>
     `${SKILL_PREFIX}${encodeURIComponent(name)}`;
+
+// Project an MCP RFC 6570 URI template onto its single-segment `<server>:///resources/<encoded-uri>`
+// address template, converting reserved `{+var}` expansions to percent-encoded `{var}` expansions.
+const projectResourceTemplateAddress = (resourcesAddress: string, uriTemplate: string): string => {
+    let projected = "";
+    let cursor = 0;
+    for (const match of uriTemplate.matchAll(/\{([^{}]+)\}/gu)) {
+        const index = match.index ?? cursor;
+        if (index > cursor) {
+            projected += encodeURIComponent(uriTemplate.slice(cursor, index));
+        }
+        const expr = match[1];
+        projected += expr.startsWith("+") ? `{${expr.slice(1)}}` : match[0];
+        cursor = index + match[0].length;
+    }
+    if (cursor < uriTemplate.length) {
+        projected += encodeURIComponent(uriTemplate.slice(cursor));
+    }
+    return `${resourcesAddress}/${projected}`;
+};
+
+const isMcpResourceNotFound = (cause: unknown): boolean => {
+    const seen = new Set<unknown>();
+    let cur: unknown = cause;
+    while (typeof cur === "object" && cur !== null && !seen.has(cur)) {
+        seen.add(cur);
+        if (cur instanceof ResourceNotFoundError || cur.constructor?.name === "ResourceNotFoundError") {
+            return true;
+        }
+        if (isRecord(cur)) {
+            if (cur.code === -32002) return true;
+            cur = cur.cause;
+            continue;
+        }
+        break;
+    }
+    return false;
+};
 
 const preparationFailure = (
     server: string,
@@ -346,10 +385,15 @@ export default class McpResources {
     }
 
     async #materializeCatalog(ctx: SchemeCtx): Promise<void> {
+        const resourcesAddress = await ctx.entries.address(RESOURCES);
         const resources = await Promise.all(this.#catalog.resources.map(async (resource) => ({
             ...resource,
             address: await ctx.entries.address(resourcePath(resource.uri)),
         })));
+        const resourceTemplates = this.#catalog.resourceTemplates.map((template) => ({
+            ...template,
+            addressTemplate: projectResourceTemplateAddress(resourcesAddress, template.uriTemplate),
+        }));
         const prompts = await Promise.all(this.#catalog.prompts.map(async (prompt) => ({
             ...prompt,
             address: await ctx.entries.address(promptPath(prompt.name)),
@@ -365,7 +409,7 @@ export default class McpResources {
             ROOT,
             catalogEntry(JSON.stringify({
                 resources,
-                resourceTemplates: this.#catalog.resourceTemplates,
+                resourceTemplates,
                 prompts,
                 ...(includeSkillsInRoot ? { skills } : {}),
             }, null, 2), "mcp-resource-index"),
@@ -374,7 +418,7 @@ export default class McpResources {
             RESOURCES,
             catalogEntry(JSON.stringify({
                 resources,
-                resourceTemplates: this.#catalog.resourceTemplates,
+                resourceTemplates,
             }, null, 2), "mcp-resource-index"),
         ));
         requireEntrySuccess(await ctx.entries.write(
@@ -639,6 +683,9 @@ export default class McpResources {
         } catch (cause) {
             throw new ResourceAddressError(`Invalid encoded MCP resource address '${pathname}'.`, { cause });
         }
+        if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:/u.test(uri)) {
+            throw new ResourceAddressError(`MCP resource target '${uri}' is not a valid URI.`);
+        }
         const callerContext = this.#resolveCallerContext === undefined
             ? {}
             : await this.#resolveCallerContext(ctx.workspaceId, ctx.sessionId);
@@ -755,6 +802,18 @@ export default class McpResources {
                         reason: error.reason,
                         uri: error.uri,
                         ...(error.differences.length > 0 ? { differences: error.differences } : {}),
+                        retryable: false,
+                    },
+                );
+            }
+            if (isMcpResourceNotFound(error)) {
+                return preparationFailure(
+                    this.#server,
+                    "resource-not-found",
+                    404,
+                    "The MCP resource was not found.",
+                    {
+                        diagnostic: diagnostic(error),
                         retryable: false,
                     },
                 );

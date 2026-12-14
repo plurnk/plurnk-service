@@ -443,7 +443,76 @@ export const registerMcpResources = (args: {
     if (initialTarget.hasFilesReadAccess) {
         server.registerResource(
             "workspace-entry",
-            new ResourceTemplate("workspace:///{+path}", { list: undefined }),
+            new ResourceTemplate("workspace:///{+path}", {
+                list: async () => {
+                    const target = getTarget();
+                    const capabilityScope = effectiveScopeOf(target);
+                    if (
+                        target.workspaceId === null ||
+                        !target.hasFilesReadAccess ||
+                        !sessionAllowsFiles(capabilityScope, "read")
+                    ) {
+                        return { resources: [] };
+                    }
+                    const byUri = new Map<
+                        string,
+                        { uri: string; name: string; mimeType?: string; size?: number }
+                    >();
+                    if (typeof seam.findEntries === "function") {
+                        const found = await seam.findEntries({
+                            workspaceId: target.workspaceId,
+                            ...(target.sessionId !== null ? { sessionId: target.sessionId } : {}),
+                            path: "workspace:///**",
+                        });
+                        if (Array.isArray(found?.items)) {
+                            for (const item of found.items) {
+                                if (!item.uri.startsWith("workspace:///") || item.uri === "workspace:///") continue;
+                                const rel = item.uri.slice("workspace:///".length);
+                                byUri.set(item.uri, {
+                                    uri: item.uri,
+                                    name: rel,
+                                    ...(typeof item.mimetype === "string" && item.mimetype.length > 0
+                                        ? { mimeType: item.mimetype }
+                                        : {}),
+                                });
+                            }
+                        }
+                    }
+                    if (typeof seam.listWorkspaceFiles === "function") {
+                        let offset = 0;
+                        while (true) {
+                            const page = await seam.listWorkspaceFiles({
+                                workspaceId: target.workspaceId,
+                                offset,
+                            });
+                            if (!Array.isArray(page?.items)) break;
+                            for (const item of page.items) {
+                                const encodedPath = item.path
+                                    .split("/")
+                                    .map((segment) => encodeURIComponent(segment))
+                                    .join("/");
+                                const uri = `workspace:///${encodedPath}`;
+                                if (byUri.has(uri)) continue;
+                                byUri.set(uri, {
+                                    uri,
+                                    name: item.path,
+                                    mimeType: item.mimetype,
+                                    size: item.sizeBytes,
+                                });
+                            }
+                            if (
+                                typeof page.nextOffset !== "number" ||
+                                !Number.isSafeInteger(page.nextOffset) ||
+                                page.nextOffset <= offset
+                            ) {
+                                break;
+                            }
+                            offset = page.nextOffset;
+                        }
+                    }
+                    return { resources: [...byUri.values()] };
+                },
+            }),
             {
                 title: "Workspace Entry",
                 description: "Read a workspace file or directory entry by path (`workspace:///<path>`).",

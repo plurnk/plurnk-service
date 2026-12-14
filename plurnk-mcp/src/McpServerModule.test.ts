@@ -915,6 +915,55 @@ const createHarness = async (t: TestContext, options: FakeHarnessOptions = {}) =
             [...loops.values()].filter(
                 (l) => l.workspaceId === req.workspaceId && l.sessionId === req.sessionId,
             ),
+        listWorkspaceFiles: async (req: { workspaceId: number; offset?: number }) => {
+            const entries = Object.entries(options.workspaceFiles?.[req.workspaceId] ?? {}).toSorted(([a], [b]) =>
+                a.localeCompare(b),
+            );
+            const offset = req.offset ?? 0;
+            const pageSize = 2;
+            const slice = entries.slice(offset, offset + pageSize);
+            const items = slice.map(([path, file]) => {
+                const bytes =
+                    typeof file.content === "string"
+                        ? new TextEncoder().encode(file.content)
+                        : file.content;
+                return {
+                    path,
+                    sizeBytes: bytes.byteLength,
+                    mimetype: file.mimetype ?? "text/plain",
+                    editable: true,
+                    writable: true,
+                    rule: "*",
+                    mtimeMs: 0,
+                    revision: { sha256: "0".repeat(64), sizeBytes: bytes.byteLength },
+                };
+            });
+            return {
+                projectRootKind: "project" as const,
+                total: entries.length,
+                offset,
+                ...(offset + items.length < entries.length ? { nextOffset: offset + items.length } : {}),
+                items,
+            };
+        },
+        findEntries: async (req: { workspaceId: number; path: string }) => {
+            if (!req.path.startsWith("workspace:///")) {
+                return { total: 0, truncated: false, items: [] };
+            }
+            const items = Object.entries(options.entries ?? {})
+                .filter(([uri, entry]) => uri.startsWith("workspace:///") && entry !== null)
+                .toSorted(([a], [b]) => a.localeCompare(b))
+                .map(([uri, entry]) => {
+                    const ch = entry!.channels.body ?? Object.values(entry!.channels)[0];
+                    return {
+                        uri,
+                        mimetype: ch?.mimetype ?? null,
+                        weight: ch?.weight ?? 0,
+                        channels: Object.keys(entry!.channels),
+                    };
+                });
+            return { total: items.length, truncated: false, items };
+        },
         openWorkspaceFileDownload: async (req: { workspaceId: number; path: string }) => {
             const file = options.workspaceFiles?.[req.workspaceId]?.[req.path];
             if (file === undefined) {
@@ -1532,6 +1581,11 @@ test("{§mcp-http-server} {§session-capability-scope} 2x2 capability matrix enf
     );
     t.after(() => filesClient.close());
     assert.deepEqual((await filesClient.listTools()).tools, [], "files:read without session exposes tools: [] ($0 LLM spend)");
+    assert.deepEqual(
+        (await filesClient.listResources()).resources.map((r) => r.uri).toSorted(),
+        ["skill://guide/SKILL.md", "workspace:///docs/spec.md"],
+        "files:read enumerates tracked workspace member files alongside skill manifests",
+    );
     const memberRead = await filesClient.readResource({ uri: "workspace:///docs/spec.md" });
     assert.equal((memberRead.contents[0] as { text: string }).text, "tracked member content\n");
     const skillRead = await filesClient.readResource({ uri: "skill://guide/SKILL.md" });
@@ -1557,6 +1611,11 @@ test("{§mcp-http-server} {§session-capability-scope} 2x2 capability matrix enf
     t.after(() => blackBoxClient.close());
 
     assert.deepEqual((await blackBoxClient.listTools()).tools.map((tool) => tool.name), ["send"]);
+    assert.deepEqual(
+        (await blackBoxClient.listResources()).resources.map((r) => r.uri),
+        ["skill://guide/SKILL.md"],
+        "black-box session token omits workspace:/// entries from resources/list",
+    );
     const bbTemplates = (await blackBoxClient.listResourceTemplates()).resourceTemplates.map((rt) => rt.uriTemplate);
     assert.equal(bbTemplates.includes("workspace:///{+path}"), false, "black-box session token omits workspace:/// template");
 
