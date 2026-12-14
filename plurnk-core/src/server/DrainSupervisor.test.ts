@@ -39,6 +39,8 @@ const supervisor = (
         db: {
             drain_find_slept_loop: { get: async () => undefined },
             drain_ready_loop: { get: async () => undefined },
+            drain_loop_trace_metadata: { get: async () => undefined },
+            drain_loop_unpublished_evidences: { all: async () => [] },
             loop_termination_wake_recipients: { all: async () => [] },
             session_parent_id: { get: async () => undefined },
             ...(db as Record<string, unknown> | undefined),
