@@ -428,21 +428,33 @@ test("[{§auth-oauth}] {§auth-configuration} {§credential-authority} {§http-a
     const filesScpToken = await idp.sign({ sub: "user-1", aud: "plurnk-cli", scp: ["openid", "files:write:12"] });
     const acpToken = await idp.sign({ sub: "user-1", aud: "plurnk-cli", scope: "openid acp" });
 
-    assert.deepEqual(
+    const expectAdmitted = (
+        actual: Awaited<ReturnType<typeof admitBearerRequest>>,
+        expected: { readonly subject: string; readonly scopes?: readonly string[] },
+    ): void => {
+        assert.equal(actual.ok, true);
+        if (!actual.ok) return;
+        assert.equal(typeof actual.expiresAt, "number");
+        assert.ok((actual.expiresAt ?? 0) > Date.now());
+        const { expiresAt: _expiresAt, ...rest } = actual;
+        assert.deepEqual(rest, { ok: true, ...expected });
+    };
+
+    expectAdmitted(
         await admitBearerRequest(unsetHosted.credentials, { headers: { authorization: `Bearer ${emptyToken}` } }),
-        { ok: true, subject: "user-1" },
+        { subject: "user-1" },
     );
-    assert.deepEqual(
+    expectAdmitted(
         await admitBearerRequest(unsetHosted.credentials, { headers: { authorization: `Bearer ${identityToken}` } }),
-        { ok: true, subject: "user-1", scopes: ["openid", "profile", "email"] },
+        { subject: "user-1", scopes: ["openid", "profile", "email"] },
     );
-    assert.deepEqual(
+    expectAdmitted(
         await admitBearerRequest(unsetHosted.credentials, { headers: { authorization: `Bearer ${unknownToken}` } }),
-        { ok: true, subject: "user-1", scopes: ["custom:role"] },
+        { subject: "user-1", scopes: ["custom:role"] },
     );
-    assert.deepEqual(
+    expectAdmitted(
         await admitBearerRequest(unsetHosted.credentials, { headers: { authorization: `Bearer ${filesScopeToken}` } }),
-        { ok: true, subject: "user-1", scopes: ["openid", "files:read:12"] },
+        { subject: "user-1", scopes: ["openid", "files:read:12"] },
     );
 
     const unsetMalformed = await admitBearerRequest(
@@ -498,25 +510,25 @@ test("[{§auth-oauth}] {§auth-configuration} {§credential-authority} {§http-a
         assert.match(cfgInvalid.challenge, /error="invalid_token"/u);
     }
 
-    assert.deepEqual(
+    expectAdmitted(
         await admitBearerRequest(configuredHosted.credentials, { headers: { authorization: `Bearer ${filesScpToken}` } }),
-        { ok: true, subject: "user-1", scopes: ["openid", "files:write:12"] },
+        { subject: "user-1", scopes: ["openid", "files:write:12"] },
     );
-    assert.deepEqual(
+    expectAdmitted(
         await admitBearerRequest(configuredHosted.credentials, { headers: { authorization: `Bearer ${acpToken}` } }),
-        { ok: true, subject: "user-1", scopes: ["openid", "acp"] },
+        { subject: "user-1", scopes: ["openid", "acp"] },
     );
 
     // Simultaneous `scope` string + `scp` array merge symmetrically; empty string `scope: ""` is distinct from absent.
     const bothClaimsToken = await idp.sign({ sub: "user-1", aud: "plurnk-cli", scope: "openid files:read:12", scp: ["files:read:12", "files:write:15"] });
-    assert.deepEqual(
+    expectAdmitted(
         await admitBearerRequest(configuredHosted.credentials, { headers: { authorization: `Bearer ${bothClaimsToken}` } }),
-        { ok: true, subject: "user-1", scopes: ["openid", "files:read:12", "files:write:15"] },
+        { subject: "user-1", scopes: ["openid", "files:read:12", "files:write:15"] },
     );
     const emptyStringScopeToken = await idp.sign({ sub: "user-1", aud: "plurnk-cli", scope: "" });
-    assert.deepEqual(
+    expectAdmitted(
         await admitBearerRequest(unsetHosted.credentials, { headers: { authorization: `Bearer ${emptyStringScopeToken}` } }),
-        { ok: true, subject: "user-1", scopes: [] },
+        { subject: "user-1", scopes: [] },
     );
     const wsEmbeddedScpToken = await idp.sign({ sub: "user-1", aud: "plurnk-cli", scp: ["openid files:read:12"] });
     const wsEmbeddedRes = await admitBearerRequest(
