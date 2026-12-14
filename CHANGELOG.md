@@ -8,6 +8,76 @@ Issue numbers (`#N`) reference our private development forge rather than public
 GitHub issues — our apologies for the opaque provenance; open public bug reports
 and questions on [GitHub issues](https://github.com/plurnk/plurnk-service/issues).
 
+## 13.0.0 — 2026-12-14
+
+Breaking:
+
+- enforce knip, prune /healthz and DOCS_EXCLUDE, and add whileLatest (#1756)
+- members: unify Git, AGENTS, and file rules, drop untrack, and frame live EOL (#1742)
+- mcp: replace raw VM tool projection on /mcp with task-backed send delegation (#1739)
+
+Features:
+
+- personas: wire persona outputSchema, mcp wait-202 guard, and bare 422 Problem (#1761)
+- mimetypes: add bundled SARIF 2.1.0 mimetype handler (#1753)
+- release: add server.json, agent.json, and RFC 9116 security.txt (#1752)
+- otel: add W3C Trace Context propagation and GenAI agent/tool spans (#1748)
+- contracts: add JSON Schema outputSchema contracts for done and bare (#1754)
+- core: project pressured turns, activeSeconds, and activeSessions in Session (#1714)
+- mcp: add PLURNK_MCP_REGISTRY_AUTH and preserve remote auth hints (#1747)
+- auth: enforce bearer expiresAt across live WebSocket and SSE streams (#1746)
+- files: add ephemeral Yjs collaborative file rooms, pre-op flush, and idle eviction (#1721)
+- mcp: recognize single-array JSON object envelopes in pageReceipt (#1738)
+- acp: enforce attenuated session capability ceilings and \_meta.plurnk.scopes (#1726)
+- mcp: support outbound WAG and attenuated /mcp capability ceilings (#1726)
+- core: enforce session capability scopes and workload identity in migration 041 (#1726)
+- auth: add ES256 workload identity, JWKS, and WAG token exchange (#1726)
+- contracts: add session capability semilattice, WAG schema, and slash actor IDs (#1726)
+- core: preview JSON exec streams from head and hint matching targets (#1734)
+- execs: project parameter descriptions and elided child schema URIs (#1733)
+- execs: project numeric bounds and defaults and expand page receipts (#1731)
+- core: replace ## Git with ## Members and canonicalize directory rules (#1722)
+- adopt ACPv2 session/rewind and retire session.rollback (#1728)
+- core: enforce continued_without_note across work turns and refine turn-0 note (#1729)
+- mcp: expose SEP-2640 io.modelcontextprotocol/skills on /mcp and active standards rule (#1727)
+- parser: recover trailing closing-brace transposition on model-tier ranges (#1723)
+- auth: enforce OAuth scope capabilities, reflection, and scoped listings (#1718, #1719, #1720)
+
+Fixes:
+
+- mimetypes: check standalone peer ranges against published npm core tip (#1767)
+- core: surface visitor recovery on single-call refusals and members autoAdd (#1766)
+- core: park unresolved loops on explicit positive wait({ seconds }) (#1766)
+- parser: refuse ambiguous @hash,1 range with 4-coordinate recovery (#1766)
+- mcp: project compact skill summaries in top-level MCP catalogs (#1764)
+- mimetypes: project XPath directly to lightweight DOM without XML OOM (#1763)
+- mcp: list workspace:/// resources, project addressTemplate, and map 404 (#1762)
+- models: prune non-text catalog entries and filter pickers to tool models (#1760)
+- core: remove activeSeconds and activeSessions from Session packet readout (#1759)
+- mcp: pass module env to operatorEnvironment and seed test floors (#1747)
+- contracts: allow runtime tag punctuation in Problems owner segments (#1739)
+- core: clean service --help layout, strip spec tags, and align config seed (#1737)
+- core: gate continued_without_note on reasoning threshold with working directive (#1735)
+- remove reasoning-loss wording from card and fix SKILL.md and edit summary (#1732)
+- align ProblemDetails unwrapping, diagnostics, and surface-neutral recovery (#1706)
+- mimetypes-audio: bump audio/mpeg revision and cover FLAC null duration (#1707)
+- edit: preserve read barriers, per-hunk 416/304 outcomes in numeric batches (#1715)
+- edit: snapshot-batch same-turn numeric-range edits atomically and audit @anchor docs (#1715)
+- read: canonicalize root-crossing member keys and forbid bare 202 on read (#1717)
+
+Performance:
+
+- mcp: multiplex stdio servers onto one watchdog per warm workspace (#1730)
+
+Documentation:
+
+- tighten human-facing guides and package READMEs to austere facts (#1725)
+- contracts: tighten session card unnoted-loss warning (#1729)
+- hyphenate prior-turn and punctuate reasoning list on card (#1729)
+- contracts: clarify prior-turn reasoning loss warning on session card (#1729)
+- contracts: emphasize EVERY note persistence and reasoning-loss warning on card (#1729)
+- changelog: record v12.4.0 release (#1716)
+
 ## 12.4.0 — 2026-12-08
 
 Features:
