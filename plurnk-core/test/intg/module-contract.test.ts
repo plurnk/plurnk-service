@@ -272,6 +272,8 @@ test("{§module-contract} {§module-lifecycle} {§extension-discovery} ServiceMo
     const pluginRoot = await mkdtemp(join(tmpdir(), "plurnk-module-plugin-"));
     t.after(() => rm(pluginRoot, { recursive: true, force: true }));
 
+    const modulesPkg = JSON.parse(await readFile(fileURLToPath(import.meta.resolve("@plurnk/plurnk-modules/package.json")), "utf8")) as { version: string };
+    const modulesMajor = Number(modulesPkg.version.split(".")[0]);
     const statusDir = join(pluginRoot, "plurnk-status");
     const staleDir = join(pluginRoot, "plurnk-stale");
     await mkdir(statusDir, { recursive: true });
@@ -281,7 +283,7 @@ test("{§module-contract} {§module-lifecycle} {§extension-discovery} ServiceMo
         name: "@plurnk/plurnk-status",
         version: "1.0.0",
         type: "module",
-        peerDependencies: { "@plurnk/plurnk-modules": "^5.0.0" },
+        peerDependencies: { "@plurnk/plurnk-modules": `^${modulesMajor}.0.0` },
         exports: { "./module": "./module.js", "./package.json": "./package.json" },
         plurnk: { kind: "module" },
     }));
@@ -300,7 +302,7 @@ test("{§module-contract} {§module-lifecycle} {§extension-discovery} ServiceMo
         name: "@plurnk/plurnk-stale",
         version: "1.0.0",
         type: "module",
-        peerDependencies: { "@plurnk/plurnk-modules": "^4.0.0" },
+        peerDependencies: { "@plurnk/plurnk-modules": `^${modulesMajor - 1}.0.0` },
         exports: { "./module": "./module.js", "./package.json": "./package.json" },
         plurnk: { kind: "module" },
     }));
