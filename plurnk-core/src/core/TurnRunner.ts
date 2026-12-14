@@ -1133,7 +1133,7 @@ export default class TurnRunner {
                 source: "engine:grammar",
                 kind: "invalid_emission",
                 level: "error",
-                directive: DIRECTIVE.emission,
+                directive: diagnostic?.recovery ?? DIRECTIVE.emission,
                 message: diagnostic === undefined
                     ? INVALID_EMISSION_RECOVERY_MESSAGE
                     : `${INVALID_EMISSION_RECOVERY_MESSAGE} Parser: ${diagnostic.message}`,
