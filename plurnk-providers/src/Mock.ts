@@ -9,7 +9,7 @@ import { chatMessageText } from "./types.ts";
 import type { AttributionHeaderField, InputModality, ChatMessage, FinishReason, InferenceLaneAcquireOptions, InferenceLaneLease, PromptTokenMeasurement, Provider, ProviderAssistant, ProviderCallAttribution, ProviderCallKind, ProviderCost, ProviderRequestAccounting, ProviderRequestCapacity, ProviderResponse, ProviderToolCall, ProviderUsage } from "./types.ts";
 import type InferenceAdmission from "./InferenceAdmission.ts";
 import { resolveGenerationEnvelopeFromEnv } from "./env.ts";
-import { EFFORTS, type Effort } from "@plurnk/plurnk-contracts";
+import { EFFORTS, Validator, type Effort } from "@plurnk/plurnk-contracts";
 import { validateProviderRequestAccounting } from "./accounting.ts";
 import { ProviderError } from "./errors.ts";
 import { assessRequestCapacity, effectiveInputCapacity, effectiveInputWall, effectiveOutputBudget, effectiveReasoningBudget } from "./capacity.ts";
@@ -58,6 +58,7 @@ export default class Mock implements Provider {
     readonly received: ChatMessage[][] = [];
     readonly receivedAttribution: (ProviderCallAttribution | undefined)[] = [];
     readonly receivedCallKinds: (ProviderCallKind | undefined)[] = [];
+    readonly receivedOutputSchemas: (Readonly<Record<string, unknown>> | undefined)[] = [];
     readonly #attributionHeaders: ReadonlySet<AttributionHeaderField> | undefined;
     #outputBudget: number | null;
     #outputFloor: number | null;
@@ -209,11 +210,20 @@ export default class Mock implements Provider {
         });
     }
 
-    async generate({ messages, sessionId, maxOutputTokens, signal, observeRequest, observeReasoning, callKind, attribution, laneLease, capacity: preflightCapacity }: MockGenerateArgs): Promise<MockReturnedResponse> {
+    async generate({ messages, sessionId, maxOutputTokens, signal, observeRequest, observeReasoning, callKind, outputSchema, attribution, laneLease, capacity: preflightCapacity }: MockGenerateArgs): Promise<MockReturnedResponse> {
         // Honor abort before consuming the queue — an aborted call makes no
         // "wire call" and must not exhaust a queued response
         // ({§provider-failure-normalization}).
         signal?.throwIfAborted();
+        if (outputSchema !== undefined) {
+            if (callKind !== "bare") {
+                throw new TypeError("generate: outputSchema is supported only when callKind is 'bare'");
+            }
+            const checked = Validator.validateOutputSchemaDefinition(outputSchema);
+            if (!checked.ok) {
+                throw new TypeError(`generate: invalid outputSchema: ${checked.detail}`);
+            }
+        }
         const admission = this.#inferenceAdmission;
         const ownsLease = admission !== undefined
             && !(laneLease?.active && laneLease.gate === admission);
@@ -229,6 +239,7 @@ export default class Mock implements Provider {
         this.received.push(messages.map((message) => ({ ...message })));
         this.receivedAttribution.push(attribution);
         this.receivedCallKinds.push(callKind);
+        this.receivedOutputSchemas.push(outputSchema);
         const capacity = preflightCapacity ?? await this.assessRequestCapacity(messages, maxOutputTokens);
         if (capacity.decision === "reject") {
             throw new ProviderError("mock", "capacity_exceeded", "Mock request exceeds its input wall.", {

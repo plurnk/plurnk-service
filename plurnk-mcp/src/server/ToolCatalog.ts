@@ -233,6 +233,12 @@ export const buildSendToolSchema = (options: {
             description:
                 "Wait for the session's reply (default true). Set false for asynchronous fire-and-forget delivery.",
         },
+        outputSchema: {
+            type: "object",
+            additionalProperties: true,
+            description:
+                "Optional JSON Schema 2020-12 contract required on the session's done response (projected onto structuredContent when reply is not false).",
+        },
         ...(options.allowDelegatedActor
             ? {
                   actor: {

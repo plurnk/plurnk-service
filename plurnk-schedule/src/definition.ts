@@ -22,6 +22,7 @@ interface PromptScheduleDefinition {
     readonly target: string;
     readonly prompt: string;
     readonly persona?: string;
+    readonly outputSchema?: JsonSchema;
     readonly catchup?: boolean;
 }
 
@@ -107,6 +108,11 @@ export const DEFINITION_SCHEMA = Object.freeze({
                     pattern: SKILL_NAME.source,
                     description: "Optional persona applied when auto-creating an absent target session.",
                 },
+                outputSchema: {
+                    type: "object",
+                    additionalProperties: true,
+                    description: "Optional JSON Schema 2020-12 contract required on the target session's done response.",
+                },
                 catchup: CATCHUP_SCHEMA,
             },
         },
@@ -145,6 +151,19 @@ export const readDefinition = (value: unknown): ScheduleDefinition => {
     if (!validation.valid) throw new DefinitionError(validation.errors);
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the definition schema just proved the shape its type names
     const cloned = structuredClone(value as Partial<ScheduleDefinition> & Omit<ScheduleDefinition, "rule">);
+    if (!("run" in cloned) && "outputSchema" in cloned && cloned.outputSchema !== undefined) {
+        const checked = Validator.validateOutputSchemaDefinition(cloned.outputSchema);
+        if (!checked.ok) {
+            throw new DefinitionError([
+                {
+                    instanceLocation: "#/outputSchema",
+                    keyword: "outputSchema",
+                    keywordLocation: "#/$defs/promptSchedule/properties/outputSchema",
+                    error: checked.detail,
+                },
+            ]);
+        }
+    }
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- rule defaults to 'manual' when omitted
     return {
         ...cloned,

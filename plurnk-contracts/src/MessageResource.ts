@@ -1,5 +1,6 @@
 import type { ExteriorActorProfile } from "./ActorIdentity.ts";
 import type { LoopLifecycle } from "./LoopLifecycle.ts";
+import type { JsonSchema } from "./types.generated.ts";
 
 /** Transport-neutral bytes selected for explicit message delivery. */
 export interface MessageResource {
@@ -24,6 +25,7 @@ export interface MessageEvidence {
     readonly actorPrefix?: string;
     readonly reply?: boolean;
     readonly wake?: boolean;
+    readonly outputSchema?: JsonSchema;
 }
 
 export interface ApplicationMessage {
@@ -35,6 +37,7 @@ export interface ApplicationMessage {
     /** Message addresses answered by an outbound reply; empty for incoming messages. */
     readonly repliedTo: readonly string[];
     readonly body: string;
+    readonly data?: unknown;
     readonly envelope?: Readonly<Record<string, unknown>>;
     readonly attachments: readonly MessageResource[];
 }
@@ -47,6 +50,7 @@ export interface ApplicationInboxMessage {
     readonly source: string | null;
     readonly actor?: ExteriorActorProfile;
     readonly body: string;
+    readonly outputSchema?: JsonSchema;
     readonly loopId: number;
     /** The lifecycle of the loop holding it ({§application-session-observation}): a terminal one will never observe it. */
     readonly lifecycle: LoopLifecycle;

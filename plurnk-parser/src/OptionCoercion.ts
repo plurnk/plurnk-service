@@ -554,16 +554,20 @@ export const NOTE_COLLISION_KEYS: ReadonlySet<string> = new Set([
     "command", "cmd", "script", "code", "cwd", "args", "env",
     "edits", "oldText", "old_string", "old_text", "old", "newText", "new_string", "new_text", "replace", "replacement", "pattern", "matcher",
     "from", "source", "src", "to", "destination", "dest",
-    "recipient", "recipients", "attachments", "headers", "actor", "reply", "wake", "prompt", "persona", "model", "effort", "scopes",
+    "recipient", "recipients", "attachments", "headers", "actor", "reply", "wake", "outputSchema", "prompt", "persona", "model", "effort", "scopes",
     "seconds", "duration", "timeoutMs", "timeout_ms", "ms", "remote",
 ]);
 
-export const DELEGATION_KEYS: ReadonlySet<string> = new Set([
+const DELEGATION_KEYS: ReadonlySet<string> = new Set([
     "target", "path", "uri", "resource", "session", "prompt", "body", "content", "text", "message", "aside",
 ]);
 
+export const BARE_KEYS: ReadonlySet<string> = new Set([
+    ...DELEGATION_KEYS, "schema", "outputSchema",
+]);
+
 export const SPAWN_DELEGATION_KEYS: ReadonlySet<string> = new Set([
-    ...DELEGATION_KEYS, "persona", "model", "effort", "scopes",
+    ...DELEGATION_KEYS, "persona", "model", "effort", "scopes", "outputSchema", "schema",
 ]);
 
 export const FORK_DELEGATION_KEYS: ReadonlySet<string> = new Set([
@@ -572,12 +576,16 @@ export const FORK_DELEGATION_KEYS: ReadonlySet<string> = new Set([
 
 export const SEND_KEYS: ReadonlySet<string> = new Set([
     "target", "targets", "to", "recipient", "recipients", "path", "paths", "uri", "uris", "resource", "resources", "session",
-    "actor", "reply", "wake", "headers", "attachments", "text", "content", "body", "message", "json", "aside",
+    "actor", "reply", "wake", "outputSchema", "headers", "attachments", "text", "content", "body", "message", "json", "aside",
 ]);
 
 export const CONCLUSION_KEYS: ReadonlySet<string> = new Set([
     "target", "targets", "to", "recipient", "recipients", "path", "paths", "uri", "uris", "resource", "resources", "attachments",
     "text", "content", "body", "message", "reason", "summary", "note", "json", "aside",
+]);
+
+export const DONE_KEYS: ReadonlySet<string> = new Set([
+    ...CONCLUSION_KEYS, "data",
 ]);
 
 const CALLER_TARGET_ALIASES: ReadonlySet<string> = new Set([
@@ -689,7 +697,7 @@ export const toRemote = (value: unknown, pos: Position): boolean | null => {
 export const toSendDeliveryOptions = (
     record: Readonly<Record<string, unknown>>,
     pos: Position,
-): { readonly reply?: boolean; readonly wake?: boolean } => {
+): { readonly reply?: boolean; readonly wake?: boolean; readonly outputSchema?: Record<string, unknown> } => {
     let reply: boolean | undefined;
     if (record.reply !== undefined && record.reply !== null) {
         if (typeof record.reply !== "boolean") {
@@ -718,9 +726,24 @@ export const toSendDeliveryOptions = (
         }
         wake = record.wake;
     }
+    let outputSchema: Record<string, unknown> | undefined;
+    if (record.outputSchema !== undefined && record.outputSchema !== null) {
+        if (!isRecord(record.outputSchema)) {
+            throw new PlurnkParseError(
+                pos.line,
+                pos.column,
+                "visitor",
+                "`outputSchema` must be a JSON Schema object.",
+                "error",
+                'outputSchema: { type: "object" }',
+            );
+        }
+        outputSchema = structuredClone(record.outputSchema);
+    }
     return {
         ...(reply === undefined ? {} : { reply }),
         ...(wake === undefined ? {} : { wake }),
+        ...(outputSchema === undefined ? {} : { outputSchema }),
     };
 };
 

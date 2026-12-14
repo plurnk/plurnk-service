@@ -1,4 +1,4 @@
-import { UNKNOWN_POSITION, type BareStatement, type LogEntryKind, type ReadStatement } from "@plurnk/plurnk-contracts";
+import { UNKNOWN_POSITION, Validator, type BareStatement, type JsonSchema, type LogEntryKind, type ReadStatement } from "@plurnk/plurnk-contracts";
 import type { Db } from "./Db.ts";
 import type SchemeRegistry from "./SchemeRegistry.ts";
 import type LogWriter from "./LogWriter.ts";
@@ -129,7 +129,7 @@ export default class TurnSourceWriter {
     // {§op-methods-op-dispatch} Reuse exact READ projection without its log/presentation layer.
     async prepareBarePrompt(
         context: Pick<DispatchContext, "workspaceId" | "sessionId" | "loopId" | "turnId" | "sequence" | "origin"> & { statement: BareStatement },
-    ): Promise<{ prompt: string } | { result: DispatchResult }> {
+    ): Promise<{ prompt: string; outputSchema?: JsonSchema } | { result: DispatchResult }> {
         await this.#noticeFilePaths(context);
         return ResourceBindings.using(this.#schemes, this.#buildSchemeCtx(context), async () => {
             try {
@@ -141,7 +141,7 @@ export default class TurnSourceWriter {
         });
     }
 
-    async #prepareBarePrompt(statement: BareStatement): Promise<{ prompt: string } | { result: DispatchResult }> {
+    async #prepareBarePrompt(statement: BareStatement): Promise<{ prompt: string; outputSchema?: JsonSchema } | { result: DispatchResult }> {
         const prompt = statement.body;
         // {§op-methods-op-dispatch} — empty prompt text is a refusal that creates no model call.
         if (prompt.trim() === "") {
@@ -150,6 +150,21 @@ export default class TurnSourceWriter {
                 `bare has no prompt text: provide a non-empty prompt string.${statement.aside === null || statement.aside === "" ? "" : " Its aside was not read as the prompt."}`,
                 {}, { retryable: false },
             ) };
+        }
+        if (statement.schema !== undefined) {
+            const checked = Validator.validateOutputSchemaDefinition(statement.schema);
+            if (!checked.ok) {
+                return {
+                    result: this.#failure(
+                        "output-schema-invalid-definition",
+                        400,
+                        `Invalid bare schema: ${checked.detail}`,
+                        {},
+                        { operation: "bare", field: "schema", retryable: false },
+                    ),
+                };
+            }
+            return { prompt, outputSchema: checked.schema };
         }
         return { prompt };
     }

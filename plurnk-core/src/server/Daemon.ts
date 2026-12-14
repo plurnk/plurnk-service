@@ -34,6 +34,7 @@ import type {
     ExteriorActorProfile,
     FunctionalityFamilyHandle,
     FunctionalityPreparationActivity,
+    JsonSchema,
     MessageResource,
     ModelCatalogPage,
     ModelCatalogQuery,
@@ -871,6 +872,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         proposalPolicy?: ProposalPolicy | null;
         reply?: boolean;
         wake?: boolean;
+        outputSchema?: JsonSchema;
     }): Promise<SchemeResult & { action: "injected_next_turn" | "enqueued_new_loop" | "published_passive"; loopId: number; turnSeq?: number }> {
         this.#syncEnvironment();
         return this.#delivery.runLoop(args);

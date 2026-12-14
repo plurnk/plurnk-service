@@ -25,7 +25,9 @@ export default class TurnSource extends CoreSchemeAdapterBase implements CoreRep
 
     static manifestFor(kind: "ops" | "reasoning" | "note"): SchemeManifest {
         return {
-            name: kind, authority: "resource", channels: { body: kind === "ops" ? "text/vnd.plurnk" : "text/plain" },
+            name: kind,
+            authority: "resource",
+            channels: kind === "ops" ? { body: "text/vnd.plurnk", json: "application/json" } : { body: "text/plain" },
             defaultChannel: "body", category: "logging", writableBy: [], volatile: false, modelVisible: true,
             folderScopes: true, textEditScopes: true,
         };

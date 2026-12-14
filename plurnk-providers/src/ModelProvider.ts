@@ -26,7 +26,7 @@ import type {
     ProviderUsage,
 } from "./types.ts";
 import type { ProviderCost } from "@plurnk/plurnk-contracts";
-import { EFFORTS, MAX_TIMER_MS, MCP_WIRE_TOOL, isRecord, isSafeInteger } from "@plurnk/plurnk-contracts";
+import { EFFORTS, MAX_TIMER_MS, MCP_WIRE_TOOL, Validator, isRecord, isSafeInteger } from "@plurnk/plurnk-contracts";
 import type { CacheWritePolicy, EffortSetting, ReasoningResponseStyle } from "./env.ts";
 import { UnsupportedEffortError } from "./types.ts";
 import { ProviderHttpError, ProviderRetryError, toProviderError, ProviderError, ProviderTimeoutError } from "./errors.ts";
@@ -674,11 +674,22 @@ export default class ModelProvider implements Provider {
         });
     }
 
-    async generate({ messages, sessionId, signal, maxOutputTokens, sampling, observeRequest, observeReasoning, callKind, attribution, userCachePrefixes, laneLease, capacity: preflightCapacity }: ProviderGenerateArgs): Promise<ProviderResponse> {
+    async generate({ messages, sessionId, signal, maxOutputTokens, sampling, observeRequest, observeReasoning, callKind, outputSchema, attribution, userCachePrefixes, laneLease, capacity: preflightCapacity }: ProviderGenerateArgs): Promise<ProviderResponse> {
         // {§provider-interface} The session identity is required.
         if (sessionId === undefined || sessionId.length === 0) throw new Error("generate: sessionId is required — the session's stable, opaque identity");
         if (callKind !== undefined && callKind !== "emission" && callKind !== "bare") {
             throw new Error(`generate: unsupported callKind ${JSON.stringify(callKind)}`);
+        }
+        let validatedOutputSchema: Record<string, unknown> | undefined;
+        if (outputSchema !== undefined) {
+            if (callKind !== "bare") {
+                throw new TypeError("generate: outputSchema is supported only when callKind is 'bare'");
+            }
+            const checked = Validator.validateOutputSchemaDefinition(outputSchema);
+            if (!checked.ok) {
+                throw new TypeError(`generate: invalid outputSchema: ${checked.detail}`);
+            }
+            validatedOutputSchema = checked.schema;
         }
         // Reject before any wire call when already aborted
         // ({§provider-failure-normalization}).
@@ -891,6 +902,7 @@ export default class ModelProvider implements Provider {
                     userCachePrefixes,
                     cacheAffinity: this.#cacheAffinity,
                     callKind,
+                    ...(validatedOutputSchema === undefined ? {} : { outputSchema: validatedOutputSchema }),
                     resolvedControls: this.#resolvedControls,
                     rawBody: this.#rawBody,
                     capture,

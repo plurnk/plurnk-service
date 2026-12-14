@@ -2137,4 +2137,64 @@ describe("{§acp-daemon-client} plurnk-acp Module", { concurrency: true }, () =>
             await h.close();
         }
     });
+
+    test("{§acp-plurnk-metadata} {§acp-http-authorization}: session/prompt validates _meta.plurnk.outputSchema and projects _meta.plurnk.data on agent_message_chunk", async () => {
+        const h = await createHarness();
+        try {
+            const updates: SessionUpdate[] = [];
+            const app = createAcpClient().onNotification(methods.client.session.update, async (ctx) => {
+                updates.push(ctx.params.update);
+            });
+            const stream = createWebSocketStream(h.wsUrl, { WebSocket: WsConstructor });
+            await app.connectWith(stream, async (conn) => {
+                await conn.request(methods.agent.session.resume, {
+                    sessionId: "1#session1",
+                    cwd: "/workspace/alpha",
+                });
+
+                await assert.rejects(
+                    () =>
+                        conn.request(methods.agent.session.prompt, {
+                            sessionId: "1#session1",
+                            prompt: [{ type: "text", text: "invalid schema" }],
+                            _meta: { plurnk: { outputSchema: { type: "not-a-type" } } },
+                        }),
+                    (err: unknown) => isRecord(err) && err.code === -32602,
+                );
+
+                await assert.rejects(
+                    () =>
+                        conn.request(methods.agent.session.prompt, {
+                            sessionId: "1#session1",
+                            prompt: [{ type: "text", text: "reply false with schema" }],
+                            _meta: { plurnk: { reply: false, outputSchema: { type: "object" } } },
+                        }),
+                    (err: unknown) => isRecord(err) && err.code === -32602,
+                );
+                assert.equal(h.port.runLoopCalls.length, 0);
+
+                const outputSchema = {
+                    type: "object",
+                    additionalProperties: false,
+                    required: ["echoed"],
+                    properties: { echoed: { type: "string" } },
+                };
+                updates.length = 0;
+                await conn.request(methods.agent.session.prompt, {
+                    sessionId: "1#session1",
+                    prompt: [{ type: "text", text: "structured-ping" }],
+                    _meta: { plurnk: { outputSchema } },
+                });
+                await waitFor(() =>
+                    updates.some((u) => u.sessionUpdate === "state_update" && "state" in u && u.state === "idle"),
+                );
+                assert.deepEqual(h.port.runLoopCalls[0]?.outputSchema, outputSchema);
+                const agentMsg = updates.find((u) => u.sessionUpdate === "agent_message_chunk");
+                assert.ok(agentMsg && "_meta" in agentMsg && isRecord(agentMsg._meta) && isRecord(agentMsg._meta.plurnk));
+                assert.deepEqual(agentMsg._meta.plurnk.data, { echoed: "structured-ping" });
+            });
+        } finally {
+            await h.close();
+        }
+    });
 });

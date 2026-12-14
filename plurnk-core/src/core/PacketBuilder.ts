@@ -258,6 +258,7 @@ export default class PacketBuilder {
         const openMessages = openMessageRows.map((m) => {
             const parsedEvidence: unknown = PacketRowFacts.safeParse(m.evidence);
             const rawActor = isRecord(parsedEvidence) && isRecord(parsedEvidence.actor) ? parsedEvidence.actor : null;
+            const hasOutputSchema = isRecord(parsedEvidence) && isRecord(parsedEvidence.outputSchema);
             const actor: ExteriorActorProfile | undefined =
                 rawActor !== null && typeof rawActor.id === "string" && typeof rawActor.handle === "string"
                     ? {
@@ -270,6 +271,7 @@ export default class PacketBuilder {
                 path: m.key_path,
                 ...(m.source === null ? { origin: "user" as const } : { source: m.source }),
                 ...(actor === undefined ? {} : { actor }),
+                ...(hasOutputSchema ? { outputSchema: `${m.key_path}#schema` } : {}),
             };
         });
         // {§emission-admission}: the definition remains the complete language authority.

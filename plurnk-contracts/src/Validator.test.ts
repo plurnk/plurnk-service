@@ -1706,4 +1706,59 @@ test("{§workspace-files} WorkspaceFile* and workspace/file-changed schemas vali
         TypeError,
     );
 });
+
+test("{§diagnostic-observation} {§op-shapes} validateOutputSchemaDefinition and formatSchemaIssues validate JSON Schema 2020-12 definitions and project leaf issues", () => {
+    const valid = Validator.validateOutputSchemaDefinition({
+        type: "object",
+        additionalProperties: false,
+        required: ["summary", "items"],
+        properties: {
+            summary: { type: "string", minLength: 1 },
+            items: { type: "array", items: { $ref: "#/$defs/item" } },
+        },
+        $defs: {
+            item: {
+                type: "object",
+                required: ["count"],
+                properties: {
+                    count: { type: "integer", minimum: 0 },
+                },
+            },
+        },
+    });
+    assert.equal(valid.ok, true);
+    if (!valid.ok) throw new Error("expected valid schema");
+
+    for (const invalid of [
+        null,
+        "object",
+        [],
+        { type: "strng" },
+        { type: [] },
+        { type: ["string", "string"] },
+        { required: "summary" },
+        { enum: [] },
+        { pattern: "[unclosed" },
+        { minLength: 5, maxLength: 2 },
+        { multipleOf: 0 },
+        { properties: { bad: { $ref: "#/$defs/missing" } } },
+        { allOf: [] },
+    ]) {
+        const res = Validator.validateOutputSchemaDefinition(invalid);
+        assert.equal(res.ok, false, JSON.stringify(invalid));
+    }
+
+    const mismatch = Validator.validateOutputSchemaInstance(valid.schema, {
+        summary: "",
+        items: [{ count: -1 }],
+        extra: true,
+    });
+    assert.equal(mismatch.valid, false);
+    if (mismatch.valid) throw new Error("expected invalid instance");
+    const { issues } = mismatch;
+    assert.equal(issues.some((issue) => issue.path === "#/summary" && issue.keyword === "minLength"), true);
+    assert.equal(issues.some((issue) => issue.path === "#/items/0/count" && issue.keyword === "minimum"), true);
+    assert.equal(issues.some((issue) => issue.path === "#/extra" || issue.keyword === "additionalProperties"), true);
+    assert.equal(issues.some((issue) => issue.keyword === "properties"), false);
+});
 });

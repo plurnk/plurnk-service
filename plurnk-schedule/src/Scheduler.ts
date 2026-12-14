@@ -74,6 +74,7 @@ export interface DeliveryPort {
         readonly sessionId: number;
         readonly prompt: string;
         readonly source: string;
+        readonly outputSchema?: Readonly<Record<string, unknown>>;
     }): Promise<unknown>;
     dispatchClientAction?(args: {
         readonly workspaceId: number;
@@ -1131,6 +1132,7 @@ export default class Scheduler {
             sessionId,
             prompt: rule.definition.prompt,
             source,
+            ...(rule.definition.outputSchema === undefined ? {} : { outputSchema: rule.definition.outputSchema }),
         });
         const loopId = isRecord(loopResponse) && typeof loopResponse.loopId === "number"
             ? loopResponse.loopId

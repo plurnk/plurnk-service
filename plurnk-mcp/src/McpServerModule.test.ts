@@ -61,6 +61,7 @@ interface SimulatedRunRequest {
     readonly attachments: readonly MessageResource[];
     readonly openPaths: readonly string[];
     readonly reply: boolean;
+    readonly outputSchema?: Record<string, unknown>;
     readonly action: "enqueued_new_loop" | "injected_next_turn";
 }
 
@@ -123,6 +124,7 @@ interface HarnessReplyHelpers {
         readonly loopId: number;
         readonly keyPath: string;
         readonly text: string;
+        readonly data?: unknown;
         readonly attachments?: ReadonlyArray<{
             readonly name: string;
             readonly mediaType: string;
@@ -284,7 +286,7 @@ const createHarness = async (t: TestContext, options: FakeHarnessOptions = {}) =
     };
 
     const replyHelpers: HarnessReplyHelpers = {
-        completeDone({ workspaceId, sessionId, loopId, keyPath, text, attachments = [] }) {
+        completeDone({ workspaceId, sessionId, loopId, keyPath, text, data, attachments = [] }) {
             const loop = loops.get(loopId);
             const sess = sessions.get(sessionId);
             const replyId = nextLogId++;
@@ -302,8 +304,9 @@ const createHarness = async (t: TestContext, options: FakeHarnessOptions = {}) =
                 origin: "model",
                 source: null,
                 op: "done",
-                tx: { text },
+                tx: { text, ...(data !== undefined ? { data } : {}) },
                 rx: { status: 200, completion: 200, repliedTo: [keyPath] },
+                attrs: { ...(data !== undefined ? { data } : {}) },
                 statusRx: 200,
                 state: "resolved",
             };
@@ -316,6 +319,7 @@ const createHarness = async (t: TestContext, options: FakeHarnessOptions = {}) =
                 direction: "outbound",
                 source: null,
                 body: text,
+                ...(data !== undefined ? { data } : {}),
                 repliedTo: [keyPath],
                 attachments: attachments.map((a, idx) => ({
                     name: a.name,
@@ -818,6 +822,7 @@ const createHarness = async (t: TestContext, options: FakeHarnessOptions = {}) =
                     loopId: loop.id,
                     lifecycle: "running" as const,
                     ...(req.actor !== undefined ? { actor: req.actor } : {}),
+                    ...(req.outputSchema !== undefined ? { outputSchema: req.outputSchema } : {}),
                 };
                 openMessages.push(queueItem);
                 if (action === "injected_next_turn") {
@@ -838,6 +843,7 @@ const createHarness = async (t: TestContext, options: FakeHarnessOptions = {}) =
                 attachments: req.attachments ?? [],
                 openPaths: req.openPaths ?? [],
                 reply: req.reply !== false,
+                ...(req.outputSchema !== undefined ? { outputSchema: req.outputSchema } : {}),
                 action,
             };
             runCalls.push(simulated);
@@ -2422,4 +2428,96 @@ test("{§mcp-http-server} {§credential-authority}: /mcp SSE streams close clean
     assert.equal(sendRes.status, 200);
     await sendRes.text();
     assert.deepEqual(h.cancelledSessions, []);
+});
+
+test("{§mcp-http-server} /mcp send validates outputSchema and projects domain JSON onto structuredContent and _meta.data", async (t) => {
+    const h = await createHarness(t, {
+        onRunLoop: (req, helpers) => {
+            queueMicrotask(() => {
+                if (req.prompt === "array-root") {
+                    helpers.completeDone({
+                        workspaceId: req.workspaceId,
+                        sessionId: req.sessionId,
+                        loopId: req.loopId,
+                        keyPath: req.keyPath,
+                        text: '["a","b"]',
+                        data: ["a", "b"],
+                    });
+                    return;
+                }
+                helpers.completeDone({
+                    workspaceId: req.workspaceId,
+                    sessionId: req.sessionId,
+                    loopId: req.loopId,
+                    keyPath: req.keyPath,
+                    text: '{\n  "approved": true,\n  "score": 9\n}',
+                    data: { approved: true, score: 9 },
+                });
+            });
+        },
+    });
+
+    const client = new Client({ name: "schema-caller", version: "1.0.0" });
+    const transport = new StreamableHTTPClientTransport(new URL(`${h.baseUrl}/mcp/default/user`));
+    await client.connect(transport);
+    t.after(async () => {
+        await client.close();
+    });
+
+    const tools = await client.listTools();
+    const sendTool = tools.tools.find((item) => item.name === "send");
+    assert.ok(sendTool);
+    assert.ok("outputSchema" in (sendTool.inputSchema.properties ?? {}));
+
+    const badSchemaRes = await client.callTool({
+        name: "send",
+        arguments: {
+            text: "evaluate",
+            outputSchema: { type: "not-a-valid-type" },
+        },
+    });
+    assert.equal(badSchemaRes.isError, true);
+
+    const noReplySchemaRes = await client.callTool({
+        name: "send",
+        arguments: {
+            text: "evaluate",
+            reply: false,
+            outputSchema: { type: "object" },
+        },
+    });
+    assert.equal(noReplySchemaRes.isError, true);
+    assert.equal(h.runCalls.length, 0);
+
+    const schema = {
+        type: "object",
+        additionalProperties: false,
+        required: ["approved", "score"],
+        properties: {
+            approved: { type: "boolean" },
+            score: { type: "integer" },
+        },
+    };
+    const objRes = await client.callTool({
+        name: "send",
+        arguments: {
+            text: "object-root",
+            outputSchema: schema,
+        },
+    });
+    assert.notEqual(objRes.isError, true);
+    assert.deepEqual(h.runCalls[0]?.outputSchema, schema);
+    assert.deepEqual(objRes.structuredContent, { approved: true, score: 9 });
+    assert.deepEqual((objRes._meta as { data?: unknown } | undefined)?.data, { approved: true, score: 9 });
+
+    const arrRes = await client.callTool({
+        name: "send",
+        arguments: {
+            text: "array-root",
+            outputSchema: { type: "array", items: { type: "string" } },
+        },
+    });
+    assert.notEqual(arrRes.isError, true);
+    assert.deepEqual(arrRes.structuredContent, { value: ["a", "b"] });
+    assert.deepEqual((arrRes._meta as { data?: unknown } | undefined)?.data, ["a", "b"]);
 });

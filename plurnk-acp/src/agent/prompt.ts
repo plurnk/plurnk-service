@@ -485,6 +485,7 @@ export const registerSessionPromptHandler = (app: AgentApp, rt: AgentPeerRuntime
                     ...(plurnkMeta.envelope !== undefined ? { envelope: plurnkMeta.envelope } : {}),
                     ...(plurnkMeta.reply !== undefined ? { reply: plurnkMeta.reply } : {}),
                     ...(plurnkMeta.wake !== undefined ? { wake: plurnkMeta.wake } : {}),
+                    ...(plurnkMeta.outputSchema !== undefined ? { outputSchema: plurnkMeta.outputSchema } : {}),
                 });
             } catch (runErr) {
                 const reqErr = toRequestError(runErr);

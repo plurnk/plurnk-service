@@ -744,4 +744,106 @@ describe("StatementLowering and ExpressionSerializer", () => {
         });
         assert.equal(workWithFrom.items[0]?.kind, "error");
     });
+
+    test("{§slot-order} {§parser-lowering}: lowers and round-trips done({ data }), bare({ schema }), and work/fork/send outputSchema (#1754)", () => {
+        const schemaObj = {
+            type: "object",
+            required: ["ok", "count"],
+            properties: {
+                ok: { type: "boolean" },
+                count: { type: "integer" },
+            },
+        };
+
+        const doneStructured = PlurnkParser.lowerMcpCall({
+            name: "mcp",
+            arguments: {
+                server: "plurnk",
+                tool: "done",
+                aside: "deliver structured payload",
+                arguments: {
+                    target: "message://main/00",
+                    data: { ok: true, count: 3 },
+                },
+            },
+        });
+        assert.equal(doneStructured.items[0]?.kind, "statement");
+        if (doneStructured.items[0]?.kind === "statement" && doneStructured.items[0].statement.op === "done") {
+            const stmt = doneStructured.items[0].statement;
+            assert.deepEqual(stmt.body, {
+                raw: JSON.stringify({ ok: true, count: 3 }, null, 2),
+                json: { ok: true, count: 3 },
+                structured: true,
+            });
+            assert.deepEqual(PlurnkParser.toMcpCall(stmt), {
+                server: "plurnk",
+                tool: "done",
+                aside: "deliver structured payload",
+                arguments: {
+                    target: "message://main/00",
+                    data: { ok: true, count: 3 },
+                },
+            });
+            const reparsed = PlurnkParser.parseStatements(stringifyStatement(stmt));
+            assert.equal(reparsed.items[0]?.kind, "statement");
+            if (reparsed.items[0]?.kind === "statement" && reparsed.items[0].statement.op === "done") {
+                assert.deepEqual(reparsed.items[0].statement.body?.json, { ok: true, count: 3 });
+                assert.equal(reparsed.items[0].statement.body?.structured, true);
+            }
+        }
+
+        const bareStructured = PlurnkParser.lowerMcpCall({
+            name: "mcp",
+            arguments: {
+                server: "plurnk",
+                tool: "bare",
+                aside: "extract fields",
+                arguments: {
+                    text: "Extract fields.",
+                    schema: schemaObj,
+                },
+            },
+        });
+        assert.equal(bareStructured.items[0]?.kind, "statement");
+        if (bareStructured.items[0]?.kind === "statement" && bareStructured.items[0].statement.op === "bare") {
+            const stmt = bareStructured.items[0].statement;
+            assert.deepEqual(stmt.schema, schemaObj);
+            assert.deepEqual(PlurnkParser.toMcpCall(stmt).arguments.schema, schemaObj);
+        }
+
+        for (const tool of ["work", "fork", "send"] as const) {
+            const res = PlurnkParser.lowerMcpCall({
+                name: "mcp",
+                arguments: {
+                    server: "plurnk",
+                    tool,
+                    aside: "typed delegation",
+                    arguments: {
+                        target: "session://worker",
+                        text: "Produce report.",
+                        outputSchema: schemaObj,
+                    },
+                },
+            });
+            assert.equal(res.items[0]?.kind, "statement", tool);
+            if (res.items[0]?.kind === "statement") {
+                const stmt = res.items[0].statement;
+                assert.equal("outputSchema" in stmt, true, tool);
+                if ("outputSchema" in stmt) {
+                    assert.deepEqual(stmt.outputSchema, schemaObj);
+                }
+                assert.deepEqual(PlurnkParser.toMcpCall(stmt).arguments.outputSchema, schemaObj);
+            }
+        }
+
+        for (const [tool, args] of [
+            ["bare", { text: "x", schema: "not-an-object" }],
+            ["work", { text: "x", outputSchema: 42 }],
+            ["send", { target: "session://w", text: "x", outputSchema: ["bad"] }],
+            ["fail", { text: "x", data: { ok: false } }],
+        ] as const) {
+            const bad = PlurnkParser.lowerToolCall("plurnk", tool, args);
+            assert.equal(bad.items[0]?.kind, "error", `${tool} ${JSON.stringify(args)}`);
+        }
+    });
 });

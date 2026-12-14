@@ -160,6 +160,7 @@ export interface Harness {
             readonly messageAddress?: string;
             readonly actor?: ExteriorActorProfile;
             readonly proposalPolicy?: ProposalPolicy | null;
+            readonly outputSchema?: Record<string, unknown>;
         }>;
         readonly dispatchClientActionCalls: Array<Parameters<ApplicationPort["dispatchClientAction"]>[0]>;
         readonly entryContents: Map<string, string>;
@@ -639,7 +640,7 @@ export const createHarness = async (options?: {
             throw err;
         },
         ensureRuntimeSession: async () => 999,
-        runLoop: async ({ workspaceId, sessionId, prompt, messageAddress, actor, proposalPolicy }) => {
+        runLoop: async ({ workspaceId, sessionId, prompt, messageAddress, actor, proposalPolicy, outputSchema }) => {
             runLoopCalls.push({
                 workspaceId,
                 sessionId,
@@ -647,6 +648,7 @@ export const createHarness = async (options?: {
                 ...(messageAddress !== undefined ? { messageAddress } : {}),
                 ...(actor !== undefined ? { actor } : {}),
                 ...(proposalPolicy !== undefined ? { proposalPolicy } : {}),
+                ...(outputSchema !== undefined ? { outputSchema } : {}),
             });
             const sessionName = sessions.find((w) => w.id === sessionId)?.name ?? "session1";
             const principalMatch = typeof messageAddress === "string"
@@ -667,13 +669,25 @@ export const createHarness = async (options?: {
             const keyPrefix = prefixHandle.length > 0 ? `${prefixHandle}_` : "";
             const resource = `message://${sessionName}/${keyPrefix}00`;
             setImmediate(() => {
+                const replyBody = outputSchema !== undefined ? JSON.stringify({ echoed: prompt }) : `Echo: ${prompt}`;
                 const replyEntry = makeLogEntry({
                     id: logs.length + 1,
                     sessionId,
                     sessionName,
                     op: "done",
-                    attrs: { kind: "message", to: "acp://operator", body: `Echo: ${prompt}` },
-                    rx: { status: 200, completion: 200, repliedTo: [resource], content: `Echo: ${prompt}`, mimetype: "text/markdown" },
+                    attrs: {
+                        kind: "message",
+                        to: "acp://operator",
+                        body: replyBody,
+                    },
+                    rx: {
+                        status: 200,
+                        completion: 200,
+                        repliedTo: [resource],
+                        content: replyBody,
+                        mimetype: "text/markdown",
+                        ...(outputSchema !== undefined ? { data: { echoed: prompt } } : {}),
+                    },
                     mimetypeRx: "text/markdown",
                     ...(typeof messageAddress === "string" && messageAddress.length > 0
                         ? { repliedToSources: [messageAddress] }

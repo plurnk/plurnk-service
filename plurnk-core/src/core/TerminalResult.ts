@@ -15,10 +15,27 @@ export default class TerminalResult {
             status: result.status,
             resource,
         });
-        return { channels: { body: {
-            content: presentation?.content ?? "", mimetype: presentation?.mimetype ?? "text/markdown",
-            state: "static", producerResult,
-        } } };
+        const hasData = Object.hasOwn(result, "data") && result.data !== undefined;
+        return {
+            channels: {
+                body: {
+                    content: presentation?.content ?? "",
+                    mimetype: presentation?.mimetype ?? "text/markdown",
+                    state: "static",
+                    producerResult,
+                },
+                ...(hasData
+                    ? {
+                          json: {
+                              content: JSON.stringify(result.data, null, 2),
+                              mimetype: "application/json",
+                              state: "static",
+                              producerResult,
+                          },
+                      }
+                    : {}),
+            },
+        };
     }
 
     static success(content: string | null, mimetype = "text/markdown"): SchemeResult {

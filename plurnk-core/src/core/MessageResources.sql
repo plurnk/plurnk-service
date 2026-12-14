@@ -1,6 +1,6 @@
 -- PREP: message_history
 -- {§op-methods-op-dispatch}: evidence is independent of log curation/publication.
-SELECT m.id AS id, m.loop_id AS loop_id, 'inbound' AS direction, m.source, m.body, m.evidence, '[]' AS replied_to
+SELECT m.id AS id, m.loop_id AS loop_id, 'inbound' AS direction, m.source, m.body, m.evidence, '[]' AS replied_to, NULL AS rx
 FROM loop_messages m
 JOIN loops l ON l.id = m.loop_id
 JOIN sessions w ON w.id = l.session_id
@@ -9,22 +9,24 @@ WHERE w.workspace_id = $workspace_id AND w.id = $session_id
 UNION ALL
 SELECT e.id, e.loop_id, 'outbound', e.source, e.content,
        json_object('attachments', json(COALESCE(json_extract(e.rx, '$.attachments'), '[]'))),
-       json_extract(e.rx, '$.repliedTo')
+       json_extract(e.rx, '$.repliedTo'),
+       e.rx
 FROM message_responses e
 JOIN sessions w ON w.id = e.session_id
 WHERE w.workspace_id = $workspace_id AND w.id = $session_id
   AND ($loop_id IS NULL OR e.loop_id = $loop_id)
   AND (length(trim(e.content, char(9) || char(10) || char(13) || ' ')) > 0
-       OR json_array_length(e.rx, '$.attachments') > 0)
+       OR json_array_length(e.rx, '$.attachments') > 0
+       OR json_type(e.rx, '$.data') IS NOT NULL)
 ORDER BY loop_id, id;
 -- PREP: message_source_resources
 -- A message keeps the address its minter gave it (`acp://…`), and {§message-arrival}
 -- adds the short `message://<session>/<key>` alias the session docs teach.
-SELECT path, body FROM message_sources
+SELECT path, body, evidence FROM message_sources
 WHERE workspace_id = $workspace_id AND path LIKE $scheme || '://%'
   AND ($target IS NULL OR path = $target)
 UNION ALL
-SELECT key_path AS path, body FROM message_sources
+SELECT key_path AS path, body, evidence FROM message_sources
 WHERE workspace_id = $workspace_id AND address IS NOT NULL AND $scheme = 'message'
   AND ($target IS NULL OR key_path = $target);
 
@@ -76,11 +78,16 @@ WHERE turn_id = $turn_id
   AND status_rx BETWEEN 200 AND 299
   AND source IS NULL AND inherited_history = 0
   AND json_valid(rx) AND json_array_length(rx, '$.repliedTo') > 0
+  AND NOT EXISTS (
+      SELECT 1 FROM unanswered_messages um
+      WHERE um.loop_id = log_entries.loop_id
+        AND json_type(um.evidence, '$.outputSchema') IS NOT NULL
+  )
 LIMIT 1;
 
 -- PREP: message_complete_turn_on_wait
 -- {§loop-completion} {§message-completion}: a turn with a resolved reply send and an idle wait
--- completes the loop's remaining published Open Messages.
+-- completes the loop's remaining published Open Messages without outputSchema contracts.
 INSERT INTO message_completions (message_id, response_id, status)
 SELECT m.id, reply.id, COALESCE(json_extract(reply.rx, '$.completion'), 200)
 FROM unanswered_messages m
@@ -94,7 +101,8 @@ JOIN (
     ORDER BY id DESC
     LIMIT 1
 ) reply
-WHERE m.loop_id = $loop_id AND m.log_entry_id IS NOT NULL;
+WHERE m.loop_id = $loop_id AND m.log_entry_id IS NOT NULL
+  AND json_type(m.evidence, '$.outputSchema') IS NULL;
 
 -- INIT: message_complete_on_reply
 DROP TRIGGER IF EXISTS message_complete_on_reply;

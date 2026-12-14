@@ -17,8 +17,9 @@ import AdministrativeLoop from "./AdministrativeLoop.ts";
 import RuntimeSession from "./RuntimeSession.ts";
 import LogBody from "./LogBody.ts";
 import LogVisibility from "./LogVisibility.ts";
+import { Knob } from "@plurnk/plurnk-meta";
 import { TextCoordinates, type Mimetypes } from "@plurnk/plurnk-mimetypes/runtime";
-import { isDefaultExteriorActor, isRecord, type ExteriorActorProfile } from "@plurnk/plurnk-contracts";
+import { isDefaultExteriorActor, isRecord, type ExteriorActorProfile, type JsonSchema } from "@plurnk/plurnk-contracts";
 import ChannelSegments from "./ChannelSegments.ts";
 import PacketWire, { type StoredLogRow } from "./packet-wire.ts";
 import { reserved, resultSize, unfitResult, type ContextFit } from "./ContextFit.ts";
@@ -733,6 +734,7 @@ export default class TurnMaterialization {
         source,
         resource,
         actor,
+        outputSchema,
         selfAddressed = false,
         fit,
     }: {
@@ -745,6 +747,7 @@ export default class TurnMaterialization {
         source: string | null;
         resource: string;
         actor?: ExteriorActorProfile;
+        outputSchema?: JsonSchema;
         // {§message-arrival} the source is the transport's own name for this message, so it
         // tells the model nothing its address does not; clients still read it from the row.
         selfAddressed?: boolean;
@@ -754,10 +757,19 @@ export default class TurnMaterialization {
     }): Promise<number> {
         const tx = JSON.stringify({ op: "send", aside: null, target: null, headers: null, attachments: null, lineMarker: null, matcher: null, body: { raw: body } });
         const rx = JSON.stringify({ status: 200, resource });
+        let projectedOutputSchema: JsonSchema | string | undefined;
+        if (outputSchema !== undefined) {
+            const inlineCap = Knob.integer("PLURNK_SERVICE_TOOL_PARAM_CHARS", 0);
+            const serialized = JSON.stringify(outputSchema);
+            projectedOutputSchema = inlineCap > 0 && Array.from(serialized).length <= inlineCap
+                ? outputSchema
+                : `${resource}#schema`;
+        }
         const baseAttrs: Record<string, unknown> = {
             kind: "message",
             ...(selfAddressed ? { selfAddressed: true } : {}),
             ...(actor !== undefined && !isDefaultExteriorActor(actor.id) ? { actor } : {}),
+            ...(projectedOutputSchema === undefined ? {} : { outputSchema: projectedOutputSchema }),
         };
         const unfit = await this.#unfit(workspaceId, loopId, turnId, fit, body, (seqs) => ({
             id: null, loop_seq: seqs.loop_seq, turn_seq: seqs.turn_seq, sequence, origin: "_plurnk", op: "send", signal: null,

@@ -1,7 +1,7 @@
 // {§message-completion} {§loop-completion}
 // Message response recipient/attachment resolution and post-program observation boundary evidence.
 import { targetMembers } from "@plurnk/plurnk-parser";
-import type { DoneStatement, FailStatement, SendStatement } from "@plurnk/plurnk-contracts";
+import { Validator, isRecord, type DoneStatement, type FailStatement, type JsonSchema, type SendBody, type SendStatement } from "@plurnk/plurnk-contracts";
 import { MessageAttachments, type SchemeResult } from "@plurnk/plurnk-schemes";
 import type { Db } from "./Db.ts";
 import LogEntryProjection from "./LogEntryProjection.ts";
@@ -58,6 +58,15 @@ export const respondToMessage = async (
             "send without an http(s):// target does not accept headers.",
             {},
             { operation: "send", retryable: false },
+        );
+    }
+    if (statement.op === "send" && statement.outputSchema !== undefined) {
+        return failure(
+            "output-schema-invalid-definition",
+            400,
+            "send with outputSchema requires a pathless session://<name> target.",
+            {},
+            { operation: "send", field: "outputSchema", retryable: false },
         );
     }
     const completion = statement.op === "done" ? 200 : statement.op === "fail" ? 499 : null;
@@ -186,10 +195,109 @@ export const respondToMessage = async (
     }
     const captured = await MessageAttachments.capture(statement.attachments, schemeCtx.resources!, "message:reply");
     if ("failure" in captured) return captured.failure;
+    let settledData: unknown;
+    let hasSettledData = false;
+    if (statement.op === "done" && completion === 200 && !speechOnly) {
+        const schemaTargets: Array<{ readonly keyPath: string; readonly schema: JsonSchema }> = [];
+        for (const keyPath of repliedTo) {
+            const msg = await db.message_source_by_address.get<{ evidence: string }>({
+                workspace_id: schemeCtx.workspaceId,
+                path: keyPath,
+            });
+            if (msg === undefined) continue;
+            try {
+                const parsedEvidence: unknown = JSON.parse(msg.evidence);
+                if (isRecord(parsedEvidence) && isRecord(parsedEvidence.outputSchema)) {
+                    schemaTargets.push({ keyPath, schema: parsedEvidence.outputSchema });
+                }
+            } catch {
+                // ignore malformed stored evidence
+            }
+        }
+        if (schemaTargets.length > 0) {
+            const primaryKey = schemaTargets[0].keyPath;
+            const schemaPath = `${primaryKey}#schema`;
+            const workingForm = `mcp({ server: "plurnk", tool: "done", aside: "...", arguments: { target: ${JSON.stringify(primaryKey)}, data: {} } })`;
+            if (statement.body === null) {
+                return failure(
+                    "output-schema-invalid",
+                    422,
+                    `done settling ${primaryKey} requires a JSON value matching ${schemaPath}; body was empty.`,
+                    {},
+                    {
+                        operation: "done",
+                        target: primaryKey,
+                        schemaPath,
+                        recovery: workingForm,
+                        retryable: false,
+                    },
+                );
+            }
+            let candidate: unknown;
+            if (statement.body.structured === true) {
+                candidate = statement.body.json;
+            } else {
+                try {
+                    candidate = JSON.parse(statement.body.raw);
+                } catch (cause) {
+                    const msg = cause instanceof Error ? cause.message : "malformed JSON";
+                    return failure(
+                        "output-schema-invalid",
+                        422,
+                        `done text settling ${primaryKey} is not valid JSON for ${schemaPath} (${msg}).`,
+                        {},
+                        {
+                            operation: "done",
+                            target: primaryKey,
+                            schemaPath,
+                            recovery: workingForm,
+                            retryable: false,
+                        },
+                    );
+                }
+            }
+            for (const targetContract of schemaTargets) {
+                const validation = Validator.validateOutputSchemaInstance(targetContract.schema, candidate);
+                if (!validation.valid) {
+                    const tSchemaPath = `${targetContract.keyPath}#schema`;
+                    const summary = validation.issues
+                        .slice(0, 5)
+                        .map((issue) => `${issue.path}: ${issue.message}`)
+                        .join("; ");
+                    return failure(
+                        "output-schema-invalid",
+                        422,
+                        `done payload does not satisfy ${tSchemaPath} (${summary}).`,
+                        {},
+                        {
+                            operation: "done",
+                            target: targetContract.keyPath,
+                            schemaPath: tSchemaPath,
+                            issues: validation.issues,
+                            recovery: `mcp({ server: "plurnk", tool: "done", aside: "...", arguments: { target: ${JSON.stringify(targetContract.keyPath)}, data: {} } })`,
+                            retryable: false,
+                        },
+                    );
+                }
+            }
+            const normalizedBody: SendBody = {
+                raw: JSON.stringify(candidate, null, 2),
+                json: candidate,
+                ...(statement.body.structured === true ? { structured: true } : {}),
+            };
+            statement.body = normalizedBody;
+            settledData = candidate;
+            hasSettledData = true;
+        } else if (statement.body?.structured === true) {
+            settledData = statement.body.json;
+            hasSettledData = true;
+        }
+    }
     return {
         status: 200,
         repliedTo,
         ...(completion === null || speechOnly ? {} : { completion }),
+        ...(hasSettledData ? { data: settledData } : {}),
         ...(captured.attachments.length === 0 ? {} : { attachments: MessageAttachments.receipts(captured.attachments) }),
     };
 };

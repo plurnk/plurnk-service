@@ -1165,3 +1165,52 @@ test("{§schedule-residency} module quiescence reports earliest armed nextWakeAt
     await mod.functionality.scheduler.sync(1, new Map(), { preserveLedger: true });
     assert.deepEqual(mod.quiescence(), { blockers: [], nextWakeAt: null });
 });
+
+test("{§schedule-family} {§schedule-delivery} prompt schedule validates outputSchema at admission and forwards it to ApplicationPort.runLoop", async (t) => {
+    const time = new FakeTime();
+    const port = new FakePort();
+    const functionality = family(time);
+    attached(functionality);
+    functionality.scheduler.start(port);
+    t.after(() => functionality.scheduler.close());
+
+    const invalid = await problemOf(() =>
+        functionality.admit(
+            {
+                alias: "bad-schema",
+                rule: "manual",
+                target: "session://bot",
+                prompt: "Report status.",
+                outputSchema: { type: "not-a-json-schema-type" },
+            },
+            { workspaceId: 1 },
+        ),
+    );
+    assert.equal(invalid.status, 400);
+    assert.match(invalid.type, /\/definition-invalid$/);
+
+    const outputSchema = {
+        type: "object",
+        additionalProperties: false,
+        required: ["healthy"],
+        properties: { healthy: { type: "boolean" } },
+    };
+    const admitted = await functionality.admit(
+        {
+            alias: "health-check",
+            rule: "+10s",
+            target: "session://bot",
+            prompt: "Report health.",
+            outputSchema,
+        },
+        { workspaceId: 1 },
+    ) as { alias: string; definition: ScheduleDefinition };
+
+    const prepared = await functionality.prepare(preparation(1, { "health-check": admitted.definition }));
+    prepared.publish();
+    await prepared.commit();
+
+    await time.advance(NOW + 15 * SECOND);
+    assert.equal(port.deliveries.length, 1);
+    assert.deepEqual((port.deliveries[0] as { outputSchema?: unknown }).outputSchema, outputSchema);
+});

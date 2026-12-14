@@ -374,6 +374,9 @@ export interface ProviderGenerateArgs {
     readonly observeRequest?: ProviderRequestObserver;
     readonly observeReasoning?: ProviderReasoningObserver;
     readonly callKind?: ProviderCallKind;
+    // {§provider-interface} {§provider-request-authority} Optional JSON Schema 2020-12 contract
+    // constraining `callKind: "bare"` responses via each vendor API's native structured-output wire field.
+    readonly outputSchema?: Readonly<Record<string, unknown>>;
     // Structured call attribution ({§provider-request-authority}); transmitted as `X-Plurnk-*`
     // HTTP headers only when explicitly enabled on the route.
     readonly attribution?: ProviderCallAttribution;

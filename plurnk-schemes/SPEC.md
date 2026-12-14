@@ -162,4 +162,4 @@ Additional framework helpers:
 
 ## §message-source-scheme Message sources
 
-Protocol modules register `MessageScheme` or compose its hooks so `SchemeCtx.messages` materializes retained inbound messages for `READ`, `FIND`, and `COPY` and routes exact-address `SEND` replies under {§message-completion}. Any `EDIT`, `COPY`/`MOVE` onto, or `KILL` of a message address is refused `405 message-immutable` with no `recovery` ({§diagnostic-observation}): `` `<address>` is a received message; it cannot be edited, moved or killed. ``
+Protocol modules register `MessageScheme` (`channels: { body: "text/markdown", schema: "application/json" }`) or compose its hooks so `SchemeCtx.messages` materializes retained inbound messages (`#body`, plus `#schema` when an `outputSchema` contract was admitted on the message) for `READ`, `FIND`, and `COPY` and routes exact-address `SEND` replies under {§message-completion}. Any `EDIT`, `COPY`/`MOVE` onto, or `KILL` of a message address is refused `405 message-immutable` with no `recovery` ({§diagnostic-observation}): `` `<address>` is a received message; it cannot be edited, moved or killed. ``
