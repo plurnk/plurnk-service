@@ -24,9 +24,18 @@ interface Mount {
     readonly upgrade?: HttpUpgradeHandler;
 }
 
+export const SECURITY_TXT_BODY = [
+    "Contact: https://github.com/plurnk/plurnk-service/security/advisories/new",
+    "Expires: 2027-12-01T00:00:00.000Z",
+    "Preferred-Languages: en",
+    "Policy: https://github.com/plurnk/plurnk-service/blob/main/SECURITY.md",
+    "",
+].join("\n");
+
 export default class HttpListener implements HttpHost {
     static readonly #HEALTH_PATHS = new Set(["/health"]);
-    static readonly #PROBE_PATHS = new Set(["/health", "/quiescence", "/storage"]);
+    static readonly #RESERVED_PATHS = new Set(["/health", "/.well-known/security.txt"]);
+    static readonly #PROBE_PATHS = new Set(["/health", "/.well-known/security.txt", "/quiescence", "/storage"]);
 
     static #isPassiveObserver(method: string, url: URL): boolean {
         const { pathname } = url;
@@ -219,7 +228,7 @@ export default class HttpListener implements HttpHost {
 
     registerHttpRoute(prefix: string, handler: HttpRouteHandler): void {
         if (!HttpListener.isPrefix(prefix)) throw new Error(`http listener: '${prefix}' is not an absolute pathname prefix`);
-        if (HttpListener.#HEALTH_PATHS.has(prefix)) throw new Error(`http listener: '${prefix}' is reserved`);
+        if (HttpListener.#RESERVED_PATHS.has(prefix)) throw new Error(`http listener: '${prefix}' is reserved`);
         const existing = this.#mounts.find((mount) => mount.prefix === prefix);
         if (existing?.handler !== undefined) {
             throw new Error(`http listener: '${prefix}' is already mounted`);
@@ -231,7 +240,7 @@ export default class HttpListener implements HttpHost {
 
     registerHttpUpgrade(prefix: string, upgrade: HttpUpgradeHandler): void {
         if (!HttpListener.isPrefix(prefix)) throw new Error(`http listener: '${prefix}' is not an absolute pathname prefix`);
-        if (HttpListener.#HEALTH_PATHS.has(prefix)) throw new Error(`http listener: '${prefix}' is reserved`);
+        if (HttpListener.#RESERVED_PATHS.has(prefix)) throw new Error(`http listener: '${prefix}' is reserved`);
         const existing = this.#mounts.find((mount) => mount.prefix === prefix);
         if (existing?.upgrade !== undefined) {
             throw new Error(`http listener: '${prefix}' upgrade is already mounted`);
@@ -313,6 +322,30 @@ export default class HttpListener implements HttpHost {
                 "content-length": String(Buffer.byteLength(HttpListener.#HEALTH_BODY)),
             });
             res.end(method === "HEAD" ? undefined : HttpListener.#HEALTH_BODY);
+            return;
+        }
+        if (pathname === "/.well-known/security.txt") {
+            const method = req.method ?? "GET";
+            if (method !== "GET" && method !== "HEAD") {
+                HttpListener.#answer(
+                    res,
+                    Problems.create(
+                        "http",
+                        "method-not-allowed",
+                        405,
+                        "/.well-known/security.txt supports only GET and HEAD.",
+                        { stage: "routing", retryable: false },
+                    ),
+                    { allow: "GET, HEAD" },
+                );
+                return;
+            }
+            res.writeHead(200, {
+                "content-type": "text/plain; charset=utf-8",
+                "cache-control": "public, max-age=86400",
+                "content-length": String(Buffer.byteLength(SECURITY_TXT_BODY)),
+            });
+            res.end(method === "HEAD" ? undefined : SECURITY_TXT_BODY);
             return;
         }
         const handler = this.#mountFor(pathname)?.handler ?? null;

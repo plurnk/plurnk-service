@@ -1,0 +1,22 @@
+{
+    "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+    "name": "io.github.plurnk/plurnk-service",
+    "title": "Plurnk",
+    "description": "Agentic operating environment exposing durable sessions, skills, and workspaces over /mcp.",
+    "version": "12.4.0",
+    "websiteUrl": "https://plurnk.xyz",
+    "repository": {
+        "url": "https://github.com/plurnk/plurnk-service",
+        "source": "github"
+    },
+    "remotes": [
+        {
+            "type": "streamable-http",
+            "url": "http://127.0.0.1:1066/mcp"
+        },
+        {
+            "type": "streamable-http",
+            "url": "{origin}/mcp/{workspace}"
+        }
+    ]
+}

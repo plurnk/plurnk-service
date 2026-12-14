@@ -79,7 +79,7 @@ flowchart LR
 
 - **Single lockfile & script lockdown:** One root `package-lock.json` validated under `npm ls --all`, with third-party lifecycle scripts denied by default (`allowScripts` in `package.json`, {§native-source-toolchain}).
 - **Moderate-floor advisory gate:** `prepublishOnly` and `release:gate` enforce `npm audit --audit-level=moderate` and `npm run deps:check` ({§bundled-set}, {§package-release-contract}).
-- **Clean-worktree drill & packed-tarball verification:** Releases build and gate in a throwaway worktree (`scripts/drill.mjs`), checking TypeScript, `oxlint`, `publint`, `@arethetypeswrong/cli`, stripped `plurnk-dev` conditions, and first-party CLI/Web conformance before signed tag publication ({§lint-gate}, {§package-release-contract}, {§release-finalization}, {§acp-first-party-client-conformance}).
+- **Clean-worktree drill & packed-tarball verification:** Releases build and gate in a throwaway worktree (`scripts/drill.mjs`), checking TypeScript, `oxlint`, `publint`, `@arethetypeswrong/cli`, stripped `plurnk-dev` conditions, declarative protocol registry manifests ([`server.json`](./server.json), [`agent.json`](./agent.json)), RFC 9116 [`/.well-known/security.txt`](./.well-known/security.txt) validity, and first-party CLI/Web conformance before signed tag publication ({§lint-gate}, {§package-release-contract}, {§release-finalization}, {§acp-first-party-client-conformance}).
 
 ## Known limits and compensating controls
 

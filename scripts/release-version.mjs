@@ -19,4 +19,5 @@ const run = (command, args) => new Promise((accept, reject) => {
 if (process.argv.length !== 2) throw new Error("release:version takes no version argument; record package changes with npm run changeset first");
 await run(process.execPath, [fileURLToPath(new URL("./deps-preflight.mjs", import.meta.url))]);
 await run(process.execPath, [fileURLToPath(import.meta.resolve("@changesets/cli/bin.js")), "version"]);
+await run(process.execPath, [fileURLToPath(new URL("./package-provenance.mjs", import.meta.url)), "--write"]);
 await run("npm", ["install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund"]);

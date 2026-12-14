@@ -86,6 +86,46 @@ for (const dir of dirs) {
     }
 }
 
+if (dirs.includes("plurnk-core")) {
+    const coreManifest = manifests.get("plurnk-core");
+    const serverJsonPath = path.join(root, "server.json");
+    const agentJsonPath = path.join(root, "agent.json");
+    const securityTxtPath = path.join(root, ".well-known", "security.txt");
+    const serverJson = JSON.parse(await readFile(serverJsonPath, "utf8"));
+    const agentJson = JSON.parse(await readFile(agentJsonPath, "utf8"));
+    if (values.write) {
+        serverJson.version = coreManifest.version;
+        agentJson.version = coreManifest.version;
+        await writeFile(serverJsonPath, `${JSON.stringify(serverJson, null, 4)}\n`);
+        await writeFile(agentJsonPath, `${JSON.stringify(agentJson, null, 4)}\n`);
+    }
+    if (serverJson.version !== coreManifest.version) {
+        violations.push(`server.json: version must match plurnk-core (${coreManifest.version}); got ${JSON.stringify(serverJson.version ?? null)}`);
+    }
+    if (typeof coreManifest.mcpName !== "string" || serverJson.name !== coreManifest.mcpName) {
+        violations.push(`server.json: name (${JSON.stringify(serverJson.name ?? null)}) must match plurnk-core/package.json mcpName (${JSON.stringify(coreManifest.mcpName ?? null)})`);
+    }
+    if (typeof serverJson.description !== "string" || serverJson.description.length === 0 || serverJson.description.length > 100) {
+        violations.push("server.json: description must be 1..100 characters per MCP Registry server.schema.json");
+    }
+    if (agentJson.version !== coreManifest.version) {
+        violations.push(`agent.json: version must match plurnk-core (${coreManifest.version}); got ${JSON.stringify(agentJson.version ?? null)}`);
+    }
+    if (typeof agentJson.id !== "string" || !/^[a-z][a-z0-9-]*$/u.test(agentJson.id)) {
+        violations.push(`agent.json: id must match ^[a-z][a-z0-9-]*$; got ${JSON.stringify(agentJson.id ?? null)}`);
+    }
+    const securityTxt = await readFile(securityTxtPath, "utf8");
+    const contactMatch = /^Contact:\s*(\S+)\s*$/mu.exec(securityTxt);
+    const expiresMatch = /^Expires:\s*(\S+)\s*$/mu.exec(securityTxt);
+    if (contactMatch === null) {
+        violations.push(".well-known/security.txt: missing required RFC 9116 Contact field");
+    }
+    const expiresEpoch = expiresMatch === null ? Number.NaN : Date.parse(expiresMatch[1]);
+    if (!Number.isFinite(expiresEpoch) || expiresEpoch <= Date.now()) {
+        violations.push(`.well-known/security.txt: RFC 9116 Expires must be a future ISO 8601 timestamp; got ${JSON.stringify(expiresMatch?.[1] ?? null)}`);
+    }
+}
+
 if (violations.length > 0) {
     throw new Error(`package provenance violations:\n  ${violations.join("\n  ")}\nRun npm run metadata:write to normalize them.`);
 }
