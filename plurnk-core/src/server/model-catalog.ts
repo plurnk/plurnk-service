@@ -65,12 +65,14 @@ export const listModelCatalog = (
     options?: {
         readonly serviceOwnedKeys?: ReadonlySet<string>;
         readonly hostEnv?: NodeJS.ProcessEnv;
+        readonly toolCall?: boolean;
     },
 ): ModelCatalogPage => {
     const query = Validator.assertModelCatalogQuery(input);
     const requestedProvider = query.provider?.toLowerCase();
     const search = query.search?.trim().toLowerCase() ?? "";
     const availability = query.availability ?? "configured";
+    const toolCall = options?.toolCall ?? true;
     const offset = query.offset ?? 0;
     const limit = query.limit ?? Knob.integer("PLURNK_SERVICE_MODEL_CATALOG_PAGE", 1);
     const readinessByProvider = new Map<string, ModelReadiness>();
@@ -79,7 +81,7 @@ export const listModelCatalog = (
     const serviceKeys = options?.serviceOwnedKeys ?? new Set<string>();
     const hostEnv = options?.hostEnv ?? env;
 
-    for (const providerInfo of listCatalogProviders()) {
+    for (const providerInfo of listCatalogProviders({ toolCall })) {
         const provider = providerNameFromCatalogId(providerInfo.id);
         const { env: effectiveEnv } = isolateServiceEndpointCredentials(
             provider,
@@ -101,6 +103,7 @@ export const listModelCatalog = (
 
     const { items: rows, total } = queryCatalog({
         providers: queriedCatalogProviderIds,
+        toolCall,
         ...(search.length === 0 ? {} : { search }),
         ...(query.minInputPer1M === undefined ? {} : { minInputPer1M: query.minInputPer1M }),
         ...(query.maxInputPer1M === undefined ? {} : { maxInputPer1M: query.maxInputPer1M }),

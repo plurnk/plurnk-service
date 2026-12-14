@@ -13,7 +13,11 @@ SELECT id, name, adapter, env, api FROM providers ORDER BY id;
 -- PREP: catalog_list_populated_providers
 SELECT p.id, p.name, p.adapter, p.env, p.api
 FROM providers p
-WHERE EXISTS (SELECT 1 FROM models m WHERE m.provider_id = p.id)
+WHERE EXISTS (
+    SELECT 1 FROM models m
+    WHERE m.provider_id = p.id
+      AND ($tool_call IS NULL OR m.tool_call = $tool_call)
+)
 ORDER BY p.id;
 
 -- PREP: catalog_list_provider_envs
@@ -52,6 +56,7 @@ SELECT m.*,
 FROM models m
 JOIN providers p ON p.id = m.provider_id
 WHERE m.provider_id IN (SELECT value FROM json_each($providers))
+  AND ($tool_call IS NULL OR m.tool_call = $tool_call)
   AND (
       $search = ''
       OR instr(lower(m.provider_id || '/' || m.id), $search) > 0
@@ -81,6 +86,7 @@ SELECT COUNT(*) AS total
 FROM models m
 JOIN providers p ON p.id = m.provider_id
 WHERE m.provider_id IN (SELECT value FROM json_each($providers))
+  AND ($tool_call IS NULL OR m.tool_call = $tool_call)
   AND (
       $search = ''
       OR instr(lower(m.provider_id || '/' || m.id), $search) > 0

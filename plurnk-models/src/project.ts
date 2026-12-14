@@ -54,6 +54,23 @@ const isModelEffort = (value: unknown): value is ModelEffort =>
 const isStringArray = (value: unknown): value is string[] =>
     Array.isArray(value) && value.every((item): item is string => typeof item === "string");
 
+const isDedicatedNonChatModel = (modelId: string, name: string, family: string | undefined): boolean => {
+    const tokens = `${modelId} ${name} ${family ?? ""}`;
+    if (/(?:^|[-_/. ])(ocr|embed|embedding|embeddings|rerank|reranker|tts|stt|asr|whisper|transcribe|transcription|bge|nomic-embed|arctic-embed|colbert|siglip)(?:$|[-_/. 0-9])/iu.test(tokens)) {
+        return true;
+    }
+    if (/(?:lightonocr|paddleocr|olmocr|got-ocr)/iu.test(tokens)) {
+        return true;
+    }
+    if (/(?:^|\/)(?:intfloat\/)?(?:multilingual-)?e5-(?:small|base|large|mistral)(?:$|[-_/.])/iu.test(modelId)) {
+        return true;
+    }
+    if (/(?:^|\/)(?:gte-(?:small|base|large)|mini_lm_l\d+|all-minilm-l\d+|voyage-(?:\d|code|large|lite|finance|law)|jina-(?:embeddings|reranker|clip))(?:$|[-_/.])/iu.test(modelId)) {
+        return true;
+    }
+    return false;
+};
+
 const pruneReasoningOptions = (
     providerId: string,
     modelId: string,
@@ -112,6 +129,12 @@ const prune = (providerId: string, modelId: string, m: unknown): ModelInfo | nul
     const modalities = isRecord(m.modalities) ? m.modalities : undefined;
     if (!isStringArray(modalities?.input) || !isStringArray(modalities?.output)) {
         throw new Error(`Models.dev model ${providerId}/${modelId} has no modalities fact`);
+    }
+    if (!modalities.input.includes("text") || !modalities.output.includes("text")) {
+        return null;
+    }
+    if (isDedicatedNonChatModel(modelId, m.name, typeof m.family === "string" ? m.family : undefined)) {
+        return null;
     }
     const maxInputTokens = typeof limit?.input === "number" && limit.input > 0 ? limit.input : undefined;
     const maxOutputTokens = typeof limit?.output === "number" && limit.output > 0 ? limit.output : undefined;

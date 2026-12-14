@@ -96,6 +96,7 @@ export type CatalogModelQuery = {
     readonly search?: string;
     readonly minInputPer1M?: number;
     readonly maxInputPer1M?: number;
+    readonly toolCall?: boolean;
     readonly sort?: CatalogModelSort;
     readonly offset: number;
     readonly limit: number;
@@ -278,8 +279,10 @@ export const lookupProvider = (provider: string): ProviderInfo | null => {
 export const listProviders = (): readonly ProviderInfo[] =>
     getActiveDb().listProviders().map(rowToProviderInfo);
 
-export const listCatalogProviders = (): readonly ProviderInfo[] =>
-    getActiveDb().listPopulatedProviders().map(rowToProviderInfo);
+export const listCatalogProviders = (options?: { readonly toolCall?: boolean }): readonly ProviderInfo[] =>
+    getActiveDb()
+        .listPopulatedProviders(options?.toolCall === undefined ? null : (options.toolCall ? 1 : 0))
+        .map(rowToProviderInfo);
 
 // {§model-catalog-projection} Indexed SQLite pagination and substring search without
 // materializing the full catalog in Node heap (#1576).
@@ -290,12 +293,13 @@ export const queryCatalog = (query: CatalogModelQuery): CatalogModelQueryResult 
     const search = query.search?.trim().toLowerCase() ?? "";
     const minInputCost = query.minInputPer1M ?? null;
     const maxInputCost = query.maxInputPer1M ?? null;
+    const toolCall = query.toolCall === undefined ? null : (query.toolCall ? 1 : 0);
     const sort: CatalogModelSort = query.sort ?? "selector";
-    const total = db.queryModelsCount(providersJson, search, minInputCost, maxInputCost);
+    const total = db.queryModelsCount(providersJson, search, minInputCost, maxInputCost, toolCall);
     if (total === 0 || query.limit <= 0 || query.offset >= total) {
         return { items: [], total };
     }
-    const rows = db.queryModels(providersJson, search, minInputCost, maxInputCost, sort, query.limit, query.offset);
+    const rows = db.queryModels(providersJson, search, minInputCost, maxInputCost, sort, query.limit, query.offset, toolCall);
     return {
         items: rows.map((row) => ({
             provider: rowToProviderInfo({

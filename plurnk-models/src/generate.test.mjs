@@ -65,6 +65,46 @@ test("{§model-catalog-projection} catalog projection excludes unsupported SDKs 
     assert.deepEqual(Object.keys(result.providers), ["example"]);
 });
 
+test("{§model-catalog-build} {§model-catalog-projection} catalog projection prunes non-text modalities and dedicated OCR/embedding/reranker/TTS/ASR models while keeping vision-language chat models", () => {
+    const db = {
+        example: {
+            id: "example",
+            name: "Example Provider",
+            npm: "@ai-sdk/openai-compatible",
+            api: "https://example.invalid/v1",
+            env: ["EXAMPLE_API_KEY"],
+            models: {
+                "qwen-vl-max": { ...model, name: "Qwen-VL Max", modalities: { input: ["text", "image"], output: ["text"] } },
+                "gpt-4o": { ...model, name: "GPT-4o", modalities: { input: ["text", "image"], output: ["text"] } },
+                "image-gen": { ...model, name: "Image Gen", modalities: { input: ["text", "image"], output: ["image"] } },
+                "asr-only": { ...model, name: "ASR Flash", modalities: { input: ["audio"], output: ["text"] } },
+                "qwen-vl-ocr": { ...model, name: "Qwen-VL OCR", tool_call: false },
+                "deepseek-ocr-2": { ...model, name: "DeepSeek OCR 2", family: "deepseek-ocr", tool_call: false },
+                "paddlepaddle/paddleocr-vl": { ...model, name: "PaddleOCR VL", family: "paddleocr", tool_call: false },
+                "allenai/olmOCR-2-7B": { ...model, name: "olmOCR 2 7B", family: "olmocr", tool_call: false },
+                "lightonai/LightOnOCR-2-1B": { ...model, name: "LightOnOCR 2", family: "lightonocr", tool_call: true },
+                "text-embedding-3-large": { ...model, name: "text-embedding-3-large", family: "text-embedding", tool_call: false },
+                "bge-reranker-v2-m3": { ...model, name: "BGE Reranker v2 M3", family: "bge-reranker", tool_call: false },
+                "gpt-4o-transcribe": { ...model, name: "GPT-4o Transcribe", family: "gpt", tool_call: true },
+            },
+        },
+    };
+    const projected = projectCatalog(db);
+    assert.deepEqual(Object.keys(projected.catalog.example).toSorted(), ["gpt-4o", "qwen-vl-max"]);
+
+    const upstreamProjected = projectCatalog(providers);
+    assert.ok(upstreamProjected.catalog.alibaba?.["qwen3-vl-plus"] !== undefined);
+    assert.equal(upstreamProjected.catalog.alibaba?.["qwen-vl-ocr"], undefined);
+    assert.equal(upstreamProjected.catalog.openai?.["text-embedding-3-large"], undefined);
+    assert.equal(upstreamProjected.catalog["nano-gpt"]?.["lightonai/LightOnOCR-2-1B"], undefined);
+    for (const providerModels of Object.values(upstreamProjected.catalog)) {
+        for (const info of Object.values(providerModels)) {
+            assert.ok(info.modalities.input.includes("text"));
+            assert.ok(info.modalities.output.includes("text"));
+        }
+    }
+});
+
 test("{§model-catalog-projection} catalog projection does not invent missing optional limits, controls, or rates", () => {
     const result = projectCatalog(source({
         ...model, reasoning: false, reasoning_options: undefined,

@@ -76,6 +76,26 @@ test("{§session-model-selection}: no configured provider means the default page
     assert.deepEqual(listModelCatalog({}, {}), { items: [], offset: 0, total: 0 });
 });
 
+test("{§session-model-selection}: listModelCatalog filters interactive catalog discovery to tool-calling models by default", () => {
+    const nonToolPage = listModelCatalog({ availability: "all", limit: 10 }, {}, { toolCall: false });
+    assert.ok(nonToolPage.total > 0);
+    assert.ok(nonToolPage.items.every(({ capabilities }) => !capabilities.toolCall));
+
+    const sample = nonToolPage.items[0];
+    const defaultPage = listModelCatalog({
+        provider: sample.provider,
+        search: sample.model,
+        availability: "all",
+        limit: 100,
+    }, {});
+    assert.equal(
+        defaultPage.items.some(({ selector }) => selector === sample.selector),
+        false,
+        `non-tool-calling model ${sample.selector} is excluded from default models.list`,
+    );
+    assert.ok(defaultPage.items.every(({ capabilities }) => capabilities.toolCall));
+});
+
 test("{§session-model-selection}: catalog projects USD/1M pricing and supports input-price range filtering and sorting", () => {
     const priced = listModelCatalog({
         provider: "openai",
