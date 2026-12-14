@@ -69,7 +69,7 @@ Update the owning package, cover externally meaningful behavior with `{§tag}`-c
 
 ## Release
 
-Packages carry independent versions ({§package-release-contract}). Public changes land with a changeset (`npm run changeset`); unchanged compatible packages are not bumped. Every external dependency across the root and workspaces must match registry `latest` unless waived in `deps-waivers.json` ({§release-candidate-graph}); `deps:drift` runs automatically in `release:version` and `release:check`.
+Published runtime workspaces release in lockstep under one Changesets `fixed` group ({§package-release-contract}), while development-only `@plurnk/plurnk-spec-check` and standalone repositories carry independent versions. Public changes land with a changeset (`npm run changeset`). Every external dependency across the root and workspaces must match registry `latest` unless waived in `deps-waivers.json` ({§release-candidate-graph}); `deps:drift` runs automatically in `release:version` and `release:check`.
 
 ```sh
 npm run deps:drift

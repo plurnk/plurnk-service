@@ -177,6 +177,40 @@ const CARET_SEMVER_RE = /^\^\d+\.\d+\.\d+$/u;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/u;
 const WATCHED_DEP_SECTIONS = ["dependencies", "devDependencies", "optionalDependencies"];
 const STANDALONE_SURFACE_MODULES = new Set(["@plurnk/plurnk-web"]);
+const INDEPENDENT_DEV_WORKSPACES = new Set(["@plurnk/plurnk-spec-check"]);
+
+// {§package-release-contract} — All published runtime monorepo workspaces release in one
+// Changesets fixed lockstep group; development-only @plurnk/plurnk-spec-check stays independent (#1758).
+export const changesetFixedGroupViolations = ({ workspaceManifests, changesetConfig }) => {
+    const violations = [];
+    const expected = workspaceManifests
+        .map(({ manifest }) => manifest.name)
+        .filter((name) => typeof name === "string" && !INDEPENDENT_DEV_WORKSPACES.has(name))
+        .toSorted();
+    const fixed = changesetConfig?.fixed;
+    if (!Array.isArray(fixed) || fixed.length !== 1 || !Array.isArray(fixed[0])) {
+        violations.push(".changeset/config.json: fixed must contain exactly one lockstep runtime workspace group ({§package-release-contract})");
+        return violations;
+    }
+    const actual = fixed[0];
+    if (actual.length !== expected.length || actual.some((name, index) => name !== expected[index])) {
+        const missing = expected.filter((name) => !actual.includes(name));
+        const unexpected = actual.filter((name) => !expected.includes(name));
+        if (missing.length > 0) {
+            violations.push(`.changeset/config.json: fixed[0] is missing runtime workspace(s): ${missing.join(", ")} ({§package-release-contract})`);
+        }
+        if (unexpected.length > 0) {
+            violations.push(`.changeset/config.json: fixed[0] includes unexpected entry/entries: ${unexpected.join(", ")} ({§package-release-contract})`);
+        }
+        if (missing.length === 0 && unexpected.length === 0) {
+            violations.push(".changeset/config.json: fixed[0] must be sorted alphabetically ({§package-release-contract})");
+        }
+    }
+    if (Array.isArray(changesetConfig?.linked) && changesetConfig.linked.length > 0) {
+        violations.push(".changeset/config.json: linked must be empty ({§package-release-contract})");
+    }
+    return violations;
+};
 
 const hasValidWaiver = (waivers, ownerVeto, name) => {
     if (ownerVeto.has(name)) return false;
@@ -388,11 +422,16 @@ if (import.meta.main) {
         }
     }
 
-    const [policyRaw, lockfileRaw] = await Promise.all([
+    const [policyRaw, lockfileRaw, changesetConfigRaw] = await Promise.all([
         fs.readFile("deps-waivers.json", "utf8"),
         fs.readFile("package-lock.json", "utf8"),
+        fs.readFile(".changeset/config.json", "utf8"),
     ]);
     const parsedPolicy = JSON.parse(policyRaw);
+    violations.push(...changesetFixedGroupViolations({
+        workspaceManifests,
+        changesetConfig: JSON.parse(changesetConfigRaw),
+    }));
     violations.push(...watchedDependencyViolations({
         policy: parsedPolicy,
         workspaceManifests,

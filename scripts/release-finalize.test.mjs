@@ -386,9 +386,10 @@ const versionFixture = async (t, manifests, changesets) => {
     await json("package.json", { name: "release-fixture", private: true, version: "1.0.0", workspaces: ["packages/*"] });
     await json("package-lock.json", { name: "release-fixture", version: "1.0.0", lockfileVersion: 3, packages: {} });
     await writeFile(path.join(cwd, ".changeset/config.json"), await readFile(path.join(repoRoot, ".changeset/config.json")));
-    for (const [name, fields] of Object.entries(manifests)) {
-        await mkdir(path.join(cwd, "packages", name), { recursive: true });
-        await json(`packages/${name}/package.json`, { name, version: "2.0.0", ...fields });
+    for (const [key, fields] of Object.entries(manifests)) {
+        const dirName = key.replaceAll("/", "__");
+        await mkdir(path.join(cwd, "packages", dirName), { recursive: true });
+        await json(`packages/${dirName}/package.json`, { name: key, version: "2.0.0", ...fields });
     }
     for (const [index, releases] of changesets.entries()) {
         await writeFile(path.join(cwd, `.changeset/change-${index}.md`),
@@ -402,7 +403,7 @@ const versionFixture = async (t, manifests, changesets) => {
         version: async () => {
             await exec(process.execPath, [cli, "version"], { cwd, env });
             return Object.fromEntries(await Promise.all(Object.keys(manifests).map(async (name) => [
-                name, JSON.parse(await readFile(path.join(cwd, `packages/${name}/package.json`), "utf8")),
+                name, JSON.parse(await readFile(path.join(cwd, `packages/${name.replaceAll("/", "__")}/package.json`), "utf8")),
             ])));
         },
     };
@@ -467,6 +468,29 @@ test("{§package-release-contract} compatible peer ranges survive an extension's
     assert.equal(result.framework.version, "2.1.0");
     assert.equal(result.extension.version, "2.0.1");
     assert.equal(result.extension.peerDependencies.framework, "^2.0.0");
+});
+
+test("{§package-release-contract} runtime @plurnk/* fixed group advances heterogeneous members in lockstep while @plurnk/plurnk-spec-check stays independent", async (t) => {
+    const f = await versionFixture(t, {
+        "@plurnk/plurnk-contracts": { version: "12.4.0" },
+        "@plurnk/plurnk-personas": { version: "1.3.0", dependencies: { "@plurnk/plurnk-contracts": "^12.4.0" } },
+        "@plurnk/plurnk-service": {
+            version: "12.4.0",
+            dependencies: {
+                "@plurnk/plurnk-contracts": "12.4.0",
+                "@plurnk/plurnk-personas": "1.3.0",
+            },
+        },
+        "@plurnk/plurnk-spec-check": { version: "0.3.0" },
+    }, [{ "@plurnk/plurnk-contracts": "major" }]);
+    const result = await f.version();
+    assert.equal(result["@plurnk/plurnk-contracts"].version, "13.0.0");
+    assert.equal(result["@plurnk/plurnk-personas"].version, "13.0.0");
+    assert.equal(result["@plurnk/plurnk-personas"].dependencies["@plurnk/plurnk-contracts"], "^13.0.0");
+    assert.equal(result["@plurnk/plurnk-service"].version, "13.0.0");
+    assert.equal(result["@plurnk/plurnk-service"].dependencies["@plurnk/plurnk-contracts"], "13.0.0");
+    assert.equal(result["@plurnk/plurnk-service"].dependencies["@plurnk/plurnk-personas"], "13.0.0");
+    assert.equal(result["@plurnk/plurnk-spec-check"].version, "0.3.0");
 });
 
 const candidateRecords = () => [
