@@ -31,6 +31,8 @@ import type { PacketAttachment, RequestPacket, StoredPacketSection } from "./Sto
 // Provider contract owned by @plurnk/plurnk-providers; engine is the consumer.
 import { chatMessageText, type ChatMessage, type Provider, type ProviderRequestCapacity } from "@plurnk/plurnk-providers";
 import BudgetReadout from "./BudgetReadout.ts";
+import LoopLifecycle from "./LoopLifecycle.ts";
+import SessionPressureReadout from "./SessionPressureReadout.ts";
 import StorageReadout from "./StorageReadout.ts";
 import TokenCalibration from "./TokenCalibration.ts";
 import ToolResources from "./ToolResources.ts";
@@ -57,6 +59,7 @@ export interface CurationOverflow {
 // curation stays in scoped KILL; what fits was decided where each row landed ({§tokenomics}).
 export default class PacketBuilder {
     #db: Db;
+    readonly #lifecycle: LoopLifecycle;
     // {§tokenomics} — admission and client gauges consume the curatable room, whole-packet allowance,
     // non-curatable floor, and calibration offset captured before this request can change model evidence.
     readonly #allowances = new WeakMap<readonly StoredPacketSection[], {
@@ -79,8 +82,9 @@ export default class PacketBuilder {
     readonly #resolvePersona: ((workspaceId: number, personaName: string) => Promise<ApplicationPersonaProjection | null>) | undefined;
     readonly #storageStatus: ((workspaceId: number, callerSessionId?: number) => Promise<ServiceStorageStatus | null>) | undefined;
 
-    constructor({ db, schemes, executors, hostPaths, resolvePersona, storageStatus }: {
+    constructor({ db, lifecycle, schemes, executors, hostPaths, resolvePersona, storageStatus }: {
         db: Db;
+        lifecycle?: LoopLifecycle;
         schemes: SchemeRegistry;
         executors: () => ExecutorRegistry | undefined;
         hostPaths?: HostPaths;
@@ -88,6 +92,7 @@ export default class PacketBuilder {
         storageStatus?: (workspaceId: number, callerSessionId?: number) => Promise<ServiceStorageStatus | null>;
     }) {
         this.#db = db;
+        this.#lifecycle = lifecycle ?? new LoopLifecycle(db);
         this.#schemes = schemes;
         this.#executors = executors;
         this.#hostPaths = hostPaths;
@@ -217,7 +222,7 @@ export default class PacketBuilder {
     // provider call; complete the same record with the provider response.
     async buildRequestPacket({
         initialMessages, workspaceId, sessionId, loopId, currentTurnSeq, provider, gitStatus, notices = [],
-        transientOpenLogEntryId = null,
+        transientOpenLogEntryId = null, turnId = null, maxTurns,
     }: {
         initialMessages: ChatMessage[];
         gitStatus: GitStatus | null;
@@ -231,6 +236,7 @@ export default class PacketBuilder {
         // curation state ({§emission-admission}).
         transientOpenLogEntryId?: number | null;
         turnId?: number | null;
+        maxTurns?: number;
     }): Promise<RequestPacket> {
         const byRole = (role: ChatMessage["role"]): string =>
             initialMessages.filter((m) => m.role === role).map((m) => chatMessageText(m)).join("\n\n");
@@ -456,6 +462,30 @@ export default class PacketBuilder {
             : await this.#storageStatus(workspaceId, sessionId);
         const storageGauge = StorageReadout.render(currentStorage, workspaceId);
         const membersStatus = await this.#buildMembersStatus(workspaceId, projectRoot, gitStatus);
+        const pressure = Knob.percent("PLURNK_SERVICE_BUDGET_PRESSURE");
+        const [treeBudget, execution, activeSessionsCount] = await Promise.all([
+            this.#db.lifecycle_tree_budget.get<{ root_loop_id: number | null; max_turns: number | null; count: number }>({ loop_id: loopId }),
+            this.#lifecycle.activeExecution(loopId),
+            (() => {
+                const cap = Knob.optionalInteger("PLURNK_SERVICE_WORKSPACE_SESSIONS_MAX_ACTIVE", -1);
+                if (cap === null || cap <= 0) return Promise.resolve(null);
+                return this.#db.session_count_active.get<{ n: number }>({ workspace_id: workspaceId })
+                    .then((row) => ({ used: row?.n ?? 0, max: cap }));
+            })(),
+        ]);
+        const turnCeiling = treeBudget === undefined || treeBudget.root_loop_id === null || treeBudget.max_turns === null
+            ? -1
+            : (treeBudget.root_loop_id === loopId && maxTurns !== undefined ? maxTurns : treeBudget.max_turns);
+        const turnAlreadyCounted = turnCeiling > 0 && turnId !== null
+            && (await this.#db.lifecycle_turn_has_inference_call.get<{ present: number }>({ turn_id: turnId })) !== undefined;
+        const sessionPressure = SessionPressureReadout.project({
+            pressure,
+            turns: turnCeiling > 0 && treeBudget !== undefined
+                ? { used: treeBudget.count + (turnAlreadyCounted ? 0 : 1), max: turnCeiling }
+                : null,
+            execution,
+            activeSessions: activeSessionsCount,
+        });
         const defaults: PacketSectionDraft[] = [
             { name: "definition", slot: "system", header: null, content: system_definition },
             // {§packet-assembly} — global AGENTS(.local).md (or PLURNK_SERVICE_POLICY), project-root
@@ -481,6 +511,7 @@ export default class PacketBuilder {
             { name: "session", slot: "user", header: "Session", content: JSON.stringify({
                 path: `session://${sessionName}`, parent: parentPath, loop: loopSeqRow?.sequence ?? loopId, turn: currentTurnSeq,
                 owner: { address: owner.address, interactive: owner.interactive },
+                ...sessionPressure,
             }) },
             // child-orientation: the work this session holds open — its child and correspondent sessions, its
             // open streams, and the inbound messages it owes. Terse pointers (the path is the actionable

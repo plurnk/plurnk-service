@@ -325,6 +325,7 @@ export default class LoopDriver {
                                     fallbackProviders: activeProviders.fallbackProviders,
                                     childProvider: activeProviders.childProvider,
                                     messages, workspaceId, sessionId, loopId, signal: executionSignal, onDispatch, onSettled,
+                                    maxTurns,
                                     turnNumber: modelTurnCount + 1,
                                     invalidEmissionRecoveryEntryId,
                                     laneLease,

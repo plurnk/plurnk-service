@@ -753,3 +753,133 @@ test("{§packet} turns: id auto-assigns on insert", async () => {
     } finally { await db.close(); }
 });
 });
+
+const parseSessionBlockFromMessages = (
+    messages: ReadonlyArray<{ readonly role: string; readonly content: unknown }>,
+): Record<string, unknown> => {
+    const lastUser = messages.findLast((m) => m.role === "user");
+    assert.ok(lastUser !== undefined && typeof lastUser.content === "string");
+    const match = /## Session\n(\{[^\n]+\})/u.exec(lastUser.content);
+    assert.ok(match !== null, "expected ## Session JSON block on final user message");
+    return JSON.parse(match[1]) as Record<string, unknown>;
+};
+
+describe("session-pressure-readouts", () => {
+test("{§child-orientation}: ## Session projects turns across session-tree calls and activeSessions only once pressured", async (t) => {
+    const prevMaxActive = process.env.PLURNK_SERVICE_WORKSPACE_SESSIONS_MAX_ACTIVE;
+    process.env.PLURNK_SERVICE_WORKSPACE_SESSIONS_MAX_ACTIVE = "2";
+    t.after(() => {
+        if (prevMaxActive === undefined) delete process.env.PLURNK_SERVICE_WORKSPACE_SESSIONS_MAX_ACTIVE;
+        else process.env.PLURNK_SERVICE_WORKSPACE_SESSIONS_MAX_ACTIVE = prevMaxActive;
+    });
+
+    const seenBlocks: Array<Record<string, unknown>> = [];
+    const provider = new Mock({
+        contextWindow: 65536,
+        responses: [
+            makeMockResponse('await plurnk.note({"text":"turn 1"});'),
+            makeMockResponse('await plurnk.work({"target":"session://helper","text":"help"});\n\nawait plurnk.wait({"text":"await helper"});'),
+            makeMockResponse('await plurnk.done({"text":"helper finished"});'),
+            makeMockResponse('await plurnk.done({"text":"parent finished"});'),
+        ],
+    });
+    const baseGenerate = provider.generate.bind(provider);
+    t.mock.method(provider, "generate", async (args: Parameters<Mock["generate"]>[0]) => {
+        seenBlocks.push(parseSessionBlockFromMessages(args.messages));
+        return baseGenerate(args);
+    });
+
+    await withDaemon(provider, async (_db, daemon) => {
+        const { workspaceId } = await daemon.createWorkspace({ name: "session-pressure-tree" });
+        const sessionId = await namedModelSession(daemon, workspaceId, "main");
+        const completed = Promise.withResolvers<number>();
+        const finish = LoopLifecycle.prototype.finish;
+        let rootLoopId: number | undefined;
+        t.mock.method(LoopLifecycle.prototype, "finish", async function (this: LoopLifecycle, ...args: Parameters<typeof finish>) {
+            const result = await finish.apply(this, args);
+            if (args[0] === rootLoopId && result !== null) completed.resolve(result.status);
+            return result;
+        });
+        rootLoopId = (await daemon.runLoop({ workspaceId, sessionId, prompt: "Run tree task.", maxTurns: 4 })).loopId;
+        assert.equal(await completed.promise, 200);
+    });
+
+    assert.equal(seenBlocks.length, 4);
+    assert.equal(seenBlocks[0]?.turns, undefined, "1/4 tree call is below 80% and >1 remaining");
+    assert.deepEqual(seenBlocks[0]?.activeSessions, { used: 1, max: 2 }, "1/2 active sessions has 1 slot remaining");
+    assert.equal(seenBlocks[1]?.turns, undefined, "2/4 tree call is still below 80% and has 2 remaining before completion");
+    assert.deepEqual(seenBlocks[2]?.turns, { used: 3, max: 4 }, "child turn 3/4 shares parent tree budget and crosses 1-remaining pressure");
+    assert.deepEqual(seenBlocks[2]?.activeSessions, { used: 2, max: 2 }, "parent + child active sessions report 2/2");
+    assert.deepEqual(seenBlocks[3]?.turns, { used: 4, max: 4 }, "resumed parent turn 4/4 reports final allowed tree call");
+    assert.deepEqual(seenBlocks[3]?.activeSessions, { used: 1, max: 2 }, "settled child frees its active session slot");
+});
+
+test("{§child-orientation} {§session-wait-timing}: ## Session projects activeSeconds only after active execution crosses pressure, excluding wait parks", async (t) => {
+    const previous = process.env.PLURNK_SERVICE_LOOP_TIMEOUT_MS;
+    process.env.PLURNK_SERVICE_LOOP_TIMEOUT_MS = "60000";
+    t.after(() => {
+        if (previous === undefined) delete process.env.PLURNK_SERVICE_LOOP_TIMEOUT_MS;
+        else process.env.PLURNK_SERVICE_LOOP_TIMEOUT_MS = previous;
+    });
+
+    const seenBlocks: Array<Record<string, unknown>> = [];
+    const provider = new Mock({
+        contextWindow: 65536,
+        responses: [
+            makeMockResponse('await plurnk.wait({"text":"park briefly"});'),
+            makeMockResponse('await plurnk.kill({"path":"session://held"});\n\nawait plurnk.note({"text":"burn active execution"});'),
+            makeMockResponse('await plurnk.done({"target":"message://main/00","text":"done 1"});\n\nawait plurnk.done({"target":"message://main/01","text":"done 2"});'),
+        ],
+    });
+
+    await withDaemon(provider, async (db, daemon) => {
+        const { workspaceId } = await daemon.createWorkspace({ name: "session-pressure-time" });
+        const sessionId = await namedModelSession(daemon, workspaceId, "main");
+        const heldSessionId = await insertSession(db, workspaceId, sessionId, "held");
+        await insertLoop(db, heldSessionId, 1, "Fixture-controlled work.");
+        const parked = Promise.withResolvers<void>();
+        const completed = Promise.withResolvers<number>();
+        let rootLoopId: number | undefined;
+        const finish = LoopLifecycle.prototype.finish;
+        t.mock.method(LoopLifecycle.prototype, "finish", async function (this: LoopLifecycle, ...args: Parameters<typeof finish>) {
+            const result = await finish.apply(this, args);
+            if (args[0] === rootLoopId && result !== null) completed.resolve(result.status);
+            return result;
+        });
+        const unobserve = daemon.drains.observe({
+            onParked: ({ sessionId: id }) => {
+                if (id === sessionId) parked.resolve();
+            },
+        });
+        t.after(unobserve);
+
+        const baseGenerate = provider.generate.bind(provider);
+        let callIndex = 0;
+        t.mock.method(provider, "generate", async (args: Parameters<Mock["generate"]>[0]) => {
+            seenBlocks.push(parseSessionBlockFromMessages(args.messages));
+            const current = callIndex++;
+            if (current === 0) t.mock.timers.tick(20_000);
+            if (current === 1) t.mock.timers.tick(29_000);
+            return baseGenerate(args);
+        });
+
+        t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+        t.mock.method(performance, "now", () => Date.now());
+        try {
+            rootLoopId = (await daemon.runLoop({ workspaceId, sessionId, prompt: "Start timed task." })).loopId;
+            await parked.promise;
+            // Parked time (40s) does not advance active execution time (still 20s / 60s < 80%).
+            t.mock.timers.tick(40_000);
+            await daemon.runLoop({ workspaceId, sessionId, prompt: "Continue timed task." });
+            assert.equal(await completed.promise, 200);
+        } finally {
+            t.mock.timers.reset();
+        }
+    });
+
+    assert.equal(seenBlocks.length, 3);
+    assert.equal(seenBlocks[0]?.activeSeconds, undefined, "0s/60s at turn 1 is silent");
+    assert.equal(seenBlocks[1]?.activeSeconds, undefined, "20s active + 40s parked stays at 20s/60s (< 80%) and remains silent");
+    assert.deepEqual(seenBlocks[2]?.activeSeconds, { used: 49, max: 60 }, "49s/60s (>= 80%) emits integer activeSeconds");
+});
+});

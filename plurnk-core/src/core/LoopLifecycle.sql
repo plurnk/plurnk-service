@@ -7,6 +7,12 @@ UPDATE loops SET execution_budget_ms = COALESCE(execution_budget_ms, $budget_ms)
 WHERE id = $loop_id AND status = 102
 RETURNING session_id, execution_budget_ms, execution_elapsed_ms;
 
+-- PREP: lifecycle_execution_status
+SELECT execution_budget_ms, execution_elapsed_ms FROM loops WHERE id = $loop_id;
+
+-- PREP: lifecycle_turn_has_inference_call
+SELECT 1 AS present FROM inference_calls WHERE turn_id = $turn_id LIMIT 1;
+
 -- PREP: lifecycle_checkpoint_execution
 UPDATE loops SET execution_elapsed_ms = $elapsed_ms WHERE id = $loop_id;
 
