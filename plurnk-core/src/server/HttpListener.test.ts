@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { connect } from "node:net";
 import test from "node:test";
 import { Problems } from "@plurnk/plurnk-contracts";
-import HttpListener from "./HttpListener.ts";
+import HttpListener, { SECURITY_TXT_BODY } from "./HttpListener.ts";
 
 const reply = (label: string) => (_req: unknown, res: { end(body: string): void; writeHead(status: number): void }) => {
     res.writeHead(200);
@@ -71,7 +72,48 @@ test("{§http-host} a mount is an absolute pathname prefix, and each prefix is m
         assert.throws(() => listener.registerHttpRoute("/acp?x", reply("query")), /absolute pathname prefix/u);
         assert.throws(() => listener.registerHttpRoute("/health", reply("health")), /reserved/u);
         assert.throws(() => listener.registerHttpUpgrade("/health", acceptUpgrade("health")), /reserved/u);
+        assert.throws(() => listener.registerHttpRoute("/.well-known/security.txt", reply("sec")), /reserved/u);
+        assert.throws(() => listener.registerHttpUpgrade("/.well-known/security.txt", acceptUpgrade("sec")), /reserved/u);
     } finally { await listener.close(); }
+});
+
+test("{§http-host} {§operation-results} /.well-known/security.txt serves RFC 9116 disclosure text passively without colliding with sibling .well-known or root mounts", async () => {
+    const shippedFile = await readFile(new URL("../../../.well-known/security.txt", import.meta.url), "utf8");
+    assert.equal(SECURITY_TXT_BODY, shippedFile);
+
+    const activeHits: string[] = [];
+    const listener = await HttpListener.bind({
+        host: "127.0.0.1",
+        port: 0,
+        onActivity: (pathname) => activeHits.push(pathname),
+    });
+    try {
+        const { port } = listener.httpAddress();
+        listener.registerHttpRoute("/", reply("root"));
+        listener.registerHttpRoute("/.well-known/oauth-protected-resource", reply("oauth-meta"));
+        assert.equal((await fetch(`http://127.0.0.1:${port}/.well-known/security.txt`)).status, 503);
+
+        listener.admit();
+        const getRes = await fetch(`http://127.0.0.1:${port}/.well-known/security.txt`);
+        assert.equal(getRes.status, 200);
+        assert.equal(getRes.headers.get("content-type"), "text/plain; charset=utf-8");
+        assert.equal(getRes.headers.get("cache-control"), "public, max-age=86400");
+        assert.equal(await getRes.text(), SECURITY_TXT_BODY);
+
+        const headRes = await fetch(`http://127.0.0.1:${port}/.well-known/security.txt`, { method: "HEAD" });
+        assert.equal(headRes.status, 200);
+        assert.equal(await headRes.text(), "");
+
+        const postRes = await fetch(`http://127.0.0.1:${port}/.well-known/security.txt`, { method: "POST" });
+        assert.equal(postRes.status, 405);
+        assert.equal(postRes.headers.get("allow"), "GET, HEAD");
+
+        assert.equal((await get(port, "/.well-known/oauth-protected-resource")).body, "oauth-meta");
+        assert.equal(activeHits.includes("/.well-known/security.txt"), false, "passive security.txt probe never marks activity");
+        assert.equal(activeHits.includes("/.well-known/oauth-protected-resource"), true);
+    } finally {
+        await listener.close();
+    }
 });
 
 test("{§http-host} {§operation-results} /health answers 503 before admission, 200 application/health+json on GET and HEAD after admission, and 405 on other methods", async () => {

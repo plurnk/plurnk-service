@@ -1,0 +1,21 @@
+{
+    "$schema": "https://cdn.agentclientprotocol.com/registry/v1/latest/agent.schema.json",
+    "id": "plurnk",
+    "name": "Plurnk",
+    "version": "12.4.0",
+    "description": "Agentic operating environment and daemon implementing ACPv2, MCPv2, Agent Skills, and OAuth 2.1.",
+    "repository": "https://github.com/plurnk/plurnk-service",
+    "authors": [
+        "Plurnk"
+    ],
+    "license": "MIT",
+    "license_url": "https://github.com/plurnk/plurnk-service/blob/main/LICENSE",
+    "distribution": {
+        "npx": {
+            "package": "@plurnk/plurnk",
+            "args": [
+                "acp"
+            ]
+        }
+    }
+}

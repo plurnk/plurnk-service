@@ -7,7 +7,7 @@ Security fixes target the current release line.
 Do not open a public issue for a suspected vulnerability. Use GitHub's private
 vulnerability reporting for `plurnk/plurnk-service`:
 
-1. open the repository's **Security** tab;
+1. open the repository's **Security** tab (`https://github.com/plurnk/plurnk-service/security/advisories/new`, also published as RFC 9116 [`/.well-known/security.txt`](./.well-known/security.txt));
 2. choose **Report a vulnerability**;
 3. include affected versions, impact, reproduction, and any suggested fix.
 

@@ -231,3 +231,24 @@ test("{§scripts-layout} cross-package clone audit filters intra-package duplica
     assert.ok(crossPackage.length >= 1);
     assert.ok(crossPackage.every(({ firstFile, secondFile }) => firstFile.name.split("/")[0] !== secondFile.name.split("/")[0]));
 });
+
+test("{§release-candidate-graph} server.json, agent.json, and .well-known/security.txt stay synchronized with plurnk-core release metadata", async () => {
+    const corePkg = JSON.parse(await readFile(new URL("plurnk-core/package.json", rootUrl), "utf8"));
+    const serverJson = JSON.parse(await readFile(new URL("server.json", rootUrl), "utf8"));
+    const agentJson = JSON.parse(await readFile(new URL("agent.json", rootUrl), "utf8"));
+    const securityTxt = await readFile(new URL(".well-known/security.txt", rootUrl), "utf8");
+
+    assert.equal(serverJson.version, corePkg.version);
+    assert.equal(serverJson.name, corePkg.mcpName);
+    assert.ok(serverJson.description.length > 0 && serverJson.description.length <= 100);
+    assert.ok(Array.isArray(serverJson.remotes) && serverJson.remotes.some((r) => r.type === "streamable-http"));
+
+    assert.equal(agentJson.version, corePkg.version);
+    assert.match(agentJson.id, /^[a-z][a-z0-9-]*$/u);
+    assert.equal(agentJson.distribution?.npx?.package, "@plurnk/plurnk");
+    assert.deepEqual(agentJson.distribution?.npx?.args, ["acp"]);
+
+    assert.match(securityTxt, /^Contact:\s*https:\/\//mu);
+    const expires = /^Expires:\s*(\S+)\s*$/mu.exec(securityTxt)?.[1] ?? "";
+    assert.ok(Date.parse(expires) > Date.now(), "RFC 9116 Expires must lie in the future");
+});
