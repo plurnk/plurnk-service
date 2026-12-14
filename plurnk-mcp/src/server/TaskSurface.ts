@@ -216,6 +216,7 @@ export const createTasksExtension = (args: {
                     fallbackClaims,
                     toolName: "send",
                     rawArgs,
+                    rawMeta: isRecord(rawParams) && isRecord(rawParams._meta) ? rawParams._meta : ctx.mcpReq._meta,
                     onTargetMaterialized,
                 });
                 if (prepared.kind !== "running") {

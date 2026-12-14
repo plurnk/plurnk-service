@@ -45,6 +45,7 @@ import {
     type ProposalProjection,
     type ProposalResolution,
     type TerminatedNotification,
+    type TraceContextCarrier,
 } from "@plurnk/plurnk-contracts";
 import type { ApplicationPort } from "@plurnk/plurnk-contracts/port";
 import Module, { type AcpSetupSeam } from "../src/Module.ts";
@@ -161,6 +162,7 @@ export interface Harness {
             readonly actor?: ExteriorActorProfile;
             readonly proposalPolicy?: ProposalPolicy | null;
             readonly outputSchema?: Record<string, unknown>;
+            readonly traceContext?: TraceContextCarrier;
         }>;
         readonly dispatchClientActionCalls: Array<Parameters<ApplicationPort["dispatchClientAction"]>[0]>;
         readonly entryContents: Map<string, string>;
@@ -640,7 +642,7 @@ export const createHarness = async (options?: {
             throw err;
         },
         ensureRuntimeSession: async () => 999,
-        runLoop: async ({ workspaceId, sessionId, prompt, messageAddress, actor, proposalPolicy, outputSchema }) => {
+        runLoop: async ({ workspaceId, sessionId, prompt, messageAddress, actor, proposalPolicy, outputSchema, traceContext }) => {
             runLoopCalls.push({
                 workspaceId,
                 sessionId,
@@ -649,6 +651,7 @@ export const createHarness = async (options?: {
                 ...(actor !== undefined ? { actor } : {}),
                 ...(proposalPolicy !== undefined ? { proposalPolicy } : {}),
                 ...(outputSchema !== undefined ? { outputSchema } : {}),
+                ...(traceContext !== undefined ? { traceContext } : {}),
             });
             const sessionName = sessions.find((w) => w.id === sessionId)?.name ?? "session1";
             const principalMatch = typeof messageAddress === "string"

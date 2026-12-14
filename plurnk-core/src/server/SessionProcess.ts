@@ -4,16 +4,25 @@
 // announcement barriers, self-reaping synchronously upon quiescence.
 
 import { setTimeout as delay } from "node:timers/promises";
+import type { Link } from "@opentelemetry/api";
 import {
     excerptOf,
+    extractW3cTraceContext,
+    isRecord,
     type ApplicationOverviewSession,
     type DaemonNotificationEvent,
     type DaemonNotificationPayloadMap,
     type Effort,
     type MessageEvidence,
     type ProposalPolicy,
+    type TraceContextCarrier,
 } from "@plurnk/plurnk-contracts";
-import { Knob } from "@plurnk/plurnk-meta";
+import {
+    Knob,
+    spanContextFromCarrier,
+    withRemoteTraceParent,
+    withRootTraceContext,
+} from "@plurnk/plurnk-meta";
 import { aggregateProviderAccounting, type Provider, type ProviderSpec } from "@plurnk/plurnk-providers";
 import AdministrativeLoop from "../core/AdministrativeLoop.ts";
 import type { MessageOpener, WakeSessionPayload } from "../core/ChannelWrite.ts";
@@ -25,6 +34,7 @@ import type LoopLifecycle from "../core/LoopLifecycle.ts";
 import { readOptimisticSettlementMs } from "../core/optimistic-settlement.ts";
 import Results, { OperationFailureError, type SchemeResult } from "../core/results.ts";
 import WorkspaceConfig from "../core/WorkspaceConfig.ts";
+import { genAiAgentAttributes } from "../observe/genai.ts";
 import { LOOP_TERMINALS, recordCounter } from "../observe/metrics.ts";
 import { observed } from "../observe/spans.ts";
 import { daemonFailure } from "./daemon-results.ts";
@@ -790,25 +800,84 @@ export default class SessionProcess {
                 console.error("log/entry broadcast failed:", error instanceof Error ? error.message : String(error));
             });
         };
-        return observed(
-            "loop.run",
-            { workspaceId, sessionId: this.sessionId, "loop.id": loopRow.id },
-            async (span) => {
-                const loopResult = await this.#runLoop({
+        const [traceMeta, unpublishedRows] = await Promise.all([
+            this.#db.drain_loop_trace_metadata.get<{
+                session_name: string;
+                persona: string | null;
+                prior_turns: number;
+                opening_evidence: string | null;
+            }>({ loop_id: loopRow.id }),
+            this.#db.drain_loop_unpublished_evidences.all<{ evidence: string }>({ loop_id: loopRow.id }),
+        ]);
+        const parseEvidenceTrace = (raw: string | null | undefined): TraceContextCarrier | undefined => {
+            if (typeof raw !== "string" || raw.length === 0) return undefined;
+            try {
+                const parsed: unknown = JSON.parse(raw);
+                return isRecord(parsed) && isRecord(parsed.traceContext)
+                    ? extractW3cTraceContext(parsed.traceContext)
+                    : undefined;
+            } catch {
+                return undefined;
+            }
+        };
+        const openingTrace = parseEvidenceTrace(traceMeta?.opening_evidence);
+        const followUpTraces = unpublishedRows
+            .map((row) => parseEvidenceTrace(row.evidence))
+            .filter((item): item is TraceContextCarrier => item !== undefined);
+        const isFirstSlice = (traceMeta?.prior_turns ?? 0) === 0;
+        const linkCandidates = isFirstSlice
+            ? followUpTraces
+            : [
+                  ...(openingTrace !== undefined ? [openingTrace] : []),
+                  ...followUpTraces,
+              ];
+        const seenLinkIds = new Set<string>();
+        const links: Link[] = [];
+        for (const candidate of linkCandidates) {
+            const sc = spanContextFromCarrier(candidate);
+            if (sc === null) continue;
+            const key = `${sc.traceId}:${sc.spanId}`;
+            if (seenLinkIds.has(key)) continue;
+            seenLinkIds.add(key);
+            links.push({ context: sc });
+        }
+        const agentAttrs =
+            traceMeta !== undefined
+                ? genAiAgentAttributes({
+                      workspaceId,
+                      sessionName: traceMeta.session_name,
+                      persona: traceMeta.persona,
+                  })
+                : {};
+        const runObservedSlice = () =>
+            observed(
+                "loop.run",
+                {
                     workspaceId,
                     sessionId: this.sessionId,
-                    loopId: loopRow.id,
-                    maxTurns: loopRow.max_turns,
-                    prompt: loopRow.prompt,
-                    systemPrompt,
-                    signal,
-                    onSettled,
-                });
-                span.setAttribute("status", loopResult.result.status);
-                recordCounter(LOOP_TERMINALS, { status: loopResult.result.status });
-                return loopResult;
-            },
-        );
+                    "loop.id": loopRow.id,
+                    ...agentAttrs,
+                },
+                async (span) => {
+                    const loopResult = await this.#runLoop({
+                        workspaceId,
+                        sessionId: this.sessionId,
+                        loopId: loopRow.id,
+                        maxTurns: loopRow.max_turns,
+                        prompt: loopRow.prompt,
+                        systemPrompt,
+                        signal,
+                        onSettled,
+                    });
+                    span.setAttribute("status", loopResult.result.status);
+                    recordCounter(LOOP_TERMINALS, { status: loopResult.result.status });
+                    return loopResult;
+                },
+                links.length > 0 ? { links } : undefined,
+            );
+        return isFirstSlice
+            ? withRemoteTraceParent(openingTrace, runObservedSlice)
+            : withRootTraceContext(runObservedSlice);
     }
 
     // {§session-loop-lifecycle} {§session-wait-timing} — single atomic control turn for 202 status

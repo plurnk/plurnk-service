@@ -14,6 +14,7 @@ import StrikeRail, { isProgress, type StrikeOutcome } from "./StrikeRail.ts";
 import type Dispatcher from "./Dispatcher.ts";
 import type { DispatchResult } from "./Dispatcher.ts";
 import type { AppliedProposalResolution } from "./ProposalLifecycle.ts";
+import { genAiToolAttributes } from "../observe/genai.ts";
 import { observed } from "../observe/spans.ts";
 import { OPS_DISPATCHED, recordCounter } from "../observe/metrics.ts";
 import { scheduleTurnOps } from "./turn-scheduler.ts";
@@ -329,9 +330,11 @@ export default class AdmittedTurnExecutor {
                 await this.#reconcileWorkspaceFiles?.({ workspaceId, sessionId, loopId, turnId });
                 workspaceFilesDirty = hasActiveTurnSpawns();
             }
+            const toolCoordinate =
+                bare !== undefined ? `${bare.loopSequence}/${bare.turnSequence}/${rowSequence}` : undefined;
             const { result, commandsExecuted, commandsOmitted } = await observed(
                 "op.dispatch",
-                { op: writtenOp(statement) },
+                { op: writtenOp(statement), ...genAiToolAttributes(statement, toolCoordinate) },
                 async (span) => {
                     let dispatchResult: DispatchResult;
                     let executedCount = 1;

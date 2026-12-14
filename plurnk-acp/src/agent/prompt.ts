@@ -12,6 +12,7 @@ import {
 import {
     Problems,
     actorsMatch,
+    extractW3cTraceContext,
     formatExteriorActorInput,
     isDefaultExteriorActor,
     isRecord,
@@ -469,6 +470,16 @@ export const registerSessionPromptHandler = (app: AgentApp, rt: AgentPeerRuntime
                     },
                 ]);
             };
+            const rawMetaRecord = isRecord(ctx.params._meta) ? ctx.params._meta : undefined;
+            const rawPlurnkMetaRecord =
+                rawMetaRecord !== undefined && isRecord(rawMetaRecord.plurnk)
+                    ? rawMetaRecord.plurnk
+                    : undefined;
+            const traceContext = extractW3cTraceContext(
+                rawMetaRecord,
+                rawPlurnkMetaRecord,
+                rt.activeTraceContext?.(),
+            );
             let ack: Awaited<ReturnType<typeof seam.runLoop>>;
             try {
                 ack = await seam.runLoop({
@@ -486,6 +497,7 @@ export const registerSessionPromptHandler = (app: AgentApp, rt: AgentPeerRuntime
                     ...(plurnkMeta.reply !== undefined ? { reply: plurnkMeta.reply } : {}),
                     ...(plurnkMeta.wake !== undefined ? { wake: plurnkMeta.wake } : {}),
                     ...(plurnkMeta.outputSchema !== undefined ? { outputSchema: plurnkMeta.outputSchema } : {}),
+                    ...(traceContext !== undefined ? { traceContext } : {}),
                 });
             } catch (runErr) {
                 const reqErr = toRequestError(runErr);

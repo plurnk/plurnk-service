@@ -15,6 +15,13 @@ export {
     type ApplicationMessage,
     type ApplicationInboxMessage,
 } from "./MessageResource.ts";
+export {
+    extractW3cTraceContext,
+    parseW3cTraceparent,
+    sanitizeW3cTracestate,
+    type ParsedTraceparent,
+    type TraceContextCarrier,
+} from "./TraceContext.ts";
 export type { ApplicationStream, ApplicationStreamChannel } from "./ApplicationStream.ts";
 export {
     isActiveLoopLifecycle,

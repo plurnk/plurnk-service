@@ -9,6 +9,7 @@ import {
     buildCorsHeaders,
     createInsufficientScopeRefusal,
     evaluatePrincipalCapabilities,
+    extractW3cTraceContext,
     hasAnySessionAccess,
     isRecord,
     parseScopedRoute,
@@ -27,7 +28,7 @@ export const isInitializePayload = (parsedBody: unknown): boolean =>
     isRecord(parsedBody) && parsedBody.jsonrpc === "2.0" && parsedBody.method === "initialize";
 
 const BASE_CORS_ALLOW_HEADERS =
-    "authorization, content-type, accept, mcp-session-id, mcp-protocol-version, mcp-method, mcp-name, last-event-id";
+    "authorization, content-type, accept, mcp-session-id, mcp-protocol-version, mcp-method, mcp-name, last-event-id, traceparent, tracestate";
 
 const HEADER_TOKEN_PATTERN = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/u;
 
@@ -297,6 +298,7 @@ export const serveHttpExchange = async (args: {
             ...(bodyBuffer !== null && bodyBuffer.byteLength > 0 ? { body: new Uint8Array(bodyBuffer) } : {}),
         });
 
+        const traceContext = extractW3cTraceContext(req.headers);
         const response = await requestContext.run(
             {
                 target,
@@ -305,6 +307,7 @@ export const serveHttpExchange = async (args: {
                 ...(name !== undefined ? { name } : {}),
                 ...(canDelegateActor === true ? { canDelegateActor: true } : {}),
                 ...(capabilityScope !== undefined ? { capabilityScope } : {}),
+                ...(traceContext !== undefined ? { traceContext } : {}),
             },
             () => dispatch(webRequest),
         );

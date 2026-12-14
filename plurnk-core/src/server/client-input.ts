@@ -11,11 +11,13 @@ import {
     Validator,
     PathSyntax,
     PlurnkParseError,
+    extractW3cTraceContext,
     parseExteriorActor,
     type ClientInteractionResolution,
     type ExteriorActorProfile,
     type JsonSchema,
     type MessageResource,
+    type TraceContextCarrier,
     isRecord,
     isSafeInteger,
     validateWorkspaceName,
@@ -527,6 +529,11 @@ export default class ClientInput {
             );
         }
         return checked.schema;
+    }
+
+    static assertOptionalTraceContext(value: unknown): TraceContextCarrier | undefined {
+        if (!isRecord(value)) return undefined;
+        return extractW3cTraceContext(value);
     }
 
     // {§emission-admission} — workspace-stable frontend id (e.g. "@plurnk/plurnk/6.0.0"), stored with the

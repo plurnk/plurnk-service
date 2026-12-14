@@ -7,7 +7,7 @@ import type {
     MeterProvider as ApiMeterProvider,
     TracerProvider as ApiTracerProvider,
 } from "@opentelemetry/api";
-import { ConfigurationError, syncAmbientHttp } from "@plurnk/plurnk-meta";
+import { ConfigurationError, W3cTraceContextPropagator, syncAmbientHttp } from "@plurnk/plurnk-meta";
 import type { ContainedConfiguration, DaemonModule, ModuleSetupSeam } from "@plurnk/plurnk-modules";
 
 export const SERVICE_NAME = "plurnk-service";
@@ -64,7 +64,7 @@ export const select = (env: Env): Selection | null => {
 // another owner already holds fails the registration, which is unwound ({§otel-module}) before its cause is thrown.
 const register = async (selection: Selection): Promise<Registration> => {
     syncAmbientHttp();
-    const [{ context, metrics, trace }, { resourceFromAttributes }] = await Promise.all([
+    const [{ context, metrics, propagation, trace }, { resourceFromAttributes }] = await Promise.all([
         import("@opentelemetry/api"),
         import("@opentelemetry/resources"),
     ]);
@@ -73,6 +73,7 @@ const register = async (selection: Selection): Promise<Registration> => {
     let metricProvider: MetricProviderOwner | null = null;
     let contextRegistered = false;
     let traceRegistered = false;
+    let propagationRegistered = false;
     let metricsRegistered = false;
 
     // {§otel-module} Release every registered global, then join every provider's shutdown, keeping every failure.
@@ -81,6 +82,10 @@ const register = async (selection: Selection): Promise<Registration> => {
         if (metricsRegistered) {
             metrics.disable();
             metricsRegistered = false;
+        }
+        if (propagationRegistered) {
+            propagation.disable();
+            propagationRegistered = false;
         }
         if (traceRegistered) {
             trace.disable();
@@ -128,6 +133,10 @@ const register = async (selection: Selection): Promise<Registration> => {
                 throw new Error("otel: an OpenTelemetry tracer provider is already registered");
             }
             traceRegistered = true;
+            if (!propagation.setGlobalPropagator(new W3cTraceContextPropagator())) {
+                throw new Error("otel: an OpenTelemetry propagator is already registered");
+            }
+            propagationRegistered = true;
         }
 
         if (selection.metrics.length > 0) {

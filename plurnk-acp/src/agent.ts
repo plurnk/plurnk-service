@@ -17,6 +17,7 @@ import {
     isAllowedFilesOnlyAcpAction,
     isRecord,
     type ProblemDetails,
+    type TraceContextCarrier,
 } from "@plurnk/plurnk-contracts";
 import { registerConfigAndCancelHandlers } from "./agent/config-and-cancel.ts";
 import type { AgentPeerRuntime, ConnectionAgentContext } from "./agent/context.ts";
@@ -35,6 +36,7 @@ export const createConnectionAgent = (
         readonly name?: string;
         readonly scopes?: readonly string[];
         readonly canDelegateActor?: boolean;
+        readonly traceContext?: TraceContextCarrier;
         readonly expiresAt?: number;
         readonly closeTransport?: (code?: number, reason?: string) => void;
         readonly onRpcRequest?: <T>(method: string, params: unknown, run: () => Promise<T>) => Promise<T>;
@@ -258,6 +260,8 @@ export const createConnectionAgent = (
         actionCallbacks,
         notifyWorkspaceCommandsChanged,
         activeScopes: () => (host.requestScopes ? host.requestScopes(peer.scopes) : peer.scopes),
+        activeTraceContext: () =>
+            host.requestTraceContext ? host.requestTraceContext(connInfo.traceContext) : connInfo.traceContext,
     };
 
     registerConfigAndCancelHandlers(app, rt);

@@ -50,6 +50,7 @@ import {
 import {
     GuardBlockedError,
     ResponseTooLargeError,
+    activeTraceContext,
     isPublicUrl,
     limitResponseBytes,
     matchesHostPatterns,
@@ -154,6 +155,7 @@ export interface ServerConnectionOptions {
     readonly publicOnly?: boolean;
     readonly httpsOnly?: boolean;
     readonly allowedHosts?: readonly string[] | null;
+    readonly tracePropagation?: boolean;
     readonly resident?: boolean;
     readonly interact?: ClientInteractionHandler;
     readonly sample?: SamplingHandler;
@@ -378,6 +380,7 @@ const openTransport = (
         readonly enforceHttpsOnly?: boolean;
         readonly allowedHosts?: readonly string[] | null;
         readonly maxBytes?: number;
+        readonly tracePropagation?: boolean;
         readonly watchdog: StdioWatchdog;
         readonly bindWagFetch?: boolean;
     },
@@ -439,12 +442,21 @@ const openTransport = (
                 ? body as { method?: unknown; params?: { taskId?: unknown } }
                 : undefined;
             let sent = init;
-            if (
+            const activeTrace = policy.tracePropagation === true ? activeTraceContext() : undefined;
+            const needsTaskHeader =
                 ["tasks/get", "tasks/update", "tasks/cancel"].includes(String(request?.method))
-                && typeof request?.params?.taskId === "string"
-            ) {
+                && typeof request?.params?.taskId === "string";
+            if (needsTaskHeader || activeTrace !== undefined) {
                 const headers = new Headers(init?.headers);
-                headers.set("Mcp-Name", mcpRoutingHeaderValue(request.params.taskId));
+                if (needsTaskHeader && typeof request?.params?.taskId === "string") {
+                    headers.set("Mcp-Name", mcpRoutingHeaderValue(request.params.taskId));
+                }
+                if (activeTrace !== undefined) {
+                    if (!headers.has("traceparent")) headers.set("traceparent", activeTrace.traceparent);
+                    if (activeTrace.tracestate !== undefined && !headers.has("tracestate")) {
+                        headers.set("tracestate", activeTrace.tracestate);
+                    }
+                }
                 sent = { ...init, headers };
             }
             // {§mcp-transports} — configured headers never reach another origin: no
@@ -835,6 +847,12 @@ export default class ServerConnection {
         return this.#diagnostics.describe(cause);
     }
 
+    #shouldPropagateTrace(): boolean {
+        if (this.#options.tracePropagation !== undefined) return this.#options.tracePropagation;
+        if (this.#resolved.type === "stdio") return true;
+        return this.#environ.PLURNK_MCP_TRACE_PROPAGATION === "1";
+    }
+
     #watchdog(): StdioWatchdog {
         if (this.#options.watchdog !== undefined) return this.#options.watchdog;
         this.#ownedWatchdog ??= new StdioWatchdog();
@@ -856,6 +874,7 @@ export default class ServerConnection {
                 enforceHttpsOnly: this.#options.httpsOnly === true,
                 allowedHosts: this.#options.allowedHosts ?? null,
                 ...(definition.type === "streamable-http" ? { maxBytes: maxResponseBytes(this.#environ) } : {}),
+                tracePropagation: this.#shouldPropagateTrace(),
                 watchdog: this.#watchdog(),
             });
             if (transport instanceof WatchdogStdioTransport && transport.stderr !== null) {
@@ -914,6 +933,7 @@ export default class ServerConnection {
                 enforceHttpsOnly: this.#options.httpsOnly === true,
                 allowedHosts: this.#options.allowedHosts ?? null,
                 maxBytes: maxResponseBytes(this.#environ),
+                tracePropagation: this.#shouldPropagateTrace(),
                 watchdog: this.#watchdog(),
                 bindWagFetch: false,
             });
@@ -1193,6 +1213,15 @@ export default class ServerConnection {
         meta?: Readonly<Record<string, unknown>>,
     ): Promise<CallToolResult> {
         return this.#request(async ({ client, subscriptions, extensions }, requestSignal) => {
+            const activeTrace = this.#shouldPropagateTrace() ? activeTraceContext() : undefined;
+            const effectiveMeta =
+                activeTrace === undefined
+                    ? meta
+                    : {
+                          traceparent: activeTrace.traceparent,
+                          ...(activeTrace.tracestate !== undefined ? { tracestate: activeTrace.tracestate } : {}),
+                          ...meta,
+                      };
             const timeout = requestTimeoutMs(this.#environ);
             // {§mcp-transports} — the definition is scanned before either leg; an invalid declaration
             // refuses the call here and nothing reaches the transport.
@@ -1213,7 +1242,7 @@ export default class ServerConnection {
                     onProgress,
                     interact: interact ?? this.#options.interact,
                     sample: this.#options.sample,
-                    meta,
+                    meta: effectiveMeta,
                     timeout,
                     channel: extensions ?? (() => { throw new Error("MCP tasks channel absent on a non-modern connection."); })(),
                     subscriptions,
@@ -1232,12 +1261,12 @@ export default class ServerConnection {
                 originalParams: {
                     name,
                     arguments: args,
-                    ...(meta === undefined ? {} : { _meta: meta }),
+                    ...(effectiveMeta === undefined ? {} : { _meta: effectiveMeta }),
                 },
                 signal: requestSignal,
                 interact: interact ?? this.#options.interact,
                 sample: this.#options.sample,
-                meta,
+                meta: effectiveMeta,
                 onProgress,
                 timeout,
                 requestLeg: (params, options) => client.callTool(

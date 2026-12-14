@@ -28,6 +28,7 @@ import {
     type ExteriorActorProfile,
     type LogEntryWire,
     type MessageResource,
+    type TraceContextCarrier,
 } from "@plurnk/plurnk-contracts";
 import type { ApplicationPort, HttpRouteHandler } from "@plurnk/plurnk-contracts/port";
 import ServerConnection from "./client.ts";
@@ -62,6 +63,7 @@ interface SimulatedRunRequest {
     readonly openPaths: readonly string[];
     readonly reply: boolean;
     readonly outputSchema?: Record<string, unknown>;
+    readonly traceContext?: TraceContextCarrier;
     readonly action: "enqueued_new_loop" | "injected_next_turn";
 }
 
@@ -844,6 +846,7 @@ const createHarness = async (t: TestContext, options: FakeHarnessOptions = {}) =
                 openPaths: req.openPaths ?? [],
                 reply: req.reply !== false,
                 ...(req.outputSchema !== undefined ? { outputSchema: req.outputSchema } : {}),
+                ...(req.traceContext !== undefined ? { traceContext: req.traceContext } : {}),
                 action,
             };
             runCalls.push(simulated);
@@ -2520,4 +2523,88 @@ test("{§mcp-http-server} /mcp send validates outputSchema and projects domain J
     assert.notEqual(arrRes.isError, true);
     assert.deepEqual(arrRes.structuredContent, { value: ["a", "b"] });
     assert.deepEqual((arrRes._meta as { data?: unknown } | undefined)?.data, ["a", "b"]);
+});
+
+test("{§mcp-http-server}: /mcp send extracts W3C traceparent and tracestate across HTTP headers and JSON-RPC _meta overrides", async (t) => {
+    const h = await createHarness(t, { allowOrigin: "https://caller.example.test" });
+
+    const preflight = await fetch(`${h.baseUrl}/mcp/default/user`, {
+        method: "OPTIONS",
+        headers: { origin: "https://caller.example.test" },
+    });
+    assert.equal(preflight.status, 204);
+    const allowHeaders = preflight.headers.get("access-control-allow-headers") ?? "";
+    assert.match(allowHeaders, /\btraceparent\b/i);
+    assert.match(allowHeaders, /\btracestate\b/i);
+
+    const httpTp = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+    const client = new Client({ name: "traced-mcp-caller", version: "1.0.0" });
+    const transport = new StreamableHTTPClientTransport(new URL(`${h.baseUrl}/mcp/default/user`), {
+        requestInit: {
+            headers: {
+                traceparent: httpTp,
+                tracestate: "vendor=mcp-http",
+            },
+        },
+    });
+    await client.connect(transport);
+    t.after(async () => {
+        await client.close();
+    });
+
+    const headerRes = await client.callTool({
+        name: "send",
+        arguments: { text: "from-http-header" },
+    });
+    assert.notEqual(headerRes.isError, true);
+    assert.deepEqual(h.runCalls[0]?.traceContext, {
+        traceparent: httpTp,
+        tracestate: "vendor=mcp-http",
+    });
+
+    const metaTp = "00-11111111111111111111111111111111-2222222222222222-01";
+    const metaRes = await client.request(
+        {
+            method: "tools/call",
+            params: {
+                name: "send",
+                arguments: { text: "from-jsonrpc-meta" },
+                _meta: {
+                    traceparent: metaTp,
+                    tracestate: "vendor=mcp-meta",
+                },
+            },
+        },
+        {} as never,
+    ).catch(() => null);
+    // If raw client.request schema assertion rejects empty result schema, fall back to direct HTTP JSON-RPC POST:
+    if (metaRes === null) {
+        const directRes = await fetch(`${h.baseUrl}/mcp/default/user`, {
+            method: "POST",
+            headers: {
+                "content-type": "application/json",
+                accept: "application/json, text/event-stream",
+                traceparent: httpTp,
+                tracestate: "vendor=mcp-http",
+            },
+            body: JSON.stringify({
+                jsonrpc: "2.0",
+                id: 99,
+                method: "tools/call",
+                params: {
+                    name: "send",
+                    arguments: { text: "from-jsonrpc-meta", reply: false },
+                    _meta: {
+                        traceparent: metaTp,
+                        tracestate: "vendor=mcp-meta",
+                    },
+                },
+            }),
+        });
+        assert.equal(directRes.status, 200);
+    }
+    assert.deepEqual(h.runCalls[1]?.traceContext, {
+        traceparent: metaTp,
+        tracestate: "vendor=mcp-meta",
+    });
 });

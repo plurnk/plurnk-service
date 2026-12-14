@@ -3,7 +3,7 @@
 
 import type { McpOverAcpHttpBridge } from "@agentclientprotocol/sdk/experimental/mcp-http";
 import type { McpOverAcpCaller, SessionUpdate } from "@agentclientprotocol/sdk/experimental/v2/unstable";
-import { extensionForMimetype, isRecord } from "@plurnk/plurnk-contracts";
+import { extensionForMimetype, isRecord, type TraceContextCarrier } from "@plurnk/plurnk-contracts";
 import type { ApplicationPort } from "@plurnk/plurnk-contracts/port";
 import type { PlurnkActionCallbacks } from "../actions.ts";
 import type { ResolvedModuleOptions } from "../config.ts";
@@ -23,6 +23,7 @@ export interface ConnectionAgentContext {
     readonly requestName?: (fallback?: string) => string | undefined;
     readonly requestScopes?: (fallback?: readonly string[]) => readonly string[] | undefined;
     readonly requestCanDelegateActor?: (fallback?: boolean) => boolean | undefined;
+    readonly requestTraceContext?: (fallback?: TraceContextCarrier) => TraceContextCarrier | undefined;
     readonly requestPassive?: () => boolean | undefined;
     readonly withQuiescenceProbe?: <T>(run: () => Promise<T>) => Promise<T>;
     readonly notifyPeerSession: (peer: AcpPeer, sessionId: string, update: SessionUpdate) => void;
@@ -42,6 +43,7 @@ export interface AgentPeerRuntime {
     readonly actionCallbacks: PlurnkActionCallbacks;
     readonly notifyWorkspaceCommandsChanged: (workspaceId: number, excludePeer?: AcpPeer) => Promise<void>;
     readonly activeScopes: () => readonly string[] | undefined;
+    readonly activeTraceContext?: () => TraceContextCarrier | undefined;
 }
 
 export const toEpochMs = (ts: string | number | null | undefined): number | null => {

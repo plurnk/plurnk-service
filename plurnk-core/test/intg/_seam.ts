@@ -130,6 +130,7 @@ export default class SeamSocket {
                     ...(p.source !== undefined ? { source: p.source as string } : {}),
                     ...(p.messageAddress !== undefined ? { messageAddress: p.messageAddress as string } : {}),
                     ...(p.outputSchema !== undefined ? { outputSchema: p.outputSchema as Record<string, unknown> } : {}),
+                    ...(p.traceContext !== undefined ? { traceContext: p.traceContext as { traceparent: string; tracestate?: string } } : {}),
                 });
                 return { ...loop, modelSessionId };
             }

@@ -39,9 +39,9 @@ Enumeration (`Meta.packageDirs`) is symlink-aware across Node's ancestor resolut
 | `ResourceEnvironment` | Reads `PLURNK_<FAMILY>_<alias>=<definition>` (`_` decodes to `-`; validated against family grammar or `[a-z][a-z0-9-]*`, preserving case and Unicode without folding into uppercase controls), `PLURNK_<FAMILY>_ENABLED=0\|1`, `PLURNK_<FAMILY>_<alias>_ENABLED=0\|1`, and declared family controls. Empty/whitespace-only definitions are invalid even when disabled; `<alias>_ENABLED=0` suppresses activation without hiding the definition. |
 | `ErrorDetail(knob)` | Binds `preview(value)` and `limit(environment?)` to a package's `*_ERROR_DETAIL_LIMIT` knob via `Knob`: truncates messages to at most that many characters with `...`, crashing by knob name if unset or invalid. |
 
-## §observed-span 4. Redaction-First Spans
+## §observed-span 4. Redaction-First Spans and W3C Trace Context
 
-`observed(tracer, name, attributes, fn, options?)` and its synchronous twin wrap one span around `fn` on the caller's tracer: attributes admit strings (capped at 300 characters), numbers, and booleans and drop everything else; a thrown error marks the span `ERROR` and records only `error.type` (the error's class name, never its message).
+`observed(tracer, name, attributes, fn, options?)` and its synchronous twin wrap one span around `fn` on the caller's tracer: attributes admit strings (capped at 300 characters), numbers, and booleans and drop everything else; a thrown error marks the span `ERROR` and records only `error.type` (the error's class name, never its message). `W3cTraceContextPropagator`, `activeTraceContext(ctx?)`, `spanContextFromCarrier(carrier)`, and `withRemoteTraceParent(carrier, fn)` implement W3C Trace Context Level 1 (`traceparent` / `tracestate`) extraction and injection on the OpenTelemetry API alone.
 
 ## §ambient-http-transport 5. Ambient Proxy, CA Transport, and Public URL Guard
 

@@ -43,6 +43,7 @@ import {
     retryPacing,
     registrySettings,
     serverSettings,
+    tracePropagation,
     workspaceTransports,
     type ToolPolicy,
 } from "./config.ts";
@@ -782,6 +783,12 @@ export default class Module implements DaemonModule<SetupSeam> {
                 ...(enforcePublicOnly ? { publicOnly: true } : {}),
                 ...(enforceHttpsOnly ? { httpsOnly: true } : {}),
                 ...(allowedHosts === null ? {} : { allowedHosts }),
+                tracePropagation:
+                    settings.tracePropagation !== undefined
+                        ? settings.tracePropagation
+                        : definition.type === "stdio"
+                          ? true
+                          : tracePropagation(this.#env),
                 ...(definition.type === "stdio" ? { watchdog: this.#watchdogFor(workspaceId, rt) } : {}),
                 workloadIdentity: () => this.#workloadIdentity?.face() ?? null,
                 defaultWorkloadSubject,

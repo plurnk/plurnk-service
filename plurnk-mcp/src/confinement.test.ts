@@ -8,7 +8,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseEnv } from "node:util";
-import { ConfigurationError, GuardBlockedError } from "@plurnk/plurnk-meta";
+import { ConfigurationError, GuardBlockedError, withRemoteTraceParent } from "@plurnk/plurnk-meta";
 import type { McpServerDefinition } from "@plurnk/plurnk-contracts";
 import { requestUrl } from "../../scripts/lib/test-fetch.ts";
 import { httpServer, stdioServer as stdio } from "../test/definitions.ts";
@@ -23,6 +23,8 @@ import {
     mcpHosts,
     mcpPolicy,
     publicOnly,
+    serverSettings,
+    tracePropagation,
     validateConfiguration,
     workspaceTransports,
 } from "./config.ts";
@@ -41,6 +43,7 @@ const floor = {
     PLURNK_MCP_PUBLIC_ONLY: "0",
     PLURNK_MCP_HTTPS_ONLY: "0",
     PLURNK_MCP_MAX_RESPONSE_BYTES: "67108864",
+    PLURNK_MCP_TRACE_PROPAGATION: "0",
 };
 
 test("{§mcp-configuration} workspaceTransports, publicOnly, and mcpPolicy parse and validate operator confinement controls", () => {
@@ -857,4 +860,89 @@ test("{§mcp-configuration} {§mcp-module} PLURNK_MCP_HTTPS_ONLY, PLURNK_MCP_HOS
         if (hUnset.snapshots.has(1)) await hUnset.teardown(1);
         await hUnset.module.stop();
     }
+});
+
+test("{§mcp-configuration} {§mcp-transports} outbound W3C Trace Context propagates to stdio by default, fences streamable-http under PLURNK_MCP_TRACE_PROPAGATION=0, and enables per-alias or global HTTP propagation", async (t) => {
+    assert.equal(tracePropagation(floor), false);
+    assert.equal(tracePropagation({ ...floor, PLURNK_MCP_TRACE_PROPAGATION: "1" }), true);
+    assert.equal(serverSettings("trusted", floor).tracePropagation, undefined);
+    assert.equal(
+        serverSettings("trusted", { ...floor, PLURNK_MCP_trusted_TRACE_PROPAGATION: "1" }).tracePropagation,
+        true,
+    );
+    assert.equal(
+        serverSettings("untrusted", { ...floor, PLURNK_MCP_TRACE_PROPAGATION: "1", PLURNK_MCP_untrusted_TRACE_PROPAGATION: "0" }).tracePropagation,
+        false,
+    );
+    assert.throws(
+        () => tracePropagation({ ...floor, PLURNK_MCP_TRACE_PROPAGATION: "yes" }),
+        (error: unknown) => error instanceof ConfigurationError && error.key === "PLURNK_MCP_TRACE_PROPAGATION",
+    );
+
+    const activeCarrier = {
+        traceparent: "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+        tracestate: "vendor=outbound",
+    };
+
+    // 1. Local stdio server receives JSON-RPC _meta.traceparent and _meta.tracestate by default.
+    const stdioConn = new ServerConnection(
+        stdio("local-traced", undefined, { env: { PLURNK_MCP_TEST_TRACE: "1" } }),
+        floor,
+        { alias: "local-traced" },
+    );
+    t.after(() => stdioConn.close());
+    const stdioRes = await withRemoteTraceParent(activeCarrier, () =>
+        stdioConn.callTool("trace_meta", {}),
+    );
+    const stdioText = stdioRes.content[0]?.type === "text" ? stdioRes.content[0].text : "{}";
+    const stdioMeta = JSON.parse(stdioText) as Record<string, unknown>;
+    assert.equal(stdioMeta.traceparent, activeCarrier.traceparent);
+    assert.equal(stdioMeta.tracestate, activeCarrier.tracestate);
+
+    // 2. Remote streamable-http server receives NO traceparent/tracestate under default PLURNK_MCP_TRACE_PROPAGATION=0.
+    const served = await serveMcpHttp(t, httpHandler());
+    const fencedHttp = new ServerConnection(httpServer("fenced", served.url), floor, { alias: "fenced" });
+    t.after(() => fencedHttp.close());
+    await withRemoteTraceParent(activeCarrier, () =>
+        fencedHttp.callTool("echo", { message: "fenced-call" }),
+    );
+    const fencedToolReqs = served.requests.filter(
+        (req) =>
+            typeof req.body === "object" &&
+            req.body !== null &&
+            (req.body as { method?: unknown }).method === "tools/call",
+    );
+    assert.equal(fencedToolReqs.length, 1);
+    assert.equal(fencedToolReqs[0]?.headers.get("traceparent"), null);
+    assert.equal(fencedToolReqs[0]?.headers.get("tracestate"), null);
+    const fencedParams = (fencedToolReqs[0]?.body as { params?: { _meta?: Record<string, unknown> } } | undefined)?.params;
+    assert.equal(fencedParams?._meta?.traceparent, undefined);
+
+    // 3. Per-alias PLURNK_MCP_<alias>_TRACE_PROPAGATION=1 enables HTTP headers + JSON-RPC _meta on that alias only.
+    served.requests.length = 0;
+    const optedInEnv = { ...floor, PLURNK_MCP_trusted_TRACE_PROPAGATION: "1" };
+    const trustedHttp = new ServerConnection(
+        httpServer("trusted", served.url),
+        optedInEnv,
+        {
+            alias: "trusted",
+            tracePropagation: serverSettings("trusted", optedInEnv).tracePropagation ?? tracePropagation(optedInEnv),
+        },
+    );
+    t.after(() => trustedHttp.close());
+    await withRemoteTraceParent(activeCarrier, () =>
+        trustedHttp.callTool("echo", { message: "trusted-call" }),
+    );
+    const trustedToolReqs = served.requests.filter(
+        (req) =>
+            typeof req.body === "object" &&
+            req.body !== null &&
+            (req.body as { method?: unknown }).method === "tools/call",
+    );
+    assert.equal(trustedToolReqs.length, 1);
+    assert.equal(trustedToolReqs[0]?.headers.get("traceparent"), activeCarrier.traceparent);
+    assert.equal(trustedToolReqs[0]?.headers.get("tracestate"), activeCarrier.tracestate);
+    const trustedParams = (trustedToolReqs[0]?.body as { params?: { _meta?: Record<string, unknown> } } | undefined)?.params;
+    assert.equal(trustedParams?._meta?.traceparent, activeCarrier.traceparent);
+    assert.equal(trustedParams?._meta?.tracestate, activeCarrier.tracestate);
 });

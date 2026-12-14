@@ -2,7 +2,7 @@
 
 import type { AsyncLocalStorage } from "node:async_hooks";
 import type { ServerEvent, ServerEventBus } from "@modelcontextprotocol/server";
-import { isRecord, type SessionCapabilityScope } from "@plurnk/plurnk-contracts";
+import { isRecord, type SessionCapabilityScope, type TraceContextCarrier } from "@plurnk/plurnk-contracts";
 
 export interface McpRouteTarget {
     readonly workspaceId: number | null;
@@ -24,6 +24,7 @@ export interface McpCallerClaims {
     readonly name?: string;
     readonly canDelegateActor?: boolean;
     readonly capabilityScope?: SessionCapabilityScope;
+    readonly traceContext?: TraceContextCarrier;
 }
 
 export interface McpRequestContext extends McpCallerClaims {
