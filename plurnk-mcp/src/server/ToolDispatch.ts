@@ -6,6 +6,7 @@ import {
     Problems,
     SESSION_NAME,
     Validator,
+    extractW3cTraceContext,
     formatExteriorActorInput,
     formatProblemSummary,
     isActiveLoopLifecycle,
@@ -976,6 +977,7 @@ export const prepareMcpSend = async (args: {
     readonly fallbackClaims: McpCallerClaims;
     readonly toolName: string;
     readonly rawArgs: unknown;
+    readonly rawMeta?: unknown;
     readonly onTargetMaterialized?: (next: McpRouteTarget) => void;
 }): Promise<PreparedMcpSend> => {
     const {
@@ -985,6 +987,7 @@ export const prepareMcpSend = async (args: {
         fallbackClaims,
         toolName,
         rawArgs,
+        rawMeta,
         onTargetMaterialized,
     } = args;
 
@@ -1316,6 +1319,10 @@ export const prepareMcpSend = async (args: {
             body: admissionBody,
         });
 
+        const traceContext = extractW3cTraceContext(
+            isRecord(rawMeta) ? rawMeta : undefined,
+            reqStore?.traceContext ?? fallbackClaims.traceContext,
+        );
         const createdAtMs = Date.now();
         const ack = await seam.runLoop({
             workspaceId,
@@ -1329,6 +1336,7 @@ export const prepareMcpSend = async (args: {
             reply: wantReply,
             wake: true,
             ...(outputSchema !== undefined ? { outputSchema } : {}),
+            ...(traceContext !== undefined ? { traceContext } : {}),
         });
 
         if (!wantReply) {
@@ -1418,6 +1426,7 @@ export const executeMcpSend = async (args: {
         fallbackClaims,
         toolName,
         rawArgs,
+        rawMeta: extra.mcpReq._meta,
         onTargetMaterialized,
     });
     if (prepared.kind !== "running") {

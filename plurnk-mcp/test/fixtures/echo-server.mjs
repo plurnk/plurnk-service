@@ -84,6 +84,14 @@ const factory = () => {
             async () => ({ content: [{ type: "text", text: JSON.stringify({ cwd: process.cwd() }) }] }),
         );
     }
+    if (process.env.PLURNK_MCP_TEST_TRACE === "1") {
+        // {§mcp-transports}
+        server.registerTool(
+            "trace_meta",
+            { description: "Report incoming JSON-RPC _meta fields.", inputSchema: fromJsonSchema({ type: "object", additionalProperties: false }) },
+            async (_args, ctx) => ({ content: [{ type: "text", text: JSON.stringify(ctx.mcpReq._meta ?? {}) }] }),
+        );
+    }
     if (process.env.PLURNK_MCP_TEST_LAUNCH === "1") {
         server.registerTool(
             "launch",

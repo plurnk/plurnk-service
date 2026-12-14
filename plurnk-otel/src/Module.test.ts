@@ -3,7 +3,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { trace, metrics } from "@opentelemetry/api";
+import { context, propagation, trace, metrics } from "@opentelemetry/api";
 import { MeterProvider } from "@opentelemetry/sdk-metrics";
 import Module from "./Module.ts";
 
@@ -60,6 +60,9 @@ test("{§otel-module} a configured console trace exporter registers a recording 
         assert.equal(module.registered, true);
         const span = tracer().startSpan("otel-probe-span");
         assert.equal(span.isRecording(), true, "the registered tracer records");
+        const injected: Record<string, string> = {};
+        propagation.inject(trace.setSpan(context.active(), span), injected);
+        assert.match(injected.traceparent ?? "", /^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$/, "W3C propagator is registered");
         span.end();
         await new Promise((resolve) => setTimeout(resolve, 10));
         assert.ok(printed.join("\n").includes('"otel-probe-span"'), "the exported span reaches the configured console exporter");

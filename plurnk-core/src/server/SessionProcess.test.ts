@@ -192,6 +192,22 @@ const createHarness = (opts: {
                 return slept === undefined ? undefined : { id: slept.id };
             },
         },
+        drain_loop_trace_metadata: {
+            get: async ({ loop_id }: { loop_id: number }) => {
+                const row = loops.get(loop_id);
+                return row === undefined
+                    ? undefined
+                    : {
+                          session_name: `session-${row.sessionId}`,
+                          persona: null,
+                          prior_turns: 0,
+                          opening_evidence: null,
+                      };
+            },
+        },
+        drain_loop_unpublished_evidences: {
+            all: async () => [],
+        },
         drain_get_session_workspace: {
             get: async ({ session_id }: { session_id: number }) => {
                 const session = sessions.get(session_id);

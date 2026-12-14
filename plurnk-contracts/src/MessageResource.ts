@@ -1,5 +1,6 @@
 import type { ExteriorActorProfile } from "./ActorIdentity.ts";
 import type { LoopLifecycle } from "./LoopLifecycle.ts";
+import type { TraceContextCarrier } from "./TraceContext.ts";
 import type { JsonSchema } from "./types.generated.ts";
 
 /** Transport-neutral bytes selected for explicit message delivery. */
@@ -26,6 +27,7 @@ export interface MessageEvidence {
     readonly reply?: boolean;
     readonly wake?: boolean;
     readonly outputSchema?: JsonSchema;
+    readonly traceContext?: TraceContextCarrier;
 }
 
 export interface ApplicationMessage {

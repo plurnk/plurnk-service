@@ -33,6 +33,7 @@ const floor = {
     PLURNK_MCP_PUBLIC_ONLY: "0",
     PLURNK_MCP_HTTPS_ONLY: "0",
     PLURNK_MCP_MAX_RESPONSE_BYTES: "67108864",
+    PLURNK_MCP_TRACE_PROPAGATION: "0",
 };
 
 test("{§mcp-configuration} whole definitions and independent controls use the shared resource dialect", () => {

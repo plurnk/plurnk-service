@@ -13,8 +13,9 @@ import {
     type MessageEvidence,
     type MessageResource,
     type ProposalPolicy,
+    type TraceContextCarrier,
 } from "@plurnk/plurnk-contracts";
-import { Knob } from "@plurnk/plurnk-meta";
+import { Knob, activeTraceContext } from "@plurnk/plurnk-meta";
 import type { Mimetypes } from "@plurnk/plurnk-mimetypes/runtime";
 import type { ProviderSpec } from "@plurnk/plurnk-providers";
 import { contentWeight } from "../core/content-weight.ts";
@@ -65,7 +66,7 @@ export default class MessageDelivery {
     // the provider and the law-file system prompt are core's and stay inside. Returns immediately — the
     // loop runs async and its outcome arrives on the event source (loop/terminated). `cancelDrain` (public)
     // is the cancel hook. Both funnel through the unified `inject`, which owns the drain lifecycle.
-    async runLoop(args: { workspaceId: number; sessionId: number; loopId?: number; prompt: string; source?: string; messageAddress?: string; actor?: ExteriorActorProfile; attachments?: readonly MessageResource[]; envelope?: Readonly<Record<string, unknown>>; maxTurns?: number; openPaths?: string[]; selector?: string; childSelector?: string | null; proposalPolicy?: ProposalPolicy | null; reply?: boolean; wake?: boolean; outputSchema?: JsonSchema }): Promise<SchemeResult & { action: "injected_next_turn" | "enqueued_new_loop" | "published_passive"; loopId: number; turnSeq?: number }> {
+    async runLoop(args: { workspaceId: number; sessionId: number; loopId?: number; prompt: string; source?: string; messageAddress?: string; actor?: ExteriorActorProfile; attachments?: readonly MessageResource[]; envelope?: Readonly<Record<string, unknown>>; maxTurns?: number; openPaths?: string[]; selector?: string; childSelector?: string | null; proposalPolicy?: ProposalPolicy | null; reply?: boolean; wake?: boolean; outputSchema?: JsonSchema; traceContext?: TraceContextCarrier }): Promise<SchemeResult & { action: "injected_next_turn" | "enqueued_new_loop" | "published_passive"; loopId: number; turnSeq?: number }> {
         const workspaceId = ClientInput.assertId("runLoop", "workspaceId", args.workspaceId);
         const sessionId = ClientInput.assertId("runLoop", "sessionId", args.sessionId);
         const recipientLoopId = args.loopId === undefined ? undefined : ClientInput.assertId("runLoop", "loopId", args.loopId);
@@ -85,6 +86,7 @@ export default class MessageDelivery {
         const proposalPolicy = ClientInput.assertOptionalProposalPolicy("runLoop", args.proposalPolicy);
         const deliveryFlags = ClientInput.assertDeliveryFlags("runLoop", args.reply, args.wake);
         const outputSchema = ClientInput.assertOptionalOutputSchema("runLoop", args.outputSchema, deliveryFlags.reply);
+        const traceContext = ClientInput.assertOptionalTraceContext(args.traceContext) ?? activeTraceContext();
         const hasPolicyMutation = selector !== undefined || childSelector !== undefined;
         if (deliveryFlags.wake || selector !== undefined) {
             await this.#sessionModels.assertRunLoopConfigured(workspaceId, sessionId, selector);
@@ -100,7 +102,7 @@ export default class MessageDelivery {
             effective: maxTurns,
             source: requestedMaxTurns === undefined ? "implicit" : "explicit" };
         const { action, loopId, messageId, turnSeq } = await ContentUse.read(this.#db, async () => {
-            const delivered = await this.#prepareMessage(workspaceId, sessionId, body, attachments, args.envelope, actor, deliveryFlags, outputSchema);
+            const delivered = await this.#prepareMessage(workspaceId, sessionId, body, attachments, args.envelope, actor, deliveryFlags, outputSchema, traceContext);
             return this.#inject({
                 workspaceId,
                 sessionId,
@@ -209,8 +211,9 @@ export default class MessageDelivery {
         if (created === true) {
             await this.#sessionCreated?.(workspaceId, sessionId);
         }
+        const inheritedTraceContext = activeTraceContext();
         const { action, loopId, messageId } = await ContentUse.read(this.#db, async () => {
-            const delivered = await this.#prepareMessage(workspaceId, sessionId, prompt, attachments, undefined, resolvedActor, deliveryFlags, outputSchema);
+            const delivered = await this.#prepareMessage(workspaceId, sessionId, prompt, attachments, undefined, resolvedActor, deliveryFlags, outputSchema, inheritedTraceContext);
             return this.#inject({
                 workspaceId,
                 sessionId,
@@ -241,6 +244,7 @@ export default class MessageDelivery {
         actor?: ExteriorActorProfile,
         deliveryFlags?: { readonly reply: boolean; readonly wake: boolean },
         outputSchema?: JsonSchema,
+        traceContext?: TraceContextCarrier,
     ): Promise<{ body: string; evidence: MessageEvidence }> {
         const published = await MessageResources.publish(body, attachments, {
             db: this.#db, workspaceId, sessionId, loopId: 0, turnId: 0, writer: "_plurnk", signal: undefined,
@@ -257,6 +261,7 @@ export default class MessageDelivery {
             ...(published.attachments.length === 0 ? {} : { attachments: published.attachments }),
             ...(deliveryFlags !== undefined && !deliveryFlags.reply ? { reply: false, wake: deliveryFlags.wake } : {}),
             ...(outputSchema === undefined ? {} : { outputSchema: structuredClone(outputSchema) }),
+            ...(traceContext === undefined ? {} : { traceContext: structuredClone(traceContext) }),
         } };
     }
 

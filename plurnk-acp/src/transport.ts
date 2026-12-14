@@ -44,7 +44,7 @@ export { writeHttpProblem, writeSocketProblem };
 export const applyCorsHeaders = (res: ServerResponse, allowOrigin: string): void => {
     const headers = buildCorsHeaders(allowOrigin, {
         methods: "GET, HEAD, POST, PUT, DELETE, OPTIONS",
-        allowHeaders: "authorization, content-type, acp-connection-id, acp-session-id, accept, if-match, if-none-match",
+        allowHeaders: "authorization, content-type, acp-connection-id, acp-session-id, accept, if-match, if-none-match, traceparent, tracestate",
         exposeHeaders: "acp-connection-id, acp-session-id, etag, x-plurnk-revision, content-disposition",
     });
     for (const [key, value] of Object.entries(headers)) {

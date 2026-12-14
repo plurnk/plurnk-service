@@ -17,12 +17,14 @@ import {
     createInsufficientScopeRefusal,
     deriveWorkspaceSessionCapabilityScope,
     evaluatePrincipalCapabilities,
+    extractW3cTraceContext,
     hasWorkspaceSessionAccess,
     isRecord,
     isSessionCapabilitySubset,
     resolvePublicOrigin,
     satisfiesCapabilityScope,
     type ProblemDetails,
+    type TraceContextCarrier,
 } from "@plurnk/plurnk-contracts";
 import {
     InFlightTracker,
@@ -68,6 +70,7 @@ interface RequestConnectionContext {
     readonly name?: string;
     readonly scopes?: readonly string[];
     readonly canDelegateActor: boolean;
+    readonly traceContext?: TraceContextCarrier;
     readonly origin: string;
     readonly passive?: boolean;
     readonly trackHttpRequest?: boolean;
@@ -175,6 +178,7 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                     ...(ctx?.name !== undefined ? { name: ctx.name } : {}),
                     ...(ctx?.scopes !== undefined ? { scopes: ctx.scopes } : {}),
                     canDelegateActor: ctx?.canDelegateActor === true,
+                    ...(ctx?.traceContext !== undefined ? { traceContext: ctx.traceContext } : {}),
                     ...(ctx?.passive === true
                         ? {
                               onRpcRequest: async <T>(
@@ -302,6 +306,10 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
             requestCanDelegateActor: (fallback?: boolean) => {
                 const store = this.#requestContext.getStore();
                 return store !== undefined ? store.canDelegateActor : fallback;
+            },
+            requestTraceContext: (fallback?: TraceContextCarrier) => {
+                const store = this.#requestContext.getStore();
+                return store?.traceContext ?? fallback;
             },
             requestPassive: () => this.#requestContext.getStore()?.passive,
             withQuiescenceProbe: async <T>(run: () => Promise<T>): Promise<T> => {
@@ -595,6 +603,7 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
             } else {
                 this.#trackHttpRequest(res);
             }
+            const reqTraceContext = extractW3cTraceContext(req.headers);
             this.#requestContext.run(
                 {
                     subject: admission.subject,
@@ -602,6 +611,7 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                     ...(admission.name !== undefined ? { name: admission.name } : {}),
                     ...(admission.scopes !== undefined ? { scopes: admission.scopes } : {}),
                     canDelegateActor: admission.canDelegateActor === true,
+                    ...(reqTraceContext !== undefined ? { traceContext: reqTraceContext } : {}),
                     origin: this.#httpOrigin(req),
                     passive: parsedPassive.passive,
                     trackHttpRequest: !isGetStream,
@@ -674,12 +684,14 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
         }
         let closeWs: ((code?: number, reason?: string) => void) | undefined;
         const wsOrigin = this.#httpOrigin(req);
+        const wsTraceContext = extractW3cTraceContext(req.headers);
         const app = createConnectionAgent(this.#agentContext(wsOrigin), {
             subject: admission.subject,
             ...(admission.handle !== undefined ? { handle: admission.handle } : {}),
             ...(admission.name !== undefined ? { name: admission.name } : {}),
             ...(admission.scopes !== undefined ? { scopes: admission.scopes } : {}),
             canDelegateActor: admission.canDelegateActor === true,
+            ...(wsTraceContext !== undefined ? { traceContext: wsTraceContext } : {}),
             ...(admission.expiresAt !== undefined ? { expiresAt: admission.expiresAt } : {}),
             closeTransport: (code, reason) => closeWs?.(code, reason),
             ...(parsedPassive.passive
@@ -698,6 +710,7 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                                       ...(admission.name !== undefined ? { name: admission.name } : {}),
                                       ...(admission.scopes !== undefined ? { scopes: admission.scopes } : {}),
                                       canDelegateActor: admission.canDelegateActor === true,
+                                      ...(wsTraceContext !== undefined ? { traceContext: wsTraceContext } : {}),
                                       origin: wsOrigin,
                                       passive: true,
                                       trackPassiveRpc: true,

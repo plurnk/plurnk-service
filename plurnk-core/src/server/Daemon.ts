@@ -53,6 +53,7 @@ import type {
     ServiceStorageStatus,
     ServiceUsageStatus,
     SessionOwner,
+    TraceContextCarrier,
     WorkspaceFileDeleteResult,
     WorkspaceFileMoveResult,
     WorkspaceFileReadResult,
@@ -873,6 +874,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         reply?: boolean;
         wake?: boolean;
         outputSchema?: JsonSchema;
+        traceContext?: TraceContextCarrier;
     }): Promise<SchemeResult & { action: "injected_next_turn" | "enqueued_new_loop" | "published_passive"; loopId: number; turnSeq?: number }> {
         this.#syncEnvironment();
         return this.#delivery.runLoop(args);

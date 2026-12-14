@@ -36,6 +36,7 @@ const floor = {
     PLURNK_MCP_RETRY_CEILING_MS: "5000",
     PLURNK_MCP_REGISTRY_AUTH: "",
     PLURNK_MCP_MAX_RESPONSE_BYTES: "67108864",
+    PLURNK_MCP_TRACE_PROPAGATION: "0",
 };
 
 const createTestWorkloadSigner = (issuerUrl: string): {

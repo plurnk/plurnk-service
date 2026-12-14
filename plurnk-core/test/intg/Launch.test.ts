@@ -936,6 +936,116 @@ test("{§observability-boundary} observe: a real loop emits the loop → turn �
             );
             for (const d of dispatches) {
                 assert.ok(Number.isInteger(d.attributes.status), "every dispatched op records its result status");
+                assert.equal(d.attributes["gen_ai.operation.name"], "execute_tool");
+            }
+            assert.equal(loop.attributes["gen_ai.operation.name"], "invoke_agent");
+            assert.match(String(loop.attributes["gen_ai.agent.id"]), /^session:\/\//u);
+        } finally {
+            await memory.shutdown();
+        }
+    } finally {
+        if (priorFiles === undefined) delete process.env.PLURNK_SERVICE_FILES_ITEMS; else process.env.PLURNK_SERVICE_FILES_ITEMS = priorFiles;
+    }
+});
+
+test("{§observability-boundary} observe: inbound W3C traceContext parents the opening loop slice, propagates into delegated child sessions, and links post-park wake slices", async (approvalContext) => {
+    serverProposals(approvalContext, "accept");
+    const priorFiles = process.env.PLURNK_SERVICE_FILES_ITEMS;
+    process.env.PLURNK_SERVICE_FILES_ITEMS = "-1";
+    try {
+        const memory = await mountMemoryTracing();
+        try {
+            const callerTraceId = "4bf92f3577b34da6a3ce929d0e0e4736";
+            const callerSpanId = "00f067aa0ba902b7";
+            const callerTraceparent = `00-${callerTraceId}-${callerSpanId}-01`;
+            const provider = new Mock({
+                contextWindow: 16384,
+                responses: [
+                    // Parent Turn 1: delegate to session://worker and park (202)
+                    mcpMockTurn([
+                        'await plurnk.work({"target":"session://worker","text":"secret-child-task"});',
+                        'await plurnk.wait({});',
+                    ].join("\n\n")),
+                    // Child Turn 1: complete task, waking parent
+                    mcpMockTurn('await plurnk.done({"text":"secret-child-reply"});'),
+                    // Parent Turn 2 (post-park wake slice): complete parent loop
+                    mcpMockTurn('await plurnk.done({"text":"secret-parent-reply"});'),
+                ],
+            });
+            let workspaceId = 0;
+            await withDaemon(provider, async (_db, daemon, addr) => {
+                const ws = await connect(addr);
+                try {
+                    const created = await daemon.createWorkspace({ name: "observe-w3c-trace", projectRoot: null });
+                    workspaceId = created.workspaceId;
+                    await rpcCall(ws, 100, "workspace.attach", { workspaceId });
+                    const parent = await daemon.createSession({ workspaceId, name: "parent" });
+                    const term = await runLoopToTerminal(ws, 2, {
+                        workspaceId,
+                        sessionId: parent.sessionId,
+                        prompt: "secret-opening-prompt",
+                        traceContext: {
+                            traceparent: callerTraceparent,
+                            tracestate: "vendor=acp",
+                        },
+                    }, { timeoutMs: 60_000 });
+                    assert.equal(term.finalStatus, 200);
+                } finally {
+                    ws.close();
+                }
+            });
+            await settleExports();
+
+            const spans = memory.spans();
+            const loopSpans = spans.filter((s) => s.name === "loop.run");
+            const parentLoops = loopSpans.filter((s) => s.attributes["gen_ai.agent.id"] === "session://parent");
+            const childLoops = loopSpans.filter((s) => s.attributes["gen_ai.agent.id"] === "session://worker");
+
+            assert.equal(parentLoops.length, 2, "parent emits opening slice (202) and post-park wake slice (200)");
+            assert.equal(childLoops.length, 1, "delegated worker emits one loop.run slice");
+
+            const openingParent = parentLoops.find((s) => s.attributes.status === 202);
+            const wakeParent = parentLoops.find((s) => s.attributes.status === 200);
+            const childLoop = childLoops[0];
+            assert.ok(openingParent && wakeParent && childLoop);
+
+            // 1. Opening parent slice is parented directly under caller's W3C traceparent
+            assert.equal(openingParent.spanContext().traceId, callerTraceId);
+            assert.equal(openingParent.parentSpanContext?.spanId, callerSpanId);
+            assert.equal(openingParent.attributes["gen_ai.operation.name"], "invoke_agent");
+            assert.equal(openingParent.attributes["gen_ai.agent.name"], "parent");
+            assert.equal(openingParent.attributes["gen_ai.conversation.id"], `${workspaceId}#parent`);
+
+            // 2. Child session inherits the parent trace across async drain admission
+            assert.equal(childLoop.spanContext().traceId, callerTraceId);
+            assert.equal(childLoop.attributes["gen_ai.operation.name"], "invoke_agent");
+            assert.equal(childLoop.attributes["gen_ai.agent.name"], "worker");
+            assert.equal(childLoop.attributes["gen_ai.conversation.id"], `${workspaceId}#worker`);
+
+            // 3. Post-202-park wake slice starts a fresh trace linked back via SpanLinks
+            assert.equal(wakeParent.parentSpanContext, undefined);
+            assert.notEqual(wakeParent.spanContext().traceId, callerTraceId);
+            assert.ok(
+                wakeParent.links.some(
+                    (link) => link.context.traceId === callerTraceId && link.context.spanId === callerSpanId,
+                ),
+                "post-park wake slice links back to the caller's opening SpanContext",
+            );
+
+            // 4. Model op.dispatch spans carry execute_tool + coordinate without leaking message bodies
+            const workDispatch = spans.find(
+                (s) => s.name === "op.dispatch" && s.attributes["gen_ai.tool.name"] === "work",
+            );
+            assert.ok(workDispatch);
+            assert.equal(workDispatch.attributes["gen_ai.operation.name"], "execute_tool");
+            assert.equal(workDispatch.attributes["gen_ai.tool.type"], "function");
+            assert.match(String(workDispatch.attributes["gen_ai.tool.call.id"]), /^\d+\/\d+\/\d+$/u);
+
+            for (const s of spans) {
+                const dumped = JSON.stringify({ name: s.name, attributes: s.attributes });
+                for (const secret of ["secret-opening-prompt", "secret-child-task", "secret-child-reply", "secret-parent-reply"]) {
+                    assert.ok(!dumped.includes(secret), `span must not leak ${secret}`);
+                }
             }
         } finally {
             await memory.shutdown();

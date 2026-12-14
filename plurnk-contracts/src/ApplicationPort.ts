@@ -21,6 +21,7 @@ import type {
     WorkspaceFileWriteResult,
 } from "./types.generated.ts";
 import type { ExteriorActorProfile } from "./ActorIdentity.ts";
+import type { TraceContextCarrier } from "./TraceContext.ts";
 import type { GrantedFileCapability } from "./Capabilities.ts";
 import type { ApplicationInboxMessage, ApplicationMessage, MessageResource } from "./MessageResource.ts";
 import type { ApplicationStream } from "./ApplicationStream.ts";
@@ -220,6 +221,7 @@ export interface ApplicationPort extends HttpHost {
         readonly reply?: boolean;
         readonly wake?: boolean;
         readonly outputSchema?: JsonSchema;
+        readonly traceContext?: TraceContextCarrier;
     }): Promise<ApplicationLoopAdmission>;
     cancelDrain(sessionId: number, reason?: string): boolean;
     cancelSession(args: {

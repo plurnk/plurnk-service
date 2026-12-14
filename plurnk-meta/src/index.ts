@@ -87,7 +87,15 @@ const REFERENCE_TEACHING = Object.freeze({
 
 // {§teaching-corpus} — the authored package membership is one exported fact;
 // consumers decide when and where each required source is projected.
-export { observed, observedSync } from "./observe.ts";
+export {
+    W3cTraceContextPropagator,
+    activeTraceContext,
+    observed,
+    observedSync,
+    spanContextFromCarrier,
+    withRemoteTraceParent,
+    withRootTraceContext,
+} from "./observe.ts";
 export {
     ResponseTooLargeError,
     limitResponseBytes,

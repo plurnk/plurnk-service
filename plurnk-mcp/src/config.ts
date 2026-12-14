@@ -31,6 +31,7 @@ const CONTROLS = [
     "HTTPS_ONLY",
     "MAX_RESPONSE_BYTES",
     "HOSTS",
+    "TRACE_PROPAGATION",
 ];
 export const SERVER_NAME = /^[a-z][a-z0-9_-]*$/;
 const ENV_REFERENCE = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}/gu;
@@ -41,6 +42,7 @@ export interface ToolPolicy {
     readonly tools: readonly string[] | null;
     readonly workspace?: string | readonly string[];
     readonly session?: string;
+    readonly tracePropagation?: boolean;
 }
 
 export const expandReferences = (value: string, environ: NodeJS.ProcessEnv, field: string): string =>
@@ -92,7 +94,7 @@ const workspaceSetting = (raw: string, field: string): string | readonly string[
 };
 
 const configuration = (environ: NodeJS.ProcessEnv) => {
-    const resources = new ResourceEnvironment(PREFIX, { controls: CONTROLS, settings: ["TOOLS", "WORKSPACE", "SESSION"] }, environ);
+    const resources = new ResourceEnvironment(PREFIX, { controls: CONTROLS, settings: ["TOOLS", "WORKSPACE", "SESSION", "TRACE_PROPAGATION"] }, environ);
     const tools = new Map([...resources.settings("TOOLS")].map(([alias, { key, value }]) => [
         alias,
         value.length === 0 ? null : uniqueNames(jsonStrings(value, key), key, "tool name"),
@@ -110,7 +112,15 @@ const configuration = (environ: NodeJS.ProcessEnv) => {
         }
         sessions.set(alias, value);
     }
-    return { resources, tools, workspaces, sessions };
+    const tracePropagations = new Map<string, boolean>();
+    for (const [alias, { key, value }] of resources.settings("TRACE_PROPAGATION")) {
+        if (value.length === 0) continue;
+        if (value !== "0" && value !== "1") {
+            throw new ConfigurationError(key, `${key} must be 0 or 1; got ${JSON.stringify(value)}.`);
+        }
+        tracePropagations.set(alias, value === "1");
+    }
+    return { resources, tools, workspaces, sessions, tracePropagations };
 };
 
 // Settings are validated even before their resource exists ({§env-knob}).
@@ -119,10 +129,12 @@ export const serverSettings = (alias: string, environ: NodeJS.ProcessEnv = proce
     const envAlias = alias.replaceAll("_", "-");
     const workspace = config.workspaces.get(envAlias);
     const session = config.sessions.get(envAlias);
+    const perAliasTrace = config.tracePropagations.get(envAlias);
     return {
         tools: config.tools.get(envAlias) ?? null,
         ...(workspace === undefined ? {} : { workspace }),
         ...(session === undefined ? {} : { session }),
+        ...(perAliasTrace === undefined ? {} : { tracePropagation: perAliasTrace }),
     };
 };
 
@@ -394,6 +406,9 @@ export const maxResponseBytes = (environ: NodeJS.ProcessEnv = process.env): numb
 export const mcpHosts = (environ: NodeJS.ProcessEnv = process.env): readonly string[] | null =>
     parseHostPatterns(environ.PLURNK_MCP_HOSTS, "PLURNK_MCP_HOSTS");
 
+export const tracePropagation = (environ: NodeJS.ProcessEnv = process.env): boolean =>
+    Knob.flag("PLURNK_MCP_TRACE_PROPAGATION", environ);
+
 export const mcpPolicy = (environ: NodeJS.ProcessEnv = process.env): ApplicationMcpPolicy => {
     const requireHttps = httpsOnly(environ);
     const hosts = mcpHosts(environ);
@@ -417,4 +432,5 @@ export const validateConfiguration = (environ: NodeJS.ProcessEnv = process.env):
     httpsOnly(environ);
     maxResponseBytes(environ);
     mcpHosts(environ);
+    tracePropagation(environ);
 };

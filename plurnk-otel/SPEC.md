@@ -4,7 +4,7 @@
 
 ## §otel-module 1. OpenTelemetry Provider Registration, Containment, and Shutdown
 
-The module reads configuration in its factory ({§module-contract}) before loading any SDK or exporter module; when unconfigured or disabled, it loads no implementation and leaves the API's no-op behavior in place. At `setup` it constructs the selected exporters and providers under the configured resource and registers global tracer provider, meter provider, and context manager (failing `setup` and boot if another owner already registered a global).
+The module reads configuration in its factory ({§module-contract}) before loading any SDK or exporter module; when unconfigured or disabled, it loads no implementation and leaves the API's no-op behavior in place. At `setup` it constructs the selected exporters and providers under the configured resource and registers global tracer provider, W3C Trace Context propagator (`traceparent`/`tracestate`, {§observed-span}), meter provider, and context manager (failing `setup` and boot if another owner already registered a global).
 
 | Variable / Lifecycle | Contract |
 | --- | --- |
@@ -12,4 +12,4 @@ The module reads configuration in its factory ({§module-contract}) before loadi
 | `OTEL_SERVICE_NAME` | Service resource name; defaults to `plurnk-service` when absent or blank. |
 | `OTEL_SDK_DISABLED` | Case-insensitive `true` registers nothing regardless of other variables. |
 | `OTEL_EXPORTER_OTLP_*` | Honored by the OTLP exporters. |
-| `stop` & unwind | Releases global meter provider, tracer provider, and context manager in that order and awaits each provider's shutdown (unwinding partial registrations the same way on midway failure); throws a single failure as itself or multiple as `AggregateError`. A second `stop` is a no-op. |
+| `stop` & unwind | Releases global meter provider, propagator, tracer provider, and context manager in that order and awaits each provider's shutdown (unwinding partial registrations the same way on midway failure); throws a single failure as itself or multiple as `AggregateError`. A second `stop` is a no-op. |

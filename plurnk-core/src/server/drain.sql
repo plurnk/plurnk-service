@@ -218,6 +218,21 @@ SELECT id FROM loops WHERE session_id = $session_id AND status = 202 ORDER BY se
 -- PREP: drain_loop_generation_policy
 SELECT model_route_id, child_model_route_id, effort FROM loops WHERE id = $loop_id;
 
+-- PREP: drain_loop_trace_metadata
+SELECT s.name AS session_name,
+       s.persona AS persona,
+       (SELECT COUNT(*) FROM turns t WHERE t.loop_id = $loop_id) AS prior_turns,
+       (SELECT m.evidence FROM loop_messages m WHERE m.loop_id = $loop_id AND m.ordinal = 1) AS opening_evidence
+FROM loops l
+JOIN sessions s ON s.id = l.session_id
+WHERE l.id = $loop_id;
+
+-- PREP: drain_loop_unpublished_evidences
+SELECT m.evidence
+FROM loop_messages m
+WHERE m.loop_id = $loop_id AND m.log_entry_id IS NULL AND m.ordinal > 1
+ORDER BY m.ordinal ASC;
+
 -- PREP: session_parent_id
 -- A session's parent (session:// spawn / fork set parent_session_id, {§lifecycle-terms}). NULL = a root session.
 -- {§session-causal-admission}: direct parent of a terminal task's session.

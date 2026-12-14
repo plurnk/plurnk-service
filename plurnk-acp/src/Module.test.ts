@@ -1,12 +1,13 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
+import { WebSocket } from "ws";
 import {
     methods,
     type ContentBlock,
     type SessionUpdate,
 } from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import { createHttpStream } from "@agentclientprotocol/sdk/experimental/http-client";
-import { createWebSocketStream } from "@agentclientprotocol/sdk/experimental/ws-client";
+import { createWebSocketStream, type WebSocketConstructor } from "@agentclientprotocol/sdk/experimental/ws-client";
 import { Validator, isRecord } from "@plurnk/plurnk-contracts";
 import Module from "./Module.ts";
 import type { AcpPlusState, ActionOutcome } from "./client.ts";
@@ -2193,6 +2194,111 @@ describe("{§acp-daemon-client} plurnk-acp Module", { concurrency: true }, () =>
                 assert.ok(agentMsg && "_meta" in agentMsg && isRecord(agentMsg._meta) && isRecord(agentMsg._meta.plurnk));
                 assert.deepEqual(agentMsg._meta.plurnk.data, { echoed: "structured-ping" });
             });
+        } finally {
+            await h.close();
+        }
+    });
+
+    test("{§acp-plurnk-metadata} {§acp-http-authorization}: session/prompt extracts W3C traceparent and tracestate across HTTP headers, WebSocket upgrade, and _meta overrides", async () => {
+        const h = await createHarness({
+            env: { PLURNK_ACP_ALLOW_ORIGIN: "https://app.example.test" },
+        });
+        try {
+            const preflight = await fetch(h.baseUrl, {
+                method: "OPTIONS",
+                headers: { origin: "https://app.example.test" },
+            });
+            assert.equal(preflight.status, 204);
+            const allowHeaders = preflight.headers.get("access-control-allow-headers") ?? "";
+            assert.match(allowHeaders, /\btraceparent\b/i);
+            assert.match(allowHeaders, /\btracestate\b/i);
+
+            const httpTp = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+            const httpStream = createHttpStream(h.baseUrl, {
+                headers: {
+                    traceparent: httpTp,
+                    tracestate: "vendor=http",
+                },
+            });
+            await createAcpClient().connectWith(httpStream, async (conn) => {
+                await conn.request(methods.agent.session.resume, {
+                    sessionId: "1#session1",
+                    cwd: "/workspace/alpha",
+                });
+                await conn.request(methods.agent.session.prompt, {
+                    sessionId: "1#session1",
+                    prompt: [{ type: "text", text: "http-traced" }],
+                });
+            });
+            assert.deepEqual(h.port.runLoopCalls[0]?.traceContext, {
+                traceparent: httpTp,
+                tracestate: "vendor=http",
+            });
+
+            const wsTp = "00-11111111111111111111111111111111-2222222222222222-01";
+            class TracedWebSocket extends WebSocket {
+                constructor(address: string | URL, protocols?: string | string[]) {
+                    super(address, protocols, {
+                        headers: {
+                            traceparent: wsTp,
+                            tracestate: "ws=upgrade",
+                        },
+                    });
+                }
+            }
+            const wsStream = createWebSocketStream(h.wsUrl, {
+                WebSocket: TracedWebSocket as unknown as WebSocketConstructor,
+            });
+            await createAcpClient().connectWith(wsStream, async (conn) => {
+                await conn.request(methods.agent.session.resume, {
+                    sessionId: "1#session1",
+                    cwd: "/workspace/alpha",
+                });
+                await conn.request(methods.agent.session.prompt, {
+                    sessionId: "1#session1",
+                    prompt: [{ type: "text", text: "ws-upgrade-default" }],
+                });
+
+                const metaTp = "00-33333333333333333333333333333333-4444444444444444-01";
+                await conn.request(methods.agent.session.prompt, {
+                    sessionId: "1#session1",
+                    prompt: [{ type: "text", text: "ws-meta-override" }],
+                    _meta: { traceparent: metaTp, tracestate: "meta=top" },
+                });
+
+                const plurnkMetaTp = "00-55555555555555555555555555555555-6666666666666666-00";
+                await conn.request(methods.agent.session.prompt, {
+                    sessionId: "1#session1",
+                    prompt: [{ type: "text", text: "ws-plurnk-meta-override" }],
+                    _meta: { plurnk: { traceparent: plurnkMetaTp } },
+                });
+            });
+            assert.deepEqual(h.port.runLoopCalls[1]?.traceContext, {
+                traceparent: wsTp,
+                tracestate: "ws=upgrade",
+            });
+            assert.deepEqual(h.port.runLoopCalls[2]?.traceContext, {
+                traceparent: "00-33333333333333333333333333333333-4444444444444444-01",
+                tracestate: "meta=top",
+            });
+            assert.deepEqual(h.port.runLoopCalls[3]?.traceContext, {
+                traceparent: "00-55555555555555555555555555555555-6666666666666666-00",
+            });
+
+            const plainStream = createWebSocketStream(h.wsUrl, { WebSocket: WsConstructor });
+            await createAcpClient().connectWith(plainStream, async (conn) => {
+                await conn.request(methods.agent.session.resume, {
+                    sessionId: "1#session1",
+                    cwd: "/workspace/alpha",
+                });
+                await conn.request(methods.agent.session.prompt, {
+                    sessionId: "1#session1",
+                    prompt: [{ type: "text", text: "malformed-traceparent" }],
+                    _meta: { traceparent: "00-00000000000000000000000000000000-0000000000000000-01" },
+                });
+            });
+            assert.equal(h.port.runLoopCalls[4]?.prompt, "malformed-traceparent");
+            assert.equal(h.port.runLoopCalls[4]?.traceContext, undefined);
         } finally {
             await h.close();
         }

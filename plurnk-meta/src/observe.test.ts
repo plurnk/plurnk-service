@@ -1,7 +1,23 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { context, SpanStatusCode, type Span, type SpanOptions, type Tracer } from "@opentelemetry/api";
-import { observed, observedSync } from "./observe.ts";
+import {
+    context,
+    defaultTextMapGetter,
+    defaultTextMapSetter,
+    SpanStatusCode,
+    trace,
+    type Span,
+    type SpanOptions,
+    type Tracer,
+} from "@opentelemetry/api";
+import {
+    W3cTraceContextPropagator,
+    activeTraceContext,
+    observed,
+    observedSync,
+    spanContextFromCarrier,
+    withRemoteTraceParent,
+} from "./observe.ts";
 
 type Recorded = { name: string; attributes: Record<string, unknown>; status?: number; ended: boolean };
 
@@ -48,4 +64,48 @@ test("{§observed-span}: the synchronous twin behaves the same and leaves the ac
     assert.throws(() => observedSync(tracer, "sync-fail", {}, () => { throw new TypeError("no"); }), TypeError);
     assert.equal(spans[1]?.attributes["error.type"], "TypeError");
     assert.equal(context.active(), before);
+});
+
+test("{§observed-span}: W3cTraceContextPropagator extracts and injects valid Level 1 traceparent and tracestate", () => {
+    const propagator = new W3cTraceContextPropagator();
+    assert.deepEqual(propagator.fields(), ["traceparent", "tracestate"]);
+
+    const extracted = propagator.extract(
+        context.active(),
+        {
+            traceparent: "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+            tracestate: "rojo=00f067aa0ba902b7,congo=t61rcWkgMzE",
+        },
+        defaultTextMapGetter,
+    );
+    const active = activeTraceContext(extracted);
+    assert.deepEqual(active, {
+        traceparent: "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+        tracestate: "rojo=00f067aa0ba902b7,congo=t61rcWkgMzE",
+    });
+
+    const out: Record<string, string> = {};
+    propagator.inject(extracted, out, defaultTextMapSetter);
+    assert.deepEqual(out, active);
+
+    const parsedSc = spanContextFromCarrier(active);
+    assert.equal(parsedSc?.traceState?.get("rojo"), "00f067aa0ba902b7");
+    const updatedState = parsedSc?.traceState?.set("plurnk", "1").unset("congo");
+    assert.equal(updatedState?.serialize(), "plurnk=1,rojo=00f067aa0ba902b7");
+
+    assert.equal(spanContextFromCarrier({ traceparent: "00-00000000000000000000000000000000-00f067aa0ba902b7-01" }), null);
+    assert.equal(activeTraceContext(trace.deleteSpan(context.active())), undefined);
+});
+
+test("{§observed-span}: withRemoteTraceParent preserves W3C trace context across async boundaries without an OTel SDK", async () => {
+    const carrier = {
+        traceparent: "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+        tracestate: "vendor=passthrough",
+    };
+    const observedAfterAwait = await withRemoteTraceParent(carrier, async () => {
+        await Promise.resolve();
+        return activeTraceContext();
+    });
+    assert.deepEqual(observedAfterAwait, carrier);
+    assert.equal(activeTraceContext(), undefined);
 });
