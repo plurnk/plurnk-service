@@ -1,6 +1,8 @@
 import test, { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { projectJsonToXml } from "./projectJsonToXml.ts";
+import { projectJsonToDom, projectTreeSitterToDom } from "./projectJsonToDom.ts";
+import { queryXpathDocument, queryXpathJson } from "./query-structural.ts";
 import { queryXpathString } from "./query.ts";
 import { DOMParser, type Node as XmlNode } from "@xmldom/xmldom";
 import type { TextRegion } from "@plurnk/plurnk-contracts";
@@ -406,6 +408,120 @@ describe("{§mimetype-query} — projectJsonToXml lineFor + xpath honesty", () =
         const match = queryXpathString(xml, "//host", "x")[0];
         assert.equal(match.regions, undefined);
         assert.equal(match.matching, "//host");
+    });
+
+    it("{§mimetype-channel-architecture} {§mimetype-query} projectJsonToDom and projectTreeSitterToDom match projectJsonToXml XPath semantics, regions, and lazy XML serialization", () => {
+        const fixture = {
+            type: "module",
+            line: 1,
+            endLine: 4,
+            children: [
+                {
+                    type: "call",
+                    line: 2,
+                    column: 5,
+                    endLine: 2,
+                    endColumn: 20,
+                    attrs: { id: "c1", kind: "call&check" },
+                    children: [
+                        { type: "identifier", line: 2, column: 5, endLine: 2, endColumn: 15, text: "partitions" },
+                        { type: "arg", line: 2, column: 16, endLine: 2, endColumn: 19, text: "a<b" },
+                    ],
+                },
+                {
+                    type: "plain",
+                    attrs: { role: "note" },
+                    text: "tail",
+                },
+            ],
+        };
+        const readable = ["def f():", "    partitions(a<b)", "    pass", "# end"].join("\n");
+        const xml = projectJsonToXml(fixture);
+
+        for (const expr of [
+            "//*[contains(text(),'partitions')]",
+            "//call[@id='c1']",
+            "//*[@pk:line='2' and @kind='call&check']",
+            "//call/arg/text()",
+            "//call/@kind",
+            "//plain",
+            "id('c1')/identifier",
+            "count(//call/*)",
+            "//call/following-sibling::plain",
+            "//plain/preceding-sibling::call",
+        ]) {
+            const fromXml = queryXpathString(xml, expr, "text/x-python", readable);
+            const fromDom = queryXpathJson(fixture, expr, { readableText: readable });
+            assert.deepEqual(fromDom, fromXml, `parity mismatch for XPath expression ${expr}`);
+        }
+
+        const valueFixture = { "Given a/b~c": [null, "ok", { nested: 7 }] };
+        const valueRegions: Record<string, readonly TextRegion[]> = {
+            "/Given a~1b~0c/2/nested": [{ startLine: 3, startColumn: 1, endLine: 3, endColumn: 5 }],
+        };
+        const valueLineFor = (ptr: string) => valueRegions[ptr];
+        const valueXml = projectJsonToXml(valueFixture, "root", valueLineFor, "value");
+        for (const expr of ["//nested", "//Given_a_b_c/item[1]", "//Given_a_b_c/item[2]/text()"]) {
+            assert.deepEqual(
+                queryXpathJson(valueFixture, expr, {
+                    rootName: "root",
+                    lineFor: valueLineFor,
+                    kind: "value",
+                    readableText: readable,
+                }),
+                queryXpathString(valueXml, expr, "application/json", readable),
+                `value-mode parity mismatch for ${expr}`,
+            );
+        }
+
+        // Synthetic deep TreeSitterNode tree exercises iterative projectTreeSitterToDom without call-stack recursion
+        type SynthNode = {
+            type: string;
+            text: string;
+            startIndex: number;
+            endIndex: number;
+            startPosition: { row: number; column: number };
+            endPosition: { row: number; column: number };
+            childCount: number;
+            namedChildCount: number;
+            nextNamedSibling: SynthNode | null;
+            children: SynthNode[];
+            child(i: number): SynthNode | null;
+            namedChild(i: number): SynthNode | null;
+            childForFieldName(): null;
+            descendantsOfType(): SynthNode[];
+        };
+        const makeSynth = (type: string, text: string, children: SynthNode[] = []): SynthNode => ({
+            type,
+            text,
+            startIndex: 0,
+            endIndex: 10,
+            startPosition: { row: 0, column: 0 },
+            endPosition: { row: 0, column: 10 },
+            childCount: children.length,
+            namedChildCount: children.length,
+            nextNamedSibling: null,
+            children,
+            child(i) { return children[i] ?? null; },
+            namedChild(i) { return children[i] ?? null; },
+            childForFieldName() { return null; },
+            descendantsOfType() { return []; },
+        });
+        let cur = makeSynth("identifier", "partitions(6)");
+        for (let depth = 0; depth < 2500; depth += 1) {
+            cur = makeSynth("expr", "", [cur]);
+        }
+        const tsDoc = projectTreeSitterToDom(cur, "partitions");
+        const hits = queryXpathDocument(tsDoc, "//*[contains(text(),'partitions(')]", "partitions");
+        assert.equal(hits.length, 1);
+        assert.deepEqual(hits[0]?.regions, [{ startLine: 1, startColumn: 1, endLine: 1, endColumn: 11 }]);
+        assert.equal(
+            Object.getOwnPropertyDescriptor(hits[0], "matched")?.get !== undefined,
+            true,
+            "element matched XML is lazy until read",
+        );
+        assert.match(String(hits[0]?.matched), /^<identifier\b.*>partitions\(6\)<\/identifier>$/u);
+        assert.equal(projectJsonToDom(fixture).toString(), xml);
     });
 });
 }
