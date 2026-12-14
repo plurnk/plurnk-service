@@ -276,7 +276,7 @@ export const buildSendToolSchema = (options: {
         attachments: {
             type: "array",
             description:
-                "Optional attachments: skill:// URIs, workspace:/// URIs, tracked workspace-relative paths, or inline { name, mimeType?, text | blob } items.",
+                "Optional attachments: remote skill:// URIs, remote workspace:/// URIs or tracked remote workspace-relative paths, or inline { name, mimeType?, text | blob } items.",
             items: {
                 anyOf: [
                     { type: "string", minLength: 1 },
@@ -371,8 +371,8 @@ export class CatalogToolCache {
                 ? fromJsonSchema(personaOutputSchema as JsonSchemaType, plurnkToolOutputSchemaValidator)
                 : undefined;
         const description = target.isPinnedSession
-            ? "Send a message to this Plurnk agent session and return its reply."
-            : "Send a message to a Plurnk agent session in this workspace and return its reply. Omit 'session' to allocate an isolated session, or pass the returned session name on follow-up calls to continue it.";
+            ? "Send a message to the remote Plurnk agent session and return its reply."
+            : "Send a message to a Plurnk agent session in the remote workspace and return its reply. Omit 'session' to allocate an isolated session, or pass the returned session name on follow-up calls to continue it.";
 
         if (registry !== undefined) {
             for (const [name, handle] of [...registry.entries()]) {

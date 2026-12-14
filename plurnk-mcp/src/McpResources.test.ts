@@ -696,12 +696,29 @@ test("{§mcp-skills} SEP-2640 skills are exposed under <server>:///skills and ve
     try {
         const { ctx, entries } = context();
         assert.equal((await resources.prepareRepresentation(preparationRequest("/"), ctx)).status, 200);
-        const rootCatalog = JSON.parse(entries.get("/")?.channels.body?.content ?? "{}") as { skills?: unknown[] };
+        const rootCatalog = JSON.parse(entries.get("/")?.channels.body?.content ?? "{}") as {
+            skills?: Array<Record<string, unknown>>;
+        };
         assert.equal(Array.isArray(rootCatalog.skills), true);
         assert.equal(rootCatalog.skills?.length, 1);
+        assert.equal("resources" in (rootCatalog.skills?.[0] ?? {}), false, "top-level catalog omits nested file digest arrays");
+        assert.equal(rootCatalog.skills?.[0]?.resourceCount, 2);
+        assert.equal(rootCatalog.skills?.[0]?.manifestAddress, "echo://owner/skills/sql-helper");
+        assert.equal(rootCatalog.skills?.[0]?.address, "echo://owner/skills/sql-helper/SKILL.md");
 
         assert.equal((await resources.prepareRepresentation(preparationRequest("/skills"), ctx)).status, 200);
+        const skillsIndex = JSON.parse(entries.get("/skills")?.channels.body?.content ?? "{}") as {
+            skills: Array<Record<string, unknown>>;
+        };
+        assert.equal("resources" in (skillsIndex.skills[0] ?? {}), false, "/skills index omits nested file digest arrays");
+        assert.equal(skillsIndex.skills[0]?.resourceCount, 2);
+
         assert.equal((await resources.prepareRepresentation(preparationRequest("/skills/sql-helper"), ctx)).status, 200);
+        const skillDetail = JSON.parse(entries.get("/skills/sql-helper")?.channels.body?.content ?? "{}") as {
+            resources?: unknown[];
+        };
+        assert.equal(Array.isArray(skillDetail.resources), true, "/skills/<name> retains full per-file resource manifest");
+        assert.equal(skillDetail.resources?.length, 2);
 
         const skillMdRes = await resources.prepareRepresentation(preparationRequest("/skills/sql-helper/SKILL.md"), ctx);
         assert.equal(skillMdRes.status, 200);
