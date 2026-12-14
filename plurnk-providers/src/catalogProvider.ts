@@ -426,6 +426,7 @@ export const providerFromModelAdapter = ({
         ...(promptCacheBreakpoints === undefined ? {} : { promptCacheStyle: promptCacheBreakpoints }),
         serviceTier: env.PLURNK_PROVIDERS_SERVICE_TIER,
         ...(requestControls === undefined ? {} : { requestControls }),
+        ...(info?.structuredOutput === undefined ? {} : { structuredOutput: info.structuredOutput }),
         estimateCost,
         source: providerSource(name),
         ...dataCaptureFromEnv(env, name),

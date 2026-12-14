@@ -712,17 +712,19 @@ const createHarness = async (t: TestContext, options: FakeHarnessOptions = {}) =
         createSession: async (req: {
             workspaceId: number;
             name?: string;
+            persona?: string | null;
             capabilityScope?: readonly string[] | null;
         }) => {
             const id = nextSessionId++;
             const name = req.name ?? randomBytes(4).toString("hex");
+            const defaultPersona = workspaces.get(req.workspaceId)?.defaultPersona ?? null;
             sessions.set(id, {
                 workspaceId: req.workspaceId,
                 id,
                 name,
                 origin: "model",
                 title: null,
-                persona: null,
+                persona: req.persona === undefined ? defaultPersona : req.persona,
                 capabilityScope: req.capabilityScope ?? null,
             });
             return { sessionId: id, sessionName: name };
@@ -814,6 +816,13 @@ const createHarness = async (t: TestContext, options: FakeHarnessOptions = {}) =
                 })),
             });
 
+            const personaDefaultSchema =
+                req.reply !== false && req.outputSchema === undefined && sess.persona !== null
+                    ? (options.personasByWorkspace?.[req.workspaceId] ?? []).find((p) => p.name === sess.persona)
+                          ?.outputSchema
+                    : undefined;
+            const effectiveOutputSchema = req.outputSchema ?? personaDefaultSchema;
+
             if (req.reply !== false) {
                 const queueItem = {
                     workspaceId: req.workspaceId,
@@ -824,7 +833,7 @@ const createHarness = async (t: TestContext, options: FakeHarnessOptions = {}) =
                     loopId: loop.id,
                     lifecycle: "running" as const,
                     ...(req.actor !== undefined ? { actor: req.actor } : {}),
-                    ...(req.outputSchema !== undefined ? { outputSchema: req.outputSchema } : {}),
+                    ...(effectiveOutputSchema !== undefined ? { outputSchema: effectiveOutputSchema } : {}),
                 };
                 openMessages.push(queueItem);
                 if (action === "injected_next_turn") {
@@ -2607,4 +2616,146 @@ test("{§mcp-http-server}: /mcp send extracts W3C traceparent and tracestate acr
         traceparent: metaTp,
         tracestate: "vendor=mcp-meta",
     });
+});
+
+test("{§mcp-http-server} tools/list advertises object-rooted persona outputSchema on pinned and default-persona unpinned routes and withholds wait-202 completion while an outputSchema obligation is open", async (t) => {
+    const reviewerSchema = {
+        type: "object",
+        additionalProperties: false,
+        required: ["verdict", "issues"],
+        properties: {
+            verdict: { type: "string", enum: ["ship", "hold"] },
+            issues: { type: "integer" },
+        },
+    };
+    const arraySchema = {
+        type: "array",
+        items: { type: "string" },
+    };
+
+    const h = await createHarness(t, {
+        initialWorkspaces: [
+            { id: 1, name: "default", archived: false, defaultPersona: "reviewer" },
+            { id: 2, name: "array-ws", archived: false, defaultPersona: "tagger" },
+        ],
+        initialSessions: [
+            { workspaceId: 1, id: 1, name: "_plurnk", origin: "_plurnk" },
+            { workspaceId: 1, id: 2, name: "auditor", origin: "model", persona: "reviewer" },
+            { workspaceId: 1, id: 3, name: "neutral", origin: "model", persona: null },
+            { workspaceId: 2, id: 4, name: "_plurnk", origin: "_plurnk" },
+            { workspaceId: 2, id: 5, name: "tagger-sess", origin: "model", persona: "tagger" },
+        ],
+        personasByWorkspace: {
+            1: [
+                {
+                    name: "reviewer",
+                    description: "Structured code reviewer",
+                    body: "Return verdict JSON.",
+                    source: "/personas/reviewer.md",
+                    outputSchema: reviewerSchema,
+                },
+            ],
+            2: [
+                {
+                    name: "tagger",
+                    description: "Array tagger",
+                    body: "Return string array.",
+                    source: "/personas/tagger.md",
+                    outputSchema: arraySchema,
+                },
+            ],
+        },
+        onRunLoop: (req, helpers) => {
+            queueMicrotask(() => {
+                if (req.prompt === "primitive-null") {
+                    helpers.completeDone({
+                        workspaceId: req.workspaceId,
+                        sessionId: req.sessionId,
+                        loopId: req.loopId,
+                        keyPath: req.keyPath,
+                        text: "null",
+                        data: null,
+                    });
+                    return;
+                }
+                if (req.prompt === "park-then-settle") {
+                    helpers.parkIdleWithWait({
+                        workspaceId: req.workspaceId,
+                        sessionId: req.sessionId,
+                        loopId: req.loopId,
+                        aside: "Waiting on child completion before done #json",
+                    });
+                    setTimeout(() => {
+                        helpers.completeDone({
+                            workspaceId: req.workspaceId,
+                            sessionId: req.sessionId,
+                            loopId: req.loopId,
+                            keyPath: req.keyPath,
+                            text: '{\n  "verdict": "ship",\n  "issues": 0\n}',
+                            data: { verdict: "ship", issues: 0 },
+                        });
+                    }, 30);
+                    return;
+                }
+                helpers.completeDone({
+                    workspaceId: req.workspaceId,
+                    sessionId: req.sessionId,
+                    loopId: req.loopId,
+                    keyPath: req.keyPath,
+                    text: '{\n  "verdict": "ship",\n  "issues": 0\n}',
+                    data: { verdict: "ship", issues: 0 },
+                });
+            });
+        },
+    });
+
+    // 1. Pinned session bound to object-rooted persona advertises send.outputSchema
+    const pinnedClient = new Client({ name: "pinned-typed", version: "1.0.0" });
+    await pinnedClient.connect(new StreamableHTTPClientTransport(new URL(`${h.baseUrl}/mcp/default/auditor`)));
+    t.after(() => pinnedClient.close());
+    const pinnedTools = await pinnedClient.listTools();
+    assert.deepEqual(pinnedTools.tools[0]?.outputSchema, reviewerSchema);
+
+    // 2. Unpinned workspace with object-rooted PLURNK_PERSONA advertises send.outputSchema
+    const unpinnedClient = new Client({ name: "unpinned-typed", version: "1.0.0" });
+    await unpinnedClient.connect(new StreamableHTTPClientTransport(new URL(`${h.baseUrl}/mcp/default`)));
+    t.after(() => unpinnedClient.close());
+    const unpinnedTools = await unpinnedClient.listTools();
+    assert.deepEqual(unpinnedTools.tools[0]?.outputSchema, reviewerSchema);
+
+    // 3. Existing pinned session with explicit persona: null does NOT inherit workspace PLURNK_PERSONA outputSchema
+    const neutralClient = new Client({ name: "neutral-pinned", version: "1.0.0" });
+    await neutralClient.connect(new StreamableHTTPClientTransport(new URL(`${h.baseUrl}/mcp/default/neutral`)));
+    t.after(() => neutralClient.close());
+    const neutralTools = await neutralClient.listTools();
+    assert.equal(neutralTools.tools[0]?.outputSchema, undefined);
+
+    // 4. Non-object persona outputSchema (e.g. array) is omitted from MCP Tool.outputSchema
+    const arrayClient = new Client({ name: "array-pinned", version: "1.0.0" });
+    await arrayClient.connect(new StreamableHTTPClientTransport(new URL(`${h.baseUrl}/mcp/array-ws/tagger-sess`)));
+    t.after(() => arrayClient.close());
+    const arrayTools = await arrayClient.listTools();
+    assert.equal(arrayTools.tools[0]?.outputSchema, undefined);
+
+    // 5. Idle 202 wait while an outputSchema obligation is open does NOT synthesize untyped metaPayload completion;
+    //    waits until done #json settles with matching structuredContent
+    const waitedRes = await pinnedClient.callTool({
+        name: "send",
+        arguments: { text: "park-then-settle" },
+    });
+    assert.notEqual(waitedRes.isError, true);
+    assert.deepEqual(waitedRes.structuredContent, { verdict: "ship", issues: 0 });
+    assert.deepEqual((waitedRes._meta as { data?: unknown } | undefined)?.data, { verdict: "ship", issues: 0 });
+
+    // 6. Primitive/null JSON schema results wrap in { value: parsed } so structuredContent is always an object
+    const nullRes = await neutralClient.callTool({
+        name: "send",
+        arguments: {
+            text: "primitive-null",
+            outputSchema: { type: "null" },
+        },
+    });
+    assert.notEqual(nullRes.isError, true);
+    assert.deepEqual(nullRes.structuredContent, { value: null });
+    assert.equal((nullRes._meta as { data?: unknown } | undefined)?.data, null);
 });

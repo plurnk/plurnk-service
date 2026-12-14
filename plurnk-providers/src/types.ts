@@ -448,6 +448,8 @@ export interface Provider {
     // = no claim. Introspectable so a consumer can refuse AT BOOT a local alias
     // with no declared envelope, instead of dying mid-turn in partition math.
     readonly requiresOutputBudget?: boolean;
+    // Optional cataloged structured-output support (`false` when the catalog explicitly disables native schema decoding).
+    readonly structuredOutput?: boolean;
     // Optional endpoint lane gate identity and pre-packet lane acquisition ({§provider-inference-admission}).
     readonly laneGate?: unknown;
     // Opt-in outbound call-attribution fields enabled on this provider instance ({§provider-request-authority}).

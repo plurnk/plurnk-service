@@ -1218,4 +1218,5 @@ export interface ApplicationPersonaProjection {
     readonly source: string;
     readonly model?: string;
     readonly effort?: Effort;
+    readonly outputSchema?: JsonSchema;
 }

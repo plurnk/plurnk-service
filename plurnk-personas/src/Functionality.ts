@@ -55,6 +55,7 @@ import {
     personasEnvironment,
     refusePersona,
     servicePersonas,
+    validatePersonaOutputSchema,
     type PersonaDefinition,
     type PersonaSourceDefinition,
 } from "./PersonaDefinition.ts";
@@ -335,6 +336,78 @@ export default class PersonasFunctionality implements FunctionalityAdapter<never
         return this.#env ?? process.env;
     }
 
+    async #readOptionalDirectoryOutputSchema(
+        canonicalDir: string,
+        options: {
+            readonly alias?: string;
+            readonly source?: string;
+            readonly canonicalProjectRoot?: string | null;
+            readonly enforceProjectRoot?: string | null;
+        } = {},
+    ): Promise<{ readonly raw: string | null; readonly schema?: JsonSchema }> {
+        const schemaCandidate = join(canonicalDir, "output.schema.json");
+        if (!(await isFile(schemaCandidate))) {
+            return { raw: null };
+        }
+        const canonicalSchemaFile = await realpath(schemaCandidate);
+        if (
+            options.canonicalProjectRoot !== undefined
+            && options.canonicalProjectRoot !== null
+            && !isInsidePath(options.canonicalProjectRoot, canonicalSchemaFile)
+        ) {
+            throw refusePersona(
+                "persona-source-forbidden",
+                403,
+                "Local persona source is outside the workspace project root.",
+                {
+                    ...(options.alias === undefined ? {} : { alias: options.alias }),
+                    ...(options.source === undefined ? {} : { source: options.source }),
+                },
+            );
+        }
+        if (
+            options.enforceProjectRoot !== undefined
+            && options.enforceProjectRoot !== null
+            && !(await isWithinDirectory(options.enforceProjectRoot, canonicalSchemaFile))
+        ) {
+            throw refusePersona(
+                "persona-source-forbidden",
+                403,
+                "Local persona source is outside the workspace project root.",
+                {
+                    ...(options.alias === undefined ? {} : { alias: options.alias }),
+                    ...(options.source === undefined ? {} : { source: options.source }),
+                },
+            );
+        }
+        assertContainedPath(canonicalDir, canonicalSchemaFile, "output.schema.json", "Persona");
+        const raw = await readFile(canonicalSchemaFile, "utf8");
+        let parsedJson: unknown;
+        try {
+            parsedJson = JSON.parse(raw);
+        } catch (cause) {
+            throw refusePersona(
+                "persona-invalid",
+                400,
+                `${schemaCandidate}: Persona${options.alias === undefined ? "" : ` '${options.alias}'`} output.schema.json is not valid JSON: ${cause instanceof Error ? cause.message : String(cause)}`,
+                {
+                    ...(options.alias === undefined ? {} : { alias: options.alias }),
+                    ...(options.source === undefined ? {} : { source: options.source }),
+                },
+                cause,
+            );
+        }
+        const schema = validatePersonaOutputSchema(
+            parsedJson,
+            `${schemaCandidate}: Persona${options.alias === undefined ? "" : ` '${options.alias}'`}`,
+            {
+                ...(options.alias === undefined ? {} : { alias: options.alias }),
+                ...(options.source === undefined ? {} : { source: options.source }),
+            },
+        );
+        return { raw, schema };
+    }
+
     async #scanRoots(workspaceId: number): Promise<ScanResult> {
         const result = await this.#scanRootsForPaths(await this.#seam.workspacePaths(workspaceId));
         this.#scanned.set(workspaceId, result);
@@ -387,15 +460,25 @@ export default class PersonasFunctionality implements FunctionalityAdapter<never
                     }
                     assertContainedPath(canonicalDir, canonicalFile, "PERSONA.md", "Persona");
                     const source = await readFile(canonicalFile, "utf8");
-                    signatureParts.push(`dir:${name}:${canonicalDir}:${source}`);
                     const parsed = parsePersonaDocument(candidateFile, name, source);
+                    const dirSchema = parsed.projection.outputSchema === undefined
+                        ? await this.#readOptionalDirectoryOutputSchema(canonicalDir, {
+                            alias: name,
+                            ...(scope === "project" ? { canonicalProjectRoot } : {}),
+                        })
+                        : { raw: null };
+                    const projection: ApplicationPersonaProjection = dirSchema.schema === undefined
+                        ? parsed.projection
+                        : { ...parsed.projection, outputSchema: dirSchema.schema };
+                    signatureParts.push(`dir:${name}:${canonicalDir}:${source}\0${dirSchema.raw ?? ""}`);
                     discovered.set(name, {
-                        projection: parsed.projection,
+                        projection,
                         tree: new ContainedDirectoryTree(canonicalDir, parsed.document, "Persona"),
                         definition: {
                             source: canonicalDir,
-                            ...(parsed.projection.model === undefined ? {} : { model: parsed.projection.model }),
-                            ...(parsed.projection.effort === undefined ? {} : { effort: parsed.projection.effort }),
+                            ...(projection.model === undefined ? {} : { model: projection.model }),
+                            ...(projection.effort === undefined ? {} : { effort: projection.effort }),
+                            ...(projection.outputSchema === undefined ? {} : { outputSchema: projection.outputSchema }),
                         },
                         provenance: {
                             kind: "directory",
@@ -441,6 +524,7 @@ export default class PersonasFunctionality implements FunctionalityAdapter<never
                             source: canonicalFile,
                             ...(parsed.projection.model === undefined ? {} : { model: parsed.projection.model }),
                             ...(parsed.projection.effort === undefined ? {} : { effort: parsed.projection.effort }),
+                            ...(parsed.projection.outputSchema === undefined ? {} : { outputSchema: parsed.projection.outputSchema }),
                         },
                         provenance: {
                             kind: "file",
@@ -505,6 +589,7 @@ export default class PersonasFunctionality implements FunctionalityAdapter<never
             && preScanned.definition.source === resolvedPath
             && (definition.model === undefined || definition.model === preScanned.projection.model)
             && (definition.effort === undefined || definition.effort === preScanned.projection.effort)
+            && (definition.outputSchema === undefined || isDeepStrictEqual(definition.outputSchema, preScanned.projection.outputSchema))
         ) {
             return { projection: preScanned.projection, tree: preScanned.tree };
         }
@@ -562,10 +647,22 @@ export default class PersonasFunctionality implements FunctionalityAdapter<never
                 candidateFile,
                 alias,
                 injectPersonaNameIfMissing(alias, content),
-                { model: definition.model, effort: definition.effort },
+                { model: definition.model, effort: definition.effort, outputSchema: definition.outputSchema },
             );
+            const dirSchema = parsed.projection.outputSchema === undefined
+                ? await this.#readOptionalDirectoryOutputSchema(canonicalDir, {
+                    alias,
+                    source: rawSource,
+                    ...(enforceContainment && confinement === "confined" && paths.projectRoot !== null
+                        ? { enforceProjectRoot: paths.projectRoot }
+                        : {}),
+                })
+                : { raw: null };
+            const projection: ApplicationPersonaProjection = dirSchema.schema === undefined
+                ? parsed.projection
+                : { ...parsed.projection, outputSchema: dirSchema.schema };
             return {
-                projection: parsed.projection,
+                projection,
                 tree: new ContainedDirectoryTree(canonicalDir, parsed.document, "Persona"),
             };
         }
@@ -589,7 +686,7 @@ export default class PersonasFunctionality implements FunctionalityAdapter<never
                 resolvedPath,
                 alias,
                 injectPersonaNameIfMissing(alias, content),
-                { model: definition.model, effort: definition.effort },
+                { model: definition.model, effort: definition.effort, outputSchema: definition.outputSchema },
             );
             return {
                 projection: parsed.projection,
@@ -621,7 +718,7 @@ export default class PersonasFunctionality implements FunctionalityAdapter<never
                 const enforceContainment = !exemptAliases.has(alias);
                 try {
                     const loaded = await this.#loadDefinition(alias, definition, scanned.paths, scanned.discovered, enforceContainment);
-                    hash.update(loaded.projection.source);
+                    hash.update(JSON.stringify([loaded.projection.source, loaded.projection.outputSchema ?? null]));
                 } catch (cause) {
                     hash.update(cause instanceof Error ? cause.message : String(cause));
                 }
@@ -698,6 +795,7 @@ export default class PersonasFunctionality implements FunctionalityAdapter<never
                         injectPersonaNameIfMissing(inferredName, content),
                     );
                 } catch (cause) {
+                    if (cause instanceof PersonasActionError) throw cause;
                     throw refusePersona("persona-invalid", 422, cause instanceof Error ? cause.message : String(cause), {
                         source: rawSource,
                     }, cause);
@@ -709,6 +807,7 @@ export default class PersonasFunctionality implements FunctionalityAdapter<never
                         source: rawSource,
                         ...(parsed.projection.model === undefined ? {} : { model: parsed.projection.model }),
                         ...(parsed.projection.effort === undefined ? {} : { effort: parsed.projection.effort }),
+                        ...(parsed.projection.outputSchema === undefined ? {} : { outputSchema: parsed.projection.outputSchema }),
                     },
                     provenance: { kind: "file", source: rawSource, reference: resolvedPath },
                 });
@@ -727,7 +826,22 @@ export default class PersonasFunctionality implements FunctionalityAdapter<never
                     );
                 }
                 if (await isFile(directPersona)) {
-                    const content = await readFile(directPersona, "utf8");
+                    const canonicalDir = await realpath(resolvedPath);
+                    const canonicalFile = await realpath(directPersona);
+                    if (
+                        confinement === "confined"
+                        && projectRoot !== null
+                        && (!(await isWithinDirectory(projectRoot, canonicalDir)) || !(await isWithinDirectory(projectRoot, canonicalFile)))
+                    ) {
+                        throw refusePersona(
+                            "persona-source-forbidden",
+                            403,
+                            "Local persona source is outside the workspace project root.",
+                            { source: rawSource },
+                        );
+                    }
+                    assertContainedPath(canonicalDir, canonicalFile, "PERSONA.md", "Persona");
+                    const content = await readFile(canonicalFile, "utf8");
                     const inferredName = inferPersonaNameFromPath(directPersona, content);
                     let parsed;
                     try {
@@ -737,10 +851,19 @@ export default class PersonasFunctionality implements FunctionalityAdapter<never
                             injectPersonaNameIfMissing(inferredName, content),
                         );
                     } catch (cause) {
+                        if (cause instanceof PersonasActionError) throw cause;
                         throw refusePersona("persona-invalid", 422, cause instanceof Error ? cause.message : String(cause), {
                             source: rawSource,
                         }, cause);
                     }
+                    const dirSchema = parsed.projection.outputSchema === undefined
+                        ? await this.#readOptionalDirectoryOutputSchema(canonicalDir, {
+                            alias: parsed.projection.name,
+                            source: rawSource,
+                            ...(confinement === "confined" && projectRoot !== null ? { enforceProjectRoot: projectRoot } : {}),
+                        })
+                        : { raw: null };
+                    const outputSchema = parsed.projection.outputSchema ?? dirSchema.schema;
                     candidates.push({
                         alias: parsed.projection.name,
                         summary: parsed.projection.description,
@@ -748,6 +871,7 @@ export default class PersonasFunctionality implements FunctionalityAdapter<never
                             source: rawSource,
                             ...(parsed.projection.model === undefined ? {} : { model: parsed.projection.model }),
                             ...(parsed.projection.effort === undefined ? {} : { effort: parsed.projection.effort }),
+                            ...(outputSchema === undefined ? {} : { outputSchema }),
                         },
                         provenance: { kind: "directory", source: rawSource, reference: directPersona },
                     });
@@ -769,8 +893,25 @@ export default class PersonasFunctionality implements FunctionalityAdapter<never
                             }
                             if (!(await isFile(subFile))) continue;
                             try {
-                                const content = await readFile(subFile, "utf8");
+                                const canonicalSubDir = await realpath(subDir);
+                                const canonicalSubFile = await realpath(subFile);
+                                if (
+                                    confinement === "confined"
+                                    && projectRoot !== null
+                                    && (!(await isWithinDirectory(projectRoot, canonicalSubDir)) || !(await isWithinDirectory(projectRoot, canonicalSubFile)))
+                                ) {
+                                    continue;
+                                }
+                                assertContainedPath(canonicalSubDir, canonicalSubFile, "PERSONA.md", "Persona");
+                                const content = await readFile(canonicalSubFile, "utf8");
                                 const parsed = parsePersonaDocument(subFile, entry.name, content);
+                                const dirSchema = parsed.projection.outputSchema === undefined
+                                    ? await this.#readOptionalDirectoryOutputSchema(canonicalSubDir, {
+                                        alias: parsed.projection.name,
+                                        ...(confinement === "confined" && projectRoot !== null ? { enforceProjectRoot: projectRoot } : {}),
+                                    })
+                                    : { raw: null };
+                                const outputSchema = parsed.projection.outputSchema ?? dirSchema.schema;
                                 const subSource = join(rawSource, entry.name);
                                 candidates.push({
                                     alias: parsed.projection.name,
@@ -779,6 +920,7 @@ export default class PersonasFunctionality implements FunctionalityAdapter<never
                                         source: subSource,
                                         ...(parsed.projection.model === undefined ? {} : { model: parsed.projection.model }),
                                         ...(parsed.projection.effort === undefined ? {} : { effort: parsed.projection.effort }),
+                                        ...(outputSchema === undefined ? {} : { outputSchema }),
                                     },
                                     provenance: { kind: "directory", source: subSource, reference: subFile },
                                 });
@@ -806,6 +948,7 @@ export default class PersonasFunctionality implements FunctionalityAdapter<never
                                         source: subSource,
                                         ...(parsed.projection.model === undefined ? {} : { model: parsed.projection.model }),
                                         ...(parsed.projection.effort === undefined ? {} : { effort: parsed.projection.effort }),
+                                        ...(parsed.projection.outputSchema === undefined ? {} : { outputSchema: parsed.projection.outputSchema }),
                                     },
                                     provenance: { kind: "file", source: subSource, reference: subFile },
                                 });
@@ -879,6 +1022,9 @@ export default class PersonasFunctionality implements FunctionalityAdapter<never
         try {
             definition = parsePersonaDefinitionObject(rest);
         } catch (cause) {
+            if (cause instanceof PersonasActionError) {
+                throw refusePersona(cause.problem.type.split("/").at(-1) ?? "persona-invalid", cause.problem.status, cause.problem.detail, { alias }, cause);
+            }
             throw refusePersona(
                 "definition-invalid",
                 400,
@@ -948,6 +1094,7 @@ export default class PersonasFunctionality implements FunctionalityAdapter<never
                         body: loaded.projection.body,
                         ...(loaded.projection.model === undefined ? {} : { model: loaded.projection.model }),
                         ...(loaded.projection.effort === undefined ? {} : { effort: loaded.projection.effort }),
+                        ...(loaded.projection.outputSchema === undefined ? {} : { outputSchema: loaded.projection.outputSchema }),
                     },
                 });
             } catch (cause) {

@@ -29,7 +29,14 @@ import type { ProviderCost } from "@plurnk/plurnk-contracts";
 import { EFFORTS, MAX_TIMER_MS, MCP_WIRE_TOOL, Validator, isRecord, isSafeInteger } from "@plurnk/plurnk-contracts";
 import type { CacheWritePolicy, EffortSetting, ReasoningResponseStyle } from "./env.ts";
 import { UnsupportedEffortError } from "./types.ts";
-import { ProviderHttpError, ProviderRetryError, toProviderError, ProviderError, ProviderTimeoutError } from "./errors.ts";
+import {
+    ProviderHttpError,
+    ProviderRetryError,
+    isStructuredOutputRejection,
+    toProviderError,
+    ProviderError,
+    ProviderTimeoutError,
+} from "./errors.ts";
 import type { ProviderNotice } from "./notices.ts";
 import { assertPromptTokenMeasurement, estimatePromptTokens } from "./promptTokens.ts";
 import { emitWarningOnce } from "./warnings.ts";
@@ -145,6 +152,8 @@ export type ModelProviderConfig = {
     // to the wall) — surfaced as Provider.requiresOutputBudget so consumers can
     // boot-refuse an envelope-less local alias. Default unset (no claim).
     requiresOutputBudget?: boolean;
+    // Cataloged structured-output support (`false` when explicitly unsupported).
+    structuredOutput?: boolean;
     // {§provider-effort} Required intent, projected through the transport.
     // The independent budget is never an activation flag.
     effort: EffortSetting;
@@ -307,6 +316,7 @@ export default class ModelProvider implements Provider {
     #rawBody: boolean;
     #servedModel: string | undefined;
     #requiresOutputBudget: boolean | undefined;
+    #structuredOutput: boolean | undefined;
     readonly attributions?: (context: ExtensionAttributionContext) => ExtensionAttribution;
 
     // Optional capability ({§model-fact-resolution}): exact tokenization served by the backend's
@@ -426,6 +436,7 @@ export default class ModelProvider implements Provider {
         this.#rawBody = config.rawBody ?? false;
         this.#servedModel = config.servedModel;
         this.#requiresOutputBudget = config.requiresOutputBudget;
+        this.#structuredOutput = config.structuredOutput;
         for (const [name, value] of [
             ["contextWindow", this.#contextWindow],
             ["maxInputTokens", this.#maxInputTokens],
@@ -512,6 +523,12 @@ export default class ModelProvider implements Provider {
     get servedModel(): string | undefined { return this.#servedModel; }
     // Resolved "decodes unbounded without a cap" fact; undefined = no claim.
     get requiresOutputBudget(): boolean | undefined { return this.#requiresOutputBudget; }
+    get structuredOutput(): boolean | undefined { return this.#structuredOutput; }
+
+    #routeSelector(): string {
+        const providerId = this.#source.startsWith("provider:") ? this.#source.slice("provider:".length) : "";
+        return providerId.length > 0 && providerId !== "provider" ? `${providerId}/${this.#model}` : this.#model;
+    }
     get laneGate(): unknown { return this.#inferenceAdmission; }
     get attributionHeaders(): ReadonlySet<AttributionHeaderField> { return this.#attributionHeaders; }
 
@@ -688,6 +705,18 @@ export default class ModelProvider implements Provider {
             const checked = Validator.validateOutputSchemaDefinition(outputSchema);
             if (!checked.ok) {
                 throw new TypeError(`generate: invalid outputSchema: ${checked.detail}`);
+            }
+            if (this.#structuredOutput === false) {
+                const selector = this.#routeSelector();
+                throw new ProviderError(
+                    this.#source,
+                    "structured_output_unsupported",
+                    `Model '${selector}' declares structuredOutput: false in the model catalog and cannot execute bare with schema; work sessions validate outputSchema via done #json on any tool-calling model.`,
+                    {
+                        status: 422,
+                        extensions: { model: selector },
+                    },
+                );
             }
             validatedOutputSchema = checked.schema;
         }
@@ -1069,6 +1098,32 @@ export default class ModelProvider implements Provider {
                     accounting,
                     capacity,
                 });
+            }
+            if (
+                validatedOutputSchema !== undefined
+                && pe.kind === "request_rejected"
+                && isStructuredOutputRejection(err)
+            ) {
+                const selector = this.#routeSelector();
+                const upstreamStatus = retryLeaf instanceof ProviderHttpError ? retryLeaf.statusCode : undefined;
+                throw new ProviderError(
+                    this.#source,
+                    "structured_output_unsupported",
+                    `Model '${selector}' rejected bare structured output (${pe.message}); work sessions validate outputSchema via done #json on any tool-calling model.`,
+                    {
+                        status: 422,
+                        cause: err,
+                        accounting,
+                        capacity,
+                        extensions: {
+                            model: selector,
+                            ...(upstreamStatus !== undefined && upstreamStatus !== 422
+                                ? { providerStatus: upstreamStatus }
+                                : {}),
+                            ...(pe.problem.cause === undefined ? {} : { cause: pe.problem.cause }),
+                        },
+                    },
+                );
             }
             pe.prependAccounting(accounting);
             throw pe;

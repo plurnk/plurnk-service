@@ -984,3 +984,145 @@ test("{§provider-failure-normalization} {§provider-sdk-boundary} normalizeStop
     assert.equal(extracted.rawFinishReason, "tool_calls.STOP");
     assert.equal(extracted.toolCalls.length, 1);
 });
+
+test("{§provider-failure-normalization} {§provider-request-authority} bare with outputSchema fails fast on catalog structuredOutput: false and normalizes upstream 400/422 structured-output rejections to 422 providers/structured-output-unsupported", async () => {
+    const schema = {
+        type: "object",
+        additionalProperties: false,
+        required: ["ok"],
+        properties: { ok: { type: "boolean" } },
+    };
+
+    let fetchCalls = 0;
+    const preflightUnsupported = new ModelProvider({
+        model: "deepseek-reasoner",
+        url: "https://api.deepseek.test/v1/chat/completions",
+        source: "provider:deepseek",
+        structuredOutput: false,
+        contextWindow: 64_000,
+        outputBudget: 8_000,
+        outputFloor: 1_000,
+        reasoningBudget: null,
+        effort: { mode: "adaptive", budget: null },
+        temperature: null,
+        repeatPenalty: null,
+        retryAttempts: 0,
+        fetchTimeoutMs: 5_000,
+        operationTimeoutMs: 5_000,
+        fetch: async () => {
+            fetchCalls += 1;
+            return new Response("{}", { status: 200 });
+        },
+    });
+    assert.equal(preflightUnsupported.structuredOutput, false);
+
+    await assert.rejects(
+        () =>
+            preflightUnsupported.generate({
+                sessionId: "sess-1",
+                messages: [{ role: "user", content: "extract json" }],
+                callKind: "bare",
+                outputSchema: schema,
+            }),
+        (err: unknown) => {
+            assert.ok(err instanceof ProviderError);
+            assert.equal(err.kind, "structured_output_unsupported");
+            assert.equal(err.status, 422);
+            assert.equal(err.problem.type, "https://problems.plurnk.xyz/providers/structured-output-unsupported");
+            assert.equal(err.problem.retryable, false);
+            assert.equal(err.problem.model, "deepseek/deepseek-reasoner");
+            assert.match(err.problem.detail, /deepseek\/deepseek-reasoner/u);
+            assert.match(err.problem.detail, /work.*done #json/u);
+            return true;
+        },
+    );
+    assert.equal(fetchCalls, 0, "preflight structuredOutput: false must not execute an upstream HTTP request");
+
+    for (const [status, wireMessage] of [
+        [400, "Invalid parameter: 'response_format' of type 'json_schema' is not supported by this model."],
+        [422, "output_config.format: json_schema structured output is unsupported on this endpoint."],
+    ] as const) {
+        const upstreamRejected = new ModelProvider({
+            model: "claude-3-5-haiku-20241022",
+            url: "https://api.example.test/v1/chat/completions",
+            source: "provider:anthropic",
+            contextWindow: 64_000,
+            outputBudget: 8_000,
+            outputFloor: 1_000,
+            reasoningBudget: null,
+            effort: { mode: "adaptive", budget: null },
+            temperature: null,
+            repeatPenalty: null,
+            retryAttempts: 2,
+            fetchTimeoutMs: 5_000,
+            operationTimeoutMs: 5_000,
+            fetch: async () =>
+                new Response(JSON.stringify({ error: { message: wireMessage } }), {
+                    status,
+                    headers: { "content-type": "application/json" },
+                }),
+        });
+
+        await assert.rejects(
+            () =>
+                upstreamRejected.generate({
+                    sessionId: "sess-2",
+                    messages: [{ role: "user", content: "extract json" }],
+                    callKind: "bare",
+                    outputSchema: schema,
+                }),
+            (err: unknown) => {
+                assert.ok(err instanceof ProviderError);
+                assert.equal(err.kind, "structured_output_unsupported");
+                assert.equal(err.status, 422);
+                assert.equal(err.problem.type, "https://problems.plurnk.xyz/providers/structured-output-unsupported");
+                assert.equal(err.problem.retryable, false);
+                assert.equal(err.problem.model, "anthropic/claude-3-5-haiku-20241022");
+                if (status !== 422) {
+                    assert.equal(err.problem.providerStatus, status);
+                }
+                assert.match(err.problem.detail, /anthropic\/claude-3-5-haiku-20241022/u);
+                assert.match(err.problem.detail, /work.*done #json/u);
+                assert.equal(err.accounting.length, 1, "deterministic structured-output rejection must not retry");
+                return true;
+            },
+        );
+    }
+
+    // Unrelated 400 errors on schema-bearing bare calls remain request_rejected (400)
+    const unrelated400 = new ModelProvider({
+        model: "gpt-4o",
+        url: "https://api.example.test/v1/chat/completions",
+        source: "provider:openai",
+        contextWindow: 64_000,
+        outputBudget: 8_000,
+        outputFloor: 1_000,
+        reasoningBudget: null,
+        effort: { mode: "adaptive", budget: null },
+        temperature: null,
+        repeatPenalty: null,
+        retryAttempts: 0,
+        fetchTimeoutMs: 5_000,
+        operationTimeoutMs: 5_000,
+        fetch: async () =>
+            new Response(JSON.stringify({ error: { message: "Invalid temperature parameter." } }), {
+                status: 400,
+                headers: { "content-type": "application/json" },
+            }),
+    });
+    await assert.rejects(
+        () =>
+            unrelated400.generate({
+                sessionId: "sess-3",
+                messages: [{ role: "user", content: "extract json" }],
+                callKind: "bare",
+                outputSchema: schema,
+            }),
+        (err: unknown) => {
+            assert.ok(err instanceof ProviderError);
+            assert.equal(err.kind, "request_rejected");
+            assert.equal(err.status, 400);
+            return true;
+        },
+    );
+});

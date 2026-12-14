@@ -1,5 +1,6 @@
 import { Validator, type BareStatement, type JsonSchema } from "@plurnk/plurnk-contracts";
 import { type ExtensionAttributionContext } from "@plurnk/plurnk-meta";
+import { resolveModel } from "@plurnk/plurnk-models";
 import type { Db } from "./Db.ts";
 import { randomUUID } from "node:crypto";
 import Results, { type SchemeResult } from "./results.ts";
@@ -106,6 +107,37 @@ export default class BareBatchRunner {
                 continue;
             }
             const { statement, prompt, outputSchema } = input;
+            if (outputSchema !== undefined) {
+                const providerId = ProviderInstantiate.providerIdOf(provider);
+                const catalogStructuredOutput =
+                    provider.structuredOutput !== undefined
+                        ? provider.structuredOutput
+                        : providerId !== undefined
+                          ? resolveModel(providerId, provider.model)?.info.structuredOutput
+                          : undefined;
+                if (catalogStructuredOutput === false) {
+                    const selector =
+                        providerId !== undefined && providerId.length > 0
+                            ? `${providerId}/${provider.model}`
+                            : provider.model;
+                    prepared.push({
+                        statement,
+                        result: Results.failure(
+                            "providers",
+                            "structured-output-unsupported",
+                            422,
+                            `Model '${selector}' declares structuredOutput: false in the model catalog and cannot execute bare with schema; work sessions validate outputSchema via done #json on any tool-calling model.`,
+                            {},
+                            {
+                                operation: "bare",
+                                model: selector,
+                                retryable: false,
+                            },
+                        ),
+                    });
+                    continue;
+                }
+            }
             const refused = exhausted();
             if (refused !== null) {
                 prepared.push({ statement, result: refused });

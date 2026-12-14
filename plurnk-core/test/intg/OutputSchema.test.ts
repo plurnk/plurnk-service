@@ -14,6 +14,7 @@ import { Mimetypes } from "@plurnk/plurnk-mimetypes/runtime";
 import { isRecord, type JsonSchema } from "@plurnk/plurnk-contracts";
 import Engine from "../../src/core/Engine.ts";
 import LogEntryProjection from "../../src/core/LogEntryProjection.ts";
+import ProviderInstantiate from "../../src/core/ProviderInstantiate.ts";
 import SchemeRegistry from "../../src/core/SchemeRegistry.ts";
 import { insertLoop, insertSession, insertWorkspace, openMigrated } from "./_db.ts";
 import { mcpMockTurn, userText } from "./_mock.ts";
@@ -437,5 +438,210 @@ describe("OutputSchema (#1754)", () => {
 
         const t5 = await run();
         assert.equal(t5.status, 200);
+    });
+
+    test("{§persona-discovery} {§message-arrival} {§message-completion} active session persona outputSchema defaults onto obligating Open Messages unless overridden or reply: false", async () => {
+        const personaSchema: JsonSchema = {
+            type: "object",
+            additionalProperties: false,
+            required: ["verdict"],
+            properties: {
+                verdict: { type: "string", enum: ["ship", "hold"] },
+            },
+        };
+        const explicitOverrideSchema: JsonSchema = {
+            type: "object",
+            additionalProperties: false,
+            required: ["customScore"],
+            properties: {
+                customScore: { type: "integer" },
+            },
+        };
+
+        const provider = new Mock({
+            contextWindow: 100_000,
+            responses: [
+                // Loop 1 Turn 1 (persona default outputSchema): invalid plain text done -> 422 output-schema-invalid
+                mcpMockTurn('await plurnk.done({"text":"plain text should be refused by persona schema"});'),
+                // Loop 1 Turn 2: valid JSON matching persona outputSchema -> 200
+                mcpMockTurn('await plurnk.done({"data":{"verdict":"ship"}});'),
+                // Loop 2 Turn 1 (explicit per-message outputSchema overrides persona default):
+                mcpMockTurn('await plurnk.done({"data":{"customScore":10}});'),
+                // Loop 3 Turn 1 (parent delegates work to persona-bound child without explicit outputSchema):
+                mcpMockTurn([
+                    'await plurnk.work({"target":"session://reviewer-child","persona":"reviewer","text":"Review child patch."});',
+                    'await plurnk.wait({});',
+                ].join("\n\n")),
+                // Child Turn 1: settles matching persona outputSchema
+                mcpMockTurn('await plurnk.done({"data":{"verdict":"hold"}});'),
+                // Parent Turn 2: reads session://reviewer-child#json and concludes
+                mcpMockTurn([
+                    'await plurnk.read({"path":"session://reviewer-child#json","pattern":"$.verdict"});',
+                    'await plurnk.done({"text":"Child verdict observed."});',
+                ].join("\n\n")),
+                mcpMockTurn(""),
+            ],
+        });
+
+        await withDaemon(provider, async (_db, daemon, addr) => {
+            const ws = await connect(addr);
+            try {
+                const { workspaceId } = await daemon.createWorkspace({ name: "persona-schema-ws" });
+                await rpcCall(ws, 100, "workspace.attach", { workspaceId });
+                await daemon.invokeModuleAction(
+                    "workspace.personas.add",
+                    {
+                        alias: "reviewer",
+                        description: "Structured release reviewer",
+                        body: "Always reply with verdict JSON.",
+                        outputSchema: personaSchema,
+                    },
+                    { scope: "workspace", workspaceId },
+                );
+
+                const session = await daemon.createSession({
+                    workspaceId,
+                    name: "reviewer-main",
+                    persona: "reviewer",
+                });
+
+                // 1. Passive / non-obligating delivery (reply: false) does NOT attach persona outputSchema
+                const passive = await daemon.runLoop({
+                    workspaceId,
+                    sessionId: session.sessionId,
+                    prompt: "Passive context note.",
+                    reply: false,
+                    wake: false,
+                });
+                assert.equal(passive.status, 200);
+                assert.deepEqual(await daemon.readOpenMessages({ workspaceId, sessionId: session.sessionId }), []);
+
+                // 2. Obligating prompt without explicit outputSchema inherits persona.outputSchema
+                const run1 = await runLoopToTerminal(ws, 1, {
+                    workspaceId,
+                    sessionId: session.sessionId,
+                    prompt: "Review this change.",
+                });
+                assert.equal(run1.finalStatus, 200);
+                const msgs1 = await daemon.readMessages({ workspaceId, sessionId: session.sessionId, loopId: run1.loopId });
+                assert.deepEqual(msgs1.findLast((m) => m.direction === "outbound")?.data, { verdict: "ship" });
+
+                // 3. Explicit per-message outputSchema overrides persona.outputSchema
+                const run2 = await runLoopToTerminal(ws, 2, {
+                    workspaceId,
+                    sessionId: session.sessionId,
+                    prompt: "Score this change with custom schema.",
+                    outputSchema: explicitOverrideSchema,
+                });
+                assert.equal(run2.finalStatus, 200);
+                const msgs2 = await daemon.readMessages({ workspaceId, sessionId: session.sessionId, loopId: run2.loopId });
+                assert.deepEqual(msgs2.findLast((m) => m.direction === "outbound")?.data, { customScore: 10 });
+
+                // 4. Model-delegated work({ persona: "reviewer" }) also defaults child Open Message outputSchema
+                const coord = await daemon.createSession({ workspaceId, name: "coord" });
+                const run3 = await runLoopToTerminal(ws, 3, {
+                    workspaceId,
+                    sessionId: coord.sessionId,
+                    prompt: "Coordinate child review.",
+                });
+                assert.equal(run3.finalStatus, 200);
+                const childJson = await daemon.readEntry({
+                    workspaceId,
+                    sessionId: coord.sessionId,
+                    target: "session://reviewer-child",
+                    channel: "json",
+                });
+                assert.equal(childJson.status, 200);
+                assert.deepEqual(JSON.parse(childJson.entry?.channels.json?.content ?? "null"), { verdict: "hold" });
+            } finally {
+                ws.close();
+            }
+        });
+    });
+
+    test("{§op-methods-op-dispatch} {§provider-failure-normalization} bare({ text, schema }) fails fast with 422 providers/structured-output-unsupported and zero ModelCalls when catalog structuredOutput is false", async (t) => {
+        const db = await openMigrated();
+        t.after(() => db.close());
+        const workspaceId = await insertWorkspace(db, "bare-unsupported-ws");
+        const sessionId = await insertSession(db, workspaceId, null, "alice");
+        const loopId = await insertLoop(db, sessionId, 1, "Test bare unsupported structured output.");
+
+        const mimetypes = new Mimetypes({});
+        t.after(() => mimetypes.dispose());
+
+        const childCalls: unknown[] = [];
+        const unsupportedChild = new Mock({
+            contextWindow: 64_000,
+            responses: [],
+        });
+        Object.defineProperty(unsupportedChild, "model", { value: "gpt-5.2-pro" });
+        const origGen = unsupportedChild.generate.bind(unsupportedChild);
+        unsupportedChild.generate = async (args) => {
+            childCalls.push(args);
+            return origGen(args);
+        };
+        ProviderInstantiate.registerInstance(unsupportedChild, {
+            provider: "openai",
+            model: "gpt-5.2-pro",
+        });
+
+        const mainProvider = new Mock({
+            contextWindow: 100_000,
+            responses: [
+                mcpMockTurn(
+                    'await plurnk.bare({"text":"Extract JSON.","schema":{"type":"object","additionalProperties":false,"required":["ok"],"properties":{"ok":{"type":"boolean"}}}});',
+                ),
+                mcpMockTurn('await plurnk.done({"text":"handled 422"});'),
+            ],
+        });
+
+        const engine = new Engine({ db, schemes: new SchemeRegistry(), mimetypes });
+        const t1 = await engine.runTurn({
+            messages: [],
+            provider: mainProvider,
+            childProvider: unsupportedChild,
+            workspaceId,
+            sessionId,
+            loopId,
+        });
+        assert.equal(t1.status, 102);
+        assert.equal(t1.outcomes[0]?.status, 422);
+        assert.equal(childCalls.length, 0, "preflight catalog structuredOutput: false must open zero provider calls");
+
+        const rows = await db.test_log_entries_by_turn.all<{
+            op: string;
+            status_rx: number;
+            rx: string;
+            model_call_id: number | null;
+        }>({
+            turn_id: t1.turnId,
+        });
+        const bareRow = rows.find((r) => r.op === "bare");
+        assert.ok(bareRow);
+        assert.equal(bareRow.status_rx, 422);
+        assert.equal(bareRow.model_call_id, null, "preflight refusal must not open a ModelCall");
+        const problem = JSON.parse(bareRow.rx).problem as {
+            type: string;
+            status: number;
+            detail: string;
+            model?: string;
+            retryable?: boolean;
+        };
+        assert.equal(problem.type, "https://problems.plurnk.xyz/providers/structured-output-unsupported");
+        assert.equal(problem.status, 422);
+        assert.equal(problem.retryable, false);
+        assert.equal(problem.model, "openai/gpt-5.2-pro");
+        assert.match(problem.detail, /openai\/gpt-5.2-pro/u);
+        assert.match(problem.detail, /work.*done #json/u);
+
+        const t2 = await engine.runTurn({
+            messages: [],
+            provider: mainProvider,
+            childProvider: unsupportedChild,
+            workspaceId,
+            sessionId,
+            loopId,
+        });
+        assert.equal(t2.status, 200);
     });
 });

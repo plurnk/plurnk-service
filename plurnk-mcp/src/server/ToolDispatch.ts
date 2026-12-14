@@ -542,15 +542,27 @@ const buildCompletedCallResult = (args: {
     const isFailReply = replyRow?.op === "fail";
     const logCoordinate = logCoordinateOf(replyRow);
 
-    const hasStructuredData = latestReply !== undefined && latestReply.data !== undefined;
+    const replyRx = isRecord(replyRow?.rx) ? replyRow.rx : undefined;
+    const replyTx = isRecord(replyRow?.tx) ? replyRow.tx : undefined;
+    const hasReplyData = latestReply !== undefined && Object.hasOwn(latestReply, "data") && latestReply.data !== undefined;
+    const hasRowRxData = !hasReplyData && replyRx !== undefined && Object.hasOwn(replyRx, "data") && replyRx.data !== undefined;
+    const hasRowTxData = !hasReplyData && !hasRowRxData && replyTx !== undefined && Object.hasOwn(replyTx, "data") && replyTx.data !== undefined;
+    const hasStructuredData = hasReplyData || hasRowRxData || hasRowTxData;
+    const settledData = hasReplyData
+        ? latestReply.data
+        : hasRowRxData
+          ? replyRx.data
+          : hasRowTxData
+            ? replyTx.data
+            : undefined;
     const metaPayload: Record<string, unknown> = {
         session: sessionName,
         loop: loopId,
         ...(logCoordinate !== null ? { logCoordinate } : {}),
-        ...(hasStructuredData ? { data: latestReply.data } : {}),
+        ...(hasStructuredData ? { data: settledData } : {}),
     };
     const structuredContent: Record<string, unknown> = hasStructuredData
-        ? (isRecord(latestReply.data) ? { ...latestReply.data } : { value: latestReply.data })
+        ? (isRecord(settledData) ? { ...settledData } : { value: settledData })
         : metaPayload;
 
     const content: CallToolResult["content"] = [];
@@ -641,6 +653,17 @@ export const evaluateDelegationSnapshot = async (
 
     const isUnpublished = inboxMessages.some(matchesQueueItem);
     const isStillOpen = openMessages.some(matchesQueueItem);
+    const hasOpenOutputSchemaObligation =
+        openMessages.some(
+            (item) =>
+                (matchesQueueItem(item) || item.loopId === loop.id || item.loopId === initialLoopId) &&
+                item.outputSchema !== undefined,
+        ) ||
+        inboxMessages.some(
+            (item) =>
+                (matchesQueueItem(item) || item.loopId === loop.id || item.loopId === initialLoopId) &&
+                item.outputSchema !== undefined,
+        );
     const hasOtherPeerMessage =
         inboxMessages.some((item) => item.loopId === loop.id && !matchesQueueItem(item)) ||
         openMessages.some((item) => item.loopId === loop.id && !matchesQueueItem(item));
@@ -739,7 +762,9 @@ export const evaluateDelegationSnapshot = async (
     }
 
     // Check if the loop has parked completely idle (`status === 202`) waiting for external follow-up input.
-    if (loop.status === 202 && !isUnpublished && loop.waitUntil === null) {
+    // While an unanswered Open Message carries an `outputSchema` obligation, an idle `202` `wait` row must
+    // never synthesize `completed` with untyped `metaPayload` in `structuredContent`.
+    if (loop.status === 202 && !isUnpublished && !hasOpenOutputSchemaObligation && loop.waitUntil === null) {
         const [streams, allSessions, proposals, interactions] = await Promise.all([
             seam.readStreams({ workspaceId, sessionId }),
             seam.listSessions(workspaceId, { archived: false }),
