@@ -129,9 +129,10 @@ when everything depends on it, `1` when nothing does):
 | Stable Abstractions | The more stable a package, the more abstract it is. |
 
 `root:lint` enforces Acyclic and Stable Dependencies across workspace `dependencies` and
-`peerDependencies`; the other four govern design review. Packages are independently versioned public
-contracts ({§package-release-contract}, {§release-candidate-graph}); `@plurnk/plurnk-service` versions
-the assembled platform product. Declarative mechanisms own the contracts they naturally express —
+`peerDependencies`; the other four govern design review. Published runtime workspaces release in
+lockstep under one Changesets `fixed` group while standalone repositories and tools carry independent
+SemVer ({§package-release-contract}, {§release-candidate-graph}); `@plurnk/plurnk-service` assembles
+the platform product. Declarative mechanisms own the contracts they naturally express —
 grammar productions for syntax, JSON Schema for wire shapes, SQL for relational invariants — while
 TypeScript owns orchestration and integration without duplicating parser, schema, or database checks.
 
