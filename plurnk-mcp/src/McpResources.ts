@@ -399,10 +399,18 @@ export default class McpResources {
             address: await ctx.entries.address(promptPath(prompt.name)),
         })));
         const catalogSkills = this.#catalog.skills ?? [];
-        const skills = await Promise.all(catalogSkills.map(async (skill) => ({
-            ...skill,
-            address: await ctx.entries.address(`${skillPath(skill.frontmatter.name)}/SKILL.md`),
-        })));
+        const skills = await Promise.all(catalogSkills.map(async (skill) => {
+            const detailPath = skillPath(skill.frontmatter.name);
+            return {
+                uri: skill.uri,
+                frontmatter: skill.frontmatter,
+                ...(skill.resources === "dynamic"
+                    ? { resources: "dynamic" as const }
+                    : { resourceCount: skill.resources.length }),
+                manifestAddress: await ctx.entries.address(detailPath),
+                address: await ctx.entries.address(`${detailPath}/SKILL.md`),
+            };
+        }));
         const includeSkillsInRoot =
             skills.length > 0 || skillsCapabilityOf(this.#catalog.capabilities) !== undefined;
         requireEntrySuccess(await ctx.entries.write(
