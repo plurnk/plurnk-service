@@ -5,7 +5,8 @@ import { Validator, type TextRegion } from "@plurnk/plurnk-contracts";
 import { InvalidExpressionError, QueryParseFailureError } from "./QueryError.ts";
 import type { LineSpan, QueryMatch } from "./types.ts";
 import TextCoordinates from "./TextCoordinates.ts";
-import { PK_NS, PK_PREFIX } from "./projectJsonToXml.ts";
+import { PK_NS, PK_PREFIX, type ProjectLineFor, type ProjectionKind } from "./projectJsonToXml.ts";
+import { projectJsonToDom, type ProjectedDocument } from "./projectJsonToDom.ts";
 import { ancestorChain, explicitRegion, explicitSpan, spanOfValue } from "./outline-lines.ts";
 
 // json-p3's default recursion-descent cap (50 nodes visited) is a DoS guard for
@@ -77,9 +78,37 @@ export function queryXpathString(
     } catch (cause) {
         throw new QueryParseFailureError({ mimetype, cause });
     }
+    return queryXpathDocument(doc, pattern, readableText);
+}
+
+export function queryXpathJson(
+    json: unknown,
+    pattern: string,
+    options: {
+        readonly rootName?: string;
+        readonly lineFor?: ProjectLineFor;
+        readonly kind?: ProjectionKind;
+        readonly readableText?: string;
+    } = {},
+): QueryMatch[] {
+    const doc = projectJsonToDom(
+        json,
+        options.rootName ?? "root",
+        options.lineFor,
+        options.kind ?? "tree",
+    );
+    return queryXpathDocument(doc, pattern, options.readableText);
+}
+
+export function queryXpathDocument(
+    doc: Document | ProjectedDocument,
+    pattern: string,
+    readableText?: string,
+): QueryMatch[] {
     let result: xpath.SelectReturnType;
     try {
-        result = selectWithProvenance(pattern, doc);
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- ProjectedDocument satisfies the XPath 1.0 read-only DOM surface
+        result = selectWithProvenance(pattern, doc as unknown as Document);
     } catch (cause) {
         throw new InvalidExpressionError({ dialect: "xpath", expression: pattern, cause });
     }
@@ -99,9 +128,21 @@ function shapeXpathResult(
             const location = coordinates === undefined
                 ? {}
                 : regionOfMatchedNode(node, coordinates);
+            const matching = result.length > 1 ? `(${pattern})[${i + 1}]` : pattern;
+            if (!isElement(node)) {
+                return {
+                    matched: serializeXpathNode(node),
+                    matching,
+                    ...location,
+                };
+            }
+            let cachedXml: string | undefined;
             return {
-                matched: serializeXpathNode(node),
-                matching: result.length > 1 ? `(${pattern})[${i + 1}]` : pattern,
+                get matched(): string {
+                    cachedXml ??= serializeXpathNode(node);
+                    return cachedXml;
+                },
+                matching,
                 ...location,
             };
         });

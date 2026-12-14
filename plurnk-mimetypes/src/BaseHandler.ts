@@ -127,7 +127,30 @@ export default class BaseHandler {
                 return queryJsonpathObject(outline, pattern, undefined, readableText);
             }
             case "xpath": {
-                // deepXml() owns the symmetric default XPath projection.
+                const readableText = typeof content === "string" ? content : undefined;
+                if (this.deepXml === BaseHandler.prototype.deepXml) {
+                    const { queryXpathJson } = await import("./query-structural.ts");
+                    const tree = await this.deepJson(content);
+                    if (tree !== null && tree !== undefined) {
+                        return queryXpathJson(tree, pattern, { readableText });
+                    }
+                    const outline = buildJsonOutline(await this.extractRaw(content));
+                    if (Object.keys(outline).length === 0) {
+                        throw new UnsupportedDialectError({
+                            mimetype: this.mimetype,
+                            dialect: "xpath",
+                            reason: "no deep tree available for xpath projection",
+                        });
+                    }
+                    const { outlineLineFor } = await import("./outline-lines.ts");
+                    return queryXpathJson(outline, pattern, {
+                        rootName: "root",
+                        lineFor: outlineLineFor(outline),
+                        kind: "value",
+                        readableText,
+                    });
+                }
+                // Handler-overridden deepXml() remains authoritative.
                 const xml = await this.deepXml(content);
                 if (xml.length === 0) {
                     throw new UnsupportedDialectError({
@@ -141,7 +164,7 @@ export default class BaseHandler {
                     xml,
                     pattern,
                     this.mimetype,
-                    typeof content === "string" ? content : undefined,
+                    readableText,
                 );
             }
         }

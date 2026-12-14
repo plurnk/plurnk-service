@@ -3,7 +3,7 @@ import BaseHandler from "./BaseHandler.ts";
 import { disposeAcquired } from "./dispose-acquired.ts";
 import type { HandlerContent } from "./BaseHandler.ts";
 import ParserCoordinates from "./ParserCoordinates.ts";
-import type { MimeRef, MimeSymbol } from "./types.ts";
+import type { MimeRef, MimeSymbol, QueryDialect, QueryMatch } from "./types.ts";
 import { collectReferences } from "./treesitter/refsEngine.ts";
 import type { RefsQuery } from "./treesitter/refsEngine.ts";
 
@@ -135,6 +135,36 @@ export default abstract class TreeSitterExtractor extends BaseHandler {
         } finally {
             tree.delete?.();
         }
+    }
+
+    override async query(
+        content: HandlerContent,
+        dialect: QueryDialect,
+        pattern: string,
+        flags?: string,
+    ): Promise<QueryMatch[]> {
+        if (
+            dialect === "xpath"
+            && typeof content === "string"
+            && this.deepXml === BaseHandler.prototype.deepXml
+            && this.deepJson === TreeSitterExtractor.prototype.deepJson
+        ) {
+            const [{ projectTreeSitterToDom }, { queryXpathDocument }] = await Promise.all([
+                import("./projectJsonToDom.ts"),
+                import("./query-structural.ts"),
+            ]);
+            const parser = await this.getParser();
+            const tree = parser.parse(content);
+            if (!tree) return super.query(content, dialect, pattern, flags);
+            let doc;
+            try {
+                doc = projectTreeSitterToDom(tree.rootNode, content);
+            } finally {
+                tree.delete?.();
+            }
+            return queryXpathDocument(doc, pattern, content);
+        }
+        return super.query(content, dialect, pattern, flags);
     }
 
     // One parser/WASM instance per handler lifetime.

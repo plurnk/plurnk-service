@@ -2,10 +2,10 @@ import TreeSitterExtractor, { walkDeepNode } from "../TreeSitterExtractor.ts";
 import type { QueryConstructor, TreeSitterParser, TreeSitterTree } from "../TreeSitterExtractor.ts";
 import { materializeTreeSitterSymbols } from "../ParserCoordinates.ts";
 import { isExactModuleAbsent } from "../module-absence.ts";
-import type { HandlerMetadata, MimeRef, MimeSymbol } from "../types.ts";
+import BaseHandler, { type HandlerContent } from "../BaseHandler.ts";
+import type { HandlerMetadata, MimeRef, MimeSymbol, QueryDialect, QueryMatch } from "../types.ts";
 import type { TreeSitterLanguageEntry, TreeSitterLanguageMapping } from "./registry.ts";
 import { loadLanguage } from "./runtime.ts";
-import type { HandlerContent } from "../BaseHandler.ts";
 
 // Internal registry-entry adapter; parser and mapping are lazy-loaded together.
 export default class TreeSitterLanguageHandler extends TreeSitterExtractor {
@@ -93,6 +93,38 @@ export default class TreeSitterLanguageHandler extends TreeSitterExtractor {
         } finally {
             tree.delete?.();
         }
+    }
+
+    override async query(
+        content: HandlerContent,
+        dialect: QueryDialect,
+        pattern: string,
+        flags?: string,
+    ): Promise<QueryMatch[]> {
+        if (
+            dialect === "xpath"
+            && typeof content === "string"
+            && this.deepXml === BaseHandler.prototype.deepXml
+        ) {
+            const mapping = await this.#getMappingCached();
+            if (typeof mapping.deepJson !== "function") {
+                const [{ projectTreeSitterToDom }, { queryXpathDocument }] = await Promise.all([
+                    import("../projectJsonToDom.ts"),
+                    import("../query-structural.ts"),
+                ]);
+                const parser = await this.getParser();
+                const tree = parser.parse(content);
+                if (!tree) return super.query(content, dialect, pattern, flags);
+                let doc;
+                try {
+                    doc = projectTreeSitterToDom(tree.rootNode, content);
+                } finally {
+                    tree.delete?.();
+                }
+                return queryXpathDocument(doc, pattern, content);
+            }
+        }
+        return super.query(content, dialect, pattern, flags);
     }
 
     #getMappingCached(): Promise<TreeSitterLanguageMapping> {
