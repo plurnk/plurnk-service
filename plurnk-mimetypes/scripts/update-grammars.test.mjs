@@ -196,6 +196,61 @@ test("{§mimetype-grammar-packages} accepts one exact, locked, strictly authoriz
     await assert.doesNotReject(assertGrammarPackageContract(pkg.directory));
 });
 
+test("{§mimetype-grammar-packages} accepts workspace grammar packages governed by a parent workspace lockfile and allowScripts", async () => {
+    await using temporary = await mkdtempDisposable(path.join(tmpdir(), "grammar-ws-contract-"));
+    const monorepo = temporary.path;
+    const wsName = "plurnk-mimetypes-grammar-fixture";
+    const wsDir = path.join(monorepo, wsName);
+    await mkdir(path.join(wsDir, "scripts"), { recursive: true });
+    await writeFile(path.join(monorepo, "package.json"), JSON.stringify({
+        private: true,
+        workspaces: [wsName],
+        allowScripts: { "tree-sitter-cli@0.27.2": true },
+    }));
+    await writeFile(path.join(monorepo, ".npmrc"), "strict-allow-scripts=true\n");
+    await writeFile(path.join(monorepo, "package-lock.json"), JSON.stringify({
+        packages: {
+            "": {},
+            [wsName]: { devDependencies: { "tree-sitter-cli": "0.27.2" } },
+            "node_modules/tree-sitter-cli": { version: "0.27.2", integrity: "sha512-ws-fixture" },
+        },
+    }));
+    await writeFile(path.join(wsDir, "package.json"), JSON.stringify({
+        name: "@plurnk/plurnk-mimetypes-grammar-fixture",
+        files: [".grammar-source", ".grammar-pin"],
+        devDependencies: { "tree-sitter-cli": "0.27.2" },
+    }));
+    await writeFile(path.join(wsDir, ".grammar-source"), "https://example.test/tree-sitter-fixture.git\n");
+    await writeFile(path.join(wsDir, ".grammar-pin"), "0123456789abcdef0123456789abcdef01234567\n");
+    const pinValidation = [
+        "if (!/^[0-9a-f]{40}$/i.test(pin)) {",
+        "    throw new Error(`.grammar-pin must be a full git commit SHA, got: ${pin}`);",
+        "}",
+    ].join("\n");
+    const script = [
+        'const source = (await readFile(path.join(repoRoot, ".grammar-source"), "utf-8")).trim();',
+        'await using temporary = await mkdtempDisposable(path.join(tmpdir(), "grammar-fixture-"));',
+        "const work = temporary.path;",
+        'await run("git", ["init", "--quiet", "src"], { cwd: work });',
+        'await run("git", ["fetch", "--quiet", "--depth=1", source, pin], { cwd: path.join(work, "src") });',
+        'await run("git", ["checkout", "--quiet", "--detach", "FETCH_HEAD"], { cwd: path.join(work, "src") });',
+        pinValidation,
+        'const localCli = path.join(repoRoot, "node_modules", ".bin", "tree-sitter");',
+        'const cli = existsSync(localCli) ? localCli : path.resolve(repoRoot, "..", "node_modules", ".bin", "tree-sitter");',
+    ].join("\n");
+    await writeFile(path.join(wsDir, "scripts", "build-wasm.mjs"), script);
+    await writeFile(path.join(wsDir, "scripts", "verify-wasm.mjs"), script);
+    await writeFile(
+        path.join(wsDir, "scripts", "update-pin.mjs"),
+        [
+            'const source = (await readFile(path.join(repoRoot, ".grammar-source"), "utf-8")).trim();',
+            pinValidation,
+            'execFileSync("git", ["ls-remote", "--tags", source]);',
+        ].join("\n"),
+    );
+    await assert.doesNotReject(assertGrammarPackageContract(wsDir));
+});
+
 test("{§mimetype-grammar-packages} rejects a framework dependency on a data-only grammar", async () => {
     for (const field of ["dependencies", "optionalDependencies", "peerDependencies"]) {
         await using pkg = await makePackage({

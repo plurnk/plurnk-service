@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Grammar package acceptance for {§mimetype-grammar-packages}.
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import { readFile, readdir } from "node:fs/promises";
 import path from "node:path";
 import { parseArgs } from "node:util";
@@ -34,10 +35,27 @@ const invariant = (condition, message) => {
     if (!condition) throw new Error(message);
 };
 
+const resolveGovernanceRoot = async (directory) => {
+    if (existsSync(path.join(directory, "package-lock.json"))) {
+        return { rootDir: directory, workspaceKey: "", rootManifest: null };
+    }
+    const parentDir = path.dirname(directory);
+    const parentPkgPath = path.join(parentDir, "package.json");
+    if (existsSync(parentPkgPath)) {
+        const parentManifest = await readJson(parentPkgPath);
+        const wsName = path.basename(directory);
+        if (Array.isArray(parentManifest.workspaces) && parentManifest.workspaces.includes(wsName)) {
+            return { rootDir: parentDir, workspaceKey: wsName, rootManifest: parentManifest };
+        }
+    }
+    return { rootDir: directory, workspaceKey: "", rootManifest: null };
+};
+
 export const assertGrammarPackageContract = async (directory) => {
     const manifest = await readJson(path.join(directory, "package.json"));
-    const lock = await readJson(path.join(directory, "package-lock.json"));
-    const npmrc = await readFile(path.join(directory, ".npmrc"), "utf8");
+    const { rootDir, workspaceKey, rootManifest } = await resolveGovernanceRoot(directory);
+    const lock = await readJson(path.join(rootDir, "package-lock.json"));
+    const npmrc = await readFile(path.join(rootDir, ".npmrc"), "utf8");
     const source = (await readFile(path.join(directory, ".grammar-source"), "utf8")).trim();
     const pin = (await readFile(path.join(directory, ".grammar-pin"), "utf8")).trim();
     const cliVersion = manifest.devDependencies?.[CLI_PACKAGE];
@@ -62,15 +80,19 @@ export const assertGrammarPackageContract = async (directory) => {
     invariant(/^\d+\.\d+\.\d+$/.test(cliVersion ?? ""),
         `${label}: devDependencies.${CLI_PACKAGE} must be an exact version`);
     const allowedKey = `${CLI_PACKAGE}@${cliVersion}`;
-    const cliPolicies = Object.entries(manifest.allowScripts ?? {})
+    const allowScriptsSource = manifest.allowScripts ?? rootManifest?.allowScripts ?? {};
+    const cliPolicies = Object.entries(allowScriptsSource)
         .filter(([key]) => key === CLI_PACKAGE || key.startsWith(`${CLI_PACKAGE}@`));
     invariant(cliPolicies.length === 1 && cliPolicies[0][0] === allowedKey && cliPolicies[0][1] === true,
         `${label}: allowScripts must authorize only ${allowedKey} for the CLI`);
     invariant(npmrc.split(/\r?\n/).includes("strict-allow-scripts=true"),
         `${label}: .npmrc must enable strict allow-script enforcement`);
-    invariant(lock.packages?.[""]?.devDependencies?.[CLI_PACKAGE] === cliVersion,
-        `${label}: package-lock root does not pin ${CLI_PACKAGE}@${cliVersion}`);
-    const lockedCli = lock.packages?.[`node_modules/${CLI_PACKAGE}`];
+    const lockEntry = lock.packages?.[workspaceKey];
+    invariant(lockEntry?.devDependencies?.[CLI_PACKAGE] === cliVersion,
+        `${label}: package-lock entry does not pin ${CLI_PACKAGE}@${cliVersion}`);
+    const lockedCli =
+        lock.packages?.[`${workspaceKey ? `${workspaceKey}/` : ""}node_modules/${CLI_PACKAGE}`]
+        ?? lock.packages?.[`node_modules/${CLI_PACKAGE}`];
     invariant(lockedCli?.version === cliVersion && typeof lockedCli.integrity === "string" && lockedCli.integrity !== "",
         `${label}: package-lock has no integrity-locked ${CLI_PACKAGE}@${cliVersion}`);
 
@@ -132,8 +154,12 @@ const main = async () => {
     });
     const here = path.dirname(fileURLToPath(import.meta.url));
     const frameworkRoot = path.resolve(here, "..");
+    const extraCandidate = path.join(frameworkRoot, "..", "..", "plurnk-mimetypes-extra");
+    const defaultRoot = existsSync(path.join(extraCandidate, "package.json"))
+        ? extraCandidate
+        : path.join(frameworkRoot, "..", "..");
     const grammarsRoot = path.resolve(
-        process.env.PLURNK_MIMETYPES_GRAMMARS_ROOT ?? path.join(frameworkRoot, "..", ".."),
+        process.env.PLURNK_MIMETYPES_GRAMMARS_ROOT ?? defaultRoot,
     );
     const framework = await readJson(path.join(frameworkRoot, "package.json"));
     const expected = Object.keys(framework.devDependencies ?? {})

@@ -68,12 +68,46 @@ const monorepoRootManifest = JSON.parse(readFileSync(path.join(monorepoRoot, "pa
 const monorepoWorkspaceDirs = new Set(monorepoRootManifest.workspaces ?? []);
 const monorepoWorkspaceNames = new Set();
 
-// Discover every monorepo workspace, every @plurnk/plurnk-mimetypes* package,
-// and active sibling first-party @plurnk repositories.
+// Discover every monorepo workspace, plurnk-mimetypes-extra workspace, standalone
+// @plurnk/plurnk-mimetypes* package, and active sibling first-party @plurnk repositories.
 const pkgs = [];
 const seenDirs = new Set();
+const consolidatedExtraNames = new Set();
 pkgs.push({ dir: monorepoRoot, slug: "plurnk-service", pj: monorepoRootManifest, isMimetype: false, standalone: false });
 seenDirs.add(monorepoRoot);
+
+const extraRoot = path.join(root, "plurnk-mimetypes-extra");
+if (existsSync(path.join(extraRoot, "package.json"))) {
+    const extraManifest = JSON.parse(readFileSync(path.join(extraRoot, "package.json"), "utf8"));
+    seenDirs.add(extraRoot);
+    pkgs.push({
+        dir: extraRoot,
+        slug: "plurnk-mimetypes-extra",
+        pj: extraManifest,
+        isMimetype: false,
+        standalone: true,
+        lockRoot: extraRoot,
+        workspaceKey: "",
+    });
+    for (const wsName of (extraManifest.workspaces ?? []).toSorted()) {
+        const wsDir = path.join(extraRoot, wsName);
+        const wsPjPath = path.join(wsDir, "package.json");
+        if (!existsSync(wsPjPath)) continue;
+        const wsPj = JSON.parse(readFileSync(wsPjPath, "utf8"));
+        seenDirs.add(wsDir);
+        if (wsPj.name) consolidatedExtraNames.add(wsPj.name);
+        pkgs.push({
+            dir: wsDir,
+            slug: `plurnk-mimetypes-extra/${wsName}`,
+            pj: wsPj,
+            isMimetype: Boolean(wsPj.name?.includes("plurnk-mimetypes")),
+            standalone: true,
+            lockRoot: extraRoot,
+            workspaceKey: wsName,
+        });
+    }
+}
+
 const scanDir = (baseDir, includeAllSiblingPlurnk = false) => {
     if (!existsSync(baseDir)) return;
     for (const name of readdirSync(baseDir).toSorted()) {
@@ -83,6 +117,7 @@ const scanDir = (baseDir, includeAllSiblingPlurnk = false) => {
         if (!existsSync(pjPath) || !statSync(dir).isDirectory()) continue;
         try {
             const pj = JSON.parse(readFileSync(pjPath, "utf-8"));
+            if (baseDir === root && consolidatedExtraNames.has(pj.name)) continue;
             const isMonorepoWorkspace = baseDir === monorepoRoot && monorepoWorkspaceDirs.has(name);
             if (isMonorepoWorkspace && pj.name) monorepoWorkspaceNames.add(pj.name);
             const isMimetype = pj.name?.includes("plurnk-mimetypes");
@@ -137,7 +172,7 @@ const npmCache = new Map();
 function npmLatest(name) {
     if (npmCache.has(name)) return npmCache.get(name);
     let v = null;
-    try { v = execFileSync("npm", ["view", name, "version"], { encoding: "utf-8" }).trim(); } catch { /* unpublished */ }
+    try { v = execFileSync("npm", ["view", "--no-workspaces", name, "version"], { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] }).trim(); } catch { /* unpublished */ }
     npmCache.set(name, v);
     return v;
 }
@@ -236,12 +271,18 @@ if (runPins) {
 
     console.log("LOCKFILES — standalone package-lock.json direct dependencies trailing npm-latest\n");
     const lockStale = [];
-    for (const { dir, slug, pj, standalone } of pkgs) {
+    const lockCache = new Map();
+    for (const { dir, slug, pj, standalone, lockRoot, workspaceKey } of pkgs) {
         if (!standalone) continue;
-        const lockPath = path.join(dir, "package-lock.json");
+        const effectiveLockDir = lockRoot ?? dir;
+        const lockPath = path.join(effectiveLockDir, "package-lock.json");
         if (!existsSync(lockPath)) continue;
-        const lock = JSON.parse(readFileSync(lockPath, "utf8"));
-        const localPolicyPath = path.join(dir, "deps-waivers.json");
+        let lock = lockCache.get(lockPath);
+        if (lock === undefined) {
+            lock = JSON.parse(readFileSync(lockPath, "utf8"));
+            lockCache.set(lockPath, lock);
+        }
+        const localPolicyPath = path.join(effectiveLockDir, "deps-waivers.json");
         const localPolicy = existsSync(localPolicyPath)
             ? JSON.parse(readFileSync(localPolicyPath, "utf8"))
             : {};
@@ -256,7 +297,10 @@ if (runPins) {
             for (const name of Object.keys(pj[field] || {})) {
                 const latest = npmLatest(name);
                 if (isLocallyWaived(name, latest)) continue;
-                const locked = lock.packages?.[`node_modules/${name}`]?.version;
+                const wsPrefix = workspaceKey ? `${workspaceKey}/` : "";
+                const locked =
+                    (wsPrefix ? lock.packages?.[`${wsPrefix}node_modules/${name}`]?.version : undefined)
+                    ?? lock.packages?.[`node_modules/${name}`]?.version;
                 if (latest && locked && locked !== latest) {
                     lockStale.push({ slug, field, name, locked, latest });
                 }
@@ -292,10 +336,13 @@ if (runPins) {
     issues += peerStale.length;
     console.log("");
 
-    const hasGrammars = existsSync(path.join(root, "plurnk-mimetypes-grammar-bash", "package.json"));
+    const grammarsRoot = existsSync(path.join(extraRoot, "plurnk-mimetypes-grammar-bash", "package.json"))
+        ? extraRoot
+        : root;
+    const hasGrammars = existsSync(path.join(grammarsRoot, "plurnk-mimetypes-grammar-bash", "package.json"));
     if (hasGrammars) {
         console.log("GRAMMARS — upstream .grammar-pin commits vs upstream stable release tags\n");
-        const probes = await runGrammarLifecycle({ check: true, frameworkRoot, grammarsRoot: root });
+        const probes = await runGrammarLifecycle({ check: true, frameworkRoot, grammarsRoot });
         const behind = probes.filter((p) => p.state === "behind");
         if (!behind.length) console.log(`  none — all ${probes.length} grammar packages match upstream latest stable tag.`);
         for (const b of behind) console.log(`  STALE  plurnk-mimetypes-grammar-${b.slug}  ${b.note}`);

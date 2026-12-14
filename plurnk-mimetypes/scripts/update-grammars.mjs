@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Coordinated grammar maintenance for {§mimetype-grammar-packages}.
 import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
 import { access, readFile } from "node:fs/promises";
 import path from "node:path";
 import { parseArgs, promisify } from "node:util";
@@ -169,9 +170,13 @@ const main = async () => {
     });
     const here = path.dirname(fileURLToPath(import.meta.url));
     const frameworkRoot = path.resolve(here, "..");
+    const extraCandidate = path.join(frameworkRoot, "..", "..", "plurnk-mimetypes-extra");
+    const defaultRoot = existsSync(path.join(extraCandidate, "package.json"))
+        ? extraCandidate
+        : path.join(frameworkRoot, "..", "..");
     const grammarsRoot = path.resolve(values["grammars-root"]
         ?? process.env.PLURNK_MIMETYPES_GRAMMARS_ROOT
-        ?? path.join(frameworkRoot, "..", ".."));
+        ?? defaultRoot);
     const results = await runGrammarLifecycle({
         check: values.check,
         grammarsRoot,
