@@ -1,6 +1,6 @@
 {
     "name": "@plurnk/plurnk-schemes-http",
-    "version": "3.2.2",
+    "version": "13.0.0",
     "description": "HTTP(S) request/response and WebSocket scheme handlers for the plurnk agent runtime.",
     "keywords": [
         "plurnk",
@@ -69,11 +69,11 @@
         "prepack": "npm run build"
     },
     "peerDependencies": {
-        "@plurnk/plurnk-schemes": "^4.0.0"
+        "@plurnk/plurnk-schemes": "^13.0.0"
     },
     "dependencies": {
-        "@plurnk/plurnk-contracts": "^12.3.0",
-        "@plurnk/plurnk-meta": "^4.3.0",
+        "@plurnk/plurnk-contracts": "^13.0.0",
+        "@plurnk/plurnk-meta": "^13.0.0",
         "eventsource-parser": "^4.1.3"
     }
 }

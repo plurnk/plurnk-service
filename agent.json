@@ -2,7 +2,7 @@
     "$schema": "https://cdn.agentclientprotocol.com/registry/v1/latest/agent.schema.json",
     "id": "plurnk",
     "name": "Plurnk",
-    "version": "12.4.0",
+    "version": "13.0.0",
     "description": "Agentic operating environment and daemon implementing ACPv2, MCPv2, Agent Skills, and OAuth 2.1.",
     "repository": "https://github.com/plurnk/plurnk-service",
     "authors": [

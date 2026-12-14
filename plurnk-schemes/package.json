@@ -1,6 +1,6 @@
 {
     "name": "@plurnk/plurnk-schemes",
-    "version": "4.0.3",
+    "version": "13.0.0",
     "description": "Framework + contract for the @plurnk/plurnk-schemes-* URI handler packages.",
     "keywords": [
         "plurnk",
@@ -49,13 +49,13 @@
         "prepack": "npm run build"
     },
     "peerDependencies": {
-        "@plurnk/plurnk-mimetypes": "^3.0.0"
+        "@plurnk/plurnk-mimetypes": "^13.0.0"
     },
     "dependencies": {
-        "@plurnk/plurnk-contracts": "^12.4.0",
-        "@plurnk/plurnk-meta": "^4.3.0"
+        "@plurnk/plurnk-contracts": "^13.0.0",
+        "@plurnk/plurnk-meta": "^13.0.0"
     },
     "devDependencies": {
-        "@plurnk/plurnk-parser": "^6.2.0"
+        "@plurnk/plurnk-parser": "^13.0.0"
     }
 }

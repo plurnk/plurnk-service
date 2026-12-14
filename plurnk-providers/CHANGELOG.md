@@ -1,5 +1,14 @@
 # @plurnk/plurnk-providers
 
+## 13.0.0
+
+### Patch Changes
+
+- @plurnk/plurnk-aliases@13.0.0
+  - @plurnk/plurnk-contracts@13.0.0
+  - @plurnk/plurnk-meta@13.0.0
+  - @plurnk/plurnk-models@13.0.0
+
 ## 7.4.0
 
 ### Minor Changes

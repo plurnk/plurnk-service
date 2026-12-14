@@ -1,5 +1,13 @@
 # @plurnk/plurnk-digest
 
+## 13.0.0
+
+### Patch Changes
+
+- @plurnk/plurnk-contracts@13.0.0
+  - @plurnk/plurnk-meta@13.0.0
+  - @plurnk/plurnk-providers@13.0.0
+
 ## 4.0.5
 
 ### Patch Changes

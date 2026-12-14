@@ -1,5 +1,12 @@
 # @plurnk/plurnk-mimetypes-text-html
 
+## 13.0.0
+
+### Patch Changes
+
+- @plurnk/plurnk-meta@13.0.0
+  - @plurnk/plurnk-mimetypes@13.0.0
+
 ## 2.0.10
 
 ### Patch Changes

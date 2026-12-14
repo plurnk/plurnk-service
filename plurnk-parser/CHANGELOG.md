@@ -1,5 +1,11 @@
 # @plurnk/plurnk-parser
 
+## 13.0.0
+
+### Patch Changes
+
+- @plurnk/plurnk-contracts@13.0.0
+
 ## 6.2.1
 
 ### Patch Changes

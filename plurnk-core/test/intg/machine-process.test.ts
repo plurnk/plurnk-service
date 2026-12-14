@@ -933,7 +933,7 @@ const V12_0_0_RETIRE_MEMBERS_SCOPE: BaselineChapter = Object.freeze({ version: 3
 const V12_1_0_UNIFIED_CONTENT_STORE: BaselineChapter = Object.freeze({ version: 37, label: "12.1.0 unified content store and deduplicated packet assistantRaw", shape: "ede8d0f33febede78e2d634a19bede1324cf6f0b124ed91a88a3306f61699a16" });
 const V12_1_0_MONOTONIC_ENTITY_IDS: BaselineChapter = Object.freeze({ version: 38, label: "12.1.0 monotonic entity and log sequence high-water marks", shape: "3f025f7f69c7afc84cf2a2daae03c007c5bc5f5b7fbd8bc242b6e196e28849f1" });
 const V12_4_0_LOG_RECYCLE_BIN: BaselineChapter = Object.freeze({ version: 39, label: "12.4.0 hidden recycle bin payload purging on retired log and turn source rows", shape: "7434a4f0c0f420262a3a1b2bbf2e17a0b2e456238d2d87675fa927579f3267f7" });
-const V12_5_0_SESSION_REWIND: BaselineChapter = Object.freeze({ version: 40, label: "12.5.0 point-in-time session history rewind", shape: "c4d145748c9e9fb5330a023304f97a86a9d12b14a95612be893d1726c2e33568" });
+const V13_0_0_SESSION_REWIND: BaselineChapter = Object.freeze({ version: 40, label: "13.0.0 point-in-time session history rewind", shape: "c4d145748c9e9fb5330a023304f97a86a9d12b14a95612be893d1726c2e33568" });
 const V13_0_0_SESSION_CAPABILITY_SCOPE: BaselineChapter = Object.freeze({ version: 41, label: "13.0.0 session capability scope envelope", shape: "e4a85fbcc19aee32b5051c0b4c8ad4818b177537ee385ac8baa6e8a8240a12ec" });
 
 const REPO_ROOT = resolve(dirname(MIGRATIONS_DIR), "..");
@@ -1187,7 +1187,7 @@ for (const release of [V7_0_0, V6_1_0, V6_0_0, V5_3_0, V5_2_0, V5_0_0, V4_3_3, V
     });
 }
 
-for (const chapter of [V8_0_0_BASELINE, V9_0_0_EXEC_STREAMS, V9_0_0_PROPOSAL_POLICY, V9_0_0_SCHEDULE_RULES, V9_0_0_CHILD_MODEL, V9_0_0, V10_0_0, V11_0_0_FORK_DONOR, V11_0_0_ACTIVE_LOOPS, V11_0_0_PASSIVE_STREAMS, V12_0_0_MAILBOX_SOVEREIGNTY, V12_0_0_RETIRE_MEMBERS_SCOPE, V12_1_0_UNIFIED_CONTENT_STORE, V12_1_0_MONOTONIC_ENTITY_IDS, V12_4_0_LOG_RECYCLE_BIN, V12_5_0_SESSION_REWIND, V13_0_0_SESSION_CAPABILITY_SCOPE]) {
+for (const chapter of [V8_0_0_BASELINE, V9_0_0_EXEC_STREAMS, V9_0_0_PROPOSAL_POLICY, V9_0_0_SCHEDULE_RULES, V9_0_0_CHILD_MODEL, V9_0_0, V10_0_0, V11_0_0_FORK_DONOR, V11_0_0_ACTIVE_LOOPS, V11_0_0_PASSIVE_STREAMS, V12_0_0_MAILBOX_SOVEREIGNTY, V12_0_0_RETIRE_MEMBERS_SCOPE, V12_1_0_UNIFIED_CONTENT_STORE, V12_1_0_MONOTONIC_ENTITY_IDS, V12_4_0_LOG_RECYCLE_BIN, V13_0_0_SESSION_REWIND, V13_0_0_SESSION_CAPABILITY_SCOPE]) {
     test(`{§db-migrations}: versions 25-${chapter.version} keep the ${chapter.label} shape`, async (t) => {
         assert.equal(shape(await baseline(t, chapter)), chapter.shape, `a baseline migration changed shape; add the next MIGRATE version instead of editing versions 25-${chapter.version}`);
     });

@@ -1,6 +1,6 @@
 {
     "name": "@plurnk/plurnk-parser",
-    "version": "6.2.1",
+    "version": "13.0.0",
     "description": "The PLURNK MCP parser: wire mcp tool-call lowering, statement parsing, canonical serialization, and path decomposition implementing @plurnk/plurnk-contracts",
     "keywords": [
         "plurnk",
@@ -57,7 +57,7 @@
         "prepack": "npm run build"
     },
     "dependencies": {
-        "@plurnk/plurnk-contracts": "^12.3.0",
+        "@plurnk/plurnk-contracts": "^13.0.0",
         "json-p3": "^3.1.0",
         "xpath": "^0.1.0"
     },

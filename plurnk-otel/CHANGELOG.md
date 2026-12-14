@@ -1,5 +1,12 @@
 # @plurnk/plurnk-otel
 
+## 13.0.0
+
+### Patch Changes
+
+- @plurnk/plurnk-meta@13.0.0
+  - @plurnk/plurnk-modules@13.0.0
+
 ## 1.0.5
 
 ### Patch Changes

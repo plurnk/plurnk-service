@@ -1,5 +1,15 @@
 # @plurnk/plurnk-skills
 
+## 13.0.0
+
+### Patch Changes
+
+- @plurnk/plurnk-agent-skills@13.0.0
+  - @plurnk/plurnk-contracts@13.0.0
+  - @plurnk/plurnk-meta@13.0.0
+  - @plurnk/plurnk-modules@13.0.0
+  - @plurnk/plurnk-schemes@13.0.0
+
 ## 3.3.4
 
 ### Patch Changes
