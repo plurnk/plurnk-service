@@ -17,6 +17,7 @@ import { mcpMockTurn, mcpToolCalls, parseDsl } from "./_mock.ts";
 import { statement } from "./reasoning-fixture.ts";
 import { clientRead } from "./_client-read.ts";
 import { completeStmt, doneStmt, failStmt, noteStmt, sendStmt, urlPath } from "./_dsl.ts";
+import { connect, rpcCall, runLoopToTerminal, subscribeNotifications, withDaemon } from "./_rpc.ts";
 
 describe("send-conclusion", () => {
 const said = (dsl: string, reasoning: string | null = null, content?: string): MockResponse =>
@@ -453,7 +454,7 @@ for (const [name, first, detail] of [
     ["note-only continuation", "await plurnk.note({\"text\":\"Consider the next step.\"});", null],
     ["empty wait", "await plurnk.wait({});", "Nothing is in flight. Continuing."],
     ["empty note", "await plurnk.note({});", null],
-    ["scoped wait", "await plurnk.wait({\"seconds\":60});", "Nothing is in flight. Continuing."],
+    ["zero-second wait", "await plurnk.wait({\"seconds\":0});", "Nothing is in flight. Continuing."],
     ["decorated wait", "await plurnk.wait({\"target\":\"exec:///sh/missing\"});", "Nothing is in flight. Continuing."],
 ] as const) {
     test(`{§op-shapes} {§loop-completion} ${name} continues without losing its operations`, async (t) => {
@@ -503,6 +504,35 @@ test("{§session-loop-lifecycle} a not-ready READ continues until an explicit WA
     assert.equal(provider.received.length, 2);
     assert.equal(await new StrikeRail(db).streak(loopId), 0);
     assert.equal(await new LoopLifecycle(db).status(loopId), 202);
+});
+
+test("{§session-wait-timing} {§loop-completion} explicit positive wait({ seconds }) parks without live obligations and wakes on timer expiry (#1766)", async () => {
+    const provider = new Mock({
+        contextWindow: 100000,
+        responses: [
+            response("await plurnk.wait({\"seconds\":1});"),
+            response("await plurnk.done({\"text\":\"Timer elapsed.\"});"),
+        ],
+    });
+    await withDaemon(provider, async (db, _daemon, addr) => {
+        const ws = await connect(addr);
+        try {
+            const created = await rpcCall(ws, 1, "workspace.create", { name: `timed-wait-${crypto.randomUUID()}` });
+            const workspaceId = (created.result as { id: number }).id;
+            assert.ok(workspaceId > 0);
+            const parked = subscribeNotifications(ws, "loop/parked");
+            const term = await runLoopToTerminal(ws, 2, { prompt: "Wait one second, then finish." }, { timeoutMs: 10_000 });
+            assert.equal(term.finalStatus, 200);
+            assert.equal(await lastReply(db, term.loopId), "Timer elapsed.");
+            assert.equal(parked().length, 1, "explicit positive wait({ seconds }) parks the loop at 202 before timer expiry wakes it");
+            const rows = await db.test_log_entries_by_loop.all<{ op: string; origin: string; status_rx: number; attrs: string }>({ loop_id: term.loopId });
+            const waitRow = rows.find(({ origin, op }) => origin === "model" && op === "wait");
+            assert.equal(waitRow?.status_rx, 202);
+            assert.equal(JSON.parse(waitRow?.attrs ?? "{}").waiting, 1);
+        } finally {
+            ws.close();
+        }
+    });
 });
 
 for (const [cancel, status] of [[false, 200], [true, 499]] as const) {

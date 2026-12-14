@@ -63,6 +63,7 @@ export default class TurnDispositionHandler {
     async handle(ctx: TurnContext, statement: DispositionStatement): Promise<DispatchResult> {
         // {§loop-completion}: record intent now; settle the complete program before parking.
         const liveWork = await this.#hasLiveWork(ctx.loopId);
+        const explicitSeconds = statement.seconds !== null;
         const seconds = statement.seconds ?? TurnDispositionHandler.configuredWaitSeconds();
         if (liveWork && seconds === 0) return { status: 102, attrs: { waiting: 0 } };
         if (!liveWork && await this.#hasPendingCompletions(ctx.sessionId)) {
@@ -91,6 +92,18 @@ export default class TurnDispositionHandler {
             }
         }
         if (liveWork) return { status: 202, attrs: { waiting: seconds } };
+        if (explicitSeconds && seconds > 0) {
+            const unresolved = ((await this.#db.message_unanswered_count.get<{ count: number }>({ loop_id: ctx.loopId }))?.count ?? 0) > 0;
+            if (unresolved && await this.#unobservedFailureCount(ctx.turnId) === 0) {
+                const [{ pending }, hasReply] = await Promise.all([
+                    this.#pendingSet(ctx.sessionId, ctx.turnId, ctx.loopId),
+                    this.#db.message_turn_has_reply.get<{ ok: 1 }>({ turn_id: ctx.turnId }),
+                ]);
+                if (pending.length === 0 && hasReply === undefined) {
+                    return { status: 202, attrs: { waiting: seconds } };
+                }
+            }
+        }
         return { status: 102, detail: "Nothing is in flight. Continuing." };
     }
 
@@ -102,7 +115,7 @@ export default class TurnDispositionHandler {
     ): Promise<TurnDispositionSettlement> {
         const status = await this.#lifecycle.status(ctx.loopId);
         if (![100, 102, 202].includes(status)) return { status };
-        const decision = await this.#assess(ctx, waits.length > 0, completionAllowed);
+        const decision = await this.#assess(ctx, waits, completionAllowed);
         if (decision.status === 202) {
             const configured = TurnDispositionHandler.configuredWaitSeconds();
             const seconds = waits.length === 0 ? configured
@@ -125,7 +138,9 @@ export default class TurnDispositionHandler {
         return { status: finished === null ? await this.#lifecycle.status(ctx.loopId) : result.status };
     }
 
-    async #assess(ctx: TurnContext, wait: boolean, completionAllowed: boolean): Promise<TurnDispositionSettlement> {
+    async #assess(ctx: TurnContext, waits: readonly DispositionStatement[], completionAllowed: boolean): Promise<TurnDispositionSettlement> {
+        const wait = waits.length > 0;
+        const timedWait = waits.some((statement) => statement.seconds != null && statement.seconds > 0);
         const { sessionId, loopId, turnId, origin } = ctx;
         const status = await this.#lifecycle.status(loopId);
         if (![100, 102, 202].includes(status)) return { status: 102, detail: "This loop is already concluded." };
@@ -150,7 +165,7 @@ export default class TurnDispositionHandler {
         if (unresolved!.count > 0) {
             if (!wait || pending.some((kind) => !held(kind))) return { status: 102 };
             const completed = await this.#db.message_complete_turn_on_wait.run({ loop_id: loopId, turn_id: turnId });
-            if (completed.changes === 0) return { status: 102 };
+            if (completed.changes === 0) return timedWait ? { status: 202 } : { status: 102 };
         }
         if (pending.some((kind) => !held(kind))) {
             const count = Math.max(1, unreadReceipts);
