@@ -1,4 +1,5 @@
 -- MIGRATE: 41 session capability scope envelope
+-- Released in 13.0.0 and frozen ({§db-migrations}).
 -- {§db-migrations} {§session-capability-scope} (#1726)
 CREATE TEMP TABLE IF NOT EXISTS _support_floor_probe (id INTEGER);
 CREATE TEMP TRIGGER _support_floor_guard BEFORE INSERT ON _support_floor_probe

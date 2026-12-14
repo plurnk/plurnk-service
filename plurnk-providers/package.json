@@ -1,6 +1,6 @@
 {
     "name": "@plurnk/plurnk-providers",
-    "version": "7.4.0",
+    "version": "13.0.0",
     "description": "PLURNK's stable model-provider contract and provider SDK adapter.",
     "keywords": [
         "plurnk",
@@ -71,10 +71,10 @@
     },
     "dependencies": {
         "@earendil-works/pi-ai": "1.10.0",
-        "@plurnk/plurnk-aliases": "^2.1.0",
-        "@plurnk/plurnk-contracts": "^12.3.0",
-        "@plurnk/plurnk-meta": "^4.2.0",
-        "@plurnk/plurnk-models": "^4.2.0"
+        "@plurnk/plurnk-aliases": "^13.0.0",
+        "@plurnk/plurnk-contracts": "^13.0.0",
+        "@plurnk/plurnk-meta": "^13.0.0",
+        "@plurnk/plurnk-models": "^13.0.0"
     },
     "devDependencies": {
         "esbuild": "^0.28.2"

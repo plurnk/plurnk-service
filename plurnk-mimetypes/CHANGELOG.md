@@ -1,5 +1,12 @@
 # @plurnk/plurnk-mimetypes
 
+## 13.0.0
+
+### Patch Changes
+
+- @plurnk/plurnk-contracts@13.0.0
+  - @plurnk/plurnk-meta@13.0.0
+
 ## 3.2.2
 
 ### Patch Changes

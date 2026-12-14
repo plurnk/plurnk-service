@@ -1,5 +1,12 @@
 # @plurnk/plurnk-execs-common
 
+## 13.0.0
+
+### Patch Changes
+
+- @plurnk/plurnk-contracts@13.0.0
+  - @plurnk/plurnk-execs@13.0.0
+
 ## 3.0.10
 
 ### Patch Changes

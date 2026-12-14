@@ -1,6 +1,6 @@
 {
     "name": "@plurnk/plurnk-mimetypes-application-jsonl",
-    "version": "2.0.4",
+    "version": "13.0.0",
     "description": "JSON Lines / NDJSON handler with record-schema symbols and exact source-located queries.",
     "keywords": [
         "plurnk",
@@ -54,10 +54,10 @@
         "prepack": "npm run build"
     },
     "peerDependencies": {
-        "@plurnk/plurnk-mimetypes": "^3.0.0"
+        "@plurnk/plurnk-mimetypes": "^13.0.0"
     },
     "dependencies": {
-        "@plurnk/plurnk-mimetypes-application-json": "^2.0.0",
+        "@plurnk/plurnk-mimetypes-application-json": "^13.0.0",
         "jsonc-parser": "^3.3.1"
     },
     "homepage": "https://github.com/plurnk/plurnk-service/tree/main/plurnk-mimetypes-application-jsonl#readme",

@@ -1,5 +1,41 @@
 # @plurnk/plurnk-service
 
+## 13.0.0
+
+### Major Changes
+
+- Release `v13.0.0` across the lockstep Plurnk platform train:
+  
+  - **Lockstep runtime versioning (`13.0.0`):** Unified all 37 runtime monorepo packages under one `13.0.0` fixed version line alongside `@plurnk/plurnk-web@13.0.0` and `@plurnk/plurnk@13.0.0` (#1758), and consolidated extended mimetype packages (`ipynb`, `pdf`, `audio`, `image`, `sarif`) into the core monorepo (#1757, #1753).
+  - **Standards & authorization:** Adopted Workload Authorization Grants (`{§session-capability-scope}`) with monotonic session capability envelopes and migration `041_session_capability_scope` (#1726), scoped principal capabilities (#1718, #1719, #1720), ACPv2 point-in-time `session/rewind` with migration `040_session_rewind` (#1728), MCP task-backed `plurnk_send` delegation (#1739), MCP server SEP-2640 skills and workspace resources (#1727, #1762, #1764), MCP Registry auth (#1747), stream bearer expiry enforcement (#1746), W3C Trace Context / OpenTelemetry GenAI semantic spans (#1748), and static trust/registry manifests (`server.json`, `agent.json`, `security.txt`, #1752).
+  - **Structured outputs & live collaboration:** Added JSON Schema `outputSchema` validation on `done`, `bare`, personas, and inbound MCP surfaces (#1754, #1761), plus ephemeral Yjs collaborative file rooms (#1721).
+  - **Members, packet & runtime ergonomics:** Unified workspace membership rules (`members:///<glob>` with `autoAdd`) and `## Members` packet reporting (#1722, #1742), added session packet pressure readouts (#1714, #1759), filtered non-text/tool-incapable models from the catalog (#1760), improved parser coordinate recovery, `wait({ seconds })` loop parking, and single-call visitor diagnostics (#1715, #1723, #1731, #1733, #1734, #1735, #1738, #1763, #1766).
+  - **Breaking removals:** Retired `/healthz`, `DOCS_EXCLUDE`, legacy `untrack`, and non-standard surfaces (#1756); completed the cross-repo human-facing documentation sweep (#1725).
+
+### Patch Changes
+
+- @plurnk/plurnk-acp@13.0.0
+  - @plurnk/plurnk-agent-skills@13.0.0
+  - @plurnk/plurnk-auth@13.0.0
+  - @plurnk/plurnk-contracts@13.0.0
+  - @plurnk/plurnk-digest@13.0.0
+  - @plurnk/plurnk-execs@13.0.0
+  - @plurnk/plurnk-mcp@13.0.0
+  - @plurnk/plurnk-meta@13.0.0
+  - @plurnk/plurnk-mimetypes@13.0.0
+  - @plurnk/plurnk-mimetypes-application-json@13.0.0
+  - @plurnk/plurnk-mimetypes-text-diff@13.0.0
+  - @plurnk/plurnk-mimetypes-text-markdown@13.0.0
+  - @plurnk/plurnk-mimetypes-text-plain@13.0.0
+  - @plurnk/plurnk-models@13.0.0
+  - @plurnk/plurnk-modules@13.0.0
+  - @plurnk/plurnk-parser@13.0.0
+  - @plurnk/plurnk-personas@13.0.0
+  - @plurnk/plurnk-providers@13.0.0
+  - @plurnk/plurnk-schedule@13.0.0
+  - @plurnk/plurnk-schemes@13.0.0
+  - @plurnk/plurnk-skills@13.0.0
+
 ## 12.4.0
 
 ### Minor Changes

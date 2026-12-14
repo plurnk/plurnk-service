@@ -1,5 +1,14 @@
 # @plurnk/plurnk-execs
 
+## 13.0.0
+
+### Patch Changes
+
+- @plurnk/plurnk-contracts@13.0.0
+  - @plurnk/plurnk-meta@13.0.0
+  - @plurnk/plurnk-parser@13.0.0
+  - @plurnk/plurnk-schemes@13.0.0
+
 ## 5.0.2
 
 ### Patch Changes

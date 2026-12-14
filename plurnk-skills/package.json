@@ -1,6 +1,6 @@
 {
     "name": "@plurnk/plurnk-skills",
-    "version": "3.3.4",
+    "version": "13.0.0",
     "description": "Agent Skills workspace management and read-only resource trees for Plurnk",
     "keywords": [
         "plurnk",
@@ -49,13 +49,13 @@
         "prepack": "npm run build"
     },
     "dependencies": {
-        "@plurnk/plurnk-agent-skills": "^2.1.0",
-        "@plurnk/plurnk-meta": "^4.2.0"
+        "@plurnk/plurnk-agent-skills": "^13.0.0",
+        "@plurnk/plurnk-meta": "^13.0.0"
     },
     "peerDependencies": {
-        "@plurnk/plurnk-contracts": "^12.0.0",
-        "@plurnk/plurnk-modules": "^5.0.0",
-        "@plurnk/plurnk-schemes": "^4.0.0"
+        "@plurnk/plurnk-contracts": "^13.0.0",
+        "@plurnk/plurnk-modules": "^13.0.0",
+        "@plurnk/plurnk-schemes": "^13.0.0"
     },
     "publishConfig": {
         "access": "public"

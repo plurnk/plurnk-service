@@ -1,5 +1,14 @@
 # @plurnk/plurnk-acp
 
+## 13.0.0
+
+### Patch Changes
+
+- @plurnk/plurnk-contracts@13.0.0
+  - @plurnk/plurnk-modules@13.0.0
+  - @plurnk/plurnk-parser@13.0.0
+  - @plurnk/plurnk-schemes@13.0.0
+
 ## 5.4.2
 
 ### Patch Changes
