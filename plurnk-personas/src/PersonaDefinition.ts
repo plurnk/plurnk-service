@@ -4,6 +4,7 @@ import {
     EFFORTS,
     Problems,
     SKILL_NAME,
+    Validator,
     isRecord,
     type ApplicationPersonaProjection,
     type Effort,
@@ -22,6 +23,7 @@ export interface PersonaSourceDefinition {
     readonly source: string;
     readonly model?: string;
     readonly effort?: Effort;
+    readonly outputSchema?: JsonSchema;
 }
 
 export interface PersonaInlineDefinition {
@@ -29,6 +31,7 @@ export interface PersonaInlineDefinition {
     readonly body: string;
     readonly model?: string;
     readonly effort?: Effort;
+    readonly outputSchema?: JsonSchema;
 }
 
 export type PersonaDefinition = PersonaSourceDefinition | PersonaInlineDefinition;
@@ -79,6 +82,7 @@ const PERSONA_INLINE_SCHEMA: JsonSchema = Object.freeze({
         body: { type: "string", minLength: 1 },
         model: { type: "string", minLength: 1 },
         effort: { type: "string", enum: [...EFFORTS] },
+        outputSchema: { type: "object", additionalProperties: true },
     },
 });
 
@@ -90,6 +94,7 @@ const PERSONA_SOURCE_SCHEMA: JsonSchema = Object.freeze({
         source: { type: "string", minLength: 1 },
         model: { type: "string", minLength: 1 },
         effort: { type: "string", enum: [...EFFORTS] },
+        outputSchema: { type: "object", additionalProperties: true },
     },
 });
 
@@ -97,12 +102,30 @@ export const PERSONA_DEFINITION_SCHEMA: JsonSchema = Object.freeze({
     anyOf: [PERSONA_INLINE_SCHEMA, PERSONA_SOURCE_SCHEMA],
 });
 
+export const validatePersonaOutputSchema = (
+    value: unknown,
+    label: string,
+    extensions: Readonly<Record<string, unknown>> = {},
+): JsonSchema => {
+    const checked = Validator.validateOutputSchemaDefinition(value);
+    if (!checked.ok) {
+        throw refusePersona(
+            "persona-invalid",
+            400,
+            `${label} 'outputSchema' is invalid: ${checked.detail}`,
+            extensions,
+        );
+    }
+    return checked.schema;
+};
+
 export const formatPersonaMarkdown = (name: string, def: PersonaInlineDefinition): string => [
     "---",
     `name: ${name}`,
     `description: ${JSON.stringify(def.description)}`,
     ...(def.model === undefined ? [] : [`model: ${JSON.stringify(def.model)}`]),
     ...(def.effort === undefined ? [] : [`effort: ${def.effort}`]),
+    ...(def.outputSchema === undefined ? [] : [`outputSchema: ${JSON.stringify(def.outputSchema)}`]),
     "---",
     "",
     def.body.trim(),
@@ -113,7 +136,7 @@ export const parsePersonaDefinitionObject = (raw: unknown): PersonaDefinition =>
     if (!isRecord(raw)) {
         throw new Error("Persona definition must be a JSON object with either { description, body } or { source }.");
     }
-    const allowedKeys = new Set(["source", "description", "body", "model", "effort"]);
+    const allowedKeys = new Set(["source", "description", "body", "model", "effort", "outputSchema"]);
     for (const key of Object.keys(raw)) {
         if (!allowedKeys.has(key)) {
             throw new Error(`Persona definition contains unsupported field '${key}'.`);
@@ -133,6 +156,10 @@ export const parsePersonaDefinitionObject = (raw: unknown): PersonaDefinition =>
         }
         effort = raw.effort;
     }
+    let outputSchema: JsonSchema | undefined;
+    if (raw.outputSchema !== undefined) {
+        outputSchema = validatePersonaOutputSchema(raw.outputSchema, "Persona definition");
+    }
     const hasSource = raw.source !== undefined;
     const hasInline = raw.description !== undefined || raw.body !== undefined;
     if (hasSource && hasInline) {
@@ -146,6 +173,7 @@ export const parsePersonaDefinitionObject = (raw: unknown): PersonaDefinition =>
             source: raw.source.trim(),
             ...(model === undefined ? {} : { model }),
             ...(effort === undefined ? {} : { effort }),
+            ...(outputSchema === undefined ? {} : { outputSchema }),
         };
     }
     if (typeof raw.description !== "string" || raw.description.trim().length === 0) {
@@ -163,6 +191,7 @@ export const parsePersonaDefinitionObject = (raw: unknown): PersonaDefinition =>
         body: raw.body.trim(),
         ...(model === undefined ? {} : { model }),
         ...(effort === undefined ? {} : { effort }),
+        ...(outputSchema === undefined ? {} : { outputSchema }),
     };
 };
 
@@ -217,7 +246,7 @@ export const parsePersonaDocument = (
     file: string,
     expectedName: string,
     source: string,
-    overrides: { readonly model?: string; readonly effort?: Effort } = {},
+    overrides: { readonly model?: string; readonly effort?: Effort; readonly outputSchema?: JsonSchema } = {},
 ): { readonly projection: ApplicationPersonaProjection; readonly document: SkillDocument } => {
     const document = parseSkill(file, expectedName, source);
     const body = document.body.trim();
@@ -242,6 +271,19 @@ export const parsePersonaDocument = (
         }
         effort = rawEffort;
     }
+    const hasFrontmatterOutputSchema = Object.hasOwn(document.metadata, "outputSchema");
+    let outputSchema: JsonSchema | undefined;
+    if (overrides.outputSchema !== undefined) {
+        outputSchema = validatePersonaOutputSchema(
+            overrides.outputSchema,
+            `${file}: Persona '${expectedName}'`,
+        );
+    } else if (hasFrontmatterOutputSchema) {
+        outputSchema = validatePersonaOutputSchema(
+            document.metadata.outputSchema,
+            `${file}: Persona '${expectedName}' frontmatter`,
+        );
+    }
     return {
         document,
         projection: {
@@ -251,6 +293,7 @@ export const parsePersonaDocument = (
             source: document.source,
             ...(model === undefined ? {} : { model }),
             ...(effort === undefined ? {} : { effort }),
+            ...(outputSchema === undefined ? {} : { outputSchema }),
         },
     };
 };
@@ -280,5 +323,6 @@ export const parsePersonaEditBody = (alias: string, rawBody: string): PersonaDef
         body: parsed.projection.body,
         ...(parsed.projection.model === undefined ? {} : { model: parsed.projection.model }),
         ...(parsed.projection.effort === undefined ? {} : { effort: parsed.projection.effort }),
+        ...(parsed.projection.outputSchema === undefined ? {} : { outputSchema: parsed.projection.outputSchema }),
     };
 };

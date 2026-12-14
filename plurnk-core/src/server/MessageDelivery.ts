@@ -6,6 +6,7 @@ import {
     formatExteriorActorInput,
     isDefaultExteriorActor,
     parseExteriorActor,
+    type ApplicationPersonaProjection,
     type Effort,
     type ExteriorActorInput,
     type ExteriorActorProfile,
@@ -45,14 +46,16 @@ export default class MessageDelivery {
     readonly #inject: (args: DrainInjectionArgs) => Promise<DrainInjectionResult>;
     readonly #sessionCreated: ((workspaceId: number, sessionId: number) => Promise<void>) | undefined;
     readonly #assertStorageWrite: ((args: { readonly workspaceId: number; readonly operation: string }) => Promise<void>) | undefined;
+    readonly #resolvePersona: ((workspaceId: number, personaName: string) => Promise<ApplicationPersonaProjection | null>) | undefined;
 
-    constructor({ db, sessionModels, mimetypes, inject, sessionCreated, assertStorageWrite }: {
+    constructor({ db, sessionModels, mimetypes, inject, sessionCreated, assertStorageWrite, resolvePersona }: {
         db: Db;
         sessionModels: SessionModels;
         mimetypes: Mimetypes;
         inject: (args: DrainInjectionArgs) => Promise<DrainInjectionResult>;
         sessionCreated?: (workspaceId: number, sessionId: number) => Promise<void>;
         assertStorageWrite?: (args: { readonly workspaceId: number; readonly operation: string }) => Promise<void>;
+        resolvePersona?: (workspaceId: number, personaName: string) => Promise<ApplicationPersonaProjection | null>;
     }) {
         this.#db = db;
         this.#sessionModels = sessionModels;
@@ -60,6 +63,7 @@ export default class MessageDelivery {
         this.#inject = inject;
         this.#sessionCreated = sessionCreated;
         this.#assertStorageWrite = assertStorageWrite;
+        this.#resolvePersona = resolvePersona;
     }
 
     // {§methods} — drive/steer a loop. The module supplies only workspace/session/prompt;
@@ -85,7 +89,13 @@ export default class MessageDelivery {
         const childSelector = ClientInput.assertOptionalChildSelector("runLoop", args.childSelector);
         const proposalPolicy = ClientInput.assertOptionalProposalPolicy("runLoop", args.proposalPolicy);
         const deliveryFlags = ClientInput.assertDeliveryFlags("runLoop", args.reply, args.wake);
-        const outputSchema = ClientInput.assertOptionalOutputSchema("runLoop", args.outputSchema, deliveryFlags.reply);
+        const explicitOutputSchema = ClientInput.assertOptionalOutputSchema("runLoop", args.outputSchema, deliveryFlags.reply);
+        const outputSchema = await this.#resolveEffectiveOutputSchema(
+            workspaceId,
+            sessionId,
+            deliveryFlags.reply,
+            explicitOutputSchema,
+        );
         const traceContext = ClientInput.assertOptionalTraceContext(args.traceContext) ?? activeTraceContext();
         const hasPolicyMutation = selector !== undefined || childSelector !== undefined;
         if (deliveryFlags.wake || selector !== undefined) {
@@ -164,7 +174,13 @@ export default class MessageDelivery {
             await this.#assertStorageWrite({ workspaceId, operation: "message.attachments" });
         }
         const deliveryFlags = ClientInput.assertDeliveryFlags("injectSession", reply, wake);
-        const outputSchema = ClientInput.assertOptionalOutputSchema("injectSession", rawOutputSchema, deliveryFlags.reply);
+        const explicitOutputSchema = ClientInput.assertOptionalOutputSchema("injectSession", rawOutputSchema, deliveryFlags.reply);
+        const outputSchema = await this.#resolveEffectiveOutputSchema(
+            workspaceId,
+            sessionId,
+            deliveryFlags.reply,
+            explicitOutputSchema,
+        );
         const sender = await this.#db.drain_message_source.get<{ session_id: number; workspace_id: number }>({ loop_id: sourceLoopId });
         if (sender === undefined || sender.workspace_id !== workspaceId) {
             throw new Error(`injectSession: source loop ${sourceLoopId} does not belong to workspace ${workspaceId}`);
@@ -233,6 +249,23 @@ export default class MessageDelivery {
         const message = await this.#db.drain_message_path.get<{ path: string }>({ id: messageId });
         if (message === undefined) throw new Error(`injectSession: message ${messageId} has no address`);
         return { action, loopId, message: message.path };
+    }
+
+    async #resolveEffectiveOutputSchema(
+        workspaceId: number,
+        sessionId: number,
+        reply: boolean,
+        explicitOutputSchema: JsonSchema | undefined,
+    ): Promise<JsonSchema | undefined> {
+        if (explicitOutputSchema !== undefined || !reply || this.#resolvePersona === undefined) {
+            return explicitOutputSchema;
+        }
+        const sessionMeta = await this.#db.envelope_get_session_by_id.get<{ persona: string | null }>({ id: sessionId });
+        if (typeof sessionMeta?.persona !== "string" || sessionMeta.persona.length === 0) {
+            return undefined;
+        }
+        const boundPersona = await this.#resolvePersona(workspaceId, sessionMeta.persona);
+        return boundPersona?.outputSchema;
     }
 
     async #prepareMessage(

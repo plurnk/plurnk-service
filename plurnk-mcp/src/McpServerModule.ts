@@ -226,6 +226,11 @@ export default class McpServerModule implements DaemonModule<never> {
                         { kind: "resources_list_changed" },
                         { workspaceId: resolvedWorkspaceId },
                     );
+                } else if (family === "personas" || family === "env") {
+                    this.#eventBus.publishScoped(
+                        { kind: "tools_list_changed" },
+                        { workspaceId: resolvedWorkspaceId },
+                    );
                 }
                 return;
             }
@@ -281,6 +286,12 @@ export default class McpServerModule implements DaemonModule<never> {
                         { kind: "resource_updated", uri: "plurnk:///status.json" },
                         { workspaceId: resolvedWorkspaceId, sessionId, pinnedOnly: true },
                     );
+                    if (method === "session/policy") {
+                        this.#eventBus.publishScoped(
+                            { kind: "tools_list_changed" },
+                            { workspaceId: resolvedWorkspaceId, sessionId, pinnedOnly: true },
+                        );
+                    }
                 }
                 return;
             }

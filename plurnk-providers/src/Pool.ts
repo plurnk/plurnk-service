@@ -117,6 +117,11 @@ export default class Pool implements Provider {
     get requiresOutputBudget(): boolean | undefined {
         return this.#backends.some((b) => b.requiresOutputBudget === true) ? true : undefined;
     }
+    get structuredOutput(): boolean | undefined {
+        if (this.#backends.some((b) => b.structuredOutput === false)) return false;
+        if (this.#backends.every((b) => b.structuredOutput === true)) return true;
+        return undefined;
+    }
     get attributionHeaders(): ReadonlySet<AttributionHeaderField> | undefined {
         if (this.#backends.every((b) => b.attributionHeaders === undefined)) return undefined;
         return new Set(this.#backends.flatMap((b) => [...(b.attributionHeaders ?? [])]));

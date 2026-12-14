@@ -586,6 +586,10 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
             inject: (args) => this.inject(args),
             sessionCreated: (workspaceId, sessionId) => this.#places.announceSessionCreated(workspaceId, sessionId),
             assertStorageWrite: (args) => this.#storageAccounting.assertWriteAdmitted(args),
+            resolvePersona: async (workspaceId, personaName) => {
+                const personas = await (this.#personaReader?.(workspaceId) ?? Promise.resolve([]));
+                return personas.find((p) => p.name === personaName) ?? null;
+            },
         });
         this.#reads = new ClientReads({
             db: this.#db,

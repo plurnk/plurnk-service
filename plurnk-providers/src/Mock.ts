@@ -65,6 +65,7 @@ export default class Mock implements Provider {
     #reasoningBudget: number | null;
     #temperature: number | null | undefined;
     #seed: number | undefined;
+    readonly #structuredOutput: boolean | undefined;
     #queue: MockResponse[];
     readonly #inferenceAdmission: InferenceAdmission | undefined;
     readonly #laneBurstMs: number;
@@ -83,6 +84,7 @@ export default class Mock implements Provider {
         inputModalities = [],
         temperature,
         seed,
+        structuredOutput,
         inferenceAdmission,
         laneBurstMs = 0,
         laneHandoffMs = 0,
@@ -94,6 +96,7 @@ export default class Mock implements Provider {
         inputModalities?: Iterable<InputModality>;
         temperature?: number | null;
         seed?: number;
+        structuredOutput?: boolean;
         inferenceAdmission?: InferenceAdmission;
         laneBurstMs?: number;
         laneHandoffMs?: number;
@@ -108,6 +111,7 @@ export default class Mock implements Provider {
         this.#reasoningBudget = envelope.reasoningBudget;
         this.#temperature = temperature;
         this.#seed = seed;
+        this.#structuredOutput = structuredOutput;
         this.#queue = [...responses];
         this.#inferenceAdmission = inferenceAdmission;
         this.#laneBurstMs = laneBurstMs;
@@ -141,6 +145,7 @@ export default class Mock implements Provider {
     get model(): string { return "mock"; }
     get temperature(): number | null | undefined { return this.#temperature; }
     get seed(): number | undefined { return this.#seed; }
+    get structuredOutput(): boolean | undefined { return this.#structuredOutput; }
     get laneGate(): unknown { return this.#inferenceAdmission; }
     get attributionHeaders(): ReadonlySet<AttributionHeaderField> | undefined { return this.#attributionHeaders; }
 

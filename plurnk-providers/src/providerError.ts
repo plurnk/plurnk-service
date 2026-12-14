@@ -9,6 +9,7 @@ export type ProviderErrorKind =
     | "deadline_exceeded"
     | "model_refused"
     | "request_rejected"
+    | "structured_output_unsupported"
     | "invalid_response"
     | "unauthorized"
     | "quota_exceeded"
@@ -23,7 +24,8 @@ const defaultStatus = (kind: ProviderErrorKind): number => {
         case "quota_exceeded": return 402;
         case "capacity_exceeded": return 413;
         case "rate_limit": return 429;
-        case "model_refused": return 422;
+        case "model_refused":
+        case "structured_output_unsupported": return 422;
         case "server_error":
         case "invalid_response":
         case "generation_failed": return 502;
@@ -59,14 +61,16 @@ const buildProblem = (
         model_refused: "model-refused",
         invalid_response: "invalid-response",
         request_rejected: "request-rejected",
+        structured_output_unsupported: "structured-output-unsupported",
         unauthorized: "unauthorized",
         quota_exceeded: "quota-exceeded",
         capacity_exceeded: "capacity-exceeded",
         resource_interrupted: "resource-interrupted",
         generation_failed: "generation-failed",
     };
+    const problemOwner = kind === "structured_output_unsupported" ? "providers" : source;
     return Problems.create(
-        source,
+        problemOwner,
         code[kind],
         status,
         message,

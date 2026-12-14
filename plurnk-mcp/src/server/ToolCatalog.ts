@@ -54,6 +54,24 @@ export const plurnkJsonSchemaValidator: jsonSchemaValidator = {
     },
 };
 
+const plurnkToolOutputSchemaValidator: jsonSchemaValidator = {
+    getValidator<T>(schema: JsonSchemaType): JsonSchemaValidator<T> {
+        const validate = plurnkJsonSchemaValidator.getValidator<T>(schema);
+        return (input: unknown) => {
+            if (
+                isRecord(input) &&
+                input.delivered === true &&
+                typeof input.session === "string" &&
+                typeof input.loop === "number"
+            ) {
+                // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- fire-and-forget reply:false delivery receipt
+                return { valid: true, data: input as T, errorMessage: undefined };
+            }
+            return validate(input);
+        };
+    },
+};
+
 const readDefaultWorkspacePersonaName = async (
     seam: ApplicationPort,
     workspaceId: number,
@@ -185,6 +203,54 @@ export const resolveMcpServerIdentity = async (
     };
 };
 
+const resolveActivePersonaOutputSchema = async (
+    seam: ApplicationPort,
+    target: McpRouteTarget,
+): Promise<JsonSchema | undefined> => {
+    if (target.workspaceId === null || typeof seam.listPersonas !== "function") {
+        return undefined;
+    }
+    const personas = await seam.listPersonas({ workspaceId: target.workspaceId }).catch(() => []);
+    if (personas.length === 0) return undefined;
+
+    let personaName: string | null = null;
+    if (target.isPinnedSession) {
+        const pinnedSession =
+            target.sessionId !== null
+                ? await seam
+                      .readSession({
+                          workspaceId: target.workspaceId,
+                          identity: { id: target.sessionId },
+                      })
+                      .catch(() => null)
+                : target.pinnedSessionName !== undefined
+                  ? await seam
+                        .readSession({
+                            workspaceId: target.workspaceId,
+                            identity: { name: target.pinnedSessionName },
+                        })
+                        .catch(() => null)
+                  : null;
+        if (pinnedSession !== null) {
+            personaName =
+                typeof pinnedSession.persona === "string" && pinnedSession.persona.trim().length > 0
+                    ? pinnedSession.persona.trim()
+                    : null;
+        } else {
+            personaName = await readDefaultWorkspacePersonaName(seam, target.workspaceId);
+        }
+    } else {
+        personaName = await readDefaultWorkspacePersonaName(seam, target.workspaceId);
+    }
+
+    if (personaName === null) return undefined;
+    const persona = personas.find((p) => p.name === personaName);
+    if (!isRecord(persona?.outputSchema) || persona.outputSchema.type !== "object") {
+        return undefined;
+    }
+    return persona.outputSchema;
+};
+
 export const buildSendToolSchema = (options: {
     readonly isPinnedSession: boolean;
     readonly allowDelegatedActor: boolean;
@@ -272,7 +338,7 @@ export class CatalogToolCache {
         // Stateless singular `send` schema requires no entry cache.
     }
 
-    syncServerTools(args: {
+    async syncServerTools(args: {
         readonly seam: ApplicationPort;
         readonly server: McpServer;
         readonly getTarget: () => McpRouteTarget;
@@ -289,7 +355,7 @@ export class CatalogToolCache {
                     registry.delete(name);
                 }
             }
-            return Promise.resolve();
+            return;
         }
 
         const allowDelegatedActor =
@@ -299,6 +365,11 @@ export class CatalogToolCache {
             allowDelegatedActor,
         });
         const inputSchema = fromJsonSchema(schema as JsonSchemaType, plurnkJsonSchemaValidator);
+        const personaOutputSchema = await resolveActivePersonaOutputSchema(seam, target);
+        const outputSchema =
+            personaOutputSchema !== undefined
+                ? fromJsonSchema(personaOutputSchema as JsonSchemaType, plurnkToolOutputSchemaValidator)
+                : undefined;
         const description = target.isPinnedSession
             ? "Send a message to this Plurnk agent session and return its reply."
             : "Send a message to a Plurnk agent session in this workspace and return its reply. Omit 'session' to allocate an isolated session, or pass the returned session name on follow-up calls to continue it.";
@@ -314,19 +385,25 @@ export class CatalogToolCache {
 
         const existing = registry?.get("send");
         if (existing !== undefined) {
-            existing.update({
-                description,
-                paramsSchema: inputSchema,
-                callback: async (rawArgs: unknown, extra: ServerContext) =>
-                    invokeTool({
-                        target: getTarget(),
-                        fallbackClaims,
-                        toolName: "send",
-                        rawArgs,
-                        extra,
-                    }),
-            });
-            return Promise.resolve();
+            if (existing.outputSchema !== undefined && outputSchema === undefined) {
+                existing.remove();
+                registry?.delete("send");
+            } else {
+                existing.update({
+                    description,
+                    paramsSchema: inputSchema,
+                    ...(outputSchema !== undefined ? { outputSchema } : {}),
+                    callback: async (rawArgs: unknown, extra: ServerContext) =>
+                        invokeTool({
+                            target: getTarget(),
+                            fallbackClaims,
+                            toolName: "send",
+                            rawArgs,
+                            extra,
+                        }),
+                });
+                return;
+            }
         }
 
         const registered = server.registerTool(
@@ -335,6 +412,7 @@ export class CatalogToolCache {
                 title: "Send Message",
                 description,
                 inputSchema,
+                ...(outputSchema !== undefined ? { outputSchema } : {}),
             },
             async (rawArgs, extra) =>
                 invokeTool({
@@ -346,6 +424,5 @@ export class CatalogToolCache {
                 }),
         );
         registry?.set("send", registered);
-        return Promise.resolve();
     }
 }

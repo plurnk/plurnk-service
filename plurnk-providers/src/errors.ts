@@ -60,6 +60,19 @@ const REQUEST_REJECTED_MESSAGE = /(?:\bJinja Exception:|\braise_exception\s*\(|W
 
 const STREAM_RATE_LIMIT_CODE = /^(?:rate_limit_error|rate_limit_exceeded|too_many_requests)$/i;
 const STREAM_SERVER_ERROR_CODE = /^(?:overloaded_error|server_error|api_error|internal_error)$/i;
+const STRUCTURED_OUTPUT_REJECTION_PATTERN =
+    /\b(?:response_format|json_schema|output_config|outputConfig|responseJsonSchema|response_json_schema|text\.format|textFormat|structured[_ ]outputs?)\b/iu;
+
+export const isStructuredOutputRejection = (err: unknown): boolean => {
+    const underlying = err instanceof ProviderRetryError ? err.lastError : err;
+    if (!(underlying instanceof ProviderHttpError)) return false;
+    if (underlying.statusCode !== 400 && underlying.statusCode !== 422) return false;
+    const wire = wireError(underlying.responseBody ?? "");
+    const combined = [wire.code, wire.type, wire.message, underlying.responseBody, underlying.message]
+        .filter((part): part is string => typeof part === "string" && part.length > 0)
+        .join("\n");
+    return STRUCTURED_OUTPUT_REJECTION_PATTERN.test(combined);
+};
 
 const peerTerminated = (err: unknown): boolean => {
     const seen = new Set<unknown>();

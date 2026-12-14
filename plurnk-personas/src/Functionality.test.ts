@@ -21,6 +21,7 @@ import {
     PersonaScheme,
     PersonasActionError,
     PersonasFunctionality,
+    formatPersonaMarkdown,
     inferPersonaNameFromPath,
     parsePersonaDefinitionObject,
     servicePersonas,
@@ -562,5 +563,155 @@ describe("@plurnk/plurnk-personas", () => {
 
         await functionality.teardown(prepared.snapshot, { workspaceId: 100 });
         assert.equal(functionality.trees(100).size, 0, "teardown clears the active workspace snapshot");
+    });
+
+    test("{§persona-discovery} {§persona-scheme} resolves persona outputSchema from YAML frontmatter, directory output.schema.json, and inline definitions while refusing invalid schemas with 400 persona-invalid", async (t) => {
+        const { project, functionality } = await createFixture(t);
+        const personasDir = join(project, ".agents", "personas");
+        await mkdir(join(personasDir, "dir-schema"), { recursive: true });
+        await mkdir(join(personasDir, "frontmatter-precedence"), { recursive: true });
+        await mkdir(join(personasDir, "bad-dir-schema"), { recursive: true });
+
+        const verdictSchema = {
+            type: "object",
+            additionalProperties: false,
+            required: ["verdict"],
+            properties: { verdict: { type: "string", enum: ["pass", "fail"] } },
+        };
+        const overrideSchema = {
+            type: "object",
+            additionalProperties: false,
+            required: ["score"],
+            properties: { score: { type: "integer" } },
+        };
+
+        await writeFile(
+            join(personasDir, "dir-schema", "PERSONA.md"),
+            "---\nname: dir-schema\ndescription: Directory schema persona\n---\nEmit verdict JSON.\n",
+        );
+        await writeFile(
+            join(personasDir, "dir-schema", "output.schema.json"),
+            JSON.stringify(verdictSchema, null, 2),
+        );
+
+        await writeFile(
+            join(personasDir, "frontmatter-precedence", "PERSONA.md"),
+            `---\nname: frontmatter-precedence\ndescription: Frontmatter wins\noutputSchema: ${JSON.stringify(overrideSchema)}\n---\nEmit score JSON.\n`,
+        );
+        await writeFile(
+            join(personasDir, "frontmatter-precedence", "output.schema.json"),
+            "{not-valid-json-ignored-when-frontmatter-present",
+        );
+
+        const projections = await functionality.read(1);
+        const dirProj = projections.find((p) => p.name === "dir-schema");
+        const fmProj = projections.find((p) => p.name === "frontmatter-precedence");
+        assert.deepEqual(dirProj?.outputSchema, verdictSchema);
+        assert.deepEqual(fmProj?.outputSchema, overrideSchema);
+
+        const formatted = formatPersonaMarkdown("inline-schema", {
+            description: "Inline schema",
+            body: "Return typed JSON.",
+            outputSchema: verdictSchema,
+        });
+        assert.match(formatted, /outputSchema:/u);
+        const parsedEdit = PersonasFunctionality.parseEditBody("inline-schema", formatted);
+        assert.deepEqual(parsedEdit, {
+            description: "Inline schema",
+            body: "Return typed JSON.",
+            outputSchema: verdictSchema,
+        });
+
+        // Prepare projects outputSchema onto active list detail and hotloads output.schema.json edits
+        let refreshes = 0;
+        functionality.attach({
+            invoke: async () => ({ status: 200, body: { family: "personas", definitions: [], offset: 0, total: 0 } }),
+            refresh: async (_id, opts) => {
+                if (opts?.ifChanged !== true) refreshes += 1;
+            },
+        });
+        const admitted = await functionality.admit(
+            { alias: "dir-schema", source: join(personasDir, "dir-schema") },
+            { workspaceId: 1 },
+        );
+        const prep = await functionality.prepare({
+            workspaceId: 1,
+            enabled: new Map([["dir-schema", { definition: admitted.definition }]]),
+            previous: null,
+            admissions: [],
+            failure: "reject",
+            signal: new AbortController().signal,
+            progress: () => {},
+            retain: () => () => {},
+        });
+        const activeOutcome = prep.outcomes.get("dir-schema");
+        assert.equal(activeOutcome?.state, "active");
+        assert.deepEqual(
+            (activeOutcome as { detail?: { outputSchema?: unknown } } | undefined)?.detail?.outputSchema,
+            verdictSchema,
+        );
+        prep.publish();
+        await prep.commit();
+        await functionality.refreshIfChanged({ workspaceId: 1 });
+        assert.equal(refreshes, 0);
+        await writeFile(
+            join(personasDir, "dir-schema", "output.schema.json"),
+            JSON.stringify(overrideSchema, null, 2),
+        );
+        await functionality.refreshIfChanged({ workspaceId: 1 });
+        assert.equal(refreshes, 1);
+
+        // Invalid outputSchema refuses with 400 persona-invalid across admit, discover({ source }), and PersonaScheme.editBatch
+        await assert.rejects(
+            () =>
+                functionality.admit(
+                    {
+                        alias: "bad-inline",
+                        description: "Bad schema",
+                        body: "Body.",
+                        outputSchema: { type: "not-a-json-schema-type" },
+                    },
+                    { workspaceId: 1 },
+                ),
+            (err: unknown) =>
+                err instanceof PersonasActionError
+                && err.problem.status === 400
+                && err.problem.type.endsWith("/persona-invalid"),
+        );
+
+        await writeFile(
+            join(personasDir, "bad-dir-schema", "PERSONA.md"),
+            "---\nname: bad-dir-schema\ndescription: Bad dir schema\n---\nBody.\n",
+        );
+        await writeFile(
+            join(personasDir, "bad-dir-schema", "output.schema.json"),
+            JSON.stringify({ type: "bogus" }),
+        );
+        await assert.rejects(
+            () => functionality.discover({ source: join(personasDir, "bad-dir-schema") }, { workspaceId: 1 }),
+            (err: unknown) =>
+                err instanceof PersonasActionError
+                && err.problem.status === 400
+                && err.problem.type.endsWith("/persona-invalid"),
+        );
+
+        const scheme = new PersonaScheme({ trees: () => new Map() }, async () => ({ status: 200 }));
+        const badMdEdit = await scheme.editBatch(
+            [
+                {
+                    op: "edit",
+                    headers: null,
+                    aside: null,
+                    target: url("persona://bad-md/PERSONA.md", "bad-md", "/PERSONA.md"),
+                    lineMarker: null,
+                    matcher: null,
+                    body: "---\ndescription: Bad\noutputSchema: {\"type\":\"bogus\"}\n---\nBody.\n",
+                    position: UNKNOWN_POSITION,
+                },
+            ],
+            { workspaceId: 1, sessionId: 2, entries: { delete: async () => ({ status: 200 }) } } as unknown as SchemeCtx,
+        );
+        assert.equal(badMdEdit.status, 400);
+        assert.equal(badMdEdit.problem?.type.endsWith("/persona-invalid"), true);
     });
 });
