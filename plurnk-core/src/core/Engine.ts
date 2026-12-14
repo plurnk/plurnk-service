@@ -197,6 +197,7 @@ export default class Engine {
         this.#strikes = new StrikeRail(db);
         this.#packets = new PacketBuilder({
             db,
+            lifecycle: this.#lifecycle,
             schemes,
             executors,
             ...(hostPaths === undefined ? {} : { hostPaths }),

@@ -206,6 +206,7 @@ export type TurnArgs = {
     readonly signal: AbortSignal | undefined;
     readonly onDispatch: ((logEntryId: number) => void) | undefined;
     readonly onSettled: ((logEntryId: number) => void | Promise<void>) | undefined;
+    readonly maxTurns?: number;
     readonly turnNumber: number;
     readonly invalidEmissionRecoveryEntryId: number | null | undefined;
     readonly laneLease: InferenceLaneLease | undefined;
@@ -440,7 +441,7 @@ export default class TurnRunner {
     // this cycle opened.
     async runTurn({
         provider, fallbackProviders = [], childProvider = provider, messages, workspaceId, sessionId, loopId, signal, onDispatch, onSettled,
-        turnNumber = 1, invalidEmissionRecoveryEntryId, laneLease, onLaneHandoff, onLaneYield, onLaneWait, onLaneResumed,
+        maxTurns, turnNumber = 1, invalidEmissionRecoveryEntryId, laneLease, onLaneHandoff, onLaneYield, onLaneWait, onLaneResumed,
     }: {
         provider: Provider;
         fallbackProviders?: readonly Provider[];
@@ -450,6 +451,7 @@ export default class TurnRunner {
         signal?: AbortSignal;
         onDispatch?: (logEntryId: number) => void;
         onSettled?: (logEntryId: number) => void | Promise<void>;
+        maxTurns?: number;
         // Model-attempt ordinal in the surrounding loop. Attempt 1 admits the
         // initial prompt only while its durable publication is still absent.
         turnNumber?: number;
@@ -464,6 +466,7 @@ export default class TurnRunner {
     }): Promise<EngineTurnResult> {
         const args: TurnArgs = {
             provider, fallbackProviders, childProvider, messages, workspaceId, sessionId, loopId, signal, onDispatch, onSettled,
+            ...(maxTurns === undefined ? {} : { maxTurns }),
             turnNumber, invalidEmissionRecoveryEntryId, laneLease, onLaneHandoff, onLaneYield, onLaneWait, onLaneResumed,
         };
         const createdTurnIds: number[] = [];
@@ -876,7 +879,7 @@ export default class TurnRunner {
     }
 
     async #buildPacket(args: TurnArgs, facts: PacketFacts): Promise<RequestPacket> {
-        const { messages, workspaceId, sessionId, loopId, provider } = args;
+        const { messages, workspaceId, sessionId, loopId, provider, maxTurns } = args;
         return this.#packets.buildRequestPacket({
             initialMessages: messages,
             workspaceId,
@@ -888,6 +891,7 @@ export default class TurnRunner {
             notices: facts.notices,
             transientOpenLogEntryId: facts.transientOpenLogEntryId,
             turnId: facts.turnId,
+            ...(maxTurns === undefined ? {} : { maxTurns }),
         });
     }
 
