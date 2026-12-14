@@ -1,0 +1,73 @@
+{
+    "name": "@plurnk/plurnk-mimetypes-application-sarif",
+    "version": "1.0.0",
+    "description": "application/sarif+json (OASIS SARIF 2.1.0) mimetype handler for plurnk-service. Finding triage Markdown, run/finding symbols, and source-located JSONPath/XPath queries.",
+    "keywords": [
+        "plurnk",
+        "mimetype",
+        "sarif",
+        "static-analysis",
+        "security"
+    ],
+    "type": "module",
+    "license": "MIT",
+    "publishConfig": {
+        "access": "public"
+    },
+    "engines": {
+        "node": ">=26"
+    },
+    "plurnk": {
+        "kind": "mimetype",
+        "handlers": [
+            {
+                "name": "application/sarif+json",
+                "revision": "1",
+                "glyph": "🛡️",
+                "extensions": [
+                    ".sarif",
+                    ".sarif.json"
+                ]
+            }
+        ]
+    },
+    "exports": {
+        ".": {
+            "plurnk-dev": "./src/index.ts",
+            "types": "./dist/index.d.ts",
+            "default": "./dist/index.js"
+        },
+        "./package.json": "./package.json"
+    },
+    "files": [
+        "dist/**/*",
+        "README.md",
+        "SPEC.md"
+    ],
+    "scripts": {
+        "test:lint": "tsc --noEmit",
+        "test:unit": "node --conditions=plurnk-dev --experimental-test-coverage --test-coverage-include-all '--test-coverage-include=src/**' --test ${PLURNK_TEST_CONCURRENCY:+--test-concurrency=$PLURNK_TEST_CONCURRENCY} --test-timeout=30000 'src/**/*.test.ts'",
+        "test": "npm run test:lint && npm run test:unit",
+        "build:clean": "rm -rf dist",
+        "build:dist": "tsc -p tsconfig.build.json",
+        "build": "npm run build:clean && npm run build:dist",
+        "prepublishOnly": "npm audit --audit-level=moderate && npm test",
+        "prepack": "npm run build"
+    },
+    "peerDependencies": {
+        "@plurnk/plurnk-mimetypes": "^3.0.0"
+    },
+    "dependencies": {
+        "@plurnk/plurnk-mimetypes-application-json": "^2.0.0",
+        "jsonc-parser": "^3.3.1"
+    },
+    "homepage": "https://github.com/plurnk/plurnk-service/tree/main/plurnk-mimetypes-application-sarif#readme",
+    "bugs": {
+        "url": "https://github.com/plurnk/plurnk-service/issues"
+    },
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/plurnk/plurnk-service.git",
+        "directory": "plurnk-mimetypes-application-sarif"
+    }
+}

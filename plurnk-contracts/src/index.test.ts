@@ -774,3 +774,12 @@ test("{§application-session-observation} admitBearerRequest enforces async Bear
     );
     assert.deepEqual(admitted, { ok: true, subject: "operator", scopes: ["openid"], expiresAt: 9999999999999 });
 });
+
+test("{§contract-representations} mimetypeForExtension and extensionForMimetype resolve SARIF and compound .sarif.json suffixes", () => {
+    assert.equal(Contracts.extensionForMimetype("application/sarif+json"), ".sarif");
+    assert.equal(Contracts.mimetypeForExtension(".sarif"), "application/sarif+json");
+    assert.equal(Contracts.mimetypeForExtension(".sarif.json"), "application/sarif+json");
+    assert.equal(Contracts.mimetypeForExtension("reports/codeql.sarif.json"), "application/sarif+json");
+    assert.equal(Contracts.mimetypeForExtension("reports/package.json"), "application/json");
+    assert.deepEqual(Contracts.classifyMimetype("application/sarif+json"), { binary: false, source: "heuristic" });
+});

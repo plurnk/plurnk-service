@@ -22,6 +22,7 @@
         "plurnk-mimetypes-application-xml",
         "plurnk-mimetypes-application-jsonl",
         "plurnk-mimetypes-application-ipynb",
+        "plurnk-mimetypes-application-sarif",
         "plurnk-mimetypes-application-pdf",
         "plurnk-mimetypes-image",
         "plurnk-mimetypes-audio",
