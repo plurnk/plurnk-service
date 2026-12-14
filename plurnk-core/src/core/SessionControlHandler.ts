@@ -5,6 +5,7 @@ import {
     type ApplicationPersonaProjection,
     type Effort,
     type ForkStatement,
+    type JsonSchema,
     type SessionCapabilityScope,
     type WorkStatement,
 } from "@plurnk/plurnk-contracts";
@@ -87,6 +88,25 @@ export default class SessionControlHandler {
             });
         }
 
+        let validatedOutputSchema: JsonSchema | undefined;
+        if (statement.outputSchema !== undefined) {
+            const checked = Validator.validateOutputSchemaDefinition(statement.outputSchema);
+            if (!checked.ok) {
+                return this.#failure(
+                    "output-schema-invalid-definition",
+                    400,
+                    `Invalid outputSchema on ${statement.op}: ${checked.detail}`,
+                    {},
+                    {
+                        operation: statement.op,
+                        field: "outputSchema",
+                        retryable: false,
+                    },
+                );
+            }
+            validatedOutputSchema = checked.schema;
+        }
+
         const hasSpawnOptions =
             statement.persona !== undefined ||
             statement.model !== undefined ||
@@ -99,7 +119,7 @@ export default class SessionControlHandler {
             const held = await this.#db.session_resolve_by_name.get<{ id: number }>({ workspace_id: ctx.workspaceId, name });
             if (held !== undefined) {
                 if (hasSpawnOptions) return this.#existingSessionOptionsFailure(name);
-                return this.#message(ctx, name, held.id, prompt);
+                return this.#message(ctx, name, held.id, prompt, validatedOutputSchema);
             }
         }
 
@@ -243,7 +263,7 @@ export default class SessionControlHandler {
                 const held = await this.#db.session_resolve_by_name.get<{ id: number }>({ workspace_id: ctx.workspaceId, name: error.sessionName });
                 if (held !== undefined) {
                     if (hasSpawnOptions) return this.#existingSessionOptionsFailure(error.sessionName);
-                    return this.#message(ctx, error.sessionName, held.id, prompt);
+                    return this.#message(ctx, error.sessionName, held.id, prompt, validatedOutputSchema);
                 }
             }
             // {§session-scheme}: a branch needs a name no session holds; the live session is addressed, not re-spawned.
@@ -276,6 +296,7 @@ export default class SessionControlHandler {
             ...(inheritFromCallerLoop ? { spawn: true } as const : {}),
             ...(spawnOverride === undefined ? {} : { spawnOverride }),
             ...(opener === undefined ? {} : { opener }),
+            ...(validatedOutputSchema === undefined ? {} : { outputSchema: validatedOutputSchema }),
         });
         return { status: 200, body: session.name, attrs: { session: SessionControlAddress.render(session.name), ...(opener === undefined ? {} : { message }) } };
     }
@@ -307,6 +328,7 @@ export default class SessionControlHandler {
         name: string,
         sessionId: number,
         prompt: string,
+        outputSchema?: JsonSchema,
     ): Promise<DispatchResult> {
         if (ctx.injectSession === undefined) throw new Error("session control: injectSession capability absent");
         const opener = SessionControlHandler.opener(ctx);
@@ -316,6 +338,7 @@ export default class SessionControlHandler {
             sourceLoopId: ctx.loopId,
             prompt,
             ...(opener === undefined ? {} : { opener }),
+            ...(outputSchema === undefined ? {} : { outputSchema }),
         });
         return { status: 200, body: name, attrs: { session: SessionControlAddress.render(name), delivered: "message", ...(opener === undefined ? {} : { message }) } };
     }

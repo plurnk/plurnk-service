@@ -65,6 +65,7 @@ export interface OpenWorkPointer {
     readonly source?: string;
     readonly actor?: ExteriorActorProfile;
     readonly detail?: string;
+    readonly outputSchema?: string;
 }
 // {§packet-inject} Rooted workspace membership and optional Git summary rendered under `## Members`.
 export interface MembersStatusView {
@@ -230,6 +231,7 @@ export default class PacketWire {
             ...(typeof r.source === "string" && r.source.length > 0 ? { source: r.source } : {}),
             ...(r.actor === undefined ? {} : { actor: r.actor }),
             ...(typeof r.detail === "string" && r.detail.length > 0 ? { detail: r.detail } : {}),
+            ...(typeof r.outputSchema === "string" && r.outputSchema.length > 0 ? { outputSchema: r.outputSchema } : {}),
         }));
         return pointers.length === 0 ? "[]" : `[${pointers.join(",\n")}]`;
     }

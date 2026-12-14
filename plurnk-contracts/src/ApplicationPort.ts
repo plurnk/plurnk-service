@@ -5,6 +5,7 @@ import type {
     ClientEntryWriteResult,
     FunctionalityPreparationActivity,
     HttpModuleSurface,
+    JsonSchema,
     PassiveStreamResult,
     ProviderAccounting,
     RewindReport,
@@ -218,6 +219,7 @@ export interface ApplicationPort extends HttpHost {
         readonly proposalPolicy?: ProposalPolicy | null;
         readonly reply?: boolean;
         readonly wake?: boolean;
+        readonly outputSchema?: JsonSchema;
     }): Promise<ApplicationLoopAdmission>;
     cancelDrain(sessionId: number, reason?: string): boolean;
     cancelSession(args: {

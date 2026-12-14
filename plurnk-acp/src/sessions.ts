@@ -13,6 +13,7 @@ import {
 } from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import {
     Problems,
+    Validator,
     createInsufficientScopeRefusal,
     deriveWorkspaceSessionCapabilityScope,
     evaluatePrincipalCapabilities,
@@ -26,6 +27,7 @@ import {
     type ClientInteractionProjection,
     type ExteriorActorInput,
     type ExteriorActorObject,
+    type JsonSchema,
     type PrincipalCapabilities,
     type ProblemDetails,
     type ProposalProjection,
@@ -565,6 +567,7 @@ export const extractPlurnkMeta = (meta: unknown): {
     readonly envelope?: Readonly<Record<string, unknown>>;
     readonly reply?: boolean;
     readonly wake?: boolean;
+    readonly outputSchema?: JsonSchema;
     readonly reference?: { readonly namespace: string; readonly reference: string };
     readonly scopes?: readonly string[];
 } => {
@@ -681,6 +684,29 @@ export const extractPlurnkMeta = (meta: unknown): {
         );
         throw new RequestError(-32602, `${problem.detail} (wake-required-for-reply)`, { ...problem, problem });
     }
+    let outputSchema: JsonSchema | undefined;
+    if (p.outputSchema !== undefined && p.outputSchema !== null) {
+        if (!effectiveReply) {
+            const problem = Problems.create(
+                "acp",
+                "output-schema-invalid-definition",
+                400,
+                "_meta.plurnk.outputSchema cannot be combined with _meta.plurnk.reply: false.",
+            );
+            throw new RequestError(-32602, `${problem.detail} (output-schema-invalid-definition)`, { ...problem, problem });
+        }
+        const checked = Validator.validateOutputSchemaDefinition(p.outputSchema);
+        if (!checked.ok) {
+            const problem = Problems.create(
+                "acp",
+                "output-schema-invalid-definition",
+                400,
+                `Invalid _meta.plurnk.outputSchema: ${checked.detail}`,
+            );
+            throw new RequestError(-32602, `${problem.detail} (output-schema-invalid-definition)`, { ...problem, problem });
+        }
+        outputSchema = checked.schema;
+    }
     let reference: { readonly namespace: string; readonly reference: string } | undefined;
     if (p.reference !== undefined && p.reference !== null) {
         if (typeof p.reference === "string") {
@@ -736,6 +762,7 @@ export const extractPlurnkMeta = (meta: unknown): {
         ...(envelope !== undefined ? { envelope } : {}),
         ...(reply !== undefined ? { reply } : {}),
         ...(wake !== undefined ? { wake } : {}),
+        ...(outputSchema !== undefined ? { outputSchema } : {}),
         ...(reference !== undefined ? { reference } : {}),
         ...(scopes !== undefined ? { scopes } : {}),
     };

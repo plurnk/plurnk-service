@@ -6,7 +6,7 @@ import EntryCrud from "./_entry-crud.ts";
 import EntrySend from "./_entry-send.ts";
 import type { EntryData, ReadEntryResult, WriteEntryResult, DeleteEntryResult } from "./_entry-crud.ts";
 import type { FindResult } from "./_entry-find.ts";
-import { formatExteriorActorInput, parseExteriorActor, type ExteriorActorInput, type SendStatement, type FindStatement, type KillStatement, type ParsedPath } from "@plurnk/plurnk-contracts";
+import { Validator, formatExteriorActorInput, parseExteriorActor, type ExteriorActorInput, type JsonSchema, type SendStatement, type FindStatement, type KillStatement, type ParsedPath } from "@plurnk/plurnk-contracts";
 import type {
     EntryAddress,
     ResolvedEditStatement,
@@ -31,8 +31,8 @@ export default class Session extends CoreSchemeAdapterBase {
         name: "session",
         glyph: "💬",
         authority: "resource",
-        // {§channel-selection} — `readable` is the source's derived projection, never written.
-        channels: { readable: "text/markdown" },
+        // {§channel-selection} — `readable` is the source's derived projection; `json` is the settled deliverable's JSON projection on pathless `session://<name>` reads.
+        channels: { readable: "text/markdown", json: "application/json" },
         defaultChannel: "body",
         category: "data",
         writableBy: ["model", "client", "_plurnk"],
@@ -191,6 +191,17 @@ export default class Session extends CoreSchemeAdapterBase {
                 },
             );
         }
+        if (statements.some((candidate) => candidate.target?.fragment === "json")) {
+            return failure(
+                "channel-derived",
+                400,
+                "#json is a read-only session deliverable channel and is not written on scratch entries.",
+                {
+                    channel: "json",
+                    retryable: false,
+                },
+            );
+        }
         return EntryOps.editWorkspaceEntryBatch(
             statements,
             core,
@@ -322,6 +333,16 @@ export default class Session extends CoreSchemeAdapterBase {
                     { operation: "send", retryable: false },
                 );
             }
+            if (statement.outputSchema !== undefined) {
+                return Results.failure(
+                    "scheme:session",
+                    "output-schema-invalid-definition",
+                    400,
+                    "send with outputSchema requires a pathless session://<name> target.",
+                    {},
+                    { operation: "send", field: "outputSchema", retryable: false },
+                );
+            }
             return EntrySend.sendToWorkspaceEntry(statement, core, Session.manifest);
         }
         const effectiveReply = statement.reply ?? true;
@@ -339,6 +360,31 @@ export default class Session extends CoreSchemeAdapterBase {
                     retryable: false,
                 },
             );
+        }
+        let validatedOutputSchema: JsonSchema | undefined;
+        if (statement.outputSchema !== undefined) {
+            if (!effectiveReply) {
+                return Results.failure(
+                    "scheme:session",
+                    "output-schema-invalid-definition",
+                    400,
+                    "send with reply: false cannot specify outputSchema.",
+                    {},
+                    { operation: "send", field: "outputSchema", retryable: false },
+                );
+            }
+            const checked = Validator.validateOutputSchemaDefinition(statement.outputSchema);
+            if (!checked.ok) {
+                return Results.failure(
+                    "scheme:session",
+                    "output-schema-invalid-definition",
+                    400,
+                    `Invalid outputSchema on send: ${checked.detail}`,
+                    {},
+                    { operation: "send", field: "outputSchema", retryable: false },
+                );
+            }
+            validatedOutputSchema = checked.schema;
         }
         if (requestedActor !== undefined) {
             if (core.writer === "model") {
@@ -404,6 +450,7 @@ export default class Session extends CoreSchemeAdapterBase {
             ...(requestedActor === undefined ? {} : { actor: requestedActor }),
             ...(typeof statement.reply === "boolean" ? { reply: statement.reply } : {}),
             ...(typeof statement.wake === "boolean" ? { wake: statement.wake } : {}),
+            ...(validatedOutputSchema === undefined ? {} : { outputSchema: validatedOutputSchema }),
         });
         return {
             status: 200,

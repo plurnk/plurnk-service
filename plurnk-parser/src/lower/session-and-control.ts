@@ -16,9 +16,10 @@ import {
 } from "@plurnk/plurnk-contracts";
 import { workingCall } from "../ExpressionSerializer.ts";
 import {
+    BARE_KEYS,
     COMMENTARY_ASIDE_KEYS,
     CONCLUSION_KEYS,
-    DELEGATION_KEYS,
+    DONE_KEYS,
     FORK_DELEGATION_KEYS,
     IGNORED_OPTION_KEYS,
     MODEL_IGNORED_OPTION_KEYS,
@@ -111,6 +112,7 @@ const extractSpawnOptions = (
     readonly model?: string;
     readonly effort?: string;
     readonly scopes?: string[];
+    readonly outputSchema?: Record<string, unknown>;
 } => {
     const readOpt = (field: "persona" | "model" | "effort"): string | undefined => {
         const raw = record[field];
@@ -150,6 +152,17 @@ const extractSpawnOptions = (
             throw new PlurnkParseError(pos.line, pos.column, "visitor", `${op} scopes must be an array of non-empty capability scope strings.`, "error", recovery);
         }
     }
+    let outputSchema: Record<string, unknown> | undefined;
+    const rawOutputSchema = record.outputSchema ?? (tier === "model" ? record.schema : undefined);
+    if (tier !== "model" && record.schema !== undefined) {
+        throw new PlurnkParseError(pos.line, pos.column, "visitor", `Unknown option \`schema\` on \`plurnk.${op}\`.`, "error", recovery);
+    }
+    if (rawOutputSchema !== undefined && rawOutputSchema !== null) {
+        if (!isRecord(rawOutputSchema)) {
+            throw new PlurnkParseError(pos.line, pos.column, "visitor", `${op} outputSchema must be a JSON Schema object.`, "error", recovery);
+        }
+        outputSchema = structuredClone(rawOutputSchema);
+    }
     const persona = readOpt("persona");
     const model = readOpt("model");
     const effort = readOpt("effort");
@@ -159,7 +172,25 @@ const extractSpawnOptions = (
         ...(model === undefined ? {} : { model }),
         ...(effort === undefined ? {} : { effort }),
         ...(scopes === undefined ? {} : { scopes }),
+        ...(outputSchema === undefined ? {} : { outputSchema }),
     };
+};
+
+const extractBareSchemaOption = (
+    record: Readonly<Record<string, unknown>>,
+    recovery: string,
+    pos: Position,
+    tier: LoweringContext["tier"],
+): { readonly schema?: Record<string, unknown> } => {
+    if (tier !== "model" && record.outputSchema !== undefined) {
+        throw new PlurnkParseError(pos.line, pos.column, "visitor", "Unknown option `outputSchema` on `plurnk.bare`.", "error", recovery);
+    }
+    const rawSchema = record.schema ?? (tier === "model" ? record.outputSchema : undefined);
+    if (rawSchema === undefined || rawSchema === null) return {};
+    if (!isRecord(rawSchema)) {
+        throw new PlurnkParseError(pos.line, pos.column, "visitor", "bare schema must be a JSON Schema object.", "error", recovery);
+    }
+    return { schema: structuredClone(rawSchema) };
 };
 
 export const buildDelegation = (
@@ -170,7 +201,7 @@ export const buildDelegation = (
     const pos = ctx.position();
     const defaultAside = ctx.defaultAside();
     const recovery = workingCall(ctx.tier, "plurnk", op, '{ text: "..." }');
-    const allowedKeys = op === "bare" ? DELEGATION_KEYS : op === "fork" ? FORK_DELEGATION_KEYS : SPAWN_DELEGATION_KEYS;
+    const allowedKeys = op === "bare" ? BARE_KEYS : op === "fork" ? FORK_DELEGATION_KEYS : SPAWN_DELEGATION_KEYS;
     if (typeof args[0] === "string" && typeof args[1] === "string") {
         const target = op === "bare" ? null : parsePath(args[0], pos);
         const trailingOpts = op !== "bare" && isRecord(args[2])
@@ -217,7 +248,11 @@ export const buildDelegation = (
             throw new PlurnkParseError(pos.line, pos.column, "visitor", `${op} target must be a URI string.`, "error", recovery);
         }
         const target = typeof rawTarget === "string" && rawTarget.length > 0 ? parsePath(rawTarget, pos) : null;
-        const spawnOpts = op === "bare" ? {} : extractSpawnOptions(op, first, recovery, pos, ctx.tier);
+        if (op === "bare") {
+            const bareOpts = extractBareSchemaOption(first, recovery, pos, ctx.tier);
+            return ctx.emitStatement({ op, aside: ctx.resolveAside(first), target, lineMarker: null, body, ...bareOpts, position: pos });
+        }
+        const spawnOpts = extractSpawnOptions(op, first, recovery, pos, ctx.tier);
         return ctx.emitStatement({ op, aside: ctx.resolveAside(first), target, lineMarker: null, body, ...spawnOpts, position: pos });
     }
     return ctx.emitStatement({ op, aside: defaultAside, target: null, lineMarker: null, body: "", position: pos });
@@ -412,7 +447,7 @@ export const buildConclusion = (
     }
     if (isRecord(args[0])) {
         const first = args[0];
-        ctx.checkKeys(first, CONCLUSION_KEYS, `plurnk.${op}`, recovery, pos);
+        ctx.checkKeys(first, op === "done" ? DONE_KEYS : CONCLUSION_KEYS, `plurnk.${op}`, recovery, pos);
         const rawTarget =
             first.targets ??
             first.recipients ??
@@ -429,9 +464,16 @@ export const buildConclusion = (
         const aside = ctx.resolveAside(first);
         const attachments = toAttachments(first.attachments, pos);
         const rawText = first.text ?? first.content ?? first.body ?? first.message ?? first.reason ?? first.summary ?? first.note;
-        const body = first.json !== undefined
-            ? { raw: JSON.stringify(first.json), json: first.json }
-            : (rawText === undefined || rawText === null || rawText === "" ? null : toSendBody(ctx.coerceBodyString(rawText)));
+        const hasStructuredData = op === "done" && first.data !== undefined;
+        const body: SendBody | null = hasStructuredData
+            ? {
+                  raw: JSON.stringify(first.data, null, 2),
+                  json: structuredClone(first.data),
+                  structured: true,
+              }
+            : first.json !== undefined
+              ? { raw: JSON.stringify(first.json), json: first.json }
+              : (rawText === undefined || rawText === null || rawText === "" ? null : toSendBody(ctx.coerceBodyString(rawText)));
         if (targets.length === 0) {
             return ctx.emitStatement({ op, aside, target: null, lineMarker: null, attachments, body, position: pos });
         }

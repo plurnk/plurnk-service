@@ -1265,7 +1265,7 @@ export default class Dispatcher {
 
     prepareBarePrompt(
         context: Pick<DispatchContext, "workspaceId" | "sessionId" | "loopId" | "turnId" | "sequence" | "origin"> & { statement: BareStatement },
-    ): Promise<{ prompt: string } | { result: DispatchResult }> {
+    ): Promise<{ prompt: string; outputSchema?: Readonly<Record<string, unknown>> } | { result: DispatchResult }> {
         return this.#turnSources.prepareBarePrompt(context);
     }
 

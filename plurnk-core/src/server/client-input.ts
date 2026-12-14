@@ -14,6 +14,7 @@ import {
     parseExteriorActor,
     type ClientInteractionResolution,
     type ExteriorActorProfile,
+    type JsonSchema,
     type MessageResource,
     isRecord,
     isSafeInteger,
@@ -500,6 +501,32 @@ export default class ClientInput {
             );
         }
         return { reply: effectiveReply, wake: effectiveWake };
+    }
+
+    static assertOptionalOutputSchema(
+        context: string,
+        value: unknown,
+        reply: boolean,
+    ): JsonSchema | undefined {
+        if (value === undefined) return undefined;
+        if (!reply) {
+            ClientInput.#invalid(
+                context,
+                "output-schema-invalid-definition",
+                `${context} with reply: false cannot specify outputSchema.`,
+                { field: "outputSchema" },
+            );
+        }
+        const checked = Validator.validateOutputSchemaDefinition(value);
+        if (!checked.ok) {
+            ClientInput.#invalid(
+                context,
+                "output-schema-invalid-definition",
+                `Invalid outputSchema: ${checked.detail}`,
+                { field: "outputSchema" },
+            );
+        }
+        return checked.schema;
     }
 
     // {§emission-admission} — workspace-stable frontend id (e.g. "@plurnk/plurnk/6.0.0"), stored with the

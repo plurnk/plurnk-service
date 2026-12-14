@@ -289,8 +289,8 @@ export default class Log extends CoreSchemeAdapterBase implements CoreRepresenta
     static manifest: SchemeManifest = {
         name: "log",
         authority: "resource",
-        // {§log-wire-format} — a settled file mutation's row offers its diff; other rows offer no channel.
-        channels: { patch: "text/x-diff" },
+        // {§log-wire-format} — a settled file mutation's row offers its diff; structured done/bare rows offer `#json`.
+        channels: { patch: "text/x-diff", json: "application/json" },
         defaultChannel: "",
         category: "logging",
         writableBy: ["_plurnk", "model"],
@@ -445,8 +445,11 @@ export default class Log extends CoreSchemeAdapterBase implements CoreRepresenta
                         mimetype: underlyingMimetype,
                         state: "static",
                     },
-                    // {§log-wire-format} — a settled file mutation's diff, addressable as `#patch`.
+                    // {§log-wire-format} — a settled file mutation's diff, addressable as `#patch`; structured done/bare rows expose `#json`.
                     ...(row.patch === null ? {} : { patch: { content: row.patch, mimetype: "text/x-diff", state: "static" as const } }),
+                    ...(Object.hasOwn(result, "data") && result.data !== undefined
+                        ? { json: { content: JSON.stringify(result.data, null, 2), mimetype: "application/json", state: "static" as const } }
+                        : {}),
                 },
                 // {§channel-selection} (#502) — an execution item's stream link rides as
                 // representation data so the projector's channel miss can name the address the

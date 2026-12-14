@@ -137,7 +137,7 @@ export default class ResourceSelector {
         const fragment = target.fragment ?? null;
         const channel = fragment ?? manifest.defaultChannel;
         // {§channel-selection} — the projection follows its source; a transfer never writes it.
-        if (access === "write" && EntryReadable.isDerived(channel)) {
+        if (access === "write" && (EntryReadable.isDerived(channel) || (scheme === "session" && channel === "json"))) {
             return MutationEffects.failure(
                 "channel-derived",
                 400,

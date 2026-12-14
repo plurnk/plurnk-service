@@ -380,6 +380,9 @@ export default class SessionTranslator {
                     _meta: {
                         plurnk: {
                             ...opMeta,
+                            ...(isRecord(parsedRx) && Object.hasOwn(parsedRx, "data") && parsedRx.data !== undefined
+                                ? { data: parsedRx.data }
+                                : {}),
                             ...(bodyUrl !== undefined
                                 ? {
                                       body: {

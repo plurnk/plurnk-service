@@ -211,6 +211,7 @@ export const toMcpCall = (statement: PlurnkStatement): McpToolCallPayload => {
             if (statement.model !== undefined) args.model = statement.model;
             if (statement.effort !== undefined) args.effort = statement.effort;
             if (statement.scopes !== undefined) args.scopes = [...statement.scopes];
+            if (statement.outputSchema !== undefined) args.outputSchema = structuredClone(statement.outputSchema);
             const aside = cleanAside(statement.aside);
             return { server: "plurnk", tool: statement.op, aside, arguments: args };
         }
@@ -218,6 +219,7 @@ export const toMcpCall = (statement: PlurnkStatement): McpToolCallPayload => {
             const args: Record<string, unknown> = {};
             if (statement.target !== null) args.target = spelledTarget(statement.target);
             args.text = statement.body;
+            if (statement.schema !== undefined) args.schema = structuredClone(statement.schema);
             const aside = cleanAside(statement.aside);
             return { server: "plurnk", tool: statement.op, aside, arguments: args };
         }
@@ -231,6 +233,7 @@ export const toMcpCall = (statement: PlurnkStatement): McpToolCallPayload => {
             }
             if (typeof statement.reply === "boolean") args.reply = statement.reply;
             if (typeof statement.wake === "boolean") args.wake = statement.wake;
+            if (statement.outputSchema !== undefined) args.outputSchema = structuredClone(statement.outputSchema);
             if (statement.headers !== null) args.headers = statement.headers;
             if (statement.attachments !== null) args.attachments = statement.attachments;
             if (statement.body !== null && statement.body.raw.length > 0) args.text = statement.body.raw;
@@ -242,7 +245,11 @@ export const toMcpCall = (statement: PlurnkStatement): McpToolCallPayload => {
             const args: Record<string, unknown> = {};
             if (statement.target !== null) args.target = spelledTarget(statement.target);
             if (statement.attachments !== null) args.attachments = statement.attachments;
-            if (statement.body !== null && statement.body.raw.length > 0) args.text = statement.body.raw;
+            if (statement.op === "done" && statement.body?.structured === true) {
+                args.data = structuredClone(statement.body.json);
+            } else if (statement.body !== null && statement.body.raw.length > 0) {
+                args.text = statement.body.raw;
+            }
             const aside = cleanAside(statement.aside);
             return { server: "plurnk", tool: statement.op, aside, arguments: args };
         }

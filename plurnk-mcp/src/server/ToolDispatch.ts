@@ -5,6 +5,7 @@ import type { CallToolResult, ServerContext } from "@modelcontextprotocol/server
 import {
     Problems,
     SESSION_NAME,
+    Validator,
     formatExteriorActorInput,
     formatProblemSummary,
     isActiveLoopLifecycle,
@@ -17,6 +18,7 @@ import {
     type ApplicationLoopProjection,
     type ApplicationMessage,
     type ExteriorActorProfile,
+    type JsonSchema,
     type LogEntryWire,
     type MessageResource,
     type SessionCapabilityScope,
@@ -539,11 +541,16 @@ const buildCompletedCallResult = (args: {
     const isFailReply = replyRow?.op === "fail";
     const logCoordinate = logCoordinateOf(replyRow);
 
+    const hasStructuredData = latestReply !== undefined && latestReply.data !== undefined;
     const metaPayload: Record<string, unknown> = {
         session: sessionName,
         loop: loopId,
         ...(logCoordinate !== null ? { logCoordinate } : {}),
+        ...(hasStructuredData ? { data: latestReply.data } : {}),
     };
+    const structuredContent: Record<string, unknown> = hasStructuredData
+        ? (isRecord(latestReply.data) ? { ...latestReply.data } : { value: latestReply.data })
+        : metaPayload;
 
     const content: CallToolResult["content"] = [];
     if (!isPinnedSession) {
@@ -558,7 +565,7 @@ const buildCompletedCallResult = (args: {
     return {
         ...(isFailReply ? { isError: true } : {}),
         content,
-        structuredContent: metaPayload,
+        structuredContent,
         _meta: metaPayload,
     };
 };
@@ -1015,6 +1022,27 @@ export const prepareMcpSend = async (args: {
         };
     }
     const wantReply = rawArgs.reply !== false;
+    let outputSchema: JsonSchema | undefined;
+    if (rawArgs.outputSchema !== undefined) {
+        if (!wantReply) {
+            return {
+                kind: "error",
+                result: toolError(
+                    "Parameter 'outputSchema' cannot be combined with 'reply: false'. (output-schema-invalid-definition)",
+                ),
+            };
+        }
+        const checked = Validator.validateOutputSchemaDefinition(rawArgs.outputSchema);
+        if (!checked.ok) {
+            return {
+                kind: "error",
+                result: toolError(
+                    `Invalid 'outputSchema': ${checked.detail} (output-schema-invalid-definition)`,
+                ),
+            };
+        }
+        outputSchema = checked.schema;
+    }
 
     if (target.isPinnedSession && rawArgs.session !== undefined) {
         return {
@@ -1300,6 +1328,7 @@ export const prepareMcpSend = async (args: {
             ...(openPaths.length > 0 ? { openPaths: [...openPaths] } : {}),
             reply: wantReply,
             wake: true,
+            ...(outputSchema !== undefined ? { outputSchema } : {}),
         });
 
         if (!wantReply) {

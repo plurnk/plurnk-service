@@ -126,9 +126,77 @@ const adjustGooglePayloadContents = (contents: unknown[]): void => {
     }
 };
 
+const NON_STRICT_SCHEMA_KEYWORDS: ReadonlySet<string> = new Set([
+    "$ref",
+    "$defs",
+    "definitions",
+    "allOf",
+    "oneOf",
+    "patternProperties",
+    "dependentSchemas",
+    "dependencies",
+    "unevaluatedProperties",
+    "propertyNames",
+    "contains",
+    "prefixItems",
+    "not",
+    "if",
+    "then",
+    "else",
+]);
+
+const tightenStrictNode = (node: unknown): boolean => {
+    if (!isRecord(node)) return false;
+    for (const key of NON_STRICT_SCHEMA_KEYWORDS) {
+        if (node[key] !== undefined) return false;
+    }
+    if (node.type === undefined && node.anyOf === undefined && node.enum === undefined) {
+        return false;
+    }
+    if (node.anyOf !== undefined) {
+        if (!Array.isArray(node.anyOf) || node.anyOf.length === 0) return false;
+        for (const variant of node.anyOf) {
+            if (!tightenStrictNode(variant)) return false;
+        }
+    }
+    if (node.items !== undefined) {
+        if (Array.isArray(node.items) || !tightenStrictNode(node.items)) return false;
+    }
+    if (node.type !== "object") {
+        return node.properties === undefined;
+    }
+    if (node.additionalProperties !== undefined && node.additionalProperties !== false) {
+        return false;
+    }
+    const properties = node.properties === undefined ? {} : isRecord(node.properties) ? node.properties : null;
+    if (properties === null) return false;
+    const propNames = Object.keys(properties);
+    const reqSet = new Set(Array.isArray(node.required) ? node.required.filter((k): k is string => typeof k === "string") : []);
+    if (propNames.some((k) => !reqSet.has(k)) || [...reqSet].some((k) => !propNames.includes(k))) {
+        return false;
+    }
+    for (const child of Object.values(properties)) {
+        if (!tightenStrictNode(child)) return false;
+    }
+    node.required = propNames;
+    node.additionalProperties = false;
+    return true;
+};
+
+const projectStrictCompatibleSchema = (
+    schema: Readonly<Record<string, unknown>>,
+): { readonly strict: boolean; readonly schema: Record<string, unknown> } => {
+    const candidate = structuredClone(schema) as Record<string, unknown>;
+    if (candidate.type === "object" && tightenStrictNode(candidate)) {
+        return { strict: true, schema: candidate };
+    }
+    return { strict: false, schema: structuredClone(schema) as Record<string, unknown> };
+};
+
 export interface PayloadHookConfig {
     readonly effectiveModel: ProviderModel;
     readonly callKind: "emission" | "bare";
+    readonly outputSchema?: Readonly<Record<string, unknown>>;
     readonly messages: readonly ChatMessage[];
     readonly promptCacheStyle?: PromptCacheStyle;
     readonly cacheBreakpoints: CacheBreakpoints | undefined;
@@ -148,6 +216,7 @@ export const createPiPayloadHook = (cfg: PayloadHookConfig) => async (payload: u
     const {
         effectiveModel,
         callKind,
+        outputSchema,
         messages,
         promptCacheStyle,
         cacheBreakpoints,
@@ -219,6 +288,17 @@ export const createPiPayloadHook = (cfg: PayloadHookConfig) => async (payload: u
                 params.messages.unshift({ role: "system", content: "" });
             }
         }
+        if (callKind === "bare" && outputSchema !== undefined) {
+            const projected = projectStrictCompatibleSchema(outputSchema);
+            params.response_format = {
+                type: "json_schema",
+                json_schema: {
+                    name: "bare_output",
+                    strict: projected.strict,
+                    schema: projected.schema,
+                },
+            };
+        }
     } else if (effectiveModel.api === "openai-responses") {
         if (Array.isArray(params.input)) {
             normalizeOpenAIResponsesWireMedia(params.input);
@@ -231,6 +311,18 @@ export const createPiPayloadHook = (cfg: PayloadHookConfig) => async (payload: u
                 params.include = [...existingInclude, "message.output_text.logprobs"];
             }
         }
+        if (callKind === "bare" && outputSchema !== undefined) {
+            const projected = projectStrictCompatibleSchema(outputSchema);
+            params.text = {
+                ...(isRecord(params.text) ? params.text : {}),
+                format: {
+                    type: "json_schema",
+                    name: "bare_output",
+                    strict: projected.strict,
+                    schema: projected.schema,
+                },
+            };
+        }
     } else if (effectiveModel.api === "anthropic-messages") {
         if (topP !== undefined) params.top_p = topP;
         if (topK !== undefined) params.top_k = topK;
@@ -239,11 +331,25 @@ export const createPiPayloadHook = (cfg: PayloadHookConfig) => async (payload: u
             mergeConsecutiveUserMessages(params.messages, (text) => ({ type: "text", text }));
         }
         applyAnthropicPayloadAdjustments(params, messages, cacheBreakpoints, userCachePrefixes, resolvedControls.serviceTier);
+        if (callKind === "bare" && outputSchema !== undefined) {
+            const projected = projectStrictCompatibleSchema(outputSchema);
+            params.output_config = {
+                ...(isRecord(params.output_config) ? params.output_config : {}),
+                format: {
+                    type: "json_schema",
+                    schema: projected.schema,
+                },
+            };
+        }
     } else if (effectiveModel.api === "google-generative-ai" || effectiveModel.api === "google-vertex") {
         const config: Record<string, unknown> = isRecord(params.config) ? { ...params.config } : {};
         if (callKind === "bare") {
             delete config.tools;
             delete config.toolConfig;
+            if (outputSchema !== undefined) {
+                config.responseMimeType = "application/json";
+                config.responseJsonSchema = structuredClone(outputSchema);
+            }
         }
         if (Array.isArray(params.contents)) {
             adjustGooglePayloadContents(params.contents);
@@ -271,6 +377,21 @@ export const createPiPayloadHook = (cfg: PayloadHookConfig) => async (payload: u
         }
         if (callKind === "bare") {
             delete params.toolConfig;
+            if (outputSchema !== undefined) {
+                const projected = projectStrictCompatibleSchema(outputSchema);
+                params.outputConfig = {
+                    ...(isRecord(params.outputConfig) ? params.outputConfig : {}),
+                    textFormat: {
+                        type: "json_schema",
+                        structure: {
+                            jsonSchema: {
+                                name: "bare_output",
+                                schema: JSON.stringify(projected.schema),
+                            },
+                        },
+                    },
+                };
+            }
         }
         if (Array.isArray(params.messages)) {
             mergeConsecutiveUserMessages(params.messages, (text) => ({ text }));

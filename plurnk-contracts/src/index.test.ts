@@ -769,5 +769,5 @@ test("{§application-session-observation} admitBearerRequest enforces async Bear
         { headers: {}, url: "/notifications?access_token=good-acp" },
         { allowQueryToken: true },
     );
-    assert.deepEqual(admitted, { ok: true, subject: "operator", scopes: ["openid"] });
+    assert.deepEqual(admitted, { ok: true, subject: "operator", scopes: ["openid"], expiresAt: 9999999999999 });
 });

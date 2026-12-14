@@ -10,7 +10,7 @@ export default class MessageScheme implements SchemeHandler {
 
     constructor(name: string) {
         this.manifest = {
-            name, authority: "resource", category: "data", channels: { body: "text/markdown" },
+            name, authority: "resource", category: "data", channels: { body: "text/markdown", schema: "application/json" },
             defaultChannel: "body", writableBy: ["model", "client", "_plurnk"],
             volatile: false, modelVisible: true, folderScopes: true, textEditScopes: false,
         };

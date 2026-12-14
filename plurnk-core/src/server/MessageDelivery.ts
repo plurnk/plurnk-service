@@ -9,6 +9,7 @@ import {
     type Effort,
     type ExteriorActorInput,
     type ExteriorActorProfile,
+    type JsonSchema,
     type MessageEvidence,
     type MessageResource,
     type ProposalPolicy,
@@ -64,7 +65,7 @@ export default class MessageDelivery {
     // the provider and the law-file system prompt are core's and stay inside. Returns immediately — the
     // loop runs async and its outcome arrives on the event source (loop/terminated). `cancelDrain` (public)
     // is the cancel hook. Both funnel through the unified `inject`, which owns the drain lifecycle.
-    async runLoop(args: { workspaceId: number; sessionId: number; loopId?: number; prompt: string; source?: string; messageAddress?: string; actor?: ExteriorActorProfile; attachments?: readonly MessageResource[]; envelope?: Readonly<Record<string, unknown>>; maxTurns?: number; openPaths?: string[]; selector?: string; childSelector?: string | null; proposalPolicy?: ProposalPolicy | null; reply?: boolean; wake?: boolean }): Promise<SchemeResult & { action: "injected_next_turn" | "enqueued_new_loop" | "published_passive"; loopId: number; turnSeq?: number }> {
+    async runLoop(args: { workspaceId: number; sessionId: number; loopId?: number; prompt: string; source?: string; messageAddress?: string; actor?: ExteriorActorProfile; attachments?: readonly MessageResource[]; envelope?: Readonly<Record<string, unknown>>; maxTurns?: number; openPaths?: string[]; selector?: string; childSelector?: string | null; proposalPolicy?: ProposalPolicy | null; reply?: boolean; wake?: boolean; outputSchema?: JsonSchema }): Promise<SchemeResult & { action: "injected_next_turn" | "enqueued_new_loop" | "published_passive"; loopId: number; turnSeq?: number }> {
         const workspaceId = ClientInput.assertId("runLoop", "workspaceId", args.workspaceId);
         const sessionId = ClientInput.assertId("runLoop", "sessionId", args.sessionId);
         const recipientLoopId = args.loopId === undefined ? undefined : ClientInput.assertId("runLoop", "loopId", args.loopId);
@@ -83,6 +84,7 @@ export default class MessageDelivery {
         const childSelector = ClientInput.assertOptionalChildSelector("runLoop", args.childSelector);
         const proposalPolicy = ClientInput.assertOptionalProposalPolicy("runLoop", args.proposalPolicy);
         const deliveryFlags = ClientInput.assertDeliveryFlags("runLoop", args.reply, args.wake);
+        const outputSchema = ClientInput.assertOptionalOutputSchema("runLoop", args.outputSchema, deliveryFlags.reply);
         const hasPolicyMutation = selector !== undefined || childSelector !== undefined;
         if (deliveryFlags.wake || selector !== undefined) {
             await this.#sessionModels.assertRunLoopConfigured(workspaceId, sessionId, selector);
@@ -98,7 +100,7 @@ export default class MessageDelivery {
             effective: maxTurns,
             source: requestedMaxTurns === undefined ? "implicit" : "explicit" };
         const { action, loopId, messageId, turnSeq } = await ContentUse.read(this.#db, async () => {
-            const delivered = await this.#prepareMessage(workspaceId, sessionId, body, attachments, args.envelope, actor, deliveryFlags);
+            const delivered = await this.#prepareMessage(workspaceId, sessionId, body, attachments, args.envelope, actor, deliveryFlags, outputSchema);
             return this.#inject({
                 workspaceId,
                 sessionId,
@@ -154,12 +156,13 @@ export default class MessageDelivery {
     // enqueue + drain). The daemon owns provider + the law-file system prompt; the session scheme handler carries
     // neither. Fire-and-forget: the returned drain runs independently (the sister is its own session).
     // {§machine-processes}
-    async injectSession({ workspaceId, sessionId, sourceLoopId, prompt, spawn, created, spawnOverride, attachments, opener, actor, reply, wake }: InjectSessionArgs): Promise<InjectSessionResult> {
+    async injectSession({ workspaceId, sessionId, sourceLoopId, prompt, spawn, created, spawnOverride, attachments, opener, actor, reply, wake, outputSchema: rawOutputSchema }: InjectSessionArgs): Promise<InjectSessionResult> {
         await this.#sessionModels.assertModelSession(workspaceId, sessionId);
         if (attachments !== undefined && attachments.length > 0 && this.#assertStorageWrite !== undefined) {
             await this.#assertStorageWrite({ workspaceId, operation: "message.attachments" });
         }
         const deliveryFlags = ClientInput.assertDeliveryFlags("injectSession", reply, wake);
+        const outputSchema = ClientInput.assertOptionalOutputSchema("injectSession", rawOutputSchema, deliveryFlags.reply);
         const sender = await this.#db.drain_message_source.get<{ session_id: number; workspace_id: number }>({ loop_id: sourceLoopId });
         if (sender === undefined || sender.workspace_id !== workspaceId) {
             throw new Error(`injectSession: source loop ${sourceLoopId} does not belong to workspace ${workspaceId}`);
@@ -207,7 +210,7 @@ export default class MessageDelivery {
             await this.#sessionCreated?.(workspaceId, sessionId);
         }
         const { action, loopId, messageId } = await ContentUse.read(this.#db, async () => {
-            const delivered = await this.#prepareMessage(workspaceId, sessionId, prompt, attachments, undefined, resolvedActor, deliveryFlags);
+            const delivered = await this.#prepareMessage(workspaceId, sessionId, prompt, attachments, undefined, resolvedActor, deliveryFlags, outputSchema);
             return this.#inject({
                 workspaceId,
                 sessionId,
@@ -237,6 +240,7 @@ export default class MessageDelivery {
         envelope?: Readonly<Record<string, unknown>>,
         actor?: ExteriorActorProfile,
         deliveryFlags?: { readonly reply: boolean; readonly wake: boolean },
+        outputSchema?: JsonSchema,
     ): Promise<{ body: string; evidence: MessageEvidence }> {
         const published = await MessageResources.publish(body, attachments, {
             db: this.#db, workspaceId, sessionId, loopId: 0, turnId: 0, writer: "_plurnk", signal: undefined,
@@ -252,6 +256,7 @@ export default class MessageDelivery {
             ...(envelope === undefined ? {} : { envelope: structuredClone(envelope) }),
             ...(published.attachments.length === 0 ? {} : { attachments: published.attachments }),
             ...(deliveryFlags !== undefined && !deliveryFlags.reply ? { reply: false, wake: deliveryFlags.wake } : {}),
+            ...(outputSchema === undefined ? {} : { outputSchema: structuredClone(outputSchema) }),
         } };
     }
 

@@ -21,6 +21,8 @@ import { resetEmittedWarnings } from "./warnings.ts";
 import { catalogProviderFromEnv } from "./catalogProvider.ts";
 import { requestBody, requestUrl } from "../../scripts/lib/test-fetch.ts";
 import { loadActiveProvider } from "./ProviderRegistry.ts";
+import Mock from "./Mock.ts";
+import { createPiPayloadHook } from "./pi/payload-hooks.ts";
 
 test("{§model-fact-resolution} one env declaration holds one credential name", () => {
     assert.deepEqual(configuredProviderInfo("acme-cloud", {
@@ -1126,4 +1128,143 @@ test("{§model-fact-resolution} API_KEY_FILE matrix: cataloged, compatible, llam
     );
 
     validateProviderDeclarationsFromEnv(deepseekEnv);
+});
+
+test("{§provider-interface} {§provider-request-authority} bare outputSchema projects native structured-output fields across all 6 APIs and refuses non-bare calls (#1754)", async () => {
+    const strictSchema = {
+        type: "object",
+        required: ["answer", "score"],
+        properties: {
+            answer: { type: "string" },
+            score: { type: "integer" },
+        },
+    };
+    const nonStrictSchema = {
+        type: "object",
+        required: ["answer"],
+        properties: {
+            answer: { type: "string" },
+            optionalTag: { type: "string" },
+        },
+    };
+    const expectedStrict = {
+        ...strictSchema,
+        additionalProperties: false,
+    };
+
+    const runHook = async (
+        api: "openai-completions" | "openai-responses" | "anthropic-messages" | "google-generative-ai" | "google-vertex" | "bedrock-converse-stream",
+        outputSchema: Record<string, unknown>,
+    ) => {
+        const hook = createPiPayloadHook({
+            effectiveModel: {
+                id: "m",
+                api,
+                provider: "test",
+                baseUrl: "https://example.test/v1",
+            },
+            callKind: "bare",
+            outputSchema,
+            messages: [{ role: "user", content: "Extract JSON." }],
+            cacheBreakpoints: undefined,
+            resolvedControls: {},
+            bedrockMediaSlots: [],
+        });
+        return hook({ tools: [{ name: "mcp" }] });
+    };
+
+    const oaCompStrict = await runHook("openai-completions", strictSchema);
+    assert.equal("tools" in oaCompStrict, false);
+    assert.deepEqual(oaCompStrict.response_format, {
+        type: "json_schema",
+        json_schema: { name: "bare_output", strict: true, schema: expectedStrict },
+    });
+
+    const oaCompNonStrict = await runHook("openai-completions", nonStrictSchema);
+    assert.deepEqual(oaCompNonStrict.response_format, {
+        type: "json_schema",
+        json_schema: { name: "bare_output", strict: false, schema: nonStrictSchema },
+    });
+
+    const oaResp = await runHook("openai-responses", strictSchema);
+    assert.deepEqual(oaResp.text, {
+        format: { type: "json_schema", name: "bare_output", strict: true, schema: expectedStrict },
+    });
+
+    const anth = await runHook("anthropic-messages", strictSchema);
+    assert.deepEqual(anth.output_config, {
+        format: { type: "json_schema", schema: expectedStrict },
+    });
+
+    for (const googleApi of ["google-generative-ai", "google-vertex"] as const) {
+        const g = await runHook(googleApi, nonStrictSchema);
+        assert.deepEqual(g.config, {
+            responseMimeType: "application/json",
+            responseJsonSchema: nonStrictSchema,
+        });
+    }
+
+    const bedrock = await runHook("bedrock-converse-stream", strictSchema);
+    assert.deepEqual(bedrock.outputConfig, {
+        textFormat: {
+            type: "json_schema",
+            structure: {
+                jsonSchema: {
+                    name: "bare_output",
+                    schema: JSON.stringify(expectedStrict),
+                },
+            },
+        },
+    });
+
+    const mockProv = new Mock({
+        contextWindow: 8192,
+        responses: [{ assistant: { content: '{"answer":"ok","score":1}', reasoning: null } }],
+    });
+    await assert.rejects(
+        () => mockProv.generate({
+            sessionId: "s1",
+            callKind: "emission",
+            outputSchema: strictSchema,
+            messages: [{ role: "user", content: "hi" }],
+        }),
+        /supported only when callKind is 'bare'/u,
+    );
+    await assert.rejects(
+        () => mockProv.generate({
+            sessionId: "s1",
+            callKind: "bare",
+            outputSchema: { type: "bogus" },
+            messages: [{ role: "user", content: "hi" }],
+        }),
+        /invalid outputSchema/u,
+    );
+    const bareRes = await mockProv.generate({
+        sessionId: "s1",
+        callKind: "bare",
+        outputSchema: strictSchema,
+        messages: [{ role: "user", content: "hi" }],
+    });
+    assert.equal(bareRes.assistant.content, '{"answer":"ok","score":1}');
+    assert.deepEqual(mockProv.receivedOutputSchemas, [strictSchema]);
+
+    const realProv = new ModelProvider({
+        model: "local",
+        url: "http://127.0.0.1:19999/v1/chat/completions",
+        fetchTimeoutMs: 1000,
+        operationTimeoutMs: 1000,
+        retryAttempts: 0,
+        temperature: null,
+        repeatPenalty: null,
+        effort: { mode: "off", budget: null },
+    });
+    await assert.rejects(
+        () => realProv.generate({
+            sessionId: "s1",
+            callKind: "emission",
+            outputSchema: strictSchema,
+            messages: [{ role: "user", content: "hi" }],
+        }),
+        /supported only when callKind is 'bare'/u,
+    );
 });

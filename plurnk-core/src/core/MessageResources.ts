@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { lifecycleOfLoopStatus, type ApplicationInboxMessage, type ApplicationMessage, type MessageEvidence, type MessageResource, type MessageResourceReceipt } from "@plurnk/plurnk-contracts";
+import { isRecord, lifecycleOfLoopStatus, type ApplicationInboxMessage, type ApplicationMessage, type MessageEvidence, type MessageResource, type MessageResourceReceipt } from "@plurnk/plurnk-contracts";
 import { ResourceNames } from "@plurnk/plurnk-schemes";
 import type { Db } from "./Db.ts";
 import type { PlurnkSchemeContext } from "./scheme-types.ts";
@@ -66,6 +66,7 @@ export default class MessageResources {
                 loopId: loop_id,
                 lifecycle: lifecycleOfLoopStatus(loop_status),
                 ...(evidence.actor === undefined ? {} : { actor: evidence.actor }),
+                ...(evidence.outputSchema === undefined ? {} : { outputSchema: evidence.outputSchema }),
             };
         });
     }
@@ -85,17 +86,20 @@ export default class MessageResources {
                 loopId: loop_id,
                 lifecycle: lifecycleOfLoopStatus(loop_status),
                 ...(evidence.actor === undefined ? {} : { actor: evidence.actor }),
+                ...(evidence.outputSchema === undefined ? {} : { outputSchema: evidence.outputSchema }),
             };
         });
     }
 
     static async read(db: Db, args: { workspaceId: number; sessionId: number; loopId?: number }): Promise<ApplicationMessage[]> {
         const rows = await db.message_history.all<{
-            id: number; loop_id: number; direction: "inbound" | "outbound"; source: string | null; body: string; evidence: string; replied_to: string;
+            id: number; loop_id: number; direction: "inbound" | "outbound"; source: string | null; body: string; evidence: string; replied_to: string; rx: string | null;
         }>({ workspace_id: args.workspaceId, session_id: args.sessionId, loop_id: args.loopId ?? null });
         return Promise.all(rows.map(async (row) => {
             // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- {§db-migrations}: a message's evidence is read back as the row stored it
             const evidence = JSON.parse(row.evidence) as MessageEvidence;
+            const parsedRx: unknown = row.rx !== null ? JSON.parse(row.rx) : null;
+            const hasData = isRecord(parsedRx) && Object.hasOwn(parsedRx, "data") && parsedRx.data !== undefined;
             const attachments = await Promise.all((evidence.attachments ?? []).map(async (receipt) => ({
                 name: receipt.name, mediaType: receipt.mediaType, target: receipt.target,
                 bytes: await NativeContent.read(db, receipt.contentHash),
@@ -103,6 +107,7 @@ export default class MessageResources {
             return { id: row.id, loopId: row.loop_id, direction: row.direction, source: row.source, body: row.body,
                 // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- {§db-migrations}: a message's repliedTo addresses are read back as the row stored them
                 repliedTo: JSON.parse(row.replied_to) as string[],
+                ...(hasData ? { data: parsedRx.data } : {}),
                 ...(evidence.actor === undefined ? {} : { actor: evidence.actor }),
                 ...(evidence.envelope === undefined ? {} : { envelope: evidence.envelope }), attachments };
         }));

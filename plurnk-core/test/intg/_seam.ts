@@ -129,6 +129,7 @@ export default class SeamSocket {
                     ...(p.childSelector !== undefined ? { childSelector: p.childSelector as string | null } : {}),
                     ...(p.source !== undefined ? { source: p.source as string } : {}),
                     ...(p.messageAddress !== undefined ? { messageAddress: p.messageAddress as string } : {}),
+                    ...(p.outputSchema !== undefined ? { outputSchema: p.outputSchema as Record<string, unknown> } : {}),
                 });
                 return { ...loop, modelSessionId };
             }
@@ -155,6 +156,7 @@ export default class SeamSocket {
                     ...(p.maxTurns !== undefined ? { maxTurns: p.maxTurns as number } : {}),
                     ...(p.selector !== undefined ? { selector: p.selector as string } : {}),
                     ...(p.childSelector !== undefined ? { childSelector: p.childSelector as string | null } : {}),
+                    ...(p.outputSchema !== undefined ? { outputSchema: p.outputSchema as Record<string, unknown> } : {}),
                 });
                 return { ...result, modelSessionId: this.#modelSessionId };
             }

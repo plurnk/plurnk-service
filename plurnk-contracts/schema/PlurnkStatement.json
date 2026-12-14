@@ -373,6 +373,11 @@
                         "null"
                     ]
                 },
+                "outputSchema": {
+                    "description": "Optional JSON Schema 2020-12 contract required on the recipient's `done` deliverable when `reply` is not `false`.",
+                    "type": "object",
+                    "additionalProperties": true
+                },
                 "position": {
                     "$ref": "#/$defs/PositionRef"
                 }
@@ -537,6 +542,11 @@
                 "body": {
                     "type": "string"
                 },
+                "schema": {
+                    "description": "Optional JSON Schema 2020-12 contract constraining the isolated `bare` response to validated JSON.",
+                    "type": "object",
+                    "additionalProperties": true
+                },
                 "position": {
                     "$ref": "#/$defs/PositionRef"
                 }
@@ -635,6 +645,11 @@
                         "minLength": 1
                     }
                 },
+                "outputSchema": {
+                    "description": "Optional JSON Schema 2020-12 contract required on the child session's `done` deliverable.",
+                    "type": "object",
+                    "additionalProperties": true
+                },
                 "position": {
                     "$ref": "#/$defs/PositionRef"
                 }
@@ -688,6 +703,11 @@
                         "type": "string",
                         "minLength": 1
                     }
+                },
+                "outputSchema": {
+                    "description": "Optional JSON Schema 2020-12 contract required on the forked child session's `done` deliverable.",
+                    "type": "object",
+                    "additionalProperties": true
                 },
                 "position": {
                     "$ref": "#/$defs/PositionRef"

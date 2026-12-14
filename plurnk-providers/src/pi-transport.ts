@@ -132,6 +132,7 @@ export interface PiTransportOptions {
     readonly userCachePrefixes?: readonly (UserCachePrefix | undefined)[];
     readonly cacheAffinity: CacheAffinity | undefined;
     readonly callKind?: "emission" | "bare";
+    readonly outputSchema?: Readonly<Record<string, unknown>>;
     readonly resolvedControls: { readonly serviceTier?: string; readonly topLogprobs?: number };
     readonly rawBody: boolean;
     readonly capture: RequestCapture | undefined;
@@ -169,6 +170,7 @@ export const executePiTransportStream = async (opts: PiTransportOptions): Promis
         userCachePrefixes,
         cacheAffinity,
         callKind = "emission",
+        outputSchema,
         resolvedControls,
         rawBody,
         capture,
@@ -309,6 +311,7 @@ export const executePiTransportStream = async (opts: PiTransportOptions): Promis
     const onPayload = createPiPayloadHook({
         effectiveModel,
         callKind,
+        ...(outputSchema === undefined ? {} : { outputSchema }),
         messages,
         promptCacheStyle,
         cacheBreakpoints,

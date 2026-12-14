@@ -1,4 +1,4 @@
-import type { BareStatement } from "@plurnk/plurnk-contracts";
+import { Validator, type BareStatement, type JsonSchema } from "@plurnk/plurnk-contracts";
 import { type ExtensionAttributionContext } from "@plurnk/plurnk-meta";
 import type { Db } from "./Db.ts";
 import { randomUUID } from "node:crypto";
@@ -58,7 +58,7 @@ export default class BareBatchRunner {
         notice,
     }: {
         statements: readonly BareStatement[];
-        preparePrompt: (statement: BareStatement) => Promise<{ prompt: string } | { result: SchemeResult }>;
+        preparePrompt: (statement: BareStatement) => Promise<{ prompt: string; outputSchema?: JsonSchema } | { result: SchemeResult }>;
         provider: Provider;
         turnId: number;
         workspaceId: number;
@@ -69,7 +69,7 @@ export default class BareBatchRunner {
         signal: AbortSignal | undefined;
         notice: (notice: Notice) => void;
     }): Promise<BareBatchResult[]> {
-        const inputs: Array<{ statement: BareStatement } & ({ prompt: string } | { result: SchemeResult })> = [];
+        const inputs: Array<{ statement: BareStatement } & ({ prompt: string; outputSchema?: JsonSchema } | { result: SchemeResult })> = [];
         for (const statement of statements) {
             signal?.throwIfAborted();
             inputs.push({ statement, ...await preparePrompt(statement) });
@@ -95,6 +95,7 @@ export default class BareBatchRunner {
             statement: BareStatement;
         } & ({ result: SchemeResult } | {
             prompt: string;
+            outputSchema?: JsonSchema;
             modelCall: ModelCall;
             providerSessionId: string;
             callAttribution: ProviderCallAttribution | undefined;
@@ -104,7 +105,7 @@ export default class BareBatchRunner {
                 prepared.push(input);
                 continue;
             }
-            const { statement, prompt } = input;
+            const { statement, prompt, outputSchema } = input;
             const refused = exhausted();
             if (refused !== null) {
                 prepared.push({ statement, result: refused });
@@ -132,12 +133,19 @@ export default class BareBatchRunner {
                 model: provider.model,
             });
             spent += 1;
-            prepared.push({ statement, prompt, modelCall, providerSessionId, callAttribution });
+            prepared.push({
+                statement,
+                prompt,
+                ...(outputSchema === undefined ? {} : { outputSchema }),
+                modelCall,
+                providerSessionId,
+                callAttribution,
+            });
         }
 
         const settlements = await Promise.allSettled(prepared.map(async (item) => {
             if ("result" in item) return { ...item, modelCallId: null };
-            const { statement, prompt, providerSessionId } = item;
+            const { statement, prompt, outputSchema, providerSessionId } = item;
             let { modelCall, callAttribution } = item;
             // {§engine-rails} — an isolated call takes the loop's recovery: each re-issue is its
             // own model call on the ledger, under the same window and backoff as the loop's inference.
@@ -158,6 +166,7 @@ export default class BareBatchRunner {
                                     signal,
                                     observeRequest: call.observeRequest,
                                     callKind: "bare",
+                                    ...(outputSchema === undefined ? {} : { outputSchema }),
                                     ...(callAttribution === undefined ? {} : { attribution: callAttribution }),
                                 });
                                 call.assertAccounting(generated.accounting);
@@ -181,6 +190,52 @@ export default class BareBatchRunner {
                             provider.model,
                         ),
                     );
+                    let bareResultPayload: { content: string; mimetype: string; data?: unknown } = {
+                        content: response.assistant.content,
+                        mimetype: "text/plain",
+                    };
+                    if (outputSchema !== undefined) {
+                        const providerId = ProviderInstantiate.providerIdOf(provider) ?? "provider";
+                        let parsed: unknown;
+                        try {
+                            parsed = JSON.parse(response.assistant.content);
+                        } catch (cause) {
+                            const msg = cause instanceof Error ? cause.message : "malformed JSON";
+                            throw new ProviderError(
+                                providerId,
+                                "invalid_response",
+                                `bare response is not valid JSON for the requested schema (${msg}).`,
+                                {
+                                    accounting: response.accounting,
+                                    capacity: response.capacity,
+                                    attempt: response,
+                                },
+                            );
+                        }
+                        const validation = Validator.validateOutputSchemaInstance(outputSchema, parsed);
+                        if (!validation.valid) {
+                            const summary = validation.issues
+                                .slice(0, 5)
+                                .map((issue) => `${issue.path}: ${issue.message}`)
+                                .join("; ");
+                            throw new ProviderError(
+                                providerId,
+                                "invalid_response",
+                                `bare response does not satisfy the requested schema (${summary}).`,
+                                {
+                                    accounting: response.accounting,
+                                    capacity: response.capacity,
+                                    attempt: response,
+                                    extensions: { issues: validation.issues },
+                                },
+                            );
+                        }
+                        bareResultPayload = {
+                            content: JSON.stringify(parsed, null, 2),
+                            mimetype: "application/json",
+                            data: parsed,
+                        };
+                    }
                     await modelCall.observeResponse(response);
                     if (recovery.failures > 0) {
                         notice({ source: "engine:provider", kind: "provider_recovered", level: "info", message: "The isolated call answered after retrying." });
@@ -190,8 +245,7 @@ export default class BareBatchRunner {
                         modelCallId: modelCall.id,
                         result: Results.assert({
                             status: 200,
-                            content: response.assistant.content,
-                            mimetype: "text/plain",
+                            ...bareResultPayload,
                         }),
                     };
                 } catch (error) {

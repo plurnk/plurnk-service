@@ -24,7 +24,11 @@ export {
 } from "./LoopLifecycle.ts";
 export { excerptOf } from "./Excerpt.ts";
 export type { ProblemOptions, ProblemProjectionContext } from "./Problems.ts";
-export type { ValidationResult } from "./Validator.ts";
+export type {
+    OutputSchemaDefinitionValidation,
+    SchemaValidationIssue,
+    ValidationResult,
+} from "./Validator.ts";
 export { default as PlurnkParseError } from "./PlurnkParseError.ts";
 export { default as PathSyntax } from "./PathSyntax.ts";
 export { default as TurnDisposition } from "./TurnDisposition.ts";

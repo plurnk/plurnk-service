@@ -204,6 +204,10 @@ const CORE_OPERATION_SPECS: readonly CoreOperationToolSpec[] = [
                     items: { type: "string", minLength: 1 },
                     description: "Optional capability scope ceiling for the newly created child session (subset of this session's scopes, e.g. [\"files:read\", \"mcp:exampleServer:exampleTool\"]; [] grants zero external I/O).",
                 },
+                outputSchema: {
+                    type: "object",
+                    description: "Optional JSON Schema 2020-12 contract required on the child session's done response (readable at session://<name>#json).",
+                },
             },
             examples: [
                 { target: "session://exampleSessionName", text: "Describe the child's complete task in the prompt." },
@@ -232,6 +236,10 @@ const CORE_OPERATION_SPECS: readonly CoreOperationToolSpec[] = [
                     items: { type: "string", minLength: 1 },
                     description: "Optional capability scope ceiling for the forked child session (subset of this session's and the donor's scopes, e.g. [\"files:read\", \"mcp:exampleServer:exampleTool\"]; [] grants zero external I/O).",
                 },
+                outputSchema: {
+                    type: "object",
+                    description: "Optional JSON Schema 2020-12 contract required on the forked child session's done response (readable at session://<name>#json).",
+                },
             },
             examples: [
                 { target: "session://branchSession", text: "Explore the alternative approach from our current state." },
@@ -250,6 +258,10 @@ const CORE_OPERATION_SPECS: readonly CoreOperationToolSpec[] = [
             required: ["text"],
             properties: {
                 text: { type: "string", description: "Self-contained prompt for the toolless model call." },
+                schema: {
+                    type: "object",
+                    description: "Optional JSON Schema 2020-12 contract constraining the isolated response to validated JSON (readable at log:///<loop>/<turn>/<seq>/bare#json).",
+                },
             },
             examples: [
                 { text: "A self-contained prompt, with everything it needs pasted in." },
@@ -288,6 +300,10 @@ const CORE_OPERATION_SPECS: readonly CoreOperationToolSpec[] = [
                 headers: HEADERS_SCHEMA,
                 reply: { type: "boolean", description: "On session://<name> targets, whether the recipient must resolve this message (default true; false delivers without creating an Open Message)." },
                 wake: { type: "boolean", description: "On session://<name> targets with reply: false, whether to wake the recipient session immediately (default false; true sends an active non-obligating notification)." },
+                outputSchema: {
+                    type: "object",
+                    description: "On obligating session://<name> targets (reply !== false), optional JSON Schema 2020-12 contract required on the recipient's done response.",
+                },
             },
             examples: [
                 { text: "a continuing progress update response" },
@@ -306,6 +322,7 @@ const CORE_OPERATION_SPECS: readonly CoreOperationToolSpec[] = [
             properties: {
                 target: { type: "string", description: "Message URI (\"message://<session>/<id>\") to resolve. Iff there is only one Open Message, URI is optional." },
                 text: { type: "string", description: "Final deliverable response (or \"\" to resolve silently when no spoken reply is needed)." },
+                data: { description: "Structured JSON value resolving an Open Message (validated against message://<session>/<id>#schema when present)." },
                 attachments: ATTACHMENTS_SCHEMA,
             },
             examples: [

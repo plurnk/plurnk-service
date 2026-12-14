@@ -108,6 +108,12 @@ export default class PacketRowFacts {
                 ...(typeof attrs.actor.name === "string" && attrs.actor.name.length > 0 ? { name: attrs.actor.name } : {}),
             };
         }
+        if (
+            PacketRowFacts.isArrival(e)
+            && (isRecord(attrs.outputSchema) || (typeof attrs.outputSchema === "string" && attrs.outputSchema.length > 0))
+        ) {
+            meta.outputSchema = attrs.outputSchema;
+        }
         if (e.source === "file" && Object.hasOwn(attrs, "git")) {
             const git = attrs.git;
             if (typeof git !== "string" || git.length !== 2) {
