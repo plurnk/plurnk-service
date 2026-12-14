@@ -6,12 +6,6 @@
             "lane": "mcp",
             "whileLatest": "<0.2.0"
         },
-        "antlr4ng": {
-            "reason": "plurnk-mimetypes in plurnk-service is updated to ^3.1.0 (#1740); 15 standalone sibling plurnk-mimetypes-text-* repositories await a coordinated floor and lockfile sweep",
-            "issue": "https://repo.possumtech.com/plurnk/plurnk-service/issues/1741",
-            "lane": "mimetypes",
-            "whileLatest": "<=3.1.0"
-        },
         "ondine": {
             "reason": "ondine@0.0.3 adds runtime dependency incur@0.7.1 which transitively pulls @modelcontextprotocol/server@2.0.0-alpha.4; stay on zero-dependency 0.0.2 until upstream drops incur from runtime dependencies",
             "issue": "https://repo.possumtech.com/plurnk/plurnk-web/issues/183",
