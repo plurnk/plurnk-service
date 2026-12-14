@@ -2,13 +2,18 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import SessionPressureReadout from "./SessionPressureReadout.ts";
 
-test("{§child-orientation}: uncapped and below-threshold session limits project nothing", () => {
+test("{§child-orientation}: uncapped and below-threshold turn limits project nothing", () => {
+    assert.deepEqual(
+        SessionPressureReadout.project({
+            pressure: 0.8,
+            turns: null,
+        }),
+        {},
+    );
     assert.deepEqual(
         SessionPressureReadout.project({
             pressure: 0.8,
             turns: { used: 1, max: -1 },
-            execution: { elapsedMs: 47_999, budgetMs: 60_000 },
-            activeSessions: { used: 1, max: -1 },
         }),
         {},
     );
@@ -16,14 +21,12 @@ test("{§child-orientation}: uncapped and below-threshold session limits project
         SessionPressureReadout.project({
             pressure: 0.8,
             turns: { used: 7, max: 10 },
-            execution: { elapsedMs: 1_199, budgetMs: 1_500 },
-            activeSessions: { used: 3, max: 5 },
         }),
         {},
     );
 });
 
-test("{§child-orientation}: discrete turns and activeSessions counters emit at pressure fraction or 1 remaining across cap sizes", () => {
+test("{§child-orientation}: discrete turns counter emits at pressure fraction or 1 remaining across cap sizes", () => {
     const cases: ReadonlyArray<{
         readonly used: number;
         readonly max: number;
@@ -44,40 +47,11 @@ test("{§child-orientation}: discrete turns and activeSessions counters emit at 
     ];
 
     for (const c of cases) {
-        const turnProjected = SessionPressureReadout.project({
+        const projected = SessionPressureReadout.project({
             pressure: 0.8,
             turns: { used: c.used, max: c.max },
         });
-        assert.deepEqual(turnProjected.turns, c.expected, `turns ${c.used}/${c.max}`);
-
-        const sessionProjected = SessionPressureReadout.project({
-            pressure: 0.8,
-            activeSessions: { used: c.used, max: c.max },
-        });
-        assert.deepEqual(sessionProjected.activeSessions, c.expected, `activeSessions ${c.used}/${c.max}`);
+        assert.deepEqual(projected.turns, c.expected, `turns ${c.used}/${c.max}`);
+        assert.deepEqual(Object.keys(projected), c.expected === undefined ? [] : ["turns"]);
     }
-});
-
-test("{§child-orientation}: activeSeconds floors sub-second elapsed time once pressure threshold is crossed", () => {
-    assert.deepEqual(
-        SessionPressureReadout.project({
-            pressure: 0.8,
-            execution: { elapsedMs: 48_000, budgetMs: 60_000 },
-        }),
-        { activeSeconds: { used: 48, max: 60 } },
-    );
-    assert.deepEqual(
-        SessionPressureReadout.project({
-            pressure: 0.8,
-            execution: { elapsedMs: 48_950, budgetMs: 60_000 },
-        }),
-        { activeSeconds: { used: 48, max: 60 } },
-    );
-    assert.deepEqual(
-        SessionPressureReadout.project({
-            pressure: 0.8,
-            execution: { elapsedMs: 850, budgetMs: 1_000 },
-        }),
-        { activeSeconds: { used: 0, max: 1 } },
-    );
 });
