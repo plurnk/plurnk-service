@@ -110,7 +110,7 @@
         "@plurnk/plurnk-skills": "13.0.0",
         "@possumtech/sqlrite": "^7.0.0",
         "diff": "^9.0.0",
-        "glob": "^15.0.3",
+        "glob": "^15.0.5",
         "lib0": "^0.2.121",
         "minimatch": "^11.0.13",
         "y-protocols": "^1.0.7",
@@ -162,7 +162,7 @@
     "devDependencies": {
         "@modelcontextprotocol/server": "2.5.0",
         "@opentelemetry/sdk-trace": "^3.1.2",
-        "marked": "^18.4.1",
+        "marked": "^18.4.2",
         "zod": "^4.6.7"
     },
     "homepage": "https://github.com/plurnk/plurnk-service/tree/main/plurnk-core#readme",
