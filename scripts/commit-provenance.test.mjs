@@ -19,20 +19,20 @@ const SCRIPT_PATH = fileURLToPath(new URL("./commit-provenance.mjs", import.meta
 const ZERO = "0".repeat(40);
 
 describe("commit-provenance remote, ref, and signature policy", () => {
-    test("{§lint-gate} recognizes canonical possumtech.com remotes and rejects forks, local paths, and lookalikes", () => {
+    test("{§lint-gate} recognizes canonical github.com/plurnk remotes and rejects forks, local paths, and lookalikes", () => {
         for (const canonical of [
-            "ssh://git@ssh.possumtech.com/plurnk/plurnk-service.git",
-            "git@ssh.possumtech.com:plurnk/plurnk-service.git",
-            "https://repo.possumtech.com/plurnk/plurnk-service.git",
-            "https://possumtech.com/plurnk/plurnk-service.git",
+            "git@github.com:plurnk/plurnk-service.git",
+            "ssh://git@github.com/plurnk/plurnk-service.git",
+            "https://github.com/plurnk/plurnk-service.git",
+            "https://github.com/Plurnk/plurnk-service.git",
         ]) {
             assert.equal(isCanonicalRemoteUrl(canonical), true, canonical);
         }
         for (const nonCanonical of [
-            "git@github.com:plurnk/plurnk-service.git",
+            "ssh://git@ssh.possumtech.com/plurnk/plurnk-service.git",
             "https://github.com/contributor/plurnk-service.git",
-            "https://github.com/contributor/possumtech.com.git",
-            "https://evilpossumtech.com/plurnk/plurnk-service.git",
+            "https://github.com/plurnk-fork/plurnk-service.git",
+            "https://evilgithub.com/plurnk/plurnk-service.git",
             "/tmp/local-remote.git",
             "",
         ]) {
@@ -41,7 +41,7 @@ describe("commit-provenance remote, ref, and signature policy", () => {
     });
 
     test("{§lint-gate} scopes GPG signature enforcement to canonical main and tag refs while preserving backward-compatible defaults", () => {
-        const canonical = "ssh://git@ssh.possumtech.com/plurnk/plurnk-service.git";
+        const canonical = "git@github.com:plurnk/plurnk-service.git";
         const fork = "git@github.com:contributor/plurnk-service.git";
 
         assert.equal(isSignatureProtectedRef(undefined), true);
@@ -97,7 +97,7 @@ describe("commit-provenance remote, ref, and signature policy", () => {
         await git("-c", "core.hooksPath=/dev/null", "commit", "--allow-empty", "-m", "feat: unsigned change (#1534)");
         const sha = (await git("rev-parse", "HEAD")).stdout.trim();
 
-        await git("remote", "add", "origin", "ssh://git@ssh.possumtech.com/plurnk/plurnk-service.git");
+        await git("remote", "add", "origin", "git@github.com:plurnk/plurnk-service.git");
         await git("remote", "add", "fork", "git@github.com:contributor/plurnk-service.git");
 
         await assert.doesNotReject(

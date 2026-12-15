@@ -85,7 +85,7 @@ export const releaseNotes = async (cwd, tag, repo) => {
     const lines = (await readGit("log", "--format=%s", "--no-merges", range)).split("\n");
     return section(tag.slice(1), null, lines).replace(
         /(?<![\w/])#(\d+)\b/g,
-        (_, number) => `[#${number}](https://repo.possumtech.com/plurnk/${repo}/issues/${number})`,
+        (_, number) => `[#${number}](https://github.com/plurnk/${repo}/issues/${number})`,
     );
 };
 

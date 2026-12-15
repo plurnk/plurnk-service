@@ -9,11 +9,11 @@ const REPOSITORY_NAME = /^[a-z0-9][a-z0-9.-]*$/;
 
 export const canonicalForgeOrigin = (repo) => {
     if (!REPOSITORY_NAME.test(repo)) throw new Error(`invalid canonical repository name: ${repo}`);
-    return `ssh://git@ssh.possumtech.com/plurnk/${repo}.git`;
+    return `git@github.com:plurnk/${repo}.git`;
 };
 
 export const repositoryName = (origin) => {
-    const repo = /^ssh:\/\/git@ssh\.possumtech\.com\/plurnk\/([a-z0-9.-]+)\.git$/.exec(origin)?.[1];
+    const repo = /^(?:git@github\.com:|(?:https|ssh):\/\/(?:git@)?github\.com\/)plurnk\/([a-z0-9.-]+)\.git$/.exec(origin)?.[1];
     if (repo === undefined || !REPOSITORY_NAME.test(repo)) throw new Error(`noncanonical release origin ${origin}`);
     return repo;
 };

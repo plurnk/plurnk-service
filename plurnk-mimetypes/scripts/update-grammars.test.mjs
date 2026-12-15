@@ -111,7 +111,7 @@ test("{§mimetype-grammar-packages} update stops at the first failed lifecycle c
         if (command === "git" && args[0] === "status") return { stdout: "", stderr: "" };
         if (command === "git" && args[0] === "branch") return { stdout: "main\n", stderr: "" };
         if (command === "git" && args[0] === "remote") {
-            return { stdout: "ssh://git@ssh.possumtech.com/plurnk/plurnk-mimetypes-grammar-alpha.git\n", stderr: "" };
+            return { stdout: "git@github.com:plurnk/plurnk-mimetypes-grammar-alpha.git\n", stderr: "" };
         }
         if (command === "git" && args[0] === "rev-parse") return { stdout: "abc\n", stderr: "" };
         if (command === "git" && args[0] === "var") return { stdout: "an-agent <agent@example.test> 0 +0000\n", stderr: "" };
