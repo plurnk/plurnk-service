@@ -28,18 +28,18 @@ test("{§release-candidate-graph} evaluateLocalPolicy enforces valid whileLatest
         waivers: {
             "example-ok": {
                 reason: "upstream dist-tag lag",
-                issue: "https://repo.possumtech.com/plurnk/plurnk-service/issues/253",
+                issue: "https://github.com/plurnk/plurnk-service/issues/658",
                 lane: "mcp",
                 whileLatest: "<0.2.0",
             },
             "example-missing": {
                 reason: "missing predicate",
-                issue: "https://repo.possumtech.com/plurnk/plurnk-service/issues/1",
+                issue: "https://github.com/plurnk/plurnk-service/issues/1",
                 lane: "core",
             },
             "example-bad": {
                 reason: "bad range",
-                issue: "https://repo.possumtech.com/plurnk/plurnk-service/issues/2",
+                issue: "https://github.com/plurnk/plurnk-service/issues/2",
                 lane: "core",
                 whileLatest: "not-a-semver-range",
             },
@@ -66,19 +66,19 @@ test("{§release-candidate-graph} classify excuses waived drift while whileLates
     const waivers = {
         "@modelcontextprotocol/conformance": {
             reason: "npm latest is legacy 0.1.x",
-            issue: "https://repo.possumtech.com/plurnk/plurnk-service/issues/253",
+            issue: "https://github.com/plurnk/plurnk-service/issues/658",
             lane: "mcp",
             whileLatest: "<0.2.0",
         },
         ondine: {
             reason: "0.0.3 pulls incur runtime dep",
-            issue: "https://repo.possumtech.com/plurnk/plurnk-web/issues/183",
+            issue: "https://github.com/plurnk/plurnk-web/issues/1",
             lane: "web",
             whileLatest: "<0.0.4",
         },
         "@modelcontextprotocol/server": {
             reason: "cannot override veto",
-            issue: "https://repo.possumtech.com/plurnk/plurnk-service/issues/999",
+            issue: "https://github.com/plurnk/plurnk-service/issues/999",
             lane: "mcp",
             whileLatest: "<3.0.0",
         },

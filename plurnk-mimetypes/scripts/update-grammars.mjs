@@ -18,7 +18,7 @@ Writes: with update, the grammar packages and one signed commit.
 const execFileAsync = promisify(execFile);
 const PACKAGE_PREFIX = "@plurnk/plurnk-mimetypes-grammar-";
 const DIRECTORY_PREFIX = "plurnk-mimetypes-grammar-";
-const CANONICAL_REMOTE_PREFIX = "ssh://git@ssh.possumtech.com/plurnk/";
+const CANONICAL_REMOTE_PREFIX = "git@github.com:plurnk/";
 
 const invariant = (condition, message) => {
     if (!condition) throw new Error(message);

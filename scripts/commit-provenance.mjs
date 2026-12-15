@@ -1,9 +1,9 @@
 // pre-push provenance ({§lint-gate}):
 //
 //   1. Commits pushed to `refs/heads/main` or `refs/tags/*` on a canonical
-//      `possumtech.com` remote (or when `remote-ref` is omitted) must carry a
-//      good signature (`G`). Non-canonical fork remotes and WIP feature branches
-//      (`refs/heads/<type>/<slug>`) do not require a PossumTech GPG key.
+//      `github.com/plurnk/*` remote (or when `remote-ref` is omitted) must carry
+//      a good signature (`G`). Non-canonical fork remotes and WIP feature branches
+//      (`refs/heads/<type>/<slug>`) do not require a maintainer GPG key.
 //   2. Author and committer identities are checked against any local clone policy:
 //
 //       git config --add plurnk.allowedAuthor "Name <address>"
@@ -16,17 +16,20 @@ import { usage } from "./lib/usage.mjs";
 
 usage(import.meta, `
 usage: node scripts/commit-provenance.mjs <remote> <local-sha> <remote-sha> [remote-ref]
-Checks commit provenance before a push ({§lint-gate}): enforces good GPG signatures on canonical possumtech.com pushes to refs/heads/main or refs/tags/* (and when remote-ref is omitted), and validates author/committer identities against any local plurnk.allowedAuthor / plurnk.allowedCommitter git config.
+Checks commit provenance before a push ({§lint-gate}): enforces good GPG signatures on canonical github.com/plurnk/* pushes to refs/heads/main or refs/tags/* (and when remote-ref is omitted), and validates author/committer identities against any local plurnk.allowedAuthor / plurnk.allowedCommitter git config.
 Reads: git config plurnk.allowedAuthor, plurnk.allowedCommitter, git remote get-url, git rev-list, git log.
 Writes: rejection details to stderr; exits 1 on violation.
 `);
 
 const ZERO = "0".repeat(40);
-const CANONICAL_DOMAIN = "possumtech.com";
+const CANONICAL_HOST = "github.com";
+const CANONICAL_OWNER = "plurnk";
 
-const isCanonicalHost = (host) => {
-    const normalized = host.trim().toLowerCase().replace(/\.$/u, "");
-    return normalized === CANONICAL_DOMAIN || normalized.endsWith(`.${CANONICAL_DOMAIN}`);
+const isCanonicalHostAndPath = (host, pathname) => {
+    const normalizedHost = host.trim().toLowerCase().replace(/\.$/u, "");
+    if (normalizedHost !== CANONICAL_HOST) return false;
+    const segments = pathname.replace(/^\/+/u, "").split("/").filter(Boolean);
+    return segments.length >= 2 && segments[0].toLowerCase() === CANONICAL_OWNER;
 };
 
 export const isCanonicalRemoteUrl = (remoteUrl) => {
@@ -34,13 +37,14 @@ export const isCanonicalRemoteUrl = (remoteUrl) => {
     const trimmed = remoteUrl.trim();
     if (/^[a-z][a-z0-9+.-]*:\/\//iu.test(trimmed)) {
         try {
-            return isCanonicalHost(new URL(trimmed).hostname);
+            const parsed = new URL(trimmed);
+            return isCanonicalHostAndPath(parsed.hostname, parsed.pathname);
         } catch {
             return false;
         }
     }
-    const scpMatch = /^(?:[^@/\s]+@)?([A-Za-z0-9.-]+):[^/]/u.exec(trimmed);
-    return scpMatch !== null && isCanonicalHost(scpMatch[1]);
+    const scpMatch = /^(?:[^@/\s]+@)?([A-Za-z0-9.-]+):([^/\s].*)$/u.exec(trimmed);
+    return scpMatch !== null && isCanonicalHostAndPath(scpMatch[1], scpMatch[2]);
 };
 
 export const isSignatureProtectedRef = (remoteRef) =>
