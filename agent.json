@@ -5,6 +5,7 @@
     "version": "13.0.0",
     "description": "Agentic operating environment and daemon implementing ACPv2, MCPv2, Agent Skills, and OAuth 2.1.",
     "repository": "https://github.com/plurnk/plurnk-service",
+    "website": "https://github.com/plurnk",
     "authors": [
         "Plurnk"
     ],
