@@ -241,7 +241,14 @@ test("{§release-candidate-graph} server.json, agent.json, and .well-known/secur
     assert.equal(serverJson.version, corePkg.version);
     assert.equal(serverJson.name, corePkg.mcpName);
     assert.ok(serverJson.description.length > 0 && serverJson.description.length <= 100);
-    assert.ok(Array.isArray(serverJson.remotes) && serverJson.remotes.some((r) => r.type === "streamable-http"));
+    assert.ok(
+        Array.isArray(serverJson.packages)
+        && serverJson.packages.some((p) =>
+            p.registryType === "npm"
+            && p.identifier === corePkg.name
+            && p.version === corePkg.version
+            && p.transport?.type === "streamable-http"),
+    );
 
     assert.equal(agentJson.version, corePkg.version);
     assert.match(agentJson.id, /^[a-z][a-z0-9-]*$/u);

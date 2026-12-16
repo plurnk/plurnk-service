@@ -4,19 +4,21 @@
     "title": "Plurnk",
     "description": "Agentic operating environment exposing durable sessions, skills, and workspaces over /mcp.",
     "version": "13.0.0",
-    "websiteUrl": "https://plurnk.xyz",
+    "websiteUrl": "https://github.com/plurnk",
     "repository": {
         "url": "https://github.com/plurnk/plurnk-service",
         "source": "github"
     },
-    "remotes": [
+    "packages": [
         {
-            "type": "streamable-http",
-            "url": "http://127.0.0.1:1066/mcp"
-        },
-        {
-            "type": "streamable-http",
-            "url": "{origin}/mcp/{workspace}"
+            "registryType": "npm",
+            "identifier": "@plurnk/plurnk-service",
+            "version": "13.0.0",
+            "runtimeHint": "npx",
+            "transport": {
+                "type": "streamable-http",
+                "url": "http://127.0.0.1:1066/mcp"
+            }
         }
     ]
 }
