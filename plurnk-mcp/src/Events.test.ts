@@ -5,10 +5,10 @@ import type { AddressInfo } from "node:net";
 import test, { type TestContext } from "node:test";
 import { Client, ProtocolError, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { EventsClientExtension } from "@modelcontextprotocol/client/ext/events";
-import { McpServer, createMcpHandler } from "@modelcontextprotocol/server";
+import { McpServer, createMcpHandler, fromJsonSchema } from "@modelcontextprotocol/server";
 import { EventsExtension } from "@modelcontextprotocol/server/ext/events";
-import { z } from "zod";
 import { serveMcpHttp } from "../test/http-fixture.ts";
+import { plurnkJsonSchemaValidator } from "./server/ToolCatalog.ts";
 import {
     Problems,
     type CredentialAuthority,
@@ -889,9 +889,19 @@ test("{§mcp-events} {§mcp-http-server}: bidirectional interop with official @m
     // 2. Outbound: Plurnk's ServerConnection + McpResources subscribes to an official 2.6.0 EventsExtension server.
     const sdkServerEvents = new EventsExtension();
     const incidentHandle = sdkServerEvents.registerEvent("incident.created", {
-        title: "Incident Created",
+        description: "Incident created.",
         emitOnly: true,
-        payloadSchema: z.object({ severity: z.string(), summary: z.string() }),
+        payloadSchema: fromJsonSchema<{ severity: string; summary: string }>(
+            {
+                type: "object",
+                required: ["severity", "summary"],
+                properties: {
+                    severity: { type: "string" },
+                    summary: { type: "string" },
+                },
+            },
+            plurnkJsonSchemaValidator,
+        ),
     });
     const upstream = await serveMcpHttp(
         t,
