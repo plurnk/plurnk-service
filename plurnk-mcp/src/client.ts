@@ -739,6 +739,7 @@ const openClient = async (
     const matrixCapabilities = staticClientCapabilities();
     const clientCapabilities = {
         ...matrixCapabilities,
+        ...(options.sample === undefined ? {} : { sampling: {} }),
         extensions: {
             ...matrixCapabilities.extensions,
             ...(definition.type === "streamable-http" && definition.clientCredentials === true
