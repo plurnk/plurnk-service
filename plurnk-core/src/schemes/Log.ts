@@ -105,9 +105,20 @@ const splitLogTargets = (pathname: string): string[] | null => pathname.includes
 const NUMERIC_SLOT = /^(?:\d+|\*|\*\*|\[\d+-\d+\]|\{[\d,]+\})$/u;
 const BRACKET_SINGLE = /^\[([1-9]\d*)\]$/u;
 const BRACKET_LIST = /^\[(\d+(?:,\d+)+)\]$/u;
+const BRACE_SINGLE = /^\{([A-Za-z0-9_-]+)\}$/u;
+const BRACKET_OP_SINGLE = /^\[([A-Za-z][A-Za-z0-9_-]+)\]$/u;
+const BRACKET_OP_LIST = /^\[([A-Za-z][A-Za-z0-9_-]*(?:,[A-Za-z][A-Za-z0-9_-]*)+)\]$/u;
 const normalizeLogTarget = (pathname: string): string => {
     if (pathname === "" || pathname.endsWith("/")) return pathname;
-    const segments = pathname.split("/");
+    const segments = pathname.split("/").map((segment) => {
+        const braceSingle = BRACE_SINGLE.exec(segment);
+        if (braceSingle !== null) return braceSingle[1];
+        const opSingle = BRACKET_OP_SINGLE.exec(segment);
+        if (opSingle !== null) return opSingle[1];
+        const opList = BRACKET_OP_LIST.exec(segment);
+        if (opList !== null) return `{${opList[1]}}`;
+        return segment;
+    });
     for (let slot = 0; slot < Math.min(3, segments.length); slot++) {
         const single = BRACKET_SINGLE.exec(segments[slot]);
         if (single !== null) {

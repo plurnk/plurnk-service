@@ -1462,6 +1462,35 @@ test("{§log-history-projection} {§operation-results}: whole kill, scoped kill,
         const afterBracketTen = await db.engine_render_log.all<{ op: string; turn_seq: number }>({ session_id: sessionId });
         assert.equal(afterBracketTen.filter((r) => r.turn_seq === 1).length, 2, "Turn-1 initialization rows remain active");
         assert.equal(afterBracketTen.some((r) => r.turn_seq === 10 && r.op === "read"), false, "Turn-10 read was retired");
+
+        // Single-item braces `{read}` / `{12}` and bracketed op leaves `[read]` / `[read,note]` normalize across FIND and KILL (#675, {§log-kill-scope}).
+        const modelTurn12 = await insertTurn(db, loopId, 12, 200);
+        await engine.dispatch({
+            statement: parseDsl('await plurnk.read({"path":"workspace:///seed.txt","range":"1,-1"})')[0],
+            workspaceId, sessionId, loopId, turnId: modelTurn12, sequence: 1, origin: "model",
+        });
+        const modelTurn13 = await insertTurn(db, loopId, 13, 102);
+        let turn13Seq = 1;
+        for (const selector of [
+            "log:///1/[12-13]/*/{read}",
+            "log:///1/{12}/*/{read}",
+            "log:///1/12/*/[read]",
+            "log:///1/12/*/[read,note]",
+        ]) {
+            const found = await engine.dispatch({
+                statement: parseDsl(`await plurnk.find({"path":${JSON.stringify(selector)},"range":"1,-1"})`)[0],
+                workspaceId, sessionId, loopId, turnId: modelTurn13, sequence: turn13Seq++, origin: "model",
+            });
+            assert.equal(found.status, 200, `${selector} find status`);
+            assert.equal(((found as { results?: unknown[] }).results ?? []).length, 1, `${selector} selects Turn-12 read`);
+        }
+        const singleBraceKill = await engine.dispatch({
+            statement: parseDsl('await plurnk.kill({"path":"log:///1/[12-13]/*/{read}"})')[0],
+            workspaceId, sessionId, loopId, turnId: modelTurn13, sequence: turn13Seq++, origin: "model",
+        });
+        assert.equal(singleBraceKill.status, 200, "single-item brace {read} retires matched READ rows");
+        const afterSingleBrace = await db.engine_render_log.all<{ op: string; turn_seq: number }>({ session_id: sessionId });
+        assert.equal(afterSingleBrace.some((r) => r.turn_seq === 12 && r.op === "read"), false, "Turn-12 read retired via {read}");
 });
 
 test("{§scheme-operation-dispatch} {§diagnostic-observation}: kill with remote: true on log:/// returns 400 remote-unsupported with canonical kill recovery (#1541)", async (t) => {

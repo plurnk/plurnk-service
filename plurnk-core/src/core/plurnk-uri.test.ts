@@ -159,6 +159,7 @@ test("{§fs-namespace} unsupported file URLs are explicit operation failures", (
         assert.equal(result.status, 400, target);
         assert.match(result.problem!.type, /invalid-file-url$/u);
         assert.match(result.problem!.detail, detail);
+        assert.equal(result.problem!.recovery, "Use a project-relative path (path/to/file) or file:///<absolute-path>.");
     }
 });
 
