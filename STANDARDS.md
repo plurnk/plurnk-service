@@ -11,7 +11,7 @@ Generated deterministically from `deps-waivers.json` (`npm run standards:write`;
 | `@modelcontextprotocol/client` | `plurnk-mcp` | `2.5.0` (exact) | 2026-12-12 | 14d |
 | `@modelcontextprotocol/core` | `plurnk-mcp` | `2.5.0` (exact) | 2026-12-12 | 14d |
 | `@modelcontextprotocol/server` | `plurnk-core`, `plurnk-mcp` | `2.5.0` (exact) | 2026-12-12 | 14d |
-| `@modelcontextprotocol/conformance` | `plurnk-mcp` | `0.2.0-alpha.12` (exact) | 2026-12-12 | 14d |
+| `@modelcontextprotocol/conformance` | `plurnk-mcp` | `0.2.0` (exact) | 2026-12-17 | 14d |
 
 ## Watched Specifications & Extensions
 
