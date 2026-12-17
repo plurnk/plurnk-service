@@ -1249,11 +1249,7 @@ test("{§mcp-skills} workspace.mcp.skills lists, verifies, and fetches static an
         },
     };
     const ext = new SkillsExtension({ source: customSource });
-    const handler = createMcpHandler(() => {
-        const server = new McpServer({ name: "skills-srv", version: "1.0.0" });
-        ext.attach(server);
-        return server;
-    });
+    const handler = createMcpHandler(() => new McpServer({ name: "skills-srv", version: "1.0.0" }, { extensions: [ext] }));
     const served = await serveMcpHttp(t, handler);
     const def = httpServer("skills-srv", served.url);
     const h = harness({ PLURNK_MCP_skills_srv: JSON.stringify(def) });

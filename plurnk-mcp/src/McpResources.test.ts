@@ -683,11 +683,7 @@ test("{§mcp-skills} SEP-2640 skills are exposed under <server>:///skills and ve
         },
     };
     const ext = new SkillsExtension({ source: tamperedSource });
-    const handler = createMcpHandler(() => {
-        const server = new McpServer({ name: "skills-srv", version: "1.0.0" });
-        ext.attach(server);
-        return server;
-    });
+    const handler = createMcpHandler(() => new McpServer({ name: "skills-srv", version: "1.0.0" }, { extensions: [ext] }));
     const served = await serveMcpHttp(t, handler);
     const connection = new ServerConnection(httpServer("skills-srv", served.url), env);
     const executor = new McpExecutor({ runtime: "skills-srv", glyph: "🔌" }, connection, retainWorkspace);

@@ -5,7 +5,6 @@ import {
     ProtocolError,
     ProtocolErrorCode,
     ResourceNotFoundError,
-    type McpServer,
     type Resource,
 } from "@modelcontextprotocol/server";
 import {
@@ -259,12 +258,11 @@ export class CatalogSkillCache {
         this.#snapshots.delete(workspaceId);
     }
 
-    attachServerSkills(args: {
+    createSkillsExtension(args: {
         readonly seam: ApplicationPort;
-        readonly server: McpServer;
         readonly getTarget: () => McpRouteTarget;
-    }): void {
-        const { seam, server, getTarget } = args;
+    }): SkillsExtension {
+        const { seam, getTarget } = args;
         const source: SkillSource = {
             list: async ({ cursor }) => {
                 const snapshot = await this.#readSnapshot(seam, getTarget().workspaceId);
@@ -290,12 +288,11 @@ export class CatalogSkillCache {
                 return [...snapshot.listedResources];
             },
         };
-        const ext = new SkillsExtension({
+        return new SkillsExtension({
             source,
             baseUri: "skill://",
             onWarning: () => {},
         });
-        ext.attach(server);
     }
 
     #readSnapshot(seam: ApplicationPort, workspaceId: number | null): Promise<WorkspaceSkillSnapshot> {

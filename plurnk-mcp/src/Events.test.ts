@@ -3,7 +3,12 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import test, { type TestContext } from "node:test";
-import { ProtocolError } from "@modelcontextprotocol/client";
+import { Client, ProtocolError, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
+import { EventsClientExtension } from "@modelcontextprotocol/client/ext/events";
+import { McpServer, createMcpHandler } from "@modelcontextprotocol/server";
+import { EventsExtension } from "@modelcontextprotocol/server/ext/events";
+import { z } from "zod";
+import { serveMcpHttp } from "../test/http-fixture.ts";
 import {
     Problems,
     type CredentialAuthority,
@@ -848,4 +853,97 @@ test("{§mcp-events} {§mcp-open-work}: McpResources projects /events catalog an
     assert.equal(line.name, "session.status.changed");
     assert.equal(line.data.loopId, 99);
     assert.equal(MCP_EVENTS_EXTENSION_ID, "io.modelcontextprotocol/events");
+});
+
+test("{§mcp-events} {§mcp-http-server}: bidirectional interop with official @modelcontextprotocol/{client,server}/ext/events 2.6.0", async (t) => {
+    // 1. Inbound: official 2.6.0 EventsClientExtension subscribes to Plurnk's /mcp McpServerModule (with Mcp-Name & Mcp-Param-Session).
+    const h = await createEventsHarness(t);
+    const sdkEventsClient = new EventsClientExtension({ pollIntervalFloorMs: 50 });
+    const sdkClient = new Client(
+        { name: "sdk-events-peer", version: "2.6.0" },
+        { versionNegotiation: { mode: "auto" }, extensions: [sdkEventsClient] },
+    );
+    await sdkClient.connect(new StreamableHTTPClientTransport(new URL(`${h.url}/alpha`)));
+    try {
+        assert.equal(sdkEventsClient.supported, true);
+        const listed = await sdkEventsClient.list();
+        assert.ok(listed.events.some((e) => e.name === "session.status.changed"));
+
+        const sub = await sdkEventsClient.subscribe({
+            name: "session.status.changed",
+            arguments: { session: "main" },
+            delivery: "push",
+        });
+        const iter = sub[Symbol.asyncIterator]();
+        const nextEvent = iter.next();
+        h.emitDaemonEvent(1, "loop/started", { sessionId: 10, sessionName: "main", loopId: 77 });
+        const received = await nextEvent;
+        assert.equal(received.done, false);
+        assert.equal(received.value.name, "session.status.changed");
+        assert.equal(received.value.data.loopId, 77);
+        await sub.cancel();
+    } finally {
+        await sdkClient.close();
+    }
+
+    // 2. Outbound: Plurnk's ServerConnection + McpResources subscribes to an official 2.6.0 EventsExtension server.
+    const sdkServerEvents = new EventsExtension();
+    const incidentHandle = sdkServerEvents.registerEvent("incident.created", {
+        title: "Incident Created",
+        emitOnly: true,
+        payloadSchema: z.object({ severity: z.string(), summary: z.string() }),
+    });
+    const upstream = await serveMcpHttp(
+        t,
+        createMcpHandler(() => new McpServer({ name: "upstream-events", version: "2.6.0" }, { extensions: [sdkServerEvents] })),
+    );
+    const conn = new ServerConnection({ type: "streamable-http", url: upstream.url }, h.env, { alias: "upstream-ev" });
+    const catalog = await conn.catalog();
+    const writtenEntries = new Map<string, { channels: Record<string, { content: string; mimetype: string }> }>();
+    const appended: Array<{ target: string; content: string }> = [];
+    const resources = new McpResources("upstream-ev", conn, catalog, undefined, true, undefined, {
+        append: async (args) => {
+            appended.push({ target: args.target, content: args.content });
+        },
+        close: async () => undefined,
+    });
+    try {
+        const fakeCtx = {
+            workspaceId: 1,
+            sessionId: 10,
+            loopId: 0,
+            signal: new AbortController().signal,
+            entries: {
+                address: async (p: string) => `upstream-ev://${p}`,
+                read: async (p: string) => {
+                    const entry = writtenEntries.get(p);
+                    return entry === undefined ? { status: 404 } : { status: 200, entry };
+                },
+                write: async (p: string, data: { channels: Record<string, { content: string; mimetype: string }> }) => {
+                    writtenEntries.set(p, data);
+                    return { status: 200 };
+                },
+            },
+        } as never;
+        const streamRes = await resources.prepareRepresentation(
+            {
+                pathname: "/events/incident.created",
+                target: { kind: "url", raw: "upstream-ev:///events/incident.created", query: null },
+            } as never,
+            fakeCtx,
+        );
+        assert.equal(streamRes.status, 200);
+        await new Promise((r) => setTimeout(r, 120));
+        incidentHandle.emit({ data: { severity: "P1", summary: "tower-99" } });
+        for (let i = 0; i < 30 && appended.length === 0; i += 1) {
+            await new Promise((r) => setTimeout(r, 25));
+        }
+        assert.equal(appended.length, 1);
+        const outboundEvent = JSON.parse(appended[0].content.trim()) as EventOccurrence;
+        assert.equal(outboundEvent.name, "incident.created");
+        assert.equal(outboundEvent.data.severity, "P1");
+    } finally {
+        await resources.closePassiveStreams();
+        await conn.close();
+    }
 });

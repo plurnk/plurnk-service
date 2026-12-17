@@ -51,9 +51,9 @@
                 "plurnk-mcp"
             ],
             "requirement": "exact",
-            "resolved": "2.5.0",
-            "verifiedLatest": "2.5.0",
-            "verifiedAt": "2026-12-12",
+            "resolved": "2.6.0",
+            "verifiedLatest": "2.6.0",
+            "verifiedAt": "2026-12-17",
             "budgetDays": 14,
             "why": "MCP v2 client SDK; pinned exact across the monorepo"
         },
@@ -63,9 +63,9 @@
                 "plurnk-mcp"
             ],
             "requirement": "exact",
-            "resolved": "2.5.0",
-            "verifiedLatest": "2.5.0",
-            "verifiedAt": "2026-12-12",
+            "resolved": "2.6.0",
+            "verifiedLatest": "2.6.0",
+            "verifiedAt": "2026-12-17",
             "budgetDays": 14,
             "why": "MCP v2 core protocol types and transport primitives; pinned exact across the monorepo"
         },
@@ -76,9 +76,9 @@
                 "plurnk-mcp"
             ],
             "requirement": "exact",
-            "resolved": "2.5.0",
-            "verifiedLatest": "2.5.0",
-            "verifiedAt": "2026-12-12",
+            "resolved": "2.6.0",
+            "verifiedLatest": "2.6.0",
+            "verifiedAt": "2026-12-17",
             "budgetDays": 14,
             "why": "MCP v2 server SDK; pinned exact across plurnk-core and plurnk-mcp"
         },
