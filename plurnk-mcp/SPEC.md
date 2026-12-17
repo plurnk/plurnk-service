@@ -180,7 +180,7 @@ MCP servers are complete connection definitions ({§operation-results}, {§opera
 | Resources, Prompts & Skills | `<server>:///`, `<server>:///resources[/<encoded-uri>]` (stamping `address` on listed `resources` and RFC 6570 `addressTemplate` on `resourceTemplates`), `<server>:///prompts[/<encoded-name>]`, `<server>:///skills[/<name>[/<path>]]` (never lists tools) |
 | Tool effect | `annotations.readOnlyHint === true` $\to$ `read`; all other enabled tools $\to$ `host` (unregistered target throws) |
 
-- **Conformance authority:** `@modelcontextprotocol/conformance@0.2.0-alpha.12` (`--requirements 2026-07-28`, 39 client scenarios including SEP-2243 `http-invalid-tool-headers`, plus `--scenario auth/client-credentials-basic` and `--scenario auth/enterprise-managed-authorization`).
+- **Conformance authority:** `@modelcontextprotocol/conformance@0.2.0` (`--requirements 2026-07-28`, 39 client scenarios including SEP-2243 `http-invalid-tool-headers`, plus `--scenario auth/client-credentials-basic` and `--scenario auth/enterprise-managed-authorization`).
 
 | Problem code | Status | Contract (`detail` and `recovery`) |
 | --- | --- | --- |

@@ -1,11 +1,5 @@
 {
     "waivers": {
-        "@modelcontextprotocol/conformance": {
-            "reason": "npm's stable latest tag is the legacy 0.1 line; 0.2.0-alpha.12 is the exact current 2026-07-28 conformance referee",
-            "issue": "https://github.com/plurnk/plurnk-service/issues/658",
-            "lane": "mcp",
-            "whileLatest": "<0.2.0"
-        },
         "ondine": {
             "reason": "ondine@0.0.3 adds runtime dependency incur@0.7.1 which transitively pulls @modelcontextprotocol/server@2.0.0-alpha.4; stay on zero-dependency 0.0.2 until upstream drops incur from runtime dependencies",
             "issue": "https://github.com/plurnk/plurnk-web/issues/1",
@@ -17,6 +11,7 @@
         "@agentclientprotocol/sdk",
         "@earendil-works/pi-ai",
         "@modelcontextprotocol/client",
+        "@modelcontextprotocol/conformance",
         "@modelcontextprotocol/core",
         "@modelcontextprotocol/server"
     ],
@@ -93,12 +88,11 @@
                 "plurnk-mcp"
             ],
             "requirement": "exact",
-            "resolved": "0.2.0-alpha.12",
-            "verifiedLatest": "0.2.0-alpha.12",
-            "trackPrefix": "0.2.",
-            "verifiedAt": "2026-12-12",
+            "resolved": "0.2.0",
+            "verifiedLatest": "0.2.0",
+            "verifiedAt": "2026-12-17",
             "budgetDays": 14,
-            "why": "MCP v2 conformance referee; npm latest dist-tag points to legacy 0.1.x so 0.2.x is tracked explicitly"
+            "why": "MCP v2 conformance referee; pinned exact across plurnk-mcp"
         }
     ],
     "watchedStandards": {

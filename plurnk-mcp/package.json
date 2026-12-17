@@ -68,7 +68,7 @@
         "@plurnk/plurnk-contracts": "^13.0.0"
     },
     "devDependencies": {
-        "@modelcontextprotocol/conformance": "0.2.0-alpha.12",
+        "@modelcontextprotocol/conformance": "0.2.0",
         "zod": "^4.6.7"
     },
     "peerDependencies": {

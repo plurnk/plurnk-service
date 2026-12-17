@@ -132,7 +132,7 @@ test("{§mcp-host-composition} concurrent callers share one launch and one conne
 test("{§mcp-authority} {§mcp-open-work} protocol authority pins the MCP revision, SDK version, static client capabilities without default sampling, and opt-in Open Work sampling advertisement (SEP-2577)", async (t) => {
     assert.equal(MCP_PROTOCOL_VERSION, "2026-07-28");
     assert.equal(packageJson.dependencies["@modelcontextprotocol/client"], "2.5.0");
-    assert.equal(packageJson.devDependencies["@modelcontextprotocol/conformance"], "0.2.0-alpha.12");
+    assert.equal(packageJson.devDependencies["@modelcontextprotocol/conformance"], "0.2.0");
     assert.deepEqual(staticClientCapabilities(), {
         elicitation: { form: {}, url: {} },
         extensions: {
