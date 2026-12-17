@@ -100,5 +100,487 @@
             "budgetDays": 14,
             "why": "MCP v2 conformance referee; npm latest dist-tag points to legacy 0.1.x so 0.2.x is tracked explicitly"
         }
-    ]
+    ],
+    "watchedStandards": {
+        "orgs": [
+            {
+                "org": "modelcontextprotocol",
+                "repoPrefix": "ext-",
+                "why": "Every official MCP extension repository must have an explicit disposition in watchedStandards.repos"
+            }
+        ],
+        "sepTracker": {
+            "repo": "modelcontextprotocol/modelcontextprotocol",
+            "labels": [
+                "final",
+                "accepted"
+            ],
+            "minNumber": 2100,
+            "why": "Every Final or Accepted MCP v2-era SEP (#2100+) must have an explicit disposition in watchedStandards.seps"
+        },
+        "repos": [
+            {
+                "id": "mcp-core",
+                "family": "MCP",
+                "name": "Model Context Protocol (core schema)",
+                "repo": "modelcontextprotocol/modelcontextprotocol",
+                "track": "branch",
+                "ref": "main",
+                "path": "schema",
+                "pinned": "8c5d07c80753556fa05e3f0445da224241a0c094",
+                "disposition": "adopted",
+                "specTags": [
+                    "mcp-authority",
+                    "mcp-http-server"
+                ],
+                "testWitness": "plurnk-mcp/src/McpServerModule.test.ts",
+                "verifiedAt": "2026-12-17",
+                "budgetDays": 14,
+                "notes": "Core 2026-07-28 MCP v2 protocol (stateless, MRTR, Streamable HTTP, 39 client conformance scenarios)"
+            },
+            {
+                "id": "ext-tasks",
+                "family": "MCP",
+                "name": "MCP Tasks Extension (SEP-2663)",
+                "repo": "modelcontextprotocol/ext-tasks",
+                "track": "branch",
+                "ref": "main",
+                "pinned": "09781e83a0ff0367b7df591ceb21ad9562d0e229",
+                "disposition": "adopted",
+                "specTags": [
+                    "mcp-tasks",
+                    "mcp-http-server"
+                ],
+                "testWitness": "plurnk-mcp/src/McpServerModule.test.ts",
+                "verifiedAt": "2026-12-17",
+                "budgetDays": 14,
+                "notes": "Symmetrical io.modelcontextprotocol/tasks host & /mcp server durable tasks"
+            },
+            {
+                "id": "ext-skills",
+                "family": "MCP",
+                "name": "MCP Skills Extension (SEP-2640)",
+                "repo": "modelcontextprotocol/ext-skills",
+                "track": "branch",
+                "ref": "main",
+                "pinned": "c040fe23ec084fbb540390f994a50c8c75e72f7b",
+                "disposition": "adopted",
+                "specTags": [
+                    "mcp-skills",
+                    "skills-sources"
+                ],
+                "testWitness": "plurnk-mcp/src/McpResources.test.ts",
+                "verifiedAt": "2026-12-17",
+                "budgetDays": 14,
+                "notes": "Skills discovery, SHA-256 manifest verification, and materialization over MCP"
+            },
+            {
+                "id": "ext-auth",
+                "family": "MCP",
+                "name": "MCP Auth Extensions (Client Credentials & EMA)",
+                "repo": "modelcontextprotocol/ext-auth",
+                "track": "branch",
+                "ref": "main",
+                "pinned": "7b5b697afaf985f029c25b70147c9689d75e0ab6",
+                "disposition": "implementing",
+                "issue": "https://github.com/plurnk/plurnk-service/issues/664",
+                "specTags": [
+                    "oauth-client-credentials",
+                    "auth-oauth"
+                ],
+                "verifiedAt": "2026-12-17",
+                "budgetDays": 14,
+                "notes": "oauth-client-credentials adopted; enterprise-managed-authorization (SEP-646 / ID-JAG) open for architectural alignment"
+            },
+            {
+                "id": "ext-events",
+                "family": "MCP",
+                "name": "MCP Events Extension (SEP-3415)",
+                "repo": "modelcontextprotocol/ext-events",
+                "track": "branch",
+                "ref": "main",
+                "pinned": "537c03d0815f422ce2b347651185164d53abbd32",
+                "disposition": "implementing",
+                "issue": "https://github.com/plurnk/plurnk-service/issues/663",
+                "verifiedAt": "2026-12-17",
+                "budgetDays": 14,
+                "notes": "SEP-3415 Final; Beta spec and schema (2026-12-11) — symmetrical host & /mcp server implementation"
+            },
+            {
+                "id": "ext-server-card",
+                "family": "MCP",
+                "name": "MCP Server Cards (SEP-2127)",
+                "repo": "modelcontextprotocol/ext-server-card",
+                "track": "branch",
+                "ref": "main",
+                "pinned": "28db12c9b4a379489d46e49bf1bd4a991f05c9b7",
+                "disposition": "implementing",
+                "issue": "https://github.com/plurnk/plurnk-service/issues/665",
+                "verifiedAt": "2026-12-17",
+                "budgetDays": 14,
+                "notes": "Experimental draft — open debate issue pending Beta stabilization"
+            },
+            {
+                "id": "ext-apps",
+                "family": "MCP",
+                "name": "MCP Apps Extension (SEP-1865)",
+                "repo": "modelcontextprotocol/ext-apps",
+                "track": "branch",
+                "ref": "main",
+                "pinned": "7ddbd2d16feb3ed9150b58e02dbc19bb36f069b0",
+                "disposition": "excluded",
+                "rationale": "Plurnk is a headless/terminal/ACP agentic VM without an embedded MCP iframe chatbot UI host; plurnk-web renders native ACP surfaces instead.",
+                "reevaluateOn": "MCP Apps defines a headless/non-DOM projection or plurnk-web adds sandboxed tool-UI rendering",
+                "verifiedAt": "2026-12-17",
+                "budgetDays": 14,
+                "notes": "Explicitly excluded in plurnk-mcp/SPEC.md"
+            },
+            {
+                "id": "acp-v2",
+                "family": "ACP",
+                "name": "Agent Client Protocol v2",
+                "repo": "agentclientprotocol/agent-client-protocol",
+                "track": "tagPrefix",
+                "tagPrefix": "schema-v2.",
+                "pinned": "schema-v2.0.0-beta.8",
+                "disposition": "implementing",
+                "issue": "https://github.com/plurnk/plurnk-service/issues/667",
+                "specTags": [
+                    "acp-daemon-client",
+                    "acp-plurnk-metadata"
+                ],
+                "verifiedAt": "2026-12-17",
+                "budgetDays": 14,
+                "notes": "Implemented against @agentclientprotocol/sdk@2.15.0; beta.8 diff & acp-tck v2 conformance audit in #667"
+            },
+            {
+                "id": "acp-tck",
+                "family": "ACP",
+                "name": "Agent Client Protocol TCK",
+                "repo": "agentclientprotocol/acp-tck",
+                "track": "branch",
+                "ref": "main",
+                "pinned": "9ac481c8f418471fe53cc3305990cba219f8345c",
+                "disposition": "implementing",
+                "issue": "https://github.com/plurnk/plurnk-service/issues/667",
+                "verifiedAt": "2026-12-17",
+                "budgetDays": 14,
+                "notes": "Official ACP v2 TCK (341 v2 requirements, 357 conformance tests)"
+            },
+            {
+                "id": "agent-skills",
+                "family": "Skills",
+                "name": "Agent Skills Specification",
+                "repo": "agentskills/agentskills",
+                "track": "branch",
+                "ref": "main",
+                "pinned": "83021e2be457a9b6679148719c1f6074f0ad975e",
+                "disposition": "adopted",
+                "specTags": [
+                    "agent-skills-directory",
+                    "skills-module"
+                ],
+                "testWitness": "plurnk-agent-skills/src/SkillDirectory.test.ts",
+                "verifiedAt": "2026-12-17",
+                "budgetDays": 14,
+                "notes": "SKILL.md frontmatter, directory containment, progressive disclosure, and XDG discovery roots"
+            }
+        ],
+        "seps": [
+            {
+                "number": 646,
+                "title": "Enterprise-Managed Authorization Profile for MCP",
+                "status": "accepted",
+                "disposition": "implementing",
+                "issue": "https://github.com/plurnk/plurnk-service/issues/664",
+                "verifiedAt": "2026-12-17",
+                "budgetDays": 14,
+                "notes": "Open architectural debate issue for enterprise IdP / ID-JAG SSO seam"
+            },
+            {
+                "number": 1865,
+                "title": "MCP Apps - Interactive User Interfaces for MCP",
+                "status": "final",
+                "disposition": "excluded",
+                "rationale": "Embedded iframe UI host is outside Plurnk's headless/ACP VM perimeter.",
+                "reevaluateOn": "Headless/non-DOM MCP Apps projection or sandboxed tool-UI support in plurnk-web",
+                "verifiedAt": "2026-12-17",
+                "budgetDays": 14
+            },
+            {
+                "number": 2106,
+                "title": "Tools inputSchema & outputSchema Conform to JSON Schema 2020-12",
+                "status": "final",
+                "disposition": "adopted",
+                "specTags": [
+                    "mcp-authority",
+                    "mcp-http-server"
+                ],
+                "testWitness": "plurnk-mcp/src/McpServerModule.test.ts",
+                "verifiedAt": "2026-12-17",
+                "budgetDays": 14
+            },
+            {
+                "number": 2133,
+                "title": "Extensions framework for MCP",
+                "status": "final",
+                "disposition": "adopted",
+                "specTags": [
+                    "mcp-authority",
+                    "mcp-tasks",
+                    "mcp-skills"
+                ],
+                "testWitness": "plurnk-mcp/src/McpServerModule.test.ts",
+                "verifiedAt": "2026-12-17",
+                "budgetDays": 14
+            },
+            {
+                "number": 2148,
+                "title": "MCP Contributor Ladder",
+                "status": "final",
+                "disposition": "excluded",
+                "rationale": "Upstream governance process SEP with no wire protocol surface.",
+                "reevaluateOn": "Never (governance-only document)",
+                "verifiedAt": "2026-12-17",
+                "budgetDays": 14
+            },
+            {
+                "number": 2164,
+                "title": "Standardize resource not found error code (-32602)",
+                "status": "final",
+                "disposition": "adopted",
+                "specTags": [
+                    "mcp-http-server",
+                    "mcp-transports"
+                ],
+                "testWitness": "plurnk-mcp/src/McpServerModule.test.ts",
+                "verifiedAt": "2026-12-17",
+                "budgetDays": 14
+            },
+            {
+                "number": 2207,
+                "title": "OIDC-flavored refresh token guidance",
+                "status": "final",
+                "disposition": "adopted",
+                "specTags": [
+                    "oauth-continuation"
+                ],
+                "testWitness": "plurnk-mcp/src/oauth.test.ts",
+                "verifiedAt": "2026-12-17",
+                "budgetDays": 14
+            },
+            {
+                "number": 2243,
+                "title": "HTTP Standardization (x-mcp-header)",
+                "status": "final",
+                "disposition": "adopted",
+                "specTags": [
+                    "mcp-transports",
+                    "mcp-model-projection"
+                ],
+                "testWitness": "plurnk-mcp/src/HttpTransport.test.ts",
+                "verifiedAt": "2026-12-17",
+                "budgetDays": 14
+            },
+            {
+                "number": 2260,
+                "title": "Require Server requests to be associated with a Client request",
+                "status": "final",
+                "disposition": "adopted",
+                "specTags": [
+                    "mcp-authority",
+                    "mcp-http-server"
+                ],
+                "testWitness": "plurnk-mcp/src/Mrtr.test.ts",
+                "verifiedAt": "2026-12-17",
+                "budgetDays": 14
+            },
+            {
+                "number": 2322,
+                "title": "Multi Round-Trip Requests",
+                "status": "final",
+                "disposition": "adopted",
+                "specTags": [
+                    "mcp-authority",
+                    "mcp-host-composition"
+                ],
+                "testWitness": "plurnk-mcp/src/Mrtr.test.ts",
+                "verifiedAt": "2026-12-17",
+                "budgetDays": 14
+            },
+            {
+                "number": 2350,
+                "title": "Clarify client-side scope accumulation in step-up authorization",
+                "status": "final",
+                "disposition": "adopted",
+                "specTags": [
+                    "oauth-continuation"
+                ],
+                "testWitness": "plurnk-mcp/src/oauth.test.ts",
+                "verifiedAt": "2026-12-17",
+                "budgetDays": 14
+            },
+            {
+                "number": 2351,
+                "title": "Explicitly specify RFC 8414 well-known URI suffix for MCP",
+                "status": "final",
+                "disposition": "adopted",
+                "specTags": [
+                    "oauth-continuation",
+                    "auth-oauth"
+                ],
+                "testWitness": "plurnk-mcp/src/oauth.test.ts",
+                "verifiedAt": "2026-12-17",
+                "budgetDays": 14
+            },
+            {
+                "number": 2352,
+                "title": "Clarify authorization server binding and migration",
+                "status": "final",
+                "disposition": "adopted",
+                "specTags": [
+                    "oauth-continuation"
+                ],
+                "testWitness": "plurnk-mcp/src/oauth.test.ts",
+                "verifiedAt": "2026-12-17",
+                "budgetDays": 14
+            },
+            {
+                "number": 2468,
+                "title": "Recommend Issuer (iss) Parameter in MCP Auth Responses",
+                "status": "final",
+                "disposition": "adopted",
+                "specTags": [
+                    "oauth-continuation"
+                ],
+                "testWitness": "plurnk-mcp/src/oauth.test.ts",
+                "verifiedAt": "2026-12-17",
+                "budgetDays": 14
+            },
+            {
+                "number": 2484,
+                "title": "Require Conformance Tests for Standards Track SEPs to Reach Final Status",
+                "status": "final",
+                "disposition": "excluded",
+                "rationale": "Upstream governance process SEP with no wire protocol surface.",
+                "reevaluateOn": "Never (governance-only document)",
+                "verifiedAt": "2026-12-17",
+                "budgetDays": 14
+            },
+            {
+                "number": 2549,
+                "title": "TTL for List Results",
+                "status": "final",
+                "disposition": "adopted",
+                "specTags": [
+                    "mcp-authority"
+                ],
+                "testWitness": "plurnk-mcp/src/McpResources.test.ts",
+                "verifiedAt": "2026-12-17",
+                "budgetDays": 14
+            },
+            {
+                "number": 2567,
+                "title": "Sessionless MCP via Explicit State Handles",
+                "status": "final",
+                "disposition": "adopted",
+                "specTags": [
+                    "mcp-authority",
+                    "mcp-http-server"
+                ],
+                "testWitness": "plurnk-mcp/src/McpServerModule.test.ts",
+                "verifiedAt": "2026-12-17",
+                "budgetDays": 14
+            },
+            {
+                "number": 2575,
+                "title": "Make MCP Stateless",
+                "status": "final",
+                "disposition": "adopted",
+                "specTags": [
+                    "mcp-authority",
+                    "mcp-http-server"
+                ],
+                "testWitness": "plurnk-mcp/src/McpServerModule.test.ts",
+                "verifiedAt": "2026-12-17",
+                "budgetDays": 14
+            },
+            {
+                "number": 2577,
+                "title": "Deprecate Roots, Sampling, and Logging",
+                "status": "final",
+                "disposition": "implementing",
+                "issue": "https://github.com/plurnk/plurnk-service/issues/666",
+                "verifiedAt": "2026-12-17",
+                "budgetDays": 14,
+                "notes": "Open debate issue #666 to audit Plurnk's Sampling/Logging deprecation posture"
+            },
+            {
+                "number": 2596,
+                "title": "Specification Feature Lifecycle and Deprecation Policy",
+                "status": "final",
+                "disposition": "excluded",
+                "rationale": "Upstream governance process SEP with no wire protocol surface.",
+                "reevaluateOn": "Never (governance-only document)",
+                "verifiedAt": "2026-12-17",
+                "budgetDays": 14
+            },
+            {
+                "number": 2640,
+                "title": "Skills Extension",
+                "status": "final",
+                "disposition": "adopted",
+                "specTags": [
+                    "mcp-skills",
+                    "skills-sources"
+                ],
+                "testWitness": "plurnk-mcp/src/McpResources.test.ts",
+                "verifiedAt": "2026-12-17",
+                "budgetDays": 14
+            },
+            {
+                "number": 2663,
+                "title": "Tasks Extension",
+                "status": "final",
+                "disposition": "adopted",
+                "specTags": [
+                    "mcp-tasks",
+                    "mcp-http-server"
+                ],
+                "testWitness": "plurnk-mcp/src/McpServerModule.test.ts",
+                "verifiedAt": "2026-12-17",
+                "budgetDays": 14
+            },
+            {
+                "number": 2792,
+                "title": "Per-Request User Language Preference",
+                "status": "accepted",
+                "disposition": "implementing",
+                "issue": "https://github.com/plurnk/plurnk-service/issues/666",
+                "verifiedAt": "2026-12-17",
+                "budgetDays": 14,
+                "notes": "Open debate issue #666 pending spec landing"
+            },
+            {
+                "number": 3392,
+                "title": "Extension Lifecycle",
+                "status": "final",
+                "disposition": "excluded",
+                "rationale": "Upstream governance process SEP with no wire protocol surface.",
+                "reevaluateOn": "Never (governance-only document)",
+                "verifiedAt": "2026-12-17",
+                "budgetDays": 14
+            },
+            {
+                "number": 3415,
+                "title": "Events Extension",
+                "status": "final",
+                "disposition": "implementing",
+                "issue": "https://github.com/plurnk/plurnk-service/issues/663",
+                "verifiedAt": "2026-12-17",
+                "budgetDays": 14,
+                "notes": "Symmetrical host & /mcp server implementation tracked in #663"
+            }
+        ]
+    }
 }
