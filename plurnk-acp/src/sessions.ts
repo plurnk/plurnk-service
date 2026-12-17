@@ -1,5 +1,6 @@
 // {§acp-daemon-client} {§acp-session-owner} {§acp-action-binding} Session and workspace binding, ownership, and single-port admission.
 
+import { isAbsolute } from "node:path";
 import type { McpOverAcpHttpBridge } from "@agentclientprotocol/sdk/experimental/mcp-http";
 import {
     RequestError,
@@ -64,6 +65,7 @@ export interface AcpPeer {
     readonly scopes?: readonly string[];
     readonly canDelegateActor?: boolean;
     readonly sessions: Map<string, BoundSession>;
+    readonly closedSessions?: Set<string>;
     client: AgentContext | null;
     supportsSkillCommands?: boolean;
     supportsRewind?: boolean;
@@ -291,6 +293,16 @@ const validateInitialConfigOptions = (raw: unknown): void => {
 export const assertSinglePortSecurity = (params: unknown): void => {
     if (!isRecord(params)) return;
     validateInitialConfigOptions(params.configOptions);
+    if (params.additionalDirectories !== undefined && params.additionalDirectories !== null) {
+        if (
+            !Array.isArray(params.additionalDirectories) ||
+            !params.additionalDirectories.every((dir) => typeof dir === "string" && isAbsolute(dir))
+        ) {
+            throw RequestError.invalidParams({
+                detail: "'additionalDirectories' entries must be absolute paths.",
+            });
+        }
+    }
     if (Array.isArray(params.mcpServers) && params.mcpServers.length > 0) {
         if (!params.mcpServers.every((srv) => isMcpServerAcp(srv))) {
             throw RequestError.invalidParams({
@@ -320,21 +332,9 @@ export const assertSinglePortSecurity = (params: unknown): void => {
                         detail: "Client-supplied systemPrompt text block requires a string 'text'.",
                     });
                 }
-            } else if (block.type === "resource_link") {
-                if (typeof block.uri !== "string" || block.uri.length === 0) {
-                    throw RequestError.invalidParams({
-                        detail: "Client-supplied systemPrompt resource_link block requires a non-empty 'uri'.",
-                    });
-                }
-            } else if (block.type === "resource") {
-                if (!isRecord(block.resource) || typeof block.resource.text !== "string") {
-                    throw RequestError.invalidParams({
-                        detail: "Client-supplied systemPrompt resource block requires text content.",
-                    });
-                }
             } else {
                 throw RequestError.invalidParams({
-                    detail: `Client-supplied systemPrompt content block type '${block.type}' is not supported; only 'text', text 'resource', and 'resource_link' blocks are admitted.`,
+                    detail: `Client-supplied systemPrompt content block type '${block.type}' is not supported; only 'text' blocks are admitted.`,
                 });
             }
         }
@@ -356,15 +356,6 @@ export const applySystemPrompt = async (
         if (!isRecord(block)) continue;
         if (block.type === "text" && typeof block.text === "string" && block.text.length > 0) {
             parts.push(block.text);
-        } else if (
-            block.type === "resource" &&
-            isRecord(block.resource) &&
-            typeof block.resource.text === "string" &&
-            block.resource.text.length > 0
-        ) {
-            parts.push(block.resource.text);
-        } else if (block.type === "resource_link" && typeof block.uri === "string" && block.uri.length > 0) {
-            parts.push(`<${block.uri}>`);
         }
     }
     const body = parts.join("\n\n");
@@ -476,7 +467,7 @@ export const toRequestError = (err: unknown): RequestError => {
         const code =
             problem.status === 404
                 ? -32002
-                : problem.type.endsWith("/cursor-invalid") || slug.endsWith("cursor-invalid")
+                : problem.status === 400 || problem.type.endsWith("/cursor-invalid") || slug.endsWith("cursor-invalid")
                   ? -32602
                   : -32000;
         return new RequestError(code, problem.detail, { ...problem, problem });

@@ -261,11 +261,13 @@
                 "track": "branch",
                 "ref": "main",
                 "pinned": "9ac481c8f418471fe53cc3305990cba219f8345c",
-                "disposition": "implementing",
+                "disposition": "adopted",
+                "specTags": ["acp-daemon-client", "acp-first-party-client-conformance"],
+                "testWitness": "plurnk-acp/src/Module.test.ts",
                 "issue": "https://github.com/plurnk/plurnk-service/issues/667",
                 "verifiedAt": "2026-12-17",
                 "budgetDays": 14,
-                "notes": "Official ACP v2 TCK (341 v2 requirements, 357 conformance tests)"
+                "notes": "ACP v2 TCK audited: 238 pass, 147/147 CAPABILITY pass, 0 Plurnk-owned failures (3 upstream @agentclientprotocol/sdk@2.15.0 ws-server.js init failures + 1 _meta.plurnk advisory)"
             },
             {
                 "id": "agent-skills",

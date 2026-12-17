@@ -1,5 +1,7 @@
 // {§acp-plurnk-metadata} {§acp-history-window} Pure standard ACP v2 projection from daemon events onto ACP v2 SessionUpdate notifications.
 
+import { isAbsolute } from "node:path";
+import { fileURLToPath } from "node:url";
 import type {
     CursorAnchor,
     SessionUpdate,
@@ -672,6 +674,20 @@ export default class SessionTranslator {
                     attrs.session.length > 0);
             const settledStream = typeof attrs.stream === "string" && status !== "in_progress";
 
+            const locationPath = (() => {
+                if (address === null || address.length === 0) return null;
+                if (address.startsWith("file://")) {
+                    try {
+                        const nativePath = fileURLToPath(address);
+                        return isAbsolute(nativePath) ? nativePath : null;
+                    } catch {
+                        return null;
+                    }
+                }
+                if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//u.test(address)) return null;
+                return isAbsolute(address) ? address : null;
+            })();
+
             updates.push({
                 sessionId: this.#acpSessionId,
                 update: {
@@ -686,12 +702,12 @@ export default class SessionTranslator {
                         : settledStream
                           ? { capabilities: { cancel: null } }
                           : {}),
-                    ...(address === null
+                    ...(locationPath === null
                         ? {}
                         : {
                               locations: [
                                   {
-                                      path: address,
+                                      path: locationPath,
                                       ...(startLine !== undefined ? { line: startLine } : {}),
                                   },
                               ],

@@ -102,6 +102,7 @@ export const createConnectionAgent = (
         ...(connInfo.scopes !== undefined ? { scopes: connInfo.scopes } : {}),
         canDelegateActor: connInfo.canDelegateActor === true,
         sessions: new Map(),
+        closedSessions: new Set(),
         client: null,
         closeTransport: connInfo.closeTransport,
         closeWithProblem: async (problem: ProblemDetails) => {

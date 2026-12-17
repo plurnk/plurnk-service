@@ -2064,15 +2064,15 @@ describe("{§acp-daemon-client} plurnk-acp Module", { concurrency: true }, () =>
                 const replayedFrames = updates.slice(0, replayCompleteIdx);
                 assert.deepEqual(
                     replayedFrames.map((u) => u.sessionUpdate),
-                    ["user_message_chunk", "agent_message_chunk"],
+                    ["user_message", "user_message_chunk", "agent_message", "agent_message_chunk"],
                     "projection: messages omits tool_call_update, plan_update, and cursor_update",
                 );
                 const textOf = (u: SessionUpdate | undefined): string => {
                     const c = (u as { content?: { type?: string; text?: string } } | undefined)?.content;
                     return c?.type === "text" && typeof c.text === "string" ? c.text : "";
                 };
-                assert.equal(textOf(replayedFrames[0]), "Alice question 6");
-                assert.equal(textOf(replayedFrames[1]), "Alice answer 6");
+                assert.equal(textOf(replayedFrames[1]), "Alice question 6");
+                assert.equal(textOf(replayedFrames[3]), "Alice answer 6");
 
                 // 3. Incremental resume from before:6/1/3 includes 6/1/3 itself
                 updates.length = 0;
@@ -2084,8 +2084,8 @@ describe("{§acp-daemon-client} plurnk-acp Module", { concurrency: true }, () =>
                 });
                 const beforeCompleteIdx = updates.findIndex((u) => u.sessionUpdate === "replay_complete");
                 const beforeFrames = updates.slice(0, beforeCompleteIdx);
-                assert.deepEqual(beforeFrames.map((u) => u.sessionUpdate), ["agent_message_chunk"]);
-                assert.equal(textOf(beforeFrames[0]), "Alice answer 6");
+                assert.deepEqual(beforeFrames.map((u) => u.sessionUpdate), ["agent_message", "agent_message_chunk"]);
+                assert.equal(textOf(beforeFrames[1]), "Alice answer 6");
             });
 
             // 4. HTTP GET /messages query validation + ?afterCursor + ?actor + ?projection=messages + ?limit
@@ -2299,6 +2299,258 @@ describe("{§acp-daemon-client} plurnk-acp Module", { concurrency: true }, () =>
             });
             assert.equal(h.port.runLoopCalls[4]?.prompt, "malformed-traceparent");
             assert.equal(h.port.runLoopCalls[4]?.traceContext, undefined);
+        } finally {
+            await h.close();
+        }
+    });
+
+    test("{§acp-daemon-client} {§acp-session-owner} {§acp-history-window} {§acp-overview} {§acp-action-binding} {§acp-http-authorization}: ACP TCK v2 conformance for idempotencyKey, unknown/closed sessions, validation, subagent guards, and close/archive/delete cancellation (#667)", async () => {
+        const h = await createHarness();
+        try {
+            // Seed a delegated `work` subagent child under `session1`
+            h.port.sessions.push({
+                id: 99,
+                workspaceId: 1,
+                name: "subworker",
+                parentSessionId: 1,
+                origin: "model",
+                kind: "work",
+                lifecycle: "idle",
+                archivedAt: null,
+                createdAt: new Date().toISOString(),
+                owner: "acp://operator",
+            });
+            h.port.logs.push(
+                makeLogEntry({
+                    id: 1,
+                    sessionId: 1,
+                    loopId: 1,
+                    loopSeq: 1,
+                    turnId: 1,
+                    turnSeq: 1,
+                    sequence: 1,
+                    origin: "_plurnk",
+                    op: "send",
+                    source: "acp://operator/sessions/1%23session1/messages/replay-msg-1",
+                    pathname: "message://session1/operator_00",
+                    attrs: { kind: "message", body: "Delegate work" },
+                    rx: { status: 200, content: "Delegate work", mimetype: "text/plain" },
+                }),
+                makeLogEntry({
+                    id: 2,
+                    sessionId: 1,
+                    loopId: 1,
+                    loopSeq: 1,
+                    turnId: 1,
+                    turnSeq: 1,
+                    sequence: 2,
+                    origin: "model",
+                    op: "work",
+                    pathname: "session://subworker",
+                    tx: "Do background task",
+                    rx: { status: 200, session: "subworker" },
+                    attrs: { session: "subworker" },
+                }),
+            );
+
+            const updates: Array<{ sessionId: string; update: SessionUpdate }> = [];
+            const stream1 = createWebSocketStream(h.wsUrl, { WebSocket: WsConstructor });
+            const app1 = createAcpClient().onNotification(methods.client.session.update, ({ params }) => {
+                updates.push({ sessionId: params.sessionId, update: params.update });
+            });
+
+            let recordedMessageId = "";
+            await app1.connectWith(stream1, async (ctx) => {
+                await ctx.initialized;
+
+                // 1. Relative cwd & relative additionalDirectories rejected with -32602
+                await assert.rejects(
+                    () => ctx.request(methods.agent.session.new, { cwd: "relative/dir" }),
+                    (err: unknown) => isRecord(err) && err.code === -32602,
+                );
+                await assert.rejects(
+                    () =>
+                        ctx.request(methods.agent.session.new, {
+                            cwd: "/workspace/alpha",
+                            additionalDirectories: ["relative/extra"],
+                        }),
+                    (err: unknown) => isRecord(err) && err.code === -32602,
+                );
+
+                // 2. session/list rejects cursor & relative cwd (-32602), and hides `work` subagents without _meta.plurnk
+                await assert.rejects(
+                    () => ctx.request(methods.agent.session.list, { cursor: "never-issued" }),
+                    (err: unknown) => isRecord(err) && err.code === -32602,
+                );
+                await assert.rejects(
+                    () => ctx.request(methods.agent.session.list, { cwd: "relative/dir" }),
+                    (err: unknown) => isRecord(err) && err.code === -32602,
+                );
+                const plainList = await ctx.request(methods.agent.session.list, { cwd: "/workspace/alpha" });
+                assert.ok(!plainList.sessions.some((s) => s.sessionId === "1#subworker"));
+                const overviewList = await ctx.request(methods.agent.session.list, {
+                    cwd: "/workspace/alpha",
+                    _meta: { plurnk: { limit: 50 } },
+                });
+                assert.ok(overviewList.sessions.some((s) => s.sessionId === "1#subworker"));
+
+                // 3. Subagent `work` child rejects fork, close, delete with -32602; unknown delete succeeds silently {}
+                await assert.rejects(
+                    () => ctx.request(methods.agent.session.fork, { sessionId: "1#subworker", cwd: "/workspace/alpha" }),
+                    (err: unknown) => isRecord(err) && err.code === -32602,
+                );
+                await assert.rejects(
+                    () => ctx.request(methods.agent.session.close, { sessionId: "1#subworker" }),
+                    (err: unknown) => isRecord(err) && err.code === -32602,
+                );
+                await assert.rejects(
+                    () => ctx.request(methods.agent.session.delete, { sessionId: "1#subworker" }),
+                    (err: unknown) => isRecord(err) && err.code === -32602,
+                );
+                assert.deepEqual(
+                    await ctx.request(methods.agent.session.delete, { sessionId: "tck-never-created" }),
+                    {},
+                );
+
+                // 4. Unknown session on prompt returns -32002 with data.sessionId without auto-creating
+                await assert.rejects(
+                    () =>
+                        ctx.request(methods.agent.session.prompt, {
+                            sessionId: "tck-never-created",
+                            prompt: [{ type: "text", text: "nope" }],
+                        }),
+                    (err: unknown) =>
+                        isRecord(err) &&
+                        err.code === -32002 &&
+                        isRecord(err.data) &&
+                        err.data.sessionId === "tck-never-created",
+                );
+
+                // 5. session/resume emits whole-entity openers, per-child replay_complete, and session_info_update
+                updates.length = 0;
+                await ctx.request(methods.agent.session.resume, {
+                    sessionId: "1#session1",
+                    cwd: "/workspace/alpha",
+                    replayFrom: { type: "start" },
+                });
+                assert.ok(
+                    updates.some((u) => u.sessionId === "1#session1" && u.update.sessionUpdate === "user_message"),
+                    "replayed user_message_chunk preceded by whole-entity user_message",
+                );
+                assert.ok(
+                    updates.some((u) => u.sessionId === "1#subworker" && u.update.sessionUpdate === "replay_complete"),
+                    "announced child receives its own replay_complete",
+                );
+                assert.ok(
+                    updates.some((u) => u.sessionId === "1#session1" && u.update.sessionUpdate === "session_info_update"),
+                    "session/resume emits session_info_update before responding",
+                );
+
+                // 6. Unknown prompt content block rejected with -32602 without insertion
+                const callsBeforeUnknown = h.port.runLoopCalls.length;
+                await assert.rejects(
+                    () =>
+                        ctx.request(methods.agent.session.prompt, {
+                            sessionId: "1#session1",
+                            prompt: [{ type: "_tck_unknown" } as unknown as { type: "text"; text: string }],
+                        }),
+                    (err: unknown) => isRecord(err) && err.code === -32602,
+                );
+                assert.equal(h.port.runLoopCalls.length, callsBeforeUnknown);
+
+                // 7. set_config_option validates value type & choice with -32602
+                await assert.rejects(
+                    () =>
+                        ctx.request(methods.agent.session.setConfigOption, {
+                            sessionId: "1#session1",
+                            configId: "model",
+                            type: "boolean",
+                            value: true,
+                        } as never),
+                    (err: unknown) => isRecord(err) && err.code === -32602,
+                );
+
+                // 8. idempotencyKey deduplicates retries and rejects mismatched prompts without overwriting
+                const first = await ctx.request(methods.agent.session.prompt, {
+                    sessionId: "1#session1",
+                    idempotencyKey: "idem-key-1",
+                    prompt: [{ type: "text", text: "Idempotent hello" }],
+                });
+                recordedMessageId = first.messageId;
+                const retry = await ctx.request(methods.agent.session.prompt, {
+                    sessionId: "1#session1",
+                    idempotencyKey: "idem-key-1",
+                    prompt: [{ type: "text", text: "Idempotent hello" }],
+                });
+                assert.equal(retry.messageId, recordedMessageId);
+                await assert.rejects(
+                    () =>
+                        ctx.request(methods.agent.session.prompt, {
+                            sessionId: "1#session1",
+                            idempotencyKey: "idem-key-1",
+                            prompt: [{ type: "text", text: "Different payload" }],
+                        }),
+                    (err: unknown) => isRecord(err) && err.code === -32602,
+                );
+                const retryAfterMismatch = await ctx.request(methods.agent.session.prompt, {
+                    sessionId: "1#session1",
+                    idempotencyKey: "idem-key-1",
+                    prompt: [{ type: "text", text: "Idempotent hello" }],
+                });
+                assert.equal(retryAfterMismatch.messageId, recordedMessageId);
+
+                // 9. session/close cancels active foreground work (idle cancelled before response) and blocks subsequent prompts
+                updates.length = 0;
+                const origRunLoop = h.port.runLoop.bind(h.port);
+                h.port.runLoop = async () => ({ status: 200, action: "enqueued_new_loop" as const, sessionId: 1, loopId: 77 });
+                try {
+                    await ctx.request(methods.agent.session.prompt, {
+                        sessionId: "1#session1",
+                        prompt: [{ type: "text", text: "Long running turn" }],
+                    });
+                    await ctx.request(methods.agent.session.close, { sessionId: "1#session1" });
+                    assert.ok(
+                        updates.some(
+                            (u) =>
+                                u.sessionId === "1#session1" &&
+                                u.update.sessionUpdate === "state_update" &&
+                                u.update.state === "idle" &&
+                                "stopReason" in u.update &&
+                                u.update.stopReason === "cancelled",
+                        ),
+                        "session/close emits idle state_update(cancelled) before responding",
+                    );
+                    await assert.rejects(
+                        () =>
+                            ctx.request(methods.agent.session.prompt, {
+                                sessionId: "1#session1",
+                                prompt: [{ type: "text", text: "After close" }],
+                            }),
+                        (err: unknown) =>
+                            isRecord(err) &&
+                            err.code === -32002 &&
+                            isRecord(err.data) &&
+                            err.data.sessionId === "1#session1",
+                    );
+                } finally {
+                    h.port.runLoop = origRunLoop;
+                }
+            });
+
+            // 10. idempotencyKey survives reconnect across connections
+            const stream2 = createWebSocketStream(h.wsUrl, { WebSocket: WsConstructor });
+            await createAcpClient().connectWith(stream2, async (ctx) => {
+                await ctx.request(methods.agent.session.resume, {
+                    sessionId: "1#session1",
+                    cwd: "/workspace/alpha",
+                });
+                const acrossReconnect = await ctx.request(methods.agent.session.prompt, {
+                    sessionId: "1#session1",
+                    idempotencyKey: "idem-key-1",
+                    prompt: [{ type: "text", text: "Idempotent hello" }],
+                });
+                assert.equal(acrossReconnect.messageId, recordedMessageId);
+            });
         } finally {
             await h.close();
         }

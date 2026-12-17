@@ -45,6 +45,7 @@ import {
     isDescendantSession,
     lookupSessionTarget,
     resolveSessionBinding,
+    throwSessionNotFound,
     toAcpUsage,
     toRequestError,
     tryListProviders,
@@ -332,6 +333,9 @@ export const registerConfigAndCancelHandlers = (app: AgentApp, rt: AgentPeerRunt
                         cachedBound.sessionName,
                     );
                 }
+                if (cachedBound === undefined && !hasMetaWorkspace && peer.closedSessions?.has(ctx.params.sessionId) === true) {
+                    throwSessionNotFound(ctx.params.sessionId);
+                }
                 const bound = cachedBound
                     ?? (await resolveSessionBinding(
                         seam,
@@ -354,6 +358,7 @@ export const registerConfigAndCancelHandlers = (app: AgentApp, rt: AgentPeerRunt
                     bound,
                     ctx.params.configId,
                     ctx.params.value,
+                    ctx.params.type,
                 );
                 const workspaceScoped = isWorkspaceScopedConfigId(ctx.params.configId);
                 const commandsChanged = isCommandAffectingConfigId(ctx.params.configId);

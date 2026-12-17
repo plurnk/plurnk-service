@@ -37,10 +37,12 @@ import {
     registerAcpSessionOwner,
     resolveSessionBinding,
     throwAcpInsufficientScope,
+    throwSessionNotFound,
     toRequestError,
 } from "../sessions.ts";
 import {
     joinPromptSegments,
+    recordPromptIdempotency,
     resolveMediaAttachmentIdentity,
     uriLeaf,
     type AgentPeerRuntime,
@@ -52,6 +54,7 @@ export const registerSessionPromptHandler = (app: AgentApp, rt: AgentPeerRuntime
     const {
         seam,
         opts,
+        promptIdempotency,
         httpOrigin,
         requestSubject,
         requestHandle,
@@ -64,6 +67,20 @@ export const registerSessionPromptHandler = (app: AgentApp, rt: AgentPeerRuntime
     app.onRequest(methods.agent.session.prompt, async (ctx): Promise<PromptResponse> => {
         peer.client = ctx.client;
         try {
+            const rawIdempotencyKey: unknown = ctx.params.idempotencyKey;
+            let idempotencyKey: string | undefined;
+            if (rawIdempotencyKey !== undefined && rawIdempotencyKey !== null) {
+                if (
+                    typeof rawIdempotencyKey !== "string" ||
+                    rawIdempotencyKey.length < 1 ||
+                    rawIdempotencyKey.length > 255
+                ) {
+                    throw RequestError.invalidParams({
+                        detail: "session/prompt 'idempotencyKey' must be a string of length 1..255.",
+                    });
+                }
+                idempotencyKey = rawIdempotencyKey;
+            }
             const plurnkMeta = extractPlurnkMeta(ctx.params._meta);
             const effectiveReply = plurnkMeta.reply ?? true;
             const effectiveWake = plurnkMeta.wake ?? effectiveReply;
@@ -101,6 +118,13 @@ export const registerSessionPromptHandler = (app: AgentApp, rt: AgentPeerRuntime
                     }
                 }
             }
+            if (existingBound === undefined && peer.closedSessions?.has(ctx.params.sessionId) === true) {
+                throwSessionNotFound(ctx.params.sessionId);
+            }
+            const allowImplicitCreate =
+                plurnkMeta.workspaceId !== undefined ||
+                plurnkMeta.workspaceName !== undefined ||
+                plurnkMeta.projectRoot !== undefined;
             const bound = existingBound
                 ?? (await resolveSessionBinding(
                     seam,
@@ -108,7 +132,7 @@ export const registerSessionPromptHandler = (app: AgentApp, rt: AgentPeerRuntime
                     peer,
                     ctx.params.sessionId,
                     undefined,
-                    true,
+                    allowImplicitCreate,
                     bindingMeta,
                     opts.historyPageChars,
                     activeScopes,
@@ -204,8 +228,20 @@ export const registerSessionPromptHandler = (app: AgentApp, rt: AgentPeerRuntime
             let pendingBuiltinCommand: Extract<ResolvedPromptCommand, { readonly kind: "builtin" }> | null = null;
             for (const block of ctx.params.prompt as readonly ContentBlock[]) {
                 const rawBlock: unknown = block;
-                if (block.type === "text" && typeof block.text === "string" && block.text.length > 0) {
-                    promptSegments.push({ kind: "text", value: block.text });
+                if (!isRecord(rawBlock) || typeof rawBlock.type !== "string") {
+                    throw RequestError.invalidParams({
+                        detail: "Prompt content block must be an object with a string 'type'.",
+                    });
+                }
+                if (block.type === "text") {
+                    if (typeof block.text !== "string") {
+                        throw RequestError.invalidParams({
+                            detail: "Prompt 'text' content block requires a string 'text'.",
+                        });
+                    }
+                    if (block.text.length > 0) {
+                        promptSegments.push({ kind: "text", value: block.text });
+                    }
                 } else if (ContentBlock.isSkill(block)) {
                     const skillRef = await resolveSkillReference(seam, bound.workspaceId, block.name);
                     if (skillRef === null) {
@@ -316,6 +352,10 @@ export const registerSessionPromptHandler = (app: AgentApp, rt: AgentPeerRuntime
                         bytes: new Uint8Array(Buffer.from(block.data, "base64")),
                         ...(target !== undefined ? { target } : {}),
                     });
+                } else {
+                    throw RequestError.invalidParams({
+                        detail: `Unsupported prompt content block type '${rawBlock.type}'.`,
+                    });
                 }
             }
             if (
@@ -362,203 +402,230 @@ export const registerSessionPromptHandler = (app: AgentApp, rt: AgentPeerRuntime
             const messageAddress = `acp://${encodeURIComponent(principalId)}/sessions/${encodeURIComponent(bound.acpSessionId)}/messages/${encodeURIComponent(messageId)}`;
             const admissionBody = text.length > 0 ? text : attachments.map((a) => `<${a.name}>`).join("\n");
 
-            await seam.messageAdmission({
-                workspaceId: bound.workspaceId,
-                address: messageAddress,
-                body: admissionBody,
-            });
-
-            if (pendingBuiltinCommand !== null) {
-                broadcastSessionUpdate(bound.workspaceId, bound.sessionId, (s) => [
-                    {
-                        sessionId: s.acpSessionId,
-                        update: { sessionUpdate: "state_update", state: "running" },
-                    },
-                ]);
-                const replyText = await executeSlashCommand(
-                    seam,
-                    httpOrigin(),
-                    bound,
-                    pendingBuiltinCommand.cmd,
-                    pendingBuiltinCommand.rest,
-                    peer,
-                    notifyPeerSession,
-                    actionCallbacks,
-                    verifiedSubject,
-                    verifiedHandle,
-                    verifiedName,
-                    activeScopes,
-                );
-                broadcastSessionUpdate(bound.workspaceId, bound.sessionId, (s) => [
-                    {
-                        sessionId: s.acpSessionId,
-                        update: {
-                            sessionUpdate: "agent_message_chunk",
-                            messageId,
-                            content: { type: "text", text: replyText },
-                        },
-                    },
-                    {
-                        sessionId: s.acpSessionId,
-                        update: {
-                            sessionUpdate: "state_update",
-                            state: "idle",
-                            stopReason: "end_turn",
-                        },
-                    },
-                ]);
-                return { messageId };
-            }
-
-            notifyPeerSession(peer, bound.acpSessionId, {
-                sessionUpdate: "_plurnk_telemetry",
-                _meta: {
-                    plurnk: {
-                        workspace: {
-                            id: bound.workspaceId,
-                            name: bound.workspaceName,
-                            projectRoot: bound.projectRoot,
-                            projectLabel: bound.projectLabel,
-                            preparation: seam.workspacePreparationStatus(bound.workspaceId),
-                            activity: seam.workspaceDerivationStatus(bound.workspaceId),
-                        },
-                    },
-                },
-            });
-            if (effectiveWake) {
-                broadcastSessionUpdate(bound.workspaceId, bound.sessionId, (s) => [
-                    {
-                        sessionId: s.acpSessionId,
-                        update: {
-                            sessionUpdate: "state_update",
-                            state: "running",
-                            _meta: {
-                                plurnk: {
-                                    actor: displayActor,
-                                    ...(actorProfile !== undefined ? { actorProfile } : {}),
-                                },
-                            },
-                        },
-                    },
-                ]);
-            }
-
-            const maxTurns = plurnkMeta.maxTurns ?? opts.maxTurns;
-            const broadcastPromptRefusal = (problem: ProblemDetails): void => {
-                if (!effectiveWake) return;
-                broadcastSessionUpdate(bound.workspaceId, bound.sessionId, (s) => [
-                    {
-                        sessionId: s.acpSessionId,
-                        update: {
-                            sessionUpdate: "state_update",
-                            state: "idle",
-                            stopReason: "refusal",
-                            _meta: {
-                                plurnk: {
-                                    actor: displayActor,
-                                    ...(actorProfile !== undefined ? { actorProfile } : {}),
-                                    terminal: {
-                                        status: problem.status ?? 500,
-                                        turnCount: 0,
-                                        elapsedMs: 0,
-                                        reason: "refusal",
-                                        problem,
-                                    },
-                                },
-                            },
-                        },
-                    },
-                ]);
-            };
-            const rawMetaRecord = isRecord(ctx.params._meta) ? ctx.params._meta : undefined;
-            const rawPlurnkMetaRecord =
-                rawMetaRecord !== undefined && isRecord(rawMetaRecord.plurnk)
-                    ? rawMetaRecord.plurnk
-                    : undefined;
-            const traceContext = extractW3cTraceContext(
-                rawMetaRecord,
-                rawPlurnkMetaRecord,
-                rt.activeTraceContext?.(),
-            );
-            let ack: Awaited<ReturnType<typeof seam.runLoop>>;
-            try {
-                ack = await seam.runLoop({
+            const executePrompt = async (): Promise<PromptResponse> => {
+                await seam.messageAdmission({
                     workspaceId: bound.workspaceId,
-                    sessionId: bound.sessionId,
-                    prompt: text,
-                    source: messageAddress,
-                    messageAddress,
-                    ...(actorProfile !== undefined ? { actor: actorProfile } : {}),
-                    ...(attachments.length > 0 ? { attachments } : {}),
-                    ...(maxTurns !== undefined ? { maxTurns } : {}),
-                    ...(plurnkMeta.proposalPolicy !== undefined ? { proposalPolicy: plurnkMeta.proposalPolicy } : {}),
-                    ...(mergedOpenPaths.length > 0 ? { openPaths: mergedOpenPaths } : {}),
-                    ...(plurnkMeta.envelope !== undefined ? { envelope: plurnkMeta.envelope } : {}),
-                    ...(plurnkMeta.reply !== undefined ? { reply: plurnkMeta.reply } : {}),
-                    ...(plurnkMeta.wake !== undefined ? { wake: plurnkMeta.wake } : {}),
-                    ...(plurnkMeta.outputSchema !== undefined ? { outputSchema: plurnkMeta.outputSchema } : {}),
-                    ...(traceContext !== undefined ? { traceContext } : {}),
+                    address: messageAddress,
+                    body: admissionBody,
                 });
-            } catch (runErr) {
-                const reqErr = toRequestError(runErr);
-                const problemData =
-                    Problems.fromError(runErr) ??
-                    Problems.create("module:acp", "prompt-failed", 500, reqErr.message);
-                broadcastPromptRefusal(problemData);
-                throw reqErr;
-            }
 
-            if (ack.problem !== undefined) {
-                broadcastPromptRefusal(ack.problem);
-                throw new RequestError(-32000, ack.problem.detail, ack.problem);
-            }
+                if (pendingBuiltinCommand !== null) {
+                    broadcastSessionUpdate(bound.workspaceId, bound.sessionId, (s) => [
+                        {
+                            sessionId: s.acpSessionId,
+                            update: { sessionUpdate: "state_update", state: "running" },
+                        },
+                    ]);
+                    const replyText = await executeSlashCommand(
+                        seam,
+                        httpOrigin(),
+                        bound,
+                        pendingBuiltinCommand.cmd,
+                        pendingBuiltinCommand.rest,
+                        peer,
+                        notifyPeerSession,
+                        actionCallbacks,
+                        verifiedSubject,
+                        verifiedHandle,
+                        verifiedName,
+                        activeScopes,
+                    );
+                    broadcastSessionUpdate(bound.workspaceId, bound.sessionId, (s) => [
+                        {
+                            sessionId: s.acpSessionId,
+                            update: {
+                                sessionUpdate: "agent_message_chunk",
+                                messageId,
+                                content: { type: "text", text: replyText },
+                            },
+                        },
+                        {
+                            sessionId: s.acpSessionId,
+                            update: {
+                                sessionUpdate: "state_update",
+                                state: "idle",
+                                stopReason: "end_turn",
+                            },
+                        },
+                    ]);
+                    return { messageId };
+                }
 
-            const [rawInbox, rawOpenMessages] = await Promise.all([
-                seam.readInbox({ workspaceId: bound.workspaceId, sessionId: bound.sessionId }),
-                seam.readOpenMessages({ workspaceId: bound.workspaceId, sessionId: bound.sessionId }),
-            ]);
-            const origin = httpOrigin();
-            const mappedInbox = projectInboxItems(rawInbox, bound.acpSessionId, origin, bound.workspaceId, bound.sessionId);
-            const mappedOpenMessages = projectInboxItems(rawOpenMessages, bound.acpSessionId, origin, bound.workspaceId, bound.sessionId);
-            if (
-                mappedInbox.some((item) => item.id === messageId) ||
-                mappedOpenMessages.some((item) => item.id === messageId)
-            ) {
-                broadcastSessionUpdate(bound.workspaceId, bound.sessionId, (s) => [
-                    {
-                        sessionId: s.acpSessionId,
-                        update: {
-                            sessionUpdate: "_plurnk_telemetry",
-                            _meta: {
-                                plurnk: {
-                                    status: {
-                                        inbox: mappedInbox,
-                                        openMessages: mappedOpenMessages,
+                notifyPeerSession(peer, bound.acpSessionId, {
+                    sessionUpdate: "_plurnk_telemetry",
+                    _meta: {
+                        plurnk: {
+                            workspace: {
+                                id: bound.workspaceId,
+                                name: bound.workspaceName,
+                                projectRoot: bound.projectRoot,
+                                projectLabel: bound.projectLabel,
+                                preparation: seam.workspacePreparationStatus(bound.workspaceId),
+                                activity: seam.workspaceDerivationStatus(bound.workspaceId),
+                            },
+                        },
+                    },
+                });
+                if (effectiveWake) {
+                    broadcastSessionUpdate(bound.workspaceId, bound.sessionId, (s) => [
+                        {
+                            sessionId: s.acpSessionId,
+                            update: {
+                                sessionUpdate: "state_update",
+                                state: "running",
+                                _meta: {
+                                    plurnk: {
+                                        actor: displayActor,
+                                        ...(actorProfile !== undefined ? { actorProfile } : {}),
                                     },
                                 },
                             },
                         },
-                    },
-                ]);
-            }
+                    ]);
+                }
 
-            return {
-                messageId,
-                _meta: {
-                    plurnk: {
+                const maxTurns = plurnkMeta.maxTurns ?? opts.maxTurns;
+                const broadcastPromptRefusal = (problem: ProblemDetails): void => {
+                    if (!effectiveWake) return;
+                    broadcastSessionUpdate(bound.workspaceId, bound.sessionId, (s) => [
+                        {
+                            sessionId: s.acpSessionId,
+                            update: {
+                                sessionUpdate: "state_update",
+                                state: "idle",
+                                stopReason: "refusal",
+                                _meta: {
+                                    plurnk: {
+                                        actor: displayActor,
+                                        ...(actorProfile !== undefined ? { actorProfile } : {}),
+                                        terminal: {
+                                            status: problem.status ?? 500,
+                                            turnCount: 0,
+                                            elapsedMs: 0,
+                                            reason: "refusal",
+                                            problem,
+                                        },
+                                    },
+                                },
+                            },
+                        },
+                    ]);
+                };
+                const rawMetaRecord = isRecord(ctx.params._meta) ? ctx.params._meta : undefined;
+                const rawPlurnkMetaRecord =
+                    rawMetaRecord !== undefined && isRecord(rawMetaRecord.plurnk)
+                        ? rawMetaRecord.plurnk
+                        : undefined;
+                const traceContext = extractW3cTraceContext(
+                    rawMetaRecord,
+                    rawPlurnkMetaRecord,
+                    rt.activeTraceContext?.(),
+                );
+                let ack: Awaited<ReturnType<typeof seam.runLoop>>;
+                try {
+                    ack = await seam.runLoop({
                         workspaceId: bound.workspaceId,
                         sessionId: bound.sessionId,
-                        loopId: ack.loopId,
-                        action: ack.action,
-                        ...(typeof ack.resource === "string" ? { resource: ack.resource } : {}),
-                        ...(actorProfile !== undefined ? { actor: actorProfile.handle, actorProfile } : {}),
-                        workspace: {
-                            id: bound.workspaceId,
-                            name: bound.workspaceName,
+                        prompt: text,
+                        source: messageAddress,
+                        messageAddress,
+                        ...(actorProfile !== undefined ? { actor: actorProfile } : {}),
+                        ...(attachments.length > 0 ? { attachments } : {}),
+                        ...(maxTurns !== undefined ? { maxTurns } : {}),
+                        ...(plurnkMeta.proposalPolicy !== undefined ? { proposalPolicy: plurnkMeta.proposalPolicy } : {}),
+                        ...(mergedOpenPaths.length > 0 ? { openPaths: mergedOpenPaths } : {}),
+                        ...(plurnkMeta.envelope !== undefined ? { envelope: plurnkMeta.envelope } : {}),
+                        ...(plurnkMeta.reply !== undefined ? { reply: plurnkMeta.reply } : {}),
+                        ...(plurnkMeta.wake !== undefined ? { wake: plurnkMeta.wake } : {}),
+                        ...(plurnkMeta.outputSchema !== undefined ? { outputSchema: plurnkMeta.outputSchema } : {}),
+                        ...(traceContext !== undefined ? { traceContext } : {}),
+                    });
+                } catch (runErr) {
+                    const reqErr = toRequestError(runErr);
+                    const problemData =
+                        Problems.fromError(runErr) ??
+                        Problems.create("module:acp", "prompt-failed", 500, reqErr.message);
+                    broadcastPromptRefusal(problemData);
+                    throw reqErr;
+                }
+
+                if (ack.problem !== undefined) {
+                    broadcastPromptRefusal(ack.problem);
+                    throw new RequestError(-32000, ack.problem.detail, ack.problem);
+                }
+
+                const [rawInbox, rawOpenMessages] = await Promise.all([
+                    seam.readInbox({ workspaceId: bound.workspaceId, sessionId: bound.sessionId }),
+                    seam.readOpenMessages({ workspaceId: bound.workspaceId, sessionId: bound.sessionId }),
+                ]);
+                const origin = httpOrigin();
+                const mappedInbox = projectInboxItems(rawInbox, bound.acpSessionId, origin, bound.workspaceId, bound.sessionId);
+                const mappedOpenMessages = projectInboxItems(rawOpenMessages, bound.acpSessionId, origin, bound.workspaceId, bound.sessionId);
+                if (
+                    mappedInbox.some((item) => item.id === messageId) ||
+                    mappedOpenMessages.some((item) => item.id === messageId)
+                ) {
+                    broadcastSessionUpdate(bound.workspaceId, bound.sessionId, (s) => [
+                        {
+                            sessionId: s.acpSessionId,
+                            update: {
+                                sessionUpdate: "_plurnk_telemetry",
+                                _meta: {
+                                    plurnk: {
+                                        status: {
+                                            inbox: mappedInbox,
+                                            openMessages: mappedOpenMessages,
+                                        },
+                                    },
+                                },
+                            },
+                        },
+                    ]);
+                }
+
+                return {
+                    messageId,
+                    _meta: {
+                        plurnk: {
+                            workspaceId: bound.workspaceId,
+                            sessionId: bound.sessionId,
+                            loopId: ack.loopId,
+                            action: ack.action,
+                            ...(typeof ack.resource === "string" ? { resource: ack.resource } : {}),
+                            ...(actorProfile !== undefined ? { actor: actorProfile.handle, actorProfile } : {}),
+                            workspace: {
+                                id: bound.workspaceId,
+                                name: bound.workspaceName,
+                            },
                         },
                     },
-                },
+                };
             };
+
+            if (idempotencyKey !== undefined) {
+                const idemStoreKey = `${bound.workspaceId}:${bound.sessionId}:${idempotencyKey}`;
+                const promptHash = JSON.stringify(ctx.params.prompt);
+                const existing = promptIdempotency.get(idemStoreKey);
+                if (existing !== undefined) {
+                    if (existing.promptHash !== promptHash) {
+                        throw RequestError.invalidParams({
+                            detail: `idempotencyKey '${idempotencyKey}' was already used for a different prompt in this session.`,
+                        });
+                    }
+                    return await existing.promise;
+                }
+                const inFlightPromise = executePrompt();
+                const entry = { promptHash, promise: inFlightPromise };
+                recordPromptIdempotency(promptIdempotency, idemStoreKey, entry);
+                void inFlightPromise.catch(() => {
+                    if (promptIdempotency.get(idemStoreKey) === entry) {
+                        promptIdempotency.delete(idemStoreKey);
+                    }
+                });
+                return await inFlightPromise;
+            }
+
+            return await executePrompt();
         } catch (err) {
             throw toRequestError(err);
         }

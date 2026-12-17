@@ -242,31 +242,70 @@ export const applyConfigOption = async (
     bound: BoundSession,
     configId: string,
     rawValue: unknown,
+    rawType?: unknown,
 ): Promise<SessionConfigOption[]> => {
-    const value = typeof rawValue === "string" ? rawValue : String(rawValue);
+    if (rawType !== undefined && rawType !== "id" && rawType !== "boolean") {
+        throw RequestError.invalidParams({
+            detail: `Unsupported config option value type '${typeof rawType === "string" ? rawType : JSON.stringify(rawType)}'.`,
+        });
+    }
+    const assertSelectValue = (): string => {
+        if ((rawType !== undefined && rawType !== "id") || typeof rawValue !== "string") {
+            throw RequestError.invalidParams({
+                detail: `Config option '${configId}' requires type 'id' with a string value.`,
+            });
+        }
+        return rawValue;
+    };
+    const rethrowInvalidOptionValue = (err: unknown): never => {
+        const problem = extractProblemFromError(err);
+        if (problem !== null && (problem.status === 400 || problem.status === 404 || problem.status === 409)) {
+            throw new RequestError(-32602, problem.detail, { ...problem, problem });
+        }
+        throw err;
+    };
     switch (configId) {
-        case "model":
-            await seam.setSessionModel({
-                workspaceId: bound.workspaceId,
-                sessionId: bound.sessionId,
-                selector: value,
-            });
+        case "model": {
+            const value = assertSelectValue();
+            try {
+                await seam.setSessionModel({
+                    workspaceId: bound.workspaceId,
+                    sessionId: bound.sessionId,
+                    selector: value,
+                });
+            } catch (err) {
+                rethrowInvalidOptionValue(err);
+            }
             break;
-        case "thought_level":
-            await seam.setSessionEffort({
-                workspaceId: bound.workspaceId,
-                sessionId: bound.sessionId,
-                effort: value,
-            });
+        }
+        case "thought_level": {
+            const value = assertSelectValue();
+            try {
+                await seam.setSessionEffort({
+                    workspaceId: bound.workspaceId,
+                    sessionId: bound.sessionId,
+                    effort: value,
+                });
+            } catch (err) {
+                rethrowInvalidOptionValue(err);
+            }
             break;
-        case "child":
-            await seam.setSessionChildModel({
-                workspaceId: bound.workspaceId,
-                sessionId: bound.sessionId,
-                selector: value === "inherit" ? null : value,
-            });
+        }
+        case "child": {
+            const value = assertSelectValue();
+            try {
+                await seam.setSessionChildModel({
+                    workspaceId: bound.workspaceId,
+                    sessionId: bound.sessionId,
+                    selector: value === "inherit" ? null : value,
+                });
+            } catch (err) {
+                rethrowInvalidOptionValue(err);
+            }
             break;
-        case "mode":
+        }
+        case "mode": {
+            const value = assertSelectValue();
             if (value === "review" || value === "accept" || value === "reject") {
                 await seam.setSessionProposalPolicy({
                     workspaceId: bound.workspaceId,
@@ -277,7 +316,9 @@ export const applyConfigOption = async (
                 throw RequestError.invalidParams({ detail: `Unsupported mode '${value}'.` });
             }
             break;
+        }
         case "persona": {
+            const value = assertSelectValue();
             if (seam.setSessionPersona === undefined) {
                 throw RequestError.invalidParams({ detail: "Session persona selection is unavailable." });
             }
@@ -288,11 +329,7 @@ export const applyConfigOption = async (
                     persona: value === "none" ? null : value,
                 });
             } catch (err) {
-                const problem = extractProblemFromError(err);
-                if (problem !== null && problem.status === 404) {
-                    throw RequestError.invalidParams({ detail: `Unknown persona '${value}'.` });
-                }
-                throw err;
+                rethrowInvalidOptionValue(err);
             }
             break;
         }
@@ -301,13 +338,21 @@ export const applyConfigOption = async (
             const family = colonIdx > 0 ? configId.slice(0, colonIdx) : "";
             const alias = colonIdx > 0 ? configId.slice(colonIdx + 1) : "";
             if ((family === "mcp" || family === "skills" || family === "schedule" || family === "personas") && alias.length > 0) {
-                const enabled = rawValue === true || value === "true" || value === "1" || value === "on";
-                const verb = enabled ? "enable" : "disable";
-                await seam.invokeModuleAction(
-                    `workspace.${family}.${verb}`,
-                    { alias },
-                    { scope: "workspace", workspaceId: bound.workspaceId },
-                );
+                if ((rawType !== undefined && rawType !== "boolean") || typeof rawValue !== "boolean") {
+                    throw RequestError.invalidParams({
+                        detail: `Config option '${configId}' requires type 'boolean' with a boolean value.`,
+                    });
+                }
+                const verb = rawValue ? "enable" : "disable";
+                try {
+                    await seam.invokeModuleAction(
+                        `workspace.${family}.${verb}`,
+                        { alias },
+                        { scope: "workspace", workspaceId: bound.workspaceId },
+                    );
+                } catch (err) {
+                    rethrowInvalidOptionValue(err);
+                }
                 break;
             }
             throw RequestError.invalidParams({ detail: `Unknown configId '${configId}'.` });

@@ -25,7 +25,7 @@ Generated deterministically from `deps-waivers.json` (`npm run standards:write`;
 | MCP | [MCP Server Cards (SEP-2127)](https://github.com/modelcontextprotocol/ext-server-card) | `28db12c9b4` | `implementing` | [#665](https://github.com/plurnk/plurnk-service/issues/665) | 2026-12-17 |
 | MCP | [MCP Apps Extension (SEP-1865)](https://github.com/modelcontextprotocol/ext-apps) | `7ddbd2d16f` | `excluded` | Plurnk is a headless/terminal/ACP agentic VM without an embedded MCP iframe chatbot UI host; plurnk-web renders native ACP surfaces instead. (Re-evaluate: MCP Apps defines a headless/non-DOM projection or plurnk-web adds sandboxed tool-UI rendering) | 2026-12-17 |
 | ACP | [Agent Client Protocol v2](https://github.com/agentclientprotocol/agent-client-protocol) | `schema-v2.0.0-beta.8` | `implementing` | {§acp-daemon-client}, {§acp-plurnk-metadata} · [#667](https://github.com/plurnk/plurnk-service/issues/667) | 2026-12-17 |
-| ACP | [Agent Client Protocol TCK](https://github.com/agentclientprotocol/acp-tck) | `9ac481c8f4` | `implementing` | [#667](https://github.com/plurnk/plurnk-service/issues/667) | 2026-12-17 |
+| ACP | [Agent Client Protocol TCK](https://github.com/agentclientprotocol/acp-tck) | `9ac481c8f4` | `adopted` | {§acp-daemon-client}, {§acp-first-party-client-conformance} · `plurnk-acp/src/Module.test.ts` · [#667](https://github.com/plurnk/plurnk-service/issues/667) | 2026-12-17 |
 | Skills | [Agent Skills Specification](https://github.com/agentskills/agentskills) | `83021e2be4` | `adopted` | {§agent-skills-directory}, {§skills-module} · `plurnk-agent-skills/src/SkillDirectory.test.ts` | 2026-12-17 |
 
 ## Tracked MCP SEPs
