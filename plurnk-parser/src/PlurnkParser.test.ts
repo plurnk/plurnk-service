@@ -1193,4 +1193,29 @@ describe("PlurnkParser MCP IR and statements", () => {
             assert.equal(strict.items.some((item) => item.kind === "error"), true, `statements tier must reject ${source}`);
         }
     });
+
+    test("{§parse-recovery} {§parser-lowering}: recovers slashless model-tier file://<entry> targets to project-relative paths while preserving authority-bearing file:// URLs (#675)", () => {
+        const edited = singleStatement(PlurnkParser.lowerMcpCall({
+            name: "mcp",
+            arguments: { server: "plurnk", tool: "edit", arguments: { path: "file://greet.sh", text: "#!/bin/sh\n" } },
+        }));
+        assert.deepEqual(PlurnkParser.toMcpCall(edited).arguments, { path: "greet.sh", text: "#!/bin/sh\n" });
+
+        const withChannel = singleStatement(PlurnkParser.lowerMcpCall({
+            name: "mcp",
+            arguments: { server: "plurnk", tool: "read", arguments: { path: "file://README.md#body" } },
+        }));
+        assert.deepEqual(PlurnkParser.toMcpCall(withChannel).arguments, { path: "README.md#body" });
+
+        for (const preserved of ["file:///tmp/greet.sh", "file://localhost/tmp/greet.sh", "file://remote/tmp/greet.sh"]) {
+            const stmt = singleStatement(PlurnkParser.lowerMcpCall({
+                name: "mcp",
+                arguments: { server: "plurnk", tool: "read", arguments: { path: preserved } },
+            }));
+            assert.equal(PlurnkParser.toMcpCall(stmt).arguments.path, preserved);
+        }
+
+        const strictStmt = singleStatement(PlurnkParser.parseStatements('plurnk.read({ path: "file://greet.sh" })'));
+        assert.equal(PlurnkParser.toMcpCall(strictStmt).arguments.path, "file://greet.sh");
+    });
 });

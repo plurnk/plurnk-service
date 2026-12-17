@@ -941,6 +941,14 @@ const normalizeModelTarget = (rawPath: string): string => {
     if (/^log:\/\/(?=\d+\/\d+\/\d+\/[A-Za-z0-9_.-])/iu.test(trimmed)) {
         return trimmed.replace(/^log:\/\//iu, "log:///");
     }
+    const slashlessFile = /^file:\/\/([A-Za-z0-9_.-]+(?:[#?].*)?)$/iu.exec(trimmed);
+    if (
+        slashlessFile !== null
+        && !/^localhost(?:$|[#?])/iu.test(slashlessFile[1])
+        && !/^xn--/iu.test(slashlessFile[1])
+    ) {
+        return slashlessFile[1];
+    }
     const execLogCoord = /^(sh|js|python3):\/\/\/(\d+\/\d+\/\d+\/[A-Za-z0-9_.-]+(?:[#?].*)?)$/iu.exec(trimmed);
     if (execLogCoord !== null) {
         return `log:///${execLogCoord[2]}`;

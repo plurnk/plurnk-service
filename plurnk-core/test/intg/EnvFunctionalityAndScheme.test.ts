@@ -406,13 +406,29 @@ test("{§env-functionality} env:///NAME addresses workspace scope and env://<ses
     assert.equal(await readAt(alice, wsEnv("TEAM_DEFAULT")), "shared");
     assert.equal(await readAt(alice, wsEnv("PLURNK_SERVICE_DB_PATH")), 404, "reserved names are absent");
     assert.equal(await readAt(alice, wsEnv("GHOST")), 404);
+    assert.equal((await as(alice)(readStmt(wsEnv("GHOST")))).problem?.recovery, undefined, "absent name carries no recovery");
     assert.equal(await readAt(alice, sessionEnv("alice", "TEAM_DEFAULT")), 404, "env://<session>/NAME returns 404 when NAME exists only in env:///NAME");
+    assert.equal(
+        (await as(alice)(readStmt(sessionEnv("alice", "TEAM_DEFAULT")))).problem?.recovery,
+        'mcp({ server: "plurnk", tool: "read", aside: "...", arguments: { path: "env:///TEAM_DEFAULT" } })',
+        "session env 404 points to active workspace env:///NAME",
+    );
 
     // Session EDIT (`env://alice/NAME`): sets alice's override; `env:///NAME` remains 404!
     assert.equal((await dispatch(editStmt(sessionEnv("alice", "CARGO_TARGET_DIR"), "/tmp/target"))).status, 200);
     assert.equal(await readAt(alice, sessionEnv("alice", "CARGO_TARGET_DIR")), "/tmp/target");
     assert.equal(await readAt(bob, sessionEnv("alice", "CARGO_TARGET_DIR")), "/tmp/target", "referential transparency across callers");
     assert.equal(await readAt(alice, wsEnv("CARGO_TARGET_DIR")), 404, "env:///CARGO_TARGET_DIR returns 404 when set only in env://alice/CARGO_TARGET_DIR");
+    assert.equal(
+        (await as(alice)(readStmt(wsEnv("CARGO_TARGET_DIR")))).problem?.recovery,
+        'mcp({ server: "plurnk", tool: "read", aside: "...", arguments: { path: "env://alice/CARGO_TARGET_DIR" } })',
+        "workspace env 404 points to caller session override env://alice/NAME",
+    );
+    assert.equal(
+        (await as(bob)(readStmt(wsEnv("CARGO_TARGET_DIR")))).problem?.recovery,
+        undefined,
+        "workspace env 404 from bob does not leak alice's session override",
+    );
     assert.equal(await readAt(bob, sessionEnv("bob", "CARGO_TARGET_DIR")), 404);
     assert.equal(await state(alice, "CARGO_TARGET_DIR"), "session:active");
 

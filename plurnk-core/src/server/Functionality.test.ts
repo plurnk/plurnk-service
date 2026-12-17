@@ -981,6 +981,16 @@ test("{§functionality-model-projection} an empty target or body defaults to lis
     assert.equal(unknown.status, 400);
     assert.equal(unknown.problem?.type, "https://problems.plurnk.xyz/functionality/verb-unknown");
     assert.equal(invocations.length, 2, "refusals never reach the coordinator");
+
+    const discoverManager = new FunctionalityManager({
+        family: "mcp",
+        workspaceId: 1,
+        coordinator,
+        discovery: { inputs: ["query"], emptyListsAll: true },
+        inputSchemas: { ...inputSchemas, discover: { type: "object", properties: { query: { type: "string" } }, additionalProperties: false } },
+    });
+    assert.equal((await discoverManager.run(args("mcp", '{"name":"verification-service","discover":true}').args)).status, 200);
+    assert.deepEqual(invocations.at(-1), { family: "mcp", verb: "discover", params: { query: "verification-service" }, caller: "operation" });
 });
 
 // {§functionality-coordinator} — the published manager closes over the coordinator; Core binds the invoking

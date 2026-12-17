@@ -102,8 +102,11 @@ export default class EnvScheme implements RuntimeSchemeFacet {
         );
     }
 
-    static #missing(uri: string, detail: string): SchemeResult {
-        return Results.failure(OWNER, "entry-not-found", 404, detail, {}, { target: uri });
+    static #missing(uri: string, detail: string, recovery?: string): SchemeResult {
+        return Results.failure(OWNER, "entry-not-found", 404, detail, {}, {
+            target: uri,
+            ...(recovery === undefined ? {} : { recovery }),
+        });
     }
 
     static #sessionMissing(authority: string, target: string): SchemeResult {
@@ -179,7 +182,15 @@ export default class EnvScheme implements RuntimeSchemeFacet {
             const value = (await this.#port.resolveWorkspace(ctx.workspaceId)).env[name];
             if (value === undefined) {
                 await this.#port.deleteProjection(ctx.workspaceId, "", request.pathname);
-                return EnvScheme.#missing(uri, `No name ${name} is in effect at ${uri}.`);
+                const callerSession = ctx.sessionId > 0
+                    ? await this.#port.resolveSession(ctx.workspaceId, String(ctx.sessionId))
+                    : null;
+                const sessionHasOverride = callerSession !== null && callerSession.origin !== "_plurnk"
+                    && (await this.#port.sessionOverrides(ctx.workspaceId, callerSession.id))[name] !== undefined;
+                const recovery = sessionHasOverride && callerSession !== null
+                    ? `mcp({ server: "plurnk", tool: "read", aside: "...", arguments: { path: ${JSON.stringify(`env://${callerSession.name}/${name}`)} } })`
+                    : undefined;
+                return EnvScheme.#missing(uri, `No name ${name} is in effect at ${uri}.`, recovery);
             }
             const written = await ctx.entries.write(request.pathname, {
                 channels: { body: { content: value, mimetype: "text/plain" } },
@@ -197,7 +208,11 @@ export default class EnvScheme implements RuntimeSchemeFacet {
         const value = overrides[name];
         if (value === undefined) {
             await this.#port.deleteProjection(ctx.workspaceId, request.authority, request.pathname);
-            return EnvScheme.#missing(uri, `No session override ${name} is set at ${uri}.`);
+            const workspaceHasValue = (await this.#port.resolveWorkspace(ctx.workspaceId)).env[name] !== undefined;
+            const recovery = workspaceHasValue
+                ? `mcp({ server: "plurnk", tool: "read", aside: "...", arguments: { path: ${JSON.stringify(`env:///${name}`)} } })`
+                : undefined;
+            return EnvScheme.#missing(uri, `No session override ${name} is set at ${uri}.`, recovery);
         }
         const written = await ctx.entries.write(request.pathname, {
             channels: { body: { content: value, mimetype: "text/plain" } },

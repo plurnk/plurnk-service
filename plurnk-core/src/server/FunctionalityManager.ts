@@ -797,6 +797,11 @@ export default class FunctionalityManager extends BaseExecutor {
                 return { verb: "discover", params: { ...rest, [primaryInput]: rawDiscover } };
             }
             if (rawDiscover === true) {
+                const primaryInput = entry.discovery?.inputs[0] ?? "query";
+                if (typeof rest.alias === "string" && !Object.hasOwn(rest, primaryInput)) {
+                    const { alias, ...discoverRest } = rest;
+                    return { verb: "discover", params: { ...discoverRest, [primaryInput]: alias } };
+                }
                 return { verb: "discover", params: rest };
             }
             if (isRecord(rawDiscover)) {

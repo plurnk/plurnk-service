@@ -21,7 +21,10 @@ export default class FileAddress {
             return pathname;
         } catch (cause) {
             if (!(cause instanceof TypeError || cause instanceof URIError)) throw cause;
-            return Results.failure("scheme:file", "invalid-file-url", 400, cause.message, {}, { retryable: false });
+            return Results.failure("scheme:file", "invalid-file-url", 400, cause.message, {}, {
+                recovery: "Use a project-relative path (path/to/file) or file:///<absolute-path>.",
+                retryable: false,
+            });
         }
     }
 
