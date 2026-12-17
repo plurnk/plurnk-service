@@ -576,7 +576,7 @@ test("{§release-candidate-graph} release:gate enforces dependency freshness and
     await mkdir(path.join(cwd, "scripts"));
     await mkdir(path.join(cwd, "bin"));
     const record = 'import { appendFileSync } from "node:fs"; appendFileSync("calls.jsonl", JSON.stringify(process.argv.slice(1)) + "\\n");';
-    for (const script of ["package-build-policy", "package-provenance", "package-publint", "package-types"]) {
+    for (const script of ["package-build-policy", "package-provenance", "package-publint", "package-types", "standards-check"]) {
         await writeFile(path.join(cwd, "scripts", `${script}.mjs`), record);
     }
     const rootManifest = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
@@ -584,6 +584,7 @@ test("{§release-candidate-graph} release:gate enforces dependency freshness and
         name: "fixture", private: true, workspaces: ["alpha", "beta", "excluded"],
         scripts: {
             "deps:drift": rootManifest.scripts["deps:drift"],
+            "standards:drift": rootManifest.scripts["standards:drift"],
             "release:gate": rootManifest.scripts["release:gate"],
         },
     });
@@ -635,6 +636,7 @@ if (args[0] !== "audit") {
     assert.ok(calls.some((args) => args[0].endsWith("package-types.mjs") && args.includes("alpha") && args.includes("beta")));
     assert.equal(calls.some((args) => args.includes("excluded")), false);
     assert.equal(calls.some((args) => args[0] === "npm" && args[1] === "outdated"), true);
+    assert.equal(calls.some((args) => args[0] === "npm" && args[1] === "run" && args[2] === "standards:drift"), true);
     await assert.rejects(exec(process.execPath, [gatesScript, "--only", "missing"], { cwd, env }), /unknown workspace directory: missing/);
     await assert.rejects(exec(process.execPath, [gatesScript], { cwd, env }), /release:check/);
 });

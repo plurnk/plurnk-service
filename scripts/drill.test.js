@@ -98,8 +98,9 @@ describe("drill tier inventory", () => {
         const depsDrift = source.indexOf('phase("deps drift", "deps:drift"');
         assert.ok(depsCheck > workspaceUnit, "npm test gates offline dependency ledger after workspace unit coverage (#1359)");
         assert.ok(depsDrift > depsCheck, "canonical main pushes gate live dependency drift after offline deps:check");
-        assert.equal(manifest.scripts["deps:check"], "node scripts/deps-preflight.mjs --offline");
+        assert.equal(manifest.scripts["deps:check"], "node scripts/deps-preflight.mjs --offline && npm run standards:check");
         assert.equal(manifest.scripts["deps:drift"], "node scripts/deps-preflight.mjs");
+        assert.equal(manifest.scripts["standards:check"], "node scripts/standards-check.mjs --offline");
         const hook = await readFile(new URL("../.githooks/pre-push", import.meta.url), "utf8");
         assert.doesNotMatch(hook, /npm run build/u, "the hook leaves the build to the drill");
     });
