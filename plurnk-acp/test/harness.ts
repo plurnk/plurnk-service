@@ -21,6 +21,8 @@ import {
     listGrantedWorkspaceFileCapabilities,
     resolvePublicOrigin,
     toDaemonNotification,
+    type ApplicationActionContext,
+    type ApplicationCallerPrincipal,
     type ApplicationDaemonPolicy,
     type ApplicationEventHandler,
     type ApplicationInboxMessage,
@@ -160,9 +162,15 @@ export interface Harness {
             readonly prompt: string;
             readonly messageAddress?: string;
             readonly actor?: ExteriorActorProfile;
+            readonly principal?: ApplicationCallerPrincipal;
             readonly proposalPolicy?: ProposalPolicy | null;
             readonly outputSchema?: Record<string, unknown>;
             readonly traceContext?: TraceContextCarrier;
+        }>;
+        readonly invokeModuleActionCalls: Array<{
+            readonly name: string;
+            readonly input: Readonly<Record<string, unknown>>;
+            readonly context: ApplicationActionContext;
         }>;
         readonly dispatchClientActionCalls: Array<Parameters<ApplicationPort["dispatchClientAction"]>[0]>;
         readonly entryContents: Map<string, string>;
@@ -235,6 +243,7 @@ export const createHarness = async (options?: {
     const openMessages: ApplicationInboxMessage[] = [];
     const logs: LogEntryWire[] = [];
     const runLoopCalls: Harness["port"]["runLoopCalls"] = [];
+    const invokeModuleActionCalls: Harness["port"]["invokeModuleActionCalls"] = [];
     const dispatchClientActionCalls: Harness["port"]["dispatchClientActionCalls"] = [];
     const entryContents = new Map<string, string>();
     const entryMimetypes = new Map<string, string>();
@@ -316,6 +325,16 @@ export const createHarness = async (options?: {
                 handle: "alice",
                 name: "Alice Smith",
                 scopes: ["openid", "profile", "email"],
+                expiresAt: Date.now() + 60_000,
+                identityAssertion: "oidc-alice-id-token",
+            };
+        }
+        if (token === "session-mcp-ws1-token") {
+            return {
+                subject: "bob-sub",
+                handle: "bob",
+                name: "Bob Jones",
+                scopes: ["session:1", "mcp:github"],
                 expiresAt: Date.now() + 60_000,
             };
         }
@@ -403,6 +422,7 @@ export const createHarness = async (options?: {
         openMessages,
         logs,
         runLoopCalls,
+        invokeModuleActionCalls,
         dispatchClientActionCalls,
         entryContents,
         entryMimetypes,
@@ -492,6 +512,17 @@ export const createHarness = async (options?: {
                 outputSchema: { type: "object" },
             },
             {
+                name: "workspace.mcp.oauth.begin",
+                scope: "workspace",
+                inputSchema: {
+                    type: "object",
+                    additionalProperties: false,
+                    required: ["alias", "redirectUrl"],
+                    properties: { alias: { type: "string" }, redirectUrl: { type: "string" } },
+                },
+                outputSchema: { type: "object" },
+            },
+            {
                 name: "workspace.members.list",
                 scope: "workspace",
                 inputSchema: { type: "object", additionalProperties: false, properties: {} },
@@ -515,7 +546,12 @@ export const createHarness = async (options?: {
             },
         ],
         invokeModuleAction: async (name, input, context) => {
+            invokeModuleActionCalls.push({ name, input, context });
             const wsId = context.scope === "workspace" ? context.workspaceId : 1;
+            if (name === "workspace.mcp.oauth.begin") {
+                const { alias } = input as { alias: string };
+                return { status: 202, alias, subject: context.subject ?? null, authorization: { url: "https://auth.example.com/authorize?state=123" } };
+            }
             if (name === "workspace.mcp.list") {
                 const defs = mcpDefinitions.get(wsId) ?? [];
                 return {
@@ -587,6 +623,7 @@ export const createHarness = async (options?: {
                     logEntryId,
                     decision: resolution.decision,
                     outcome: resolution.outcome ?? resolution.decision,
+                    ...(resolution.resolvedBy !== undefined ? { resolvedBy: resolution.resolvedBy } : {}),
                 });
             }
         },
@@ -642,13 +679,14 @@ export const createHarness = async (options?: {
             throw err;
         },
         ensureRuntimeSession: async () => 999,
-        runLoop: async ({ workspaceId, sessionId, prompt, messageAddress, actor, proposalPolicy, outputSchema, traceContext }) => {
+        runLoop: async ({ workspaceId, sessionId, prompt, messageAddress, actor, principal: callerPrincipal, proposalPolicy, outputSchema, traceContext }) => {
             runLoopCalls.push({
                 workspaceId,
                 sessionId,
                 prompt,
                 ...(messageAddress !== undefined ? { messageAddress } : {}),
                 ...(actor !== undefined ? { actor } : {}),
+                ...(callerPrincipal !== undefined ? { principal: callerPrincipal } : {}),
                 ...(proposalPolicy !== undefined ? { proposalPolicy } : {}),
                 ...(outputSchema !== undefined ? { outputSchema } : {}),
                 ...(traceContext !== undefined ? { traceContext } : {}),

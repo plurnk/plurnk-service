@@ -254,6 +254,7 @@ export type LoopGateSettledNotification =
           readonly logEntryId: number;
           readonly decision: ProposalDecision;
           readonly outcome: string;
+          readonly resolvedBy?: ExteriorActorProfile;
       }
     | {
           readonly kind: "interaction";

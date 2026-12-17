@@ -1,5 +1,5 @@
-import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from "node:crypto";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes } from "node:crypto";
+import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { isRecord, type McpServerDefinition } from "@plurnk/plurnk-contracts";
 import { OWNER, type McpBinding } from "./attachment.ts";
@@ -16,13 +16,14 @@ const hkdfKeyLength = 32;
 interface StoredMcpGrantEnvelope {
     readonly version: 1;
     readonly alias: string;
+    readonly subject?: string;
     readonly definition: McpServerDefinition;
     readonly grant: SerializedOAuthGrant;
 }
 
 export type GrantScope = number | "service";
 
-export type StoredGrantEntry = McpBinding & { readonly grant: OAuthGrant };
+export type StoredGrantEntry = McpBinding & { readonly grant: OAuthGrant; readonly subject?: string };
 
 // {§oauth-continuation} Encrypted per-workspace and service-wide, per-alias MCP OAuth grant storage outside SQLite.
 export default class GrantStore {
@@ -42,8 +43,16 @@ export default class GrantStore {
         this.#serviceStateDirectory = serviceStateDirectory;
     }
 
-    static fileName(alias: string): string {
-        return `oauth-${encodeURIComponent(alias)}.enc`;
+    static fileName(alias: string, subject?: string): string {
+        if (subject === undefined) {
+            return `oauth-${encodeURIComponent(alias)}.enc`;
+        }
+        const subDigest = createHash("sha256").update(subject, "utf8").digest("hex");
+        return `oauth-${encodeURIComponent(alias)}--sub-${subDigest}.enc`;
+    }
+
+    static subjectFilePrefix(alias: string): string {
+        return `oauth-${encodeURIComponent(alias)}--sub-`;
     }
 
     #directory(scope: GrantScope): Promise<string> {
@@ -56,8 +65,8 @@ export default class GrantStore {
         return this.#stateDirectory(scope, OWNER);
     }
 
-    #queue<T>(scope: GrantScope, alias: string, work: () => Promise<T>): Promise<T> {
-        const key = `${scope}:${alias}`;
+    #queue<T>(scope: GrantScope, alias: string, subject: string | undefined, work: () => Promise<T>): Promise<T> {
+        const key = subject === undefined ? `${scope}:${alias}` : `${scope}:${alias}\0${subject}`;
         const previous = this.#queues.get(key) ?? Promise.resolve();
         const task = previous.catch(() => undefined).then(work);
         const tracked = task.then(() => undefined, () => undefined).finally(() => {
@@ -91,54 +100,105 @@ export default class GrantStore {
         return Buffer.from(hkdfSync("sha256", master, Buffer.alloc(0), HKDF_INFO, hkdfKeyLength));
     }
 
-    static #aad(scope: GrantScope, alias: string): Buffer {
-        return Buffer.from(`plurnk-mcp/oauth/v1:${scope}:${alias}`, "utf8");
+    static #subjectDigest(subject: string): string {
+        return createHash("sha256").update(subject, "utf8").digest("hex");
     }
 
-    load(scope: GrantScope, alias: string): Promise<StoredGrantEntry | undefined> {
-        return this.#queue(scope, alias, async () => {
-            const stateDir = await this.#directory(scope);
-            const path = join(stateDir, GrantStore.fileName(alias));
-            let raw: Buffer;
-            try {
-                raw = await readFile(path);
-            } catch {
+    static #aad(scope: GrantScope, alias: string, subjectDigest?: string): Buffer {
+        return subjectDigest === undefined
+            ? Buffer.from(`plurnk-mcp/oauth/v1:${scope}:${alias}`, "utf8")
+            : Buffer.from(`plurnk-mcp/oauth/v1:${scope}:${alias}:subhash:${subjectDigest}`, "utf8");
+    }
+
+    async #decryptFile(
+        stateDir: string,
+        key: Buffer,
+        scope: GrantScope,
+        alias: string,
+        fileName: string,
+        subjectDigest?: string,
+        expectedSubject?: string,
+    ): Promise<StoredGrantEntry | undefined> {
+        let raw: Buffer;
+        try {
+            raw = await readFile(join(stateDir, fileName));
+        } catch {
+            return undefined;
+        }
+        if (raw.length <= ENVELOPE_MAGIC.length + gcmIvLength + gcmTagLength) return undefined;
+        if (!raw.subarray(0, ENVELOPE_MAGIC.length).equals(ENVELOPE_MAGIC)) return undefined;
+        const ivOffset = ENVELOPE_MAGIC.length;
+        const tagOffset = ivOffset + gcmIvLength;
+        const cipherOffset = tagOffset + gcmTagLength;
+        try {
+            const decipher = createDecipheriv("aes-256-gcm", key, raw.subarray(ivOffset, tagOffset));
+            decipher.setAAD(GrantStore.#aad(scope, alias, subjectDigest));
+            decipher.setAuthTag(raw.subarray(tagOffset, cipherOffset));
+            const plaintext = Buffer.concat([decipher.update(raw.subarray(cipherOffset)), decipher.final()]).toString("utf8");
+            const parsed: unknown = JSON.parse(plaintext);
+            if (!isRecord(parsed) || parsed.version !== 1 || parsed.alias !== alias || !isRecord(parsed.definition) || !isRecord(parsed.grant)) {
                 return undefined;
             }
-            if (raw.length <= ENVELOPE_MAGIC.length + gcmIvLength + gcmTagLength) return undefined;
-            if (!raw.subarray(0, ENVELOPE_MAGIC.length).equals(ENVELOPE_MAGIC)) return undefined;
+            if (subjectDigest !== undefined) {
+                if (typeof parsed.subject !== "string" || parsed.subject.length === 0) return undefined;
+                if (GrantStore.#subjectDigest(parsed.subject) !== subjectDigest) return undefined;
+                if (expectedSubject !== undefined && parsed.subject !== expectedSubject) return undefined;
+            } else if (parsed.subject !== undefined) {
+                return undefined;
+            }
+            const { OAuthGrant } = await import("./oauth.ts");
+            const grant = OAuthGrant.fromJSON(parsed.grant);
+            if (!grant.signedIn) return undefined;
+            const definition = readDefinition(parsed.definition, alias);
+            return {
+                alias,
+                ...(typeof parsed.subject === "string" ? { subject: parsed.subject } : {}),
+                definition,
+                grant,
+            };
+        } catch {
+            return undefined;
+        }
+    }
+
+    load(scope: GrantScope, alias: string, subject?: string): Promise<StoredGrantEntry | undefined> {
+        return this.#queue(scope, alias, subject, async () => {
+            const stateDir = await this.#directory(scope);
             const key = await this.#deriveKey(stateDir, false);
             if (key === null) return undefined;
-            try {
-                const ivOffset = ENVELOPE_MAGIC.length;
-                const tagOffset = ivOffset + gcmIvLength;
-                const cipherOffset = tagOffset + gcmTagLength;
-                const decipher = createDecipheriv("aes-256-gcm", key, raw.subarray(ivOffset, tagOffset));
-                decipher.setAAD(GrantStore.#aad(scope, alias));
-                decipher.setAuthTag(raw.subarray(tagOffset, cipherOffset));
-                const plaintext = Buffer.concat([decipher.update(raw.subarray(cipherOffset)), decipher.final()]).toString("utf8");
-                const parsed: unknown = JSON.parse(plaintext);
-                if (!isRecord(parsed) || parsed.version !== 1 || parsed.alias !== alias || !isRecord(parsed.definition) || !isRecord(parsed.grant)) {
-                    return undefined;
-                }
-                const { OAuthGrant } = await import("./oauth.ts");
-                const grant = OAuthGrant.fromJSON(parsed.grant);
-                if (!grant.signedIn) return undefined;
-                const definition = readDefinition(parsed.definition, alias);
-                return {
-                    alias,
-                    definition,
-                    grant,
-                };
-            } catch {
-                // Rotated host secret or corrupted grant file fails closed to unsigned state.
-                return undefined;
-            }
+            const digest = subject === undefined ? undefined : GrantStore.#subjectDigest(subject);
+            return this.#decryptFile(stateDir, key, scope, alias, GrantStore.fileName(alias, subject), digest, subject);
         });
     }
 
-    save(scope: GrantScope, entry: StoredGrantEntry): Promise<void> {
-        return this.#queue(scope, entry.alias, async () => {
+    async loadAllSubjects(workspaceId: number, alias: string): Promise<readonly (StoredGrantEntry & { readonly subject: string })[]> {
+        const stateDir = await this.#directory(workspaceId);
+        let files: string[];
+        try {
+            files = await readdir(stateDir);
+        } catch {
+            return [];
+        }
+        const prefix = GrantStore.subjectFilePrefix(alias);
+        const candidates = files.filter((f) => f.startsWith(prefix) && f.endsWith(".enc")).toSorted();
+        if (candidates.length === 0) return [];
+        const key = await this.#deriveKey(stateDir, false);
+        if (key === null) return [];
+        const loaded: Array<StoredGrantEntry & { readonly subject: string }> = [];
+        for (const fileName of candidates) {
+            const digest = fileName.slice(prefix.length, -".enc".length);
+            if (!/^[0-9a-f]{64}$/u.test(digest)) continue;
+            const entry = await this.#decryptFile(stateDir, key, workspaceId, alias, fileName, digest);
+            if (entry !== undefined && typeof entry.subject === "string") {
+                loaded.push({ ...entry, subject: entry.subject });
+            }
+        }
+        return loaded;
+    }
+
+    save(scope: GrantScope, entry: StoredGrantEntry, subject?: string): Promise<void> {
+        const effectiveSubject = subject ?? entry.subject;
+        return this.#queue(scope, entry.alias, effectiveSubject, async () => {
             const stateDir = await this.#directory(scope);
             await mkdir(stateDir, { recursive: true, mode: 0o700 });
             const key = await this.#deriveKey(stateDir, true);
@@ -146,27 +206,47 @@ export default class GrantStore {
             const envelope: StoredMcpGrantEnvelope = {
                 version: 1,
                 alias: entry.alias,
+                ...(effectiveSubject !== undefined ? { subject: effectiveSubject } : {}),
                 definition: entry.definition,
                 grant: entry.grant.toJSON(),
             };
+            const digest = effectiveSubject === undefined ? undefined : GrantStore.#subjectDigest(effectiveSubject);
             const iv = randomBytes(gcmIvLength);
             const cipher = createCipheriv("aes-256-gcm", key, iv);
-            cipher.setAAD(GrantStore.#aad(scope, entry.alias));
+            cipher.setAAD(GrantStore.#aad(scope, entry.alias, digest));
             const ciphertext = Buffer.concat([cipher.update(JSON.stringify(envelope), "utf8"), cipher.final()]);
             const tag = cipher.getAuthTag();
             const bytes = Buffer.concat([ENVELOPE_MAGIC, iv, tag, ciphertext]);
-            const fileName = GrantStore.fileName(entry.alias);
+            const fileName = GrantStore.fileName(entry.alias, effectiveSubject);
             const stage = join(stateDir, `.${fileName}-${process.pid}-${++this.#writeSeq}`);
             await writeFile(stage, bytes, { mode: 0o600, flag: "w" });
             await rename(stage, join(stateDir, fileName));
         });
     }
 
-    delete(scope: GrantScope, alias: string): Promise<void> {
-        return this.#queue(scope, alias, async () => {
+    delete(scope: GrantScope, alias: string, subject?: string): Promise<void> {
+        return this.#queue(scope, alias, subject, async () => {
             if (scope === "service" && this.#serviceStateDirectory === undefined) return;
             const stateDir = await this.#directory(scope);
-            await rm(join(stateDir, GrantStore.fileName(alias)), { force: true });
+            await rm(join(stateDir, GrantStore.fileName(alias, subject)), { force: true });
         });
+    }
+
+    async deleteAllForAlias(scope: GrantScope, alias: string): Promise<void> {
+        await this.delete(scope, alias);
+        if (scope === "service") return;
+        const stateDir = await this.#directory(scope);
+        let files: string[];
+        try {
+            files = await readdir(stateDir);
+        } catch {
+            return;
+        }
+        const prefix = GrantStore.subjectFilePrefix(alias);
+        await Promise.all(
+            files
+                .filter((f) => f.startsWith(prefix) && f.endsWith(".enc"))
+                .map((f) => rm(join(stateDir, f), { force: true })),
+        );
     }
 }

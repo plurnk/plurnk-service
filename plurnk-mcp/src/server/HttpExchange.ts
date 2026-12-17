@@ -239,6 +239,7 @@ export const serveHttpExchange = async (args: {
     readonly handle?: string;
     readonly name?: string;
     readonly canDelegateActor?: boolean;
+    readonly identityAssertion?: string;
     readonly expiresAt?: number;
     readonly capabilityScope?: SessionCapabilityScope;
     readonly dispatch: (webRequest: Request) => Promise<Response>;
@@ -256,6 +257,7 @@ export const serveHttpExchange = async (args: {
         handle,
         name,
         canDelegateActor,
+        identityAssertion,
         expiresAt,
         capabilityScope,
         dispatch,
@@ -306,6 +308,8 @@ export const serveHttpExchange = async (args: {
                 ...(handle !== undefined ? { handle } : {}),
                 ...(name !== undefined ? { name } : {}),
                 ...(canDelegateActor === true ? { canDelegateActor: true } : {}),
+                ...(identityAssertion !== undefined ? { identityAssertion } : {}),
+                ...(expiresAt !== undefined ? { expiresAt } : {}),
                 ...(capabilityScope !== undefined ? { capabilityScope } : {}),
                 ...(traceContext !== undefined ? { traceContext } : {}),
             },

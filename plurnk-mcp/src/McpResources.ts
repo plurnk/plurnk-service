@@ -28,7 +28,7 @@ import { eventsCapabilityOf } from "./events.ts";
 import ResourceContent from "./ResourceContent.ts";
 import ContentProjection from "./ContentProjection.ts";
 import { resourcePath } from "./resource-uri.ts";
-import { runWithWagCaller } from "./wag.ts";
+import { runWithMcpCaller, type McpCallerIdentity } from "./wag.ts";
 
 const ROOT = "/";
 const RESOURCES = "/resources";
@@ -213,7 +213,7 @@ interface ResourceStreamWatcher {
     readonly root: string;
     readonly entries: EntryCaps;
     readonly meta: Readonly<Record<string, unknown>> | undefined;
-    readonly workloadSubject: string | undefined;
+    readonly callerIdentity: McpCallerIdentity;
     readonly subscription: StreamSubscription;
 }
 
@@ -224,7 +224,7 @@ interface PassiveResourceWatcher {
     readonly target: string;
     readonly entries: EntryCaps;
     readonly meta: Readonly<Record<string, unknown>> | undefined;
-    readonly workloadSubject: string | undefined;
+    readonly callerIdentity: McpCallerIdentity;
 }
 
 interface ActiveEventWatcher {
@@ -303,7 +303,7 @@ export default class McpResources {
         if (watcher !== undefined && !watcher.subscription.aborted) {
             this.#resourceStreams.delete(uri);
             try {
-                const updated = await runWithWagCaller(watcher.workloadSubject, () =>
+                const updated = await runWithMcpCaller(watcher.callerIdentity, () =>
                     this.#connection.readResource(
                         uri,
                         watcher.subscription,
@@ -340,7 +340,7 @@ export default class McpResources {
         const passive = this.#passiveWatchers.get(uri);
         if (passive === undefined) return;
         try {
-            const updated = await runWithWagCaller(passive.workloadSubject, () =>
+            const updated = await runWithMcpCaller(passive.callerIdentity, () =>
                 this.#connection.readResource(
                     uri,
                     undefined,
@@ -560,7 +560,7 @@ export default class McpResources {
         const catalogSkills = this.#catalog.skills ?? [];
         const skill =
             catalogSkills.find((s) => s.frontmatter.name === skillName)
-            ?? (await runWithWagCaller(callerContext.workloadSubject, () => this.#connection.skills(ctx.signal)))
+            ?? (await runWithMcpCaller(callerContext, () => this.#connection.skills(ctx.signal)))
                 .find((s) => s.frontmatter.name === skillName);
         if (skill === undefined) {
             throw new EntryOperationFailure(
@@ -578,7 +578,7 @@ export default class McpResources {
                 ),
             );
         }
-        const file = await runWithWagCaller(callerContext.workloadSubject, () =>
+        const file = await runWithMcpCaller(callerContext, () =>
             this.#connection.readSkill(
                 skill,
                 relPath === "SKILL.md" ? undefined : relPath,
@@ -651,7 +651,7 @@ export default class McpResources {
         const callerContext = this.#resolveCallerContext === undefined
             ? {}
             : await this.#resolveCallerContext(ctx.workspaceId, ctx.sessionId);
-        const result = await runWithWagCaller(callerContext.workloadSubject, () =>
+        const result = await runWithMcpCaller(callerContext, () =>
             this.#connection.getPrompt(
                 name,
                 Object.keys(args).length === 0 ? undefined : args,
@@ -737,8 +737,7 @@ export default class McpResources {
             ? {}
             : await this.#resolveCallerContext(ctx.workspaceId, ctx.sessionId);
         const meta = callerContext.meta;
-        const workloadSubject = callerContext.workloadSubject;
-        const result = await runWithWagCaller(workloadSubject, () =>
+        const result = await runWithMcpCaller(callerContext, () =>
             this.#connection.readResource(
                 uri,
                 ctx.signal,
@@ -773,7 +772,7 @@ export default class McpResources {
                 target,
                 entries: ctx.entries,
                 meta,
-                workloadSubject,
+                callerIdentity: callerContext,
             });
         }
         if (willOpenActiveStream && "subscriptions" in ctx && ctx.subscriptions !== undefined) {
@@ -804,7 +803,7 @@ export default class McpResources {
                 root,
                 entries: ctx.entries,
                 meta,
-                workloadSubject,
+                callerIdentity: callerContext,
                 subscription,
             });
         }
@@ -892,7 +891,7 @@ export default class McpResources {
             });
         }
         this.#eventWatchers.set(watcherKey, { key: watcherKey, abort, subscription });
-        void runWithWagCaller(callerContext.workloadSubject, () =>
+        void runWithMcpCaller(callerContext, () =>
             this.#connection.driveEvent({
                 descriptor,
                 ...(Object.keys(eventArgs).length > 0 ? { arguments: eventArgs } : {}),

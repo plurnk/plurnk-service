@@ -638,7 +638,17 @@
                         "loopId": { "type": "integer", "minimum": 1 },
                         "logEntryId": { "type": "integer", "minimum": 1 },
                         "decision": { "enum": ["accept", "reject", "cancel"] },
-                        "outcome": { "type": "string", "minLength": 1 }
+                        "outcome": { "type": "string", "minLength": 1 },
+                        "resolvedBy": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["id", "handle"],
+                            "properties": {
+                                "id": { "type": "string", "minLength": 1 },
+                                "handle": { "type": "string", "minLength": 1 },
+                                "name": { "type": "string", "minLength": 1 }
+                            }
+                        }
                     }
                 },
                 {

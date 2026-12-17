@@ -4,6 +4,7 @@
 import { dirname, resolve } from "node:path";
 import { errnoCode } from "@plurnk/plurnk-contracts";
 import type {
+    ApplicationCallerPrincipal,
     ApplicationDaemonPolicy,
     ApplicationEventHandler,
     ApplicationGauge,
@@ -283,6 +284,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
     readonly #places: WorkspacePlaces;
     readonly #reloadEnvironment: ((options?: { readonly force?: boolean }) => { readonly generation: number }) | undefined;
     readonly #workspaceEnvGenerations = new Map<number, number>();
+    readonly #sessionPrincipals = new Map<string, ApplicationCallerPrincipal>();
     #lastActivityMs: number = Date.now();
     #idleSinceMs: number | null = this.#lastActivityMs;
     #activityGeneration = 0;
@@ -879,9 +881,67 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         wake?: boolean;
         outputSchema?: JsonSchema;
         traceContext?: TraceContextCarrier;
+        principal?: ApplicationCallerPrincipal;
     }): Promise<SchemeResult & { action: "injected_next_turn" | "enqueued_new_loop" | "published_passive"; loopId: number; turnSeq?: number }> {
         this.#syncEnvironment();
-        return this.#delivery.runLoop(args);
+        const { principal, ...deliveryArgs } = args;
+        if (
+            typeof args.workspaceId === "number" &&
+            Number.isSafeInteger(args.workspaceId) &&
+            args.workspaceId > 0 &&
+            typeof args.sessionId === "number" &&
+            Number.isSafeInteger(args.sessionId) &&
+            args.sessionId > 0
+        ) {
+            const key = `${args.workspaceId}:${args.sessionId}`;
+            if (principal !== undefined && typeof principal.subject === "string" && principal.subject.trim().length > 0) {
+                if (principal.expiresAt !== undefined && principal.expiresAt <= Date.now()) {
+                    this.#sessionPrincipals.delete(key);
+                } else {
+                    this.#sessionPrincipals.set(key, {
+                        subject: principal.subject.trim(),
+                        ...(typeof principal.idToken === "string" && principal.idToken.length > 0
+                            ? { idToken: principal.idToken }
+                            : {}),
+                        ...(typeof principal.expiresAt === "number" && Number.isFinite(principal.expiresAt)
+                            ? { expiresAt: principal.expiresAt }
+                            : {}),
+                    });
+                }
+            } else if (args.wake !== false && !(typeof args.source === "string" && args.source.startsWith("session://"))) {
+                this.#sessionPrincipals.delete(key);
+            }
+        }
+        return this.#delivery.runLoop(deliveryArgs);
+    }
+
+    async readSessionPrincipal(args: {
+        readonly workspaceId: number;
+        readonly sessionId: number;
+    }): Promise<ApplicationCallerPrincipal | null> {
+        const wsId = args.workspaceId;
+        if (!Number.isSafeInteger(wsId) || wsId <= 0) return null;
+        let curId: number | null = args.sessionId;
+        const visited = new Set<number>();
+        const now = Date.now();
+        while (typeof curId === "number" && Number.isSafeInteger(curId) && curId > 0 && !visited.has(curId)) {
+            visited.add(curId);
+            const key = `${wsId}:${curId}`;
+            const held = this.#sessionPrincipals.get(key);
+            if (held !== undefined) {
+                if (held.expiresAt !== undefined && held.expiresAt <= now) {
+                    this.#sessionPrincipals.delete(key);
+                } else {
+                    return held;
+                }
+            }
+            const session: ApplicationSessionProjection | null = await this.readSession({
+                workspaceId: wsId,
+                identity: { id: curId },
+            }).catch(() => null);
+            curId = session?.parentSessionId ?? null;
+        }
+        return null;
     }
 
     ensureRuntimeSession(workspaceId: number): Promise<number> {
@@ -1214,6 +1274,10 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         this.#syncEnvironment();
         if (typeof args.workspaceId === "number" && Number.isSafeInteger(args.workspaceId) && args.workspaceId > 0) {
             await this.#workspaceFileRooms.closeWorkspace(args.workspaceId, false);
+            const prefix = `${args.workspaceId}:`;
+            for (const key of this.#sessionPrincipals.keys()) {
+                if (key.startsWith(prefix)) this.#sessionPrincipals.delete(key);
+            }
         }
         return this.#places.deleteWorkspace(args);
     }
@@ -1387,6 +1451,14 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
     }
 
     deleteSession(args: { readonly workspaceId: number; readonly sessionId: number }): Promise<ApplicationSessionDeletion> {
+        if (
+            typeof args.workspaceId === "number" &&
+            Number.isSafeInteger(args.workspaceId) &&
+            typeof args.sessionId === "number" &&
+            Number.isSafeInteger(args.sessionId)
+        ) {
+            this.#sessionPrincipals.delete(`${args.workspaceId}:${args.sessionId}`);
+        }
         return this.#places.deleteSession(args);
     }
 
@@ -1648,6 +1720,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
     async stop(deadline?: StopDeadline): Promise<void> {
         if (!this.#started) return;
         this.#started = false;
+        this.#sessionPrincipals.clear();
         await this.#workspaceFileRooms.closeAll();
         await stopDaemon({
             db: this.#db,

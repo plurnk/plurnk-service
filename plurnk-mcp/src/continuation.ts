@@ -95,9 +95,11 @@ export interface ContinuationHost {
     readonly authorizing: Set<string>;
     readonly challenged: Set<string>;
     readonly dirty: Map<string, symbol>;
-    readonly grants: Map<string, McpBinding & { readonly grant: OAuthGrant }>;
-    recordGrant(workspaceId: number, entry: McpBinding & { readonly grant: OAuthGrant }): Promise<void>;
-    pendingKey(workspaceId: number, name: string): string;
+    readonly grants: Map<string, McpBinding & { readonly grant: OAuthGrant; readonly subject?: string }>;
+    recordGrant(workspaceId: number, entry: McpBinding & { readonly grant: OAuthGrant }, subject?: string): Promise<void>;
+    hasSubjectGrant?(workspaceId: number, binding: McpBinding, subject: string): Promise<boolean>;
+    hasSharedServiceGrant?(binding: McpBinding): Promise<boolean>;
+    pendingKey(workspaceId: number, name: string, subject?: string): string;
     retain(workspaceId: number): () => void;
     closeOwned(connections: readonly ServerConnection[]): Promise<void>;
     prepareAttachment(
@@ -106,6 +108,8 @@ export interface ContinuationHost {
         connection?: ServerConnection,
         oauthRedirectUrl?: string,
         signal?: AbortSignal,
+        stagedWorkspaceSecrets?: Readonly<Record<string, string>>,
+        oauthSubject?: string,
     ): Promise<Attachment>;
     refreshCatalog(workspaceId: number, name: string, attempt?: number): void;
 }
@@ -141,6 +145,7 @@ export const beginOAuth = async (
     host: ContinuationHost,
     identity: WorkspaceCapabilityIdentity,
     params: Readonly<Record<string, unknown>>,
+    subject?: string,
 ): Promise<McpOAuthBeginResult> => {
     assertActionKeys(params, ["alias", "redirectUrl"]);
     const alias = requiredString(params, "alias");
@@ -148,18 +153,44 @@ export const beginOAuth = async (
     assertOAuthRedirectUrl(redirectUrl);
     const current = host.attachments.get(identity.workspaceId)?.get(alias);
     if (current === undefined) throw actionError("server-not-connected", 409, `MCP server '${alias}' is not connected for this workspace.`, { retryable: false });
-    if (current.kind === "active") return { status: 200, alias };
+    if (subject === undefined) {
+        if (current.kind === "active") return { status: 200, alias };
+    } else {
+        if (current.kind === "active" && (await host.hasSharedServiceGrant?.(current)) === true) {
+            return { status: 200, alias };
+        }
+        const aliasChallenged = host.challenged.has(host.pendingKey(identity.workspaceId, alias));
+        if (!aliasChallenged && (await host.hasSubjectGrant?.(identity.workspaceId, current, subject)) === true) {
+            if (current.kind !== "active") {
+                host.dirty.set(host.pendingKey(identity.workspaceId, alias), Symbol());
+                host.refreshCatalog(identity.workspaceId, alias);
+            }
+            return { status: 200, alias };
+        }
+    }
     assertInteractiveOAuthDefinition(alias, current.definition, redirectUrl);
-    const key = host.pendingKey(identity.workspaceId, alias);
+    const baseKey = host.pendingKey(identity.workspaceId, alias);
+    const key = host.pendingKey(identity.workspaceId, alias, subject);
     if (host.pending.get(key)?.authorized === true) return { status: 202, alias };
     if (host.authorizing.has(key)) throw actionError("oauth-busy", 409, `MCP server '${alias}' is already starting authorization.`, { retryable: true });
     host.authorizing.add(key);
     try {
-        const connected = await host.prepareAttachment(identity.workspaceId, current, undefined, redirectUrl);
+        const connected = await host.prepareAttachment(
+            identity.workspaceId,
+            current,
+            undefined,
+            redirectUrl,
+            undefined,
+            undefined,
+            subject,
+        );
         if (connected.kind === "unavailable") throw new Error("OAuth preparation returned an unavailable attachment.");
         // {§oauth-continuation} An alias awaiting a sign-in for a refused request starts one on a connection its
         // server never challenges; one whose connection was challenged and is no longer is accepted as it is.
-        const prepared = connected.kind === "active" && host.challenged.has(key) ? await beginUnchallenged(host, connected) : connected;
+        const shouldForceBegin =
+            connected.kind === "active" &&
+            (host.challenged.has(baseKey) || (subject !== undefined && current.kind === "active"));
+        const prepared = shouldForceBegin ? await beginUnchallenged(host, connected) : connected;
         if (host.attachments.get(identity.workspaceId)?.get(alias) !== current) {
             await host.closeOwned([prepared.connection]);
             throw actionError("oauth-target-conflict", 409, `MCP server '${alias}' changed while its OAuth authorization was pending.`,
@@ -168,6 +199,7 @@ export const beginOAuth = async (
         const previous = host.pending.get(key);
         const pending: PendingAuthorization = {
             ...prepared,
+            ...(subject === undefined ? {} : { oauthGrantSubject: subject }),
             releaseWorkspace: host.retain(identity.workspaceId),
             ...(prepared.kind === "active" ? { prepared, authorized: true } : {}),
         };
@@ -180,7 +212,7 @@ export const beginOAuth = async (
             if (prepared.authorizationUrl === undefined) throw new Error("OAuth preparation with a callback omitted its authorization URL.");
             return { status: 202, alias, authorization: { url: prepared.authorizationUrl } };
         }
-        host.dirty.set(key, Symbol());
+        host.dirty.set(baseKey, Symbol());
         host.refreshCatalog(identity.workspaceId, alias);
         return { status: 202, alias };
     } finally { host.authorizing.delete(key); }
@@ -191,11 +223,13 @@ export const completeOAuth = async (
     host: ContinuationHost,
     identity: WorkspaceCapabilityIdentity,
     params: Readonly<Record<string, unknown>>,
+    subject?: string,
 ): Promise<McpOAuthCompletionResult> => {
     assertActionKeys(params, ["alias", "callbackUrl"]);
     const alias = requiredString(params, "alias");
     const callbackUrl = requiredString(params, "callbackUrl");
-    const key = host.pendingKey(identity.workspaceId, alias);
+    const baseKey = host.pendingKey(identity.workspaceId, alias);
+    const key = host.pendingKey(identity.workspaceId, alias, subject);
     const pending = host.pending.get(key);
     if (pending === undefined) {
         // {§oauth-continuation} — restart during pending authorization surfaces
@@ -273,17 +307,36 @@ export const completeOAuth = async (
             },
         );
         pending.authorized = true;
-        // {§oauth-continuation} The accepted sign-in is the alias's grant, replacing any before it.
+        // {§oauth-continuation} The accepted sign-in is the alias's grant (or this subject's grant), replacing any before it.
         const grant = pending.connection.oauthGrant;
         if (grant !== undefined) {
-            await host.recordGrant(identity.workspaceId, {
-                alias: pending.alias,
-                ...(pending.origin === undefined ? {} : { origin: pending.origin }),
-                definition: pending.definition,
-                grant,
-            });
+            await host.recordGrant(
+                identity.workspaceId,
+                {
+                    alias: pending.alias,
+                    ...(pending.origin === undefined ? {} : { origin: pending.origin }),
+                    definition: pending.definition,
+                    grant,
+                },
+                subject,
+            );
         }
-        host.dirty.set(key, Symbol());
+        if (subject !== undefined && key !== baseKey) {
+            const latest = host.attachments.get(identity.workspaceId)?.get(alias);
+            host.pending.delete(key);
+            if (latest !== undefined && latest.kind !== "active" && !host.pending.has(baseKey)) {
+                host.pending.set(baseKey, pending);
+                host.dirty.set(baseKey, Symbol());
+                host.refreshCatalog(identity.workspaceId, alias);
+            } else {
+                pending.releaseWorkspace();
+                if (pending.connection !== (latest === undefined ? undefined : attachmentConnection(latest))) {
+                    await host.closeOwned([pending.connection]);
+                }
+            }
+            return { status: 202, alias };
+        }
+        host.dirty.set(baseKey, Symbol());
         host.refreshCatalog(identity.workspaceId, alias);
         return { status: 202, alias };
     })();

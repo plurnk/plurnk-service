@@ -45,6 +45,7 @@ import type {
 import type {
     ApplicationDaemonPolicy,
     ApplicationOwnerIdentity,
+    ApplicationCallerPrincipal,
     ProposalResolution,
     ApplicationActionContext,
     ApplicationActionDescriptor,
@@ -92,12 +93,11 @@ export type HttpRouteHandler = (req: IncomingMessage, res: ServerResponse) => vo
 export type HttpUpgradeHandler = (req: IncomingMessage, socket: Duplex, head: Buffer) => void | Promise<void>;
 
 /**
- * {§http-host} The daemon's one HTTP listener, offered to exterior adapters. A daemon is one trust
- * domain on one address: core binds `PLURNK_HOST:PLURNK_PORT` before it admits durable state,
- * answers 503 until admission, then routes to the longest mounted prefix or answers 404.
- * Adapters mount at `start()`; none opens a socket of its own. This is the one place the
- * application port names a transport, by ruling (#641): the standards address by URL, never by
- * port, so every exterior interface shares the address.
+ * {§http-host} The daemon's one HTTP listener, offered to exterior adapters. Core binds
+ * `PLURNK_HOST:PLURNK_PORT` before admitting durable state, answers 503 until admission, then
+ * routes to the longest mounted prefix or answers 404. Adapters mount at `start()`; none opens a
+ * socket of its own. This is the one place the application port names a transport, by ruling (#641):
+ * the standards address by URL, never by port, so every exterior interface shares the address.
  */
 export interface HttpHost {
     registerHttpRoute(prefix: string, handler: HttpRouteHandler): void;
@@ -222,7 +222,14 @@ export interface ApplicationPort extends HttpHost {
         readonly wake?: boolean;
         readonly outputSchema?: JsonSchema;
         readonly traceContext?: TraceContextCarrier;
+        /** {§credential-authority} Transient in-memory verified caller identity for outbound delegation. */
+        readonly principal?: ApplicationCallerPrincipal;
     }): Promise<ApplicationLoopAdmission>;
+    /** {§credential-authority} Read the active in-memory causal human principal driving a session (or null when unattended/unauthenticated). */
+    readSessionPrincipal?(args: {
+        readonly workspaceId: number;
+        readonly sessionId: number;
+    }): Promise<ApplicationCallerPrincipal | null> | ApplicationCallerPrincipal | null;
     cancelDrain(sessionId: number, reason?: string): boolean;
     cancelSession(args: {
         readonly workspaceId: number;

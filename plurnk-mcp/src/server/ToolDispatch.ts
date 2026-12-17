@@ -1348,6 +1348,17 @@ export const prepareMcpSend = async (args: {
             isRecord(rawMeta) ? rawMeta : undefined,
             reqStore?.traceContext ?? fallbackClaims.traceContext,
         );
+        const rawVerifiedSubject = reqStore?.subject ?? fallbackClaims.subject ?? null;
+        const rawIdentityAssertion = reqStore?.identityAssertion ?? fallbackClaims.identityAssertion;
+        const rawExpiresAt = reqStore?.expiresAt ?? fallbackClaims.expiresAt;
+        const callerPrincipal =
+            rawVerifiedSubject !== null && rawVerifiedSubject.trim().length > 0
+                ? {
+                      subject: rawVerifiedSubject.trim(),
+                      ...(rawIdentityAssertion !== undefined ? { idToken: rawIdentityAssertion } : {}),
+                      ...(rawExpiresAt !== undefined ? { expiresAt: rawExpiresAt } : {}),
+                  }
+                : undefined;
         const createdAtMs = Date.now();
         const ack = await seam.runLoop({
             workspaceId,
@@ -1362,6 +1373,7 @@ export const prepareMcpSend = async (args: {
             wake: true,
             ...(outputSchema !== undefined ? { outputSchema } : {}),
             ...(traceContext !== undefined ? { traceContext } : {}),
+            ...(callerPrincipal !== undefined ? { principal: callerPrincipal } : {}),
         });
 
         if (!wantReply) {

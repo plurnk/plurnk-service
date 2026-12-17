@@ -107,7 +107,12 @@ import {
     driveServerTask,
     serverSupportsTasks,
 } from "./tasks.ts";
-import { WagAuthProvider, currentWagCallerSubject, runWithWagCaller } from "./wag.ts";
+import {
+    WagAuthProvider,
+    currentMcpCaller,
+    currentWagCallerSubject,
+    runWithWagCaller,
+} from "./wag.ts";
 
 // A request leg's params are proved by the protocol's schema and forwarded whole: the continuation state an
 // input-required round appends rides beside the fields the schema names ({§mcp-host-composition}).
@@ -166,6 +171,10 @@ export interface ServerConnectionOptions {
     readonly oauthRedirectUrl?: string;
     // {§oauth-continuation} The alias's accepted sign-in, which a connection without a client's callback carries.
     readonly oauthGrant?: OAuthGrant;
+    // {§oauth-continuation} Per-subject workspace OAuth isolation when daemon authentication is active.
+    readonly oauthGrantSubject?: string;
+    readonly subjectScopedOAuth?: boolean;
+    readonly resolveSubjectOAuthGrant?: (subject: string) => Promise<OAuthGrant | undefined>;
     // {§mcp-module} Exact admitted environment, separate from reference resolution.
     readonly environment?: NodeJS.ProcessEnv;
     // {§mcp-configuration} Isolated environment used for `${NAME}` expansion (defaults to `environ` when omitted).
@@ -819,6 +828,14 @@ export default class ServerConnection {
     readonly #diagnostics: PreparationDiagnostics;
     #client: Promise<OpenClient> | undefined;
     readonly #wagSubjectClients = new Map<string, Promise<OpenClient>>();
+    readonly #oauthSubjectClients = new Map<
+        string,
+        {
+            readonly grant: OAuthGrant;
+            readonly oauthProvider?: InteractiveOAuthProvider;
+            readonly client: Promise<OpenClient>;
+        }
+    >();
     #pendingAuthorization: {
         readonly transport: StreamableHTTPClientTransport;
         readonly provider: InteractiveOAuthProvider;
@@ -937,7 +954,96 @@ export default class ServerConnection {
         return pending;
     }
 
-    async #openForCaller(): Promise<OpenClient> {
+    #isSubjectScopedOAuth(): boolean {
+        return (
+            this.#options.subjectScopedOAuth === true &&
+            this.#resolved.type === "streamable-http" &&
+            this.#definition.type === "streamable-http" &&
+            (this.#definition.authorization === undefined || this.#definition.authorization.type === "oauth") &&
+            !Object.keys(this.#definition.headers ?? {}).some((name) => name.toLowerCase() === "authorization")
+        );
+    }
+
+    async #openForCaller(allowCatalogPrimary = false): Promise<{
+        readonly opened: OpenClient;
+        readonly secondarySubject?: string;
+    }> {
+        if (this.#isSubjectScopedOAuth()) {
+            const callerSubject = currentMcpCaller()?.principalSubject;
+            if (callerSubject === undefined) {
+                if (allowCatalogPrimary) {
+                    return { opened: await this.#open() };
+                }
+                throw new AuthorizationRequiredError();
+            }
+            if (callerSubject === this.#options.oauthGrantSubject) {
+                return { opened: await this.#open() };
+            }
+            const grant = await this.#options.resolveSubjectOAuthGrant?.(callerSubject);
+            if (grant === undefined || !grant.signedIn) {
+                throw new AuthorizationRequiredError();
+            }
+            const existing = this.#oauthSubjectClients.get(callerSubject);
+            if (existing !== undefined) {
+                if (existing.grant === grant) {
+                    return { opened: await existing.client, secondarySubject: callerSubject };
+                }
+                this.#oauthSubjectClients.delete(callerSubject);
+                void existing.client.then(
+                    async ({ client: connected, subscriptions }) => {
+                        await subscriptions.retire();
+                        await connected.close();
+                    },
+                    () => undefined,
+                );
+            }
+            const expansionEnv = this.#options.expansionEnv ?? this.#environ;
+            const subjectDef = resolveDefinition(this.#definition, expansionEnv, {
+                ...this.#options,
+                alias: this.#alias,
+                oauthRedirectUrl: undefined,
+                oauthGrant: grant,
+            });
+            const pending = (async () => {
+                if (this.#closed) throw new Error(`MCP server '${this.#alias}' connection is closed.`);
+                const transport = openTransport(subjectDef, this.#options.environment, {
+                    enforcePublicOnly: this.#options.publicOnly === true,
+                    enforceHttpsOnly: this.#options.httpsOnly === true,
+                    allowedHosts: this.#options.allowedHosts ?? null,
+                    maxBytes: maxResponseBytes(this.#environ),
+                    tracePropagation: this.#shouldPropagateTrace(),
+                    watchdog: this.#watchdog(),
+                });
+                return openClient(this.#alias, subjectDef, this.#environ, this.#options, transport);
+            })().catch((cause: unknown) => {
+                if (this.#oauthSubjectClients.get(callerSubject)?.client === pending) {
+                    this.#oauthSubjectClients.delete(callerSubject);
+                }
+                throw cause;
+            });
+            this.#oauthSubjectClients.set(callerSubject, {
+                grant,
+                ...(subjectDef.type === "streamable-http" && subjectDef.oauthProvider !== undefined
+                    ? { oauthProvider: subjectDef.oauthProvider }
+                    : {}),
+                client: pending,
+            });
+            while (this.#oauthSubjectClients.size > 32) {
+                const oldestKey = this.#oauthSubjectClients.keys().next().value;
+                if (oldestKey === undefined || oldestKey === callerSubject) break;
+                const evicted = this.#oauthSubjectClients.get(oldestKey);
+                this.#oauthSubjectClients.delete(oldestKey);
+                void evicted?.client.then(
+                    async ({ client: connected, subscriptions }) => {
+                        await subscriptions.retire();
+                        await connected.close();
+                    },
+                    () => undefined,
+                );
+            }
+            return { opened: await pending, secondarySubject: callerSubject };
+        }
+
         const primary = await this.#open();
         if (
             this.#resolved.type !== "streamable-http"
@@ -945,15 +1051,15 @@ export default class ServerConnection {
             || !(primary.transport instanceof StreamableHTTPClientTransport)
             || primary.transport.sessionId === undefined
         ) {
-            return primary;
+            return { opened: primary };
         }
         const callerSubject = currentWagCallerSubject();
         if (callerSubject === undefined || callerSubject === this.#resolved.wagProvider.defaultSubject) {
-            return primary;
+            return { opened: primary };
         }
         const existing = this.#wagSubjectClients.get(callerSubject);
         if (existing !== undefined) {
-            return existing;
+            return { opened: await existing };
         }
         const definition = this.#resolved;
         const pending = runWithWagCaller(callerSubject, async () => {
@@ -988,7 +1094,7 @@ export default class ServerConnection {
                 () => undefined,
             );
         }
-        return pending;
+        return { opened: await pending };
     }
 
     async connect(): Promise<Client> {
@@ -1055,19 +1161,41 @@ export default class ServerConnection {
     async #request<T>(
         run: (opened: OpenClient, signal: AbortSignal) => Promise<T>,
         owner?: AbortSignal,
+        requestOpts?: { readonly allowCatalogPrimary?: boolean },
     ): Promise<T> {
         const settled = Promise.withResolvers<void>();
         this.#requests.add(settled.promise);
         const signal = owner === undefined ? this.#abort.signal : AbortSignal.any([owner, this.#abort.signal]);
         try {
             signal.throwIfAborted();
-            const opened = await this.#openForCaller();
+            const { opened, secondarySubject } = await this.#openForCaller(requestOpts?.allowCatalogPrimary === true);
             signal.throwIfAborted();
             try {
                 return await run(opened, signal);
             } catch (cause) {
                 // A nested request already took its authorization and said so.
                 if (cause instanceof AuthorizationRequiredError) throw cause;
+                if (secondarySubject !== undefined) {
+                    const secondaryEntry = this.#oauthSubjectClients.get(secondarySubject);
+                    const secondaryAuth = secondaryEntry?.oauthProvider?.takeAuthorization();
+                    const secondaryRefused = secondaryAuth !== undefined || this.#refusedUnsigned(cause) !== null;
+                    if (secondaryRefused) {
+                        this.#oauthSubjectClients.delete(secondarySubject);
+                        if (secondaryEntry !== undefined) {
+                            secondaryEntry.grant.currentTokens = undefined;
+                            secondaryEntry.grant.notifyChange();
+                            void secondaryEntry.client.then(
+                                async ({ client: connected, subscriptions }) => {
+                                    await subscriptions.retire();
+                                    await connected.close();
+                                },
+                                () => undefined,
+                            );
+                        }
+                        throw new AuthorizationRequiredError(secondaryAuth?.url?.href, cause);
+                    }
+                    throw cause;
+                }
                 const authorization = this.#takeAuthorization(opened, cause) ?? this.#refusedUnsigned(cause);
                 if (authorization !== null) {
                     this.#options.onAuthorizationRequired?.();
@@ -1128,7 +1256,7 @@ export default class ServerConnection {
             } finally {
                 settled.abort();
             }
-        }, owner);
+        }, owner, { allowCatalogPrimary: true });
     }
 
     async tools(signal?: AbortSignal): Promise<Tool[]> {
@@ -1564,6 +1692,17 @@ export default class ServerConnection {
         this.#wagSubjectClients.clear();
         for (const subjectClient of wagClients) {
             closures.push(subjectClient.then(
+                async ({ client: connected, subscriptions }) => {
+                    await Promise.all([...this.#requests, subscriptions.retire()]);
+                    await connected.close();
+                },
+                () => undefined,
+            ));
+        }
+        const oauthClients = [...this.#oauthSubjectClients.values()];
+        this.#oauthSubjectClients.clear();
+        for (const entry of oauthClients) {
+            closures.push(entry.client.then(
                 async ({ client: connected, subscriptions }) => {
                     await Promise.all([...this.#requests, subscriptions.retire()]);
                     await connected.close();

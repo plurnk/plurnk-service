@@ -436,7 +436,8 @@ test("[{§auth-oauth}] {§auth-configuration} {§credential-authority} {§http-a
         if (!actual.ok) return;
         assert.equal(typeof actual.expiresAt, "number");
         assert.ok((actual.expiresAt ?? 0) > Date.now());
-        const { expiresAt: _expiresAt, ...rest } = actual;
+        assert.equal(typeof actual.identityAssertion, "string");
+        const { expiresAt: _expiresAt, identityAssertion: _identityAssertion, ...rest } = actual;
         assert.deepEqual(rest, { ok: true, ...expected });
     };
 

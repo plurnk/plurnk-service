@@ -26,7 +26,7 @@ import { HeaderDeclarationError } from "./protocolHeaders.ts";
 import ContentProjection from "./ContentProjection.ts";
 import type { ToolPolicy } from "./config.ts";
 import type { McpCallerContext } from "./openWork.ts";
-import { runWithWagCaller } from "./wag.ts";
+import { runWithMcpCaller } from "./wag.ts";
 import { toolRegistry as presentTools } from "./ToolPresentation.ts";
 import { instructionsLead, summaryLine } from "./Summary.ts";
 
@@ -464,7 +464,7 @@ export default class McpExecutor extends BaseExecutor {
             const callerContext = caller === undefined || this.#resolveCallerContext === undefined
                 ? {}
                 : await this.#resolveCallerContext(caller.workspaceId, caller.sessionId);
-            const result = await runWithWagCaller(callerContext.workloadSubject, () =>
+            const result = await runWithMcpCaller(callerContext, () =>
                 this.#connection.callTool(
                     target,
                     args,

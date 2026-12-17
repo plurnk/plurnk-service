@@ -59,6 +59,7 @@ export const attachmentConnection = (attachment: Attachment): ServerConnection |
 export interface PendingAuthorization extends McpBinding {
     readonly connection: ServerConnection;
     readonly releaseWorkspace: () => void;
+    readonly oauthGrantSubject?: string;
     prepared?: ActiveAttachment;
     authorized?: boolean;
     completion?: { readonly callbackUrl: string; readonly result: Promise<McpOAuthCompletionResult> };

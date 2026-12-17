@@ -55,6 +55,8 @@ export interface ConnectionAgentContext {
     readonly requestName?: (fallback?: string) => string | undefined;
     readonly requestScopes?: (fallback?: readonly string[]) => readonly string[] | undefined;
     readonly requestCanDelegateActor?: (fallback?: boolean) => boolean | undefined;
+    readonly requestIdentityAssertion?: (fallback?: string) => string | undefined;
+    readonly requestExpiresAt?: (fallback?: number) => number | undefined;
     readonly requestTraceContext?: (fallback?: TraceContextCarrier) => TraceContextCarrier | undefined;
     readonly requestPassive?: () => boolean | undefined;
     readonly withQuiescenceProbe?: <T>(run: () => Promise<T>) => Promise<T>;

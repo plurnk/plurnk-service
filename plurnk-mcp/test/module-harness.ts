@@ -85,7 +85,7 @@ interface Adapter {
 
 interface ActionRegistration {
     readonly name: string;
-    readonly handler: (params: Readonly<Record<string, unknown>>, context: { scope: "workspace"; workspaceId: number } | { scope: "daemon" }) => unknown;
+    readonly handler: (params: Readonly<Record<string, unknown>>, context: { scope: "workspace"; workspaceId: number; subject?: string } | { scope: "daemon"; subject?: string }) => unknown;
 }
 
 interface ModuleHarness {
@@ -121,7 +121,7 @@ interface ModuleHarness {
     readonly identity: (workspaceId: number) => { workspaceId: number };
     readonly lane: (workspaceId: number, enabled: Map<string, object>, options?: { failure?: "publish-unavailable" | "reject"; force?: string; signal?: AbortSignal; origins?: ReadonlyMap<string, "host" | "service" | "workspace">; admissions?: readonly { alias: string; definition: object; preparation?: unknown }[] }) => Promise<Prepared>;
     readonly teardown: (workspaceId: number) => Promise<void>;
-    readonly action: (workspaceId: number, name: string, params: Readonly<Record<string, unknown>>) => Promise<unknown>;
+    readonly action: (workspaceId: number, name: string, params: Readonly<Record<string, unknown>>, extra?: { readonly subject?: string }) => Promise<unknown>;
     readonly serviceAction: (name: string, params: Readonly<Record<string, unknown>>) => Promise<unknown>;
     readonly inService: (workspaceId: number) => string[];
     readonly unavailable: (workspaceId: number) => Array<{ name: string; detail: string | undefined }>;
@@ -133,7 +133,7 @@ interface ModuleHarness {
 export const harness = (
     env: Record<string, string> = {},
     beforeRefresh: () => Promise<void> = async () => {},
-    harnessOptions: { stateRoot?: string } = {},
+    harnessOptions: { stateRoot?: string; credentialsActive?: boolean } = {},
 ): ModuleHarness => {
     const environment: Record<string, string> = { ...floor, ...env };
     const module = Module.init({ env: environment });
@@ -179,7 +179,22 @@ export const harness = (
         snapshots.set(workspaceId, { enabled, ...(origins === undefined ? {} : { origins }), prepared });
         return prepared;
     };
+    const activeFace = harnessOptions.credentialsActive === true
+        ? {
+              issuer: () => "http://127.0.0.1:0",
+              verify: async () => null,
+          }
+        : null;
     const seam = {
+        ...(harnessOptions.credentialsActive === true
+            ? {
+                  credentials: {
+                      verify: async () => null,
+                      publish: () => {},
+                      face: () => activeFace,
+                  },
+              }
+            : {}),
         servicePaths: () => ({
             home: stateRoot,
             workspaceName: "service",
@@ -300,10 +315,14 @@ export const harness = (
             if (prepared !== undefined && prepared !== null) await adapter!.teardown(prepared.snapshot, identity(workspaceId));
             snapshots.delete(workspaceId);
         },
-        action: async (workspaceId: number, name: string, params: Readonly<Record<string, unknown>>): Promise<unknown> => {
+        action: async (workspaceId: number, name: string, params: Readonly<Record<string, unknown>>, extra?: { readonly subject?: string }): Promise<unknown> => {
             const registration = actions.get(name);
             if (registration === undefined) throw new Error(`missing action ${name}`);
-            return registration.handler(params, { scope: "workspace", ...identity(workspaceId) });
+            return registration.handler(params, {
+                scope: "workspace",
+                ...identity(workspaceId),
+                ...(extra?.subject !== undefined ? { subject: extra.subject } : {}),
+            });
         },
         serviceAction: async (name: string, params: Readonly<Record<string, unknown>>): Promise<unknown> => {
             const registration = actions.get(name);

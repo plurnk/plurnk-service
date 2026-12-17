@@ -208,7 +208,14 @@ export const handlePlurnkAction = async (
                 }).problem,
             });
         }
-        const actionResult = await seam.invokeModuleAction(kind, actionParams, { scope: "daemon" });
+        const actionSubject =
+            typeof verifiedSubject === "string" && verifiedSubject.trim().length > 0
+                ? verifiedSubject.trim()
+                : undefined;
+        const actionResult = await seam.invokeModuleAction(kind, actionParams, {
+            scope: "daemon",
+            ...(actionSubject !== undefined ? { subject: actionSubject } : {}),
+        });
         if (peer !== undefined && peer.client !== null) {
             const elicitationSessionId = sessionHint ?? [...peer.sessions.values()][0]?.acpSessionId;
             if (
@@ -255,7 +262,23 @@ export const handlePlurnkAction = async (
     }
 
     const target = await resolveActionTarget(seam, rawParams, params, false);
-    if (!isWorkspaceFullAuthority(evaluatedCaps.capabilities, target.workspaceId)) {
+    const actionSubject =
+        typeof verifiedSubject === "string" && verifiedSubject.trim().length > 0
+            ? verifiedSubject.trim()
+            : undefined;
+    const isPersonalOAuthAction =
+        (kind === "workspace.mcp.oauth.begin" || kind === "workspace.mcp.oauth.complete") &&
+        seam.credentials.face() !== null &&
+        actionSubject !== undefined;
+    const hasPersonalOAuthAccess =
+        isPersonalOAuthAction &&
+        (evaluatedCaps.capabilities.sessionAll ||
+            evaluatedCaps.capabilities.sessionWorkspaces.has(target.workspaceId)) &&
+        (evaluatedCaps.capabilities.mcpAll ||
+            (typeof actionParams.alias === "string" &&
+                (evaluatedCaps.capabilities.mcpServers.has(actionParams.alias) ||
+                    evaluatedCaps.capabilities.mcpToolsByServer.has(actionParams.alias))));
+    if (!isWorkspaceFullAuthority(evaluatedCaps.capabilities, target.workspaceId) && !hasPersonalOAuthAccess) {
         throw toRequestError({
             problem: createInsufficientScopeRefusal({
                 domain: "acp",
@@ -304,10 +327,12 @@ export const handlePlurnkAction = async (
                   scope: "session",
                   workspaceId: target.workspaceId,
                   sessionId: target.sessionId,
+                  ...(actionSubject !== undefined ? { subject: actionSubject } : {}),
               })
             : await seam.invokeModuleAction(kind, actionParams, {
                   scope: "workspace",
                   workspaceId: target.workspaceId,
+                  ...(actionSubject !== undefined ? { subject: actionSubject } : {}),
               });
     if (peer !== undefined && peer.client !== null) {
         if (

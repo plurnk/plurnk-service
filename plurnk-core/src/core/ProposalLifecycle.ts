@@ -301,6 +301,7 @@ export default class ProposalLifecycle {
                 logEntryId,
                 decision: settledDecision,
                 outcome: settledOutcome,
+                ...(decision.resolvedBy === undefined ? {} : { resolvedBy: decision.resolvedBy }),
             };
             for (const listener of this.#settledListeners) {
                 try { listener(settledEvent); }
@@ -1206,6 +1207,7 @@ export default class ProposalLifecycle {
                 ...(resolution.body !== undefined ? { body: resolution.body } : {}),
                 ...projected,
                 ...(outcome !== null ? { outcome } : {}),
+                ...(resolution.resolvedBy !== undefined ? { resolvedBy: resolution.resolvedBy } : {}),
             });
         } else {
             const code = decision === "reject" ? "rejected" : "cancelled";
@@ -1216,6 +1218,7 @@ export default class ProposalLifecycle {
                 : `The proposal was ${action}: ${settled}.`;
             result = Results.failure("proposal", code, status, detail, {
                 ...(outcome !== null ? { outcome } : {}),
+                ...(resolution.resolvedBy !== undefined ? { resolvedBy: resolution.resolvedBy } : {}),
             }, {
                 stage: "proposal-settlement",
                 retryable: false,
