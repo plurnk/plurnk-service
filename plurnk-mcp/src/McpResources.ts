@@ -24,6 +24,7 @@ import type ServerConnection from "./client.ts";
 import { AuthorizationRequiredError, awaitsSignIn, type ServerCatalog } from "./client.ts";
 import { isDeterministicMcpFailure } from "./attachment.ts";
 import type { McpCallerContext } from "./openWork.ts";
+import { eventsCapabilityOf } from "./events.ts";
 import ResourceContent from "./ResourceContent.ts";
 import ContentProjection from "./ContentProjection.ts";
 import { resourcePath } from "./resource-uri.ts";
@@ -36,12 +37,15 @@ const PROMPTS = "/prompts";
 const PROMPT_PREFIX = `${PROMPTS}/`;
 const SKILLS = "/skills";
 const SKILL_PREFIX = `${SKILLS}/`;
+const EVENTS = "/events";
+const EVENT_PREFIX = `${EVENTS}/`;
 const MESSAGES = "/messages";
 const MESSAGE_PREFIX = `${MESSAGES}/`;
 const RESOURCE_KIND = "mcp-resource";
 const CATALOG_KIND = "mcp-resource-catalog";
 const PROMPT_KIND = "mcp-prompt";
 const SKILL_KIND = "mcp-skill";
+const EVENT_KIND = "mcp-event-stream";
 
 const diagnostic = (error: unknown): string => ErrorDetail.preview(error);
 
@@ -71,6 +75,9 @@ const promptPath = (name: string): string =>
 
 const skillPath = (name: string): string =>
     `${SKILL_PREFIX}${encodeURIComponent(name)}`;
+
+const eventPath = (name: string): string =>
+    `${EVENT_PREFIX}${encodeURIComponent(name)}`;
 
 // Project an MCP RFC 6570 URI template onto its single-segment `<server>:///resources/<encoded-uri>`
 // address template, converting reserved `{+var}` expansions to percent-encoded `{var}` expansions.
@@ -220,6 +227,12 @@ interface PassiveResourceWatcher {
     readonly workloadSubject: string | undefined;
 }
 
+interface ActiveEventWatcher {
+    readonly key: string;
+    readonly abort: AbortController;
+    readonly subscription?: StreamSubscription;
+}
+
 export default class McpResources {
     readonly #server: string;
     readonly #connection: ServerConnection;
@@ -229,6 +242,7 @@ export default class McpResources {
     readonly #passiveStreams: PassiveStreamSink | undefined;
     readonly #resourceStreams = new Map<string, ResourceStreamWatcher>();
     readonly #passiveWatchers = new Map<string, PassiveResourceWatcher>();
+    readonly #eventWatchers = new Map<string, ActiveEventWatcher>();
 
     constructor(
         server: string,
@@ -254,6 +268,11 @@ export default class McpResources {
             for (const [uri, watcher] of previous.#passiveWatchers) {
                 this.#passiveWatchers.set(uri, watcher);
             }
+            for (const [key, watcher] of previous.#eventWatchers) {
+                if (!watcher.abort.signal.aborted) {
+                    this.#eventWatchers.set(key, watcher);
+                }
+            }
         }
     }
 
@@ -273,6 +292,8 @@ export default class McpResources {
             || pathname.startsWith(PROMPT_PREFIX)
             || pathname === SKILLS
             || pathname.startsWith(SKILL_PREFIX)
+            || pathname === EVENTS
+            || pathname.startsWith(EVENT_PREFIX)
             || pathname === MESSAGES
             || pathname.startsWith(MESSAGE_PREFIX);
     }
@@ -371,6 +392,10 @@ export default class McpResources {
     }
 
     async closePassiveStreams(): Promise<void> {
+        for (const watcher of [...this.#eventWatchers.values()]) {
+            watcher.abort.abort(new Error("MCP connection closed."));
+        }
+        this.#eventWatchers.clear();
         const watchers = [...this.#passiveWatchers.values()];
         this.#passiveWatchers.clear();
         if (this.#passiveStreams === undefined || watchers.length === 0) return;
@@ -411,8 +436,15 @@ export default class McpResources {
                 address: await ctx.entries.address(`${detailPath}/SKILL.md`),
             };
         }));
+        const catalogEvents = this.#catalog.events ?? [];
+        const events = await Promise.all(catalogEvents.map(async (ev) => ({
+            ...ev,
+            address: await ctx.entries.address(eventPath(ev.name)),
+        })));
         const includeSkillsInRoot =
             skills.length > 0 || skillsCapabilityOf(this.#catalog.capabilities) !== undefined;
+        const includeEventsInRoot =
+            events.length > 0 || eventsCapabilityOf(this.#catalog.capabilities) !== undefined;
         requireEntrySuccess(await ctx.entries.write(
             ROOT,
             catalogEntry(JSON.stringify({
@@ -420,6 +452,7 @@ export default class McpResources {
                 resourceTemplates,
                 prompts,
                 ...(includeSkillsInRoot ? { skills } : {}),
+                ...(includeEventsInRoot ? { events } : {}),
             }, null, 2), "mcp-resource-index"),
         ));
         requireEntrySuccess(await ctx.entries.write(
@@ -437,6 +470,12 @@ export default class McpResources {
             SKILLS,
             catalogEntry(JSON.stringify({ skills }, null, 2), "mcp-skill-index"),
         ));
+        if (includeEventsInRoot) {
+            requireEntrySuccess(await ctx.entries.write(
+                EVENTS,
+                catalogEntry(JSON.stringify({ events }, null, 2), "mcp-event-index"),
+            ));
+        }
         await Promise.all(this.#catalog.resources.map(async (resource) => {
             const pathname = resourcePath(resource.uri);
             const existing = await ctx.entries.read(pathname);
@@ -771,6 +810,134 @@ export default class McpResources {
         }
     }
 
+    async #materializeEventStream(
+        request: RepresentationPreparationRequest,
+        ctx: SchemeCtx,
+    ): Promise<void> {
+        const encoded = request.pathname.slice(EVENT_PREFIX.length);
+        if (encoded.length === 0 || encoded.includes("/")) {
+            throw new ResourceAddressError(`Invalid MCP event address '${request.pathname}'.`);
+        }
+        let eventName: string;
+        try {
+            eventName = decodeURIComponent(encoded);
+        } catch (cause) {
+            throw new ResourceAddressError(`Invalid encoded MCP event address '${request.pathname}'.`, { cause });
+        }
+        const descriptor = (this.#catalog.events ?? []).find((ev) => ev.name === eventName);
+        if (descriptor === undefined) {
+            throw new EntryOperationFailure(
+                Results.failure(
+                    "scheme:mcp",
+                    "event-not-found",
+                    404,
+                    `MCP server '${this.#server}' does not advertise event '${eventName}'.`,
+                    {},
+                    { server: this.#server, event: eventName, retryable: false },
+                ),
+            );
+        }
+        const eventArgs: Record<string, unknown> = {};
+        const query = request.target.kind === "url" ? request.target.query : null;
+        if (query !== null && query.length > 0) {
+            const params = new URLSearchParams(query);
+            for (const [k, v] of params.entries()) {
+                eventArgs[k] = v;
+            }
+        }
+        const root = request.pathname;
+        const watcherKey = `${root}${query ? `?${query}` : ""}`;
+        const existing = await ctx.entries.read(root);
+        if (existing.status === 404) {
+            requireEntrySuccess(await ctx.entries.write(root, {
+                channels: {
+                    body: {
+                        content: "",
+                        mimetype: "application/x-ndjson",
+                        state: "passive",
+                    },
+                },
+                attributes: { kind: EVENT_KIND, event: eventName },
+            }));
+        }
+        if (!this.#openStreams || this.#eventWatchers.has(watcherKey)) {
+            return;
+        }
+        const callerContext = this.#resolveCallerContext === undefined
+            ? {}
+            : await this.#resolveCallerContext(ctx.workspaceId, ctx.sessionId);
+        const target = await ctx.entries.address(root);
+        const abort = new AbortController();
+        let subscription: StreamSubscription | undefined;
+        let closed = false;
+        if (ctx.loopId > 0 && "subscriptions" in ctx && ctx.subscriptions !== undefined) {
+            subscription = await ctx.subscriptions.open(root, {
+                cancel: async () => {
+                    this.#eventWatchers.delete(watcherKey);
+                    abort.abort(new Error("MCP event stream cancelled."));
+                    if (closed || subscription === undefined) return;
+                    closed = true;
+                    await subscription.close(
+                        Results.failure(
+                            "lifecycle:cancel",
+                            "stream-cancelled",
+                            499,
+                            "The MCP event subscription was cancelled.",
+                            {},
+                            { server: this.#server, stage: "mcp-event", retryable: false },
+                        ),
+                        "event subscription cancelled",
+                    );
+                },
+            });
+        }
+        this.#eventWatchers.set(watcherKey, { key: watcherKey, abort, subscription });
+        void runWithWagCaller(callerContext.workloadSubject, () =>
+            this.#connection.driveEvent({
+                descriptor,
+                ...(Object.keys(eventArgs).length > 0 ? { arguments: eventArgs } : {}),
+                signal: abort.signal,
+                onEvent: async (occurrence) => {
+                    const line = `${JSON.stringify(occurrence)}\n`;
+                    if (this.#passiveStreams !== undefined) {
+                        await this.#passiveStreams.append({
+                            workspaceId: ctx.workspaceId,
+                            target,
+                            content: line,
+                            mimetype: "application/x-ndjson",
+                            mode: "append",
+                        });
+                    } else {
+                        const prev = await ctx.entries.read(root);
+                        const prevContent = prev.status === 200 ? (prev.entry?.channels.body?.content ?? "") : "";
+                        await ctx.entries.write(root, {
+                            channels: {
+                                body: {
+                                    content: `${prevContent}${line}`,
+                                    mimetype: "application/x-ndjson",
+                                    state: "passive",
+                                },
+                            },
+                            attributes: { kind: EVENT_KIND, event: eventName },
+                        });
+                    }
+                    if (!closed && subscription !== undefined && !subscription.aborted) {
+                        closed = true;
+                        await subscription.close({ status: 200 }, "event received");
+                    }
+                },
+                onTerminated: () => {
+                    this.#eventWatchers.delete(watcherKey);
+                    if (this.#passiveStreams !== undefined) {
+                        void this.#passiveStreams.close({ workspaceId: ctx.workspaceId, target }).catch(() => undefined);
+                    }
+                },
+            }),
+        ).catch(() => {
+            this.#eventWatchers.delete(watcherKey);
+        });
+    }
+
     async prepareRepresentation(
         request: RepresentationPreparationRequest,
         ctx: SchemeCtx,
@@ -788,6 +955,8 @@ export default class McpResources {
                 await this.#materializePrompt(request, ctx);
             } else if (pathname.startsWith(SKILL_PREFIX) && !/[*?[\]{}]/.test(pathname)) {
                 await this.#materializeSkill(pathname, ctx);
+            } else if (pathname.startsWith(EVENT_PREFIX) && !/[*?[\]{}]/.test(pathname)) {
+                await this.#materializeEventStream(request, ctx);
             } else {
                 await this.#materializeCatalog(ctx);
             }

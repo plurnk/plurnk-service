@@ -5,8 +5,10 @@ import {
     type SubscriptionFilter,
 } from "@modelcontextprotocol/client";
 import { addAbortListener } from "node:events";
+import { isRecord } from "@plurnk/plurnk-contracts";
 import { isDeterministicMcpFailure } from "./attachment.ts";
 import { retryDelayMs, type RetryPacing } from "./config.ts";
+import { MCP_EVENTS_EXTENSION_ID } from "./protocol.ts";
 
 
 export interface SubscriptionOptions {
@@ -19,6 +21,7 @@ export interface SubscriptionOptions {
 
 type CurrentSubscriptionFilter = SubscriptionFilter & {
     readonly taskIds?: string[];
+    readonly eventsListChanged?: boolean;
 };
 
 const asError = (cause: unknown): Error => cause instanceof Error
@@ -32,6 +35,10 @@ const filterFor = (
     tasksEnabled: boolean,
 ): CurrentSubscriptionFilter => {
     const capabilities = client.getDiscoverResult()?.capabilities;
+    const eventsExt = isRecord(capabilities?.extensions)
+        ? capabilities.extensions[MCP_EVENTS_EXTENSION_ID]
+        : undefined;
+    const eventsListChanged = isRecord(eventsExt) && eventsExt.listChanged === true;
     return {
         ...(capabilities?.tools?.listChanged === true
             ? { toolsListChanged: true }
@@ -42,6 +49,7 @@ const filterFor = (
         ...(capabilities?.resources?.listChanged === true
             ? { resourcesListChanged: true }
             : {}),
+        ...(eventsListChanged ? { eventsListChanged: true } : {}),
         ...(capabilities?.resources?.subscribe === true && resources.size > 0
             ? { resourceSubscriptions: [...resources.keys()].toSorted() }
             : {}),

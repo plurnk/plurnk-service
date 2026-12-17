@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import ServerConnection from "./client.ts";
 import packageJson from "../package.json" with { type: "json" };
 import {
+    MCP_EVENTS_EXTENSION_ID,
     MCP_PROTOCOL_VERSION,
     MCP_SKILLS_EXTENSION_ID,
     MCP_TASKS_EXTENSION_ID,
@@ -132,6 +133,7 @@ test("{§mcp-authority} protocol authority pins the MCP revision, SDK version, a
         extensions: {
             [MCP_TASKS_EXTENSION_ID]: {},
             [MCP_SKILLS_EXTENSION_ID]: {},
+            [MCP_EVENTS_EXTENSION_ID]: {},
         },
     });
 });

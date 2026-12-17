@@ -12,7 +12,17 @@ import type {
 import { Problems, admitBrowserOrigin, isRecord } from "@plurnk/plurnk-contracts";
 import { InFlightTracker, writeHttpProblem, type ApplicationPort } from "@plurnk/plurnk-contracts/port";
 import type { DaemonModule, ModuleQuiescence } from "@plurnk/plurnk-modules";
-import { allowOrigin as readAllowOrigin, retryPacing } from "./config.ts";
+import {
+    allowOrigin as readAllowOrigin,
+    eventsBufferSize,
+    eventsHeartbeatMs,
+    eventsMaxSubscriptions,
+    eventsWebhookTtlMs,
+    retryPacing,
+} from "./config.ts";
+import { MCP_ERROR_HEADER_MISMATCH } from "./protocol.ts";
+import { validateMcpRoutingHeaders } from "./protocolHeaders.ts";
+import type { EventsCoordinator, WebhookFetchFn } from "./server/EventsSurface.ts";
 import {
     MCP_SERVER_SUBSCRIBED_EVENTS,
     RouteScopedEventBus,
@@ -49,12 +59,24 @@ interface LoadedServerRuntime {
     readonly mcpHandler: McpHttpHandler;
     readonly catalogTools: CatalogToolCache;
     readonly catalogSkills: CatalogSkillCache;
+    readonly events: EventsCoordinator;
 }
 
 export interface McpServerModuleOptions {
     readonly allowOrigin?: string;
     readonly env?: NodeJS.ProcessEnv;
+    readonly webhookFetch?: WebhookFetchFn;
+    readonly webhookMinTtlMs?: number;
+    readonly webhookRotationGraceMs?: number;
+    readonly webhookRetryBaseMs?: number;
 }
+
+const EVENT_ROUTED_METHODS: ReadonlySet<string> = new Set([
+    "events/poll",
+    "events/stream",
+    "events/subscribe",
+    "events/unsubscribe",
+]);
 
 const routeTargetsMatch = (a: McpRouteTarget, b: McpRouteTarget): boolean => {
     const sameWorkspace =
@@ -77,6 +99,10 @@ export default class McpServerModule implements DaemonModule<never> {
     readonly mounts: readonly string[] = Object.freeze(["/mcp"]);
     readonly #allowOrigin: string;
     readonly #env: NodeJS.ProcessEnv | undefined;
+    readonly #webhookFetch: WebhookFetchFn | undefined;
+    readonly #webhookMinTtlMs: number | undefined;
+    readonly #webhookRotationGraceMs: number | undefined;
+    readonly #webhookRetryBaseMs: number | undefined;
     #seam!: ApplicationPort;
     #runtime: LoadedServerRuntime | null = null;
     #runtimePromise: Promise<LoadedServerRuntime> | null = null;
@@ -93,6 +119,10 @@ export default class McpServerModule implements DaemonModule<never> {
 
     private constructor(opts: McpServerModuleOptions) {
         this.#env = opts.env;
+        this.#webhookFetch = opts.webhookFetch;
+        this.#webhookMinTtlMs = opts.webhookMinTtlMs;
+        this.#webhookRotationGraceMs = opts.webhookRotationGraceMs;
+        this.#webhookRetryBaseMs = opts.webhookRetryBaseMs;
         this.#allowOrigin =
             opts.allowOrigin === undefined ? readAllowOrigin(opts.env ?? process.env) : opts.allowOrigin;
     }
@@ -112,12 +142,23 @@ export default class McpServerModule implements DaemonModule<never> {
         if (this.#runtimePromise === null) {
             const pending = import("./server/ServerRuntime.ts")
                 .then((mod): LoadedServerRuntime => {
+                    const env = this.#env ?? process.env;
                     const catalogTools = new mod.CatalogToolCache();
                     const catalogSkills = new mod.CatalogSkillCache();
+                    const events = new mod.EventsCoordinator({
+                        bufferSize: eventsBufferSize(env),
+                        heartbeatMs: eventsHeartbeatMs(env),
+                        maxSubscriptions: eventsMaxSubscriptions(env),
+                        webhookTtlMs: eventsWebhookTtlMs(env),
+                        ...(this.#webhookFetch !== undefined ? { webhookFetch: this.#webhookFetch } : {}),
+                        ...(this.#webhookMinTtlMs !== undefined ? { webhookMinTtlMs: this.#webhookMinTtlMs } : {}),
+                        ...(this.#webhookRotationGraceMs !== undefined ? { webhookRotationGraceMs: this.#webhookRotationGraceMs } : {}),
+                        ...(this.#webhookRetryBaseMs !== undefined ? { webhookRetryBaseMs: this.#webhookRetryBaseMs } : {}),
+                    });
                     const mcpHandler = mod.createMcpHandler((ctx) => this.#buildServer(ctx.era), {
                         bus: this.#eventBus,
                     });
-                    const loaded: LoadedServerRuntime = { module: mod, mcpHandler, catalogTools, catalogSkills };
+                    const loaded: LoadedServerRuntime = { module: mod, mcpHandler, catalogTools, catalogSkills, events };
                     this.#runtime = loaded;
                     return loaded;
                 })
@@ -178,6 +219,7 @@ export default class McpServerModule implements DaemonModule<never> {
         this.#runtimePromise = null;
         runtime?.catalogTools.clear();
         runtime?.catalogSkills.clear();
+        runtime?.events.close();
         const closingSessions = [...this.#legacySessions.values()];
         this.#legacySessions.clear();
         await Promise.allSettled(closingSessions.map((session) => session.close()));
@@ -253,10 +295,50 @@ export default class McpServerModule implements DaemonModule<never> {
                 const mutatedUris = workspaceMutationUrisOf(entry);
                 if (mutatedUris.length > 0) {
                     const mutationScope: PublishScope = { workspaceId: resolvedWorkspaceId };
+                    const op = typeof entry.op === "string" ? entry.op.toLowerCase() : "edit";
+                    const coordinate =
+                        typeof entry.loopSeq === "number" && typeof entry.turnSeq === "number" && typeof entry.sequence === "number"
+                            ? `${entry.loopSeq}/${entry.turnSeq}/${entry.sequence}`
+                            : undefined;
                     for (const uri of mutatedUris) {
                         this.#eventBus.publishScoped({ kind: "resource_updated", uri }, mutationScope);
+                        runtime.events.recordEvent({
+                            workspaceId: resolvedWorkspaceId,
+                            sessionId,
+                            name: "workspace.file.changed",
+                            data: {
+                                uri,
+                                op,
+                                ...(coordinate !== undefined ? { coordinate } : {}),
+                            },
+                        });
                     }
                     this.#eventBus.publishScoped({ kind: "resources_list_changed" }, mutationScope);
+                }
+                const entryOp = typeof entry.op === "string" ? entry.op.toLowerCase() : null;
+                if (sessionId !== null && (entryOp === "send" || entryOp === "done" || entryOp === "fail")) {
+                    const sessionName = typeof entry.sessionName === "string"
+                        ? entry.sessionName
+                        : typeof params.sessionName === "string"
+                          ? params.sessionName
+                          : String(sessionId);
+                    const direction = entry.origin === "model" ? "outbound" : "inbound";
+                    const coordinate =
+                        typeof entry.loopSeq === "number" && typeof entry.turnSeq === "number" && typeof entry.sequence === "number"
+                            ? `${entry.loopSeq}/${entry.turnSeq}/${entry.sequence}`
+                            : undefined;
+                    runtime.events.recordEvent({
+                        workspaceId: resolvedWorkspaceId,
+                        sessionId,
+                        sessionName,
+                        name: "session.message.created",
+                        data: {
+                            session: sessionName,
+                            direction,
+                            ...(typeof entry.source === "string" ? { actor: entry.source } : {}),
+                            ...(coordinate !== undefined ? { coordinate } : {}),
+                        },
+                    });
                 }
                 return;
             }
@@ -282,6 +364,49 @@ export default class McpServerModule implements DaemonModule<never> {
                           : null;
                 this.#delegations.notifyActivity(resolvedWorkspaceId, sessionId);
                 if (this.#runtime !== null && sessionId !== null) {
+                    const sessionName = typeof params.sessionName === "string"
+                        ? params.sessionName
+                        : typeof params.session === "string"
+                          ? params.session
+                          : String(sessionId);
+                    if (method === "loop/started" || method === "loop/parked" || method === "loop/terminated") {
+                        const status =
+                            method === "loop/started"
+                                ? "running"
+                                : method === "loop/parked"
+                                  ? "parked"
+                                  : "idle";
+                        this.#runtime.events.recordEvent({
+                            workspaceId: resolvedWorkspaceId,
+                            sessionId,
+                            sessionName,
+                            name: "session.status.changed",
+                            data: {
+                                session: sessionName,
+                                status,
+                                ...(typeof params.loopId === "number" ? { loopId: params.loopId } : {}),
+                                ...(typeof params.reason === "string" ? { reason: params.reason } : {}),
+                            },
+                        });
+                    } else if (method === "loop/proposal" || method === "loop/interaction") {
+                        const kind = method === "loop/proposal" ? "proposal" : "interaction";
+                        const gateId =
+                            kind === "proposal"
+                                ? (typeof params.logEntryId === "number" ? params.logEntryId : 0)
+                                : (typeof params.interactionId === "number" ? params.interactionId : 0);
+                        this.#runtime.events.recordEvent({
+                            workspaceId: resolvedWorkspaceId,
+                            sessionId,
+                            sessionName,
+                            name: "session.gate.opened",
+                            data: {
+                                session: sessionName,
+                                kind,
+                                gateId,
+                                ...(typeof params.message === "string" ? { summary: params.message } : {}),
+                            },
+                        });
+                    }
                     this.#eventBus.publishScoped(
                         { kind: "resource_updated", uri: "plurnk:///status.json" },
                         { workspaceId: resolvedWorkspaceId, sessionId, pinnedOnly: true },
@@ -298,6 +423,7 @@ export default class McpServerModule implements DaemonModule<never> {
             case "workspace/deleted": {
                 this.#delegations.notifyActivity(resolvedWorkspaceId, null);
                 this.#runtime?.catalogSkills.invalidate(resolvedWorkspaceId);
+                this.#runtime?.events.workspaceDeleted(resolvedWorkspaceId);
                 return;
             }
             case "session/created":
@@ -480,6 +606,38 @@ export default class McpServerModule implements DaemonModule<never> {
                     hasParsedBody ? parsedBody : undefined,
                 );
                 if (!legacy) {
+                    if (
+                        hasParsedBody &&
+                        isRecord(parsedBody) &&
+                        typeof parsedBody.method === "string" &&
+                        EVENT_ROUTED_METHODS.has(parsedBody.method) &&
+                        isRecord(parsedBody.params) &&
+                        typeof parsedBody.params.name === "string"
+                    ) {
+                        const eventName = parsedBody.params.name;
+                        const descriptor = runtime.module.serverEventDescriptor(eventName);
+                        const headerErr = validateMcpRoutingHeaders({
+                            headers: req.headers,
+                            expectedName: eventName,
+                            ...(descriptor !== undefined ? { descriptor } : {}),
+                            ...(isRecord(parsedBody.params.arguments)
+                                ? { paramsArguments: parsedBody.params.arguments }
+                                : {}),
+                        });
+                        if (headerErr !== null) {
+                            return Response.json(
+                                {
+                                    jsonrpc: "2.0",
+                                    id: parsedBody.id ?? null,
+                                    error: {
+                                        code: MCP_ERROR_HEADER_MISMATCH,
+                                        message: headerErr,
+                                    },
+                                },
+                                { status: 400 },
+                            );
+                        }
+                    }
                     return runtime.mcpHandler.fetch(webRequest);
                 }
                 if (mcpSessionId !== null) {
@@ -705,13 +863,21 @@ export default class McpServerModule implements DaemonModule<never> {
             pollIntervalMs: this.#pollIntervalMs(),
             onTargetMaterialized,
         });
+        const eventsExtension = runtime.module.createEventsExtension({
+            seam: this.#seam,
+            events: runtime.events,
+            requestContext: this.#requestContext,
+            getTarget,
+            fallbackClaims,
+            pollIntervalMs: this.#pollIntervalMs(),
+        });
         const server = new runtime.module.McpServer(identity.serverInfo, {
             ...(identity.instructions !== undefined ? { instructions: identity.instructions } : {}),
             capabilities: {
                 tools: { listChanged: true },
                 resources: { subscribe: true, listChanged: true },
             },
-            extensions: [tasksExtension],
+            extensions: [tasksExtension, eventsExtension],
         });
         await this.#syncTools(
             runtime,
