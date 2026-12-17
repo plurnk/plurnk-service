@@ -186,7 +186,7 @@ flowchart LR
 | `Validator.validateOutputSchemaDefinition` / `Validator.validateOutputSchemaInstance` / `Validator.formatSchemaIssues` | Validates JSON Schema 2020-12 objects (`outputSchema` on Open Messages and `ApplicationPersonaProjection` personas, and `schema` on `bare`) at admission—rejecting non-objects, non-JSON values, invalid `type`/`required`/`enum`/`pattern`/`bound` keywords, and broken local `$ref` pointers—and evaluates candidate output instances non-short-circuiting (`shortCircuit: false`) so every leaf `{ path, keyword, message }` violation surfaces in one diagnostic pass. |
 | `Notice` | Transient, non-terminal observation (`level`, `source`, `kind`, `message`, optional non-blank `directive` leading the model packet while clients display `message`). |
 
-- **Diagnostic observation**: Every Problem `detail` and `recovery`, parse diagnostic, and `Notice` states what was read, what was done with it, and where, and may show the working form of the construct it read or refused — never guessing author intent or why.
+- **Diagnostic observation**: Every Problem `title`, `detail`, and `recovery`, parse diagnostic, and `Notice` is canonical English (never localized) stating what was read, what was done with it, and where, and may show the working form of the construct it read or refused — never guessing author intent or why.
 
 ### §mcp-server-definition Client display capabilities, MCP servers, and skills
 
