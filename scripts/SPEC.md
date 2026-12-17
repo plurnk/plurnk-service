@@ -52,9 +52,15 @@ Real-model runs (`test:live`, `tier:live`, `tier:demo`, provider probes, `candid
 
 `scripts/candidate.mjs` boots a source-built daemon from a pinned runtime copy and an explicit `PLURNK_CLIENT_CHECKOUT`, parses `PLURNK_CANDIDATE_CLIENT_ENV` without allowing daemon-routing overrides, reaps the daemon on client signal termination, and snapshots the project root at the grade deadline ({§share}). `scripts/orientation.mjs` (`scripts/lib/orientation-verdict.mjs`) accepts an orientation run only when it is terminal, inspected repository files via model `READ` operations rather than archived issue URLs, published workspace documentation cleanly, and covered the platform topology and current forge state.
 
-## §package-release-contract Lockstep runtime package versions
+## §package-release-contract Lockstep runtime package versions and cross-repository SemVer
 
-All published runtime monorepo workspaces (`@plurnk/*` excluding development-only `@plurnk/plurnk-spec-check`) belong to one sorted Changesets `fixed` group (`.changeset/config.json`) and advance in lockstep to one shared SemVer version (`scripts/release-version.mjs`, `scripts/dependency-policy.mjs`), while `@plurnk/plurnk-spec-check`, bundled grammar packages, and standalone repositories carry independent SemVer. On `@plurnk/plurnk-service` (`plurnk-core`), co-released monorepo packages and bundled `@plurnk/plurnk-mimetypes-grammar-*` leaves are pinned exact (`x.y.z`) so each service version names a deterministic VM, parser, and grammar image, while standalone optional HTTP surface modules (`@plurnk/plurnk-web`) use `^x.y.z` so compatible UI bugfix patches install without cutting a service release; all non-core workspaces use `^x.y.z` on `@plurnk/*` dependencies and single-major `^x.y.z` on `peerDependencies`.
+All published runtime monorepo workspaces (`@plurnk/*` excluding development-only `@plurnk/plurnk-spec-check`) belong to one sorted Changesets `fixed` group (`.changeset/config.json`) and advance in lockstep to one shared SemVer version (`scripts/release-version.mjs`, `scripts/dependency-policy.mjs`). Across the first-party repositories:
+
+| Axis | Rule |
+| --- | --- |
+| `MAJOR` lockstep | `MAJOR` advances in lockstep across `@plurnk/plurnk-service` (its `fixed` runtime workspaces), `plurnk` (CLI/Term), and `plurnk-web` (browser UI), naming one shared wire and virtual-machine contract generation. Development-only `@plurnk/plurnk-spec-check` (`0.x`), bundled WASM `@plurnk/plurnk-mimetypes-grammar-*` leaves, and standalone integrations (`plurnkbot`) carry independent SemVer. |
+| Within-major `.MINOR.PATCH` | Derived independently per repository from `git log <last-tag>..HEAD` without cross-repository minor forcing: one or more `feat(...)` commits bump `M.(N+1).0`; one or more `fix(...)` commits (with zero `feat`) bump `M.N.(P+1)`; only `chore` / `docs` / `test` commits (or zero commits) are not republished. |
+| Internal dependency ranges | `@plurnk/plurnk-service` (`plurnk-core`) pins co-released monorepo packages and bundled `@plurnk/plurnk-mimetypes-grammar-*` leaves exact (`x.y.z`) so each service version names a deterministic VM, parser, and grammar image, while standalone optional HTTP surface modules (`@plurnk/plurnk-web`) use `^x.y.z` so compatible UI bugfix patches install without cutting a service release; all non-core workspaces use `^x.y.z` on `@plurnk/*` dependencies and single-major `^x.y.z` on `peerDependencies`. |
 
 ## §release-candidate-graph Selected publication graph
 
