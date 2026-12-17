@@ -582,7 +582,7 @@ test("{§functionality-model-projection} {§tools-resource-materialization} rend
     );
     assert.match(
         indexDoc.content,
-        /^`edit` `\{"path": ""\}` — Create a file or entry, or edit existing text by pattern or 1-based range \("@a1b2c" from read's N<@hash> gutter, "@a1b2c,@d3e4f", "@a1b2c,1,@a1b2c,1" to insert before @a1b2c, "1,-1", "0" to prepend line\(s\), "-1" to append line\(s\)\)\./m,
+        /^`edit` `\{"path": ""\}` — Create a file or entry, or edit existing text by pattern or 1-based range \("@a1b2c" from read's N<@hash> gutter replaces that line; "@a1b2c,@d3e4f" replaces a line span; "1,-1" replaces all; "0" prepends line\(s\); "-1" appends line\(s\); 4-part "@a1b2c,1,@a1b2c,1" inserts line\(s\) before @a1b2c\)\./m,
     );
     assert.match(
         indexDoc.content,

@@ -6,7 +6,6 @@ const VALID_TEXT_SCOPE = /^(?:[1-9][0-9]*)?<(?:-?[0-9]+(?:\.[0-9]+)?|@[0-9A-Za-z
 
 const OFFSET_RECOVERY = 'range: "1,50"';
 const COLON_OFFSET_RECOVERY = 'range: "1,1,1,10"';
-const ANCHOR_INSERT_RECOVERY = 'range: "@a1b2c,1,@a1b2c,1"';
 
 const scopeRecovery = (raw: string): string =>
     raw.includes(":") ? COLON_OFFSET_RECOVERY : OFFSET_RECOVERY;
@@ -232,7 +231,7 @@ export const parseTextLineMarker = (raw: string, position: Position = { line: 0,
             "visitor",
             `Invalid range ${JSON.stringify(raw)}.`,
             "error",
-            ANCHOR_INSERT_RECOVERY,
+            `range: "${marks[0]},1,${marks[0]},1"`,
         );
     }
     if (
