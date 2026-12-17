@@ -769,7 +769,7 @@ test("{§emission-admission} {§diagnostic-observation} visitor argument refusal
         assert.equal(provider.packets.length, 2, "visitor argument refusal on valid mcp JSON skips blind resampling");
         const secondPacketText = (JSON.parse(provider.packets[1]) as Array<{ content?: string }>).map((m) => m.content ?? "").join("\n");
         assert.match(secondPacketText, /Invalid range \\"@1dUTY,1\\"\./u);
-        assert.match(secondPacketText, /"directive":"range: \\"@a1b2c,1,@a1b2c,1\\""/u, "informed turn preserves diagnostic.recovery as directive");
+        assert.match(secondPacketText, /"directive":"range: \\"@1dUTY,1,@1dUTY,1\\""/u, "informed turn preserves diagnostic.recovery echoing the authored anchor as directive");
     } finally {
         await db.close();
     }

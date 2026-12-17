@@ -274,8 +274,8 @@ describe("MatcherSyntax and ScopeSyntax", () => {
             [() => parseRangeMarker("0, +5"), /requires a positive start/u, 'range: "1,50"'],
             [() => parseTextLineMarker("not-a-range"), /^Invalid range "not-a-range"\.$/u, 'range: "1,50"'],
             [() => parseTextLineMarker("+5,@abcde"), /^Invalid range "\+5,@abcde"\.$/u, 'range: "1,50"'],
-            [() => parseTextLineMarker("@abcde,1"), /^Invalid range "@abcde,1"\.$/u, 'range: "@a1b2c,1,@a1b2c,1"'],
-            [() => parseTextLineMarker("<@ejnUA, 1>"), /^Invalid range "<@ejnUA, 1>"\.$/u, 'range: "@a1b2c,1,@a1b2c,1"'],
+            [() => parseTextLineMarker("@abcde,1"), /^Invalid range "@abcde,1"\.$/u, 'range: "@abcde,1,@abcde,1"'],
+            [() => parseTextLineMarker("<@ejnUA, 1>"), /^Invalid range "<@ejnUA, 1>"\.$/u, 'range: "@ejnUA,1,@ejnUA,1"'],
         ];
         for (const [fn, re, expectedRec] of badScopes) {
             assert.throws(fn, (err: unknown) => err instanceof PlurnkParseError && re.test(err.message) && err.recovery === expectedRec);
