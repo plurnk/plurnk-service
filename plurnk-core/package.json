@@ -161,7 +161,7 @@
     },
     "devDependencies": {
         "@modelcontextprotocol/server": "2.5.0",
-        "@opentelemetry/sdk-trace": "^3.1.2",
+        "@opentelemetry/sdk-trace": "^3.2.0",
         "marked": "^18.4.2",
         "zod": "^4.6.7"
     },
