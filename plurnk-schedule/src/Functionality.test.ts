@@ -1213,4 +1213,10 @@ test("{§schedule-family} {§schedule-delivery} prompt schedule validates output
     await time.advance(NOW + 15 * SECOND);
     assert.equal(port.deliveries.length, 1);
     assert.deepEqual((port.deliveries[0] as { outputSchema?: unknown }).outputSchema, outputSchema);
+    assert.deepEqual(functionality.scheme?.manifest, {
+        channels: { results: "application/json" },
+        defaultChannel: "results",
+        glyph: "⏰",
+        writableBy: ["model", "client", "_plurnk"],
+    });
 });

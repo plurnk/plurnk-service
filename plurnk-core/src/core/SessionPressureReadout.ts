@@ -1,11 +1,12 @@
 // {§child-orientation} Pure model-facing turn-ceiling pressure projection for `## Session`,
 // isomorphic to BudgetReadout ({§tokenomics}) and StorageReadout ({§storage-quota}):
 // omitted completely when uncapped or below pressure for zero token/cache cost, and
-// emitting strictly factual `{ used, max }` integer counters once pressured.
+// emitting strictly factual `{ used, max, remaining }` integer counters once pressured.
 
 interface SessionPressureMeter {
     readonly used: number;
     readonly max: number;
+    readonly remaining: number;
 }
 
 interface SessionPressureProjection {
@@ -25,7 +26,7 @@ export default class SessionPressureReadout {
     }): SessionPressureProjection {
         const projectedTurns: SessionPressureMeter | undefined =
             turns !== null && turns !== undefined && turns.max > 0 && isDiscreteCounterPressured(turns.used, turns.max, pressure)
-                ? { used: turns.used, max: turns.max }
+                ? { used: turns.used, max: turns.max, remaining: Math.max(0, turns.max - turns.used) }
                 : undefined;
 
         return projectedTurns === undefined ? {} : { turns: projectedTurns };

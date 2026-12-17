@@ -45,7 +45,11 @@ export default class FunctionalityResourceFacet implements RuntimeSchemeFacet {
     readonly #addressPattern: RegExp;
 
     constructor(options: FunctionalityResourceFacetOptions) {
-        this.manifest = options.manifest;
+        this.manifest = {
+            channels: { results: "application/json" },
+            defaultChannel: "results",
+            ...options.manifest,
+        };
         this.#options = options;
         this.#addressPattern = new RegExp(`^${RegExp.escape(options.scheme)}://[^/]*(\\/.*)$`, "iu");
     }

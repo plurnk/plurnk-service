@@ -1433,15 +1433,35 @@ test("{§log-history-projection} {§operation-results}: whole kill, scoped kill,
         'mcp({ server: "plurnk", tool: "kill", aside: "...", arguments: { path: "log:///1/2/*/read" } })',
     );
 
-    const turn2OnlyKill = await engine.dispatch({
-        statement: parseDsl('await plurnk.kill({"path":"log:///1/2/*/read"})')[0],
-        workspaceId, sessionId, loopId, turnId: modelTurn3, sequence: 8, origin: "model",
-    });
-    assert.equal(turn2OnlyKill.status, 200, "Turn-2+ selector retires Turn-2 read cleanly");
-    assert.equal((turn2OnlyKill as Record<string, unknown>).targets, undefined, "200 log:/// kill omits resource targets");
-    const afterTurn2Kill = await db.engine_render_log.all<{ op: string; turn_seq: number; folded: string }>({ session_id: sessionId });
-    assert.equal(afterTurn2Kill.filter((r) => r.turn_seq === 1 && r.folded === "[]").length, 2, "Turn-1 initialization rows remain untouched");
-    assert.equal(afterTurn2Kill.some((r) => r.turn_seq === 2 && r.op === "read"), false, "Turn-2 read was retired");
+        const turn2OnlyKill = await engine.dispatch({
+            statement: parseDsl('await plurnk.kill({"path":"log:///1/2/*/read"})')[0],
+            workspaceId, sessionId, loopId, turnId: modelTurn3, sequence: 8, origin: "model",
+        });
+        assert.equal(turn2OnlyKill.status, 200, "Turn-2+ selector retires Turn-2 read cleanly");
+        assert.equal((turn2OnlyKill as Record<string, unknown>).targets, undefined, "200 log:/// kill omits resource targets");
+        const afterTurn2Kill = await db.engine_render_log.all<{ op: string; turn_seq: number; folded: string }>({ session_id: sessionId });
+        assert.equal(afterTurn2Kill.filter((r) => r.turn_seq === 1 && r.folded === "[]").length, 2, "Turn-1 initialization rows remain untouched");
+        assert.equal(afterTurn2Kill.some((r) => r.turn_seq === 2 && r.op === "read"), false, "Turn-2 read was retired");
+
+        // Bracketed single multi-digit integer `[10]` in a decimal coordinate slot selects Turn 10 rather than POSIX char class `[10]` (#672, {§log-kill-scope}).
+        for (let seq = 4; seq <= 10; seq += 1) {
+            const tId = await insertTurn(db, loopId, seq, 200);
+            if (seq === 10) {
+                await engine.dispatch({
+                    statement: parseDsl('await plurnk.read({"path":"workspace:///seed.txt","range":"1,-1"})')[0],
+                    workspaceId, sessionId, loopId, turnId: tId, sequence: 1, origin: "model",
+                });
+            }
+        }
+        const modelTurn11 = await insertTurn(db, loopId, 11, 102);
+        const bracketedTenKill = await engine.dispatch({
+            statement: parseDsl('await plurnk.kill({"path":"log:///1/[10]/*/{note,read,kill,find}"})')[0],
+            workspaceId, sessionId, loopId, turnId: modelTurn11, sequence: 1, origin: "model",
+        });
+        assert.equal(bracketedTenKill.status, 200, "log:///1/[10]/*/... normalizes [10] to Turn 10 without matching Turn 1 initialization");
+        const afterBracketTen = await db.engine_render_log.all<{ op: string; turn_seq: number }>({ session_id: sessionId });
+        assert.equal(afterBracketTen.filter((r) => r.turn_seq === 1).length, 2, "Turn-1 initialization rows remain active");
+        assert.equal(afterBracketTen.some((r) => r.turn_seq === 10 && r.op === "read"), false, "Turn-10 read was retired");
 });
 
 test("{§scheme-operation-dispatch} {§diagnostic-observation}: kill with remote: true on log:/// returns 400 remote-unsupported with canonical kill recovery (#1541)", async (t) => {

@@ -515,6 +515,10 @@ export default class TurnRunner {
                 return await this.#failCuration(admitted.request, admitted.overflow);
             }
             const request = admitted.request;
+            const finalTurnNotice = this.#packets.finalTurnNoticeFor(request.packet);
+            if (finalTurnNotice !== null) {
+                this.#notices.notify(args.workspaceId, args.sessionId, loopId, finalTurnNotice);
+            }
             const attempts = await this.#providerAttempts.prepareProviderAttempts(
                 args,
                 request,

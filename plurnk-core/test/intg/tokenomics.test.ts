@@ -1891,7 +1891,7 @@ test("{§tokenomics} {§log-history-projection} {§operation-results}: _plurnk-o
                 level: "error",
                 kind: "initialization-not-curatable",
                 source: "engine:log",
-                message: "409 kill (log:///2/1/*): Session initialization entries (`log:///2/1/1/read`, `log:///2/1/2/find`) cannot be curated; zero log entries were modified.",
+                message: "409 kill (log:///2/1/*): Turn 2/1 session initialization entries (`log:///2/1/1/read`, `log:///2/1/2/find`) cannot be curated; zero log entries were modified.",
             }],
             "attempting to kill Turn-1 initialization entries surfaces a one-turn error notice",
         );

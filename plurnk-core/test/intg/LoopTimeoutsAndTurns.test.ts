@@ -778,6 +778,7 @@ test("{§child-orientation}: ## Session projects turns across session-tree calls
     });
 
     const seenBlocks: Array<Record<string, unknown>> = [];
+    const seenMessages: Array<string> = [];
     const provider = new Mock({
         contextWindow: 65536,
         responses: [
@@ -790,6 +791,7 @@ test("{§child-orientation}: ## Session projects turns across session-tree calls
     const baseGenerate = provider.generate.bind(provider);
     t.mock.method(provider, "generate", async (args: Parameters<Mock["generate"]>[0]) => {
         seenBlocks.push(parseSessionBlockFromMessages(args.messages));
+        seenMessages.push(args.messages.map((m) => (typeof m.content === "string" ? m.content : JSON.stringify(m.content))).join("\n"));
         return baseGenerate(args);
     });
 
@@ -811,8 +813,10 @@ test("{§child-orientation}: ## Session projects turns across session-tree calls
     assert.equal(seenBlocks.length, 4);
     assert.equal(seenBlocks[0]?.turns, undefined, "1/4 tree call is below 80% and >1 remaining");
     assert.equal(seenBlocks[1]?.turns, undefined, "2/4 tree call is still below 80% and has 2 remaining before completion");
-    assert.deepEqual(seenBlocks[2]?.turns, { used: 3, max: 4 }, "child turn 3/4 shares parent tree budget and crosses 1-remaining pressure");
-    assert.deepEqual(seenBlocks[3]?.turns, { used: 4, max: 4 }, "resumed parent turn 4/4 reports final allowed tree call");
+    assert.deepEqual(seenBlocks[2]?.turns, { used: 3, max: 4, remaining: 1 }, "child turn 3/4 shares parent tree budget and crosses 1-remaining pressure");
+    assert.deepEqual(seenBlocks[3]?.turns, { used: 4, max: 4, remaining: 0 }, "resumed parent turn 4/4 reports final allowed tree call with 0 remaining");
+    assert.doesNotMatch(seenMessages[2] ?? "", /"kind":"final_turn"/u, "1-remaining turn emits no final_turn notice");
+    assert.match(seenMessages[3] ?? "", /"kind":"final_turn"/u, "0-remaining turn with unresolved Open Messages emits final_turn warning notice");
     for (const block of seenBlocks) {
         assert.equal(Object.hasOwn(block, "activeSeconds"), false);
         assert.equal(Object.hasOwn(block, "activeSessions"), false);

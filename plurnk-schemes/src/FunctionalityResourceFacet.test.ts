@@ -100,6 +100,11 @@ describe("FunctionalityResourceFacet", () => {
             ),
         });
 
+        assert.deepEqual(facet.manifest, {
+            channels: { results: "application/json" },
+            defaultChannel: "results",
+            writableBy: ["model", "client"],
+        });
         assert.equal(facet.claims("/items/alpha"), true);
         assert.equal(facet.claims("/other/path"), false);
 
