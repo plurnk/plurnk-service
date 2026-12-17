@@ -61,6 +61,11 @@ for (const { name, selection, requiredChecks } of [
         selection: ["--scenario", "auth/client-credentials-basic"],
         requiredChecks: ["client-credentials-basic-auth", "valid-bearer-token"],
     },
+    {
+        name: "{§mcp-ema} official enterprise-managed authorization (SEP-990 / ID-JAG) referee checks exercise the Plurnk host",
+        selection: ["--scenario", "auth/enterprise-managed-authorization"],
+        requiredChecks: ["complete-flow-token-exchange", "complete-flow-jwt-bearer", "valid-bearer-token"],
+    },
 ]) {
 test(`{§mcp-model-projection} ${name}`, {
     timeout: 120_000,

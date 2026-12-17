@@ -201,8 +201,16 @@ export const assertWorkspaceDefinitionPolicy = async (
     if (definition.type === "streamable-http") {
         const urls: string[] = [definition.url];
         const auth = definition.authorization;
-        if (auth?.type === "oauth" || auth?.type === "client-credentials" || auth?.type === "wag") {
+        if (
+            auth?.type === "oauth" ||
+            auth?.type === "client-credentials" ||
+            auth?.type === "wag" ||
+            auth?.type === "enterprise-managed"
+        ) {
             if (auth.issuer !== undefined) urls.push(auth.issuer);
+        }
+        if (auth?.type === "enterprise-managed") {
+            urls.push(auth.idpIssuer);
         }
         if (auth?.type === "oauth" && "clientMetadataUrl" in auth && auth.clientMetadataUrl !== undefined) {
             urls.push(auth.clientMetadataUrl);

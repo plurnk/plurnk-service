@@ -21,6 +21,7 @@ import {
 import { UnavailableServerExecutor, runtimeDecl, runtimeServerSummary } from "./McpExecutor.ts";
 import { OAuthSetupError } from "./oauth.ts";
 import PreparationDiagnostics, { type PreparationDiagnostic } from "./PreparationDiagnostics.ts";
+import { EmaExchangeError } from "./ema.ts";
 import { WagExchangeError } from "./wag.ts";
 
 // {§mcp-module} Bounded, secret-redacted diagnostic fallback when ServerConnection fails before construction.
@@ -135,6 +136,27 @@ export const preparationError = (
                 type: definition.type,
                 ...(authorization.issuer === undefined ? {} : { issuer: authorization.issuer }),
                 ...(authorization.audience === undefined ? {} : { audience: authorization.audience }),
+                retryable: false,
+            },
+            completeCause,
+        );
+    }
+    const emaRejected = causeOf(cause, EmaExchangeError);
+    if (
+        authorization?.type === "enterprise-managed" &&
+        (emaRejected !== undefined || isClientCredentialsRejection(cause))
+    ) {
+        return actionError(
+            "oauth-ema-failed",
+            502,
+            emaRejected?.message ?? `MCP server '${alias}' rejected enterprise-managed authorization.`,
+            {
+                server: alias,
+                type: definition.type,
+                idpIssuer: authorization.idpIssuer,
+                idpClientId: authorization.idpClientId,
+                clientId: authorization.clientId,
+                ...(authorization.issuer === undefined ? {} : { issuer: authorization.issuer }),
                 retryable: false,
             },
             completeCause,

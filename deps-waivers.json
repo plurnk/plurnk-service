@@ -182,15 +182,17 @@
                 "track": "branch",
                 "ref": "main",
                 "pinned": "7b5b697afaf985f029c25b70147c9689d75e0ab6",
-                "disposition": "implementing",
+                "disposition": "adopted",
                 "issue": "https://github.com/plurnk/plurnk-service/issues/664",
                 "specTags": [
                     "oauth-client-credentials",
+                    "mcp-ema",
                     "auth-oauth"
                 ],
+                "testWitness": "plurnk-mcp/src/ema.test.ts",
                 "verifiedAt": "2026-12-17",
                 "budgetDays": 14,
-                "notes": "oauth-client-credentials adopted; enterprise-managed-authorization (SEP-646 / ID-JAG) open for architectural alignment"
+                "notes": "oauth-client-credentials and enterprise-managed-authorization (SEP-990 / ID-JAG, 10/10 official conformance) adopted across outbound host and inbound /mcp token exchange (#664)"
             },
             {
                 "id": "ext-events",
@@ -245,15 +247,16 @@
                 "track": "tagPrefix",
                 "tagPrefix": "schema-v2.",
                 "pinned": "schema-v2.0.0-beta.8",
-                "disposition": "implementing",
+                "disposition": "adopted",
                 "issue": "https://github.com/plurnk/plurnk-service/issues/667",
                 "specTags": [
                     "acp-daemon-client",
                     "acp-plurnk-metadata"
                 ],
+                "testWitness": "plurnk-acp/src/Module.test.ts",
                 "verifiedAt": "2026-12-17",
                 "budgetDays": 14,
-                "notes": "Implemented against @agentclientprotocol/sdk@2.15.0; beta.8 diff & acp-tck v2 conformance audit in #667"
+                "notes": "Adopted against @agentclientprotocol/sdk@2.15.0; beta.8 diff & acp-tck v2 conformance verified in #667"
             },
             {
                 "id": "acp-tck",
@@ -295,11 +298,16 @@
                 "number": 646,
                 "title": "Enterprise-Managed Authorization Profile for MCP",
                 "status": "accepted",
-                "disposition": "implementing",
+                "disposition": "adopted",
+                "specTags": [
+                    "mcp-ema",
+                    "auth-oauth"
+                ],
+                "testWitness": "plurnk-mcp/src/ema.test.ts",
                 "issue": "https://github.com/plurnk/plurnk-service/issues/664",
                 "verifiedAt": "2026-12-17",
                 "budgetDays": 14,
-                "notes": "Open architectural debate issue for enterprise IdP / ID-JAG SSO seam"
+                "notes": "Adopted symmetrically: outbound EmaAuthProvider (RFC 8693 ID-JAG + RFC 7523 jwt-bearer, per-subject causal isolation, 10/10 official conformance) + inbound POST /auth/token ID-JAG redemption (#664)"
             },
             {
                 "number": 1865,

@@ -12,6 +12,10 @@ import { httpServer } from "./definitions.ts";
 interface ConformanceContext {
     readonly client_id?: string;
     readonly client_secret?: string;
+    readonly idp_client_id?: string;
+    readonly idp_client_secret?: string;
+    readonly idp_id_token?: string;
+    readonly idp_issuer?: string;
     readonly toolCalls?: readonly {
         readonly name: string;
         readonly arguments: Record<string, unknown>;
@@ -240,11 +244,55 @@ const runOAuth = async (): Promise<void> => {
     });
 };
 
+const runEnterpriseManaged = async (): Promise<void> => {
+    if (
+        context.client_id === undefined ||
+        context.idp_client_id === undefined ||
+        context.idp_id_token === undefined ||
+        context.idp_issuer === undefined
+    ) {
+        throw new Error(`Conformance scenario '${scenario}' omitted enterprise-managed authorization context.`);
+    }
+    const environment: NodeJS.ProcessEnv = {
+        ...process.env,
+        MCP_CONFORMANCE_IDP_ID_TOKEN: context.idp_id_token,
+        ...(context.client_secret === undefined ? {} : { MCP_CONFORMANCE_CLIENT_SECRET: context.client_secret }),
+        ...(context.idp_client_secret === undefined ? {} : { MCP_CONFORMANCE_IDP_CLIENT_SECRET: context.idp_client_secret }),
+    };
+    const connection = new ServerConnection(
+        {
+            ...definition(),
+            authorization: {
+                type: "enterprise-managed",
+                idpIssuer: context.idp_issuer,
+                idpClientId: context.idp_client_id,
+                ...(context.idp_client_secret === undefined
+                    ? {}
+                    : { idpClientSecret: "${MCP_CONFORMANCE_IDP_CLIENT_SECRET}" }),
+                clientId: context.client_id,
+                ...(context.client_secret === undefined
+                    ? {}
+                    : { clientSecret: "${MCP_CONFORMANCE_CLIENT_SECRET}" }),
+                idToken: "${MCP_CONFORMANCE_IDP_ID_TOKEN}",
+            },
+        },
+        environment,
+    );
+    await withConnection(connection, async () => {
+        const tools = await connection.tools();
+        const tool = tools.find((candidate) => candidate.name === "test-tool");
+        if (tool !== undefined) {
+            await connection.callTool(tool.name, {}, undefined, undefined, undefined, tool);
+        }
+    });
+};
+
 if (scenario === "auth/client-credentials-basic") {
     await runClientCredentials();
+} else if (scenario === "auth/enterprise-managed-authorization") {
+    await runEnterpriseManaged();
 } else if (scenario.startsWith("auth/") && ![
     "auth/client-credentials-jwt",
-    "auth/enterprise-managed-authorization",
     "auth/dpop",
     "auth/dpop-nonce",
     "auth/wif-jwt-bearer",

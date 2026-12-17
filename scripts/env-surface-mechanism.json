@@ -24,6 +24,8 @@
     "plurnk-core/src/server/StorageAccounting.ts:WAL_AUTO_RECLAIM_BYTES": "SQLite WAL header-size threshold (64 KiB) below which a WAL file holds no meaningful reclaimable space",
     "plurnk-core/src/server/ServiceUsage.ts:USAGE_WINDOW_MAX_DAYS": "Gregorian leap-year calendar bound (366 days) matching ServiceUsageStatus.json; default window is PLURNK_SERVICE_USAGE_DAYS",
     "plurnk-core/src/server/WorkspaceCapabilities.ts:COOLING_RETRY_MS": "internal retry cadence of a deferred cool-down; residency itself is PLURNK_SERVICE_WORKSPACE_WARM_MS",
+    "plurnk-mcp/src/ema.ts:MAX_CACHED_SUBJECT_TOKENS": "bounded per-connection LRU cap on cached (subject, scope) exchanged EMA access tokens",
+    "plurnk-mcp/src/ema.ts:REFRESH_SKEW_MS": "proactive pre-expiry wire-transit margin before an authorization server's expires_in boundary",
     "plurnk-mcp/src/events.ts:WEBHOOK_REPLAY_WINDOW_SEC": "Standard Webhooks specification fixed 5-minute (300s) replay freshness window",
     "plurnk-mcp/src/events.ts:WEBHOOK_SECRET_MAX_BYTES": "SEP-3415 and Standard Webhooks fixed 64-byte symmetric signing secret maximum",
     "plurnk-mcp/src/events.ts:WEBHOOK_SECRET_MIN_BYTES": "SEP-3415 and Standard Webhooks fixed 24-byte symmetric signing secret minimum",
