@@ -14,11 +14,9 @@ export const MCP_ERROR_CALLBACK_ENDPOINT = -32_027;
 
 export const staticClientCapabilities = (): {
     readonly elicitation: { readonly form: Record<string, never>; readonly url: Record<string, never> };
-    readonly sampling: Record<string, never>;
     readonly extensions: Readonly<Record<string, Record<string, never>>>;
 } => ({
     elicitation: { form: {}, url: {} },
-    sampling: {},
     extensions: {
         [MCP_TASKS_EXTENSION_ID]: {},
         [MCP_SKILLS_EXTENSION_ID]: {},

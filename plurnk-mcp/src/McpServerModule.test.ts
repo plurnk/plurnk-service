@@ -1190,7 +1190,7 @@ const postModernRpc = async (
         "io.modelcontextprotocol/protocolVersion": MCP_PROTOCOL_VERSION,
         "io.modelcontextprotocol/clientCapabilities": tasksCapable
             ? staticClientCapabilities()
-            : { elicitation: { form: {}, url: {} }, sampling: {} },
+            : { elicitation: { form: {}, url: {} } },
     };
     const mergedParams =
         method === "server/discover"

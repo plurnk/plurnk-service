@@ -521,11 +521,16 @@
                 "number": 2577,
                 "title": "Deprecate Roots, Sampling, and Logging",
                 "status": "final",
-                "disposition": "implementing",
+                "disposition": "adopted",
+                "specTags": [
+                    "mcp-authority",
+                    "mcp-open-work"
+                ],
+                "testWitness": "plurnk-mcp/src/client.test.ts",
                 "issue": "https://github.com/plurnk/plurnk-service/issues/666",
                 "verifiedAt": "2026-12-17",
                 "budgetDays": 14,
-                "notes": "Open debate issue #666 to audit Plurnk's Sampling/Logging deprecation posture"
+                "notes": "Roots & Logging excluded; default sampling: {} advertisement removed — gated strictly on explicit plurnkWorkspace/plurnkSession Open Work opt-in and marked deprecated during 2026-07-28 grace window (#666)"
             },
             {
                 "number": 2596,
@@ -571,7 +576,7 @@
                 "issue": "https://github.com/plurnk/plurnk-service/issues/666",
                 "verifiedAt": "2026-12-17",
                 "budgetDays": 14,
-                "notes": "Open debate issue #666 pending spec landing"
+                "notes": "Defer & Watch (#666): awaiting modelcontextprotocol#2792 merge and typescript-sdk#2158 release in @modelcontextprotocol/{core,client,server}"
             },
             {
                 "number": 3392,

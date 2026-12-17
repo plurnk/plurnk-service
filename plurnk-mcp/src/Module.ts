@@ -28,6 +28,7 @@ import type { ContainedConfiguration, DaemonModule, FunctionalitySeam, ModuleQui
 import { ConfigurationError } from "@plurnk/plurnk-meta";
 
 import type ServerConnection from "./client.ts";
+import type { ServerConnectionOptions } from "./client.ts";
 import type * as ClientRuntimeModule from "./client-runtime.ts";
 import type { StdioWatchdog } from "./stdioWatchdog.ts";
 import {
@@ -847,12 +848,17 @@ export default class Module implements DaemonModule<SetupSeam> {
                 workloadIdentity: () => this.#workloadIdentity?.face() ?? null,
                 defaultWorkloadSubject,
                 resident: serverBinding.resident,
-                sample: (params, reqSignal) => this.#openWork.sample({
-                    server: alias,
-                    binding: serverBinding,
-                    params,
-                    signal: reqSignal,
-                }),
+                ...(serverBinding.resident
+                    ? {
+                          sample: ((params, reqSignal) =>
+                              this.#openWork.sample({
+                                  server: alias,
+                                  binding: serverBinding,
+                                  params,
+                                  signal: reqSignal,
+                              })) satisfies NonNullable<ServerConnectionOptions["sample"]>,
+                      }
+                    : {}),
                 onResourceUpdated: (uri) => {
                     void this.#resourceSchemes.get(candidate!)?.notifyResourceUpdated(uri);
                 },
