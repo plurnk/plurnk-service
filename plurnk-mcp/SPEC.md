@@ -175,7 +175,7 @@ MCP servers are complete connection definitions ({§operation-results}, {§opera
 
 | MCP surface | Plurnk surface |
 | --- | --- |
-| Server | Runtime `<server>`, `mcp:///<server>.md`, and resource scheme `<server>:///` ({§exec-stream}) |
+| Server | Runtime `<server>`, `mcp:///<server>.md` (`activeDetail.docs`, present only when at least one tool is enabled), and resource scheme `<server>:///` (`activeDetail.catalog`, present when resources, templates, prompts, skills, or events exist; {§exec-stream}) |
 | Enabled tool & raw catalog | Compact invocation in `<server>.md`, schema doc `mcp:///<server>/<encoded-tool>.json`, and full catalog `mcp:///<server>.json` (`{"tools":[...]}` sorted by name) ({§executor-discovery}) |
 | Resources, Prompts & Skills | `<server>:///`, `<server>:///resources[/<encoded-uri>]` (stamping `address` on listed `resources` and RFC 6570 `addressTemplate` on `resourceTemplates`), `<server>:///prompts[/<encoded-name>]`, `<server>:///skills[/<name>[/<path>]]` (never lists tools) |
 | Tool effect | `annotations.readOnlyHint === true` $\to$ `read`; all other enabled tools $\to$ `host` (unregistered target throws) |

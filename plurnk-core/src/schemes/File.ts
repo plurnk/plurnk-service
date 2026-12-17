@@ -978,9 +978,20 @@ export default class File extends CoreSchemeAdapterBase {
         if (root === null) throw new InvalidOperationResultError("An accepted file deletion has no workspace project root.");
         const requested = join(root, pathname);
         return FileSnapshot.serialize(baseline.canonical, async () => {
-            // {§log-wire-format} — a text member's bytes, within the materialization bound, before they
-            // go; a binary or oversized member leaves no patch.
-            const textual = mimetype !== null && core.mimetypes !== undefined && !(await MimetypeBinary.isBinaryMimetype(mimetype, core.mimetypes));
+            // {§log-wire-format} {§storage-quota} — a text member's bytes, within the materialization bound,
+            // before they go; a binary, oversized, or quota-exceeded member leaves no patch so file deletion
+            // relieves over-quota pressure without reallocating deleted bytes into SQLite.
+            const readStorage = this.storageStatusReader();
+            const preDeleteStorage = readStorage === undefined
+                ? null
+                : await readStorage({ workspaceId: core.workspaceId, readOnly: true });
+            const overQuota = preDeleteStorage !== null
+                && (preDeleteStorage.state === "exceeded"
+                    || preDeleteStorage.workspaces.some((ws) => ws.id === core.workspaceId && ws.state === "exceeded"));
+            const textual = !overQuota
+                && mimetype !== null
+                && core.mimetypes !== undefined
+                && !(await MimetypeBinary.isBinaryMimetype(mimetype, core.mimetypes));
             const bounded = textual ? await FileSnapshot.acquire(requested, FileMaterialization.maximumBytes()) : null;
             const current = bounded ?? await FileSnapshot.acquire(requested, null);
             if (current === null || !FileSnapshot.matches(baseline, current.revision)) return EditCollision.result(pathname);

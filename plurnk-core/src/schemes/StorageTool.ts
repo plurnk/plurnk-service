@@ -68,7 +68,7 @@ const STORAGE_TOOL_SCHEMA = {
     ],
 } as const satisfies JsonSchema;
 
-const STORAGE_SUMMARY = "Inspect storage usage or permanently remove unused project paths or sessions in this workspace.";
+const STORAGE_SUMMARY = "Inspect storage usage, or permanently remove a project path or child session in this workspace.";
 const STORAGE_DETAILS = "Admitted even when storage quota is exceeded. `status` (`read`) runs without review; destructive actions (`remove_path`, `delete_session`) are `host` effects and propose for user confirmation. Use `kill` or `edit` to remove or trim Extended Storage entries (`workspace:///`, `session://`); `kill` an execution address (`exec:///...`) to stop it, or `kill` a channel (`exec:///...#stdout`), `range`, or `pattern` on a terminated execution to delete or trim its output.";
 
 export const storageRegisteredTool: RuntimeRegisteredTool = {
