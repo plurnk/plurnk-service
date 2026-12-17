@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { diffLines } from "diff";
 import LineAnchors from "./line-anchors.ts";
 import { InvalidOperationResultError, isRecord, isSafeInteger } from "@plurnk/plurnk-contracts";
 import type { LineMarker } from "@plurnk/plurnk-contracts";
@@ -19,22 +18,52 @@ import { TextCoordinates } from "@plurnk/plurnk-mimetypes/runtime";
 import { Knob } from "@plurnk/plurnk-meta";
 import Results from "../core/results.ts";
 
+const rawLineSegments = (text: string): string[] => {
+    if (text.length === 0) return [];
+    const lines: string[] = [];
+    let start = 0;
+    for (let i = 0; i < text.length; i += 1) {
+        if (text.charCodeAt(i) === 10) {
+            lines.push(text.slice(start, i + 1));
+            start = i + 1;
+        }
+    }
+    if (start < text.length) lines.push(text.slice(start));
+    return lines;
+};
+
 // {§env-delta} — render the net changed region in the
 // materialized body, with one-based line numbers and bounded surrounding lines.
+// O(N) common-prefix/common-suffix scan avoids quadratic Myers diff stalls on large files (#668).
 export const editedSpan = (original: string, updated: string, context = 2): string => {
-    const rows: { text: string; changed: boolean }[] = [];
-    for (const part of diffLines(original, updated)) {
-        if (part.removed) continue;  // removed lines aren't in the new content
-        const ls = part.value.split("\n");
-        if (ls.length > 1 && ls[ls.length - 1] === "") ls.pop();  // drop trailing-newline artifact
-        for (const t of ls) rows.push({ text: t, changed: part.added });
+    const updatedLines = rawLineSegments(updated);
+    if (updatedLines.length === 0) return "";
+    const originalLines = rawLineSegments(original);
+    let prefix = 0;
+    const minLen = Math.min(originalLines.length, updatedLines.length);
+    while (prefix < minLen && originalLines[prefix] === updatedLines[prefix]) {
+        prefix += 1;
     }
-    let lo = -1, hi = -1;
-    for (let i = 0; i < rows.length; i++) if (rows[i].changed) { if (lo < 0) lo = i; hi = i; }
-    if (lo < 0) { lo = 0; hi = rows.length - 1; }  // no added hunk (defensive) → whole
+    let suffix = 0;
+    const maxSuffix = minLen - prefix;
+    while (
+        suffix < maxSuffix
+        && originalLines[originalLines.length - 1 - suffix] === updatedLines[updatedLines.length - 1 - suffix]
+    ) {
+        suffix += 1;
+    }
+    let lo = prefix;
+    let hi = updatedLines.length - 1 - suffix;
+    if (lo > hi) { lo = 0; hi = updatedLines.length - 1; }  // pure deletion or identical → whole
     const start = Math.max(0, lo - context);
-    const end = Math.min(rows.length - 1, hi + context);
-    return rows.slice(start, end + 1).map((r, i) => `${start + i + 1}:${r.text}`).join("\n");
+    const end = Math.min(updatedLines.length - 1, hi + context);
+    const out: string[] = [];
+    for (let i = start; i <= end; i += 1) {
+        const segment = updatedLines[i];
+        const line = segment.endsWith("\n") ? segment.slice(0, -1) : segment;
+        out.push(`${i + 1}:${line}`);
+    }
+    return out.join("\n");
 };
 
 // {§edit} — current-state failure, without inferring earlier validity,

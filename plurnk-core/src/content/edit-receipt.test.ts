@@ -4,6 +4,7 @@ import {
     assertEditBatchReceipt,
     assertEditReceipt,
     assertResourceEffects,
+    editedSpan,
     editReceipt,
     projectEditReceipt,
     reviewerReplacementReceipt,
@@ -389,4 +390,24 @@ test("{§edit-result-receipt-projection} {§edit-pattern} editReceipt scales lin
     assert.equal(boundary.effects.length, 2);
     assert.deepEqual(boundary.effects[0], full.effects[0]);
     assert.deepEqual(boundary.effects[1], full.effects[count - 1]);
+});
+
+test("{§env-delta} editedSpan locates net changed span with linear-time prefix/suffix scan across edge cases and large files (#668)", () => {
+    assert.equal(editedSpan("", ""), "");
+    assert.equal(editedSpan("", "a\nb\n"), "1:a\n2:b");
+    assert.equal(editedSpan("a\nb\nc\nd\ne\nf\ng\n", "a\nb\nc\nX\ne\nf\ng\n", 1), "3:c\n4:X\n5:e");
+    assert.equal(editedSpan("a\nb\nc\nd\ne\n", "a\nX\nc\nY\ne\n", 0), "2:X\n3:c\n4:Y");
+    assert.equal(editedSpan("a\nb\nc\n", "a\nc\n", 1), "1:a\n2:c", "pure deletion falls back to full updated content");
+    assert.equal(editedSpan("a\nb\nc\n", "a\nb\nc\n", 1), "1:a\n2:b\n3:c", "identical content falls back to full updated content");
+    assert.equal(editedSpan("a\nb", "a\nb\n", 0), "2:b", "trailing newline change marks final line");
+
+    const lines = 60_000;
+    const before = Array.from({ length: lines }, (_, i) => `  "r_${i}": ${i},`).join("\n") + "\n";
+    const after = Array.from({ length: lines }, (_, i) => `  "r_${i}": ${i + 1},`).join("\n") + "\n";
+    const start = performance.now();
+    const span = editedSpan(before, after, 2);
+    const elapsedMs = performance.now() - start;
+    assert.ok(elapsedMs < 1500, `expected linear-time editedSpan on ${lines} changed lines under 1500ms, got ${elapsedMs.toFixed(1)}ms`);
+    assert.ok(span.startsWith('1:  "r_0": 1,\n'));
+    assert.ok(span.endsWith(`${lines}:  "r_${lines - 1}": ${lines},`));
 });

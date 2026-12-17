@@ -1,6 +1,6 @@
 import test, { describe } from "node:test";
 import assert from "node:assert/strict";
-import { PlurnkParser, parsePath } from "./index.ts";
+import { PlurnkParser, parsePath, targetMembers } from "./index.ts";
 import { PathSyntax, PlurnkParseError, SESSION_NAME } from "@plurnk/plurnk-contracts";
 
 describe("parsepath", () => {
@@ -237,5 +237,40 @@ test("{§path-syntax}: underscore-bearing runtime schemes decompose as UrlPath a
     assert.equal(p.hostname, null);
     assert.equal(p.pathname, "/12345678");
     assert.equal(p.fragment, "results");
+});
+
+test("{§parse-recovery} {§path-syntax}: triple-slash skill:/// URIs recover to authority-form skill://<name>/... (#668)", () => {
+    const doc = parsePath("skill:///energy-unit-commitment/SKILL.md");
+    assert.equal(doc?.kind, "url");
+    if (doc?.kind !== "url") return;
+    assert.equal(doc.scheme, "skill");
+    assert.equal(doc.hostname, "energy-unit-commitment");
+    assert.equal(doc.pathname, "/SKILL.md");
+    assert.equal(doc.raw, "skill://energy-unit-commitment/SKILL.md");
+
+    const wild = parsePath("skill:///*/SKILL.md");
+    assert.equal(wild?.kind, "url");
+    if (wild?.kind !== "url") return;
+    assert.equal(wild.hostname, "*");
+    assert.equal(wild.pathname, "/SKILL.md");
+
+    const bare = parsePath("skill:///my-skill");
+    assert.equal(bare?.kind, "url");
+    if (bare?.kind !== "url") return;
+    assert.equal(bare.hostname, "my-skill");
+    assert.equal(bare.pathname, "");
+
+    const empty = parsePath("skill:///");
+    assert.equal(empty?.kind, "url");
+    if (empty?.kind !== "url") return;
+    assert.equal(empty.hostname, null);
+    assert.equal(empty.pathname, "/");
+
+    const multi = targetMembers(parsePath("skill:///a/SKILL.md,skill:///b/SKILL.md")!);
+    assert.equal(multi.length, 2);
+    assert.deepEqual(
+        multi.map((m) => (m.kind === "url" ? [m.hostname, m.pathname] : null)),
+        [["a", "/SKILL.md"], ["b", "/SKILL.md"]],
+    );
 });
 });

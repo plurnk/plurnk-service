@@ -73,6 +73,9 @@ export default class HttpListener implements HttpHost {
         this.#onHealthProbe = onHealthProbe;
         this.#onActivity = onActivity;
         this.#server = createServer((req, res) => { void this.#dispatch(req, res); });
+        // {§http-host} Long-lived streaming/SSE routes manage their own heartbeats and expiry;
+        // disable Node's default 300s requestTimeout while keeping headersTimeout active (#668).
+        this.#server.requestTimeout = 0;
         this.#server.on("upgrade", (req, socket, head) => { void this.#upgrade(req, socket, head); });
     }
 

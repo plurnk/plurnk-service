@@ -347,7 +347,8 @@ test("{§log-wire-format} a seeing route receives the picture as a native part b
         "the READ replays with its turn, before the native result",
     );
     assert.equal(second[assistantIdx + 1]?.role, "tool");
-    const user = second[assistantIdx + 2];
+    assert.equal(second[assistantIdx + 2]?.role, "tool", "all tool responses for a multi-tool turn stay contiguous before any user media message (#668)");
+    const user = second[assistantIdx + 3];
     assert.equal(user?.role, "user");
     assert.ok(user !== undefined && Array.isArray(user.content), `the user slot carries parts: ${JSON.stringify(user?.content).slice(0, 200)}`);
     const text = userText(second);
@@ -357,6 +358,71 @@ test("{§log-wire-format} a seeing route receives the picture as a native part b
     assert.ok(image?.type === "file" && Buffer.from(image.data).equals(PNG), "the picture itself rides as image media in the current file part");
     const system = second.find((message) => message.role === "system");
     assert.ok(typeof system?.content === "string" && !system.content.includes("## Attachments"), "native delivery adds no permanent hot-path teaching");
+});
+
+test("{§log-wire-format} {§packet-assembly} multi-image single turn keeps all tool replies contiguous on live and historical replay (#668)", async () => {
+    const root = await mkdtemp(join(tmpdir(), "plurnk-multi-image-"));
+    await writeFile(join(root, "one.png"), PNG);
+    await writeFile(join(root, "two.png"), PNG);
+    const mock = new Mock({
+        contextWindow: viableWindow(),
+        inputModalities: ["image"],
+        responses: [
+            mockTurn('await plurnk.read({"path":"one.png"});\n\nawait plurnk.read({"path":"two.png"});'),
+            mockTurn('await plurnk.note({"text":"compared both"});'),
+            mockTurn('await plurnk.done({"text":"done"});'),
+        ],
+    });
+    try {
+        await withDaemon(mock, async (db, _daemon, addr) => {
+            const ws = await connect(addr);
+            try {
+                await rpcCall(ws, 1, "workspace.create", { name: "multi-image-order", projectRoot: root });
+                const run = await rpcCall(ws, 2, "loop.run", { prompt: "compare one.png and two.png" });
+                const loopId = (run.result as { loopId: number }).loopId;
+                await waitForDb(
+                    () => db.engine_loop_status.get<{ status: number }>({ loop_id: loopId }),
+                    (r) => r?.status === 200,
+                    { timeoutMs: 30000 },
+                );
+            } finally { ws.close(); }
+        });
+    } finally {
+        await rm(root, { recursive: true, force: true });
+    }
+    assert.equal(mock.received.length, 3, "three inference turns reached the provider");
+    const assertContiguousTools = (messages: typeof mock.received[number], label: string): void => {
+        for (let i = 0; i < messages.length; i += 1) {
+            if (messages[i]?.role !== "tool") continue;
+            const prev = messages[i - 1]?.role;
+            assert.ok(prev === "assistant" || prev === "tool", `${label}: tool message at index ${i} followed ${prev}, never user`);
+        }
+    };
+    const turn2 = mock.received[1];
+    const turn3 = mock.received[2];
+    assertContiguousTools(turn2, "turn2");
+    assertContiguousTools(turn3, "turn3");
+
+    const turn2AssistantIdx = turn2.findLastIndex(({ role }) => role === "assistant");
+    assert.equal(turn2[turn2AssistantIdx + 1]?.role, "tool");
+    assert.equal(turn2[turn2AssistantIdx + 2]?.role, "tool");
+    const turn2MediaUser = turn2[turn2AssistantIdx + 3];
+    assert.equal(turn2MediaUser?.role, "user");
+    assert.ok(Array.isArray(turn2MediaUser?.content));
+    assert.equal(turn2MediaUser.content.filter((part) => part.type === "file").length, 2, "both images ride after both tool results");
+
+    const turn3FirstImageAssistantIdx = turn3.findIndex(
+        (m) => m.role === "assistant" && Array.isArray(m.toolCalls) && m.toolCalls.length === 2,
+    );
+    assert.ok(turn3FirstImageAssistantIdx >= 0);
+    assert.equal(turn3[turn3FirstImageAssistantIdx + 1]?.role, "tool");
+    assert.equal(turn3[turn3FirstImageAssistantIdx + 2]?.role, "tool");
+    const turn3MediaUser = turn3[turn3FirstImageAssistantIdx + 3];
+    assert.equal(turn3MediaUser?.role, "user");
+    assert.ok(Array.isArray(turn3MediaUser?.content));
+    assert.deepEqual(turn3MediaUser.content.map(({ type }) => type), ["text", "file", "text", "file"]);
+    assert.equal(turn3[turn3FirstImageAssistantIdx + 4]?.role, "assistant");
+    assert.equal(turn3[turn3FirstImageAssistantIdx + 5]?.role, "tool");
 });
 
 test("{§tokenomics}: a READ that does not fit is a bodiless receipt; native output that fits attaches, and another READ attaches it again", async (approvalContext) => {
@@ -639,14 +705,16 @@ const runLoop = async (modalities: readonly InputModality[]) => {
     return mock.received;
 };
 
-test("{§log-wire-format} a document route receives the PDF as a native file part beside its READ row", async () => {
+test("{§log-wire-format} {§packet-assembly} a document route receives the PDF as a native file part after all contiguous tool results of that turn", async () => {
     const requests = await runLoop(["pdf"]);
     const second = requests.at(-1);
     assert.ok(second !== undefined && second.length >= 2, "two turns reached the provider");
     const assistantIdx = second.findLastIndex(({ role }) => role === "assistant");
     assert.ok(assistantIdx >= 2);
     assert.equal(second[assistantIdx + 1]?.role, "tool");
-    const user = second[assistantIdx + 2];
+    assert.equal(second[assistantIdx + 2]?.role, "tool", "all tool responses for a multi-tool turn stay contiguous before any user media message (#668)");
+    const user = second[assistantIdx + 3];
+    assert.equal(user, second.at(-1));
     assert.equal(user?.role, "user");
     assert.ok(user !== undefined && Array.isArray(user.content), `the media message carries parts: ${JSON.stringify(user?.content).slice(0, 200)}`);
     const file = user.content.find((part) => part.type === "file");
@@ -654,12 +722,8 @@ test("{§log-wire-format} a document route receives the PDF as a native file par
     assert.ok(file?.type === "file" && file.mediaType === "application/pdf" && Buffer.from(file.data).equals(PDF), "the document itself rides as the file part");
     const caption = user.content[user.content.indexOf(file) - 1];
     assert.ok(caption?.type === "text" && /^(?:\n\n)?log:\/\/\/\d+\/\d+\/\d+\/read \(\S+\) \(application\/pdf, 1 pages\): the bytes of that read row, retained until it is killed\. Not a new arrival\.$/u.test(caption.text), `the part is captioned as the model's own READ (#899): ${JSON.stringify(caption)}`);
-    assert.deepEqual(user.content.map(({ type }) => type), ["text", "file"], "the caption and native document ride together in log/media/<coord>");
-    assert.equal(second[assistantIdx + 3]?.role, "tool");
-    const footer = second.at(-1)!;
-    assert.equal(footer.role, "user");
-    assert.equal(typeof footer.content, "string", "later log records and the footer add no native deliveries");
-    assert.match(chatMessageText(footer), /## Session/u, "the footer follows the turn's receipts and PDF");
+    assert.deepEqual(user.content.slice(0, 2).map(({ type }) => type), ["text", "file"], "the caption and native document lead the user message in log/media/<coord>");
+    assert.match(chatMessageText(user), /## Session/u, "the status clump follows the turn's receipts and PDF");
     assert.doesNotMatch(userText(second), /1:looking/u, "the NOTE body appears only in assistant replay");
     const expectedCalls = [
         { id: "call_1_2_0", name: "mcp", arguments: { server: "plurnk", tool: "read", aside: "", arguments: { path: "contract.pdf" } } },
