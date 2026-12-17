@@ -36,6 +36,7 @@ export const createConnectionAgent = (
         readonly name?: string;
         readonly scopes?: readonly string[];
         readonly canDelegateActor?: boolean;
+        readonly identityAssertion?: string;
         readonly traceContext?: TraceContextCarrier;
         readonly expiresAt?: number;
         readonly closeTransport?: (code?: number, reason?: string) => void;
@@ -101,6 +102,8 @@ export const createConnectionAgent = (
         ...(connInfo.name !== undefined ? { name: connInfo.name } : {}),
         ...(connInfo.scopes !== undefined ? { scopes: connInfo.scopes } : {}),
         canDelegateActor: connInfo.canDelegateActor === true,
+        ...(connInfo.identityAssertion !== undefined ? { identityAssertion: connInfo.identityAssertion } : {}),
+        ...(connInfo.expiresAt !== undefined ? { expiresAt: connInfo.expiresAt } : {}),
         sessions: new Map(),
         closedSessions: new Set(),
         client: null,

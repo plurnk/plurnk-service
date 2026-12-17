@@ -64,6 +64,8 @@ export interface AcpPeer {
     readonly name?: string;
     readonly scopes?: readonly string[];
     readonly canDelegateActor?: boolean;
+    readonly identityAssertion?: string;
+    readonly expiresAt?: number;
     readonly sessions: Map<string, BoundSession>;
     readonly closedSessions?: Set<string>;
     client: AgentContext | null;

@@ -13,16 +13,40 @@ import {
 } from "@modelcontextprotocol/client";
 import { isRecord, type WorkloadIdentityFace } from "@plurnk/plurnk-contracts";
 
-const wagCallerStorage = new AsyncLocalStorage<{ readonly subject: string }>();
+export interface McpCallerIdentity {
+    readonly workloadSubject?: string;
+    readonly principalSubject?: string;
+    readonly principalIdToken?: string;
+}
+
+const wagCallerStorage = new AsyncLocalStorage<McpCallerIdentity>();
+
+export const runWithMcpCaller = <T>(
+    caller: McpCallerIdentity,
+    fn: () => Promise<T>,
+): Promise<T> => {
+    const hasAny =
+        (caller.workloadSubject !== undefined && caller.workloadSubject.length > 0) ||
+        (caller.principalSubject !== undefined && caller.principalSubject.length > 0) ||
+        (caller.principalIdToken !== undefined && caller.principalIdToken.length > 0);
+    if (!hasAny) return fn();
+    return wagCallerStorage.run(caller, fn);
+};
+
+export const currentMcpCaller = (): McpCallerIdentity | undefined =>
+    wagCallerStorage.getStore();
 
 export const runWithWagCaller = <T>(
     subject: string | undefined,
     fn: () => Promise<T>,
-): Promise<T> =>
-    subject === undefined || subject.length === 0 ? fn() : wagCallerStorage.run({ subject }, fn);
+): Promise<T> => {
+    const existing = wagCallerStorage.getStore();
+    if (subject === undefined || subject.length === 0) return fn();
+    return wagCallerStorage.run({ ...existing, workloadSubject: subject }, fn);
+};
 
 export const currentWagCallerSubject = (): string | undefined =>
-    wagCallerStorage.getStore()?.subject;
+    wagCallerStorage.getStore()?.workloadSubject;
 
 const trimTrailingSlashes = (value: string): string => value.replace(/\/+$/u, "");
 

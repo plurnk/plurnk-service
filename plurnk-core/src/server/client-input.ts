@@ -395,7 +395,7 @@ export default class ClientInput {
             );
         }
         const value = resolution;
-        const supported = new Set(["decision", "scope", "body", "outcome"]);
+        const supported = new Set(["decision", "scope", "body", "outcome", "resolvedBy"]);
         for (const key of Object.keys(value)) {
             if (!supported.has(key)) {
                 ClientInput.#invalid(
@@ -447,11 +447,36 @@ export default class ClientInput {
                 { field: "resolution.outcome" },
             );
         }
+        let resolvedBy: ExteriorActorProfile | undefined;
+        if (value.resolvedBy !== undefined) {
+            if (
+                !isRecord(value.resolvedBy) ||
+                typeof value.resolvedBy.id !== "string" ||
+                value.resolvedBy.id.trim().length === 0 ||
+                typeof value.resolvedBy.handle !== "string" ||
+                value.resolvedBy.handle.trim().length === 0 ||
+                (value.resolvedBy.name !== undefined &&
+                    (typeof value.resolvedBy.name !== "string" || value.resolvedBy.name.trim().length === 0))
+            ) {
+                ClientInput.#invalid(
+                    context,
+                    "proposal-resolved-by-invalid",
+                    "resolution.resolvedBy must be an ExteriorActorProfile with non-empty id and handle.",
+                    { field: "resolution.resolvedBy" },
+                );
+            }
+            resolvedBy = {
+                id: value.resolvedBy.id.trim(),
+                handle: value.resolvedBy.handle.trim(),
+                ...(typeof value.resolvedBy.name === "string" ? { name: value.resolvedBy.name.trim() } : {}),
+            };
+        }
         return {
             decision: value.decision,
             ...(value.scope === undefined ? {} : { scope: value.scope }),
             ...(value.body === undefined ? {} : { body: value.body }),
             ...(value.outcome === undefined ? {} : { outcome: value.outcome }),
+            ...(resolvedBy === undefined ? {} : { resolvedBy }),
         };
     }
 

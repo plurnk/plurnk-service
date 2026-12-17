@@ -30,6 +30,8 @@ export type StartSeam = Pick<
             | "subscribeToRuntimeStream"
             | "appendPassiveStream"
             | "closePassiveStream"
+            | "credentials"
+            | "readSessionPrincipal"
         >
     >;
 
@@ -51,6 +53,8 @@ export interface SyntheticEnvContext {
 export interface McpCallerContext {
     readonly meta?: Readonly<Record<string, unknown>>;
     readonly workloadSubject?: string;
+    readonly principalSubject?: string;
+    readonly principalIdToken?: string;
 }
 
 export const withSyntheticEnv = (
@@ -343,9 +347,10 @@ export class OpenWorkCoordinator {
                 ? {}
                 : { meta: { plurnkWorkspace: fallbackWorkspaceName } };
         }
-        const [workspaces, session] = await Promise.all([
+        const [workspaces, session, principal] = await Promise.all([
             seam.listWorkspaces(),
             seam.readSession({ workspaceId, identity: { id: sessionId } }).catch(() => null),
+            Promise.resolve(seam.readSessionPrincipal?.({ workspaceId, sessionId }) ?? null).catch(() => null),
         ]);
         const workspaceName = workspaces.find((ws) => ws.id === workspaceId)?.name ?? fallbackWorkspaceName;
         const meta =
@@ -359,9 +364,19 @@ export class OpenWorkCoordinator {
             session !== null && typeof session.workloadSubject === "string" && session.workloadSubject.length > 0
                 ? session.workloadSubject
                 : undefined;
+        const principalSubject =
+            principal !== null && typeof principal.subject === "string" && principal.subject.length > 0
+                ? principal.subject
+                : undefined;
+        const principalIdToken =
+            principal !== null && typeof principal.idToken === "string" && principal.idToken.length > 0
+                ? principal.idToken
+                : undefined;
         return {
             ...(meta === undefined ? {} : { meta }),
             ...(workloadSubject === undefined ? {} : { workloadSubject }),
+            ...(principalSubject === undefined ? {} : { principalSubject }),
+            ...(principalIdToken === undefined ? {} : { principalIdToken }),
         };
     }
 

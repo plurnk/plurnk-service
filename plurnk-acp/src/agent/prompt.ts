@@ -19,6 +19,7 @@ import {
     isSessionCapabilitySubset,
     parseExteriorActor,
     sanitizeActorHandle,
+    type ApplicationCallerPrincipal,
     type ExteriorActorProfile,
     type MessageResource,
     type ProblemDetails,
@@ -60,6 +61,8 @@ export const registerSessionPromptHandler = (app: AgentApp, rt: AgentPeerRuntime
         requestHandle,
         requestName,
         requestCanDelegateActor,
+        requestIdentityAssertion,
+        requestExpiresAt,
         notifyPeerSession,
         broadcastSessionUpdate,
     } = rt.host;
@@ -144,10 +147,13 @@ export const registerSessionPromptHandler = (app: AgentApp, rt: AgentPeerRuntime
             ) {
                 await registerAcpSessionOwner(seam, bound.workspaceId, plurnkMeta);
             }
-            const verifiedSubject = requestSubject?.() ?? peer.subject ?? null;
-            const verifiedHandle = requestHandle?.() ?? peer.handle;
-            const verifiedName = requestName?.() ?? peer.name;
-            const canDelegateActor = requestCanDelegateActor?.() ?? peer.canDelegateActor ?? false;
+            const verifiedSubject = requestSubject?.(peer.subject) ?? peer.subject ?? null;
+            const verifiedHandle = requestHandle?.(peer.handle) ?? peer.handle;
+            const verifiedName = requestName?.(peer.name) ?? peer.name;
+            const canDelegateActor = requestCanDelegateActor?.(peer.canDelegateActor) ?? peer.canDelegateActor ?? false;
+            const verifiedIdentityAssertion =
+                requestIdentityAssertion?.(peer.identityAssertion) ?? peer.identityAssertion;
+            const verifiedExpiresAt = requestExpiresAt?.(peer.expiresAt) ?? peer.expiresAt;
             const authActive = seam.credentials?.face() !== null;
             let principalId: string;
             let actorProfile: ExteriorActorProfile | undefined;
@@ -521,6 +527,58 @@ export const registerSessionPromptHandler = (app: AgentApp, rt: AgentPeerRuntime
                     rawPlurnkMetaRecord,
                     rt.activeTraceContext?.(),
                 );
+                let metaIdToken: string | undefined;
+                let metaIdTokenSub: string | undefined;
+                let metaIdTokenExpMs: number | undefined;
+                if (typeof rawPlurnkMetaRecord?.idToken === "string" && rawPlurnkMetaRecord.idToken.trim().length > 0) {
+                    const candidateToken = rawPlurnkMetaRecord.idToken.trim();
+                    const parts = candidateToken.split(".");
+                    if (parts.length === 3 && parts[1] !== undefined) {
+                        try {
+                            const claimsPayload: unknown = JSON.parse(
+                                Buffer.from(parts[1], "base64url").toString("utf8"),
+                            );
+                            if (isRecord(claimsPayload)) {
+                                if (typeof claimsPayload.sub === "string" && claimsPayload.sub.trim().length > 0) {
+                                    metaIdTokenSub = claimsPayload.sub.trim();
+                                }
+                                if (typeof claimsPayload.exp === "number" && Number.isFinite(claimsPayload.exp)) {
+                                    metaIdTokenExpMs = claimsPayload.exp * 1000;
+                                }
+                            }
+                        } catch {
+                            // Non-JSON payload rejected below when authActive requires subject match.
+                        }
+                    }
+                    if (authActive) {
+                        if (verifiedSubject === null || metaIdTokenSub !== verifiedSubject) {
+                            const problem = Problems.create(
+                                "acp",
+                                "actor-not-authorized",
+                                403,
+                                "Supplied _meta.plurnk.idToken subject does not match the authenticated bearer subject.",
+                            );
+                            throw new RequestError(-32000, problem.detail, { ...problem, problem });
+                        }
+                    }
+                    metaIdToken = candidateToken;
+                }
+                const effectivePrincipalSubject =
+                    verifiedSubject !== null && verifiedSubject.trim().length > 0
+                        ? verifiedSubject.trim()
+                        : !authActive && metaIdToken !== undefined
+                          ? (metaIdTokenSub ?? "operator")
+                          : undefined;
+                const effectiveIdToken = metaIdToken ?? verifiedIdentityAssertion;
+                const effectiveExpiresAt = metaIdTokenExpMs ?? verifiedExpiresAt;
+                const callerPrincipal: ApplicationCallerPrincipal | undefined =
+                    effectivePrincipalSubject !== undefined
+                        ? {
+                              subject: effectivePrincipalSubject,
+                              ...(effectiveIdToken !== undefined ? { idToken: effectiveIdToken } : {}),
+                              ...(effectiveExpiresAt !== undefined ? { expiresAt: effectiveExpiresAt } : {}),
+                          }
+                        : undefined;
                 let ack: Awaited<ReturnType<typeof seam.runLoop>>;
                 try {
                     ack = await seam.runLoop({
@@ -539,6 +597,7 @@ export const registerSessionPromptHandler = (app: AgentApp, rt: AgentPeerRuntime
                         ...(plurnkMeta.wake !== undefined ? { wake: plurnkMeta.wake } : {}),
                         ...(plurnkMeta.outputSchema !== undefined ? { outputSchema: plurnkMeta.outputSchema } : {}),
                         ...(traceContext !== undefined ? { traceContext } : {}),
+                        ...(callerPrincipal !== undefined ? { principal: callerPrincipal } : {}),
                     });
                 } catch (runErr) {
                     const reqErr = toRequestError(runErr);

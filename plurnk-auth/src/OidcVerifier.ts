@@ -28,7 +28,18 @@ const matchesWorkloadPattern = (sub: string, patterns: readonly string[]): boole
 export const isForbiddenBearerJwtTyp = (typ: string | undefined): boolean => {
     if (typ === undefined) return false;
     const lower = typ.trim().toLowerCase();
-    return lower === "oauth-wag+jwt" || lower === "application/oauth-wag+jwt";
+    return (
+        lower === "oauth-wag+jwt" ||
+        lower === "application/oauth-wag+jwt" ||
+        lower === "oauth-id-jag+jwt" ||
+        lower === "application/oauth-id-jag+jwt"
+    );
+};
+
+const isAccessTokenJwtTyp = (typ: string | undefined): boolean => {
+    if (typ === undefined) return false;
+    const lower = typ.trim().toLowerCase();
+    return lower === "at+jwt" || lower === "application/at+jwt";
 };
 
 const discoveryUrls = (issuer: string): readonly string[] => {
@@ -197,6 +208,7 @@ export default class OidcVerifier {
             ...(scopes !== undefined ? { scopes } : {}),
             ...(typeof payload.exp === "number" ? { expiresAt: payload.exp * 1000 } : {}),
             ...(this.#delegates.has(sub) ? { canDelegateActor: true } : {}),
+            ...(!isAccessTokenJwtTyp(protectedHeader.typ) ? { identityAssertion: trimmed } : {}),
         };
     }
 }

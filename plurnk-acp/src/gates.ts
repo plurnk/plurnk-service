@@ -10,9 +10,15 @@ import {
 } from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import {
     Problems,
+    evaluatePrincipalCapabilities,
+    isDefaultExteriorActor,
     isRecord,
+    isWorkspaceFullAuthority,
+    parseExteriorActor,
+    sanitizeActorHandle,
     type ClientInteractionProjection,
     type ClientInteractionResolution,
+    type ExteriorActorProfile,
     type ProblemDetails,
     type ProposalProjection,
     type ProposalResolution,
@@ -40,6 +46,34 @@ const STANDARD_PERMISSION_OPTIONS = [
     { optionId: "reject_once", name: "Reject once", kind: "reject_once" as const },
     { optionId: "reject_always", name: "Reject always", kind: "reject_always" as const },
 ];
+
+const ONCE_ONLY_PERMISSION_OPTIONS = [
+    { optionId: "allow_once", name: "Allow once", kind: "allow_once" as const },
+    { optionId: "reject_once", name: "Reject once", kind: "reject_once" as const },
+];
+
+const peerResolvedByProfile = (seam: ApplicationPort, peer: AcpPeer): ExteriorActorProfile | undefined => {
+    if (seam.credentials.face() === null) return undefined;
+    const rawSubject = typeof peer.subject === "string" ? peer.subject.trim() : "";
+    if (rawSubject.length === 0) return undefined;
+    const parsed = parseExteriorActor(rawSubject, "acp");
+    const fallbackId = rawSubject.replace(/^acp:\/\//u, "").trim();
+    const id = parsed?.id ?? (fallbackId.length > 0 ? fallbackId : "");
+    if (id.length === 0 || isDefaultExteriorActor(id)) return undefined;
+    return {
+        id,
+        handle: peer.handle ?? parsed?.handle ?? sanitizeActorHandle(id) ?? "actor",
+        ...(peer.name !== undefined ? { name: peer.name } : {}),
+    };
+};
+
+const peerCanWriteStandingRules = (seam: ApplicationPort, peer: AcpPeer, workspaceId: number): boolean => {
+    if (seam.credentials.face() === null) return true;
+    const evaluated = evaluatePrincipalCapabilities(peer.scopes, {
+        scopesSupported: seam.credentials.face()?.scopesSupported,
+    });
+    return evaluated.ok && isWorkspaceFullAuthority(evaluated.capabilities, workspaceId);
+};
 
 const proposalToolCall = (
     proposal: ProposalProjection,
@@ -157,6 +191,7 @@ const proposalToolCall = (
 const proposalPermissionRequest = (
     sessionId: string,
     proposal: ProposalProjection,
+    allowStandingRules = true,
 ): RequestPermissionRequest => {
     const attrs = isRecord(proposal.attrs) ? proposal.attrs : {};
     const target =
@@ -164,6 +199,7 @@ const proposalPermissionRequest = (
         proposal.target?.scheme ??
         (typeof attrs.path === "string" ? attrs.path : null);
     const title = target === null ? proposal.op : `${proposal.op} (${target})`;
+    const options = allowStandingRules ? [...STANDARD_PERMISSION_OPTIONS] : [...ONCE_ONLY_PERMISSION_OPTIONS];
 
     if (proposal.subject?.type === "command") {
         return {
@@ -177,7 +213,7 @@ const proposalPermissionRequest = (
                 toolCallId: proposal.coordinate,
                 terminalId: terminalIdForEntry(proposal.logEntryId),
             },
-            options: [...STANDARD_PERMISSION_OPTIONS],
+            options,
             _meta: {
                 plurnk: {
                     proposal,
@@ -196,7 +232,7 @@ const proposalPermissionRequest = (
             type: "tool_call",
             toolCall: toolCallFields,
         },
-        options: [...STANDARD_PERMISSION_OPTIONS],
+        options,
         _meta: {
             plurnk: {
                 proposal,
@@ -218,6 +254,7 @@ const extractEditedBody = (response: Record<string, unknown>, outcome: Record<st
 const resolutionFromPermissionResponse = (
     logEntryId: number,
     response: unknown,
+    allowStandingRules = true,
 ): Resolution | null => {
     if (!Number.isSafeInteger(logEntryId) || logEntryId <= 0) return null;
     if (!isRecord(response) || !isRecord(response.outcome)) return null;
@@ -233,12 +270,14 @@ const resolutionFromPermissionResponse = (
             return { logEntryId, decision: "accept", scope: "once", ...(body !== undefined ? { body } : {}) };
         }
         if (optionId === "allow_always") {
+            if (!allowStandingRules) return null;
             return { logEntryId, decision: "accept", scope: "always", outcome: "allow_always", ...(body !== undefined ? { body } : {}) };
         }
         if (optionId === "reject_once") {
             return { logEntryId, decision: "reject", scope: "once" };
         }
         if (optionId === "reject_always") {
+            if (!allowStandingRules) return null;
             return { logEntryId, decision: "reject", scope: "always", outcome: "reject_always" };
         }
     }
@@ -532,10 +571,11 @@ export class GateTracker {
 
         if (gate.kind === "proposal" && gate.proposal !== undefined) {
             const proposal = gate.proposal;
+            const allowStandingRules = peerCanWriteStandingRules(seam, peer, gate.workspaceId);
             if (proposal.sessionId === session.sessionId) {
                 notifyPeerSession(peer, session.acpSessionId, proposalToolCall(proposal));
             }
-            const req = proposalPermissionRequest(session.acpSessionId, proposal);
+            const req = proposalPermissionRequest(session.acpSessionId, proposal, allowStandingRules);
             void peer.client
                 .request(methods.client.session.requestPermission, req, {
                     cancellationSignal: controller.signal,
@@ -543,8 +583,13 @@ export class GateTracker {
                 })
                 .then(async (response) => {
                     if (gate.settled || controller.signal.aborted) return;
-                    const resolution = resolutionFromPermissionResponse(proposal.logEntryId, response);
+                    const resolution = resolutionFromPermissionResponse(
+                        proposal.logEntryId,
+                        response,
+                        allowStandingRules,
+                    );
                     if (resolution === null) return;
+                    const resolvedBy = peerResolvedByProfile(seam, peer);
                     await this.#settle(
                         gate,
                         peer,
@@ -557,6 +602,7 @@ export class GateTracker {
                                     ...(resolution.scope !== undefined ? { scope: resolution.scope } : {}),
                                     ...(resolution.outcome !== undefined ? { outcome: resolution.outcome } : {}),
                                     ...(resolution.body !== undefined ? { body: resolution.body } : {}),
+                                    ...(resolvedBy !== undefined ? { resolvedBy } : {}),
                                 },
                                 { workspaceId: gate.workspaceId, address: OWNER_ADDRESS },
                             );

@@ -571,4 +571,208 @@ describe("{§acp-proposal-resolve} plurnk-acp gates & topology", { concurrency: 
             await h.close();
         }
     });
+
+    test("{§acp-proposal-resolve} {§acp-http-authorization} {§credential-authority}: multiplayer approval ceiling, resolvedBy attribution, per-subject workspace.mcp.oauth admission, and causal principal idToken binding", async () => {
+        const h = await createHarness({ authMode: "oauth" });
+        try {
+            const makeJwt = (payload: Record<string, unknown>): string => {
+                const hdr = Buffer.from(JSON.stringify({ alg: "none", typ: "JWT" })).toString("base64url");
+                const bdy = Buffer.from(JSON.stringify(payload)).toString("base64url");
+                return `${hdr}.${bdy}.sig`;
+            };
+
+            const sessionScopedRequests: RequestPermissionRequest[] = [];
+            const adminScopedRequests: RequestPermissionRequest[] = [];
+
+            // 1. Narrowed `session:1 mcp:github` principal (`bob`) vs `acp:1` workspace admin (`ws1-admin`).
+            let bobSelectedOption = "allow_always";
+            const bobClient = createAcpClient().onRequest(
+                methods.client.session.requestPermission,
+                async ({ params }) => {
+                    sessionScopedRequests.push(params);
+                    return { outcome: { outcome: "selected", optionId: bobSelectedOption } };
+                },
+            );
+            const adminClient = createAcpClient().onRequest(
+                methods.client.session.requestPermission,
+                async ({ params }) => {
+                    adminScopedRequests.push(params);
+                    return { outcome: { outcome: "selected", optionId: "allow_always" } };
+                },
+            );
+
+            const bobStream = createWebSocketStream(h.wsUrl, {
+                WebSocket: WsConstructor,
+                headers: { authorization: "Bearer session-mcp-ws1-token" },
+            });
+            await bobClient.connectWith(bobStream, async (bobCtx) => {
+                const bobCreated = await bobCtx.request(methods.agent.session.new, {
+                    cwd: "/workspace/alpha",
+                    _meta: { plurnk: { name: "bob-sess" } },
+                });
+
+                // Bob can initiate per-subject OAuth on permitted `github` server (`context.subject === "bob-sub"`),
+                // but is refused 403 insufficient_scope on ungranted `slack` server.
+                const oauthGithub = await bobCtx.request<{ status: number; alias: string; subject: string | null }>(
+                    "_plurnk/action",
+                    {
+                        kind: "workspace.mcp.oauth.begin",
+                        sessionId: bobCreated.sessionId,
+                        params: { alias: "github", redirectUrl: "http://127.0.0.1:54321/cb" },
+                    },
+                );
+                assert.equal(oauthGithub.status, 202);
+                assert.equal(oauthGithub.subject, "bob-sub");
+
+                await assert.rejects(
+                    () =>
+                        bobCtx.request("_plurnk/action", {
+                            kind: "workspace.mcp.oauth.begin",
+                            sessionId: bobCreated.sessionId,
+                            params: { alias: "slack", redirectUrl: "http://127.0.0.1:54321/cb" },
+                        }),
+                    (err: unknown) =>
+                        typeof err === "object" &&
+                        err !== null &&
+                        "data" in err &&
+                        ((err as { data?: { type?: string } }).data?.type ?? "").endsWith("/insufficient-scope"),
+                );
+
+                // Proposal 901: Bob only sees `allow_once` / `reject_once`; returning `allow_always` is refused without settling.
+                const p901: ProposalProjection = {
+                    logEntryId: 901,
+                    sessionId: 2,
+                    session: "bob-sess",
+                    loopId: 1,
+                    turnId: 1,
+                    coordinate: "1/1/9",
+                    op: "sh",
+                    target: { scheme: "sh", authority: null, pathname: null },
+                    body: "echo one",
+                    disposition: { decision: "review" },
+                    owner: "acp://operator",
+                    attrs: { tag: "sh", body: "echo one", cwd: "/workspace/alpha" },
+                    subject: { type: "command", command: "echo one", cwd: "/workspace/alpha" },
+                };
+                h.port.proposals.push(p901);
+                h.port.emitEvent(1, "loop/proposal", p901);
+                await waitFor(() => sessionScopedRequests.length === 1);
+                assert.deepEqual(
+                    sessionScopedRequests[0]?.options.map((o) => o.optionId),
+                    ["allow_once", "reject_once"],
+                    "session-scoped peer without acp[:wsId] must not receive allow_always / reject_always",
+                );
+                // Give handler microtasks a tick to finish rejecting `allow_always` without calling resolveProposal.
+                await new Promise((r) => setTimeout(r, 40));
+                assert.equal(h.port.proposals.length, 1, "forged allow_always from non-admin peer must not settle proposal");
+                assert.equal(h.port.resolvedProposals.length, 0);
+
+                // Proposal 902: Bob selects `allow_once` -> succeeds with `scope: undefined` and `resolvedBy` stamped.
+                h.port.proposals.length = 0;
+                bobSelectedOption = "allow_once";
+                const p902: ProposalProjection = { ...p901, logEntryId: 902, coordinate: "1/1/10" };
+                h.port.proposals.push(p902);
+                h.port.emitEvent(1, "loop/proposal", p902);
+                await waitFor(() => h.port.resolvedProposals.length === 1);
+                assert.equal(h.port.resolvedProposals[0]?.resolution.decision, "accept");
+                assert.equal(h.port.resolvedProposals[0]?.resolution.scope, "once");
+                assert.deepEqual(h.port.resolvedProposals[0]?.resolution.resolvedBy, {
+                    id: "bob-sub",
+                    handle: "bob",
+                    name: "Bob Jones",
+                });
+            });
+
+            // 2. Workspace admin (`acp:1`) receives `allow_always` / `reject_always` and settles with `scope: "always"` + `resolvedBy`.
+            const adminStream = createWebSocketStream(h.wsUrl, {
+                WebSocket: WsConstructor,
+                headers: { authorization: "Bearer acp-ws1-token" },
+            });
+            await adminClient.connectWith(adminStream, async (adminCtx) => {
+                await adminCtx.request(methods.agent.session.resume, {
+                    sessionId: "1#session1",
+                    cwd: "/workspace/alpha",
+                });
+                const p903: ProposalProjection = {
+                    logEntryId: 903,
+                    sessionId: 1,
+                    session: "session1",
+                    loopId: 1,
+                    turnId: 1,
+                    coordinate: "1/1/11",
+                    op: "sh",
+                    target: { scheme: "sh", authority: null, pathname: null },
+                    body: "echo admin",
+                    disposition: { decision: "review" },
+                    owner: "acp://operator",
+                    attrs: { tag: "sh", body: "echo admin", cwd: "/workspace/alpha" },
+                    subject: { type: "command", command: "echo admin", cwd: "/workspace/alpha" },
+                };
+                h.port.proposals.push(p903);
+                h.port.emitEvent(1, "loop/proposal", p903);
+                await waitFor(() => h.port.resolvedProposals.length === 2);
+                assert.deepEqual(
+                    adminScopedRequests[0]?.options.map((o) => o.optionId),
+                    ["allow_once", "allow_always", "reject_once", "reject_always"],
+                );
+                assert.equal(h.port.resolvedProposals[1]?.resolution.scope, "always");
+                assert.deepEqual(h.port.resolvedProposals[1]?.resolution.resolvedBy, {
+                    id: "ws1-admin",
+                    handle: "ws1-admin",
+                });
+            });
+
+            // 3. OIDC principal (`oidc-alice-token`) propagates `principal` (`subject` + `idToken`) into `runLoop` and enforces `_meta.plurnk.idToken` subject match.
+            const aliceStream = createWebSocketStream(h.wsUrl, {
+                WebSocket: WsConstructor,
+                headers: { authorization: "Bearer oidc-alice-token" },
+            });
+            await createAcpClient().connectWith(aliceStream, async (aliceCtx) => {
+                await aliceCtx.request(methods.agent.session.resume, {
+                    sessionId: "1#session1",
+                    cwd: "/workspace/alpha",
+                });
+                await aliceCtx.request(methods.agent.session.prompt, {
+                    sessionId: "1#session1",
+                    prompt: [{ type: "text", text: "Hello with bearer idToken" }],
+                });
+                const bearerLoop = h.port.runLoopCalls.at(-1);
+                assert.equal(bearerLoop?.principal?.subject, "auth0|507f1f77");
+                assert.equal(bearerLoop?.principal?.idToken, "oidc-alice-id-token");
+
+                const matchingIdToken = makeJwt({
+                    sub: "auth0|507f1f77",
+                    exp: Math.floor(Date.now() / 1000) + 600,
+                });
+                await aliceCtx.request(methods.agent.session.prompt, {
+                    sessionId: "1#session1",
+                    prompt: [{ type: "text", text: "Hello with explicit meta idToken" }],
+                    _meta: { plurnk: { idToken: matchingIdToken } },
+                });
+                const metaLoop = h.port.runLoopCalls.at(-1);
+                assert.equal(metaLoop?.principal?.subject, "auth0|507f1f77");
+                assert.equal(metaLoop?.principal?.idToken, matchingIdToken);
+
+                const mismatchedIdToken = makeJwt({
+                    sub: "auth0|mallory",
+                    exp: Math.floor(Date.now() / 1000) + 600,
+                });
+                await assert.rejects(
+                    () =>
+                        aliceCtx.request(methods.agent.session.prompt, {
+                            sessionId: "1#session1",
+                            prompt: [{ type: "text", text: "Spoofed idToken" }],
+                            _meta: { plurnk: { idToken: mismatchedIdToken } },
+                        }),
+                    (err: unknown) =>
+                        typeof err === "object" &&
+                        err !== null &&
+                        "data" in err &&
+                        ((err as { data?: { type?: string } }).data?.type ?? "").endsWith("/actor-not-authorized"),
+                );
+            });
+        } finally {
+            await h.close();
+        }
+    });
 });

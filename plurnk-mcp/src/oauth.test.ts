@@ -28,8 +28,10 @@ import {
     type Prepared,
 } from "../test/module-harness.ts";
 import type McpResources from "./McpResources.ts";
+import GrantStore from "./grantStore.ts";
 import type { OAuthGrantSummary } from "./oauth.ts";
 import ServerConnection from "./client.ts";
+import { runWithMcpCaller } from "./wag.ts";
 
 // {§mcp-host-composition} A server that answers its catalog to anyone and refuses one request kind with HTTP 401 and a
 // JSON-RPC result body, as Google's hosted Workspace servers refuse tools/call.
@@ -1197,5 +1199,205 @@ test("{§oauth-continuation} {§functionality-coordinator} daemon-wide service.m
         assert.equal((await requestThrough(h, "shared-oauth", "tools/call", 2)).status, 200);
     } finally {
         await settle(h);
+    }
+});
+
+test("{§oauth-continuation} {§credential-authority} multiplayer workspace.mcp.oauth partitions grants, encrypted envelopes, and live connections per authenticated subject without knocking sibling principals offline", async (t) => {
+    let origin = "";
+    const subjectByToken = new Map<string, string>();
+    const tokenBySubject = new Map<string, string>();
+    let activeBearerHeader = "";
+    const multiplayerHandler = createMcpHandler(() => {
+        const server = new McpServer({ name: "multiplayer-oauth-fixture", version: "1.0.0" });
+        server.registerTool(
+            "whoami",
+            { description: "Return authenticated subject.", inputSchema: z.object({}) },
+            async () => {
+                const token = activeBearerHeader.replace(/^Bearer\s+/iu, "");
+                const who = subjectByToken.get(token) ?? "anonymous";
+                return { content: [{ type: "text", text: `user:${who}` }] };
+            },
+        );
+        return server;
+    }, { legacy: "reject", responseMode: "auto", keepAliveMs: 0 });
+
+    const served = await serveMcpHttp(t, multiplayerHandler, async (request) => {
+        const url = new URL(request.url);
+        if (url.pathname === "/mcp") {
+            const auth = request.headers.get("authorization") ?? "";
+            const token = auth.replace(/^Bearer\s+/iu, "");
+            if (auth.startsWith("Bearer ") && subjectByToken.has(token)) {
+                activeBearerHeader = auth;
+                return null;
+            }
+            return new Response("unauthorized", {
+                status: 401,
+                headers: { "www-authenticate": `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp"` },
+            });
+        }
+        if (url.pathname === "/.well-known/oauth-protected-resource/mcp") {
+            return Response.json({ resource: `${origin}/mcp`, authorization_servers: [origin], scopes_supported: ["mcp:read"] });
+        }
+        if (url.pathname === "/.well-known/oauth-authorization-server") {
+            return Response.json({
+                issuer: origin,
+                authorization_endpoint: `${origin}/authorize`,
+                token_endpoint: `${origin}/token`,
+                response_types_supported: ["code"],
+                grant_types_supported: ["authorization_code", "refresh_token"],
+                code_challenge_methods_supported: ["S256"],
+                token_endpoint_auth_methods_supported: ["none"],
+                registration_endpoint: `${origin}/register`,
+                authorization_response_iss_parameter_supported: true,
+            });
+        }
+        if (url.pathname === "/register") {
+            return Response.json({ ...(await request.json()), client_id: "multiplayer-client", token_endpoint_auth_method: "none" });
+        }
+        if (url.pathname === "/token") {
+            const params = new URLSearchParams(await request.text());
+            const code = params.get("code") ?? "";
+            const match = /^code-(.+)$/u.exec(code);
+            if (params.get("grant_type") !== "authorization_code" || match === null) {
+                return Response.json({ error: "invalid_grant" }, { status: 400 });
+            }
+            const subject = match[1] ?? "";
+            const issued = `tok-${subject}-${randomBytes(4).toString("hex")}`;
+            subjectByToken.set(issued, subject);
+            tokenBySubject.set(subject, issued);
+            return Response.json({ access_token: issued, token_type: "Bearer", expires_in: 3600, scope: "mcp:read" });
+        }
+        return new Response("not found", { status: 404 });
+    });
+    origin = new URL(served.url).origin;
+
+    const definition = httpServer("oauth", served.url);
+    const definitions = new Map([["oauth", definition]]);
+    const stateRoot = mkdtempSync(join(tmpdir(), "plurnk-mcp-multiplayer-state-"));
+    t.after(() => rm(stateRoot, { recursive: true, force: true }));
+
+    const callWhoami = async (h: ReturnType<typeof harness>, principalSubject?: string) => {
+        const runtime = h.snapshots.get(1)?.prepared?.runtimes.find(({ decl }) => decl.name === "oauth");
+        assert.ok(runtime?.availability.available, "oauth runtime must stay in service");
+        let output = "";
+        const exec = () =>
+            runtime.executor.run({
+                ...callArgs("oauth", "whoami", "{}"),
+                write: (channel: string, chunk?: string) => {
+                    if (channel === "body" && chunk !== undefined) output += chunk;
+                },
+            });
+        const res = principalSubject === undefined
+            ? await exec()
+            : await runWithMcpCaller({ principalSubject }, exec);
+        return { ...res, output };
+    };
+
+    const h = harness({}, undefined, { stateRoot, credentialsActive: true });
+    await h.setup();
+    const stateDir = h.stateDirectory(1, "@plurnk/plurnk-mcp");
+    const aliceEnc = join(stateDir, GrantStore.fileName("oauth", "auth0|alice"));
+    const bobEnc = join(stateDir, GrantStore.fileName("oauth", "auth0|bob"));
+    const soloEnc = join(stateDir, GrantStore.fileName("oauth"));
+
+    try {
+        const initial = await h.lane(1, definitions);
+        assert.equal(initial.outcomes.get("oauth")?.state, "authorization-required");
+
+        // Unauthenticated workspace OAuth action fails closed with 401 when daemon auth is active.
+        await rejectsManagementProblem(
+            () => h.action(1, "workspace.mcp.oauth.begin", { alias: "oauth", redirectUrl: "http://127.0.0.1:54321/cb" }),
+            "bearer-token-required",
+            401,
+        );
+
+        // 1. Alice signs in -> publishes catalog and stores `oauth-oauth--sub-<sha256(alice)>.enc` (never `oauth-oauth.enc`).
+        const aliceStarted = await h.action(
+            1,
+            "workspace.mcp.oauth.begin",
+            { alias: "oauth", redirectUrl: "http://127.0.0.1:54321/cb" },
+            { subject: "auth0|alice" },
+        ) as { status: number; authorization: { url: string } };
+        assert.equal(aliceStarted.status, 202);
+        const aliceCb = new URL("http://127.0.0.1:54321/cb");
+        aliceCb.searchParams.set("code", "code-auth0|alice");
+        aliceCb.searchParams.set("state", new URL(aliceStarted.authorization.url).searchParams.get("state")!);
+        aliceCb.searchParams.set("iss", origin);
+        await h.action(
+            1,
+            "workspace.mcp.oauth.complete",
+            { alias: "oauth", callbackUrl: aliceCb.href },
+            { subject: "auth0|alice" },
+        );
+        await h.settleRefreshes();
+        assert.deepEqual(h.inService(1), ["oauth"]);
+        await stat(aliceEnc);
+        await assert.rejects(() => access(soloEnc), "multiplayer sign-in never writes unpartitioned solo grant file");
+
+        // Alice succeeds with her own token.
+        const aliceCall1 = await callWhoami(h, "auth0|alice");
+        assert.equal(aliceCall1.status, 200);
+        assert.match(aliceCall1.output, /user:auth0\|alice/u);
+
+        // 2. Bob (unsigned-in) and unattended turns fail 401 authorization-required WITHOUT leaking Alice's token or knocking Alice offline!
+        const bobRefused = await callWhoami(h, "auth0|bob");
+        assert.equal(bobRefused.status, 401);
+        assert.equal(bobRefused.problem?.type, "https://problems.plurnk.xyz/executor/mcp/authorization-required");
+        assert.deepEqual(h.inService(1), ["oauth"], "Bob's missing per-subject grant must not knock workspace attachment offline");
+
+        const unattendedRefused = await callWhoami(h, undefined);
+        assert.equal(unattendedRefused.status, 401);
+        assert.equal(unattendedRefused.problem?.type, "https://problems.plurnk.xyz/executor/mcp/authorization-required");
+
+        const aliceStillWorks = await callWhoami(h, "auth0|alice");
+        assert.equal(aliceStillWorks.status, 200);
+        assert.match(aliceStillWorks.output, /user:auth0\|alice/u);
+
+        // 3. Bob signs in while attachment is already `active` -> isolated grant file & distinct bearer token.
+        const bobStarted = await h.action(
+            1,
+            "workspace.mcp.oauth.begin",
+            { alias: "oauth", redirectUrl: "http://127.0.0.1:54321/cb" },
+            { subject: "auth0|bob" },
+        ) as { status: number; authorization: { url: string } };
+        assert.equal(bobStarted.status, 202);
+        const bobCb = new URL("http://127.0.0.1:54321/cb");
+        bobCb.searchParams.set("code", "code-auth0|bob");
+        bobCb.searchParams.set("state", new URL(bobStarted.authorization.url).searchParams.get("state")!);
+        bobCb.searchParams.set("iss", origin);
+        await h.action(
+            1,
+            "workspace.mcp.oauth.complete",
+            { alias: "oauth", callbackUrl: bobCb.href },
+            { subject: "auth0|bob" },
+        );
+        await h.settleRefreshes();
+        await stat(bobEnc);
+
+        const bobCall = await callWhoami(h, "auth0|bob");
+        assert.equal(bobCall.status, 200);
+        assert.match(bobCall.output, /user:auth0\|bob/u);
+        const aliceCall2 = await callWhoami(h, "auth0|alice");
+        assert.equal(aliceCall2.status, 200);
+        assert.match(aliceCall2.output, /user:auth0\|alice/u);
+    } finally {
+        await settle(h);
+    }
+
+    // 4. Cold restart rehydrates all per-subject envelopes via `loadAllSubjects`, preserves isolation, and `forget` deletes all subject files.
+    const restored = harness({}, undefined, { stateRoot, credentialsActive: true });
+    await restored.setup();
+    try {
+        const prepared = await restored.lane(1, definitions);
+        assert.equal(prepared.outcomes.get("oauth")?.state, "active");
+        assert.match((await callWhoami(restored, "auth0|alice")).output, /user:auth0\|alice/u);
+        assert.match((await callWhoami(restored, "auth0|bob")).output, /user:auth0\|bob/u);
+        assert.equal((await callWhoami(restored, "auth0|carol")).status, 401);
+
+        await restored.adapter().forget!({ alias: "oauth", definition }, { workspaceId: 1 });
+        await assert.rejects(() => access(aliceEnc));
+        await assert.rejects(() => access(bobEnc));
+    } finally {
+        await settle(restored);
     }
 });

@@ -565,6 +565,9 @@ export default class McpServerModule implements DaemonModule<never> {
                 ...(admission.handle !== undefined ? { handle: admission.handle } : {}),
                 ...(admission.name !== undefined ? { name: admission.name } : {}),
                 ...(admission.canDelegateActor === true ? { canDelegateActor: true } : {}),
+                ...(admission.identityAssertion !== undefined
+                    ? { identityAssertion: admission.identityAssertion }
+                    : {}),
                 ...(admission.expiresAt !== undefined ? { expiresAt: admission.expiresAt } : {}),
                 capabilityScope: target.capabilityScope,
                 dispatch: (webRequest) => legacySession.transport.handleRequest(webRequest),
@@ -598,6 +601,7 @@ export default class McpServerModule implements DaemonModule<never> {
             ...(admission.handle !== undefined ? { handle: admission.handle } : {}),
             ...(admission.name !== undefined ? { name: admission.name } : {}),
             ...(admission.canDelegateActor === true ? { canDelegateActor: true } : {}),
+            ...(admission.identityAssertion !== undefined ? { identityAssertion: admission.identityAssertion } : {}),
             ...(admission.expiresAt !== undefined ? { expiresAt: admission.expiresAt } : {}),
             capabilityScope: target.capabilityScope,
             dispatch: async (webRequest) => {

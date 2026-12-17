@@ -95,12 +95,21 @@ export interface ProposalResolution {
     readonly scope?: ProposalScope;
     readonly body?: string;
     readonly outcome?: string;
+    /** {§acp-session-owner} {§credential-authority} Verified approving principal when authentication is active. */
+    readonly resolvedBy?: ExteriorActorProfile;
+}
+
+/** {§credential-authority} Transient in-memory authenticated caller principal propagated to outbound delegation. */
+export interface ApplicationCallerPrincipal {
+    readonly subject: string;
+    readonly idToken?: string;
+    readonly expiresAt?: number;
 }
 
 export type ApplicationActionContext =
-    | { readonly scope: "daemon" }
-    | { readonly scope: "workspace"; readonly workspaceId: number }
-    | { readonly scope: "session"; readonly workspaceId: number; readonly sessionId: number };
+    | { readonly scope: "daemon"; readonly subject?: string }
+    | { readonly scope: "workspace"; readonly workspaceId: number; readonly subject?: string }
+    | { readonly scope: "session"; readonly workspaceId: number; readonly sessionId: number; readonly subject?: string };
 
 export interface ApplicationActionDescriptor {
     readonly name: string;
@@ -1151,6 +1160,8 @@ export interface VerifiedBearerClaims {
     readonly expiresAt?: number;
     /** {§auth-oauth} True when the operator authorized this subject to attribute exterior speakers (`_meta.plurnk.actor`). */
     readonly canDelegateActor?: boolean;
+    /** {§auth-oauth} {§credential-authority} Verified raw OIDC JWT assertion (memory-only, omitted for local WAG `at+jwt` tokens). */
+    readonly identityAssertion?: string;
 }
 
 /**

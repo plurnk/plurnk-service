@@ -71,14 +71,27 @@ test("{§auth-oauth} {§auth-wag} OidcVerifier rejects unexchanged typ=oauth-wag
     });
     t.after(() => hosted.close());
 
-    // RFC 8725 explicit-typing confusion defense: raw WAG assertion must never verify as a bearer token.
+    // RFC 8725 explicit-typing confusion defense: raw WAG or ID-JAG assertions must never verify as bearer tokens.
     const rawWag = await idp.sign(
         { sub: "agent/7f3d9as3", jti: "nonce-1" },
         { typ: "oauth-wag+jwt" },
     );
     assert.equal(await hosted.credentials.verify(rawWag), null);
+    for (const jagTyp of ["oauth-id-jag+jwt", "application/oauth-id-jag+jwt"]) {
+        const rawJag = await idp.sign(
+            { sub: "alice-sub", email: "alice@example.com", email_verified: true, jti: "jag-1" },
+            { typ: jagTyp },
+        );
+        assert.equal(await hosted.credentials.verify(rawJag), null);
+    }
 
-    // Exchanged access token (`typ: "at+jwt"`) for `agent/7f3d9as3` verifies and derives slash-free handle.
+    // OIDC identity JWT populates identityAssertion, whereas RFC 9068 `at+jwt` access token omits it.
+    const oidcIdToken = await idp.sign({ sub: "alice-sub", email: "alice@example.com", email_verified: true });
+    const verifiedOidc = await hosted.credentials.verify(oidcIdToken);
+    assert.ok(verifiedOidc !== null);
+    assert.equal(verifiedOidc.identityAssertion, oidcIdToken);
+
+    // Exchanged access token (`typ: "at+jwt"`) for `agent/7f3d9as3` verifies, omits identityAssertion, and derives slash-free handle.
     const exchangedAt = await idp.sign(
         { sub: "agent/7f3d9as3", scope: "session:1 files:read:1" },
         { typ: "at+jwt" },
@@ -87,6 +100,7 @@ test("{§auth-oauth} {§auth-wag} OidcVerifier rejects unexchanged typ=oauth-wag
     assert.ok(verified !== null);
     assert.equal(verified.subject, "agent/7f3d9as3");
     assert.equal(verified.handle, "agent_7f3d9as3");
+    assert.equal(verified.identityAssertion, undefined);
     assert.deepEqual(verified.scopes, ["session:1", "files:read:1"]);
 
     // Non-matching workload sub is rejected when PLURNK_AUTH_USERS + PLURNK_AUTH_WORKLOADS are set.

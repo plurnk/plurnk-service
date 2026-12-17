@@ -23,6 +23,8 @@ export interface McpCallerClaims {
     readonly handle?: string;
     readonly name?: string;
     readonly canDelegateActor?: boolean;
+    readonly identityAssertion?: string;
+    readonly expiresAt?: number;
     readonly capabilityScope?: SessionCapabilityScope;
     readonly traceContext?: TraceContextCarrier;
 }

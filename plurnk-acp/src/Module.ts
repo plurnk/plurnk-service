@@ -71,6 +71,8 @@ interface RequestConnectionContext {
     readonly name?: string;
     readonly scopes?: readonly string[];
     readonly canDelegateActor: boolean;
+    readonly identityAssertion?: string;
+    readonly expiresAt?: number;
     readonly traceContext?: TraceContextCarrier;
     readonly origin: string;
     readonly passive?: boolean;
@@ -180,6 +182,8 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                     ...(ctx?.name !== undefined ? { name: ctx.name } : {}),
                     ...(ctx?.scopes !== undefined ? { scopes: ctx.scopes } : {}),
                     canDelegateActor: ctx?.canDelegateActor === true,
+                    ...(ctx?.identityAssertion !== undefined ? { identityAssertion: ctx.identityAssertion } : {}),
+                    ...(ctx?.expiresAt !== undefined ? { expiresAt: ctx.expiresAt } : {}),
                     ...(ctx?.traceContext !== undefined ? { traceContext: ctx.traceContext } : {}),
                     ...(ctx?.passive === true
                         ? {
@@ -310,6 +314,14 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
             requestCanDelegateActor: (fallback?: boolean) => {
                 const store = this.#requestContext.getStore();
                 return store !== undefined ? store.canDelegateActor : fallback;
+            },
+            requestIdentityAssertion: (fallback?: string) => {
+                const store = this.#requestContext.getStore();
+                return store !== undefined ? store.identityAssertion : fallback;
+            },
+            requestExpiresAt: (fallback?: number) => {
+                const store = this.#requestContext.getStore();
+                return store !== undefined ? store.expiresAt : fallback;
             },
             requestTraceContext: (fallback?: TraceContextCarrier) => {
                 const store = this.#requestContext.getStore();
@@ -615,6 +627,8 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                     ...(admission.name !== undefined ? { name: admission.name } : {}),
                     ...(admission.scopes !== undefined ? { scopes: admission.scopes } : {}),
                     canDelegateActor: admission.canDelegateActor === true,
+                    ...(admission.identityAssertion !== undefined ? { identityAssertion: admission.identityAssertion } : {}),
+                    ...(admission.expiresAt !== undefined ? { expiresAt: admission.expiresAt } : {}),
                     ...(reqTraceContext !== undefined ? { traceContext: reqTraceContext } : {}),
                     origin: this.#httpOrigin(req),
                     passive: parsedPassive.passive,
@@ -695,6 +709,7 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
             ...(admission.name !== undefined ? { name: admission.name } : {}),
             ...(admission.scopes !== undefined ? { scopes: admission.scopes } : {}),
             canDelegateActor: admission.canDelegateActor === true,
+            ...(admission.identityAssertion !== undefined ? { identityAssertion: admission.identityAssertion } : {}),
             ...(wsTraceContext !== undefined ? { traceContext: wsTraceContext } : {}),
             ...(admission.expiresAt !== undefined ? { expiresAt: admission.expiresAt } : {}),
             closeTransport: (code, reason) => closeWs?.(code, reason),
@@ -714,6 +729,10 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                                       ...(admission.name !== undefined ? { name: admission.name } : {}),
                                       ...(admission.scopes !== undefined ? { scopes: admission.scopes } : {}),
                                       canDelegateActor: admission.canDelegateActor === true,
+                                      ...(admission.identityAssertion !== undefined
+                                          ? { identityAssertion: admission.identityAssertion }
+                                          : {}),
+                                      ...(admission.expiresAt !== undefined ? { expiresAt: admission.expiresAt } : {}),
                                       ...(wsTraceContext !== undefined ? { traceContext: wsTraceContext } : {}),
                                       origin: wsOrigin,
                                       passive: true,

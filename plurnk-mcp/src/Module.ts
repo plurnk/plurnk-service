@@ -122,6 +122,7 @@ export interface ModuleOptions {
 // {§module-seam-slices} — the slices this module uses.
 type SetupSeam = Pick<ModuleSetupSeam,
     "workspacePaths" | "servicePaths" | "operatorEnvironment" | "readServiceEnvironment" | "readWorkspaceEnvironment" | "workspaceStateDirectory" | "serviceStateDirectory" | "registerModuleAction" | "workloadIdentity">
+    & Partial<Pick<ModuleSetupSeam, "credentials">>
     & FunctionalitySeam<RuntimeRegistration, RuntimeSchemeFacet>;
 
 export default class Module implements DaemonModule<SetupSeam> {
@@ -161,6 +162,7 @@ export default class Module implements DaemonModule<SetupSeam> {
     readonly #residentLeases = new Map<number, () => void>();
     readonly #operatorDefinitions = new Map<number, ReadonlyMap<string, McpServerDefinition>>();
     readonly #openWork = new OpenWorkCoordinator();
+    #credentials: ModuleSetupSeam["credentials"] | undefined;
     #workloadIdentity: ModuleSetupSeam["workloadIdentity"];
     #startSeam: StartSeam | undefined;
     #clientRuntimePromise: Promise<typeof ClientRuntimeModule> | null = null;
@@ -222,6 +224,7 @@ export default class Module implements DaemonModule<SetupSeam> {
     }
 
     async setup(seam: SetupSeam): Promise<void> {
+        this.#credentials = seam.credentials;
         this.#workloadIdentity = seam.workloadIdentity;
         this.#serviceEnvironment = seam.readServiceEnvironment === undefined ? undefined : () => seam.readServiceEnvironment!();
         this.#workspaceEnvironment = (workspaceId) => seam.readWorkspaceEnvironment(workspaceId);
@@ -325,7 +328,13 @@ export default class Module implements DaemonModule<SetupSeam> {
             residency: "required",
             inputSchema: actionInput({ alias: NONEMPTY_STRING, redirectUrl: NONEMPTY_STRING }, ["alias", "redirectUrl"]),
             outputSchema: { $ref: "https://schemas.plurnk.xyz/v0/McpOAuthBeginResult.json" },
-            handler: async (params, context) => (await this.#loadClientRuntime()).beginOAuth(continuation, workspaceIdentityOf(context), params),
+            handler: async (params, context) =>
+                (await this.#loadClientRuntime()).beginOAuth(
+                    continuation,
+                    workspaceIdentityOf(context),
+                    params,
+                    this.#resolveWorkspaceOAuthSubject(context),
+                ),
         });
         seam.registerModuleAction({
             name: "workspace.mcp.oauth.complete",
@@ -333,7 +342,13 @@ export default class Module implements DaemonModule<SetupSeam> {
             residency: "required",
             inputSchema: actionInput({ alias: NONEMPTY_STRING, callbackUrl: NONEMPTY_STRING }, ["alias", "callbackUrl"]),
             outputSchema: { $ref: "https://schemas.plurnk.xyz/v0/McpOAuthCompletionResult.json" },
-            handler: async (params, context) => (await this.#loadClientRuntime()).completeOAuth(continuation, workspaceIdentityOf(context), params),
+            handler: async (params, context) =>
+                (await this.#loadClientRuntime()).completeOAuth(
+                    continuation,
+                    workspaceIdentityOf(context),
+                    params,
+                    this.#resolveWorkspaceOAuthSubject(context),
+                ),
         });
         seam.registerModuleAction({
             name: "workspace.mcp.complete",
@@ -619,8 +634,27 @@ export default class Module implements DaemonModule<SetupSeam> {
         return this.#handle;
     }
 
-    #pendingKey(workspaceId: number, name: string): string {
-        return `${workspaceId}:${name}`;
+    #isAuthActive(): boolean {
+        const face = (this.#credentials ?? this.#startSeam?.credentials)?.face();
+        return face !== undefined && face !== null;
+    }
+
+    #resolveWorkspaceOAuthSubject(context: { readonly subject?: string }): string | undefined {
+        if (!this.#isAuthActive()) return undefined;
+        const subject = typeof context.subject === "string" ? context.subject.trim() : "";
+        if (subject.length === 0) {
+            throw actionError(
+                "bearer-token-required",
+                401,
+                "An authenticated principal is required for workspace MCP OAuth when daemon authentication is active.",
+                { retryable: false },
+            );
+        }
+        return subject;
+    }
+
+    #pendingKey(workspaceId: number, name: string, subject?: string): string {
+        return subject === undefined ? `${workspaceId}:${name}` : `${workspaceId}:${name}\0${subject}`;
     }
 
     #retain(workspaceId: number): () => void {
@@ -658,6 +692,7 @@ export default class Module implements DaemonModule<SetupSeam> {
         oauthRedirectUrl?: string,
         signal?: AbortSignal,
         stagedWorkspaceSecrets?: Readonly<Record<string, string>>,
+        oauthSubject?: string,
     ): Promise<Attachment> {
         const { alias, definition } = binding;
         signal?.throwIfAborted();
@@ -758,7 +793,17 @@ export default class Module implements DaemonModule<SetupSeam> {
                 projectRoot,
                 stateDir,
             };
-            const grant = oauthRedirectUrl === undefined ? await this.#grantCoord.grantFor(workspaceId, binding) : undefined;
+            const authActive = this.#isAuthActive();
+            const resolvedGrant =
+                oauthRedirectUrl === undefined
+                    ? await this.#grantCoord.resolveForWorkspace(workspaceId, binding, {
+                          credentialsRequired: authActive,
+                          ...(oauthSubject === undefined ? {} : { subject: oauthSubject }),
+                      })
+                    : undefined;
+            const grant = resolvedGrant?.grant;
+            const subjectScopedOAuth = authActive && resolvedGrant?.isServiceGrant !== true;
+            const effectiveGrantSubject = oauthSubject ?? resolvedGrant?.grantSubject;
             const runtimeSession =
                 workspaceId > 0 && this.#startSeam !== undefined
                     ? await this.#startSeam.readSession({ workspaceId, identity: { name: "_plurnk" } }).catch(() => null)
@@ -779,6 +824,14 @@ export default class Module implements DaemonModule<SetupSeam> {
                 alias,
                 ...(oauthRedirectUrl === undefined ? {} : { oauthRedirectUrl }),
                 ...(grant === undefined ? {} : { oauthGrant: grant }),
+                ...(effectiveGrantSubject === undefined ? {} : { oauthGrantSubject: effectiveGrantSubject }),
+                ...(subjectScopedOAuth
+                    ? {
+                          subjectScopedOAuth: true,
+                          resolveSubjectOAuthGrant: (sub: string) =>
+                              this.#grantCoord.loadFromScope(workspaceId, binding, sub),
+                      }
+                    : {}),
                 ...(cwd === undefined ? {} : { cwd }),
                 ...(enforcePublicOnly ? { publicOnly: true } : {}),
                 ...(enforceHttpsOnly ? { httpsOnly: true } : {}),
@@ -1111,8 +1164,13 @@ export default class Module implements DaemonModule<SetupSeam> {
                 // {§oauth-continuation} A client's challenge is independent of the published connection.
                 for (const [key, pending] of this.#pending) {
                     if (!key.startsWith(`${workspaceId}:`)) continue;
-                    const name = key.slice(`${workspaceId}:`.length);
+                    const rest = key.slice(`${workspaceId}:`.length);
+                    const subSep = rest.indexOf("\0");
+                    const name = subSep >= 0 ? rest.slice(0, subSep) : rest;
                     const current = next.get(name);
+                    if (subSep >= 0 && current !== undefined && sameBinding(current, pending) && force !== name) {
+                        continue;
+                    }
                     if (current !== undefined && current.kind !== "active" && sameBinding(current, pending)
                         && (force !== name || (current.kind === "authorization-required" && current.authorizationUrl === undefined))) continue;
                     this.#pending.delete(key);
@@ -1256,12 +1314,22 @@ export default class Module implements DaemonModule<SetupSeam> {
             challenged: this.#challenged,
             dirty: this.#dirty,
             grants: this.#grantCoord.grants,
-            recordGrant: (workspaceId, entry) => this.#grantCoord.record(workspaceId, entry),
-            pendingKey: (workspaceId, name) => this.#pendingKey(workspaceId, name),
+            recordGrant: (workspaceId, entry, subject) => this.#grantCoord.record(workspaceId, entry, subject),
+            hasSubjectGrant: async (workspaceId, binding, subject) =>
+                (await this.#grantCoord.loadFromScope(workspaceId, binding, subject)) !== undefined,
+            hasSharedServiceGrant: async (binding) => {
+                if (binding.origin === "workspace") return false;
+                try {
+                    return (await this.#grantCoord.loadFromScope("service", binding)) !== undefined;
+                } catch {
+                    return false;
+                }
+            },
+            pendingKey: (workspaceId, name, subject) => this.#pendingKey(workspaceId, name, subject),
             retain: (workspaceId) => this.#retain(workspaceId),
             closeOwned: (connections) => this.#closeOwned(connections),
-            prepareAttachment: (workspaceId, binding, connection, oauthRedirectUrl, signal) =>
-                this.#prepareAttachment(workspaceId, binding, connection, oauthRedirectUrl, signal),
+            prepareAttachment: (workspaceId, binding, connection, oauthRedirectUrl, signal, stagedSecrets, oauthSubject) =>
+                this.#prepareAttachment(workspaceId, binding, connection, oauthRedirectUrl, signal, stagedSecrets, oauthSubject),
             refreshCatalog: (workspaceId, name, attempt) => this.#refreshCatalog(workspaceId, name, attempt),
         };
     }
@@ -1392,7 +1460,7 @@ export default class Module implements DaemonModule<SetupSeam> {
         }
         this.#grantCoord.deleteCached(identity.workspaceId, source.alias);
         await Promise.all([
-            this.#grantStore.delete(identity.workspaceId, source.alias),
+            this.#grantStore.deleteAllForAlias(identity.workspaceId, source.alias),
             this.#secretStore.delete(identity.workspaceId, source.alias),
         ]);
     }
