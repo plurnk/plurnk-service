@@ -70,6 +70,23 @@
                 "issuer": { "type": "string", "minLength": 1 },
                 "audience": { "type": "string", "minLength": 1 }
             }
+        },
+        {
+            "type": "object",
+            "description": "A noninteractive Enterprise-Managed Authorization grant (RFC 8693 ID-JAG + RFC 7523 jwt-bearer) exchanging the caller's OIDC ID token at the enterprise IdP and MCP authorization server.",
+            "additionalProperties": false,
+            "required": ["type", "idpIssuer", "idpClientId", "clientId"],
+            "properties": {
+                "type": { "const": "enterprise-managed" },
+                "idpIssuer": { "type": "string", "format": "uri" },
+                "idpClientId": { "type": "string", "minLength": 1 },
+                "idpClientSecret": { "$ref": "#/$defs/environmentReference" },
+                "clientId": { "type": "string", "minLength": 1 },
+                "clientSecret": { "$ref": "#/$defs/environmentReference" },
+                "idToken": { "$ref": "#/$defs/environmentReference" },
+                "issuer": { "type": "string", "minLength": 1 },
+                "scope": { "type": "string", "minLength": 1 }
+            }
         }
     ],
     "$defs": {

@@ -26,9 +26,15 @@ export type WagTokenExchangeOutcome =
           };
       }
     | {
-          readonly status: 400;
+          readonly status: 400 | 401;
           readonly body: {
-              readonly error: "invalid_request" | "invalid_grant" | "invalid_scope" | "invalid_target" | "unsupported_grant_type";
+              readonly error:
+                  | "invalid_request"
+                  | "invalid_client"
+                  | "invalid_grant"
+                  | "invalid_scope"
+                  | "invalid_target"
+                  | "unsupported_grant_type";
               readonly error_description: string;
           };
       };
@@ -43,6 +49,12 @@ const isWagTyp = (typ: string | undefined): boolean => {
     if (typ === undefined) return false;
     const lower = typ.trim().toLowerCase();
     return lower === "oauth-wag+jwt" || lower === "application/oauth-wag+jwt";
+};
+
+const isIdJagTyp = (typ: string | undefined): boolean => {
+    if (typ === undefined) return false;
+    const lower = typ.trim().toLowerCase();
+    return lower === "oauth-id-jag+jwt" || lower === "application/oauth-id-jag+jwt";
 };
 
 const isAllowedJwksUrl = (jwksUri: string, issuerUrl: URL): boolean => {
@@ -173,9 +185,53 @@ export default class WagTokenExchange {
         }
     }
 
-    async exchange(formBody: string, resourceOrigin: string): Promise<WagTokenExchangeOutcome> {
+    async exchange(
+        formBody: string,
+        resourceOrigin: string,
+        authorizationHeader?: string,
+    ): Promise<WagTokenExchangeOutcome> {
         const cleanOrigin = stripTrailingSlashes(resourceOrigin);
         const params = new URLSearchParams(formBody);
+        let authenticatingClientId: string | undefined;
+        if (authorizationHeader !== undefined && authorizationHeader.trim().length > 0) {
+            const trimmedAuth = authorizationHeader.trim();
+            if (!trimmedAuth.startsWith("Basic ")) {
+                return {
+                    status: 401,
+                    body: { error: "invalid_client", error_description: "Unsupported Authorization header scheme on token endpoint." },
+                };
+            }
+            let basicClientId: string;
+            try {
+                const decoded = Buffer.from(trimmedAuth.slice(6).trim(), "base64").toString("utf8");
+                const colon = decoded.indexOf(":");
+                if (colon === -1) {
+                    return {
+                        status: 401,
+                        body: { error: "invalid_client", error_description: "Malformed HTTP Basic client credentials." },
+                    };
+                }
+                basicClientId = decodeURIComponent(decoded.slice(0, colon)).trim();
+            } catch {
+                return {
+                    status: 401,
+                    body: { error: "invalid_client", error_description: "Malformed HTTP Basic client credentials." },
+                };
+            }
+            const bodyClientId = params.get("client_id")?.trim();
+            if (bodyClientId !== undefined && bodyClientId.length > 0 && bodyClientId !== basicClientId) {
+                return {
+                    status: 400,
+                    body: { error: "invalid_request", error_description: "Conflicting client_id between Basic Authorization header and request body." },
+                };
+            }
+            authenticatingClientId = basicClientId;
+        } else {
+            const bodyClientId = params.get("client_id")?.trim();
+            if (bodyClientId !== undefined && bodyClientId.length > 0) {
+                authenticatingClientId = bodyClientId;
+            }
+        }
         const grantType = params.get("grant_type")?.trim() ?? "";
         if (grantType.length === 0) {
             return {
@@ -212,10 +268,13 @@ export default class WagTokenExchange {
         let unverifiedIssuer: string;
         try {
             const header = decodeProtectedHeader(assertion);
-            if (!isWagTyp(header.typ)) {
+            if (!isWagTyp(header.typ) && !isIdJagTyp(header.typ)) {
                 return {
                     status: 400,
-                    body: { error: "invalid_grant", error_description: "Workload assertion JOSE header 'typ' must be 'oauth-wag+jwt'." },
+                    body: {
+                        error: "invalid_grant",
+                        error_description: "Assertion JOSE header 'typ' must be 'oauth-wag+jwt' or 'oauth-id-jag+jwt'.",
+                    },
                 };
             }
             const unverifiedPayload = decodeJwt(assertion);
@@ -223,7 +282,7 @@ export default class WagTokenExchange {
         } catch {
             return {
                 status: 400,
-                body: { error: "invalid_grant", error_description: "Malformed workload assertion JWT." },
+                body: { error: "invalid_grant", error_description: "Malformed assertion JWT." },
             };
         }
 
@@ -231,7 +290,7 @@ export default class WagTokenExchange {
         if (trusted === undefined) {
             return {
                 status: 400,
-                body: { error: "invalid_grant", error_description: "Assertion issuer is not a trusted WAG workload platform." },
+                body: { error: "invalid_grant", error_description: "Assertion issuer is not a trusted platform or identity provider." },
             };
         }
 
@@ -249,15 +308,49 @@ export default class WagTokenExchange {
         } catch {
             return {
                 status: 400,
-                body: { error: "invalid_grant", error_description: "Workload assertion verification failed." },
+                body: { error: "invalid_grant", error_description: "Assertion verification failed." },
             };
         }
 
-        if (!isWagTyp(protectedHeader.typ)) {
+        const idJag = isIdJagTyp(protectedHeader.typ);
+        if (!isWagTyp(protectedHeader.typ) && !idJag) {
             return {
                 status: 400,
-                body: { error: "invalid_grant", error_description: "Workload assertion JOSE header 'typ' must be 'oauth-wag+jwt'." },
+                body: {
+                    error: "invalid_grant",
+                    error_description: "Assertion JOSE header 'typ' must be 'oauth-wag+jwt' or 'oauth-id-jag+jwt'.",
+                },
             };
+        }
+
+        if (idJag) {
+            const claimResource = typeof payload.resource === "string" ? payload.resource.trim() : "";
+            if (claimResource.length === 0) {
+                return {
+                    status: 400,
+                    body: { error: "invalid_grant", error_description: "ID-JAG assertion is missing required resource claim." },
+                };
+            }
+            const normalizedClaimResource = stripTrailingSlashes(claimResource);
+            if (normalizedClaimResource !== cleanOrigin && !normalizedClaimResource.startsWith(`${cleanOrigin}/`)) {
+                return {
+                    status: 400,
+                    body: { error: "invalid_target", error_description: `ID-JAG resource '${claimResource}' is not served by '${cleanOrigin}'.` },
+                };
+            }
+            const claimClientId = typeof payload.client_id === "string" ? payload.client_id.trim() : "";
+            if (claimClientId.length === 0) {
+                return {
+                    status: 400,
+                    body: { error: "invalid_grant", error_description: "ID-JAG assertion is missing required client_id claim." },
+                };
+            }
+            if (authenticatingClientId === undefined || authenticatingClientId !== claimClientId) {
+                return {
+                    status: 400,
+                    body: { error: "invalid_grant", error_description: "ID-JAG client_id does not match authenticating client." },
+                };
+            }
         }
 
         const sub = typeof payload.sub === "string" ? payload.sub.trim() : "";

@@ -97,10 +97,15 @@ import InteractiveOAuthProvider, { OAuthGrant } from "./oauth.ts";
 import ExtensionChannel from "./extensionChannel.ts";
 import { assertHeaderDeclarations, mcpRoutingHeaderValue } from "./protocolHeaders.ts";
 import {
+    MCP_EMA_EXTENSION_ID,
     MCP_OAUTH_CLIENT_CREDENTIALS_EXTENSION_ID,
     MCP_PROTOCOL_VERSION,
     staticClientCapabilities,
 } from "./protocol.ts";
+import {
+    EmaAuthProvider,
+    runWithEmaCatalogBootstrap,
+} from "./ema.ts";
 import Subscriptions from "./subscriptions.ts";
 import {
     callToolWithTasks,
@@ -111,6 +116,7 @@ import {
     WagAuthProvider,
     currentMcpCaller,
     currentWagCallerSubject,
+    runWithMcpCaller,
     runWithWagCaller,
 } from "./wag.ts";
 
@@ -157,10 +163,13 @@ interface ResolvedHttpDefinition {
     readonly authProvider?: AuthProvider | OAuthClientProvider;
     readonly oauthProvider?: InteractiveOAuthProvider;
     readonly wagProvider?: WagAuthProvider;
+    readonly emaProvider?: EmaAuthProvider;
     readonly cachePartition: string;
     // {§oauth-client-credentials} — the connection advertises the extension
     // capability only when its definition holds a client-credentials grant.
     readonly clientCredentials?: boolean;
+    // {§mcp-ema} — advertised only when its definition configures enterprise-managed authorization.
+    readonly enterpriseManaged?: boolean;
 }
 
 type ResolvedDefinition = ResolvedStdioDefinition | ResolvedHttpDefinition;
@@ -175,6 +184,8 @@ export interface ServerConnectionOptions {
     readonly oauthGrantSubject?: string;
     readonly subjectScopedOAuth?: boolean;
     readonly resolveSubjectOAuthGrant?: (subject: string) => Promise<OAuthGrant | undefined>;
+    // {§mcp-ema} Enforce authenticated caller principal ID tokens at runtime when daemon authentication is active.
+    readonly requireCallerPrincipal?: boolean;
     // {§mcp-module} Exact admitted environment, separate from reference resolution.
     readonly environment?: NodeJS.ProcessEnv;
     // {§mcp-configuration} Isolated environment used for `${NAME}` expansion (defaults to `environ` when omitted).
@@ -252,6 +263,7 @@ const resolveDefinition = (
         oauthGrant,
         workloadIdentity,
         defaultWorkloadSubject,
+        requireCallerPrincipal,
     }: ServerConnectionOptions,
 ): ResolvedDefinition => {
     const definition = readDefinition(source, alias);
@@ -340,6 +352,45 @@ const resolveDefinition = (
             cachePartition: `wag:${authorization.audience ?? authorization.issuer ?? url}`,
         };
     }
+    if (authorization?.type === "enterprise-managed") {
+        let idpClientSecret: string | undefined;
+        if (authorization.idpClientSecret !== undefined) {
+            idpClientSecret = expandReferences(authorization.idpClientSecret, environ, `${field}.idpClientSecret`);
+            if (idpClientSecret.length === 0) throw new Error(`${field}.idpClientSecret resolved empty.`);
+        }
+        let clientSecret: string | undefined;
+        if (authorization.clientSecret !== undefined) {
+            clientSecret = expandReferences(authorization.clientSecret, environ, `${field}.clientSecret`);
+            if (clientSecret.length === 0) throw new Error(`${field}.clientSecret resolved empty.`);
+        }
+        let fallbackIdToken: string | undefined;
+        if (authorization.idToken !== undefined) {
+            fallbackIdToken = expandReferences(authorization.idToken, environ, `${field}.idToken`);
+            if (fallbackIdToken.length === 0) throw new Error(`${field}.idToken resolved empty.`);
+        }
+        const emaProvider = new EmaAuthProvider({
+            alias,
+            serverUrl: url,
+            idpIssuer: authorization.idpIssuer,
+            idpClientId: authorization.idpClientId,
+            ...(idpClientSecret === undefined ? {} : { idpClientSecret }),
+            clientId: authorization.clientId,
+            ...(clientSecret === undefined ? {} : { clientSecret }),
+            ...(fallbackIdToken === undefined ? {} : { fallbackIdToken }),
+            ...(authorization.issuer === undefined ? {} : { expectedIssuer: authorization.issuer }),
+            ...(authorization.scope === undefined ? {} : { scope: authorization.scope }),
+            ...(requireCallerPrincipal === true ? { requireCallerPrincipal: true } : {}),
+        });
+        return {
+            type: "streamable-http",
+            url,
+            ...(headers === undefined ? {} : { headers }),
+            enterpriseManaged: true,
+            authProvider: emaProvider,
+            emaProvider,
+            cachePartition: `ema:${authorization.idpIssuer}:${authorization.clientId}`,
+        };
+    }
     // {§oauth-continuation} — the registration and tokens are the grant's, which outlives this connection; the PKCE
     // verifier and callback state are this provider's. All of it is process memory.
     const oauthProvider = new InteractiveOAuthProvider({
@@ -413,6 +464,7 @@ const openTransport = (
         readonly tracePropagation?: boolean;
         readonly watchdog: StdioWatchdog;
         readonly bindWagFetch?: boolean;
+        readonly bindEmaFetch?: boolean;
     },
 ): WatchdogStdioTransport | StreamableHTTPClientTransport => {
     if (definition.type === "streamable-http") {
@@ -533,6 +585,9 @@ const openTransport = (
         authorizationFetches.set(transport, boundFetch);
         if (policy.bindWagFetch !== false) {
             definition.wagProvider?.bindFetch(boundFetch);
+        }
+        if (policy.bindEmaFetch !== false) {
+            definition.emaProvider?.bindFetch(boundFetch);
         }
         return transport;
     }
@@ -689,6 +744,9 @@ const openClient = async (
             ...(definition.type === "streamable-http" && definition.clientCredentials === true
                 ? { [MCP_OAUTH_CLIENT_CREDENTIALS_EXTENSION_ID]: {} }
                 : {}),
+            ...(definition.type === "streamable-http" && definition.enterpriseManaged === true
+                ? { [MCP_EMA_EXTENSION_ID]: {} }
+                : {}),
         },
     } satisfies ClientCapabilities;
     const client = new CatalogClient(
@@ -828,6 +886,7 @@ export default class ServerConnection {
     readonly #diagnostics: PreparationDiagnostics;
     #client: Promise<OpenClient> | undefined;
     readonly #wagSubjectClients = new Map<string, Promise<OpenClient>>();
+    readonly #emaSubjectClients = new Map<string, Promise<OpenClient>>();
     readonly #oauthSubjectClients = new Map<
         string,
         {
@@ -1046,6 +1105,57 @@ export default class ServerConnection {
 
         const primary = await this.#open();
         if (
+            this.#resolved.type === "streamable-http"
+            && this.#resolved.emaProvider !== undefined
+            && primary.transport instanceof StreamableHTTPClientTransport
+            && primary.transport.sessionId !== undefined
+        ) {
+            const caller = currentMcpCaller();
+            const callerSubject = caller?.principalSubject;
+            if (callerSubject === undefined || callerSubject === this.#resolved.emaProvider.bootstrapSubject) {
+                return { opened: primary };
+            }
+            const existing = this.#emaSubjectClients.get(callerSubject);
+            if (existing !== undefined) {
+                return { opened: await existing };
+            }
+            const definition = this.#resolved;
+            const callerSnapshot = { ...caller };
+            const pending = runWithMcpCaller(callerSnapshot, async () => {
+                if (this.#closed) throw new Error(`MCP server '${this.#alias}' connection is closed.`);
+                const transport = openTransport(definition, this.#options.environment, {
+                    enforcePublicOnly: this.#options.publicOnly === true,
+                    enforceHttpsOnly: this.#options.httpsOnly === true,
+                    allowedHosts: this.#options.allowedHosts ?? null,
+                    maxBytes: maxResponseBytes(this.#environ),
+                    tracePropagation: this.#shouldPropagateTrace(),
+                    watchdog: this.#watchdog(),
+                    bindEmaFetch: false,
+                });
+                return openClient(this.#alias, definition, this.#environ, this.#options, transport);
+            }).catch((cause: unknown) => {
+                if (this.#emaSubjectClients.get(callerSubject) === pending) {
+                    this.#emaSubjectClients.delete(callerSubject);
+                }
+                throw cause;
+            });
+            this.#emaSubjectClients.set(callerSubject, pending);
+            while (this.#emaSubjectClients.size > 32) {
+                const oldestKey = this.#emaSubjectClients.keys().next().value;
+                if (oldestKey === undefined || oldestKey === callerSubject) break;
+                const evicted = this.#emaSubjectClients.get(oldestKey);
+                this.#emaSubjectClients.delete(oldestKey);
+                void evicted?.then(
+                    async ({ client: connected, subscriptions }) => {
+                        await subscriptions.retire();
+                        await connected.close();
+                    },
+                    () => undefined,
+                );
+            }
+            return { opened: await pending };
+        }
+        if (
             this.#resolved.type !== "streamable-http"
             || this.#resolved.wagProvider === undefined
             || !(primary.transport instanceof StreamableHTTPClientTransport)
@@ -1168,10 +1278,14 @@ export default class ServerConnection {
         const signal = owner === undefined ? this.#abort.signal : AbortSignal.any([owner, this.#abort.signal]);
         try {
             signal.throwIfAborted();
-            const { opened, secondarySubject } = await this.#openForCaller(requestOpts?.allowCatalogPrimary === true);
+            const allowCatalog = requestOpts?.allowCatalogPrimary === true;
+            const { opened, secondarySubject } = await runWithEmaCatalogBootstrap(
+                allowCatalog,
+                () => this.#openForCaller(allowCatalog),
+            );
             signal.throwIfAborted();
             try {
-                return await run(opened, signal);
+                return await runWithEmaCatalogBootstrap(allowCatalog, () => run(opened, signal));
             } catch (cause) {
                 // A nested request already took its authorization and said so.
                 if (cause instanceof AuthorizationRequiredError) throw cause;
@@ -1583,7 +1697,8 @@ export default class ServerConnection {
                     timeout: requestTimeoutMs(this.#environ),
                     requestLeg: (params, options, retry) => client.readResource(
                         READ_RESOURCE_PARAMS.parse(params),
-                        this.#resolved.type === "streamable-http" && this.#resolved.wagProvider !== undefined
+                        this.#resolved.type === "streamable-http"
+                            && (this.#resolved.wagProvider !== undefined || this.#resolved.emaProvider !== undefined)
                             ? { ...options, cacheMode: "bypass" }
                             : retry
                               ? { ...options, cacheMode: "refresh" }
@@ -1691,6 +1806,17 @@ export default class ServerConnection {
         const wagClients = [...this.#wagSubjectClients.values()];
         this.#wagSubjectClients.clear();
         for (const subjectClient of wagClients) {
+            closures.push(subjectClient.then(
+                async ({ client: connected, subscriptions }) => {
+                    await Promise.all([...this.#requests, subscriptions.retire()]);
+                    await connected.close();
+                },
+                () => undefined,
+            ));
+        }
+        const emaClients = [...this.#emaSubjectClients.values()];
+        this.#emaSubjectClients.clear();
+        for (const subjectClient of emaClients) {
             closures.push(subjectClient.then(
                 async ({ client: connected, subscriptions }) => {
                     await Promise.all([...this.#requests, subscriptions.retire()]);

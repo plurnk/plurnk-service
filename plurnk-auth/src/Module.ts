@@ -376,7 +376,7 @@ export default class Module implements DaemonModule<AuthSetupSeam, AuthPort> {
             jwks_uri: `${resourceOrigin}${JWKS_PATH}`,
             response_types_supported: [],
             grant_types_supported: ["urn:ietf:params:oauth:grant-type:jwt-bearer"],
-            token_endpoint_auth_methods_supported: ["none"],
+            token_endpoint_auth_methods_supported: ["none", "client_secret_basic", "client_secret_post"],
             scopes_supported: this.#opts.scopes,
         };
         const body = JSON.stringify(metadata);
@@ -423,13 +423,18 @@ export default class Module implements DaemonModule<AuthSetupSeam, AuthPort> {
             );
             return;
         }
-        const outcome = await (await this.#runtime.loadExchange()).exchange(rawForm.body, this.#resourceOrigin(req));
+        const outcome = await (await this.#runtime.loadExchange()).exchange(
+            rawForm.body,
+            this.#resourceOrigin(req),
+            req.headers.authorization,
+        );
         const body = JSON.stringify(outcome.body);
         res.writeHead(outcome.status, {
             "content-type": "application/json; charset=utf-8",
             "content-length": Buffer.byteLength(body),
             "cache-control": "no-store",
             pragma: "no-cache",
+            ...(outcome.status === 401 ? { "www-authenticate": 'Basic realm="plurnk-token"' } : {}),
             ...this.#corsHeaders("POST, OPTIONS"),
         });
         res.end(body);

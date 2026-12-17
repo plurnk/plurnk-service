@@ -251,3 +251,114 @@ test("{§auth-wag} {§credential-authority} peer-to-peer POST /auth/token exchan
     const badResourceErr = (await badResourceRes.json()) as { error: string };
     assert.equal(badResourceErr.error, "invalid_target");
 });
+
+test("{§auth-wag} {§mcp-ema} {§credential-authority} POST /auth/token redeems typ=oauth-id-jag+jwt assertions from trusted enterprise IdPs and enforces resource, authenticating client_id, and single-use jti", async (t) => {
+    const idp = await startMockOidcProvider("/oauth2");
+    t.after(() => idp.close());
+
+    const receiver = await bootAuthModule({
+        PLURNK_AUTH_SCOPES: "acp session:1 mcp",
+        PLURNK_AUTH_WAG_ISSUERS: `${idp.issuer}=session:1 mcp`,
+    });
+    t.after(() => receiver.close());
+
+    const basicHeader = `Basic ${Buffer.from("finance-mcp-client:secret-123", "utf8").toString("base64")}`;
+    const validJag = await idp.sign(
+        {
+            sub: "alice@acme.com",
+            aud: receiver.base,
+            resource: `${receiver.base}/mcp`,
+            client_id: "finance-mcp-client",
+            jti: "jag-nonce-1",
+            nickname: "alice",
+            name: "Alice Doe",
+        },
+        { typ: "oauth-id-jag+jwt" },
+    );
+
+    // 1. Valid ID-JAG exchange with matching HTTP Basic client_id mints short-lived `at+jwt`
+    const okRes = await fetch(`${receiver.base}/auth/token`, {
+        method: "POST",
+        headers: {
+            "content-type": "application/x-www-form-urlencoded",
+            authorization: basicHeader,
+        },
+        body: new URLSearchParams({
+            grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
+            assertion: validJag,
+        }).toString(),
+    });
+    assert.equal(okRes.status, 200);
+    const okBody = (await okRes.json()) as { access_token: string; scope: string };
+    assert.equal(okBody.scope, "session:1 mcp");
+    const verified = await receiver.credentials.verify(okBody.access_token);
+    assert.ok(verified !== null);
+    assert.equal(verified.subject, "alice@acme.com");
+    assert.equal(verified.handle, "alice");
+    assert.equal(verified.identityAssertion, undefined);
+
+    // 2. Single-use `jti` replay is rejected
+    const replayRes = await fetch(`${receiver.base}/auth/token`, {
+        method: "POST",
+        headers: {
+            "content-type": "application/x-www-form-urlencoded",
+            authorization: basicHeader,
+        },
+        body: new URLSearchParams({
+            grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
+            assertion: validJag,
+        }).toString(),
+    });
+    assert.equal(replayRes.status, 400);
+    assert.equal(((await replayRes.json()) as { error: string }).error, "invalid_grant");
+
+    // 3. Mismatched authenticating `client_id` is rejected
+    const clientMismatchJag = await idp.sign(
+        {
+            sub: "alice@acme.com",
+            aud: receiver.base,
+            resource: `${receiver.base}/mcp`,
+            client_id: "finance-mcp-client",
+            jti: "jag-nonce-2",
+        },
+        { typ: "oauth-id-jag+jwt" },
+    );
+    const wrongClientRes = await fetch(`${receiver.base}/auth/token`, {
+        method: "POST",
+        headers: {
+            "content-type": "application/x-www-form-urlencoded",
+            authorization: `Basic ${Buffer.from("other-client:secret", "utf8").toString("base64")}`,
+        },
+        body: new URLSearchParams({
+            grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
+            assertion: clientMismatchJag,
+        }).toString(),
+    });
+    assert.equal(wrongClientRes.status, 400);
+    assert.equal(((await wrongClientRes.json()) as { error: string }).error, "invalid_grant");
+
+    // 4. Mismatched embedded `resource` claim fails `400 invalid_target`
+    const wrongResourceJag = await idp.sign(
+        {
+            sub: "alice@acme.com",
+            aud: receiver.base,
+            resource: "https://other-mcp.example/mcp",
+            client_id: "finance-mcp-client",
+            jti: "jag-nonce-3",
+        },
+        { typ: "oauth-id-jag+jwt" },
+    );
+    const wrongResourceRes = await fetch(`${receiver.base}/auth/token`, {
+        method: "POST",
+        headers: {
+            "content-type": "application/x-www-form-urlencoded",
+            authorization: basicHeader,
+        },
+        body: new URLSearchParams({
+            grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
+            assertion: wrongResourceJag,
+        }).toString(),
+    });
+    assert.equal(wrongResourceRes.status, 400);
+    assert.equal(((await wrongResourceRes.json()) as { error: string }).error, "invalid_target");
+});

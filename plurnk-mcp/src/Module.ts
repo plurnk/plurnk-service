@@ -825,6 +825,7 @@ export default class Module implements DaemonModule<SetupSeam> {
                 ...(oauthRedirectUrl === undefined ? {} : { oauthRedirectUrl }),
                 ...(grant === undefined ? {} : { oauthGrant: grant }),
                 ...(effectiveGrantSubject === undefined ? {} : { oauthGrantSubject: effectiveGrantSubject }),
+                ...(authActive ? { requireCallerPrincipal: true } : {}),
                 ...(subjectScopedOAuth
                     ? {
                           subjectScopedOAuth: true,
