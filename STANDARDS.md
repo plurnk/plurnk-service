@@ -8,9 +8,9 @@ Generated deterministically from `deps-waivers.json` (`npm run standards:write`;
 | --- | --- | --- | --- | --- |
 | `@agentclientprotocol/sdk` | `plurnk-acp` | `2.15.0` (caret) | 2026-12-12 | 14d |
 | `@earendil-works/pi-ai` | `plurnk-providers` | `1.10.0` (exact) | 2026-12-12 | 14d |
-| `@modelcontextprotocol/client` | `plurnk-mcp` | `2.5.0` (exact) | 2026-12-12 | 14d |
-| `@modelcontextprotocol/core` | `plurnk-mcp` | `2.5.0` (exact) | 2026-12-12 | 14d |
-| `@modelcontextprotocol/server` | `plurnk-core`, `plurnk-mcp` | `2.5.0` (exact) | 2026-12-12 | 14d |
+| `@modelcontextprotocol/client` | `plurnk-mcp` | `2.6.0` (exact) | 2026-12-17 | 14d |
+| `@modelcontextprotocol/core` | `plurnk-mcp` | `2.6.0` (exact) | 2026-12-17 | 14d |
+| `@modelcontextprotocol/server` | `plurnk-core`, `plurnk-mcp` | `2.6.0` (exact) | 2026-12-17 | 14d |
 | `@modelcontextprotocol/conformance` | `plurnk-mcp` | `0.2.0` (exact) | 2026-12-17 | 14d |
 
 ## Watched Specifications & Extensions

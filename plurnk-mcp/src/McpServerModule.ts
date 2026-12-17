@@ -875,13 +875,17 @@ export default class McpServerModule implements DaemonModule<never> {
             fallbackClaims,
             pollIntervalMs: this.#pollIntervalMs(),
         });
+        const skillsExtension = runtime.catalogSkills.createSkillsExtension({
+            seam: this.#seam,
+            getTarget,
+        });
         const server = new runtime.module.McpServer(identity.serverInfo, {
             ...(identity.instructions !== undefined ? { instructions: identity.instructions } : {}),
             capabilities: {
                 tools: { listChanged: true },
                 resources: { subscribe: true, listChanged: true },
             },
-            extensions: [tasksExtension, eventsExtension],
+            extensions: [tasksExtension, eventsExtension, skillsExtension],
         });
         await this.#syncTools(
             runtime,
@@ -891,11 +895,6 @@ export default class McpServerModule implements DaemonModule<never> {
             legacySession?.registeredTools,
             onTargetMaterialized,
         );
-        runtime.catalogSkills.attachServerSkills({
-            seam: this.#seam,
-            server,
-            getTarget,
-        });
         runtime.module.registerMcpResources({
             server,
             seam: this.#seam,
