@@ -21,17 +21,27 @@ interface ExtensionRequestOptions {
     readonly onProgress?: (progress: Progress) => void;
 }
 
+export interface ExtensionStreamOptions {
+    readonly signal?: AbortSignal;
+    readonly headers?: Readonly<Record<string, string>>;
+    readonly onNotification: (method: string, params: unknown) => void;
+}
+
 interface PendingRequest {
     readonly resolve: (value: unknown) => void;
     readonly reject: (error: unknown) => void;
     readonly requestAbort: AbortController;
-    readonly timer: NodeJS.Timeout;
+    readonly timer?: NodeJS.Timeout;
     readonly signal?: AbortSignal;
     readonly onAbort?: () => void;
     readonly onProgress?: (progress: Progress) => void;
+    readonly onEventNotification?: (method: string, params: unknown) => void;
 }
 
 type TaskNotificationHandler = (params: unknown) => void;
+type EventsListChangedHandler = () => void;
+
+const SUBSCRIPTION_ID_META_KEY = "io.modelcontextprotocol/subscriptionId";
 
 const asRecord = (value: unknown): Record<string, unknown> | undefined => isRecord(value) ? value : undefined;
 
@@ -42,6 +52,7 @@ const asError = (cause: unknown): Error => cause instanceof Error
 export default class ExtensionChannel extends Client {
     readonly #pending = new Map<string, PendingRequest>();
     readonly #taskHandlers = new Set<TaskNotificationHandler>();
+    readonly #eventsListChangedHandlers = new Set<EventsListChangedHandler>();
     #nextId = 0;
     #closed = false;
 
@@ -49,6 +60,74 @@ export default class ExtensionChannel extends Client {
         if (this.#closed) throw new Error("MCP extension channel is closed.");
         this.#taskHandlers.add(handler);
         return () => this.#taskHandlers.delete(handler);
+    }
+
+    onEventsListChanged(handler: EventsListChangedHandler): () => void {
+        if (this.#closed) throw new Error("MCP extension channel is closed.");
+        this.#eventsListChangedHandlers.add(handler);
+        return () => this.#eventsListChangedHandlers.delete(handler);
+    }
+
+    /** {§mcp-events} — opens a long-lived `events/stream` request without a fixed request timeout; liveness is heartbeat-driven. */
+    openExtensionStream(
+        method: string,
+        params: Readonly<Record<string, unknown>>,
+        options: ExtensionStreamOptions,
+    ): { readonly id: string; readonly done: Promise<unknown>; readonly close: (reason?: unknown) => void } {
+        const transport = this.transport;
+        const metaEnvelope = this._outboundMetaEnvelope();
+        if (this.#closed || transport === undefined) throw new Error("MCP extension channel is closed.");
+        if (metaEnvelope === undefined) throw new Error("MCP extension channel requires a modern protocol connection.");
+        options.signal?.throwIfAborted();
+        const id = `${REQUEST_ID_PREFIX}${this.#nextId += 1}`;
+        const requestAbort = new AbortController();
+        const cancelStream = (reason?: unknown): void => {
+            const abortReason = reason ?? new Error("MCP event stream closed.");
+            if (!this.#pending.has(id)) return;
+            this.#settle(id, abortReason);
+            requestAbort.abort(abortReason);
+            if (transport.hasPerRequestStream !== true) {
+                void this.#cancelSharedRequest(id);
+            }
+        };
+        const done = new Promise<unknown>((resolve, reject) => {
+            const onAbort = options.signal === undefined
+                ? undefined
+                : (): void => cancelStream(options.signal?.reason ?? new Error("MCP event stream aborted."));
+            this.#pending.set(id, {
+                resolve,
+                reject,
+                requestAbort,
+                signal: options.signal,
+                onAbort,
+                onEventNotification: options.onNotification,
+            });
+            options.signal?.addEventListener("abort", onAbort!, { once: true });
+        });
+        const message: JSONRPCMessage = {
+            jsonrpc: "2.0",
+            id,
+            method,
+            params: {
+                ...params,
+                _meta: {
+                    ...metaEnvelope,
+                    ...asRecord(params._meta),
+                },
+            },
+        };
+        void transport.send(message, {
+            requestSignal: requestAbort.signal,
+            headers: options.headers,
+            onRequestStreamEnd: () => this.#settle(
+                id,
+                new SdkError(
+                    SdkErrorCode.ConnectionClosed,
+                    `MCP extension stream '${method}' ended before its final response.`,
+                ),
+            ),
+        }).catch((cause: unknown) => this.#settle(id, cause));
+        return { id, done, close: cancelStream };
     }
 
     async requestExtension(
@@ -152,6 +231,33 @@ export default class ExtensionChannel extends Client {
             }
             return;
         }
+        if (raw.method === "notifications/events/list_changed") {
+            for (const handler of this.#eventsListChangedHandlers) {
+                try {
+                    handler();
+                } catch (cause) {
+                    this.onerror?.(asError(cause));
+                }
+            }
+            return;
+        }
+        if (raw.method.startsWith("notifications/events/")) {
+            const params = asRecord(raw.params);
+            const meta = asRecord(params?._meta);
+            const subId = meta?.[SUBSCRIPTION_ID_META_KEY];
+            if (typeof subId === "string" && subId.startsWith(REQUEST_ID_PREFIX)) {
+                const pending = this.#pending.get(subId);
+                if (pending?.onEventNotification !== undefined) {
+                    try {
+                        pending.onEventNotification(raw.method, raw.params);
+                    } catch (cause) {
+                        this.onerror?.(asError(cause));
+                    }
+                    return;
+                }
+            }
+            return;
+        }
         if (raw.method === "notifications/progress") {
             const params = asRecord(raw.params);
             const token = params?.progressToken;
@@ -225,6 +331,7 @@ export default class ExtensionChannel extends Client {
         if (this.#closed) return;
         this.#closed = true;
         this.#taskHandlers.clear();
+        this.#eventsListChangedHandlers.clear();
         for (const id of [...this.#pending.keys()]) {
             this.#settle(id, new SdkError(SdkErrorCode.ConnectionClosed, "MCP extension channel closed."));
         }
@@ -234,7 +341,7 @@ export default class ExtensionChannel extends Client {
         const pending = this.#pending.get(id);
         if (pending === undefined) return;
         this.#pending.delete(id);
-        clearTimeout(pending.timer);
+        if (pending.timer !== undefined) clearTimeout(pending.timer);
         if (pending.onAbort !== undefined) {
             pending.signal?.removeEventListener("abort", pending.onAbort);
         }

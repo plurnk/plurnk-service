@@ -28,9 +28,25 @@ const requiresEncoding = (value: string): boolean => {
     return false;
 };
 
+export interface HeaderSchemaDescriptor {
+    readonly name: string;
+    readonly inputSchema?: unknown;
+}
+
 export const mcpRoutingHeaderValue = (value: string): string => requiresEncoding(value)
     ? `${BASE64_PREFIX}${Buffer.from(value, "utf8").toString("base64")}${BASE64_SUFFIX}`
     : value;
+
+const decodeMcpRoutingHeaderValue = (raw: string): string | null => {
+    if (raw.startsWith(BASE64_PREFIX) && raw.endsWith(BASE64_SUFFIX)) {
+        const inner = raw.slice(BASE64_PREFIX.length, -BASE64_SUFFIX.length);
+        if (!/^[A-Za-z0-9+/]*={0,2}$/u.test(inner) || inner.length % 4 !== 0) {
+            return null;
+        }
+        return Buffer.from(inner, "base64").toString("utf8");
+    }
+    return raw;
+};
 
 interface HeaderDeclaration {
     readonly name: string;
@@ -54,11 +70,11 @@ export class HeaderDeclarationError extends Error {
 const pathName = (path: readonly string[]): string => path.length === 0 ? "(root)" : path.join(".");
 
 // {§mcp-transports} — every declaration the schema carries, or the first one that breaks the contract.
-const headerDeclarations = (tool: Tool): HeaderDeclaration[] => {
+const headerDeclarations = (descriptor: HeaderSchemaDescriptor | Tool): HeaderDeclaration[] => {
     const declarations: HeaderDeclaration[] = [];
     const seen = new Map<string, string>();
     function refuse(path: readonly string[], what: string): never {
-        throw new HeaderDeclarationError(tool.name, `${pathName(path)}: ${what}`);
+        throw new HeaderDeclarationError(descriptor.name, `${pathName(path)}: ${what}`);
     }
     const visit = (schema: unknown, path: readonly string[], reachable: boolean): void => {
         if (!isRecord(schema)) return;
@@ -91,16 +107,16 @@ const headerDeclarations = (tool: Tool): HeaderDeclaration[] => {
             for (const branch of branches) visit(branch, [...path, `<${keyword}>`], false);
         }
     };
-    visit(tool.inputSchema, [], true);
+    visit(descriptor.inputSchema, [], true);
     return declarations;
 };
 
 /** {§mcp-transports} — refuses before any request leg; the definition is scanned, nothing is sent. */
-export const assertHeaderDeclarations = (tool: Tool): void => {
-    headerDeclarations(tool);
+export const assertHeaderDeclarations = (descriptor: HeaderSchemaDescriptor | Tool): void => {
+    headerDeclarations(descriptor);
 };
 
-const valueAt = (root: Record<string, unknown>, path: readonly string[]): unknown => {
+const valueAt = (root: Readonly<Record<string, unknown>>, path: readonly string[]): unknown => {
     let value: unknown = root;
     for (const segment of path) {
         if (!isRecord(value)) return undefined;
@@ -116,10 +132,10 @@ const primitiveHeaderValue = (value: unknown, type: string): string | undefined 
 };
 
 export const mcpParamHeaders = (
-    tool: Tool,
-    args: Record<string, unknown>,
+    descriptor: HeaderSchemaDescriptor | Tool,
+    args: Readonly<Record<string, unknown>>,
 ): Readonly<Record<string, string>> => Object.fromEntries(
-    headerDeclarations(tool).flatMap((declaration) => {
+    headerDeclarations(descriptor).flatMap((declaration) => {
         const value = valueAt(args, declaration.path);
         if (value === undefined || value === null) return [];
         const primitive = primitiveHeaderValue(value, declaration.type);
@@ -128,3 +144,56 @@ export const mcpParamHeaders = (
             : [[`Mcp-Param-${declaration.name}`, mcpRoutingHeaderValue(primitive)]];
     }),
 );
+
+/** {§mcp-transports} {§mcp-events} — validates inbound HTTP `Mcp-Name` and `Mcp-Param-*` headers against a request body. */
+export const validateMcpRoutingHeaders = (args: {
+    readonly headers: Readonly<Record<string, string | readonly string[] | undefined>>;
+    readonly expectedName: string;
+    readonly descriptor?: HeaderSchemaDescriptor;
+    readonly paramsArguments?: Readonly<Record<string, unknown>>;
+}): string | null => {
+    const readSingleHeader = (lowerKey: string): string | undefined => {
+        const raw = args.headers[lowerKey];
+        if (raw === undefined) return undefined;
+        return typeof raw === "string" ? raw : raw.join(",");
+    };
+    const rawName = readSingleHeader("mcp-name");
+    if (rawName === undefined) {
+        return "Missing required Mcp-Name header.";
+    }
+    const decodedName = decodeMcpRoutingHeaderValue(rawName);
+    if (decodedName === null || decodedName !== args.expectedName) {
+        return `Mcp-Name header does not match params.name '${args.expectedName}'.`;
+    }
+    if (args.descriptor === undefined) {
+        return null;
+    }
+    const declarations = headerDeclarations(args.descriptor);
+    const paramArgs = args.paramsArguments ?? {};
+    const expectedByLower = new Map<string, string>();
+    for (const decl of declarations) {
+        const value = valueAt(paramArgs, decl.path);
+        if (value === undefined || value === null) continue;
+        const primitive = primitiveHeaderValue(value, decl.type);
+        if (primitive !== undefined) {
+            expectedByLower.set(`mcp-param-${decl.name.toLowerCase()}`, primitive);
+        }
+    }
+    for (const [lowerHeader, expectedPrimitive] of expectedByLower) {
+        const rawParam = readSingleHeader(lowerHeader);
+        if (rawParam === undefined) {
+            return `Missing required ${lowerHeader} header.`;
+        }
+        const decoded = decodeMcpRoutingHeaderValue(rawParam);
+        if (decoded === null || decoded !== expectedPrimitive) {
+            return `Header ${lowerHeader} does not match params.arguments.`;
+        }
+    }
+    for (const key of Object.keys(args.headers)) {
+        const lower = key.toLowerCase();
+        if (lower.startsWith("mcp-param-") && !expectedByLower.has(lower)) {
+            return `Unexpected ${key} header for params.arguments.`;
+        }
+    }
+    return null;
+};

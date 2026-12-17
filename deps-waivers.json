@@ -200,11 +200,13 @@
                 "track": "branch",
                 "ref": "main",
                 "pinned": "537c03d0815f422ce2b347651185164d53abbd32",
-                "disposition": "implementing",
+                "disposition": "adopted",
+                "specTags": ["mcp-events", "mcp-http-server"],
+                "testWitness": "plurnk-mcp/src/Events.test.ts",
                 "issue": "https://github.com/plurnk/plurnk-service/issues/663",
                 "verifiedAt": "2026-12-17",
                 "budgetDays": 14,
-                "notes": "SEP-3415 Final; Beta spec and schema (2026-12-11) — symmetrical host & /mcp server implementation"
+                "notes": "SEP-3415 Final; Beta spec and schema (2026-12-11) — symmetrical host & /mcp server (poll, push, webhooks, Standard Webhooks HMAC, SSRF-pinned delivery, Mcp-Name/Mcp-Param-* routing)"
             },
             {
                 "id": "ext-server-card",
@@ -577,11 +579,13 @@
                 "number": 3415,
                 "title": "Events Extension",
                 "status": "final",
-                "disposition": "implementing",
+                "disposition": "adopted",
+                "specTags": ["mcp-events", "mcp-http-server"],
+                "testWitness": "plurnk-mcp/src/Events.test.ts",
                 "issue": "https://github.com/plurnk/plurnk-service/issues/663",
                 "verifiedAt": "2026-12-17",
                 "budgetDays": 14,
-                "notes": "Symmetrical host & /mcp server implementation tracked in #663"
+                "notes": "Adopted symmetrically across plurnk-mcp outbound host and inbound /mcp server (#663)"
             }
         ]
     }

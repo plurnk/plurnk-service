@@ -34,6 +34,11 @@ const floor = {
     PLURNK_MCP_HTTPS_ONLY: "0",
     PLURNK_MCP_MAX_RESPONSE_BYTES: "67108864",
     PLURNK_MCP_TRACE_PROPAGATION: "0",
+    PLURNK_MCP_EVENTS_POLL_FLOOR_MS: "1000",
+    PLURNK_MCP_EVENTS_HEARTBEAT_MS: "30000",
+    PLURNK_MCP_EVENTS_BUFFER_SIZE: "256",
+    PLURNK_MCP_EVENTS_MAX_SUBSCRIPTIONS: "64",
+    PLURNK_MCP_EVENTS_WEBHOOK_TTL_MS: "3600000",
 };
 
 test("{§mcp-configuration} whole definitions and independent controls use the shared resource dialect", () => {
@@ -304,6 +309,8 @@ test("{§operator-config-precedence} MCP validation checks every independent con
     for (const [key, value] of Object.entries({
         PLURNK_MCP_CONNECT_TIMEOUT_MS: "0", PLURNK_MCP_REQUEST_TIMEOUT_MS: "0", PLURNK_MCP_RETRY_FLOOR_MS: "0",
         PLURNK_MCP_RETRY_CEILING_MS: "1", PLURNK_MCP_REGISTRY_URL: "file:///registry", PLURNK_MCP_REGISTRY_LIMIT: "0",
+        PLURNK_MCP_EVENTS_POLL_FLOOR_MS: "0", PLURNK_MCP_EVENTS_HEARTBEAT_MS: "0", PLURNK_MCP_EVENTS_BUFFER_SIZE: "0",
+        PLURNK_MCP_EVENTS_MAX_SUBSCRIPTIONS: "0", PLURNK_MCP_EVENTS_WEBHOOK_TTL_MS: "0",
         PLURNK_MCP_future_TOOLS: "[1]",
     })) {
         assert.throws(() => validateConfiguration({ ...env, [key]: value }), (error: Error) => error.message.includes(key));

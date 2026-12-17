@@ -61,11 +61,31 @@ import { ErrorDetail } from "@plurnk/plurnk-execs";
 import PreparationDiagnostics, { type PreparationDiagnostic } from "./PreparationDiagnostics.ts";
 import {
     connectTimeoutMs,
+    eventsPollFloorMs,
     expandReferences,
     maxResponseBytes,
     requestTimeoutMs,
     retryPacing,
 } from "./config.ts";
+import {
+    driveEventSubscription,
+    eventsCapabilityOf,
+    listServerEvents,
+    pollServerEvents,
+    streamServerEvents,
+    subscribeServerWebhook,
+    unsubscribeServerWebhook,
+    type EventOccurrence,
+    type EventTypeDescriptor,
+    type PollEventsParams,
+    type PollEventsResult,
+    type StreamEventHandlers,
+    type StreamEventsErrorPayload,
+    type StreamEventsParams,
+    type SubscribeWebhookParams,
+    type SubscribeWebhookResult,
+    type UnsubscribeWebhookParams,
+} from "./events.ts";
 import { readDefinition } from "./definition.ts";
 import {
     INPUT_REQUIRED_MAX_ROUNDS,
@@ -113,6 +133,7 @@ export interface ServerCatalog {
     readonly resourceTemplates: Awaited<ReturnType<Client["listResourceTemplates"]>>["resourceTemplates"];
     readonly prompts: Awaited<ReturnType<Client["listPrompts"]>>["prompts"];
     readonly skills?: readonly Skill[];
+    readonly events?: readonly EventTypeDescriptor[];
     readonly unsupportedLists: readonly string[];
 }
 
@@ -439,17 +460,23 @@ const openTransport = (
                 })()
                 : undefined;
             const request = body !== null && typeof body === "object" && !Array.isArray(body)
-                ? body as { method?: unknown; params?: { taskId?: unknown } }
+                ? body as { method?: unknown; params?: { taskId?: unknown; name?: unknown } }
                 : undefined;
             let sent = init;
             const activeTrace = policy.tracePropagation === true ? activeTraceContext() : undefined;
-            const needsTaskHeader =
-                ["tasks/get", "tasks/update", "tasks/cancel"].includes(String(request?.method))
-                && typeof request?.params?.taskId === "string";
-            if (needsTaskHeader || activeTrace !== undefined) {
+            const method = String(request?.method);
+            const routingName =
+                ["tasks/get", "tasks/update", "tasks/cancel"].includes(method)
+                && typeof request?.params?.taskId === "string"
+                    ? request.params.taskId
+                    : ["events/poll", "events/stream", "events/subscribe", "events/unsubscribe"].includes(method)
+                        && typeof request?.params?.name === "string"
+                        ? request.params.name
+                        : undefined;
+            if (routingName !== undefined || activeTrace !== undefined) {
                 const headers = new Headers(init?.headers);
-                if (needsTaskHeader && typeof request?.params?.taskId === "string") {
-                    headers.set("Mcp-Name", mcpRoutingHeaderValue(request.params.taskId));
+                if (routingName !== undefined) {
+                    headers.set("Mcp-Name", mcpRoutingHeaderValue(routingName));
                 }
                 if (activeTrace !== undefined) {
                     if (!headers.has("traceparent")) headers.set("traceparent", activeTrace.traceparent);
@@ -756,6 +783,9 @@ const openClient = async (
         resident: options.resident === true,
         onError: options.onInfrastructureError,
     });
+    if (modern) {
+        client.onEventsListChanged(() => changed());
+    }
     if (modern && (options.sample !== undefined || options.interact !== undefined)) {
         client.onTaskNotification((notification) => {
             void driveServerTask(notification, {
@@ -1116,7 +1146,8 @@ export default class ServerConnection {
             // same facts at its negotiated revision.
             const capabilities = serverCapabilities(client) ?? {};
             const hasSkills = capabilities.resources !== undefined && skillsCapabilityOf(capabilities) !== undefined;
-            const [tools, resources, resourceTemplates, prompts, skills] = await Promise.all([
+            const hasEvents = eventsCapabilityOf(capabilities) !== undefined;
+            const [tools, resources, resourceTemplates, prompts, skills, events] = await Promise.all([
                 capabilities.tools === undefined
                     ? Promise.resolve([])
                     : client.listTools(undefined, options).then((result) => result.tools),
@@ -1133,6 +1164,13 @@ export default class ServerConnection {
                 !hasSkills
                     ? Promise.resolve([])
                     : skillsClient.list(undefined, options).then((result) => result.skills),
+                !hasEvents
+                    ? Promise.resolve([])
+                    : listServerEvents(client, {
+                          timeout: connectTimeoutMs(this.#environ),
+                          signal: options.signal,
+                          onWarning: (msg) => this.#options.onInfrastructureError?.(new Error(msg)),
+                      }),
             ]);
             return {
                 protocolVersion: client.getNegotiatedProtocolVersion() ?? "",
@@ -1144,6 +1182,7 @@ export default class ServerConnection {
                 resourceTemplates,
                 prompts,
                 skills,
+                ...(hasEvents ? { events } : {}),
                 unsupportedLists: client.unsupportedLists,
             };
         }, signal);
@@ -1179,6 +1218,120 @@ export default class ServerConnection {
             const capabilities = serverCapabilities(client);
             if (capabilities?.resources === undefined || skillsCapabilityOf(capabilities) === undefined) return [];
             return (await skillsClient.list(undefined, options)).skills;
+        }, signal);
+    }
+
+    async listEvents(signal?: AbortSignal): Promise<EventTypeDescriptor[]> {
+        return this.#list(async (client, options) => {
+            const capabilities = serverCapabilities(client);
+            if (eventsCapabilityOf(capabilities) === undefined) return [];
+            return listServerEvents(client, {
+                timeout: connectTimeoutMs(this.#environ),
+                signal: options.signal,
+                onWarning: (msg) => this.#options.onInfrastructureError?.(new Error(msg)),
+            });
+        }, signal);
+    }
+
+    async pollEvents(
+        params: PollEventsParams,
+        descriptor?: EventTypeDescriptor,
+        signal?: AbortSignal,
+    ): Promise<PollEventsResult> {
+        return this.#request(async ({ extensions }, requestSignal) => {
+            if (extensions === null) {
+                throw new Error("MCP events require a modern protocol connection.");
+            }
+            return pollServerEvents(extensions, descriptor, params, {
+                timeout: requestTimeoutMs(this.#environ),
+                pollFloorMs: eventsPollFloorMs(this.#environ),
+                signal: requestSignal,
+            });
+        }, signal);
+    }
+
+    async streamEvents(
+        params: StreamEventsParams,
+        handlers: StreamEventHandlers,
+        descriptor?: EventTypeDescriptor,
+        signal?: AbortSignal,
+        options?: { readonly reconnect?: boolean },
+    ): Promise<void> {
+        return this.#request(async ({ extensions }, requestSignal) => {
+            if (extensions === null) {
+                throw new Error("MCP events require a modern protocol connection.");
+            }
+            return streamServerEvents(extensions, descriptor, params, handlers, {
+                retry: retryPacing(this.#environ),
+                signal: requestSignal,
+                reconnect: options?.reconnect,
+                refreshDescriptor: async () => (await this.listEvents(requestSignal)).find((e) => e.name === params.name),
+            });
+        }, signal);
+    }
+
+    async driveEvent(args: {
+        readonly descriptor: EventTypeDescriptor;
+        readonly arguments?: Readonly<Record<string, unknown>>;
+        readonly cursor?: string | null;
+        readonly maxAgeMs?: number;
+        readonly signal?: AbortSignal;
+        readonly onEvent: (event: EventOccurrence) => void | Promise<void>;
+        readonly onError?: (error: StreamEventsErrorPayload) => void;
+        readonly onTerminated?: (error: StreamEventsErrorPayload) => void;
+    }): Promise<void> {
+        return this.#request(async ({ extensions }, requestSignal) => {
+            if (extensions === null) {
+                throw new Error("MCP events require a modern protocol connection.");
+            }
+            return driveEventSubscription({
+                channel: extensions,
+                descriptor: args.descriptor,
+                arguments: args.arguments,
+                cursor: args.cursor,
+                maxAgeMs: args.maxAgeMs,
+                timeout: requestTimeoutMs(this.#environ),
+                pollFloorMs: eventsPollFloorMs(this.#environ),
+                retry: retryPacing(this.#environ),
+                signal: requestSignal,
+                onEvent: args.onEvent,
+                onError: args.onError,
+                onTerminated: args.onTerminated,
+                refreshDescriptor: async () =>
+                    (await this.listEvents(requestSignal)).find((e) => e.name === args.descriptor.name),
+            });
+        }, args.signal);
+    }
+
+    async subscribeWebhook(
+        params: SubscribeWebhookParams,
+        descriptor?: EventTypeDescriptor,
+        signal?: AbortSignal,
+    ): Promise<SubscribeWebhookResult> {
+        return this.#request(async ({ extensions }, requestSignal) => {
+            if (extensions === null) {
+                throw new Error("MCP events require a modern protocol connection.");
+            }
+            return subscribeServerWebhook(extensions, descriptor, params, {
+                timeout: requestTimeoutMs(this.#environ),
+                signal: requestSignal,
+            });
+        }, signal);
+    }
+
+    async unsubscribeWebhook(
+        params: UnsubscribeWebhookParams,
+        descriptor?: EventTypeDescriptor,
+        signal?: AbortSignal,
+    ): Promise<void> {
+        return this.#request(async ({ extensions }, requestSignal) => {
+            if (extensions === null) {
+                throw new Error("MCP events require a modern protocol connection.");
+            }
+            return unsubscribeServerWebhook(extensions, descriptor, params, {
+                timeout: requestTimeoutMs(this.#environ),
+                signal: requestSignal,
+            });
         }, signal);
     }
 

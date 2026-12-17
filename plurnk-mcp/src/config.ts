@@ -32,6 +32,11 @@ const CONTROLS = [
     "MAX_RESPONSE_BYTES",
     "HOSTS",
     "TRACE_PROPAGATION",
+    "EVENTS_POLL_FLOOR_MS",
+    "EVENTS_HEARTBEAT_MS",
+    "EVENTS_BUFFER_SIZE",
+    "EVENTS_MAX_SUBSCRIPTIONS",
+    "EVENTS_WEBHOOK_TTL_MS",
 ];
 export const SERVER_NAME = /^[a-z][a-z0-9_-]*$/;
 const ENV_REFERENCE = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}/gu;
@@ -409,6 +414,21 @@ export const mcpHosts = (environ: NodeJS.ProcessEnv = process.env): readonly str
 export const tracePropagation = (environ: NodeJS.ProcessEnv = process.env): boolean =>
     Knob.flag("PLURNK_MCP_TRACE_PROPAGATION", environ);
 
+export const eventsPollFloorMs = (environ: NodeJS.ProcessEnv = process.env): number =>
+    Knob.integer("PLURNK_MCP_EVENTS_POLL_FLOOR_MS", 1, environ);
+
+export const eventsHeartbeatMs = (environ: NodeJS.ProcessEnv = process.env): number =>
+    Knob.integer("PLURNK_MCP_EVENTS_HEARTBEAT_MS", 1, environ);
+
+export const eventsBufferSize = (environ: NodeJS.ProcessEnv = process.env): number =>
+    Knob.integer("PLURNK_MCP_EVENTS_BUFFER_SIZE", 1, environ);
+
+export const eventsMaxSubscriptions = (environ: NodeJS.ProcessEnv = process.env): number =>
+    Knob.integer("PLURNK_MCP_EVENTS_MAX_SUBSCRIPTIONS", 1, environ);
+
+export const eventsWebhookTtlMs = (environ: NodeJS.ProcessEnv = process.env): number =>
+    Knob.integer("PLURNK_MCP_EVENTS_WEBHOOK_TTL_MS", 1, environ);
+
 export const mcpPolicy = (environ: NodeJS.ProcessEnv = process.env): ApplicationMcpPolicy => {
     const requireHttps = httpsOnly(environ);
     const hosts = mcpHosts(environ);
@@ -433,4 +453,9 @@ export const validateConfiguration = (environ: NodeJS.ProcessEnv = process.env):
     maxResponseBytes(environ);
     mcpHosts(environ);
     tracePropagation(environ);
+    eventsPollFloorMs(environ);
+    eventsHeartbeatMs(environ);
+    eventsBufferSize(environ);
+    eventsMaxSubscriptions(environ);
+    eventsWebhookTtlMs(environ);
 };

@@ -9,4 +9,9 @@ export {
 export { registerMcpResources } from "./ResourceSurface.ts";
 export { CatalogSkillCache } from "./SkillCatalog.ts";
 export { createTasksExtension } from "./TaskSurface.ts";
+export {
+    EventsCoordinator,
+    createEventsExtension,
+    serverEventDescriptor,
+} from "./EventsSurface.ts";
 export { CatalogToolCache, resolveMcpServerIdentity } from "./ToolCatalog.ts";
