@@ -366,8 +366,9 @@ describe("{§acp-event-translation} plurnk-acp streaming & projection", { concur
                             u.toolCallId === "1/2/5" &&
                             u.name === "work" &&
                             u.status === "completed" &&
-                            Array.isArray(u.locations) &&
-                            (u.locations[0] as { path?: string } | undefined)?.path === "session://helper",
+                            u.locations === undefined &&
+                            (u._meta as { plurnk?: { address?: string } } | undefined)?.plurnk?.address ===
+                                "session://helper",
                     ),
                 );
                 assert.ok(

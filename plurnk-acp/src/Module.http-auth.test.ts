@@ -323,7 +323,27 @@ describe("{§acp-http-authorization} plurnk-acp HTTP & auth", { concurrency: tru
                         /single-port security contract/u.test((err as { data: { detail: string } }).data.detail),
                 );
 
-                // Admits systemPrompt mode: "append" on session/new, session/resume, and session/fork into session://<session>/AGENTS.md
+                // Rejects non-text systemPrompt content blocks (`ACP-SYSPROMPT-003`)
+                await assert.rejects(
+                    () =>
+                        ctx.request(methods.agent.session.new, {
+                            cwd: "/workspace/alpha",
+                            mcpServers: [],
+                            systemPrompt: {
+                                mode: "append",
+                                content: [
+                                    {
+                                        type: "resource_link",
+                                        uri: "workspace:///CONVENTIONS.md",
+                                        name: "CONVENTIONS.md",
+                                    },
+                                ],
+                            },
+                        }),
+                    (err: unknown) => isRecord(err) && err.code === -32602,
+                );
+
+                // Admits text-only systemPrompt mode: "append" on session/new, session/resume, and session/fork into session://<session>/AGENTS.md
                 const sysNew = await ctx.request(methods.agent.session.new, {
                     cwd: "/workspace/alpha",
                     mcpServers: [],
@@ -331,18 +351,7 @@ describe("{§acp-http-authorization} plurnk-acp HTTP & auth", { concurrency: tru
                         mode: "append",
                         content: [
                             { type: "text", text: "Always use TypeScript strict mode." },
-                            {
-                                type: "resource",
-                                resource: {
-                                    uri: "file:///workspace/alpha/STYLE.md",
-                                    text: "Prefer named exports.",
-                                },
-                            },
-                            {
-                                type: "resource_link",
-                                uri: "workspace:///CONVENTIONS.md",
-                                name: "CONVENTIONS.md",
-                            },
+                            { type: "text", text: "Prefer named exports." },
                         ],
                     },
                     _meta: { plurnk: { name: "sysprompt" } },
@@ -350,7 +359,7 @@ describe("{§acp-http-authorization} plurnk-acp HTTP & auth", { concurrency: tru
                 assert.equal(sysNew.sessionId, "1#sysprompt");
                 assert.equal(
                     h.port.entryContents.get("session://sysprompt/AGENTS.md#body"),
-                    "Always use TypeScript strict mode.\n\nPrefer named exports.\n\n<workspace:///CONVENTIONS.md>",
+                    "Always use TypeScript strict mode.\n\nPrefer named exports.",
                 );
 
                 await ctx.request(methods.agent.session.resume, {

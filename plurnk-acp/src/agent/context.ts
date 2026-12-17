@@ -2,7 +2,7 @@
 // Shared per-connection agent context, subtree teardown helpers, and prompt segment utilities.
 
 import type { McpOverAcpHttpBridge } from "@agentclientprotocol/sdk/experimental/mcp-http";
-import type { McpOverAcpCaller, SessionUpdate } from "@agentclientprotocol/sdk/experimental/v2/unstable";
+import type { McpOverAcpCaller, PromptResponse, SessionUpdate } from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import { extensionForMimetype, isRecord, type TraceContextCarrier } from "@plurnk/plurnk-contracts";
 import type { ApplicationPort } from "@plurnk/plurnk-contracts/port";
 import type { PlurnkActionCallbacks } from "../actions.ts";
@@ -11,12 +11,44 @@ import type { OptionSyncTracker } from "../events.ts";
 import type { GateTracker } from "../gates.ts";
 import { OWNER_ADDRESS, type AcpPeer, type BoundSession } from "../sessions.ts";
 
+export interface PromptIdempotencyEntry {
+    readonly promptHash: string;
+    readonly promise: Promise<PromptResponse>;
+}
+
+export const recordPromptIdempotency = (
+    store: Map<string, PromptIdempotencyEntry>,
+    key: string,
+    entry: PromptIdempotencyEntry,
+): void => {
+    store.set(key, entry);
+};
+
+export const evictSessionPromptIdempotency = (
+    store: Map<string, PromptIdempotencyEntry>,
+    workspaceId: number,
+    subtreeIds: ReadonlySet<number>,
+): void => {
+    for (const key of [...store.keys()]) {
+        const firstSep = key.indexOf(":");
+        if (firstSep <= 0) continue;
+        const secondSep = key.indexOf(":", firstSep + 1);
+        if (secondSep <= firstSep + 1) continue;
+        const ws = Number(key.slice(0, firstSep));
+        const sid = Number(key.slice(firstSep + 1, secondSep));
+        if (ws === workspaceId && subtreeIds.has(sid)) {
+            store.delete(key);
+        }
+    }
+};
+
 export interface ConnectionAgentContext {
     readonly seam: ApplicationPort;
     readonly opts: ResolvedModuleOptions;
     readonly peers: Set<AcpPeer>;
     readonly gates: GateTracker;
     readonly optionSync: OptionSyncTracker;
+    readonly promptIdempotency: Map<string, PromptIdempotencyEntry>;
     readonly httpOrigin: () => string;
     readonly requestSubject?: (fallback?: string | null) => string | null;
     readonly requestHandle?: (fallback?: string) => string | undefined;
@@ -159,6 +191,31 @@ export const cancelSubtreeWork = async (
         }
         await seam.cancelSession({ workspaceId, sessionId: sId, reason }).catch(() => undefined);
         gates.cancelSessionGates(workspaceId, sId);
+    }
+};
+
+export const emitCancelledIdleBeforeUnbind = (
+    workspaceId: number,
+    subtreeIds: ReadonlySet<number>,
+    targetPeers: Iterable<AcpPeer>,
+    notifyPeerSession: (peer: AcpPeer, sessionId: string, update: SessionUpdate) => void,
+    activeSessionIds?: ReadonlySet<number>,
+): void => {
+    for (const p of targetPeers) {
+        const visited = new Set<BoundSession>();
+        for (const bound of p.sessions.values()) {
+            if (visited.has(bound)) continue;
+            visited.add(bound);
+            if (bound.workspaceId !== workspaceId || !subtreeIds.has(bound.sessionId)) continue;
+            if (bound.foregroundState !== "idle" || activeSessionIds?.has(bound.sessionId) === true) {
+                notifyPeerSession(p, bound.acpSessionId, {
+                    sessionUpdate: "state_update",
+                    state: "idle",
+                    stopReason: "cancelled",
+                    background: [],
+                });
+            }
+        }
     }
 };
 

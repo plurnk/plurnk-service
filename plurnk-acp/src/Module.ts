@@ -36,6 +36,7 @@ import {
 import { MessageScheme, type SchemeRegistrationSeam } from "@plurnk/plurnk-schemes";
 import type { DaemonModule, ModuleQuiescence, ModuleSetupSeam } from "@plurnk/plurnk-modules";
 import { createConnectionAgent } from "./agent.ts";
+import type { PromptIdempotencyEntry } from "./agent/context.ts";
 import { resolveModuleOptions, type ModuleOptions, type ResolvedModuleOptions } from "./config.ts";
 import {
     OptionSyncTracker,
@@ -137,6 +138,7 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
     readonly #gates = new GateTracker();
     readonly #streamOffsets = new Map<string, number>();
     readonly #optionSync = new OptionSyncTracker();
+    readonly #promptIdempotency = new Map<string, PromptIdempotencyEntry>();
     readonly #inFlight = new InFlightTracker();
     #activeHttpRequests = 0;
     #quiescenceProbeHttpRequests = 0;
@@ -257,6 +259,7 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
         this.#gates.clear();
         this.#streamOffsets.clear();
         this.#optionSync.clear();
+        this.#promptIdempotency.clear();
         const stopping = serviceStoppingProblem();
         const closingPeers = [...this.#peers];
         this.#peers.clear();
@@ -286,6 +289,7 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
             peers: this.#peers,
             gates: this.#gates,
             optionSync: this.#optionSync,
+            promptIdempotency: this.#promptIdempotency,
             httpOrigin: () => this.#requestContext.getStore()?.origin ?? defaultOrigin ?? this.#httpOrigin(),
             requestSubject: (fallback?: string | null) => {
                 const store = this.#requestContext.getStore();

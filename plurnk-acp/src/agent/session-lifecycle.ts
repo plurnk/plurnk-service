@@ -2,6 +2,7 @@
 // Session lifecycle handlers: `session/new`, `session/resume`, `session/list`, `session/archive`,
 // `session/unarchive`, `session/delete`, `session/fork`, and `session/close`.
 
+import { isAbsolute } from "node:path";
 import {
     RequestError,
     methods,
@@ -52,16 +53,61 @@ import {
     tryListProviders,
     type BoundSession,
 } from "../sessions.ts";
-import { cancelSubtreeWork, removeBoundSubtree, toEpochMs, type AgentPeerRuntime } from "./context.ts";
+import {
+    cancelSubtreeWork,
+    emitCancelledIdleBeforeUnbind,
+    evictSessionPromptIdempotency,
+    removeBoundSubtree,
+    toEpochMs,
+    type AgentPeerRuntime,
+} from "./context.ts";
 
 export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRuntime): void => {
     const { peer, mcpBridge, notifyWorkspaceCommandsChanged } = rt;
-    const { seam, opts, peers, gates, optionSync, httpOrigin, requestSubject, notifyPeerSession, broadcastSessionUpdate } = rt.host;
+    const {
+        seam,
+        opts,
+        peers,
+        gates,
+        optionSync,
+        promptIdempotency,
+        httpOrigin,
+        requestSubject,
+        notifyPeerSession,
+        broadcastSessionUpdate,
+    } = rt.host;
+
+    const findActiveSubtreeSessionIds = async (
+        workspaceId: number,
+        subtreeIds: ReadonlySet<number>,
+    ): Promise<Set<number>> => {
+        const active = new Set<number>();
+        await Promise.all(
+            [...subtreeIds].map(async (sid) => {
+                const loops = await seam.listSessionLoops({ workspaceId, sessionId: sid }).catch(() => []);
+                const current = selectSessionLoop(loops);
+                const lifecycle = current !== null ? lifecycleOfLoopStatus(current.status) : "idle";
+                if (lifecycle === "running" || lifecycle === "queued" || lifecycle === "parked") {
+                    active.add(sid);
+                }
+            }),
+        );
+        return active;
+    };
 
     app.onRequest(methods.agent.session.new, async (ctx): Promise<NewSessionResponse> => {
         peer.client = ctx.client;
         try {
             assertSinglePortSecurity(ctx.params);
+            if (
+                ctx.params.cwd !== undefined &&
+                ctx.params.cwd !== null &&
+                (typeof ctx.params.cwd !== "string" || !isAbsolute(ctx.params.cwd))
+            ) {
+                throw RequestError.invalidParams({
+                    detail: `session/new 'cwd' must be an absolute path, got '${ctx.params.cwd}'.`,
+                });
+            }
             const activeScopes = rt.activeScopes();
             const bound = await resolveSessionBinding(
                 seam,
@@ -74,6 +120,8 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
                 opts.historyPageChars,
                 activeScopes,
             );
+            peer.closedSessions?.delete(bound.acpSessionId);
+            peer.closedSessions?.delete(formatSessionId(bound.workspaceId, bound.sessionName));
             const hasAdditionalDirs =
                 Array.isArray(ctx.params.additionalDirectories) && ctx.params.additionalDirectories.length > 0;
             const hasMcpServers =
@@ -214,6 +262,9 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
                 opts.historyPageChars,
                 rt.activeScopes(),
             );
+            peer.closedSessions?.delete(ctx.params.sessionId);
+            peer.closedSessions?.delete(bound.acpSessionId);
+            peer.closedSessions?.delete(formatSessionId(bound.workspaceId, bound.sessionName));
             if (shouldReplay) {
                 bound.heldUpdates = [];
                 heldBound = bound;
@@ -346,9 +397,50 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
             bound.heldUpdates = undefined;
             heldBound = undefined;
 
+            const replayedChildCompleteSent = new Set<string>();
             if (shouldReplay) {
+                const openedWholeEntities = new Set<string>();
                 for (const { update } of replayed) {
+                    if (
+                        (update.sessionUpdate === "user_message_chunk" ||
+                            update.sessionUpdate === "agent_message_chunk" ||
+                            update.sessionUpdate === "agent_thought_chunk") &&
+                        typeof update.messageId === "string" &&
+                        update.messageId.length > 0
+                    ) {
+                        const wholeKind =
+                            update.sessionUpdate === "user_message_chunk"
+                                ? "user_message"
+                                : update.sessionUpdate === "agent_message_chunk"
+                                  ? "agent_message"
+                                  : "agent_thought";
+                        const entityKey = `${wholeKind}:${update.messageId}`;
+                        if (!openedWholeEntities.has(entityKey)) {
+                            openedWholeEntities.add(entityKey);
+                            const wholeUpdate: SessionUpdate =
+                                wholeKind === "user_message"
+                                    ? { sessionUpdate: "user_message", messageId: update.messageId, content: [] }
+                                    : wholeKind === "agent_message"
+                                      ? { sessionUpdate: "agent_message", messageId: update.messageId, content: [] }
+                                      : { sessionUpdate: "agent_thought", messageId: update.messageId, content: [] };
+                            notifyPeerSession(peer, bound.acpSessionId, wholeUpdate);
+                        }
+                    } else if (
+                        update.sessionUpdate === "user_message" ||
+                        update.sessionUpdate === "agent_message" ||
+                        update.sessionUpdate === "agent_thought"
+                    ) {
+                        if (typeof update.messageId === "string" && update.messageId.length > 0) {
+                            openedWholeEntities.add(`${update.sessionUpdate}:${update.messageId}`);
+                        }
+                    }
                     notifyPeerSession(peer, bound.acpSessionId, update);
+                    if (update.sessionUpdate === "subagent_update" && typeof update.sessionId === "string") {
+                        replayedChildCompleteSent.add(update.sessionId);
+                    }
+                }
+                for (const childAcpId of replayedChildCompleteSent) {
+                    notifyPeerSession(peer, childAcpId, { sessionUpdate: "replay_complete" });
                 }
                 notifyPeerSession(peer, bound.acpSessionId, { sessionUpdate: "replay_complete" });
                 if (heldUpdates !== undefined) {
@@ -357,6 +449,16 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
                     }
                 }
             }
+
+            const resumedSessionRow = workspaceSessions.find((w) => w.id === bound.sessionId);
+            const resumedTitle =
+                typeof resumedSessionRow?.title === "string" && resumedSessionRow.title.length > 0
+                    ? resumedSessionRow.title
+                    : `${bound.workspaceName}#${bound.sessionName}`;
+            notifyPeerSession(peer, bound.acpSessionId, {
+                sessionUpdate: "session_info_update",
+                title: resumedTitle,
+            });
 
             const isOperatorPeer = peer.subject === null || peer.subject === undefined || isDefaultExteriorActor(peer.subject);
             if (isOperatorPeer) {
@@ -452,6 +554,10 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
                         state: childHasGate ? { state: "requires_action" } : { state: "running" },
                         ...(bgMeta !== undefined ? { _meta: bgMeta } : {}),
                     });
+                    if (shouldReplay && !replayedChildCompleteSent.has(bg.sessionId)) {
+                        replayedChildCompleteSent.add(bg.sessionId);
+                        notifyPeerSession(peer, bg.sessionId, { sessionUpdate: "replay_complete" });
+                    }
                 }
             }
 
@@ -604,7 +710,11 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
             if (heldBound !== undefined) {
                 heldBound.heldUpdates = undefined;
             }
-            throw toRequestError(err);
+            const reqErr = toRequestError(err);
+            if (reqErr.code === -32602 && typeof ctx.params.sessionId === "string" && !peer.sessions.has(ctx.params.sessionId)) {
+                peer.closedSessions?.add(ctx.params.sessionId);
+            }
+            throw reqErr;
         }
     });
 
@@ -612,7 +722,12 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
         peer.client = ctx.client;
         try {
             const origin = httpOrigin();
-            const query = parseOverviewRequest(ctx.params.cwd, ctx.params._meta, ctx.params.archived);
+            const query = parseOverviewRequest(
+                ctx.params.cwd,
+                ctx.params._meta,
+                ctx.params.archived,
+                ctx.params.cursor,
+            );
             return await listSessionsOverview(seam, opts, origin, query, rt.activeScopes());
         } catch (err) {
             throw toRequestError(err);
@@ -636,7 +751,9 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
                     subtreeIds.add(s.id);
                 }
             }
+            const activeSubtreeIds = await findActiveSubtreeSessionIds(target.workspaceId, subtreeIds);
             await cancelSubtreeWork(seam, gates, target.workspaceId, subtreeIds, "Archived by ACP client");
+            emitCancelledIdleBeforeUnbind(target.workspaceId, subtreeIds, peers, notifyPeerSession, activeSubtreeIds);
             removeBoundSubtree(gates, target.workspaceId, subtreeIds, peers);
             await seam.setSessionArchived({
                 workspaceId: target.workspaceId,
@@ -673,13 +790,26 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
     app.onRequest(methods.agent.session.delete, async (ctx): Promise<DeleteSessionResponse> => {
         peer.client = ctx.client;
         try {
-            const target = await lookupSessionTarget(
-                seam,
-                ctx.params.sessionId,
-                undefined,
-                ctx.params._meta,
-                rt.activeScopes(),
-            );
+            let target: Awaited<ReturnType<typeof lookupSessionTarget>>;
+            try {
+                target = await lookupSessionTarget(
+                    seam,
+                    ctx.params.sessionId,
+                    undefined,
+                    ctx.params._meta,
+                    rt.activeScopes(),
+                );
+            } catch (lookupErr) {
+                if (lookupErr instanceof RequestError && lookupErr.code === -32002) {
+                    return {};
+                }
+                throw lookupErr;
+            }
+            if (target.session.parentSessionId !== null && target.session.kind === "work") {
+                throw RequestError.invalidParams({
+                    detail: `Child subagent session '${ctx.params.sessionId}' cannot be deleted directly.`,
+                });
+            }
             const allSessions = await seam.listSessions(target.workspaceId);
             const subtreeIds = new Set<number>([target.session.id]);
             for (const s of allSessions) {
@@ -687,7 +817,9 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
                     subtreeIds.add(s.id);
                 }
             }
+            const activeSubtreeIds = await findActiveSubtreeSessionIds(target.workspaceId, subtreeIds);
             await cancelSubtreeWork(seam, gates, target.workspaceId, subtreeIds, "Deleted by ACP client");
+            emitCancelledIdleBeforeUnbind(target.workspaceId, subtreeIds, peers, notifyPeerSession, activeSubtreeIds);
             const deleted = await seam.deleteSession({
                 workspaceId: target.workspaceId,
                 sessionId: target.session.id,
@@ -695,6 +827,7 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
             for (const id of deleted.sessionIds) {
                 subtreeIds.add(id);
             }
+            evictSessionPromptIdempotency(promptIdempotency, target.workspaceId, subtreeIds);
             removeBoundSubtree(gates, target.workspaceId, subtreeIds, peers);
             return {};
         } catch (err) {
@@ -738,6 +871,15 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
                     opts.historyPageChars,
                     activeScopes,
                 ));
+            const parentRow = await seam.readSession({
+                workspaceId: parent.workspaceId,
+                identity: { id: parent.sessionId },
+            });
+            if (parentRow !== null && parentRow.parentSessionId !== null && parentRow.kind === "work") {
+                throw RequestError.invalidParams({
+                    detail: `Child subagent session '${ctx.params.sessionId}' cannot be forked.`,
+                });
+            }
             const { ceiling } = assertPeerSessionCeiling(
                 seam,
                 activeScopes,
@@ -799,6 +941,7 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
                 opts.historyPageChars,
                 activeScopes,
             );
+            peer.closedSessions?.delete(newSessionId);
             peer.suppressInitialOptionUpdates = (peer.suppressInitialOptionUpdates ?? 0) + 1;
             try {
                 await applyAcpMcpServers(
@@ -911,13 +1054,69 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
 
     app.onRequest(methods.agent.session.close, async (ctx): Promise<CloseSessionResponse> => {
         peer.client = ctx.client;
-        const bound = peer.sessions.get(ctx.params.sessionId);
-        if (bound !== undefined) {
-            assertPeerSessionCeiling(seam, rt.activeScopes(), bound.workspaceId, bound.capabilityScope, bound.sessionName);
-            removeBoundSubtree(gates, bound.workspaceId, new Set([bound.sessionId]), [peer]);
-        } else {
-            peer.sessions.delete(ctx.params.sessionId);
+        try {
+            const bound = peer.sessions.get(ctx.params.sessionId);
+            if (bound !== undefined) {
+                assertPeerSessionCeiling(seam, rt.activeScopes(), bound.workspaceId, bound.capabilityScope, bound.sessionName);
+                const row = await seam
+                    .readSession({ workspaceId: bound.workspaceId, identity: { id: bound.sessionId } })
+                    .catch(() => null);
+                if (row !== null && row.parentSessionId !== null && row.kind === "work") {
+                    throw RequestError.invalidParams({
+                        detail: `Child subagent session '${ctx.params.sessionId}' cannot be closed directly.`,
+                    });
+                }
+                const otherPeersWatching = [...peers].some(
+                    (p) =>
+                        p !== peer &&
+                        [...p.sessions.values()].some(
+                            (s) => s.workspaceId === bound.workspaceId && s.sessionId === bound.sessionId,
+                        ),
+                );
+                const subtreeIds = new Set<number>([bound.sessionId]);
+                if (!otherPeersWatching) {
+                    const activeSubtreeIds = await findActiveSubtreeSessionIds(bound.workspaceId, subtreeIds);
+                    if (bound.foregroundState !== "idle" || activeSubtreeIds.size > 0) {
+                        const allSessions = await seam.listSessions(bound.workspaceId).catch(() => []);
+                        for (const s of allSessions) {
+                            if (isDescendantSession(allSessions, s.id, bound.sessionId)) {
+                                subtreeIds.add(s.id);
+                            }
+                        }
+                        await cancelSubtreeWork(seam, gates, bound.workspaceId, subtreeIds, "Closed by ACP client");
+                        emitCancelledIdleBeforeUnbind(
+                            bound.workspaceId,
+                            subtreeIds,
+                            [peer],
+                            notifyPeerSession,
+                            activeSubtreeIds,
+                        );
+                    }
+                }
+                const canonicalId = formatSessionId(bound.workspaceId, bound.sessionName);
+                removeBoundSubtree(gates, bound.workspaceId, new Set([bound.sessionId]), [peer]);
+                peer.closedSessions?.add(ctx.params.sessionId);
+                peer.closedSessions?.add(bound.acpSessionId);
+                peer.closedSessions?.add(canonicalId);
+            } else {
+                const lookedUp = await lookupSessionTarget(
+                    seam,
+                    ctx.params.sessionId,
+                    undefined,
+                    ctx.params._meta,
+                    rt.activeScopes(),
+                ).catch(() => null);
+                if (lookedUp !== null && lookedUp.session.parentSessionId !== null && lookedUp.session.kind === "work") {
+                    throw RequestError.invalidParams({
+                        detail: `Child subagent session '${ctx.params.sessionId}' cannot be closed directly.`,
+                    });
+                }
+                peer.sessions.delete(ctx.params.sessionId);
+                peer.closedSessions?.add(ctx.params.sessionId);
+            }
+            return {};
+        } catch (err) {
+            throw toRequestError(err);
         }
-        return {};
     });
 };

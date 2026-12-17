@@ -25,6 +25,7 @@ export interface OverviewRequestOptions {
     readonly workspaceName?: string;
     readonly limit?: number;
     readonly excerptChars?: number;
+    readonly includeSubagents?: boolean;
 }
 
 const throwOverviewInvalid = (detail: string): never => {
@@ -36,7 +37,14 @@ export const parseOverviewRequest = (
     cwd: string | null | undefined,
     meta: unknown,
     archived?: string | null,
+    cursor?: string | null,
 ): OverviewRequestOptions => {
+    if (cursor !== undefined && cursor !== null) {
+        return throwOverviewInvalid("Unsupported or unknown session/list cursor.");
+    }
+    if (cwd !== undefined && cwd !== null && (typeof cwd !== "string" || !isAbsolute(cwd))) {
+        return throwOverviewInvalid(`Invalid overview cwd '${cwd}'; expected an absolute path.`);
+    }
     let resolvedArchived: "exclude" | "include" | "only" | undefined;
     if (archived !== undefined && archived !== null) {
         if (archived !== "exclude" && archived !== "include" && archived !== "only") {
@@ -102,6 +110,7 @@ export const parseOverviewRequest = (
     }
     return {
         ...baseOpts,
+        includeSubagents: true,
         ...(workspaceId !== undefined ? { workspaceId } : {}),
         ...(workspaceName !== undefined ? { workspaceName } : {}),
         ...(limit !== undefined ? { limit } : {}),
@@ -278,12 +287,17 @@ export const listSessionsOverview = async (
         };
     };
 
+    const includeSubagents = query.includeSubagents === true;
+    const isHiddenSubagent = (parentSessionId: number | null, kind: string): boolean =>
+        !includeSubagents && parentSessionId !== null && kind === "work";
+
     const unarchivedSessions =
         archiveFilter === "only"
             ? []
             : overview.sessions
                   .filter((s) => {
                       if (!canViewWorkspace(s.workspaceId)) return false;
+                      if (isHiddenSubagent(s.parentSessionId, s.kind)) return false;
                       if (!query.cwd) return true;
                       const ws = wsById.get(s.workspaceId);
                       return ws?.projectRoot === query.cwd;
@@ -303,7 +317,7 @@ export const listSessionsOverview = async (
                 ]);
                 const byId = new Map(allWsRows.map((row) => [row.id, row]));
                 return rows
-                    .filter((r) => r.archivedAt !== null)
+                    .filter((r) => r.archivedAt !== null && !isHiddenSubagent(r.parentSessionId, r.kind))
                     .map((r) => {
                         const parentRow = r.parentSessionId !== null ? byId.get(r.parentSessionId) : undefined;
                         return mapSession(
