@@ -69,7 +69,7 @@ Update the owning package, cover externally meaningful behavior with `{§tag}`-c
 
 ## Release
 
-Published runtime workspaces release in lockstep under one Changesets `fixed` group ({§package-release-contract}), while development-only `@plurnk/plurnk-spec-check` and standalone repositories carry independent versions. Public changes land with a changeset (`npm run changeset`). Every external dependency across the root and workspaces must match registry `latest` unless waived in `deps-waivers.json` ({§release-candidate-graph}); `deps:drift` runs automatically in `release:version` and `release:check`.
+Published runtime workspaces release in lockstep under one Changesets `fixed` group ({§package-release-contract}). `MAJOR` advances in lockstep across `plurnk-service`, `plurnk`, and `plurnk-web` (exempting development-only `@plurnk/plurnk-spec-check`, bundled WASM `@plurnk/plurnk-mimetypes-grammar-*` leaves, and standalone `plurnkbot`); within a major line, each repository derives `.MINOR.PATCH` from its commits since its last tag (`feat` -> `M.(N+1).0`, `fix`-only -> `M.N.(P+1)`, `chore`/`docs`/`test`-only or zero commits -> do not republish). Public changes in this monorepo land with a changeset (`npm run changeset`). Every external dependency across the root and workspaces must match registry `latest` unless waived in `deps-waivers.json` ({§release-candidate-graph}); `deps:drift` runs automatically in `release:version` and `release:check`.
 
 ```sh
 npm run deps:drift
