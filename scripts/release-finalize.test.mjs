@@ -744,10 +744,11 @@ describe("deps-preflight classify — fail on any unwaived update", () => {
 
         const driftedManifests = structuredClone(workspaceManifests);
         const mcpEntry = driftedManifests.find((e) => e.file === "plurnk-mcp/package.json");
-        mcpEntry.manifest.dependencies["@modelcontextprotocol/client"] = "^2.5.0";
+        const pinnedClient = mcpEntry.manifest.dependencies["@modelcontextprotocol/client"];
+        mcpEntry.manifest.dependencies["@modelcontextprotocol/client"] = `^${pinnedClient}`;
         mcpEntry.manifest.dependencies["@modelcontextprotocol/extra"] = "1.0.0";
         const violations = watchedDependencyViolations({ policy, workspaceManifests: driftedManifests, lockfile });
-        assert.ok(violations.some((v) => v.includes("plurnk-mcp/package.json: @modelcontextprotocol/client requires '2.5.0', found '^2.5.0'")));
+        assert.ok(violations.some((v) => v.includes(`plurnk-mcp/package.json: @modelcontextprotocol/client requires '${pinnedClient}', found '^${pinnedClient}'`)));
         assert.ok(violations.some((v) => v.includes("@modelcontextprotocol/extra belongs to watched family")));
     });
 
