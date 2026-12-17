@@ -57,7 +57,9 @@ export const parsePath = (raw: string, pos: Position = { line: 0, column: 0 }): 
     })();
     const normalizedScheme = /^(workspace|mcp|plurnk|log):\/\/(?=\*)/iu.test(unescaped)
         ? unescaped.replace(/^(workspace|mcp|plurnk|log):\/\//iu, "$1:///")
-        : unescaped;
+        : /^skill:\/\/\/(?=[^/?#])/iu.test(unescaped)
+            ? unescaped.replace(/^skill:\/\/\//iu, "skill://")
+            : unescaped;
     const target = /^log:\/\/\/[^\s()]+(?:\s+\((?:[^()]|\([^()]*\))+\))?(?:\s*·\s*\d+)?\s*$/iu.test(normalizedScheme)
         ? normalizedScheme.replace(/\s+\((?:[^()]|\([^()]*\))+\)(?:\s*·\s*\d+)?\s*$|\s*·\s*\d+\s*$/u, "")
         : normalizedScheme;

@@ -429,6 +429,7 @@ export default class PacketBuilder {
                 const callItems = calls.map((call) => call.serialized);
                 logSections.push({ name: assistantName, slot: "assistant", header: null, content: callItems.join("\n\n") });
                 sectionItems.set(assistantName, callItems);
+                const turnMedia: Array<{ rc: string; attachment: PacketAttachment }> = [];
                 for (const call of calls) {
                     const toolSectionName = `${call.isError ? "tool-error" : "tool-result"}/${call.wire.id}`;
                     const receiptItems = call.receiptCoordinates.map((rc) => renderedLog.records[rowIndexByCoord.get(rc)!]);
@@ -442,13 +443,18 @@ export default class PacketBuilder {
                     for (const rc of call.receiptCoordinates) {
                         const receiptNative = nativeRows.get(rc);
                         if (receiptNative !== undefined) {
-                            const mediaSectionName = `log/media/${rc}`;
-                            const caption = PacketWire.attachmentCaption(receiptNative);
-                            logSections.push({ name: mediaSectionName, slot: "user", header: null, content: caption });
-                            sectionItems.set(mediaSectionName, [caption]);
-                            nativeParts.push({ ...receiptNative, section: mediaSectionName });
+                            turnMedia.push({ rc, attachment: receiptNative });
                         }
                     }
+                }
+                // {§packet-assembly} {§log-wire-format} Emit every tool result for the turn
+                // contiguously before any user-slot media sections (#668).
+                for (const { rc, attachment } of turnMedia) {
+                    const mediaSectionName = `log/media/${rc}`;
+                    const caption = PacketWire.attachmentCaption(attachment);
+                    logSections.push({ name: mediaSectionName, slot: "user", header: null, content: caption });
+                    sectionItems.set(mediaSectionName, [caption]);
+                    nativeParts.push({ ...attachment, section: mediaSectionName });
                 }
             }
         }
