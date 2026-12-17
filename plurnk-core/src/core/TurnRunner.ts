@@ -488,6 +488,7 @@ export default class TurnRunner {
             const gitStatus = await this.#deriveWorkspace(args, container.systemCtx);
             if (container.initializationTurn !== null) {
                 const { initializationTurn, loopSequence, sessionName, transientOpenLogEntryId } = container;
+                await this.#db.engine_retire_aborted_initialization_entries.run({ session_id: sessionId });
                 await InitializationTurn.run({
                     db: this.#db,
                     schemes: this.#schemes,

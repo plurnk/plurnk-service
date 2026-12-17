@@ -833,6 +833,9 @@ export default class PacketBuilder {
             const matchingTargetsHint = Array.isArray(rawProblem?.matchingTargets) && rawProblem.matchingTargets.length > 0
                 ? `Matching targets: ${JSON.stringify(rawProblem.matchingTargets)}.`
                 : null;
+            const executorsHint = Array.isArray(rawProblem?.executors) && rawProblem.executors.length > 0
+                ? `Available runtimes: ${JSON.stringify(rawProblem.executors)}.`
+                : null;
             const recovery = typeof rawProblem?.recovery === "string" && rawProblem.recovery.length > 0
                 ? rawProblem.recovery
                 : null;
@@ -852,7 +855,7 @@ export default class PacketBuilder {
                 source: "engine:log",
                 kind,
                 level: "error",
-                message: [subject, detail, errorsHint, anchorsHint, matchingTargetsHint, diagnostic, streamHint].filter((part): part is string => part !== null && part.length > 0).join(" "),
+                message: [subject, detail, errorsHint, anchorsHint, matchingTargetsHint, executorsHint, diagnostic, streamHint].filter((part): part is string => part !== null && part.length > 0).join(" "),
                 ...(recovery === null ? {} : { directive: recovery }),
                 ...(position === undefined ? {} : { position }),
             });

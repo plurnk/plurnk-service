@@ -76,6 +76,10 @@ export default class Turn {
     }
 
     static async failOpen(db: Db, id: number, status: 499 | 500 | 504): Promise<boolean> {
-        return (await db.turn_fail_open.get<{ id: number }>({ id, status })) !== undefined;
+        const failed = await db.turn_fail_open.get<{ id: number; kind: TurnKind }>({ id, status });
+        if (failed?.kind === "initialization") {
+            await db.turn_retire_initialization_entries.run({ turn_id: id });
+        }
+        return failed !== undefined;
     }
 }

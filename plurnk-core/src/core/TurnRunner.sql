@@ -44,11 +44,28 @@ ORDER BY e.scheme;
 
 -- PREP: engine_session_has_inference_history
 -- Administrative turns may legitimately precede the first provider exchange.
--- Initialization is therefore keyed to inference history, never loop ordinals.
+-- Initialization is therefore keyed to inference history or a settled 200
+-- initialization turn ({§session-initialization-entry}), never loop ordinals.
 SELECT EXISTS (
     SELECT 1
     FROM turns t
     JOIN loops l ON l.id = t.loop_id
     WHERE l.session_id = $session_id
-      AND (t.producer = 'model' OR t.kind = 'initialization')
+      AND (t.producer = 'model' OR (t.kind = 'initialization' AND t.status = 200))
 ) AS present;
+
+-- PREP: engine_retire_aborted_initialization_entries
+-- {§session-initialization-entry}: ensure any crash-reconciled or aborted
+-- non-200 initialization turn leaves zero active partial rows before Turn 0 runs.
+UPDATE log_entry_projections
+SET active = 0
+WHERE active = 1
+  AND log_entry_id IN (
+      SELECT le.id
+      FROM log_entries le
+      JOIN turns t ON t.id = le.turn_id
+      JOIN loops l ON l.id = t.loop_id
+      WHERE l.session_id = $session_id
+        AND t.kind = 'initialization'
+        AND t.status != 200
+  );

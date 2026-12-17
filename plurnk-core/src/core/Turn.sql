@@ -39,7 +39,17 @@ SET status = $status,
     completed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 WHERE id = $id
   AND completed_at IS NULL
-RETURNING id;
+RETURNING id, kind;
+
+-- PREP: turn_retire_initialization_entries
+-- {§session-initialization-entry}: partial rows written by an aborted or failed
+-- initialization turn leave active_log_entries when the turn fails open.
+UPDATE log_entry_projections
+SET active = 0
+WHERE active = 1
+  AND log_entry_id IN (
+      SELECT id FROM log_entries WHERE turn_id = $turn_id
+  );
 
 -- INIT: turns_capture_wake_revision
 -- {§session-wait-timing}: each program starts independently. Inference refines

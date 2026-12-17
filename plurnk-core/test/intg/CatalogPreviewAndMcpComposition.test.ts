@@ -1327,5 +1327,94 @@ test("{§child-orientation}: packet durations advance independently, clamp clock
             /^elapsed 0s; output timing unknown;/u);
     } finally { await db.close(); }
 });
+
+test("{§session-initialization-entry} {§emission-history} {§operation-results}: an aborted initialization turn retires partial projections and re-runs Turn 0 on the next loop, and 400 executor-not-registered surfaces available runtimes", async (t) => {
+    const prev = process.env.PLURNK_SERVICE_FILES_ITEMS;
+    process.env.PLURNK_SERVICE_FILES_ITEMS = "-1";
+    try {
+        const initMidway = Promise.withResolvers<void>();
+        const releaseInit = Promise.withResolvers<void>();
+        const build = PacketBuilder.prototype.buildRequestPacket;
+        let turn0FitCalls = 0;
+        let armed = true;
+        t.mock.method(PacketBuilder.prototype, "buildRequestPacket", async function (this: PacketBuilder, ...args: Parameters<typeof build>) {
+            if (armed && args[0].currentTurnSeq === 1) {
+                turn0FitCalls += 1;
+                if (turn0FitCalls === 2) {
+                    armed = false;
+                    initMidway.resolve();
+                    await releaseInit.promise;
+                }
+            }
+            return build.apply(this, args);
+        });
+        const provider = new Mock({
+            contextWindow: 100000,
+            responses: [
+                makeMockResponse("notes.list({}) // probe unregistered runtime", 50),
+                makeMockResponse("plurnk.done({\"text\":\"recovered\"}) // answer after Turn-0 and runtime hint", 50),
+            ],
+        });
+        await withDaemon(provider, async (db, _daemon, addr) => {
+            const ws = await connect(addr);
+            try {
+                await rpcCall(ws, 1, "workspace.create", { name: "aborted-init-recovery" });
+                await rpcCall(ws, 2, "op.edit", { target: "workspace:///a.md", content: "alpha" });
+                const firstLoop = rpcCall(ws, 3, "loop.run", { prompt: "I am interested in" });
+                await initMidway.promise;
+                const cancelled = rpcCall(ws, 4, "loop.cancel", { reason: "Cancelled by ACP client." });
+                const abortedLoop = await waitForDb(
+                    async () => (await db.test_list_loops_all.all<{ id: number; status: number }>({})).find(({ status }) => status === 499),
+                    (row) => row !== undefined,
+                );
+                releaseInit.resolve();
+                await cancelled;
+                await firstLoop;
+                const loop1Turns = await waitForDb(
+                    () => db.test_list_turns_in_loop.all<{ id: number; kind: string; status: number; completed_at: string | null }>({ loop_id: abortedLoop!.id }),
+                    (rows) => rows.length > 0 && rows.every(({ completed_at }) => completed_at !== null),
+                );
+                assert.equal(loop1Turns.length, 1);
+                assert.equal(loop1Turns[0].kind, "initialization");
+                assert.equal(loop1Turns[0].status, 499);
+                assert.equal(provider.received.length, 0, "aborted Loop 1 never invokes the model");
+                const loop1Rows = await db.test_log_entries_by_loop.all<{ id: number }>({ loop_id: abortedLoop!.id });
+                assert.ok(loop1Rows.length >= 2, "Loop 1 wrote ops:// emission and at least one partial survey row before cancellation");
+
+                const second = await runLoopToTerminal(ws, 5, { prompt: "Practicing Plurnk" });
+                const loop2Id = (second as { loopId: number }).loopId;
+                const loop2Turns = await db.test_list_turns_in_loop.all<{ id: number; kind: string; status: number }>({ loop_id: loop2Id });
+                assert.equal(loop2Turns[0]?.kind, "initialization", "Loop 2 re-runs Turn-0 initialization after Loop 1's 499 initialization turn");
+                assert.equal(loop2Turns[0]?.status, 200);
+                const loop2Rows = await db.test_log_entries_by_loop.all<{ origin: string; op: string | null; scheme: string | null; pathname: string; status_rx: number }>({ loop_id: loop2Id });
+                assert.ok(
+                    loop2Rows.some((r) => r.origin === "_plurnk" && r.op === "read" && r.scheme === "mcp" && r.pathname === "/plurnk.md" && r.status_rx === 200),
+                    "Loop 2 Turn 0 materializes mcp:///plurnk.md",
+                );
+                assert.ok(
+                    loop2Rows.some((r) => r.origin === "_plurnk" && r.op === "read" && r.scheme === "mcp" && r.pathname === "/plurnk/done.json" && r.status_rx === 200),
+                    "Loop 2 Turn 0 materializes mcp:///plurnk/done.json",
+                );
+
+                assert.equal(provider.received.length, 2);
+                const firstAssistantTurns = provider.received[0].filter(({ role }) => role === "assistant");
+                assert.equal(firstAssistantTurns.length, 1, "only Loop 2's settled 200 initialization turn replays in emission-history");
+                assert.doesNotMatch(userText(provider.received[0]), /log:\/\/\/1\/1\//u, "partial rows from Loop 1's aborted initialization turn are retired from ## Log");
+
+                const secondPacketText = userText(provider.received[1]);
+                const noticesSlice = secondPacketText.split("## Notices\n")[1] ?? "";
+                const notices = JSON.parse(noticesSlice) as Array<{ kind: string; message: string }>;
+                const runtimeNotice = notices.find((n) => n.kind === "executor-not-registered");
+                assert.ok(runtimeNotice !== undefined, "400 executor-not-registered renders in ## Notices");
+                assert.match(runtimeNotice.message, /Available runtimes: \[[^\]]*"plurnk"[^\]]*\]\./u, "400 executor-not-registered renders available runtimes in ## Notices");
+            } finally {
+                releaseInit.resolve();
+                ws.close();
+            }
+        });
+    } finally {
+        if (prev === undefined) delete process.env.PLURNK_SERVICE_FILES_ITEMS; else process.env.PLURNK_SERVICE_FILES_ITEMS = prev;
+    }
+});
 });
 
