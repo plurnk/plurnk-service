@@ -205,9 +205,16 @@ export const statusOf = (error: unknown): number | null => {
 };
 
 // An active alias's detail: its server's catalog, and the summary of a grant its connection presents ({§oauth-continuation}).
-export const activeDetail = ({ alias, executor: { catalog }, connection }: ActiveAttachment): object => {
+export const activeDetail = ({ alias, executor, connection }: ActiveAttachment): object => {
+    const { catalog } = executor;
     const grant = connection.oauthGrant?.summary;
     const skills = catalog.skills ?? [];
+    const hasTools = executor.toolRegistry().tools.length > 0;
+    const hasCatalog = catalog.resources.length > 0
+        || catalog.resourceTemplates.length > 0
+        || catalog.prompts.length > 0
+        || skills.length > 0
+        || (catalog.events?.length ?? 0) > 0;
     const server = catalog.server === undefined
         ? null
         : (() => {
@@ -219,7 +226,8 @@ export const activeDetail = ({ alias, executor: { catalog }, connection }: Activ
         ?? summaryLine(catalog.server?.title);
     return {
         ...(description === undefined || description.length === 0 ? {} : { description }),
-        docs: `mcp:///${alias}.md`,
+        ...(hasTools ? { docs: `mcp:///${alias}.md` } : {}),
+        ...(hasCatalog ? { catalog: `${alias}:///` } : {}),
         ...(catalog.instructions !== undefined && catalog.instructions.trim().length > 0
             ? { instructions: catalog.instructions.trim() }
             : {}),

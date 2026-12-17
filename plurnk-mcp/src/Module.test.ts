@@ -599,7 +599,11 @@ test("{§mcp-configuration} direct servers use workspace-owned state and retain 
         assert.deepEqual(admitted, { alias: "added", definition });
         for (const workspaceId of [1, 2]) {
             const prepared = await h.lane(workspaceId, new Map([["added", admitted.definition]]));
-            assert.equal(prepared.outcomes.get("added")?.state, "active");
+            const addedOutcome = prepared.outcomes.get("added");
+            assert.equal(addedOutcome?.state, "active");
+            if (addedOutcome?.state === "active") {
+                assert.equal((addedOutcome.detail as { docs?: string }).docs, "mcp:///added.md");
+            }
             assert.ok(existsSync(h.stateDirectory(workspaceId, "@plurnk/plurnk-mcp/added")));
             assert.deepEqual((prepared.snapshot as Map<string, { definition: unknown }>).get("added")?.definition, definition);
         }
@@ -1274,7 +1278,10 @@ test("{§mcp-skills} workspace.mcp.skills lists, verifies, and fetches static an
         const outcome = prepared.outcomes.get("skills-srv");
         assert.equal(outcome?.state, "active");
         if (outcome?.state === "active") {
-            assert.deepEqual((outcome.detail as { skills?: string[] }).skills, ["dyn-helper", "sql-helper"]);
+            const detail = outcome.detail as { docs?: string; catalog?: string; skills?: string[] };
+            assert.deepEqual(detail.skills, ["dyn-helper", "sql-helper"]);
+            assert.equal(detail.docs, undefined, "empty toolset omits non-existent mcp:///<alias>.md docs URI");
+            assert.equal(detail.catalog, "skills-srv:///", "skills/resources server exposes <alias>:/// catalog URI");
         }
 
         // 3. Fetch verified files for static skill

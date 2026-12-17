@@ -1271,3 +1271,74 @@ test("{§storage-quota} {§content-store} pressure evicts cold reproducible deri
         assert.equal(await countDerived(), 0, "subsequent pressured turn boundary cleanly re-evicts cold derivations after indexed search completes");
     });
 });
+
+test("{§storage-quota} {§log-wire-format}: rooted file kill while quota is exceeded omits undo diff patch and drops storage usage below quota (#678)", async () => {
+    const provider = new Mock({
+        contextWindow: 100_000,
+        responses: [
+            makeMockResponse('await plurnk.done({"text":"Warmed up."});'),
+            makeMockResponse('await plurnk.kill({"path":"huge-export.txt"});'),
+            makeMockResponse('await plurnk.done({"text":"Removed huge-export.txt."});'),
+        ],
+    });
+
+    await withFileDaemon({
+        provider,
+        env: { PLURNK_SERVICE_PROPOSALS: "accept" },
+    }, async ({ daemon, db, confinedBase }) => {
+        const projectRoot = join(confinedBase, "over-quota-kill");
+        await mkdir(projectRoot, { recursive: true });
+        await writeFile(join(projectRoot, "notes.md"), "# Notes\n");
+        const hugeBytes = 1024 * 1024;
+        const hugeText = `${"X".repeat(127)}\n`.repeat(hugeBytes / 128);
+        await writeFile(join(projectRoot, "huge-export.txt"), hugeText, "utf8");
+        await execFileAsync("git", ["init", "-q", projectRoot]);
+        await execFileAsync("git", ["-C", projectRoot, "config", "user.name", "Test"]);
+        await execFileAsync("git", ["-C", projectRoot, "config", "user.email", "test@example.com"]);
+        await execFileAsync("git", ["-C", projectRoot, "add", "."]);
+        await execFileAsync("git", ["-C", projectRoot, "commit", "-q", "-m", "init"]);
+
+        const ws = await daemon.createWorkspace({ name: "over-quota-kill", projectRoot });
+        await daemon.activateWorkspace({ workspaceId: ws.workspaceId });
+        const main = await daemon.createSession({ workspaceId: ws.workspaceId, name: "main" });
+
+        const warmup = await daemon.runLoop({ workspaceId: ws.workspaceId, sessionId: main.sessionId, prompt: "Warm up." });
+        await waitForDb(
+            () => daemon.listSessionLoops({ workspaceId: ws.workspaceId, sessionId: main.sessionId }),
+            (rows) => rows.some((r) => r.id === warmup.loopId && r.status === 200),
+            { timeoutMs: 15_000 },
+        );
+
+        const postReclaim = await daemon.reclaimStorage();
+        // Set quota 1.25 MiB below post-reclaim total (1 MiB file + ~1 MiB materialized contents row):
+        // recovery below quota requires BOTH deleting the file + contents AND omitting a 1 MiB undo diff patch!
+        const tightQuota = postReclaim.bytesAfter - Math.round(1.25 * 1024 * 1024);
+        process.env.PLURNK_SERVICE_STORAGE_QUOTA_BYTES = String(tightQuota);
+        const beforeKill = await daemon.storageStatus({ workspaceId: ws.workspaceId, refresh: true });
+        assert.equal(beforeKill.state, "exceeded");
+
+        const loop = await daemon.runLoop({
+            workspaceId: ws.workspaceId,
+            sessionId: main.sessionId,
+            prompt: "Remove huge-export.txt to recover below quota.",
+        });
+        await waitForDb(
+            () => daemon.listSessionLoops({ workspaceId: ws.workspaceId, sessionId: main.sessionId }),
+            (rows) => rows.some((r) => r.id === loop.loopId && r.status === 200),
+            { timeoutMs: 15_000 },
+        );
+
+        assert.equal(await exists(join(projectRoot, "huge-export.txt")), false, "huge-export.txt deleted from disk");
+        const mutations = await db.log_file_mutations_after_id.all<{ op: string | null; pathname: string | null; patch: string | null }>({
+            session_id: main.sessionId,
+            through_id: 0,
+        });
+        const killRow = mutations.find((m) => m.op === "kill" && m.pathname === "huge-export.txt");
+        assert.ok(killRow !== undefined, "recorded settled kill mutation row");
+        assert.equal(killRow.patch, null, "over-quota file kill omitted 1 MiB diff patch from SQLite");
+
+        const afterKill = await daemon.storageStatus({ workspaceId: ws.workspaceId, refresh: true });
+        assert.notEqual(afterKill.state, "exceeded", `expected quota recovery below ${tightQuota}, got ${afterKill.usedBytes} (${afterKill.state})`);
+        assert.ok(afterKill.usedBytes < tightQuota, `expected usedBytes (${afterKill.usedBytes}) < quota (${tightQuota})`);
+    });
+});
