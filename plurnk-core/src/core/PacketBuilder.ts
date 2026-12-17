@@ -68,6 +68,7 @@ export default class PacketBuilder {
     }>();
     readonly #streamObservations = new WeakMap<readonly StoredPacketSection[], readonly { publication_id: number; bytes: number }[]>();
     readonly #noticeCursors = new WeakMap<readonly StoredPacketSection[], { readonly loopId: number; readonly maxLogId: number }>();
+    readonly #finalTurnNotices = new WeakMap<readonly StoredPacketSection[], Notice | null>();
     readonly #availableAttachmentKinds = new WeakMap<readonly StoredPacketSection[], ReadonlySet<PacketAttachment["kind"]>>();
     #schemes: SchemeRegistry;
     // Boot-discovered runtime executors, late-injected on Engine after daemon
@@ -473,12 +474,29 @@ export default class PacketBuilder {
             : (treeBudget.root_loop_id === loopId && maxTurns !== undefined ? maxTurns : treeBudget.max_turns);
         const turnAlreadyCounted = turnCeiling > 0 && turnId !== null
             && (await this.#db.lifecycle_turn_has_inference_call.get<{ present: number }>({ turn_id: turnId })) !== undefined;
+        const usedTurns = turnCeiling > 0 && treeBudget !== undefined
+            ? treeBudget.count + (turnAlreadyCounted ? 0 : 1)
+            : 0;
         const sessionPressure = SessionPressureReadout.project({
             pressure,
             turns: turnCeiling > 0 && treeBudget !== undefined
-                ? { used: treeBudget.count + (turnAlreadyCounted ? 0 : 1), max: turnCeiling }
+                ? { used: usedTurns, max: turnCeiling }
                 : null,
         });
+        const finalTurnNotice: Notice | null =
+            turnId !== null
+            && turnCeiling > 1
+            && usedTurns >= turnCeiling
+            && openMessages.length > 0
+            && !combinedNotices.some((notice) => notice.kind === "final_turn")
+                ? {
+                    source: "engine:capacity",
+                    kind: "final_turn",
+                    level: "warn",
+                    message: "Final model turn (`turns.remaining = 0`); unresolved Open Messages terminate `429` after this response.",
+                }
+                : null;
+        const effectiveNotices = finalTurnNotice === null ? combinedNotices : [...combinedNotices, finalTurnNotice];
         const defaults: PacketSectionDraft[] = [
             { name: "definition", slot: "system", header: null, content: system_definition },
             // {§packet-assembly} — global AGENTS(.local).md (or PLURNK_SERVICE_POLICY), project-root
@@ -510,7 +528,7 @@ export default class PacketBuilder {
             // open streams, and the inbound messages it owes. Terse pointers (the path is the actionable
             // address the model READs, SENDs to, or KILLs), never advice. {§child-orientation}
             { name: "work", slot: "user", header: "Open Work", content: PacketWire.renderOpenWork(openSessions, childStreams, openMessages) },
-            { name: "notices", slot: "user", header: "Notices", content: PacketWire.renderNotices(combinedNotices) },
+            { name: "notices", slot: "user", header: "Notices", content: PacketWire.renderNotices(effectiveNotices) },
         ];
         // Extension packet control ({§packet-assembly}): trusted schemes rewrite the
         // default list — add, remove, reorder — in-process, before measurement.
@@ -602,8 +620,13 @@ export default class PacketBuilder {
         this.#allowances.set(packet.sections, { curationBudget, wholeBudget, floorWeight, offset });
         this.#streamObservations.set(packet.sections, openChannels);
         this.#noticeCursors.set(packet.sections, { loopId, maxLogId });
+        this.#finalTurnNotices.set(packet.sections, finalTurnNotice);
         this.#availableAttachmentKinds.set(packet.sections, new Set(renderedLog.availableAttachmentKinds));
         return packet;
+    }
+
+    finalTurnNoticeFor(packet: RequestPacket): Notice | null {
+        return this.#finalTurnNotices.get(packet.sections) ?? null;
     }
 
     availableAttachmentKindsFor(packet: RequestPacket): ReadonlySet<PacketAttachment["kind"]> {

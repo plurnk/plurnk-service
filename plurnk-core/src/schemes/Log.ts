@@ -97,17 +97,23 @@ const splitLogTargets = (pathname: string): string[] | null => pathname.includes
     : null;
 
 // {§log-kill-scope} — the near-miss shapes the target reader accepts, each read as the one
-// target it can only have meant, so that a miss by shape costs no turn and no text: a bracketed comma
-// list in a numeric slot is a set; a non-numeric literal in a numeric slot, after at least one
-// numeric slot, is the leaf with the missing slots `*`; `*` segments between the sequence and the
-// leaf select nothing a coordinate could hold and are dropped. Idempotent; the folder idiom and
-// everything numeric pass through untouched.
+// target it can only have meant, so that a miss by shape costs no turn and no text: a bracketed single
+// positive integer or comma list in a numeric slot is that coordinate or set; a non-numeric literal in
+// a numeric slot, after at least one numeric slot, is the leaf with the missing slots `*`; `*` segments
+// between the sequence and the leaf select nothing a coordinate could hold and are dropped. Idempotent;
+// the folder idiom and everything numeric pass through untouched.
 const NUMERIC_SLOT = /^(?:\d+|\*|\*\*|\[\d+-\d+\]|\{[\d,]+\})$/u;
+const BRACKET_SINGLE = /^\[([1-9]\d*)\]$/u;
 const BRACKET_LIST = /^\[(\d+(?:,\d+)+)\]$/u;
 const normalizeLogTarget = (pathname: string): string => {
     if (pathname === "" || pathname.endsWith("/")) return pathname;
     const segments = pathname.split("/");
     for (let slot = 0; slot < Math.min(3, segments.length); slot++) {
+        const single = BRACKET_SINGLE.exec(segments[slot]);
+        if (single !== null) {
+            segments[slot] = single[1];
+            continue;
+        }
         const list = BRACKET_LIST.exec(segments[slot]);
         if (list !== null) segments[slot] = `{${list[1]}}`;
     }
@@ -980,7 +986,7 @@ export default class Log extends CoreSchemeAdapterBase implements CoreRepresenta
         const selected = await this.#resolveIds(pathname, ctx, maxLogEntryId);
         if (selected.status === 204) return { result: { status: 204, matched: 0 }, plan: null };
         if (selected.status !== 200) return Log.#selectionFailure(selected, pathname, ctx, maxLogEntryId, "curation-failed");
-        return Log.#scopedPlan(statement, ctx, selected.ids, parseCoordinate(pathname) !== null, maxLogEntryId);
+        return Log.#scopedPlan(statement, ctx, selected.ids, parseCoordinate(normalizeLogTarget(pathname)) !== null, maxLogEntryId);
     }
 
     // {§log-history-projection} — Turn-1 `_plurnk` initialization entries are non-curatable; any selection
@@ -998,7 +1004,11 @@ export default class Log extends CoreSchemeAdapterBase implements CoreRepresenta
             .map((row) => `\`log:///${LogEntryProjection.coordinate(row.coordinate, row)}\``)
             .join(", ");
         const listed = initRows.length > 4 ? `${shown} and ${initRows.length - 4} more` : shown;
-        const loopSeq = Number(initRows[0].coordinate.split("/")[0]);
+        const [rawLoopSeq, rawTurnSeq] = initRows[0].coordinate.split("/");
+        const loopSeq = Number(rawLoopSeq);
+        const initTurnLabel = rawLoopSeq !== undefined && rawTurnSeq !== undefined
+            ? `Turn ${rawLoopSeq}/${rawTurnSeq} session initialization`
+            : "Session initialization";
         let recovery: string | undefined;
         if (Number.isSafeInteger(loopSeq) && loopSeq >= 1) {
             const loopRows = await ctx.db.log_match_coordinates.all<CoordinateRow>({
@@ -1038,7 +1048,7 @@ export default class Log extends CoreSchemeAdapterBase implements CoreRepresenta
                 "scheme:log",
                 "initialization-not-curatable",
                 409,
-                `Session initialization ${initRows.length === 1 ? "entry" : "entries"} (${listed}) cannot be curated; zero log entries were modified.`,
+                `${initTurnLabel} ${initRows.length === 1 ? "entry" : "entries"} (${listed}) cannot be curated; zero log entries were modified.`,
                 {},
                 {
                     ...(recovery === undefined ? {} : { recovery }),
@@ -1191,7 +1201,7 @@ export default class Log extends CoreSchemeAdapterBase implements CoreRepresenta
         maxLogEntryId: number | null,
         code: "curation-failed" | "kill-failed",
     ): Promise<LogCurationOutcome> {
-        const exact = selected.status === 404 ? parseCoordinate(pathname) : null;
+        const exact = selected.status === 404 ? parseCoordinate(normalizeLogTarget(pathname)) : null;
         const nearMiss = exact === null ? undefined : await nearMissRecovery(exact, ctx, maxLogEntryId);
         return {
             result: Results.failure(

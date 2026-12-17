@@ -894,6 +894,14 @@ test("{§packet-assembly} {§packet-inject} {§tools-resource-materialization}: 
                 rootNonMembers: { files: 2, dirs: 2 },
                 git: null,
             });
+
+            // 7. Wildcard `find` and fan-out `read` over `members:///**` resolve defaultChannel "results" without 500 (#672, {§resource-tree-scheme}).
+            const wildcardFind = await operate('await plurnk.find({"path":"members:///**"});') as { status: number; results?: unknown[] };
+            assert.equal(wildcardFind.status, 200);
+            assert.equal(wildcardFind.results?.length, 3);
+            const wildcardRead = await operate('await plurnk.read({"path":"members:///**"});') as { status: number; content?: string | null };
+            assert.equal(wildcardRead.status, 200);
+            assert.match(String(wildcardRead.content), /"origin": "host"/u);
         } finally {
             await daemon.stop();
             await db.close();

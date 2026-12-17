@@ -26,24 +26,24 @@ test("{§child-orientation}: uncapped and below-threshold turn limits project no
     );
 });
 
-test("{§child-orientation}: discrete turns counter emits at pressure fraction or 1 remaining across cap sizes", () => {
+test("{§child-orientation}: discrete turns counter emits used, max, and remaining at pressure fraction or 1 remaining across cap sizes", () => {
     const cases: ReadonlyArray<{
         readonly used: number;
         readonly max: number;
-        readonly expected: { readonly used: number; readonly max: number } | undefined;
+        readonly expected: { readonly used: number; readonly max: number; readonly remaining: number } | undefined;
     }> = [
-        { used: 1, max: 1, expected: { used: 1, max: 1 } },
-        { used: 1, max: 2, expected: { used: 1, max: 2 } },
-        { used: 2, max: 2, expected: { used: 2, max: 2 } },
+        { used: 1, max: 1, expected: { used: 1, max: 1, remaining: 0 } },
+        { used: 1, max: 2, expected: { used: 1, max: 2, remaining: 1 } },
+        { used: 2, max: 2, expected: { used: 2, max: 2, remaining: 0 } },
         { used: 1, max: 3, expected: undefined },
-        { used: 2, max: 3, expected: { used: 2, max: 3 } },
+        { used: 2, max: 3, expected: { used: 2, max: 3, remaining: 1 } },
         { used: 2, max: 4, expected: undefined },
-        { used: 3, max: 4, expected: { used: 3, max: 4 } },
+        { used: 3, max: 4, expected: { used: 3, max: 4, remaining: 1 } },
         { used: 3, max: 5, expected: undefined },
-        { used: 4, max: 5, expected: { used: 4, max: 5 } },
+        { used: 4, max: 5, expected: { used: 4, max: 5, remaining: 1 } },
         { used: 7, max: 10, expected: undefined },
-        { used: 8, max: 10, expected: { used: 8, max: 10 } },
-        { used: 10, max: 10, expected: { used: 10, max: 10 } },
+        { used: 8, max: 10, expected: { used: 8, max: 10, remaining: 2 } },
+        { used: 10, max: 10, expected: { used: 10, max: 10, remaining: 0 } },
     ];
 
     for (const c of cases) {
