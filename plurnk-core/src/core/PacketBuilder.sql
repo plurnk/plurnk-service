@@ -212,7 +212,7 @@ WITH completed AS (
     JOIN loops l ON l.id = t.loop_id
     WHERE l.session_id = $session_id
       AND (l.sequence < $current_loop_seq OR (l.id = $loop_id AND t.sequence < $current_turn_seq))
-      AND ((t.producer = 'model' AND t.kind = 'inference') OR t.kind = 'initialization')
+      AND ((t.producer = 'model' AND t.kind = 'inference') OR (t.kind = 'initialization' AND t.status = 200))
       AND t.completed_at IS NOT NULL
 )
 SELECT le.id, json_extract(le.rx, '$.content') AS content,
