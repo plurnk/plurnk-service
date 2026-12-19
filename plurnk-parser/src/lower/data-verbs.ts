@@ -251,7 +251,7 @@ export const buildEdit = (
                     throw new PlurnkParseError(pos.line, pos.column, "visitor", "Each entry in `edits` must be an object.", "error", recovery);
                 }
                 ctx.checkKeys(item, EDIT_ITEM_KEYS, "plurnk.edit.edits", recovery, pos);
-                const itemLineMarker = toTextLineMarker(item.range ?? item.lines ?? item.line ?? item.scope ?? first.range ?? first.lines ?? first.line ?? first.scope, pos, tier === "model");
+                const itemLineMarker = toTextLineMarker(item.range ?? item.lines ?? item.line ?? item.scope ?? first.range ?? first.lines ?? first.line ?? first.scope, pos, tier === "model", true);
                 const rawItemOld = item.oldText ?? item.old_string ?? item.old_text ?? item.old ?? item.find ?? item.original;
                 const itemMatcher = typeof rawItemOld === "string"
                     ? oldTextToMatcher(rawItemOld, pos)
@@ -275,7 +275,7 @@ export const buildEdit = (
         return statements;
     }
 
-    const explicitLineMarker = toTextLineMarker(first.range ?? first.lines ?? first.line ?? first.scope, pos, tier === "model");
+    const explicitLineMarker = toTextLineMarker(first.range ?? first.lines ?? first.line ?? first.scope, pos, tier === "model", true);
     const rawOld = first.oldText ?? first.old_string ?? first.old_text ?? first.old ?? first.find ?? first.original;
     const matcher = typeof rawOld === "string"
         ? oldTextToMatcher(rawOld, pos)
@@ -336,7 +336,7 @@ export const buildTransfer = (
     };
     const destination: ResourceSelection = {
         target: destBase.target,
-        lineMarker: destBase.lineMarker ?? toTextLineMarker(first.toRange ?? first.destinationRange ?? first.destRange, pos, tier === "model"),
+        lineMarker: destBase.lineMarker ?? toTextLineMarker(first.toRange ?? first.destinationRange ?? first.destRange, pos, tier === "model", true),
         matcher: destBase.matcher ?? ctx.resolveMatcher(first.toPattern ?? first.destinationPattern, op, pos),
         headers: destBase.headers ?? toHeaders(first.toHeaders ?? first.destinationHeaders, pos),
     };
@@ -380,7 +380,7 @@ export const buildKill = (ctx: LoweringContext, args: readonly unknown[]): KillS
         }
         const lineMarker = toTextLineMarker(second?.range ?? second?.lines ?? second?.line ?? second?.scope, pos, tier === "model");
         const matcher = ctx.resolveMatcher(second?.pattern ?? second?.matcher, "kill", pos);
-        const remote = toRemote(second?.remote, pos);
+        const remote = toRemote(second?.remote, pos, tier === "model");
         const headers = toHeaders(second?.headers, pos);
         const aside = ctx.resolveAside(second);
         return targetMembers(parsed).map((target) => ctx.emitStatement({
@@ -421,7 +421,7 @@ export const buildKill = (ctx: LoweringContext, args: readonly unknown[]): KillS
         const aside = ctx.resolveAside(first);
         const lineMarker = toTextLineMarker(first.range ?? first.lines ?? first.line ?? first.scope, pos, tier === "model");
         const matcher = patternAsPath ? null : ctx.resolveMatcher(patternCandidate, "kill", pos);
-        const remote = toRemote(first.remote, pos);
+        const remote = toRemote(first.remote, pos, tier === "model");
         const headers = toHeaders(first.headers, pos);
 
         if (Array.isArray(rawPaths)) {

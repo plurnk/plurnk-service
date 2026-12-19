@@ -256,7 +256,17 @@ export const buildMcpCall = (
         );
     }
     const runtime = lowerServer;
-    const target = parsePath(rawTool, pos);
+    let effectiveTool = rawTool;
+    if (ctx.tier === "model") {
+        const prefixMatch = /^([A-Za-z0-9_-]+)__(.+)$/u.exec(rawTool);
+        if (
+            prefixMatch !== null
+            && prefixMatch[1].toLowerCase().replaceAll(/[-_]/gu, "") === runtime.replaceAll(/[-_]/gu, "")
+        ) {
+            effectiveTool = prefixMatch[2];
+        }
+    }
+    const target = parsePath(effectiveTool, pos);
     const first = args[0];
     const second = isRecord(args[1]) ? args[1] : null;
     if (second !== null) {

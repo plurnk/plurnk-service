@@ -399,6 +399,51 @@ const repairUnescapedInteriorSlashes = (raw: string): { pattern: string; flags: 
     return parsed.ok ? { pattern: parsed.pattern, flags: parsed.flags } : null;
 };
 
+const normalizeJsonPathFilterEquals = (raw: string): string => {
+    if (!raw.includes("?(") && !raw.includes("?@") && !raw.includes("? ")) return raw;
+    let out = "";
+    let quote: "'" | '"' | null = null;
+    let filterDepth = 0;
+    for (let i = 0; i < raw.length; i += 1) {
+        const ch = raw[i];
+        if (quote !== null) {
+            out += ch;
+            if (ch === "\\" && i + 1 < raw.length) {
+                i += 1;
+                out += raw[i];
+            } else if (ch === quote) {
+                quote = null;
+            }
+            continue;
+        }
+        if (ch === "'" || ch === '"') {
+            quote = ch;
+            out += ch;
+            continue;
+        }
+        if (ch === "[" && raw[i + 1] === "?") {
+            filterDepth += 1;
+            out += ch;
+            continue;
+        }
+        if (ch === "]" && filterDepth > 0) {
+            filterDepth -= 1;
+            out += ch;
+            continue;
+        }
+        if (filterDepth > 0 && ch === "=") {
+            const prev = raw[i - 1] ?? "";
+            const next = raw[i + 1] ?? "";
+            if (prev !== "!" && prev !== "<" && prev !== ">" && prev !== "=" && prev !== "~" && next !== "=" && next !== "~") {
+                out += "==";
+                continue;
+            }
+        }
+        out += ch;
+    }
+    return out;
+};
+
 // {§matcher-prefix-claims}
 export const parseMatcher = (body: string, op = "read", _pos: Position = { line: 0, column: 0 }): MatcherBody => {
     const raw = body.replace(/(?:\r\n|\r|\n)$/u, "");
@@ -501,12 +546,23 @@ export const parseMatcher = (body: string, op = "read", _pos: Position = { line:
             REGEX_FORM);
     }
     if (raw.startsWith("$")) {
-        try { JSONPATH.compile(raw); }
-        catch (e) {
+        try {
+            JSONPATH.compile(raw);
+            return { dialect: "jsonpath", raw };
+        } catch (e) {
+            // {§reno}: normalize single-`=` comparisons inside RFC 9535 `[?...]` filters (`[?(@.id = 'x')]` -> `==`).
+            const normalized = normalizeJsonPathFilterEquals(raw);
+            if (normalized !== raw) {
+                try {
+                    JSONPATH.compile(normalized);
+                    return { dialect: "jsonpath", raw: normalized };
+                } catch {
+                    // report original diagnostic below
+                }
+            }
             return unreadable(raw, `pattern leads with \`$\` but is not a valid jsonpath - ${detail(e)}`,
                 "Write an RFC 9535 JSONPath after `$`, such as `$.items[?(@.price>500)]`.");
         }
-        return { dialect: "jsonpath", raw };
     }
     if (raw.startsWith("~")) {
         if (raw.startsWith("~^") || (raw.startsWith("~/") && raw.length > 2 && !raw.startsWith("~//"))) {
