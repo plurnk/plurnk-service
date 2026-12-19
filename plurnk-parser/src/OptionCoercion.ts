@@ -72,7 +72,43 @@ export const COMMENTARY_ASIDE_KEYS: ReadonlySet<string> = new Set([
     "what",
     "why",
     "intent",
+    "asid",
+    "asice",
+    "about",
 ]);
+
+export const MODEL_PLURNK_INTROSPECTION_TOOLS: ReadonlySet<string> = new Set([
+    "describe",
+    "help",
+    "tools",
+]);
+
+export const MODEL_PLURNK_SEARCH_TOOLS: ReadonlySet<string> = new Set([
+    "glob",
+    "ls",
+    "list_dir",
+    "grep",
+    "search",
+    "list",
+]);
+
+export const resolveModelExternalExecutor = (
+    rawServer: string,
+    executors?: readonly string[],
+): string | null => {
+    if (executors === undefined || executors.length === 0) return null;
+    const compact = rawServer.trim().toLowerCase().replaceAll(/[-_]/gu, "");
+    if (compact.length === 0) return null;
+    const matches = new Set<string>();
+    for (const exec of executors) {
+        const lower = exec.toLowerCase();
+        if (lower === "plurnk" || BUILTIN_STANDALONE_EXECUTORS.has(lower) || !isExecutionOp(lower)) continue;
+        if (lower.replaceAll(/[-_]/gu, "") === compact) {
+            matches.add(lower);
+        }
+    }
+    return matches.size === 1 ? ([...matches][0] ?? null) : null;
+};
 
 export const CORE_OP_MAP: ReadonlyMap<string, PlurnkOp> = new Map(
     PLURNK_OPS.map((op) => [op.toLowerCase(), op]),
@@ -142,6 +178,8 @@ export const MODEL_IGNORED_OPTION_KEYS: ReadonlySet<string> = new Set([
     "budget",
     "maxLines",
     "max_lines",
+    "timeoutMs",
+    "timeout_ms",
 ]);
 
 const isBlankOption = (value: unknown): boolean =>
@@ -209,6 +247,7 @@ export const assertAllowedKeys = (
             for (const ignKey of Object.keys(hdrs)) {
                 if (
                     NON_HTTP_HEADER_IGNORED_KEYS.has(ignKey)
+                    || (ignKey === "recursive" && typeof hdrs[ignKey] === "boolean")
                     || (
                         (ignKey === "context" || ignKey === "before" || ignKey === "after" || ignKey === "maxLines" || ignKey === "max_lines")
                         && (isIntegerLineValue(hdrs[ignKey]) || hdrs[ignKey] === null)
@@ -417,6 +456,12 @@ export const assertAllowedKeys = (
             continue;
         }
         if (allowCommentaryKeys && MODEL_IGNORED_OPTION_KEYS.has(key)) {
+            continue;
+        }
+        if (allowCommentaryKeys && key === "remote" && !allowed.has("remote") && value === false) {
+            continue;
+        }
+        if (allowCommentaryKeys && key === "recursive" && opLabel === "plurnk.find" && typeof value === "boolean") {
             continue;
         }
         if (
@@ -685,12 +730,13 @@ export const toAttachments = (value: unknown, pos: Position): string[] | null =>
     return out;
 };
 
-export const toRemote = (value: unknown, pos: Position): boolean | null => {
+export const toRemote = (value: unknown, pos: Position, modelTier = false): boolean | null => {
     if (value === undefined || value === null) return null;
     if (typeof value !== "boolean") {
         throw new PlurnkParseError(pos.line, pos.column, "visitor", "`remote` must be a boolean.", "error",
             "remote: true");
     }
+    if (modelTier && !value) return null;
     return value;
 };
 
@@ -869,10 +915,15 @@ export const toLineMarker = (value: unknown, pos: Position, rangeMode = false, m
     return rangeMode ? parseRangeMarker(raw, pos, modelTier) : parseLineMarker(raw, pos, modelTier);
 };
 
-export const toTextLineMarker = (value: unknown, pos: Position, modelTier = false): TextLineMarker | null => {
+export const toTextLineMarker = (
+    value: unknown,
+    pos: Position,
+    modelTier = false,
+    mutatingTarget = false,
+): TextLineMarker | null => {
     const raw = toRangeString(value, pos);
     if (raw === null) return null;
-    return parseTextLineMarker(raw, pos, modelTier);
+    return parseTextLineMarker(raw, pos, modelTier, mutatingTarget);
 };
 
 const escapeRegexLiteral = (literal: string): string =>
@@ -949,6 +1000,10 @@ const normalizeModelTarget = (rawPath: string): string => {
     ) {
         return slashlessFile[1];
     }
+    const globOrDotFile = /^file:\/\/((?:\.{1,2}(?:\/|$|[#?])|[^/?#]*[*?[{])[\s\S]*)$/iu.exec(trimmed);
+    if (globOrDotFile !== null) {
+        return globOrDotFile[1];
+    }
     const execLogCoord = /^(sh|js|python3):\/\/\/(\d+\/\d+\/\d+\/[A-Za-z0-9_.-]+(?:[#?].*)?)$/iu.exec(trimmed);
     if (execLogCoord !== null) {
         return `log:///${execLogCoord[2]}`;
@@ -1000,7 +1055,7 @@ export const parseSelectionInput = (
         if (target === null) {
             throw new PlurnkParseError(pos.line, pos.column, "parser", `${op} requires a non-empty '${role}' target.`, "error", recovery);
         }
-        const lineMarker = toTextLineMarker(input.range ?? input.lines ?? input.line ?? input.scope, pos, allowCommentaryKeys);
+        const lineMarker = toTextLineMarker(input.range ?? input.lines ?? input.line ?? input.scope, pos, allowCommentaryKeys, role === "to");
         const matcher = toMatcherBody(
             input.pattern ?? input.matcher ?? input.query,
             op,

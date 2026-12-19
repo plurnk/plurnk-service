@@ -9,8 +9,11 @@ import { parseCallStatements } from "./CallExpressionParser.ts";
 import { BUILTIN_STANDALONE_EXECUTORS, propAccess, stringifyStatement, toMcpCall, type McpToolCallPayload } from "./ExpressionSerializer.ts";
 import {
     CORE_OP_MAP,
+    MODEL_PLURNK_INTROSPECTION_TOOLS,
+    MODEL_PLURNK_SEARCH_TOOLS,
     PLURNK_RUNTIME_TOOLS,
     buildExecutorSpellings,
+    resolveModelExternalExecutor,
 } from "./OptionCoercion.ts";
 import {
     attemptVerbOf,
@@ -34,6 +37,8 @@ const OUTER_ENVELOPE_KEYS: ReadonlySet<string> = new Set([
     "args",
     "params",
     "aside",
+    "asid",
+    "asice",
 ]);
 
 // {§parser-lowering} Shared lowering pipeline for wire mcp tool calls, /mcp calls, and statement source.
@@ -172,6 +177,10 @@ const resolveImplicitTarget = (
         if (executorSpellings.has(candidateServer.toLowerCase())) {
             return { server: candidateServer, tool: trimmed.slice(dblIdx + 2) };
         }
+        const matchedExternal = resolveModelExternalExecutor(candidateServer, options.executors);
+        if (matchedExternal !== null) {
+            return { server: matchedExternal, tool: trimmed.slice(dblIdx + 2) };
+        }
     }
     const lower = trimmed.toLowerCase();
     const externalCollision = (options.executors ?? []).some((exec) => {
@@ -184,6 +193,8 @@ const resolveImplicitTarget = (
         CORE_OP_MAP.has(lower)
         || PLURNK_RUNTIME_TOOLS.has(lower)
         || lower === "write"
+        || MODEL_PLURNK_INTROSPECTION_TOOLS.has(lower)
+        || MODEL_PLURNK_SEARCH_TOOLS.has(lower)
         || (mappedExec !== undefined && (mappedExec === "plurnk" || BUILTIN_STANDALONE_EXECUTORS.has(mappedExec)))
     ) {
         return { server: "plurnk", tool: trimmed };
@@ -312,7 +323,7 @@ export const lowerMcpCall = (
                 tool = v.trim();
             } else if ((k === "arguments" || k === "args" || k === "params") && recoveredEnvelopeArgs === undefined) {
                 recoveredEnvelopeArgs = v;
-            } else if (k === "aside" && typeof v === "string" && recoveredAside === null) {
+            } else if ((k === "aside" || k === "asid" || k === "asice") && typeof v === "string" && recoveredAside === null) {
                 recoveredAside = v;
             } else if (!OUTER_ENVELOPE_KEYS.has(k) && v !== undefined) {
                 recoveredSiblings.push([k, v]);
@@ -330,7 +341,14 @@ export const lowerMcpCall = (
         tool = toolLeak.prefix;
         applyInvokeParams(toolLeak.params);
     }
-    const rawAsideStr = typeof outer.aside === "string" ? outer.aside : "";
+    const outerAsideValue = typeof outer.aside === "string"
+        ? outer.aside
+        : typeof outer.asid === "string"
+            ? outer.asid
+            : typeof outer.asice === "string"
+                ? outer.asice
+                : "";
+    const rawAsideStr = outerAsideValue;
     const asideLeak = rawAsideStr.length > 0 && !XML_TAG_GARBAGE_RE.test(rawAsideStr.trim())
         ? (extractDsmlParameters(rawAsideStr, true) ?? extractXmlInvokeParameters(rawAsideStr) ?? extractAsideXmlParameters(rawAsideStr))
         : null;
@@ -403,8 +421,8 @@ export const lowerMcpCall = (
     }
     const rawOuterAside = asideLeak !== null
         ? (asideLeak.prefix.length > 0 ? asideLeak.prefix : null)
-        : (typeof outer.aside === "string" && !XML_TAG_GARBAGE_RE.test(outer.aside.trim())
-            ? outer.aside
+        : (outerAsideValue.length > 0 && !XML_TAG_GARBAGE_RE.test(outerAsideValue.trim())
+            ? outerAsideValue
             : null);
     const aside = rawOuterAside ?? recoveredAside;
     const result = lowerToolCall(server, tool, innerArgs ?? {}, { ...options, tier: "model", aside, position });

@@ -194,6 +194,9 @@ test("{§functionality-model-projection} one raw model program observes each man
             frame({ alias: "candidate", kind: "fail" }), frame(),
             frame({ alias: "candidate", remove: true }), frame(),
             frame({ discover: "next" }),
+            frame({ name: "svc", discover: "scoped" }),
+            frame({ name: "boolean-target", discover: true }),
+            frame({ discover: false }),
             "await plurnk.note({\"text\":\"Review the results.\"});",
         ].join("\n\n")),
         mcpMockTurn("await plurnk.done({\"text\":\"Finished.\"});"),
@@ -210,7 +213,7 @@ test("{§functionality-model-projection} one raw model program observes each man
     await waitForDb(() => lifecycle.status(loop.loopId), (status) => status !== null && status >= 200);
     const rows = await daemon.readLog({ workspaceId, sessionId, limit: Number.MAX_SAFE_INTEGER });
     const operations = rows.filter((row) => row.origin === "model" && row.op === "plurnk").toReversed();
-    assert.deepEqual(operations.map(({ statusRx }) => statusRx), [201, 200, 200, 200, 200, 200, 502, 200, 200, 200, 200]);
+    assert.deepEqual(operations.map(({ statusRx }) => statusRx), [201, 200, 200, 200, 200, 200, 502, 200, 200, 200, 200, 200, 200, 200]);
     const listed = await execOutputEntries(db, workspaceId, "plurnk");
     const states: Array<string | undefined> = [];
     for (const { pathname } of listed.toSorted((a, b) => a.id - b.id)) {
@@ -219,7 +222,7 @@ test("{§functionality-model-projection} one raw model program observes each man
         const body = JSON.parse(channel.content) as Record<string, unknown>;
         if (body.family === "fx" && Array.isArray(body.definitions)) states.push((body.definitions as Array<{ alias: string; state: string }>).find(({ alias }) => alias === "candidate")?.state);
     }
-    assert.deepEqual(states, ["active", "disabled", "active", "active", undefined], "inspection snapshots match their own execution point, including the failed replacement");
+    assert.deepEqual(states, ["active", "disabled", "active", "active", undefined, undefined], "inspection snapshots match their own execution point, including vacuous discover:false listing");
     assert.ok(rows.some((row) => row.origin === "model" && row.op === "read" && row.statusRx === 200 && JSON.stringify(row.rx).includes("fixture document")), "READ sees the newly published document without another turn");
     assert.equal(await lifecycle.status(loop.loopId), 200);
 });

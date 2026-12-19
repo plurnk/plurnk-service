@@ -621,6 +621,37 @@ export default class FunctionalityManager extends BaseExecutor {
         return new Set(Object.keys(props));
     }
 
+    // {§reno} {§functionality-model-projection}
+    static #discoverAcceptsKey(entry: FunctionalityFamilyEntry, key: string): boolean {
+        const props: Record<string, JsonSchema> = {};
+        const defs: Record<string, JsonSchema> = {};
+        FunctionalityManager.#collectSchemaProperties(entry.inputSchemas.discover, props, defs);
+        return Object.hasOwn(props, key);
+    }
+
+    static #discoverTargetFromRest(
+        entry: FunctionalityFamilyEntry,
+        rest: Readonly<Record<string, unknown>>,
+    ): { readonly primaryInput: string; readonly value: string; readonly consumedKey: string } | null {
+        const primaryInput = entry.discovery?.inputs[0] ?? "query";
+        const direct = rest[primaryInput];
+        if (typeof direct === "string" && direct.trim().length > 0) {
+            return { primaryInput, value: direct, consumedKey: primaryInput };
+        }
+        if (typeof rest.alias === "string" && rest.alias.trim().length > 0) {
+            return { primaryInput, value: rest.alias, consumedKey: "alias" };
+        }
+        if (entry.family === "members") {
+            if (typeof rest.file === "string" && rest.file.trim().length > 0) {
+                return { primaryInput, value: rest.file, consumedKey: "file" };
+            }
+            if (Array.isArray(rest.files) && rest.files.length === 1 && typeof rest.files[0] === "string" && rest.files[0].trim().length > 0) {
+                return { primaryInput, value: rest.files[0], consumedKey: "files" };
+            }
+        }
+        return null;
+    }
+
     static #normalizeFamilyInput(
         entry: FunctionalityFamilyEntry,
         rawParsed: Record<string, unknown>,
@@ -659,6 +690,7 @@ export default class FunctionalityManager extends BaseExecutor {
         const out: Record<string, unknown> = {};
         for (const [k, v] of Object.entries(flattenedInput)) {
             if (v === undefined) continue;
+            if (k === "discover" && v === false) continue;
             if (
                 entry.family === "schedule"
                 && (k === "run" || k === "fire" || k === "execute" || k === "invoke")
@@ -703,6 +735,7 @@ export default class FunctionalityManager extends BaseExecutor {
             && verbs.includes("discover")
             && entry.discovery?.emptyListsAll !== true
             && typeof normalized.discover === "boolean"
+            && FunctionalityManager.#discoverTargetFromRest(entry, normalized) === null
         ) {
             const primaryInput = entry.discovery?.inputs[0] ?? "query";
             const sample = entry.family === "skills"
@@ -788,24 +821,42 @@ export default class FunctionalityManager extends BaseExecutor {
         const parsed = FunctionalityManager.#normalizeNonListScope(entry, normalized);
         const nonScopeKeys = Object.keys(parsed).filter((key) => key !== "scope");
         if (Object.hasOwn(parsed, "discover")) {
-            const { discover: rawDiscover, ...rest } = parsed;
-            if (typeof rawDiscover === "string") {
-                if (rawDiscover.trim().length === 0 && entry.discovery?.emptyListsAll === true) {
-                    return { verb: "discover", params: rest };
+            const { discover: rawDiscover, ...rawRest } = parsed;
+            const stripUnacceptedAlias = (candidate: Record<string, unknown>): Record<string, unknown> => {
+                if (!Object.hasOwn(candidate, "alias") || FunctionalityManager.#discoverAcceptsKey(entry, "alias")) {
+                    return candidate;
                 }
+                const { alias: _alias, ...withoutAlias } = candidate;
+                return withoutAlias;
+            };
+            if (typeof rawDiscover === "string") {
                 const primaryInput = entry.discovery?.inputs[0] ?? "query";
-                return { verb: "discover", params: { ...rest, [primaryInput]: rawDiscover } };
+                if (rawDiscover.trim().length === 0) {
+                    const folded = FunctionalityManager.#discoverTargetFromRest(entry, rawRest);
+                    if (folded !== null) {
+                        const nextRest = { ...rawRest };
+                        if (folded.consumedKey !== folded.primaryInput) delete nextRest[folded.consumedKey];
+                        nextRest[folded.primaryInput] = folded.value;
+                        return { verb: "discover", params: stripUnacceptedAlias(nextRest) };
+                    }
+                    if (entry.discovery?.emptyListsAll === true) {
+                        return { verb: "discover", params: stripUnacceptedAlias(rawRest) };
+                    }
+                }
+                return { verb: "discover", params: stripUnacceptedAlias({ ...rawRest, [primaryInput]: rawDiscover }) };
             }
             if (rawDiscover === true) {
-                const primaryInput = entry.discovery?.inputs[0] ?? "query";
-                if (typeof rest.alias === "string" && !Object.hasOwn(rest, primaryInput)) {
-                    const { alias, ...discoverRest } = rest;
-                    return { verb: "discover", params: { ...discoverRest, [primaryInput]: alias } };
+                const folded = FunctionalityManager.#discoverTargetFromRest(entry, rawRest);
+                if (folded !== null) {
+                    const nextRest = { ...rawRest };
+                    if (folded.consumedKey !== folded.primaryInput) delete nextRest[folded.consumedKey];
+                    nextRest[folded.primaryInput] = folded.value;
+                    return { verb: "discover", params: stripUnacceptedAlias(nextRest) };
                 }
-                return { verb: "discover", params: rest };
+                return { verb: "discover", params: stripUnacceptedAlias(rawRest) };
             }
             if (isRecord(rawDiscover)) {
-                return { verb: "discover", params: { ...rest, ...rawDiscover } };
+                return { verb: "discover", params: stripUnacceptedAlias({ ...rawRest, ...rawDiscover }) };
             }
             return { verb: "discover", params: parsed };
         }

@@ -1452,7 +1452,7 @@ test("{§functionality-adapter} {§mcp-secrets} actionAddProperties and commitSe
     assert.deepEqual(events, ["prepare:svc-gh,ws-gh:adm=1"]);
 });
 
-test("{§functionality-model-projection} {§parse-recovery} FunctionalityManager unwraps echoed definition wrappers, routes selector-only enabled toggles to enable/disable, and refuses boolean discover on non-emptyListsAll families", async () => {
+test("{§functionality-model-projection} {§reno} {§parse-recovery} FunctionalityManager unwraps echoed definition wrappers, strips vacuous discover:false, folds target-paired discover:true, and refuses bare discover:true on non-emptyListsAll families", async () => {
     const wsStates = new Map<string, unknown>();
     const providers: WorkspaceCapabilityProvider[] = [];
     const realCoordinator = new Functionality({
@@ -1522,27 +1522,40 @@ test("{§functionality-model-projection} {§parse-recovery} FunctionalityManager
         entries: () => realCoordinator.familyEntries(1),
     });
 
-    // 1. Boolean discover on non-emptyListsAll families (`skills`, `members`) returns 400 naming field='discover' and pointing to `{}`.
+    // 1. Bare discover:true on non-emptyListsAll families (`skills`, `members`) returns 400 naming field='discover' and pointing to `{}`,
+    //    while vacuous discover:false normalizes to list (200) and target-paired discover:true / alias+discover folds cleanly (200).
     for (const [fam, inputName, sample] of [
         ["skills", "source", "https://example.com/acme/skills.git"],
         ["members", "rule", "docs/**"],
     ] as const) {
-        for (const flag of [true, false]) {
-            const { args: runArgs, written, states } = args(fam, JSON.stringify({ discover: flag }), "plurnk");
-            const refused = await manager.run(runArgs);
-            assert.equal(refused.status, 400);
-            assert.equal(refused.problem?.type, "https://problems.plurnk.xyz/functionality/arguments-invalid");
-            assert.equal(refused.problem?.field, "discover");
-            assert.equal(
-                refused.problem?.detail,
-                `The ${fam} 'discover' field requires a ${inputName} string or object (received ${String(flag)}); pass {} to list configured ${fam}.`,
-            );
-            assert.equal(
-                refused.problem?.recovery,
-                `mcp({ server: "plurnk", tool: ${JSON.stringify(fam)}, aside: "...", arguments: ${JSON.stringify({ discover: sample })} })`,
-            );
-            assert.deepEqual(states, ["active", "errored"]);
-            assert.deepEqual(JSON.parse(written.join("")), refused);
+        const { args: runArgs, written, states } = args(fam, JSON.stringify({ discover: true }), "plurnk");
+        const refused = await manager.run(runArgs);
+        assert.equal(refused.status, 400);
+        assert.equal(refused.problem?.type, "https://problems.plurnk.xyz/functionality/arguments-invalid");
+        assert.equal(refused.problem?.field, "discover");
+        assert.equal(
+            refused.problem?.detail,
+            `The ${fam} 'discover' field requires a ${inputName} string or object (received true); pass {} to list configured ${fam}.`,
+        );
+        assert.equal(
+            refused.problem?.recovery,
+            `mcp({ server: "plurnk", tool: ${JSON.stringify(fam)}, aside: "...", arguments: ${JSON.stringify({ discover: sample })} })`,
+        );
+        assert.deepEqual(states, ["active", "errored"]);
+        assert.deepEqual(JSON.parse(written.join("")), refused);
+
+        const vacuous = args(fam, JSON.stringify({ discover: false }), "plurnk");
+        assert.equal((await manager.run(vacuous.args)).status, 200);
+
+        const foldedPayload = fam === "members"
+            ? { path: sample, discover: true }
+            : { alias: sample, discover: true };
+        const folded = args(fam, JSON.stringify(foldedPayload), "plurnk");
+        assert.equal((await manager.run(folded.args)).status, 200);
+
+        if (fam === "skills") {
+            const redundantAlias = args(fam, JSON.stringify({ name: "acme", discover: sample }), "plurnk");
+            assert.equal((await manager.run(redundantAlias.args)).status, 200);
         }
     }
 

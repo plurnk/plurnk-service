@@ -111,8 +111,13 @@ export const parseLineMarker = (raw: string, position: Position = { line: 0, col
     return { marks };
 };
 
-// {§matcher-prefix-claims}: normalize authored numeric ranges before anchors resolve.
-export const parseRangeMarker = (raw: string, position: Position = { line: 0, column: 0 }, modelTier = false): LineMarker => {
+// {§matcher-prefix-claims} {§reno}: normalize authored numeric ranges before anchors resolve.
+export const parseRangeMarker = (
+    raw: string,
+    position: Position = { line: 0, column: 0 },
+    modelTier = false,
+    mutatingTarget = false,
+): LineMarker => {
     const candidate = stripTrailingModelBraces(raw, modelTier);
     const text = wrapScope(candidate);
     const inner = unwrapScope(text);
@@ -143,6 +148,26 @@ export const parseRangeMarker = (raw: string, position: Position = { line: 0, co
     ) {
         return { marks: [marker.marks[0], 1, marker.marks[0], 1] };
     }
+    if (
+        modelTier
+        && relative === null
+        && marker.marks.length === 2
+        && marker.marks[0] === 0
+        && marker.marks[1] === -1
+    ) {
+        return { marks: [1, -1] };
+    }
+    if (
+        modelTier
+        && mutatingTarget
+        && relative === null
+        && marker.marks.length === 2
+        && Number.isSafeInteger(marker.marks[0])
+        && marker.marks[0] > 1
+        && marker.marks[1] === 1
+    ) {
+        return { marks: [marker.marks[0], 1, marker.marks[0], 1] };
+    }
     const [start, end] = marker.marks;
     const count = marker.marks.length === 2 && Number.isInteger(start) && end !== undefined
         && Number.isInteger(end) && start > 0 && end > 0 && end < start;
@@ -159,7 +184,12 @@ export const parseRangeMarker = (raw: string, position: Position = { line: 0, co
     return { marks: [start, last] };
 };
 
-export const parseTextLineMarker = (raw: string, position: Position = { line: 0, column: 0 }, modelTier = false): TextLineMarker => {
+export const parseTextLineMarker = (
+    raw: string,
+    position: Position = { line: 0, column: 0 },
+    modelTier = false,
+    mutatingTarget = false,
+): TextLineMarker => {
     const candidate = stripTrailingModelBraces(raw, modelTier);
     let marker = wrapScope(candidate);
     if (!VALID_TEXT_SCOPE.test(marker) && /(?:<@[0-9A-Za-z]{5}(?:[+-][0-9]+)?>?|@[0-9A-Za-z]{5}(?:[+-][0-9]+)?>)/u.test(candidate)) {
@@ -175,7 +205,7 @@ export const parseTextLineMarker = (raw: string, position: Position = { line: 0,
     const prefixed = /^([1-9][0-9]*)(<[\s\S]*)$/u.exec(marker);
     const text = prefixed === null ? marker : prefixed[2];
     if (!text.includes("@")) {
-        return parseRangeMarker(unwrapScope(text), position);
+        return parseRangeMarker(unwrapScope(text), position, modelTier, mutatingTarget);
     }
     const inner = text.slice(1, -1);
     const components: string[] = [];
@@ -225,6 +255,9 @@ export const parseTextLineMarker = (raw: string, position: Position = { line: 0,
         return { marks: [marks[0], 1, marks[0], 1] };
     }
     if (marks.length === 2 && typeof marks[0] === "string" && marks[0].startsWith("@") && marks[1] === 1) {
+        if (modelTier) {
+            return { marks: [marks[0], 1, marks[0], 1] };
+        }
         throw new PlurnkParseError(
             position.line,
             position.column,
@@ -233,6 +266,9 @@ export const parseTextLineMarker = (raw: string, position: Position = { line: 0,
             "error",
             `range: "${marks[0]},1,${marks[0]},1"`,
         );
+    }
+    if (marks.length >= 3 && marks.every((mark): mark is string => typeof mark === "string" && mark.startsWith("@"))) {
+        return { marks: [marks[0], marks[marks.length - 1]] };
     }
     if (
         marks.length === 3

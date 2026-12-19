@@ -1,0 +1,600 @@
+import assert from "node:assert/strict";
+import { describe, test } from "node:test";
+import type { PlurnkStatement } from "@plurnk/plurnk-contracts";
+import { PlurnkParser, parsePath } from "./index.ts";
+import type { McpToolCallPayload } from "./ExpressionSerializer.ts";
+
+const singleStatement = (result: ReturnType<typeof PlurnkParser.lowerMcpCall>): PlurnkStatement => {
+    assert.equal(result.items.length, 1, `expected 1 item, got ${JSON.stringify(result.items)}`);
+    const [first] = result.items;
+    assert.equal(first.kind, "statement", `expected statement, got ${JSON.stringify(first)}`);
+    return first.statement;
+};
+
+interface MatrixCase {
+    readonly label: string;
+    readonly call: { readonly name: string; readonly arguments: unknown };
+    readonly executors?: readonly string[];
+    readonly expectedCall: McpToolCallPayload;
+    readonly expectedOps: string;
+}
+
+describe("Reflective Emission Normalization (RENO) matrix ({§reno})", () => {
+    test("{§reno} {§parser-lowering}: verb-aware coordinate normalization, cold introspection, file/search reflexes, server aliases, and reflection closure (#683)", () => {
+        const cases: readonly MatrixCase[] = [
+            // 1. Coordinate & range normalization (verb-aware non-destructive bias)
+            {
+                label: "edit '@hash,1' normalizes to column-1 whole-line insert",
+                call: {
+                    name: "mcp",
+                    arguments: {
+                        server: "plurnk",
+                        tool: "edit",
+                        aside: "insert before anchor",
+                        arguments: { path: "src/app.ts", range: "@ZMMe2,1", text: "import x from 'y';\n" },
+                    },
+                },
+                expectedCall: {
+                    server: "plurnk",
+                    tool: "edit",
+                    aside: "insert before anchor",
+                    arguments: { path: "src/app.ts", range: "@ZMMe2,1,@ZMMe2,1", text: "import x from 'y';\n" },
+                },
+                expectedOps: 'plurnk.edit({"path":"src/app.ts","range":"@ZMMe2,1,@ZMMe2,1","text":"import x from \'y\';\\n"}) // insert before anchor',
+            },
+            {
+                label: "edit '3,1' normalizes to column-1 whole-line insert instead of single-line overwrite",
+                call: {
+                    name: "mcp",
+                    arguments: {
+                        server: "plurnk",
+                        tool: "edit",
+                        aside: "insert at line 3",
+                        arguments: { path: "src/app.ts", range: "3,1", text: "// header\n" },
+                    },
+                },
+                expectedCall: {
+                    server: "plurnk",
+                    tool: "edit",
+                    aside: "insert at line 3",
+                    arguments: { path: "src/app.ts", range: "3,1,3,1", text: "// header\n" },
+                },
+                expectedOps: 'plurnk.edit({"path":"src/app.ts","range":"3,1,3,1","text":"// header\\n"}) // insert at line 3',
+            },
+            {
+                label: "edit '1,1' remains line-1 span [1,1]",
+                call: {
+                    name: "mcp",
+                    arguments: {
+                        server: "plurnk",
+                        tool: "edit",
+                        aside: "replace line 1",
+                        arguments: { path: "src/app.ts", range: "1,1", text: "// first" },
+                    },
+                },
+                expectedCall: {
+                    server: "plurnk",
+                    tool: "edit",
+                    aside: "replace line 1",
+                    arguments: { path: "src/app.ts", range: "1,1", text: "// first" },
+                },
+                expectedOps: 'plurnk.edit({"path":"src/app.ts","range":"1,1","text":"// first"}) // replace line 1',
+            },
+            {
+                label: "edit '20,5' retains count recovery [20,24] and '3,+1' retains relative offset [3,4]",
+                call: {
+                    name: "mcp",
+                    arguments: {
+                        server: "plurnk",
+                        tool: "edit",
+                        aside: "replace 5 lines",
+                        arguments: { path: "src/app.ts", range: "20,5", text: "block" },
+                    },
+                },
+                expectedCall: {
+                    server: "plurnk",
+                    tool: "edit",
+                    aside: "replace 5 lines",
+                    arguments: { path: "src/app.ts", range: "20,24", text: "block" },
+                },
+                expectedOps: 'plurnk.edit({"path":"src/app.ts","range":"20,24","text":"block"}) // replace 5 lines',
+            },
+            {
+                label: "read '3,1' retains non-mutating count recovery [3,3]",
+                call: {
+                    name: "mcp",
+                    arguments: {
+                        server: "plurnk",
+                        tool: "read",
+                        aside: "read line 3",
+                        arguments: { path: "src/app.ts", range: "3,1" },
+                    },
+                },
+                expectedCall: {
+                    server: "plurnk",
+                    tool: "read",
+                    aside: "read line 3",
+                    arguments: { path: "src/app.ts", range: "3,3" },
+                },
+                expectedOps: 'plurnk.read({"path":"src/app.ts","range":"3,3"}) // read line 3',
+            },
+            {
+                label: "copy destination '3,1' normalizes to '3,1,3,1' while source '3,1' retains '3,3'",
+                call: {
+                    name: "mcp",
+                    arguments: {
+                        server: "plurnk",
+                        tool: "copy",
+                        aside: "splice line 3",
+                        arguments: {
+                            from: { path: "a.ts", range: "3,1" },
+                            to: { path: "b.ts", range: "3,1" },
+                        },
+                    },
+                },
+                expectedCall: {
+                    server: "plurnk",
+                    tool: "copy",
+                    aside: "splice line 3",
+                    arguments: {
+                        from: { path: "a.ts", range: "3,3" },
+                        to: { path: "b.ts", range: "3,1,3,1" },
+                    },
+                },
+                expectedOps: 'plurnk.copy({"from":{"path":"a.ts","range":"3,3"},"to":{"path":"b.ts","range":"3,1,3,1"}}) // splice line 3',
+            },
+            {
+                label: "read '0,-1' normalizes to whole-entry '1,-1'",
+                call: {
+                    name: "mcp",
+                    arguments: {
+                        server: "plurnk",
+                        tool: "read",
+                        aside: "whole file",
+                        arguments: { path: "README.md", range: "0,-1" },
+                    },
+                },
+                expectedCall: {
+                    server: "plurnk",
+                    tool: "read",
+                    aside: "whole file",
+                    arguments: { path: "README.md", range: "1,-1" },
+                },
+                expectedOps: 'plurnk.read({"path":"README.md","range":"1,-1"}) // whole file',
+            },
+            {
+                label: "multi-anchor list '@ZMMe2,@b78x9,@AHrUZ' normalizes to endpoints '@ZMMe2,@AHrUZ'",
+                call: {
+                    name: "mcp",
+                    arguments: {
+                        server: "plurnk",
+                        tool: "edit",
+                        aside: "replace 3 lines",
+                        arguments: { path: "src/app.ts", range: "@ZMMe2,@b78x9,@AHrUZ", text: "replaced" },
+                    },
+                },
+                expectedCall: {
+                    server: "plurnk",
+                    tool: "edit",
+                    aside: "replace 3 lines",
+                    arguments: { path: "src/app.ts", range: "@ZMMe2,@AHrUZ", text: "replaced" },
+                },
+                expectedOps: 'plurnk.edit({"path":"src/app.ts","range":"@ZMMe2,@AHrUZ","text":"replaced"}) // replace 3 lines',
+            },
+
+            // 2. Cold introspection probes & file/search verb reflexes
+            {
+                label: "plurnk.describe({}) normalizes to plurnk.read mcp:///plurnk.md",
+                call: {
+                    name: "mcp",
+                    arguments: { server: "plurnk", tool: "describe", aside: "discover tools", arguments: {} },
+                },
+                expectedCall: {
+                    server: "plurnk",
+                    tool: "read",
+                    aside: "discover tools",
+                    arguments: { path: "mcp:///plurnk.md" },
+                },
+                expectedOps: 'plurnk.read({"path":"mcp:///plurnk.md"}) // discover tools',
+            },
+            {
+                label: "plurnk.help({ tool: 'edit' }) normalizes to plurnk.read mcp:///plurnk/edit.json",
+                call: {
+                    name: "mcp",
+                    arguments: { server: "plurnk", tool: "help", aside: "edit manual", arguments: { tool: "edit" } },
+                },
+                expectedCall: {
+                    server: "plurnk",
+                    tool: "read",
+                    aside: "edit manual",
+                    arguments: { path: "mcp:///plurnk/edit.json" },
+                },
+                expectedOps: 'plurnk.read({"path":"mcp:///plurnk/edit.json"}) // edit manual',
+            },
+            {
+                label: "empty-arg plurnk.list({}) normalizes to plurnk.read mcp:///plurnk.md",
+                call: {
+                    name: "mcp",
+                    arguments: { server: "plurnk", tool: "list", aside: "list targets", arguments: {} },
+                },
+                expectedCall: {
+                    server: "plurnk",
+                    tool: "read",
+                    aside: "list targets",
+                    arguments: { path: "mcp:///plurnk.md" },
+                },
+                expectedOps: 'plurnk.read({"path":"mcp:///plurnk.md"}) // list targets',
+            },
+            {
+                label: "bare wire tool 'glob' with pattern normalizes to plurnk.find path glob",
+                call: {
+                    name: "glob",
+                    arguments: { aside: "find markdown", pattern: "*.md" },
+                },
+                expectedCall: {
+                    server: "plurnk",
+                    tool: "find",
+                    aside: "find markdown",
+                    arguments: { path: "*.md" },
+                },
+                expectedOps: 'plurnk.find({"path":"*.md"}) // find markdown',
+            },
+            {
+                label: "plurnk.glob({ path: 'src', pattern: '*.ts' }) joins directory and glob",
+                call: {
+                    name: "mcp",
+                    arguments: { server: "plurnk", tool: "glob", aside: "ts files", arguments: { path: "src", pattern: "*.ts" } },
+                },
+                expectedCall: {
+                    server: "plurnk",
+                    tool: "find",
+                    aside: "ts files",
+                    arguments: { path: "src/*.ts" },
+                },
+                expectedOps: 'plurnk.find({"path":"src/*.ts"}) // ts files',
+            },
+            {
+                label: "plurnk.ls({ path: 'src' }) normalizes to shallow directory wildcard 'src/*'",
+                call: {
+                    name: "mcp",
+                    arguments: { server: "plurnk", tool: "ls", aside: "list src", arguments: { path: "src" } },
+                },
+                expectedCall: {
+                    server: "plurnk",
+                    tool: "find",
+                    aside: "list src",
+                    arguments: { path: "src/*" },
+                },
+                expectedOps: 'plurnk.find({"path":"src/*"}) // list src',
+            },
+            {
+                label: "plurnk.list_dir({ dir: 'src', recursive: true }) normalizes to 'src/**'",
+                call: {
+                    name: "mcp",
+                    arguments: { server: "plurnk", tool: "list_dir", aside: "walk src", arguments: { dir: "src", recursive: true } },
+                },
+                expectedCall: {
+                    server: "plurnk",
+                    tool: "find",
+                    aside: "walk src",
+                    arguments: { path: "src/**" },
+                },
+                expectedOps: 'plurnk.find({"path":"src/**"}) // walk src',
+            },
+            {
+                label: "plurnk.grep({ query: 'TODO', dir: 'src', include: '*.ts', ignoreCase: true }) normalizes to plurnk.find",
+                call: {
+                    name: "mcp",
+                    arguments: {
+                        server: "plurnk",
+                        tool: "grep",
+                        aside: "find todos",
+                        arguments: { query: "TODO", dir: "src", include: "*.ts", ignoreCase: true },
+                    },
+                },
+                expectedCall: {
+                    server: "plurnk",
+                    tool: "find",
+                    aside: "find todos",
+                    arguments: { path: "src/**/*.ts", pattern: "/TODO/i" },
+                },
+                expectedOps: 'plurnk.find({"path":"src/**/*.ts","pattern":"/TODO/i"}) // find todos',
+            },
+
+            // 3. Server-slot & runtime envelope reflexes
+            {
+                label: "unshadowed server 'note' routes to plurnk.note",
+                call: {
+                    name: "mcp",
+                    arguments: { server: "note", tool: "note", aside: "record finding", arguments: { text: "verified" } },
+                },
+                expectedCall: {
+                    server: "plurnk",
+                    tool: "note",
+                    aside: "record finding",
+                    arguments: { text: "verified" },
+                },
+                expectedOps: 'plurnk.note({"text":"verified"}) // record finding',
+            },
+            {
+                label: "unshadowed server 'read' folds path-shaped tool slot into plurnk.read",
+                call: {
+                    name: "mcp",
+                    arguments: { server: "read", tool: "src/index.ts", aside: "open entry", arguments: {} },
+                },
+                expectedCall: {
+                    server: "plurnk",
+                    tool: "read",
+                    aside: "open entry",
+                    arguments: { path: "src/index.ts" },
+                },
+                expectedOps: 'plurnk.read({"path":"src/index.ts"}) // open entry',
+            },
+            {
+                label: "unshadowed server 'notes' list probe normalizes to plurnk.find over log:///*/*/*/note",
+                call: {
+                    name: "mcp",
+                    arguments: { server: "notes", tool: "list", aside: "inspect notes", arguments: {} },
+                },
+                expectedCall: {
+                    server: "plurnk",
+                    tool: "find",
+                    aside: "inspect notes",
+                    arguments: { path: "log:///*/*/*/note" },
+                },
+                expectedOps: 'plurnk.find({"path":"log:///*/*/*/note"}) // inspect notes',
+            },
+            {
+                label: "unshadowed server 'notes' with text payload normalizes to plurnk.note",
+                call: {
+                    name: "mcp",
+                    arguments: { server: "notes", tool: "add", aside: "save note", arguments: { text: "chapter outline" } },
+                },
+                expectedCall: {
+                    server: "plurnk",
+                    tool: "note",
+                    aside: "save note",
+                    arguments: { text: "chapter outline" },
+                },
+                expectedOps: 'plurnk.note({"text":"chapter outline"}) // save note',
+            },
+            {
+                label: "server 'mcp' with '<srv>__<tool>' unwraps to external server call",
+                call: {
+                    name: "mcp",
+                    arguments: { server: "mcp", tool: "todoist__show_projects", aside: "fetch projects", arguments: { limit: 5 } },
+                },
+                executors: ["todoist"],
+                expectedCall: {
+                    server: "todoist",
+                    tool: "show_projects",
+                    aside: "fetch projects",
+                    arguments: { limit: 5 },
+                },
+                expectedOps: 'todoist.show_projects({"limit":5}) // fetch projects',
+            },
+            {
+                label: "server 'mcp' with 'call' wrapper and redundant '<server>__<tool>' prefix unwraps cleanly",
+                call: {
+                    name: "mcp",
+                    arguments: {
+                        server: "mcp",
+                        tool: "call",
+                        aside: "show addresses",
+                        arguments: {
+                            server: "supervisor",
+                            tool: "supervisor__show_addresses",
+                            arguments: { active: true },
+                        },
+                    },
+                },
+                executors: ["supervisor"],
+                expectedCall: {
+                    server: "supervisor",
+                    tool: "show_addresses",
+                    aside: "show addresses",
+                    arguments: { active: true },
+                },
+                expectedOps: 'supervisor.show_addresses({"active":true}) // show addresses',
+            },
+            {
+                label: "unique [-_]-stripped external server alias ('simple_note' -> 'simplenote') and redundant prefix strip",
+                call: {
+                    name: "mcp",
+                    arguments: {
+                        server: "simple_note",
+                        tool: "simple_note__create_note",
+                        asid: "create note via typo aside",
+                        arguments: { content: "hello" },
+                    },
+                },
+                executors: ["simplenote", "filesystem"],
+                expectedCall: {
+                    server: "simplenote",
+                    tool: "create_note",
+                    aside: "create note via typo aside",
+                    arguments: { content: "hello" },
+                },
+                expectedOps: 'simplenote.create_note({"content":"hello"}) // create note via typo aside',
+            },
+
+            // 4. URI, glob, matcher, commentary, and benign option normalization
+            {
+                label: "glob '?' wildcards on log:/// survive URL decomposition without becoming query strings",
+                call: {
+                    name: "mcp",
+                    arguments: {
+                        server: "plurnk",
+                        tool: "find",
+                        aside: "scan turns 60-69",
+                        arguments: { path: "log:///6?/*/*" },
+                    },
+                },
+                expectedCall: {
+                    server: "plurnk",
+                    tool: "find",
+                    aside: "scan turns 60-69",
+                    arguments: { path: "log:///6?/*/*" },
+                },
+                expectedOps: 'plurnk.find({"path":"log:///6?/*/*"}) // scan turns 60-69',
+            },
+            {
+                label: "glob-leading two-slash 'file://*/' normalizes to relative '*/' on model tier",
+                call: {
+                    name: "mcp",
+                    arguments: {
+                        server: "plurnk",
+                        tool: "find",
+                        about: "list directories",
+                        arguments: { path: "file://*/", remote: false, headers: { recursive: false } },
+                    },
+                },
+                expectedCall: {
+                    server: "plurnk",
+                    tool: "find",
+                    aside: "list directories",
+                    arguments: { path: "*/" },
+                },
+                expectedOps: 'plurnk.find({"path":"*/"}) // list directories',
+            },
+            {
+                label: "JSONPath single-'=' filter normalizes to RFC 9535 '=='",
+                call: {
+                    name: "mcp",
+                    arguments: {
+                        server: "plurnk",
+                        tool: "find",
+                        aside: "open items",
+                        arguments: { path: "data.json", pattern: "$.items[?(@.status = 'open')]" },
+                    },
+                },
+                expectedCall: {
+                    server: "plurnk",
+                    tool: "find",
+                    aside: "open items",
+                    arguments: { path: "data.json", pattern: "$.items[?(@.status == 'open')]" },
+                },
+                expectedOps: 'plurnk.find({"path":"data.json","pattern":"$.items[?(@.status == \'open\')]"}) // open items',
+            },
+            {
+                label: "vacuous 'remote: false' on kill disappears from canonical reflection and timeoutMs on sh is ignored",
+                call: {
+                    name: "mcp",
+                    arguments: {
+                        server: "plurnk",
+                        tool: "kill",
+                        asice: "drop log row",
+                        arguments: { path: "log:///1/1/1/read", remote: false },
+                    },
+                },
+                expectedCall: {
+                    server: "plurnk",
+                    tool: "kill",
+                    aside: "drop log row",
+                    arguments: { path: "log:///1/1/1/read" },
+                },
+                expectedOps: 'plurnk.kill({"path":"log:///1/1/1/read"}) // drop log row',
+            },
+            {
+                label: "standalone sh ignores benign timeoutMs / timeout_ms options cleanly",
+                call: {
+                    name: "mcp",
+                    arguments: {
+                        server: "sh",
+                        tool: "run",
+                        aside: "check version",
+                        arguments: { text: "node -v", timeoutMs: 5000 },
+                    },
+                },
+                expectedCall: {
+                    server: "plurnk",
+                    tool: "sh",
+                    aside: "check version",
+                    arguments: { text: "node -v" },
+                },
+                expectedOps: 'plurnk.sh({"text":"node -v"}) // check version',
+            },
+        ];
+
+        for (const row of cases) {
+            const lowered = PlurnkParser.lowerMcpCall(row.call, { executors: row.executors });
+            const stmt = singleStatement(lowered);
+            const replayed = PlurnkParser.toMcpCall(stmt);
+            assert.deepEqual(
+                Object.keys(replayed),
+                ["server", "tool", "aside", "arguments"],
+                `${row.label}: canonical toMcpCall places aside ahead of arguments`,
+            );
+            assert.deepEqual(replayed, row.expectedCall, `${row.label}: toMcpCall`);
+            assert.equal(PlurnkParser.stringify([stmt]), row.expectedOps, `${row.label}: ops:// stringify`);
+
+            // Idempotence: re-lowering the canonical reflection produces an identical statement & reflection.
+            const relowered = singleStatement(PlurnkParser.lowerMcpCall(
+                { name: "mcp", arguments: replayed },
+                { executors: row.executors },
+            ));
+            assert.deepEqual(PlurnkParser.toMcpCall(relowered), row.expectedCall, `${row.label}: idempotence`);
+        }
+    });
+
+    test("{§reno} {§path-syntax}: queryless URI glob '?' wildcards stay distinct from URL queries", () => {
+        for (const globUri of [
+            "log:///6?/*/*",
+            "log:///[2-9]?/*/emission",
+            "log:///8/{13/6,84/{?}}/find",
+            "skill://plurnk/?(a|b).md",
+        ]) {
+            const parsed = parsePath(globUri);
+            assert.equal(parsed?.kind, "url", globUri);
+            if (parsed?.kind === "url") {
+                assert.equal(parsed.query, null, `${globUri} keeps query === null`);
+                assert.ok(parsed.pathname.includes("?"), `${globUri} preserves '?' in pathname`);
+            }
+        }
+
+        for (const [queryUri, expectedQuery] of [
+            ["ops://child/1?latest=1", "latest=1"],
+            ["session://empty-query?", ""],
+            ["https://example.com/search?foo", "foo"],
+        ] as const) {
+            const parsed = parsePath(queryUri);
+            assert.equal(parsed?.kind, "url", queryUri);
+            if (parsed?.kind === "url") {
+                assert.equal(parsed.query, expectedQuery, `${queryUri} preserves URL query`);
+            }
+        }
+    });
+
+    test("{§reno} {§diagnostic-observation}: statements-tier strictness and genuinely ambiguous calls refuse cleanly", () => {
+        // 1. "@ZMMe2,1" is refused on statements tier with echoed anchor directive.
+        const strictAnchor = PlurnkParser.parseStatements('plurnk.edit({ path: "a.ts", range: "@ZMMe2,1", text: "x" })');
+        assert.equal(strictAnchor.items[0]?.kind, "error");
+        if (strictAnchor.items[0]?.kind === "error") {
+            assert.equal(strictAnchor.items[0].error.recovery, 'range: "@ZMMe2,1,@ZMMe2,1"');
+        }
+
+        // 2. "3,1" on statements tier retains deterministic count recovery [3,3].
+        const strictNumeric = singleStatement(
+            PlurnkParser.parseStatements('plurnk.edit({ path: "a.ts", range: "3,1", text: "x" })'),
+        );
+        assert.equal(PlurnkParser.toMcpCall(strictNumeric).arguments.range, "3,3");
+
+        // 3. Model-tier reflexes (glob -> find, describe -> read, asid -> aside, vacuous remote:false stripping) do not fire on statements tier.
+        const strictGlob = singleStatement(PlurnkParser.parseStatements('plurnk.glob({ pattern: "*.md" })'));
+        assert.equal(PlurnkParser.toMcpCall(strictGlob).tool, "glob");
+        assert.equal(PlurnkParser.parseStatements("plurnk.describe()").items[0]?.kind, "error");
+        assert.equal(PlurnkParser.parseStatements('plurnk.read({ path: "a.ts", asid: "typo" })').items[0]?.kind, "error");
+        const strictKill = singleStatement(
+            PlurnkParser.parseStatements('plurnk.kill({ path: "log:///1/1/1/read", remote: false })'),
+        );
+        assert.equal(PlurnkParser.toMcpCall(strictKill).arguments.remote, false);
+
+        // 4. Colliding [-_]-stripped external server aliases refuse ambiguity instead of guessing.
+        const collidingAlias = PlurnkParser.lowerMcpCall(
+            { name: "mcp", arguments: { server: "foo-bar", tool: "ping", aside: "test", arguments: {} } },
+            { executors: ["foo_bar", "foobar"] },
+        );
+        const collidingStmt = singleStatement(collidingAlias);
+        assert.equal(PlurnkParser.toMcpCall(collidingStmt).server, "foo-bar");
+    });
+});

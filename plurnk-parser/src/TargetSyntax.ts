@@ -1,33 +1,74 @@
 import { PathSyntax, PlurnkParseError, type ParsedPath, type Position, type UrlPath } from "@plurnk/plurnk-contracts";
 
 const EXPLICIT_URI = /^[a-z][a-z0-9+._-]*:\/\//i;
+const QUERYLESS_GLOB_SCHEMES: ReadonlySet<string> = new Set([
+    "workspace",
+    "log",
+    "plurnk",
+    "skill",
+    "persona",
+    "exec",
+    "ops",
+    "reasoning",
+    "message",
+    "storage",
+    "env",
+    "session",
+]);
 
-// WHATWG percent-encodes raw braces. Protect only authored path braces while
-// decomposing so brace globs remain distinguishable from authored `%7B`/`%7D`
-// literal path data. Query and fragment spelling remain untouched.
-const protectPathBraces = (target: string): { value: string; restore: (pathname: string) => string } => {
+const findUrlQueryStart = (target: string, scheme: string, authorityStart: number, pathStart: number, beforeFragment: number): number => {
+    if (!QUERYLESS_GLOB_SCHEMES.has(scheme)) {
+        const idx = target.indexOf("?", authorityStart);
+        return idx >= 0 && idx < beforeFragment ? idx : -1;
+    }
+    let braceDepth = 0;
+    let bracketDepth = 0;
+    for (let i = authorityStart; i < beforeFragment; i += 1) {
+        const ch = target[i];
+        if (ch === "\\") {
+            i += 1;
+            continue;
+        }
+        if (ch === "{") { braceDepth += 1; continue; }
+        if (ch === "}" && braceDepth > 0) { braceDepth -= 1; continue; }
+        if (ch === "[") { bracketDepth += 1; continue; }
+        if (ch === "]" && bracketDepth > 0) { bracketDepth -= 1; continue; }
+        if (ch !== "?") continue;
+        if (i < pathStart) return i;
+        if (braceDepth > 0 || bracketDepth > 0 || target[i + 1] === "(") continue;
+        const tail = target.slice(i + 1, beforeFragment);
+        if (tail.length === 0 || tail.includes("=")) return i;
+    }
+    return -1;
+};
+
+// WHATWG percent-encodes raw braces and splits at `?`. Protect authored path
+// braces and non-query glob `?` wildcards ({§reno}, {§path-syntax}) so globs
+// like `log:///6?/*/*` or `skill://plurnk/?(a|b).md` survive URL decomposition
+// while authored `%7B`/`%7D`/`%3F` and key-value/trailing queries stay distinct.
+const protectPathGlobs = (target: string, scheme: string): { value: string; restore: (pathname: string) => string } => {
     const authorityStart = target.indexOf("://") + 3;
     const pathStart = target.indexOf("/", authorityStart);
     if (pathStart < 0) return { value: target, restore: (pathname) => pathname };
-    const queryStart = target.indexOf("?", authorityStart);
     const fragmentStart = target.indexOf("#", authorityStart);
-    const endings = [queryStart, fragmentStart].filter((index) => index >= 0);
-    const pathEnd = endings.length === 0 ? target.length : Math.min(...endings);
+    const beforeFragment = fragmentStart < 0 ? target.length : fragmentStart;
+    const queryStart = findUrlQueryStart(target, scheme, authorityStart, pathStart, beforeFragment);
+    const pathEnd = queryStart >= 0 ? queryStart : beforeFragment;
     if (pathStart >= pathEnd) return { value: target, restore: (pathname) => pathname };
     const rawPath = target.slice(pathStart, pathEnd);
-    if (!/[{}]/u.test(rawPath)) return { value: target, restore: (pathname) => pathname };
+    if (!/[{}?]/u.test(rawPath)) return { value: target, restore: (pathname) => pathname };
 
     const sentinels: string[] = [];
-    for (let codePoint = 0xF0000; sentinels.length < 2; codePoint += 1) {
+    for (let codePoint = 0xF0000; sentinels.length < 3; codePoint += 1) {
         const character = String.fromCodePoint(codePoint);
         const encoded = encodeURIComponent(character);
         if (!target.includes(character) && !target.toUpperCase().includes(encoded)) sentinels.push(encoded);
     }
-    const [open, close] = sentinels;
-    const protectedPath = rawPath.replaceAll("{", open).replaceAll("}", close);
+    const [open, close, qmark] = sentinels;
+    const protectedPath = rawPath.replaceAll("{", open).replaceAll("}", close).replaceAll("?", qmark);
     return {
         value: target.slice(0, pathStart) + protectedPath + target.slice(pathEnd),
-        restore: (pathname) => pathname.replaceAll(open, "{").replaceAll(close, "}"),
+        restore: (pathname) => pathname.replaceAll(open, "{").replaceAll(close, "}").replaceAll(qmark, "?"),
     };
 };
 
@@ -72,7 +113,7 @@ export const parsePath = (raw: string, pos: Position = { line: 0, column: 0 }): 
     }
     const schemeEnd = target.indexOf("://");
     const scheme = target.slice(0, schemeEnd).toLowerCase();
-    const protectedTarget = protectPathBraces(`${scheme.replaceAll("_", "-")}${target.slice(schemeEnd)}`);
+    const protectedTarget = protectPathGlobs(`${scheme.replaceAll("_", "-")}${target.slice(schemeEnd)}`, scheme);
     let url: URL;
     try {
         url = new URL(protectedTarget.value);

@@ -748,8 +748,8 @@ test("{§emission-admission} {§diagnostic-observation} visitor argument refusal
                             arguments: JSON.stringify({
                                 server: "plurnk",
                                 tool: "edit",
-                                aside: "insert before line 3",
-                                arguments: { path: "workspace:///notes.md", range: "@1dUTY,1", text: "inserted" },
+                                aside: "ambiguous colon slice",
+                                arguments: { path: "workspace:///notes.md", range: "1:1-2", text: "inserted" },
                             }),
                         }],
                     },
@@ -768,8 +768,154 @@ test("{§emission-admission} {§diagnostic-observation} visitor argument refusal
         assert.equal(result.result.status, 200);
         assert.equal(provider.packets.length, 2, "visitor argument refusal on valid mcp JSON skips blind resampling");
         const secondPacketText = (JSON.parse(provider.packets[1]) as Array<{ content?: string }>).map((m) => m.content ?? "").join("\n");
-        assert.match(secondPacketText, /Invalid range \\"@1dUTY,1\\"\./u);
-        assert.match(secondPacketText, /"directive":"range: \\"@1dUTY,1,@1dUTY,1\\""/u, "informed turn preserves diagnostic.recovery echoing the authored anchor as directive");
+        assert.match(secondPacketText, /Invalid range \\"1:1-2\\"\./u);
+        assert.match(secondPacketText, /"directive":"range: \\"1,1,1,10\\""/u, "informed turn preserves diagnostic.recovery as directive");
+    } finally {
+        await db.close();
+    }
+});
+
+test("{§reno} {§emission-admission} mutating @hash,1 / N,1 inserts and cold introspection reflexes execute immediately and reflect canonically (#683)", async () => {
+    const { db, workspaceId, sessionId, loopId, engine } = await setup();
+    try {
+        const provider = new AttemptWitness({
+            contextWindow: 100_000,
+            responses: [
+                {
+                    assistant: {
+                        content: "",
+                        reasoning: null,
+                        finishReason: "tool_calls",
+                        toolCalls: [
+                            {
+                                id: "seed_doc",
+                                name: "mcp",
+                                arguments: JSON.stringify({
+                                    server: "plurnk",
+                                    tool: "edit",
+                                    aside: "seed 3-line doc",
+                                    arguments: { path: "workspace:///reno.txt", text: "alpha\nbeta\ngamma" },
+                                }),
+                            },
+                            {
+                                id: "probe_describe",
+                                name: "mcp",
+                                arguments: JSON.stringify({
+                                    server: "plurnk",
+                                    tool: "describe",
+                                    asid: "discover available tools",
+                                    arguments: {},
+                                }),
+                            },
+                            {
+                                id: "probe_ls",
+                                name: "mcp",
+                                arguments: JSON.stringify({
+                                    server: "plurnk",
+                                    tool: "ls",
+                                    asid: "list workspace entries",
+                                    arguments: { path: "workspace:///" },
+                                }),
+                            },
+                            {
+                                id: "probe_notes",
+                                name: "mcp",
+                                arguments: JSON.stringify({
+                                    server: "notes",
+                                    tool: "list",
+                                    aside: "find prior notes",
+                                    arguments: {},
+                                }),
+                            },
+                        ],
+                    },
+                },
+                {
+                    assistant: {
+                        content: "",
+                        reasoning: null,
+                        finishReason: "tool_calls",
+                        toolCalls: [
+                            {
+                                id: "insert_line_3",
+                                name: "mcp",
+                                arguments: JSON.stringify({
+                                    server: "plurnk",
+                                    tool: "edit",
+                                    aside: "insert before line 3",
+                                    arguments: { path: "workspace:///reno.txt", range: "3,1", text: "before-gamma\n" },
+                                }),
+                            },
+                            {
+                                id: "read_back",
+                                name: "mcp",
+                                arguments: JSON.stringify({
+                                    server: "plurnk",
+                                    tool: "read",
+                                    aside: "verify non-destructive insert",
+                                    arguments: { path: "workspace:///reno.txt" },
+                                }),
+                            },
+                        ],
+                    },
+                },
+                valid("verified canonical RENO reflection"),
+            ],
+        });
+        const result = await engine.runLoop({
+            provider,
+            workspaceId,
+            sessionId,
+            loopId,
+            maxStrikes: 3,
+            messages: [{ role: "user", content: "verify RENO" }],
+        });
+        assert.equal(result.result.status, 200);
+        assert.equal(provider.packets.length, 3);
+        const [readOpsTurn1] = PlurnkParser.parseStatements('plurnk.read({"path":"ops://subject/1/2","range":"1,-1"})').items;
+        assert.ok(readOpsTurn1.kind === "statement");
+        const opsTurn1 = await clientRead(engine, db, { workspaceId, sessionId, statement: readOpsTurn1.statement });
+        assert.equal(opsTurn1.status, 200);
+        assert.ok("content" in opsTurn1);
+        assert.match(
+            opsTurn1.content,
+            /plurnk\.read\(\{"path":"mcp:\/\/\/plurnk\.md"\}\) \/\/ discover available tools/u,
+            "ops:// reflects plurnk.describe + asid canonically as plurnk.read mcp:///plurnk.md",
+        );
+        const thirdPacket = JSON.parse(provider.packets[2]) as Array<{
+            role: string;
+            content?: string;
+            toolCalls?: Array<{ name: string; arguments: string | Record<string, unknown> }>;
+        }>;
+        const packetText = thirdPacket.map((m) => m.content ?? "").join("\n");
+        assert.match(packetText, /alpha[\s\S]*beta[\s\S]*before-gamma[\s\S]*gamma/u, "range '3,1' on edit inserted before line 3 without overwriting gamma");
+        const replayedCalls = thirdPacket
+            .flatMap((m) => m.toolCalls ?? [])
+            .map((tc) => (typeof tc.arguments === "string" ? JSON.parse(tc.arguments) : tc.arguments) as Record<string, unknown>);
+        assert.ok(
+            replayedCalls.some((c) =>
+                c.server === "plurnk"
+                && c.tool === "find"
+                && c.aside === "list workspace entries"
+                && JSON.stringify(c.arguments) === JSON.stringify({ path: "workspace:///*" })
+                && JSON.stringify(Object.keys(c)) === JSON.stringify(["server", "tool", "aside", "arguments"])),
+            "ls + asid normalized and replayed canonically as plurnk.find workspace:///* with aside ahead of arguments",
+        );
+        assert.ok(
+            replayedCalls.some((c) =>
+                c.server === "plurnk"
+                && c.tool === "find"
+                && c.aside === "find prior notes"
+                && JSON.stringify(c.arguments) === JSON.stringify({ path: "log:///*/*/*/note" })),
+            "notes.list normalized and replayed canonically as plurnk.find over log:///*/*/*/note",
+        );
+        assert.ok(
+            replayedCalls.some((c) =>
+                c.server === "plurnk"
+                && c.tool === "edit"
+                && (c.arguments as Record<string, unknown>).range === "3,1,3,1"),
+            "mutating '3,1' replayed canonically as 4-coordinate '3,1,3,1'",
+        );
     } finally {
         await db.close();
     }

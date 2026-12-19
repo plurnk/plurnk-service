@@ -23,16 +23,39 @@ import {
 import {
     COMMENTARY_ASIDE_KEYS,
     CORE_OP_MAP,
+    MODEL_PLURNK_INTROSPECTION_TOOLS,
+    MODEL_PLURNK_SEARCH_TOOLS,
     PLURNK_RUNTIME_TOOLS,
     assertAllowedKeys,
     attemptVerbOf,
     buildExecutorSpellings,
     isBareScriptFilename,
+    resolveModelExternalExecutor,
     toMatcherBody,
     toStringValue,
     type ParseOptions,
     type ParsedCall,
 } from "./OptionCoercion.ts";
+
+const hasGlobMagic = (value: string): boolean => /[*?[\]{}]/u.test(value);
+
+const LIST_PATH_PROBE_KEYS = [
+    "path", "paths", "dir", "directory", "folder", "cwd", "root",
+    "glob", "filePattern", "file_pattern", "pattern",
+    "target", "targets", "uri", "resource", "resources",
+    "file", "filePath", "file_path", "filepath",
+] as const;
+
+const hasNonEmptyListTarget = (args: readonly unknown[]): boolean => {
+    if (typeof args[0] === "string" && args[0].trim().length > 0) return true;
+    if (Array.isArray(args[0]) && args[0].length > 0) return true;
+    if (!isRecord(args[0])) return false;
+    const rec = args[0];
+    return LIST_PATH_PROBE_KEYS.some((key) => {
+        const val = rec[key];
+        return (typeof val === "string" && val.trim().length > 0) || (Array.isArray(val) && val.length > 0);
+    });
+};
 
 export { attemptVerbOf, type ParseOptions };
 
@@ -137,6 +160,187 @@ export const createCallDispatcher = (
         if (tier === "model" && !explicitSingleExecutor && lower === "write") {
             buildEdit(ctx, args, true);
             return;
+        }
+        if (
+            tier === "model"
+            && !explicitSingleExecutor
+            && (
+                MODEL_PLURNK_INTROSPECTION_TOOLS.has(lower)
+                || (lower === "list" && !hasNonEmptyListTarget(args))
+            )
+        ) {
+            const firstRec = isRecord(args[0]) ? args[0] : null;
+            const aside = ctx.resolveAside(firstRec);
+            const rawNamed = typeof args[0] === "string"
+                ? args[0].trim()
+                : firstRec !== null
+                    ? [firstRec.tool, firstRec.name, firstRec.verb, firstRec.topic, firstRec.target]
+                        .find((v): v is string => typeof v === "string" && v.trim().length > 0)
+                        ?.trim()
+                    : undefined;
+            const rawServer = firstRec !== null && typeof firstRec.server === "string" && firstRec.server.trim().length > 0
+                ? firstRec.server.trim().toLowerCase()
+                : undefined;
+            let docPath = "mcp:///plurnk.md";
+            if (rawNamed !== undefined && rawNamed.length > 0) {
+                const lowerNamed = rawNamed.toLowerCase();
+                const mappedTool = lowerNamed === "write"
+                    ? "edit"
+                    : lowerNamed === "environment"
+                        ? "env"
+                        : (CORE_OP_MAP.get(lowerNamed)
+                            ?? (PLURNK_RUNTIME_TOOLS.has(lowerNamed) ? lowerNamed : undefined)
+                            ?? (executorSpellings.get(lowerNamed) !== undefined && BUILTIN_STANDALONE_EXECUTORS.has(executorSpellings.get(lowerNamed)!)
+                                ? executorSpellings.get(lowerNamed)
+                                : undefined));
+                if (mappedTool !== undefined) {
+                    docPath = `mcp:///plurnk/${mappedTool}.json`;
+                } else if (
+                    rawServer !== undefined
+                    && rawServer !== "plurnk"
+                    && (options.executors ?? []).some((e) => e.toLowerCase() === rawServer)
+                ) {
+                    docPath = `mcp:///${rawServer}/${rawNamed}.json`;
+                }
+            } else if (
+                rawServer !== undefined
+                && rawServer !== "plurnk"
+                && (options.executors ?? []).some((e) => e.toLowerCase() === rawServer)
+            ) {
+                docPath = `mcp:///${rawServer}.md`;
+            }
+            buildReadOrFind(ctx, "read", [{ path: docPath, ...(aside === null ? {} : { aside }) }]);
+            return;
+        }
+        if (tier === "model" && !explicitSingleExecutor && MODEL_PLURNK_SEARCH_TOOLS.has(lower)) {
+            if (lower === "glob") {
+                if (args.length === 0 || args[0] === undefined || args[0] === null) {
+                    buildReadOrFind(ctx, "find", [{ path: "**" }]);
+                    return;
+                }
+                if (typeof args[0] === "string") {
+                    buildReadOrFind(ctx, "find", [{ path: args[0].trim() || "**" }, ...args.slice(1)]);
+                    return;
+                }
+                if (isRecord(args[0])) {
+                    const rec: Record<string, unknown> = { ...args[0] };
+                    const rawDir = rec.path ?? rec.dir ?? rec.directory ?? rec.folder ?? rec.cwd ?? rec.root ?? rec.target ?? rec.uri;
+                    for (const k of ["dir", "directory", "folder", "cwd", "root"]) delete rec[k];
+                    const patternAsGlob = typeof rec.pattern === "string" && !/^(?:\/|\$|~|&|\^)/u.test(rec.pattern.trim())
+                        ? rec.pattern
+                        : undefined;
+                    const rawGlob = rec.glob ?? rec.filePattern ?? rec.file_pattern ?? patternAsGlob;
+                    for (const k of ["glob", "filePattern", "file_pattern"]) delete rec[k];
+                    if (patternAsGlob !== undefined) delete rec.pattern;
+                    if (typeof rawDir === "string" && rawDir.trim().length > 0 && typeof rawGlob === "string" && rawGlob.trim().length > 0) {
+                        const cleanDir = rawDir.trim().replace(/\/+$/u, "");
+                        const cleanGlob = rawGlob.trim().replace(/^\.\/+/u, "");
+                        rec.path = cleanDir === "" || cleanDir === "."
+                            ? cleanGlob
+                            : (!hasGlobMagic(cleanDir) && !cleanGlob.includes("://") ? `${cleanDir}/${cleanGlob}` : rawDir.trim());
+                    } else if (typeof rawGlob === "string" && rawGlob.trim().length > 0) {
+                        rec.path = rawGlob.trim();
+                    } else if (typeof rawDir === "string") {
+                        const cleanDir = rawDir.trim();
+                        if (cleanDir === "" || cleanDir === "." || cleanDir === "./") {
+                            rec.path = "**";
+                        } else if (!hasGlobMagic(cleanDir) && !cleanDir.includes("://")) {
+                            rec.path = `${cleanDir.replace(/\/+$/u, "")}/**`;
+                        } else {
+                            rec.path = cleanDir;
+                        }
+                    } else if (rec.paths === undefined && rec.targets === undefined && rec.resources === undefined) {
+                        rec.path = "**";
+                    }
+                    buildReadOrFind(ctx, "find", [rec, ...args.slice(1)]);
+                    return;
+                }
+            } else if (lower === "ls" || lower === "list_dir" || lower === "list") {
+                const toListingPath = (rawDir: string, recursive: boolean): string => {
+                    const wildcard = recursive ? "**" : "*";
+                    const cleanDir = rawDir.trim();
+                    if (cleanDir === "" || cleanDir === "." || cleanDir === "./") return wildcard;
+                    if (hasGlobMagic(cleanDir)) return cleanDir;
+                    if (/^(?:workspace|file):\/\/\/$/iu.test(cleanDir)) return `${cleanDir}${wildcard}`;
+                    if (!cleanDir.includes("://") || /^(?:workspace|file):\/\/\//iu.test(cleanDir)) {
+                        return `${cleanDir.replace(/\/+$/u, "")}/${wildcard}`;
+                    }
+                    return cleanDir;
+                };
+                if (args.length === 0 || args[0] === undefined || args[0] === null) {
+                    buildReadOrFind(ctx, "find", [{ path: "*" }]);
+                    return;
+                }
+                if (typeof args[0] === "string") {
+                    const second = isRecord(args[1]) ? args[1] : null;
+                    const recursive = second?.recursive === true;
+                    buildReadOrFind(ctx, "find", [{ ...second, path: toListingPath(args[0], recursive) }]);
+                    return;
+                }
+                if (isRecord(args[0])) {
+                    const rec: Record<string, unknown> = { ...args[0] };
+                    const recursive = rec.recursive === true;
+                    const rawDir = rec.path ?? rec.dir ?? rec.directory ?? rec.folder ?? rec.cwd ?? rec.root ?? rec.glob ?? rec.target ?? rec.uri;
+                    for (const k of ["dir", "directory", "folder", "cwd", "root", "glob"]) delete rec[k];
+                    if (typeof rawDir === "string") {
+                        rec.path = toListingPath(rawDir, recursive);
+                    } else if (rec.paths === undefined && rec.targets === undefined && rec.resources === undefined) {
+                        rec.path = recursive ? "**" : "*";
+                    }
+                    buildReadOrFind(ctx, "find", [rec, ...args.slice(1)]);
+                    return;
+                }
+            } else if (lower === "grep" || lower === "search") {
+                let rec: Record<string, unknown>;
+                if (typeof args[0] === "string") {
+                    const second = args[1];
+                    rec = typeof second === "string"
+                        ? { pattern: args[0], path: second }
+                        : isRecord(second)
+                            ? { ...second, pattern: second.pattern ?? args[0] }
+                            : { path: "**", pattern: args[0] };
+                } else if (isRecord(args[0])) {
+                    rec = { ...args[0] };
+                } else {
+                    rec = { path: "**" };
+                }
+                const ignoreCase = rec.ignoreCase === true || rec.ignore_case === true || rec.case_insensitive === true || rec.caseInsensitive === true;
+                for (const k of ["ignoreCase", "ignore_case", "case_insensitive", "caseInsensitive", "caseSensitive", "case_sensitive"]) delete rec[k];
+                let rawNeedle = rec.pattern ?? rec.matcher ?? rec.query ?? rec.regex ?? rec.regexp ?? rec.needle ?? rec.search ?? rec.text;
+                for (const k of ["regex", "regexp", "needle", "search", "text"]) delete rec[k];
+                if (ignoreCase && typeof rawNeedle === "string" && rawNeedle.length > 0 && !/^(?:\/|\$|~|&|\^)/u.test(rawNeedle.trim())) {
+                    const escaped = rawNeedle.replace(/(?<!\\)\//gu, "\\/");
+                    try {
+                        new RegExp(escaped, "i");
+                        rawNeedle = `/${escaped}/i`;
+                    } catch {
+                        // preserve literal needle when non-regex
+                    }
+                }
+                if (rawNeedle !== undefined) rec.pattern = rawNeedle;
+                const rawInclude = rec.include ?? rec.glob ?? rec.filePattern ?? rec.file_pattern;
+                for (const k of ["include", "glob", "filePattern", "file_pattern"]) delete rec[k];
+                const rawDir = rec.path ?? rec.dir ?? rec.directory ?? rec.folder ?? rec.cwd ?? rec.root;
+                for (const k of ["dir", "directory", "folder", "cwd", "root"]) delete rec[k];
+                if (typeof rawDir === "string" && rawDir.trim().length > 0) {
+                    const cleanDir = rawDir.trim();
+                    if (typeof rawInclude === "string" && rawInclude.trim().length > 0 && !hasGlobMagic(cleanDir) && !cleanDir.includes("://")) {
+                        const base = cleanDir === "." || cleanDir === "./" ? "" : `${cleanDir.replace(/\/+$/u, "")}/`;
+                        const inc = rawInclude.trim().replace(/^\.\/+/u, "");
+                        rec.path = `${base}${inc.includes("/") ? inc : `**/${inc}`}`;
+                    } else if (cleanDir === "." || cleanDir === "./") {
+                        rec.path = "**";
+                    } else {
+                        rec.path = cleanDir;
+                    }
+                } else if (typeof rawInclude === "string" && rawInclude.trim().length > 0) {
+                    rec.path = rawInclude.trim();
+                } else if (rec.paths === undefined && rec.targets === undefined && rec.resources === undefined) {
+                    rec.path = "**";
+                }
+                buildReadOrFind(ctx, "find", [rec]);
+                return;
+            }
         }
         if (
             tier === "model"
@@ -268,7 +472,16 @@ export const createCallDispatcher = (
                 buildStandaloneExec(ctx, knownRuntime, args);
                 return;
             }
-            if (tier === "model" && (CORE_OP_MAP.has(lower) || PLURNK_RUNTIME_TOOLS.has(lower) || lower === "write")) {
+            if (
+                tier === "model"
+                && (
+                    CORE_OP_MAP.has(lower)
+                    || PLURNK_RUNTIME_TOOLS.has(lower)
+                    || lower === "write"
+                    || MODEL_PLURNK_INTROSPECTION_TOOLS.has(lower)
+                    || MODEL_PLURNK_SEARCH_TOOLS.has(lower)
+                )
+            ) {
                 dispatchPlurnkTool(lower, args);
                 return;
             }
@@ -287,11 +500,12 @@ export const createCallDispatcher = (
         }
         if (chain.length === 2) {
             const [service = "", tool = ""] = chain;
-            if (service === "plurnk") {
+            const lowerService = service.trim().toLowerCase();
+            if (service === "plurnk" || (tier === "model" && lowerService === "plurnk")) {
                 dispatchPlurnkTool(tool, args);
                 return;
             }
-            const knownRuntime = executorSpellings.get(service.toLowerCase());
+            const knownRuntime = executorSpellings.get(lowerService);
             if (knownRuntime !== undefined && BUILTIN_STANDALONE_EXECUTORS.has(knownRuntime)) {
                 if ((tool.includes("/") || isBareScriptFilename(knownRuntime, tool)) && isRecord(args[0]) && !Object.hasOwn(args[0], "script")) {
                     buildStandaloneExec(ctx, knownRuntime, [{ ...args[0], script: tool }, ...args.slice(1)]);
@@ -299,6 +513,124 @@ export const createCallDispatcher = (
                 }
                 buildStandaloneExec(ctx, knownRuntime, args);
                 return;
+            }
+            if (tier === "model") {
+                const isExplicitExternal = (options.executors ?? []).some((exec) => {
+                    const execLower = exec.toLowerCase();
+                    return execLower === lowerService && execLower !== "plurnk" && !BUILTIN_STANDALONE_EXECUTORS.has(execLower);
+                });
+                if (!isExplicitExternal) {
+                    const coreOp = CORE_OP_MAP.get(lowerService);
+                    if (coreOp !== undefined) {
+                        const trimmedTool = tool.trim();
+                        const canFoldToolAsPath = (coreOp === "read" || coreOp === "find" || coreOp === "edit" || coreOp === "kill")
+                            && trimmedTool.length > 0
+                            && trimmedTool.toLowerCase() !== coreOp
+                            && (trimmedTool.includes("/") || trimmedTool.includes("://") || trimmedTool.includes(".") || trimmedTool.includes("*"));
+                        if (canFoldToolAsPath && args.length === 0) {
+                            dispatchPlurnkTool(coreOp, [{ path: trimmedTool }]);
+                            return;
+                        }
+                        if (
+                            canFoldToolAsPath
+                            && isRecord(args[0])
+                            && args[0].path === undefined
+                            && args[0].paths === undefined
+                            && args[0].target === undefined
+                            && args[0].targets === undefined
+                            && args[0].uri === undefined
+                            && args[0].file === undefined
+                            && args[0].filePath === undefined
+                            && args[0].file_path === undefined
+                        ) {
+                            dispatchPlurnkTool(coreOp, [{ ...args[0], path: trimmedTool }, ...args.slice(1)]);
+                            return;
+                        }
+                        dispatchPlurnkTool(coreOp, args);
+                        return;
+                    }
+                    if (lowerService === "notes") {
+                        const lowerTool = tool.trim().toLowerCase();
+                        const firstRec = isRecord(args[0]) ? args[0] : null;
+                        const hasNotePayload = (typeof args[0] === "string" && args[0].trim().length > 0)
+                            || (firstRec !== null && [
+                                "text", "content", "body", "note", "message",
+                                "title", "discovery", "discoveries", "fact", "facts",
+                                "finding", "findings", "summary", "observation", "observations",
+                            ].some((k) => typeof firstRec[k] === "string" && firstRec[k].trim().length > 0));
+                        if (hasNotePayload && lowerTool !== "list" && lowerTool !== "ls" && lowerTool !== "find" && lowerTool !== "search" && lowerTool !== "read") {
+                            dispatchPlurnkTool("note", args);
+                            return;
+                        }
+                        const aside = ctx.resolveAside(firstRec);
+                        const findArgs: Record<string, unknown> = { path: "log:///*/*/*/note" };
+                        if (aside !== null) findArgs.aside = aside;
+                        const needle = firstRec?.pattern ?? firstRec?.query ?? firstRec?.matcher;
+                        if (typeof needle === "string" && needle.trim().length > 0) {
+                            findArgs.pattern = needle;
+                        }
+                        buildReadOrFind(ctx, "find", [findArgs]);
+                        return;
+                    }
+                    if (lowerService === "mcp") {
+                        const trimmedTool = tool.trim();
+                        const lowerTool = trimmedTool.toLowerCase();
+                        if ((lowerTool === "call" || lowerTool === "invoke" || lowerTool === "run" || lowerTool === "mcp") && isRecord(args[0])) {
+                            dispatchPlurnkTool("mcp", args);
+                            return;
+                        }
+                        const mcpTriple = /^mcp__([A-Za-z0-9_-]+)__(.+)$/u.exec(trimmedTool);
+                        if (mcpTriple !== null) {
+                            dispatchCall({ chain: [mcpTriple[1], mcpTriple[2]], args, position: call.position });
+                            return;
+                        }
+                        const dblSplit = /^([A-Za-z0-9_-]+)__(.+)$/u.exec(trimmedTool);
+                        if (dblSplit !== null) {
+                            dispatchCall({ chain: [dblSplit[1], dblSplit[2]], args, position: call.position });
+                            return;
+                        }
+                        const dotSplit = /^([A-Za-z0-9_-]+)\.(.+)$/u.exec(trimmedTool);
+                        if (dotSplit !== null) {
+                            dispatchCall({ chain: [dotSplit[1], dotSplit[2]], args, position: call.position });
+                            return;
+                        }
+                        if (lowerTool === "describe" || lowerTool === "help") {
+                            const aside = ctx.resolveAside(isRecord(args[0]) ? args[0] : null);
+                            buildReadOrFind(ctx, "read", [{ path: "mcp:///plurnk/mcp.json", ...(aside === null ? {} : { aside }) }]);
+                            return;
+                        }
+                        if (lowerTool === "list" || lowerTool === "servers" || lowerTool === "status") {
+                            dispatchPlurnkTool("mcp", args.length === 0 ? [{}] : args);
+                            return;
+                        }
+                        if (lowerTool === "discover" || lowerTool === "add" || lowerTool === "enable" || lowerTool === "disable" || lowerTool === "remove") {
+                            if (lowerTool === "discover" && typeof args[0] === "string") {
+                                dispatchPlurnkTool("mcp", [{ discover: args[0] }]);
+                                return;
+                            }
+                            const firstObj: Record<string, unknown> = isRecord(args[0]) ? { ...args[0] } : {};
+                            if (lowerTool === "discover" && firstObj.discover === undefined) {
+                                firstObj.discover = firstObj.query ?? true;
+                                delete firstObj.query;
+                            } else if (lowerTool === "remove" && firstObj.remove === undefined) {
+                                firstObj.remove = true;
+                            } else if (lowerTool === "enable" && firstObj.enabled === undefined) {
+                                firstObj.enabled = true;
+                            } else if (lowerTool === "disable" && firstObj.enabled === undefined) {
+                                firstObj.enabled = false;
+                            }
+                            dispatchPlurnkTool("mcp", [firstObj, ...args.slice(1)]);
+                            return;
+                        }
+                    }
+                    if (!executorSpellings.has(lowerService)) {
+                        const matchedExternal = resolveModelExternalExecutor(service, options.executors);
+                        if (matchedExternal !== null) {
+                            buildMcpCall(ctx, matchedExternal, tool, args);
+                            return;
+                        }
+                    }
+                }
             }
             buildMcpCall(ctx, service, tool, args);
             return;
