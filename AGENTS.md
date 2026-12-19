@@ -23,8 +23,8 @@ extensions included in the default installation. The terminal client is a separa
 | The deterministic tiers | `test:lint`, `test:unit`, `test:intg` per package, booted by `plurnk-core/test/setup.ts` (a fake `mocktest` provider on fixture-scaled reserves, never a real model). |
 | A release | `npm run changeset` with the change; `npm run release:version`, `release:check`, `release:publish`, `release:finalize` ({§package-release-contract}, {§release-finalization}); `CONTRIBUTING.md` § Release has the procedure, the major-only maintenance classes, and the per-major sweep. |
 | The bench | The `plurnk-bench` checkout beside this one; read `../plurnk-bench/deepswe/README.md` before launching anything, and never reconstruct its invocation from memory. |
-| Process boundaries, data flow, ownership | `ARCHITECTURE.md`; a package's public contract is its `SPEC.md`; implementation notes sit near the code they describe. |
-| Model-facing communication & docs | `MODEL_DOC_STYLE.md` (enforced in `root:lint` by `scripts/model-doc-policy.mjs`; {§teaching-corpus}). |
+| Process boundaries, data flow, ownership | `MANIFESTO.md` (the 7 architectural claims and what each forbids); `ARCHITECTURE.md` (boundaries and ownership); a package's public contract is its `SPEC.md`; implementation notes sit near the code they describe. |
+| Model-facing communication & docs | `MODEL_DOC_STYLE.md` (enforced in `root:lint` by `scripts/model-doc-policy.mjs`; {§teaching-corpus}) and Reflective Emission Normalization (`{§reno}` in `plurnk-parser/SPEC.md`). |
 
 ## Rules for operating
 
@@ -244,11 +244,17 @@ every task.
 **The model curates its context.** The verbs are the curation ({§tokenomics}): the daemon adds no
 compaction, folding, summary or other mechanism the model did not emit, however a benchmark goes.
 
-**Teach stricter than tolerated.** The card, tool schemas, and reference pages teach one canonical form;
-on the model tier, the parser recovers near-misses whose intended operation and operands are unambiguous
-while refusing cross-verb collisions, missing targets, or competing interpretations ({§parse-recovery}).
-A refusal shows the working form of the construct it refused and nothing more: general workflow guidance
-stays on the card and reference pages ({§diagnostic-observation}). Reference examples use generic placeholders.
+**Teach stricter than tolerated — Reflective Emission Normalization (RENO, {§reno}).** The card,
+tool schemas, and reference pages teach one canonical form under a tight Turn-0 token budget
+({§teaching-corpus}); on the `"model"` tier, RENO normalizes every post-training reflex, discovery
+probe, alias, URI/glob near-miss, and coordinate shorthand whose safe canonical operation is
+deterministic in verb context, reflecting the canonical `mcp` call back through `toMcpCall` and
+`ops://` so drift never compounds across turns ({§reno}, {§parse-recovery}). On the `"model"` tier,
+a `400` refusal is a failure of last resort: adding or retaining one requires demonstrating two
+competing interpretations with incompatible runtime effects, a cross-verb payload collision, or an
+absent required target — never punishing a near-miss when a safe canonical lowering exists, and
+never silently guessing a destructive overwrite when a non-destructive reflex competes. A refusal
+shows the working form of the construct it refused and nothing more ({§diagnostic-observation}).
 
 **A contract works without a whiteboard.** Prefer the simplest rule that can be stated and reasoned
 about directly over layered permissions, fallback chains, or daemon state that covers for an absent party.
