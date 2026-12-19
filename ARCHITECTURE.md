@@ -20,7 +20,7 @@ flowchart TB
     end
 
     subgraph DEFEND["What we DEFEND (The Plurnk Virtual Machine)"]
-        VM["Universal mcp wire tool · Statement AST · Curated log · Packet (chars/2)<br/>Session graph (work · fork · wait · send · done · fail)<br/>Proposals · Environment cascade · Extension frameworks"]
+        VM["Universal mcp wire tool + RENO · Statement AST · Curated log · Packet (chars/2)<br/>Session graph (work · fork · wait · send · done · fail)<br/>Proposals · Environment cascade · Extension frameworks"]
     end
 
     subgraph WITH["What we build WITH (Implementation Substrates)"]
@@ -38,14 +38,14 @@ flowchart TB
 
 1. **Convergence on ACPv2.** Wherever ACPv2 names or structures an agent-client concept (sessions, archiving, deletion, status, titles, cursors, rewind, cancellation, gates, updates, capabilities), `plurnk-contracts`, `plurnk-core`, SQLite, `plurnk-acp`, and clients adopt ACPv2's vocabulary and semantics directly. `ApplicationPort` exists strictly for package dependency direction; `_plurnk/action` holds only workspace and VM operations ACPv2 does not yet define.
 2. **Symmetrical standards leadership.** Every `ownerVeto` protocol SDK release (`@agentclientprotocol/sdk`, `@modelcontextprotocol/*`) and emerging open specification (MCP SEP extensions, Agent Skills, OAuth 2.1 / RFC 9728 / workload authorization) is diffed on arrival and adopted symmetrically across client/host and agent/server faces, or tracked immediately as a Forge issue. Single-vendor file conventions (`CLAUDE.md`, `.claude/`, `.cursor/`) are not supported.
-3. **Defend the VM's organs; standardize everything else.** One universal `mcp` wire tool, one canonical statement AST, one URI address space, the curated log, the packet, proposals, the environment cascade, and the session graph define the VM. Outside those organs, custom protocols, custom lifecycle nouns, and adapter shims are defects.
+3. **Defend the VM's organs; standardize everything else.** One universal `mcp` wire tool paired with Reflective Emission Normalization (RENO, {§reno}), one canonical statement AST, one URI address space, the curated log, the packet, proposals, the environment cascade, and the session graph define the VM. Outside those organs, custom protocols, custom lifecycle nouns, and adapter shims are defects.
 4. **One system, multiple standard sources.** Standard files (`SKILL.md`, `mcp.json`, `mcp.d/*.json`), ACP session admission options (`mcpServers`, `additionalDirectories`, `systemPrompt`), the cascading environment, and live workspace mutations feed the same owning contracts without silently rewriting user-global or committed project files.
 
 ### Judgment seams: where the VM and exterior standards meet
 
 | Seam | Standard assumption (ACPv2 / MCP) | Plurnk VM reality | Standing resolution |
 | --- | --- | --- | --- |
-| **Fixed `mcp` wire tool vs. Flat tool-schema injection** | MCP hosts serialize `tools/list` schemas directly into `tools[]`, growing prompt prefixes and invalidating KV caches when servers connect or authenticate. | Built-in verbs, executors, Functionality families, and external MCP servers all dispatch through one fixed `MCP_WIRE_TOOL` (`{ server, tool, aside, arguments }`). | Keep `tools[]` constant across the session; materialize tool summaries and JSON Schemas as pull-on-demand `mcp:///` resources; recover unambiguous model-tier parameter aliases at {§parse-recovery} and refuse ambiguous shapes ({§diagnostic-observation}). |
+| **Fixed `mcp` wire tool vs. Flat tool-schema injection** | MCP hosts serialize `tools/list` schemas directly into `tools[]`, growing prompt prefixes and invalidating KV caches when servers connect or authenticate. | Built-in verbs, executors, Functionality families, and external MCP servers all dispatch through one fixed `MCP_WIRE_TOOL` (`{ server, tool, aside, arguments }`). | Keep `tools[]` constant across the session; materialize tool summaries and JSON Schemas as pull-on-demand `mcp:///` resources; normalize deterministic model-tier near-misses via Reflective Emission Normalization (RENO, {§reno}) and reflect canonical `mcp` calls through `toMcpCall` and `ops://`, reserving `400` refusals for underdetermined or conflicting shapes ({§parse-recovery}, {§diagnostic-observation}). |
 | **Workspace vs. Session** | ACPv2 is session-scoped (`cwd` on `session/new`) without a workspace entity. | A workspace owns shared Functionality (MCP, skills, members, personas, schedules, env) and a multi-session graph. | Bind `cwd` to workspace attachment; keep workspace-wide management in `_plurnk/action` (`list \| discover \| add \| replace \| enable \| disable \| remove`) only where ACPv2 has no native equivalent. |
 | **Context curation vs. Append-only chat** | Clients expect an append-only `session/update` stream and harness-side context compaction. | The model curates its own address space (`read`, `edit`, `kill`); bodies live at addressable entry URIs; the daemon never compacts. | Project log operations as `tool_call_update` with `resource_link` references and ignore `compaction_*`. |
 | **First-class session graph vs. Opaque subagents** | Subagents are opaque child tasks (`subagent_update`) or `session/fork` clones. | Every `work` / `fork` child is a durable session (`<workspaceId>#<sessionName>`) with its own loops and inbox (`send` / `wait`). | Emit standard `subagent_update` and `session_message` for ACPv2 clients while preserving full session addressability. |
@@ -79,7 +79,7 @@ flowchart LR
 | Contract area | Owner | Normative source |
 | --- | --- | --- |
 | Session operating card, universal `mcp` wire tool, shared types/wire | `@plurnk/plurnk-contracts` | [`plurnk.md`](./plurnk-contracts/plurnk.md), [`SPEC.md`](./plurnk-contracts/SPEC.md) |
-| `mcp` tool-call lowering, statement parser, and AST serializer (`{§parse-recovery}`, `{§expression-boundaries}`) | `@plurnk/plurnk-parser` | [`plurnk-parser/SPEC.md`](./plurnk-parser/SPEC.md) |
+| `mcp` tool-call lowering, RENO (`{§reno}`), statement parser, and AST serializer (`{§parse-recovery}`, `{§expression-boundaries}`) | `@plurnk/plurnk-parser` | [`plurnk-parser/SPEC.md`](./plurnk-parser/SPEC.md) |
 | Package discovery, knobs, teaching bytes, outbound fetch | `@plurnk/plurnk-meta` | [`plurnk-meta/SPEC.md`](./plurnk-meta/SPEC.md) |
 | Agent Skills documents and resource trees | `@plurnk/plurnk-agent-skills` | [`plurnk-agent-skills/SPEC.md`](./plurnk-agent-skills/SPEC.md) |
 | Agent Skills workspace management | `@plurnk/plurnk-skills` | [`plurnk-skills/SPEC.md`](./plurnk-skills/SPEC.md) |
@@ -175,9 +175,10 @@ A project root never contributes executable daemon code.
 
 | Document | Role |
 | --- | --- |
-| `README.md` / `MANIFESTO.md` | Listener map, entry points, and architectural rationale. |
-| `ARCHITECTURE.md` / `ASSURANCE.md` | System boundaries, package ownership, configuration law, state authority, and security controls. |
-| `AGENTS.md` / `CONTRIBUTING.md` | Field guide, commands, gates, conventions, and release procedures. |
+| `README.md` | Listener map (`:1066`), quickstart entry points, and repository overview. |
+| `MANIFESTO.md` | Architectural constitution: the seven VM claims, their cost-asymmetry rationale (including RENO and pull-not-push budget discipline), and what each claim forbids. |
+| `ARCHITECTURE.md` / `ASSURANCE.md` / `STANDARDS.md` | System boundaries, package ownership, configuration law, state authority, security controls, and upstream standards dispositions. |
+| `AGENTS.md` / `MODEL_DOC_STYLE.md` / `CONTRIBUTING.md` | Contributor and agent operating rules, organ-to-contract routing, model-communication tiers, gates, and release procedures. |
 | `SPEC.md` (per package) | Normative behavioral contracts anchored by `§tag` headings; code, panels, tests, and guides cite `{§tag}`, verified mechanically by `@plurnk/plurnk-spec-check`. |
 
 `plurnk.md` and model-facing skill/reference pages are runtime surfaces read by models, enforced by `MODEL_DOC_STYLE.md`.
