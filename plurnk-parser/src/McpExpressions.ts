@@ -9,8 +9,10 @@ import { parseCallStatements } from "./CallExpressionParser.ts";
 import { BUILTIN_STANDALONE_EXECUTORS, propAccess, stringifyStatement, toMcpCall, type McpToolCallPayload } from "./ExpressionSerializer.ts";
 import {
     CORE_OP_MAP,
+    MODEL_PLURNK_EDIT_TOOLS,
     MODEL_PLURNK_INTROSPECTION_TOOLS,
     MODEL_PLURNK_SEARCH_TOOLS,
+    MODEL_PLURNK_WRITE_TOOLS,
     PLURNK_RUNTIME_TOOLS,
     buildExecutorSpellings,
     resolveModelExternalExecutor,
@@ -144,7 +146,10 @@ const extractXmlInvokeParameters = (
         let parsedVal: unknown = (name === "tool" || name === "function" || name === "server")
             ? trimmedVal
             : rawVal.replace(/^\r?\n/u, "");
-        if (trimmedVal.startsWith("{") && trimmedVal.endsWith("}")) {
+        if (
+            (trimmedVal.startsWith("{") && trimmedVal.endsWith("}"))
+            || (trimmedVal.startsWith("[") && trimmedVal.endsWith("]"))
+        ) {
             try {
                 parsedVal = JSON.parse(trimmedVal);
             } catch {
@@ -192,7 +197,8 @@ const resolveImplicitTarget = (
     if (
         CORE_OP_MAP.has(lower)
         || PLURNK_RUNTIME_TOOLS.has(lower)
-        || lower === "write"
+        || MODEL_PLURNK_WRITE_TOOLS.has(lower)
+        || MODEL_PLURNK_EDIT_TOOLS.has(lower)
         || MODEL_PLURNK_INTROSPECTION_TOOLS.has(lower)
         || MODEL_PLURNK_SEARCH_TOOLS.has(lower)
         || (mappedExec !== undefined && (mappedExec === "plurnk" || BUILTIN_STANDALONE_EXECUTORS.has(mappedExec)))
@@ -400,7 +406,10 @@ export const lowerMcpCall = (
     let innerArgs: unknown = outer.arguments ?? outer.args ?? outer.params ?? recoveredEnvelopeArgs;
     if (typeof innerArgs === "string") {
         const trimmedInner = innerArgs.trim();
-        if (trimmedInner.startsWith("{") && trimmedInner.endsWith("}")) {
+        if (
+            (trimmedInner.startsWith("{") && trimmedInner.endsWith("}"))
+            || (trimmedInner.startsWith("[") && trimmedInner.endsWith("]"))
+        ) {
             try {
                 innerArgs = JSON.parse(trimmedInner);
             } catch {

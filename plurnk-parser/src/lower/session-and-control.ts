@@ -327,7 +327,7 @@ export const buildSend = (ctx: LoweringContext, args: readonly unknown[]): SendS
             aside = ctx.resolveAside(second);
             actor = toActor(second.actor, pos);
             deliveryFields = toSendDeliveryOptions(second, pos);
-            headers = toHeaders(second.headers, pos);
+            headers = toHeaders(second.headers, pos, ctx.tier === "model");
             attachments = toAttachments(second.attachments, pos);
             const rawText = second.text ?? second.content ?? second.body ?? second.message;
             body = second.json !== undefined
@@ -387,7 +387,7 @@ export const buildSend = (ctx: LoweringContext, args: readonly unknown[]): SendS
         const actor = toActor(first.actor, pos);
         const actorField = actor === undefined ? {} : { actor };
         const deliveryFields = toSendDeliveryOptions(first, pos);
-        const headers = toHeaders(first.headers, pos);
+        const headers = toHeaders(first.headers, pos, ctx.tier === "model");
         const attachments = toAttachments(first.attachments, pos);
         const rawText = first.text ?? first.content ?? first.body ?? first.message;
         const body = first.json !== undefined

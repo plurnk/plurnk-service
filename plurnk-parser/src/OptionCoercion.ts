@@ -92,6 +92,23 @@ export const MODEL_PLURNK_SEARCH_TOOLS: ReadonlySet<string> = new Set([
     "list",
 ]);
 
+export const MODEL_PLURNK_WRITE_TOOLS: ReadonlySet<string> = new Set([
+    "write",
+    "write_file",
+    "create_file",
+]);
+
+export const MODEL_PLURNK_EDIT_TOOLS: ReadonlySet<string> = new Set([
+    "multi_edit",
+    "multiedit",
+    "edit_file",
+    "edit_files",
+    "replace",
+    "str_replace",
+    "str_replace_editor",
+    "apply_edits",
+]);
+
 export const resolveModelExternalExecutor = (
     rawServer: string,
     executors?: readonly string[],
@@ -185,7 +202,7 @@ export const MODEL_IGNORED_OPTION_KEYS: ReadonlySet<string> = new Set([
 const isBlankOption = (value: unknown): boolean =>
     value === undefined || value === null || value === "";
 
-const isIntegerLineValue = (value: unknown): boolean =>
+const isIntegerLineValue = (value: unknown): value is number | string =>
     (typeof value === "number" && Number.isInteger(value))
     || (typeof value === "string" && /^-?\d+$/u.test(value.trim()));
 
@@ -195,6 +212,17 @@ const NON_HTTP_HEADER_SELECTION_KEYS = [
 
 const NON_HTTP_HEADER_IGNORED_KEYS: ReadonlySet<string> = new Set([
     "case", "ignoreCase", "ignore_case", "caseSensitive", "case_sensitive",
+    "Accept", "accept", "select", "include", "include-lines", "include_lines",
+    "summary", "compact", "patternDialect", "pattern_dialect",
+    "x-plurnk-detail", "token-deltas", "lastEventId",
+]);
+
+const NON_HTTP_HEADER_DISPLAY_TOGGLES: ReadonlySet<string> = new Set([
+    "recursive",
+    "lineNumbers", "line_numbers", "line-numbers", "line-number", "lineNumber",
+    "includeLineNumbers", "include_line_numbers", "includeLineNumber",
+    "showLine", "show_line", "showLines", "show_lines",
+    "withHashes", "with_hashes",
 ]);
 
 export const assertAllowedKeys = (
@@ -212,6 +240,27 @@ export const assertAllowedKeys = (
             delete obj[wrapperKey];
             for (const [nk, nv] of Object.entries(nested)) {
                 if (!(nk in obj)) obj[nk] = nv;
+            }
+        }
+    }
+    if (allowCommentaryKeys && obj.headers !== undefined) {
+        if (
+            obj.headers === false
+            || (Array.isArray(obj.headers) && obj.headers.length === 0)
+            || (typeof obj.headers === "string" && obj.headers.trim() === "")
+        ) {
+            delete obj.headers;
+        } else if (typeof obj.headers === "string") {
+            const trimmedHeaders = obj.headers.trim();
+            if (trimmedHeaders.startsWith("{") && trimmedHeaders.endsWith("}")) {
+                try {
+                    const parsedHeaders: unknown = JSON.parse(trimmedHeaders);
+                    if (isRecord(parsedHeaders)) {
+                        obj.headers = parsedHeaders;
+                    }
+                } catch {
+                    // leave scalar string for toHeaders diagnostic
+                }
             }
         }
     }
@@ -234,7 +283,7 @@ export const assertAllowedKeys = (
                 }
             }
             if (allowed.has("limit")) {
-                for (const limitAlias of ["max", "maxResults", "max_results"] as const) {
+                for (const limitAlias of ["max", "maxResults", "max_results", "maxMatches", "max_matches"] as const) {
                     if (hdrs[limitAlias] !== undefined && (isIntegerLineValue(hdrs[limitAlias]) || hdrs[limitAlias] === null)) {
                         if (hdrs[limitAlias] !== null && isBlankOption(obj.limit)) {
                             obj.limit = hdrs[limitAlias];
@@ -244,13 +293,27 @@ export const assertAllowedKeys = (
                     }
                 }
             }
+            if (hdrs.offset !== undefined && (isIntegerLineValue(hdrs.offset) || hdrs.offset === null)) {
+                if ((opLabel === "plurnk.read" || opLabel === "plurnk.find") && hdrs.offset !== null && isBlankOption(obj.offset)) {
+                    obj.offset = hdrs.offset;
+                }
+                if (
+                    opLabel === "plurnk.read"
+                    || opLabel === "plurnk.find"
+                    || hdrs.offset === null
+                    || Number(String(hdrs.offset).trim()) === 0
+                ) {
+                    delete hdrs.offset;
+                    mutated = true;
+                }
+            }
             for (const ignKey of Object.keys(hdrs)) {
                 if (
                     NON_HTTP_HEADER_IGNORED_KEYS.has(ignKey)
-                    || (ignKey === "recursive" && typeof hdrs[ignKey] === "boolean")
+                    || (NON_HTTP_HEADER_DISPLAY_TOGGLES.has(ignKey) && (typeof hdrs[ignKey] === "boolean" || hdrs[ignKey] === null))
                     || (
                         (ignKey === "context" || ignKey === "before" || ignKey === "after" || ignKey === "maxLines" || ignKey === "max_lines")
-                        && (isIntegerLineValue(hdrs[ignKey]) || hdrs[ignKey] === null)
+                        && (isIntegerLineValue(hdrs[ignKey]) || typeof hdrs[ignKey] === "boolean" || hdrs[ignKey] === null)
                     )
                 ) {
                     delete hdrs[ignKey];
@@ -306,7 +369,7 @@ export const assertAllowedKeys = (
         }
     }
     if (allowCommentaryKeys && allowed.has("range") && !allowed.has("from")) {
-        const hasExplicitRange = !isBlankOption(obj.range ?? obj.lines ?? obj.line ?? obj.scope);
+        let hasExplicitRange = !isBlankOption(obj.range ?? obj.lines ?? obj.line ?? obj.scope);
         if (!hasExplicitRange) {
             const startEntry = (["startLine", "start_line", "start", "from"] as const)
                 .find((k) => isIntegerLineValue(obj[k]));
@@ -316,12 +379,44 @@ export const assertAllowedKeys = (
                 obj.range = `${String(obj[startEntry]).trim()},${String(obj[endEntry]).trim()}`;
                 delete obj[startEntry];
                 delete obj[endEntry];
+                hasExplicitRange = true;
             } else if (startEntry !== undefined) {
                 const startText = String(obj[startEntry]).trim();
                 obj.range = (opLabel === "plurnk.read" || opLabel === "plurnk.find")
                     ? `${startText},-1`
                     : startText;
                 delete obj[startEntry];
+                hasExplicitRange = true;
+            }
+        }
+        if ((opLabel === "plurnk.read" || opLabel === "plurnk.find") && obj.offset !== undefined) {
+            if (obj.offset === null) {
+                delete obj.offset;
+            } else if (isIntegerLineValue(obj.offset)) {
+                const off = Number(String(obj.offset).trim());
+                if (off >= 0) {
+                    delete obj.offset;
+                    if (!hasExplicitRange && isBlankOption(obj.region)) {
+                        const lim = isIntegerLineValue(obj.limit) ? Number(String(obj.limit).trim()) : null;
+                        if (lim !== null && lim > 0) {
+                            const start = off === 0 ? 1 : off;
+                            const end = off === 0 ? lim : start + lim - 1;
+                            obj.range = `${start},${end}`;
+                            delete obj.limit;
+                        } else if (off > 0) {
+                            obj.range = `${off},-1`;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (allowCommentaryKeys && opLabel === "plurnk.edit" && obj.edits === undefined) {
+        for (const editsAlias of ["Edits", "changes", "replacements", "hunks", "operations"] as const) {
+            if (Array.isArray(obj[editsAlias])) {
+                obj.edits = obj[editsAlias];
+                delete obj[editsAlias];
+                break;
             }
         }
     }
@@ -331,7 +426,7 @@ export const assertAllowedKeys = (
             delete obj.patternReplace;
         }
         const hasOldSelector = (): boolean =>
-            !isBlankOption(obj.oldText ?? obj.old_string ?? obj.old_text ?? obj.old ?? obj.find ?? obj.original ?? obj.pattern ?? obj.matcher);
+            !isBlankOption(obj.oldText ?? obj.old_string ?? obj.old_text ?? obj.old_str ?? obj.oldStr ?? obj.old ?? obj.find ?? obj.original ?? obj.pattern ?? obj.matcher);
         const hasRangeSelector = (): boolean =>
             !isBlankOption(obj.range ?? obj.lines ?? obj.line ?? obj.scope);
         if (typeof obj.op === "string" && (obj.op === "replace" || obj.op === "edit")) {
@@ -354,7 +449,7 @@ export const assertAllowedKeys = (
                 }
             }
         }
-        const preRep = obj.text ?? obj.newText ?? obj.new_string ?? obj.new_text ?? obj.new ?? obj.replace ?? obj.replacement ?? obj.content ?? obj.body;
+        const preRep = obj.text ?? obj.newText ?? obj.new_string ?? obj.new_text ?? obj.new_str ?? obj.newStr ?? obj.file_text ?? obj.fileText ?? obj.new ?? obj.replace ?? obj.replacement ?? obj.content ?? obj.body;
         if (typeof obj.before === "string" && typeof obj.after === "string" && isBlankOption(preRep)) {
             obj.oldText = obj.before;
             delete obj.pattern;
@@ -375,7 +470,7 @@ export const assertAllowedKeys = (
             delete obj.before;
             delete obj.insert;
         }
-        const explicitRep = obj.text ?? obj.newText ?? obj.new_string ?? obj.new_text ?? obj.new ?? obj.replace ?? obj.replacement ?? obj.content ?? obj.body;
+        const explicitRep = obj.text ?? obj.newText ?? obj.new_string ?? obj.new_text ?? obj.new_str ?? obj.newStr ?? obj.file_text ?? obj.fileText ?? obj.new ?? obj.replace ?? obj.replacement ?? obj.content ?? obj.body;
         if (
             typeof obj.start === "string"
             && !isIntegerLineValue(obj.start)
@@ -497,6 +592,14 @@ export const assertAllowedKeys = (
         ) {
             continue;
         }
+        if (
+            allowCommentaryKeys
+            && (key === "replace_all" || key === "replaceAll")
+            && (opLabel === "plurnk.edit" || opLabel === "plurnk.edit.edits")
+            && value === true
+        ) {
+            continue;
+        }
         if (allowCommentaryKeys && key === "channel" && (allowed.has("path") || allowed.has("from"))) {
             if (typeof value === "string" || value === null) {
                 continue;
@@ -532,15 +635,21 @@ export const READ_FIND_KEYS: ReadonlySet<string> = new Set([
 export const EDIT_KEYS: ReadonlySet<string> = new Set([
     "path", "target", "uri", "resource", "file_path", "filePath", "filepath", "file",
     "range", "lines", "line", "scope", "pattern", "matcher",
-    "oldText", "old_string", "old_text", "old", "find", "original",
-    "newText", "new_string", "new_text", "new", "replace", "replacement", "content", "body", "text",
+    "oldText", "old_string", "old_text", "old_str", "oldStr", "old", "find", "original",
+    "newText", "new_string", "new_text", "new_str", "newStr", "file_text", "fileText", "new", "replace", "replacement", "content", "body", "text",
     "edits", "headers", "aside",
 ]);
 
 export const EDIT_ITEM_KEYS: ReadonlySet<string> = new Set([
     "range", "lines", "line", "scope", "pattern", "matcher",
-    "oldText", "old_string", "old_text", "old", "find", "original",
-    "newText", "new_string", "new_text", "new", "replace", "replacement", "content", "body", "text",
+    "oldText", "old_string", "old_text", "old_str", "oldStr", "old", "find", "original",
+    "newText", "new_string", "new_text", "new_str", "newStr", "file_text", "fileText", "new", "replace", "replacement", "content", "body", "text",
+]);
+
+export const MODEL_EDIT_ITEM_KEYS: ReadonlySet<string> = new Set([
+    ...EDIT_ITEM_KEYS,
+    "path", "target", "uri", "resource", "file_path", "filePath", "filepath", "file",
+    "headers", "aside",
 ]);
 
 export const TRANSFER_KEYS: ReadonlySet<string> = new Set([
@@ -597,7 +706,9 @@ export const NOTE_KEYS: ReadonlySet<string> = new Set([
 
 export const NOTE_COLLISION_KEYS: ReadonlySet<string> = new Set([
     "command", "cmd", "script", "code", "cwd", "args", "env",
-    "edits", "oldText", "old_string", "old_text", "old", "newText", "new_string", "new_text", "replace", "replacement", "pattern", "matcher",
+    "edits", "Edits", "changes", "replacements", "hunks", "operations",
+    "oldText", "old_string", "old_text", "old_str", "oldStr", "old",
+    "newText", "new_string", "new_text", "new_str", "newStr", "file_text", "fileText", "replace", "replacement", "pattern", "matcher",
     "from", "source", "src", "to", "destination", "dest",
     "recipient", "recipients", "attachments", "headers", "actor", "reply", "wake", "outputSchema", "prompt", "persona", "model", "effort", "scopes",
     "seconds", "duration", "timeoutMs", "timeout_ms", "ms", "remote",
@@ -685,13 +796,29 @@ export const toSendBody = (raw: string): SendBody => {
     return { raw, json };
 };
 
-export const toHeaders = (value: unknown, pos: Position): Record<string, string> | null => {
+export const toHeaders = (value: unknown, pos: Position, modelTier = false): Record<string, string> | null => {
     if (value === undefined || value === null) return null;
-    if (!isRecord(value)) {
+    let candidate: unknown = value;
+    if (modelTier) {
+        if (candidate === false || (Array.isArray(candidate) && candidate.length === 0)) return null;
+        if (typeof candidate === "string") {
+            const trimmed = candidate.trim();
+            if (trimmed === "") return null;
+            if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+                try {
+                    const parsed: unknown = JSON.parse(trimmed);
+                    if (isRecord(parsed)) candidate = parsed;
+                } catch {
+                    // fall through to diagnostic
+                }
+            }
+        }
+    }
+    if (!isRecord(candidate)) {
         throw new PlurnkParseError(pos.line, pos.column, "visitor", "`headers` must be an object mapping header names to string values.", "error",
             'headers: { "Authorization": "Bearer ..." }');
     }
-    const entries = Object.entries(value);
+    const entries = Object.entries(candidate);
     if (entries.length === 0) return null;
     const out: Record<string, string> = {};
     for (const [k, v] of entries) {
@@ -1061,7 +1188,7 @@ export const parseSelectionInput = (
             op,
             pos,
         );
-        const headers = toHeaders(input.headers, pos);
+        const headers = toHeaders(input.headers, pos, allowCommentaryKeys);
         return { target, lineMarker, matcher, headers };
     }
     throw new PlurnkParseError(pos.line, pos.column, "parser", `${op} requires both from and to targets.`, "error",
