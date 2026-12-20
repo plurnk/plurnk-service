@@ -1,4 +1,5 @@
 export {
+    applyEditTeachingOverride,
     liveProvider,
     liveRun,
     liveWorkspace,
@@ -7,6 +8,7 @@ export {
     readBody,
     lastRx,
     pinAliasInputCapacity,
+    type EditTeachingOverride,
     type LiveRun,
     type LiveWorkspace,
     type SessionCensus,

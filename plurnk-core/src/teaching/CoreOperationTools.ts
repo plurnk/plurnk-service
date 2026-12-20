@@ -1,4 +1,4 @@
-import { EFFORTS, isExecutionOp, type JsonSchema, type PlurnkOp } from "@plurnk/plurnk-contracts";
+import { EFFORTS, isExecutionOp, isRecord, type JsonSchema, type PlurnkOp } from "@plurnk/plurnk-contracts";
 import type { RuntimeRegisteredTool } from "@plurnk/plurnk-execs";
 import type ExecutorRegistry from "../schemes/ExecutorRegistry.ts";
 
@@ -439,6 +439,47 @@ const executionOperationTools = (
     return out;
 };
 
+export interface EditTeachingOverride {
+    readonly summary?: string;
+    readonly rangeDescription?: string;
+    readonly examples?: readonly Readonly<Record<string, unknown>>[];
+    readonly details?: string;
+}
+
+const editTeachingOverrides = new WeakMap<object, EditTeachingOverride>();
+
+export const setEditTeachingOverrideForExecutors = (
+    executors: object,
+    override: EditTeachingOverride,
+): void => {
+    editTeachingOverrides.set(executors, override);
+};
+
+const applyEditTeaching = (
+    spec: CoreOperationToolSpec,
+    override: EditTeachingOverride,
+): RuntimeRegisteredTool => {
+    const baseSchema: Readonly<Record<string, unknown>> = isRecord(spec.inputSchema) ? spec.inputSchema : {};
+    const baseProperties: Readonly<Record<string, unknown>> = isRecord(baseSchema.properties) ? baseSchema.properties : {};
+    const baseRange: Readonly<Record<string, unknown>> = isRecord(baseProperties.range) ? baseProperties.range : {};
+    const inputSchema: JsonSchema = {
+        ...baseSchema,
+        properties: {
+            ...baseProperties,
+            ...(override.rangeDescription === undefined
+                ? {}
+                : { range: { ...baseRange, description: override.rangeDescription } }),
+        },
+        ...(override.examples === undefined ? {} : { examples: [...override.examples] }),
+    };
+    return toRegisteredTool({
+        ...spec,
+        summary: override.summary ?? spec.summary,
+        details: override.details ?? spec.details,
+        inputSchema,
+    });
+};
+
 export const ALL_CORE_OPERATION_TOOLS: readonly RuntimeRegisteredTool[] = Object.freeze(
     CORE_OPERATION_SPECS.map(toRegisteredTool),
 );
@@ -446,7 +487,15 @@ export const ALL_CORE_OPERATION_TOOLS: readonly RuntimeRegisteredTool[] = Object
 export const coreOperationTools = (
     executors?: ExecutorRegistry,
     workspaceId?: number,
-): readonly RuntimeRegisteredTool[] => [
-    ...ALL_CORE_OPERATION_TOOLS,
-    ...executionOperationTools(executors, workspaceId),
-];
+): readonly RuntimeRegisteredTool[] => {
+    const editOverride = executors === undefined ? undefined : editTeachingOverrides.get(executors);
+    const coreTools = editOverride === undefined
+        ? ALL_CORE_OPERATION_TOOLS
+        : CORE_OPERATION_SPECS.map((spec) =>
+            spec.op === "edit" ? applyEditTeaching(spec, editOverride) : toRegisteredTool(spec),
+        );
+    return [
+        ...coreTools,
+        ...executionOperationTools(executors, workspaceId),
+    ];
+};

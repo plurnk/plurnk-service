@@ -22,6 +22,10 @@ import ProviderInstantiate from "../src/loop/ProviderInstantiate.ts";
 import { contentWeight } from "../src/sql/content-weight.ts";
 import EntryCrud from "../src/schemes/_entry-crud.ts";
 import Daemon from "../src/server/Daemon.ts";
+import {
+    setEditTeachingOverrideForExecutors,
+    type EditTeachingOverride,
+} from "../src/teaching/CoreOperationTools.ts";
 import HostPaths from "../src/config/HostPaths.ts";
 import type { Db } from "../src/sql/Db.ts";
 import { openMigrated } from "./intg/_db.ts";
@@ -148,12 +152,26 @@ export const liveProvider = async (): Promise<Provider> => {
     return provider;
 };
 
+export type { EditTeachingOverride };
+
+export const applyEditTeachingOverride = (daemon: Daemon, override: EditTeachingOverride): void => {
+    const executors = daemon.engine.executors;
+    if (executors === undefined) {
+        throw new Error("applyEditTeachingOverride requires a started Daemon with initialized executors");
+    }
+    setEditTeachingOverrideForExecutors(executors, override);
+};
+
 // Boot the prod Daemon against a real provider, create a workspace, hand back the
 // db + ws + workspaceId + cleanup. Unlike withDaemon (which auto-closes on callback
 // return), the db stays OPEN so the caller can run post-loop forensic asserts;
 // cleanup stops the daemon and closes the db. workspace.create uses rpc id 1, so
 // callers drive loop.run from id 2. This owns only the boot + open-db lifecycle.
-export const liveWorkspace = async (opts: { name: string; projectRoot?: string | null }): Promise<LiveWorkspace> => {
+export const liveWorkspace = async (opts: {
+    name: string;
+    projectRoot?: string | null;
+    editTeaching?: EditTeachingOverride;
+}): Promise<LiveWorkspace> => {
     const provider = await liveProvider();
     const run = await liveRun(opts.name);
     const { runDir } = run;
@@ -171,6 +189,9 @@ export const liveWorkspace = async (opts: { name: string; projectRoot?: string |
     const cleanup = () => lifetime.disposeAsync();
     try {
         await daemon.start(); // {§rpc} — the harness rides the listenerless seam
+        if (opts.editTeaching !== undefined) {
+            applyEditTeachingOverride(daemon, opts.editTeaching);
+        }
         ws = await connect({ daemon });
         // Default live/demo workspaces root at a disposable fixture; explicit null creates a headless workspace.
         if (projectRoot === undefined) {

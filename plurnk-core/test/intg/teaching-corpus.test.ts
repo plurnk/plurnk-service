@@ -15,6 +15,7 @@ import { contentWeight } from "../../src/sql/content-weight.ts";
 import { liveTextReader, teachingCorpusReader } from "../../src/teaching/teaching-corpus.ts";
 import LoopDocs from "../../src/server/loopDocs.ts";
 import PlurnkSkill from "../../src/teaching/PlurnkSkill.ts";
+import { applyEditTeachingOverride } from "../_live-harness.ts";
 import { parseLogRecords } from "../LogRecords.ts";
 import { DEFAULT_MIMETYPES } from "./_scheme.ts";
 import Paths from "../../src/Paths.ts";
@@ -195,4 +196,68 @@ test("{§tokenomics} {§session-initialization-entry} {§teaching-corpus} Turn-0
         else process.env.PLURNK_SERVICE_FILES_ITEMS = prevFilesItems;
         await rm(root, { recursive: true, force: true });
     }
+});
+
+test("{§teaching-corpus} {§tools-resource-materialization} applyEditTeachingOverride projects into mcp:///plurnk.md and mcp:///plurnk/edit.json for one daemon while leaving a sibling default daemon byte-identical", async () => {
+    const readMcpResources = async (override?: Parameters<typeof applyEditTeachingOverride>[1]) => {
+        const provider = new Mock({
+            contextWindow: 65_536,
+            responses: [{
+                assistant: {
+                    content: "",
+                    reasoning: null,
+                    toolCalls: [{ id: "override_0", name: "mcp", arguments: { server: "plurnk", tool: "done", aside: "done", arguments: { text: "ok" } } }],
+                },
+            }],
+        });
+        return withDaemon(provider, async (_db, daemon, addr) => {
+            if (override !== undefined) applyEditTeachingOverride(daemon, override);
+            const ws = await connect(addr);
+            try {
+                await rpcCall(ws, 1, "workspace.create", { name: `edit-override-${crypto.randomUUID()}` });
+                await runLoopToTerminal(ws, 2, { prompt: "ping" });
+                const plurnkMd = (await rpcCall(ws, 3, "entry.read", { target: "mcp:///plurnk.md" })).result as {
+                    status: number;
+                    entry?: { channels?: { body?: { content?: string } } };
+                };
+                const editJson = (await rpcCall(ws, 4, "entry.read", { target: "mcp:///plurnk/edit.json" })).result as {
+                    status: number;
+                    entry?: { channels?: { body?: { content?: string } } };
+                };
+                assert.equal(plurnkMd.status, 200);
+                assert.equal(editJson.status, 200);
+                return {
+                    plurnkMd: plurnkMd.entry?.channels?.body?.content ?? "",
+                    editJson: editJson.entry?.channels?.body?.content ?? "",
+                };
+            } finally {
+                ws.close();
+            }
+        });
+    };
+
+    const baselineBefore = await readMcpResources();
+    const overridden = await readMcpResources({
+        summary: "ARM_SUMMARY_SENTINEL: create or edit text by range or pattern.",
+        rangeDescription: "ARM_RANGE_SENTINEL: 1-based line or @hash scope.",
+        examples: [{ path: "arm.txt", range: "2", text: "arm-line" }],
+        details: "ARM_DETAILS_SENTINEL: gutter lines start at column 1 after >.",
+    });
+    const baselineAfter = await readMcpResources();
+
+    assert.ok(overridden.plurnkMd.includes("ARM_SUMMARY_SENTINEL: create or edit text by range or pattern."));
+    const parsedEditJson = JSON.parse(overridden.editJson) as {
+        description?: string;
+        properties?: { range?: { description?: string } };
+        examples?: unknown[];
+    };
+    assert.equal(parsedEditJson.description, "ARM_DETAILS_SENTINEL: gutter lines start at column 1 after >.");
+    assert.equal(parsedEditJson.properties?.range?.description, "ARM_RANGE_SENTINEL: 1-based line or @hash scope.");
+    assert.deepEqual(parsedEditJson.examples, [{ path: "arm.txt", range: "2", text: "arm-line" }]);
+
+    // Default daemon boots before and after in the same process remain byte-identical.
+    assert.equal(baselineAfter.plurnkMd, baselineBefore.plurnkMd);
+    assert.equal(baselineAfter.editJson, baselineBefore.editJson);
+    assert.equal(baselineAfter.plurnkMd.includes("ARM_SUMMARY_SENTINEL"), false);
+    assert.equal(baselineAfter.editJson.includes("ARM_RANGE_SENTINEL"), false);
 });
