@@ -95,12 +95,28 @@ if (dirs.includes("plurnk-core")) {
     const agentJson = JSON.parse(await readFile(agentJsonPath, "utf8"));
     if (values.write) {
         serverJson.version = coreManifest.version;
+        if (Array.isArray(serverJson.packages)) {
+            for (const pkg of serverJson.packages) {
+                if (pkg?.registryType === "npm" && pkg?.identifier === coreManifest.name) {
+                    pkg.version = coreManifest.version;
+                }
+            }
+        }
         agentJson.version = coreManifest.version;
         await writeFile(serverJsonPath, `${JSON.stringify(serverJson, null, 4)}\n`);
         await writeFile(agentJsonPath, `${JSON.stringify(agentJson, null, 4)}\n`);
     }
     if (serverJson.version !== coreManifest.version) {
         violations.push(`server.json: version must match plurnk-core (${coreManifest.version}); got ${JSON.stringify(serverJson.version ?? null)}`);
+    }
+    if (
+        !Array.isArray(serverJson.packages)
+        || !serverJson.packages.some((pkg) =>
+            pkg?.registryType === "npm"
+            && pkg?.identifier === coreManifest.name
+            && pkg?.version === coreManifest.version)
+    ) {
+        violations.push(`server.json: packages must include npm ${coreManifest.name}@${coreManifest.version}`);
     }
     if (typeof coreManifest.mcpName !== "string" || serverJson.name !== coreManifest.mcpName) {
         violations.push(`server.json: name (${JSON.stringify(serverJson.name ?? null)}) must match plurnk-core/package.json mcpName (${JSON.stringify(coreManifest.mcpName ?? null)})`);
