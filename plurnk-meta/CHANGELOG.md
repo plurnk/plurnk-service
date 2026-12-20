@@ -1,5 +1,12 @@
 # @plurnk/plurnk-meta
 
+## 14.0.0
+
+### Patch Changes
+
+- Updated dependencies
+  - @plurnk/plurnk-contracts@14.0.0
+
 ## 13.0.0
 
 No changes in this release.

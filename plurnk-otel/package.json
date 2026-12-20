@@ -1,6 +1,6 @@
 {
     "name": "@plurnk/plurnk-otel",
-    "version": "13.0.0",
+    "version": "14.0.0",
     "description": "Register the OpenTelemetry trace and metric providers OTEL_* selects for a Plurnk daemon.",
     "keywords": [
         "plurnk",
@@ -31,11 +31,11 @@
         "@opentelemetry/resources": "^3.2.0",
         "@opentelemetry/sdk-metrics": "^3.2.0",
         "@opentelemetry/sdk-trace": "^3.2.0",
-        "@plurnk/plurnk-meta": "^13.0.0"
+        "@plurnk/plurnk-meta": "^14.0.0"
     },
     "peerDependencies": {
         "@opentelemetry/api": "^1.10.0",
-        "@plurnk/plurnk-modules": "^13.0.0"
+        "@plurnk/plurnk-modules": "^14.0.0"
     },
     "publishConfig": {
         "access": "public"

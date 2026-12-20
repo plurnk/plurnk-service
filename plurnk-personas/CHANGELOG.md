@@ -1,5 +1,16 @@
 # @plurnk/plurnk-personas
 
+## 14.0.0
+
+### Patch Changes
+
+- Updated dependencies
+  - @plurnk/plurnk-contracts@14.0.0
+  - @plurnk/plurnk-schemes@14.0.0
+  - @plurnk/plurnk-agent-skills@14.0.0
+  - @plurnk/plurnk-meta@14.0.0
+  - @plurnk/plurnk-modules@14.0.0
+
 ## 13.0.0
 
 ### Patch Changes
