@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { copyFile, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -17,7 +17,7 @@ import HostPaths from "../../src/config/HostPaths.ts";
 import { sqlFunctionPaths } from "../../src/sql/sql-functions.ts";
 import Daemon from "../../src/server/Daemon.ts";
 import HttpListener from "../../src/server/HttpListener.ts";
-import { MIGRATIONS_DIR, openMigrated } from "./_db.ts";
+import { openMigrated } from "./_db.ts";
 import { mcpMockTurn, parseDsl } from "./_mock.ts";
 import { connect, rpcCall, runLoopToTerminal } from "./_rpc.ts";
 
@@ -698,52 +698,42 @@ test("{§workload-identity} {§auth-wag} {§mcp-wag} {§session-capability-scope
     );
 });
 
-test("{§db-migrations} {§session-capability-scope} migration 041 upgrades version-40 databases in place with unattenuated null capability_scope and enforces SQLite immutability", async (t) => {
+test("{§db-migrations} {§session-capability-scope} 13.0.0 baseline v41 defaults capability_scope to unattenuated null and enforces SQLite immutability", async (t) => {
     const sandbox = await mkdtemp(join(tmpdir(), "plurnk-mig041-"));
     t.after(() => rm(sandbox, { recursive: true, force: true }));
-    const v40MigrationsDir = join(sandbox, "migrations-v40");
-    const v40SeedSqlDir = join(sandbox, "seed-sql");
-    await Promise.all([
-        mkdir(v40MigrationsDir, { recursive: true }),
-        mkdir(v40SeedSqlDir, { recursive: true }),
-    ]);
-    for (const file of (await readdir(MIGRATIONS_DIR)).toSorted()) {
-        if (file.endsWith(".sql") && Number(file.split("_")[0]) <= 40) {
-            await copyFile(join(MIGRATIONS_DIR, file), join(v40MigrationsDir, file));
-        }
-    }
+    const seedSqlDir = join(sandbox, "seed-sql");
+    await mkdir(seedSqlDir, { recursive: true });
     await writeFile(
-        join(v40SeedSqlDir, "seed.sql"),
+        join(seedSqlDir, "seed.sql"),
         [
-            "-- PREP: seed_v40_workspace",
+            "-- PREP: seed_baseline_workspace",
             "INSERT INTO workspaces (name) VALUES ('legacy-ws');",
-            "-- PREP: seed_v40_owner",
-            "INSERT INTO session_owners (workspace_id, address, tools) VALUES (1, '_plurnk', '[]');",
-            "-- PREP: seed_v40_session",
+            "-- PREP: seed_baseline_session",
             "INSERT INTO sessions (workspace_id, name, origin) VALUES (1, 'legacy-user', 'model');",
             "",
         ].join("\n"),
         "utf8",
     );
 
-    const dbPath = join(sandbox, "upgrade.db");
-    const v40Db = (await SqlRite.open({
+    const dbPath = join(sandbox, "baseline.db");
+    const baselineDb = await openMigrated(dbPath);
+    await baselineDb.close();
+
+    const seededDb = (await SqlRite.open({
         path: dbPath,
-        dir: [v40MigrationsDir, v40SeedSqlDir],
+        dir: [seedSqlDir],
         functions: sqlFunctionPaths,
     })) as unknown as {
-        seed_v40_workspace: { run: () => Promise<void> };
-        seed_v40_owner: { run: () => Promise<void> };
-        seed_v40_session: { run: () => Promise<void> };
+        seed_baseline_workspace: { run: () => Promise<void> };
+        seed_baseline_session: { run: () => Promise<void> };
         close: () => Promise<void>;
     };
-    await v40Db.seed_v40_workspace.run();
-    await v40Db.seed_v40_owner.run();
-    await v40Db.seed_v40_session.run();
-    await v40Db.close();
+    await seededDb.seed_baseline_workspace.run();
+    await seededDb.seed_baseline_session.run();
+    await seededDb.close();
 
-    const upgradedDb = await openMigrated(dbPath);
-    const daemon = new Daemon({ db: upgradedDb, provider: null });
+    const reopenedDb = await openMigrated(dbPath);
+    const daemon = new Daemon({ db: reopenedDb, provider: null });
     await daemon.start();
     try {
         const legacy = await daemon.readSession({
@@ -755,7 +745,7 @@ test("{§db-migrations} {§session-capability-scope} migration 041 upgrades vers
         assert.match(legacy.workloadSubject ?? "", /^agent\//u);
         await assert.rejects(
             () =>
-                upgradedDb.test_mutate_session_capability_scope.run({
+                reopenedDb.test_mutate_session_capability_scope.run({
                     id: legacy.id,
                     capability_scope: "[]",
                 }),
@@ -763,6 +753,6 @@ test("{§db-migrations} {§session-capability-scope} migration 041 upgrades vers
         );
     } finally {
         await daemon.stop();
-        await upgradedDb.close();
+        await reopenedDb.close();
     }
 });
