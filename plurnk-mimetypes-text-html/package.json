@@ -66,8 +66,7 @@
         "@plurnk/plurnk-meta": "^13.0.0",
         "@xmldom/xmldom": "^0.9.12",
         "linkedom": "^0.18.15",
-        "parse5": "^8.1.1",
-        "xpath": "^0.1.0"
+        "parse5": "^8.1.1"
     },
     "devDependencies": {},
     "peerDependencies": {

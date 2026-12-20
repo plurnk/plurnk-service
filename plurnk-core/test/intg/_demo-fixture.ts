@@ -4,7 +4,7 @@
 import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Db } from "../../src/core/Db.ts";
+import type { Db } from "../../src/sql/Db.ts";
 import { initializeDemoRepository } from "./_git.ts";
 
 export interface DemoFixture {

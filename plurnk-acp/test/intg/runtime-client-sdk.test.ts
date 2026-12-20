@@ -7,8 +7,8 @@ import {
     SessionUpdate,
 } from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import type { WebSocketConstructor } from "@agentclientprotocol/sdk/experimental/ws-client";
+import { NotificationsClient } from "@plurnk/plurnk-client-kit";
 import {
-    NotificationsClient,
     Problems,
     type DaemonNotification,
     type ServiceHibernatingNotification,

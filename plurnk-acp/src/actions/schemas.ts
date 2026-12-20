@@ -1,6 +1,6 @@
 // {§acp-action-binding} {§acp-daemon-client} Built-in `_plurnk/action` JSON Schemas and discovery projection.
 
-import type { AcpDiscovery } from "@plurnk/plurnk-contracts";
+import { Validator, type AcpDiscovery } from "@plurnk/plurnk-contracts";
 import type { ApplicationPort } from "@plurnk/plurnk-contracts/port";
 
 export const TARGET_PROPS = {
@@ -20,15 +20,8 @@ export const formatParameterRejection = (
     kind: string,
     errors: ReadonlyArray<{ readonly instanceLocation?: string; readonly error?: string }>,
 ): string => {
-    const leaf = errors.findLast((item) => item.error !== "False boolean schema.") ?? errors.at(-1);
-    if (leaf === undefined) return `Action '${kind}' rejected parameters.`;
-    const path = typeof leaf.instanceLocation === "string" && leaf.instanceLocation.length > 0
-        ? leaf.instanceLocation
-        : "#";
-    const reason = typeof leaf.error === "string" && leaf.error.length > 0
-        ? leaf.error.replace(/\.+$/u, "")
-        : "invalid parameter";
-    return `Action '${kind}' rejected parameters. ${path}: ${reason}.`;
+    const detail = Validator.formatLeafError(errors);
+    return detail === null ? `Action '${kind}' rejected parameters.` : `Action '${kind}' rejected parameters. ${detail}`;
 };
 
 const EMPTY_OBJECT_SCHEMA = {

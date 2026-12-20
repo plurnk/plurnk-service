@@ -13,6 +13,7 @@
         "plurnk-spec-check",
         "plurnk-meta",
         "plurnk-contracts",
+        "plurnk-client-kit",
         "plurnk-modules",
         "plurnk-parser",
         "plurnk-aliases",

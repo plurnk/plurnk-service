@@ -1,6 +1,6 @@
 import { posix } from "node:path";
 import { PathSyntax } from "@plurnk/plurnk-contracts";
-import PathGlob from "../core/PathGlob.ts";
+import PathGlob from "../sql/PathGlob.ts";
 
 export type PathScope =
     | { kind: "exact"; pathname: string; candidatePrefix: string }

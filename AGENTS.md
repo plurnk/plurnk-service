@@ -59,10 +59,13 @@ extensions included in the default installation. The terminal client is a separa
 ## Package ownership
 
 - `plurnk-core` owns daemon lifecycle, persistence, workspaces, sessions, loops,
-  packet assembly, and orchestration.
+  packet assembly, and orchestration (`plurnk-core/src/{observe,sql,config,content,launch,teaching,session,schemes,packet,loop,evidence,server}`).
 - `plurnk-contracts` owns the session operating card, universal `mcp` wire-tool contract, statement AST,
   shared types and schemas, runtime-neutral Problems, operation results, Notices,
   and text coordinates.
+- `plurnk-client-kit` owns DOM-safe interactive slash, schedule, and family command parsers/formatters,
+  browser OAuth 2.1 PKCE helpers, SSE watch/notification stores, and session UI projections shared by
+  `plurnk-acp`, `plurnk`, and `plurnk-web`.
 - `plurnk-parser` owns `mcp` wire-tool lowering and statement parsing (`PlurnkParser` and `parsePath`).
   Its importers are the service's execution path (`plurnk-core`), `plurnk-acp` (`parseStatements`, for client-authored blocks),
   and `plurnk-execs` (`parseStatements`, for runtime invocation); no other package parses statements or lowers `mcp` calls.

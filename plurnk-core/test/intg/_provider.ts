@@ -3,10 +3,10 @@
 import { readFile } from "node:fs/promises";
 import { TEACHING_CORPUS } from "@plurnk/plurnk-meta";
 import Paths from "../../src/Paths.ts";
-import ToolResources from "../../src/core/ToolResources.ts";
-import { contentWeight } from "../../src/core/content-weight.ts";
-import { ALL_CORE_OPERATION_TOOLS } from "../../src/schemes/CoreOperationTools.ts";
-import { plurnkRuntimeDecl } from "../../src/server/FunctionalityManager.ts";
+import ToolResources from "../../src/teaching/ToolResources.ts";
+import { contentWeight } from "../../src/sql/content-weight.ts";
+import { ALL_CORE_OPERATION_TOOLS } from "../../src/teaching/CoreOperationTools.ts";
+import { plurnkRuntimeDecl } from "../../src/teaching/FunctionalityManager.ts";
 import { assessRequestCapacity, resolveGenerationEnvelopeFromEnv, type ChatMessage, type ProviderRequestCapacity } from "@plurnk/plurnk-providers";
 
 export const testProviderCapacity = (

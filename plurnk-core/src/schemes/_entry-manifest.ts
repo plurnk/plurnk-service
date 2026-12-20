@@ -4,16 +4,16 @@
 // Each item is a non-empty, default-first array of addressable channels.
 // Search indexing is owned separately by SearchIndex.
 
-import type { PlurnkSchemeContext } from "../core/scheme-types.ts";
+import type { PlurnkSchemeContext } from "./scheme-types.ts";
 import { PathSyntax } from "@plurnk/plurnk-contracts";
 import type {
     EntryCatalogChannel,
     EntryCatalogDefaultChannel,
     EntryStreamLifecycle,
 } from "@plurnk/plurnk-schemes";
-import { entryAddress } from "../core/plurnk-uri.ts";
+import { entryAddress } from "../sql/plurnk-uri.ts";
 import { Knob } from "@plurnk/plurnk-meta";
-import FileAddress from "../core/FileAddress.ts";
+import FileAddress from "../sql/FileAddress.ts";
 
 type ManifestRow = {
     entry_id: number;

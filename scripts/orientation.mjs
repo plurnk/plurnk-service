@@ -15,7 +15,7 @@ import {
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { evaluateOrientation } from "./lib/orientation-verdict.mjs";
-import HostPaths from "../plurnk-core/src/core/HostPaths.ts";
+import HostPaths from "../plurnk-core/src/config/HostPaths.ts";
 import { usage as explain } from "./lib/usage.mjs";
 
 explain(import.meta, `

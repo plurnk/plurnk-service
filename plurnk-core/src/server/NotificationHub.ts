@@ -18,8 +18,8 @@ import {
     type NotificationFilter,
     type NotificationReplayResult,
 } from "@plurnk/plurnk-contracts";
-import type { StreamEventPayload } from "../core/ChannelWrite.ts";
-import type { ReasoningEventPayload } from "../core/ReasoningEvent.ts";
+import type { StreamEventPayload } from "../schemes/ChannelWrite.ts";
+import type { ReasoningEventPayload } from "../loop/ReasoningEvent.ts";
 import { observedSync } from "../observe/spans.ts";
 import NotificationsEndpoint from "./NotificationsEndpoint.ts";
 

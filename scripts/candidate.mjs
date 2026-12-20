@@ -43,7 +43,7 @@ if (process.env.PLURNK_CANDIDATE_SKIP_BUILD !== "1") {
 const runtime = pinRuntime(root, resolve(stateDir, "runtime"));
 // {§share} — the launcher is the pinned service's own, never the checkout's.
 const { default: Launch } = await import(pathToFileURL(resolve(runtime, "plurnk-core", "dist", "launch", "Launch.js")).href);
-const { default: HostPaths } = await import(pathToFileURL(resolve(runtime, "plurnk-core", "dist", "core", "HostPaths.js")).href);
+const { default: HostPaths } = await import(pathToFileURL(resolve(runtime, "plurnk-core", "dist", "config", "HostPaths.js")).href);
 
 // {§startup-admission} — the pinned runtime through the service's own launcher; the database stays
 // exactly where this driver retains its evidence.

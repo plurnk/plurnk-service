@@ -3,20 +3,22 @@
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
+    hydrateWatchState,
+    projectWatchOverview,
+    reduceWatchNotification,
+} from "@plurnk/plurnk-client-kit";
+import {
     Problems,
     admitBearerRequest,
     admitBrowserOrigin,
     buildCorsHeaders,
     createInsufficientScopeRefusal,
     hasAnySessionAccess,
-    hydrateWatchState,
     isDaemonNotificationEvent,
     isRecord,
     isSafeInteger,
     matchesNotificationFilter,
     parseScopedRoute,
-    projectWatchOverview,
-    reduceWatchNotification,
     toDaemonControlEnvelope,
     type DaemonNotification,
     type DaemonNotificationEvent,
@@ -27,9 +29,9 @@ import {
 } from "@plurnk/plurnk-contracts";
 import { attachSseKeepAlive, writeHttpProblem, type ApplicationPort } from "@plurnk/plurnk-contracts/port";
 import { Knob } from "@plurnk/plurnk-meta";
-import type { DaemonModule, ModuleQuiescence } from "@plurnk/plurnk-modules";
-import ProjectRootPolicy from "../core/ProjectRootPolicy.ts";
-import { OperationFailureError } from "../core/results.ts";
+import { parseHttpRequestTarget, type DaemonModule, type ModuleQuiescence } from "@plurnk/plurnk-modules";
+import ProjectRootPolicy from "../config/ProjectRootPolicy.ts";
+import { OperationFailureError } from "../sql/results.ts";
 import {
     evaluatePrincipalFromCredentials,
     isPrincipalFullAuthority,
@@ -154,20 +156,12 @@ export default class NotificationsEndpoint implements DaemonModule {
             );
             return;
         }
-        let url: URL;
-        try {
-            url = new URL(req.url ?? "/notifications", "http://listener");
-        } catch {
-            writeProblem(
-                res,
-                notificationsProblem("request-target-invalid", 400, "The HTTP request target is invalid.", {
-                    path: req.url ?? null,
-                    stage: "routing",
-                    retryable: false,
-                }),
-            );
+        const targetResult = parseHttpRequestTarget(req.url, "/notifications", "http://listener", NOTIFICATIONS_OWNER);
+        if (!targetResult.ok) {
+            writeProblem(res, targetResult.problem);
             return;
         }
+        const { url } = targetResult;
         const parsedRoute = parseRouteSegments(url.pathname);
         if (!parsedRoute.ok) {
             writeProblem(

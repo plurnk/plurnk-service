@@ -15,7 +15,7 @@ import { mkdtemp, writeFile, rm, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Mock } from "@plurnk/plurnk-providers";
-import { hermeticGitEnv } from "../../src/core/git-env.ts";
+import { hermeticGitEnv } from "../../src/config/git-env.ts";
 import { rpcCall, connect, withDaemon, runLoopToTerminal } from "./_rpc.ts";
 import { makeMockResponse } from "./_mock.ts";
 import { packetSection } from "./_packet.ts";

@@ -19,11 +19,11 @@ import type {
     FunctionalityMutationResult,
 } from "@plurnk/plurnk-contracts";
 import { Mock } from "@plurnk/plurnk-providers";
-import ConfigPolicy from "../../src/core/ConfigPolicy.ts";
-import HostPaths from "../../src/core/HostPaths.ts";
-import OperatorEnvCascade from "../../src/core/OperatorEnvCascade.ts";
-import ProviderInstantiate from "../../src/core/ProviderInstantiate.ts";
-import { OperationFailureError } from "../../src/core/results.ts";
+import ConfigPolicy from "../../src/config/ConfigPolicy.ts";
+import HostPaths from "../../src/config/HostPaths.ts";
+import OperatorEnvCascade from "../../src/config/OperatorEnvCascade.ts";
+import ProviderInstantiate from "../../src/loop/ProviderInstantiate.ts";
+import { OperationFailureError } from "../../src/sql/results.ts";
 import Launch from "../../src/launch/Launch.ts";
 import ConfigurationDiagnostics from "../../src/server/ConfigurationDiagnostics.ts";
 import Daemon from "../../src/server/Daemon.ts";

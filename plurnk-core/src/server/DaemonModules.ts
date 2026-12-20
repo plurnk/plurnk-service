@@ -5,8 +5,8 @@ import type { DaemonModule, HttpModuleSurface, ModuleActionContext, ModuleAction
 import type { ApplicationPort, HttpRouteHandler, HttpUpgradeHandler } from "@plurnk/plurnk-contracts/port";
 import { Validator } from "@plurnk/plurnk-contracts";
 import { ConfigurationError } from "@plurnk/plurnk-meta";
-import type { Db } from "../core/Db.ts";
-import type WorkspaceGate from "../core/WorkspaceGate.ts";
+import type { Db } from "../sql/Db.ts";
+import type WorkspaceGate from "../session/WorkspaceGate.ts";
 import ClientInput from "./client-input.ts";
 import type ConfigurationDiagnostics from "./ConfigurationDiagnostics.ts";
 import { daemonFailure } from "./daemon-results.ts";

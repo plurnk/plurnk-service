@@ -3,19 +3,19 @@
 // cross-scheme orchestration of COPY/MOVE/KILL.
 
 import { isRecord } from "@plurnk/plurnk-contracts";
-import { contentHash } from "../core/content-hash.ts";
+import { contentHash } from "../sql/content-hash.ts";
 import EntryReadable from "./_entry-readable.ts";
-import type { PlurnkSchemeContext } from "../core/scheme-types.ts";
+import type { PlurnkSchemeContext } from "./scheme-types.ts";
 import type { ByteSource } from "../content/byte-view.ts";
 import type { ChannelProducerResult, ChannelState, EntryCoordinate, EntryData, StoredEntryData } from "@plurnk/plurnk-schemes";
 export type { EntryData } from "@plurnk/plurnk-schemes";
-import { entryAddress, missDetail, missExtensions } from "../core/plurnk-uri.ts";
-import Results, { type SchemeResultBase } from "../core/results.ts";
+import { entryAddress, missDetail, missExtensions } from "../sql/plurnk-uri.ts";
+import Results, { type SchemeResultBase } from "../sql/results.ts";
 import type { Mimetypes } from "@plurnk/plurnk-mimetypes/runtime";
 import MimetypeBinary from "../content/mimetype-binary.ts";
-import FileAddress from "../core/FileAddress.ts";
-import ChannelWrite from "../core/ChannelWrite.ts";
-import { isSqliteTooBig } from "../core/file-materialization.ts";
+import FileAddress from "../sql/FileAddress.ts";
+import ChannelWrite from "./ChannelWrite.ts";
+import { isSqliteTooBig } from "./file-materialization.ts";
 
 
 export interface ReadEntryResult extends SchemeResultBase {

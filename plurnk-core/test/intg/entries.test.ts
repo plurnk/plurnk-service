@@ -1,20 +1,20 @@
 import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import EvidenceReader from "@plurnk/plurnk-service/evidence";
-import SchemeRegistry from "../../src/core/SchemeRegistry.ts";
+import SchemeRegistry from "../../src/schemes/SchemeRegistry.ts";
 import Session from "../../src/schemes/Session.ts";
 import EntryManifest from "../../src/schemes/_entry-manifest.ts";
 import EntryCrud from "../../src/schemes/_entry-crud.ts";
 import SqlRiteCore from "@possumtech/sqlrite/core";
-import ChannelWrite from "../../src/core/ChannelWrite.ts";
+import ChannelWrite from "../../src/schemes/ChannelWrite.ts";
 import { TextCoordinates, Mimetypes, discover } from "@plurnk/plurnk-mimetypes";
-import { type Db } from "../../src/core/Db.ts";
+import { type Db } from "../../src/sql/Db.ts";
 import { openMigrated, insertWorkspace, insertLoop, insertTurn, insertSession } from "./_db.ts";
 import { readFile, mkdir, writeFile, readdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { testArtifactPath } from "../../../scripts/lib/test-artifacts.ts";
 import { Digest, DigestRender } from "@plurnk/plurnk-digest";
-import { type SchemeManifest } from "../../src/core/scheme-types.ts";
+import { type SchemeManifest } from "../../src/schemes/scheme-types.ts";
 import { createRequire } from "node:module";
 import { SqlRiteSync } from "@possumtech/sqlrite";
 import { launch } from "./_launcher.ts";
@@ -24,7 +24,7 @@ import { makeSchemeCtx } from "./_scheme.ts";
 import { tmpdir } from "node:os";
 // oxlint-disable-next-line eslint/no-restricted-imports -- {§db-migrations}: witness reads sqlite_master and plans registry SQL; no persistence happens outside SqlRite.
 import { DatabaseSync } from "node:sqlite";
-import { sqlFunctionPaths } from "../../src/core/sql-functions.ts";
+import { sqlFunctionPaths } from "../../src/sql/sql-functions.ts";
 import { InvalidOperationResultError, Results, type ChannelProducerResult, type ProblemDetails } from "@plurnk/plurnk-schemes";
 
 describe("entries", () => {

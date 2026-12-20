@@ -3,7 +3,7 @@
 // structured values, not opaque strings.
 
 import { extractMessageId, normalizeExteriorActorProfiles, type LogEntryWire } from "@plurnk/plurnk-contracts";
-import type { Db } from "../core/Db.ts";
+import type { Db } from "../sql/Db.ts";
 
 // One `log_entries` row as `log_entry_by_id` and `log_entries_recent` select it: the columns the wire carries, the
 // JSON ones still encoded, and the hydration columns the statement derives ({§methods-invocation},

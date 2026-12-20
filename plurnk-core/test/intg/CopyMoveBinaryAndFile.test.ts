@@ -1,11 +1,11 @@
 import test, { describe, before as beforeAll, after as afterAll } from "node:test";
 import assert from "node:assert/strict";
-import Engine, { type ProposalPendingEvent } from "../../src/core/Engine.ts";
-import SchemeRegistry from "../../src/core/SchemeRegistry.ts";
+import Engine, { type ProposalPendingEvent } from "../../src/loop/Engine.ts";
+import SchemeRegistry from "../../src/schemes/SchemeRegistry.ts";
 import Workspace from "../../src/schemes/Workspace.ts";
 import EntryCrud from "../../src/schemes/_entry-crud.ts";
 import EntryFind from "../../src/schemes/_entry-find.ts";
-import MembershipMaterialization from "../../src/core/MembershipMaterialization.ts";
+import MembershipMaterialization from "../../src/schemes/MembershipMaterialization.ts";
 import { type CopyStatement, type MoveStatement, type ReadStatement, type FindStatement, type MatcherBody, type ParsedPath, type KillStatement } from "@plurnk/plurnk-contracts";
 import { openMigrated, seedEnvelope, seedEntryWithChannel, insertWorkspace, insertSession, insertLoop, insertTurn } from "./_db.ts";
 import { makeSchemeCtx, DEFAULT_MIMETYPES, readThroughScheme } from "./_scheme.ts";
@@ -19,7 +19,7 @@ import { rpcCall, connect, withDaemon, waitForDb } from "./_rpc.ts";
 import { mcpMockTurn } from "./_mock.ts";
 import { resourcePaths } from "./_find.ts";
 import { ownSession } from "./_approval.ts";
-import { type Db } from "../../src/core/Db.ts";
+import { type Db } from "../../src/sql/Db.ts";
 import { assertResourceEffects } from "../../src/content/index.ts";
 
 

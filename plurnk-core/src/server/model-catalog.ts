@@ -15,7 +15,7 @@ import {
 } from "@plurnk/plurnk-models";
 import { catalogEfforts, configuredProviderInfo, providerCredentialSpecs, providerReadiness } from "@plurnk/plurnk-providers";
 import { Knob } from "@plurnk/plurnk-meta";
-import ExecEnv from "../schemes/exec-env.ts";
+import ExecEnv from "../config/exec-env.ts";
 
 const compareText = (left: string, right: string): number => left < right ? -1 : left > right ? 1 : 0;
 

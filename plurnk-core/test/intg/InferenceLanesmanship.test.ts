@@ -17,8 +17,8 @@ import {
     type ProviderResponse,
     type ProviderSpec,
 } from "@plurnk/plurnk-providers";
-import ProviderInstantiate from "../../src/core/ProviderInstantiate.ts";
-import { hermeticGitEnv } from "../../src/core/git-env.ts";
+import ProviderInstantiate from "../../src/loop/ProviderInstantiate.ts";
+import { hermeticGitEnv } from "../../src/config/git-env.ts";
 import { withDaemon, waitFor } from "./_rpc.ts";
 import { mcpMockTurn, userText } from "./_mock.ts";
 import { testProviderCapacity } from "./_provider.ts";

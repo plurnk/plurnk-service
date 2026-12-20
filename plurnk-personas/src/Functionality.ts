@@ -18,7 +18,6 @@ import {
     type FunctionalityFamilyHandle,
     type FunctionalityIdentity,
     type FunctionalityOrigin,
-    type FunctionalityOutcome,
     type FunctionalityPreparation,
     type FunctionalityPrepared,
     type FunctionalityPreparedDefinition,
@@ -35,8 +34,16 @@ import {
     assertContainedPath,
     type SkillTree,
 } from "@plurnk/plurnk-agent-skills";
-import { ConfigurationError, isLexicallyWithinDirectory, isWithinDirectory } from "@plurnk/plurnk-meta";
-import type { FunctionalityAdapter, FunctionalityDiscovery, ModuleSetupSeam, WorkspacePaths } from "@plurnk/plurnk-modules";
+import { ConfigurationError, isLexicallyWithinDirectory, isRegularFile as isFile, isWithinDirectory } from "@plurnk/plurnk-meta";
+import {
+    prepareFunctionalityDefinitions,
+    resolveFunctionalityPaths,
+    unavailableFunctionalityAliases,
+    type FunctionalityAdapter,
+    type FunctionalityDiscovery,
+    type ModuleSetupSeam,
+    type WorkspacePaths,
+} from "@plurnk/plurnk-modules";
 import type { ResourceTreeSource } from "@plurnk/plurnk-schemes";
 import {
     PERSONA_DEFINITION_SCHEMA,
@@ -71,16 +78,6 @@ const COLD_WORKSPACE_CACHE_LIMIT = 16;
 const isInsidePath = (parent: string, child: string): boolean => {
     const rel = relative(parent, child);
     return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
-};
-
-const isFile = async (path: string): Promise<boolean> => {
-    try {
-        return (await stat(path)).isFile();
-    } catch (cause) {
-        const code = errnoCode(cause);
-        if (code === "ENOENT" || code === "ENOTDIR") return false;
-        throw cause;
-    }
 };
 
 interface DiscoveredPersona {
@@ -190,11 +187,7 @@ export default class PersonasFunctionality implements FunctionalityAdapter<never
     }
 
     async #pathsFor(identity: FunctionalityIdentity): Promise<WorkspacePaths> {
-        if (identity.scope === "service") {
-            if (this.#seam.servicePaths !== undefined) return this.#seam.servicePaths();
-            return { home: this.#effectiveEnv().HOME ?? "", projectRoot: null, configurationRoots: [], projectRootConfinement: "unrestricted" };
-        }
-        return await this.#seam.workspacePaths(identity.workspaceId);
+        return resolveFunctionalityPaths(this.#seam, identity, this.#effectiveEnv().HOME ?? "");
     }
 
     #isExemptEntry(workspaceId: number, alias: string, entry: FunctionalityPreparedDefinition<PersonaDefinition>): boolean {
@@ -1054,25 +1047,15 @@ export default class PersonasFunctionality implements FunctionalityAdapter<never
     ): Promise<FunctionalityPrepared<never, PersonaSnapshot>> {
         preparation.signal.throwIfAborted();
         const scanned = await this.#scanRoots(preparation.workspaceId);
+        const prepared = prepareFunctionalityDefinitions(preparation, this.#isExemptEntry.bind(this));
+        const signature = await this.#signature(preparation.workspaceId, prepared.definitions, prepared.exemptAliases, scanned);
         preparation.signal.throwIfAborted();
-        const definitions = new Map(
-            [...preparation.enabled].map(([alias, { definition }]) => [alias, definition]),
-        );
-        const exemptAliases = new Set(
-            [...preparation.enabled]
-                .filter(([alias, entry]) => this.#isExemptEntry(preparation.workspaceId, alias, entry))
-                .map(([alias]) => alias),
-        );
-        const signature = await this.#signature(preparation.workspaceId, definitions, exemptAliases, scanned);
-        preparation.signal.throwIfAborted();
-
-        const { previous } = preparation;
-        const carried = new Set(previous?.unavailable ?? []);
-        const outcomes = new Map<string, FunctionalityOutcome>();
+        const { definitions, exemptAliases, carried, outcomes } = prepared;
         const trees = new Map<string, SkillTree>();
         const projections: ApplicationPersonaProjection[] = [];
         const notices: Notice[] = [...scanned.notices];
 
+        const { previous } = preparation;
         for (const [alias, definition] of [...definitions.entries()].toSorted(([a], [b]) => a.localeCompare(b))) {
             preparation.signal.throwIfAborted();
             preparation.progress([alias]);
@@ -1130,33 +1113,31 @@ export default class PersonasFunctionality implements FunctionalityAdapter<never
             notices,
             definitions,
             exemptAliases,
-            unavailable: [...outcomes]
-                .filter(([, outcome]) => outcome.state === "unavailable")
-                .map(([alias]) => alias),
+            unavailable: unavailableFunctionalityAliases(outcomes),
         };
-        const { workspaceId } = preparation;
+        const targetWorkspaceId = preparation.workspaceId;
         return {
             documents: [],
             outcomes,
             snapshot,
             publish: () => {
-                const before = this.#snapshots.get(workspaceId);
-                this.#coldWorkspaces.delete(workspaceId);
-                this.#snapshots.set(workspaceId, snapshot);
-                this.#trees.set(workspaceId, snapshot.trees);
-                this.#projections.set(workspaceId, snapshot.projections);
-                this.#notices.set(workspaceId, snapshot.notices);
+                const before = this.#snapshots.get(targetWorkspaceId);
+                this.#coldWorkspaces.delete(targetWorkspaceId);
+                this.#snapshots.set(targetWorkspaceId, snapshot);
+                this.#trees.set(targetWorkspaceId, snapshot.trees);
+                this.#projections.set(targetWorkspaceId, snapshot.projections);
+                this.#notices.set(targetWorkspaceId, snapshot.notices);
                 return () => {
                     if (before === undefined) {
-                        this.#snapshots.delete(workspaceId);
-                        this.#trees.delete(workspaceId);
-                        this.#projections.delete(workspaceId);
-                        this.#notices.delete(workspaceId);
+                        this.#snapshots.delete(targetWorkspaceId);
+                        this.#trees.delete(targetWorkspaceId);
+                        this.#projections.delete(targetWorkspaceId);
+                        this.#notices.delete(targetWorkspaceId);
                     } else {
-                        this.#snapshots.set(workspaceId, before);
-                        this.#trees.set(workspaceId, before.trees);
-                        this.#projections.set(workspaceId, before.projections);
-                        this.#notices.set(workspaceId, before.notices);
+                        this.#snapshots.set(targetWorkspaceId, before);
+                        this.#trees.set(targetWorkspaceId, before.trees);
+                        this.#projections.set(targetWorkspaceId, before.projections);
+                        this.#notices.set(targetWorkspaceId, before.notices);
                     }
                 };
             },

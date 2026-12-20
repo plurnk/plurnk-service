@@ -10,7 +10,7 @@ import {
     type LoopLifecycle,
     type ProposalProjection,
 } from "@plurnk/plurnk-contracts";
-import type { Db } from "../core/Db.ts";
+import type { Db } from "../sql/Db.ts";
 import { sessionLifecycle } from "./envelope.ts";
 
 export interface OverviewPlace {

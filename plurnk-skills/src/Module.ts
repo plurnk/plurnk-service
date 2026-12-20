@@ -1,6 +1,6 @@
 import { errnoCode } from "@plurnk/plurnk-contracts";
 import { SkillResourceError } from "@plurnk/plurnk-agent-skills";
-import { ConfigurationError, Knob } from "@plurnk/plurnk-meta";
+import { Knob, collectConfigurationFailures } from "@plurnk/plurnk-meta";
 import type { ContainedConfiguration, DaemonModule, FunctionalitySeam } from "@plurnk/plurnk-modules";
 import { Results, type ResourceTreeRegistrationSeam, type ResourceTreeSource } from "@plurnk/plurnk-schemes";
 import SkillsFunctionality, {
@@ -29,21 +29,12 @@ export default class Module implements DaemonModule<SetupSeam> {
     private constructor(options: ModuleOptions) {
         this.#env = options.env;
         const env = options.env ?? process.env;
-        const contained: ContainedConfiguration[] = [];
-        for (const check of [
+        this.contained = collectConfigurationFailures([
             () => Knob.integer("PLURNK_SKILLS_FETCH_TIMEOUT_MS", 1, env),
             () => workspaceSources(env),
             () => publicOnly(env),
             () => serviceSkills(env),
-        ]) {
-            try {
-                check();
-            } catch (cause) {
-                if (!(cause instanceof ConfigurationError)) throw cause;
-                contained.push({ key: cause.key, message: cause.message });
-            }
-        }
-        this.contained = contained;
+        ]);
     }
 
     async setup(seam: SetupSeam): Promise<void> {

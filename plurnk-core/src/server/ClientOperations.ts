@@ -4,22 +4,22 @@
 import { isRecord, Validator, type ClientEntryWriteResult, type PassiveStreamResult, type PlurnkStatement, type RewindReport } from "@plurnk/plurnk-contracts";
 import type { Mimetypes } from "@plurnk/plurnk-mimetypes/runtime";
 import { parsePath } from "@plurnk/plurnk-parser";
-import ChannelWrite, { type StreamEventNotify } from "../core/ChannelWrite.ts";
-import type { Db } from "../core/Db.ts";
-import type Engine from "../core/Engine.ts";
-import ErrorDetail from "../core/ErrorDetail.ts";
-import PassiveStreams from "../core/PassiveStreams.ts";
-import { renderAddress } from "../core/plurnk-uri.ts";
-import RuntimeSession from "../core/RuntimeSession.ts";
-import type SchemeRegistry from "../core/SchemeRegistry.ts";
-import Turn from "../core/Turn.ts";
-import type WorkspaceGate from "../core/WorkspaceGate.ts";
-import Results, { OperationFailureError, type SchemeResult } from "../core/results.ts";
+import ChannelWrite, { type StreamEventNotify } from "../schemes/ChannelWrite.ts";
+import type { Db } from "../sql/Db.ts";
+import type Engine from "../loop/Engine.ts";
+import ErrorDetail from "../sql/ErrorDetail.ts";
+import PassiveStreams from "../schemes/PassiveStreams.ts";
+import { renderAddress } from "../sql/plurnk-uri.ts";
+import RuntimeSession from "../session/RuntimeSession.ts";
+import type SchemeRegistry from "../schemes/SchemeRegistry.ts";
+import Turn from "../session/Turn.ts";
+import type WorkspaceGate from "../session/WorkspaceGate.ts";
+import Results, { OperationFailureError, type SchemeResult } from "../sql/results.ts";
 import ClientInput from "./client-input.ts";
 import { daemonFailure } from "./daemon-results.ts";
 import Envelope from "./envelope.ts";
 import Rewind from "./Rewind.ts";
-import type StorageAccounting from "./StorageAccounting.ts";
+import type StorageAccounting from "../schemes/StorageAccounting.ts";
 import type WorkspaceResidency from "./WorkspaceResidency.ts";
 
 // {§connection-lifecycle} A client operation cancelled mid-way settles its loop with what happened.

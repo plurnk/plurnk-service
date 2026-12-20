@@ -5,7 +5,12 @@ export {
     InvalidOperationResultError,
     InvalidProblemDetailsError,
 } from "./Validator.ts";
-export { default as Problems } from "./Problems.ts";
+export {
+    default as Problems,
+    formatProblemSummary,
+    type ProblemOptions,
+    type ProblemProjectionContext,
+} from "./Problems.ts";
 export { errnoCode, isRecord, isSafeInteger } from "./guards.ts";
 export {
     extractMessageId,
@@ -30,18 +35,16 @@ export {
     type LoopLifecycle,
 } from "./LoopLifecycle.ts";
 export { excerptOf } from "./Excerpt.ts";
-export type { ProblemOptions, ProblemProjectionContext } from "./Problems.ts";
 export type {
     OutputSchemaDefinitionValidation,
     SchemaValidationIssue,
     ValidationResult,
 } from "./Validator.ts";
-export { default as PlurnkParseError } from "./PlurnkParseError.ts";
+export { default as PlurnkParseError, type ErrorSource, type Severity } from "./PlurnkParseError.ts";
 export { default as PathSyntax } from "./PathSyntax.ts";
 export { default as TurnDisposition } from "./TurnDisposition.ts";
-export { renderJsonResult } from "./JsonResult.ts";
+export { renderJsonResult, type JsonReplacer } from "./JsonResult.ts";
 export { formatJsonDocument } from "./JsonDocument.ts";
-export type { JsonReplacer } from "./JsonResult.ts";
 export {
     admitBearerRequest,
     admitBrowserOrigin,
@@ -51,18 +54,16 @@ export {
     parseScopedRoute,
     requestOrigin,
     resolvePublicOrigin,
-} from "./HttpOrigin.ts";
-export type {
-    BearerAdmission,
-    BearerAdmissionOptions,
-    BrowserOriginAdmission,
-    BrowserOriginOptions,
-    CorsHeaderOptions,
-    InsufficientScopeOptions,
-    InsufficientScopeRefusal,
-    RequestHeaders,
-    ScopedRouteOptions,
-    ScopedRouteParseResult,
+    type BearerAdmission,
+    type BearerAdmissionOptions,
+    type BrowserOriginAdmission,
+    type BrowserOriginOptions,
+    type CorsHeaderOptions,
+    type InsufficientScopeOptions,
+    type InsufficientScopeRefusal,
+    type RequestHeaders,
+    type ScopedRouteOptions,
+    type ScopedRouteParseResult,
 } from "./HttpOrigin.ts";
 export {
     HOST_EXEC_RUNTIMES,
@@ -117,6 +118,7 @@ export {
     isDefaultExteriorActor,
     normalizeExteriorActorProfiles,
     parseExteriorActor,
+    projectExteriorActorProfile,
     sanitizeActorDisplayName,
     sanitizeActorHandle,
     type ExteriorActor,
@@ -128,6 +130,7 @@ export {
 export {
     LOG_ENTRY_KINDS,
     addressOf,
+    emptyLogAddressColumns,
     isLogEntryKind,
     toolKindOf,
     type LogAddressColumns,
@@ -192,100 +195,29 @@ export {
     type WorkspacePreparationNotification,
     type WorkspaceRenamedNotification,
 } from "./ApplicationNotifications.ts";
-export {
-    createWatchState,
-    hydrateWatchState,
-    projectWatchOverview,
-    reduceWatchNotification,
-    watchSessionKey,
-    type WatchInteraction,
-    type WatchProposal,
-    type WatchReduceOutcome,
-    type WatchSession,
-    type WatchState,
-    type WatchWorkspace,
-} from "./WatchStore.ts";
 // {§whitespace-contract} The application port is Node-bound and is its own entry, `@plurnk/plurnk-contracts/port`.
 export {
     MCP_WORKSPACE_TRANSPORTS,
     PROJECT_ROOT_CONFINEMENTS,
     SKILL_WORKSPACE_SOURCES,
-    expandLearnCommand,
-    formatFamilyResult,
-    formatFamilyRows,
-    formatServiceUpdateReport,
-    parseFamilyCommand,
 } from "./Application.ts";
-export {
-    SCHEDULE_ADD_FLAGS,
-    SCHEDULE_USAGE,
-    extractScheduleProblem,
-    formatScheduleInspect,
-    formatScheduleStepReceipts,
-    tokenizeSlashArgs,
-    type ScheduleRunResult,
-    type ScheduleStatus,
-    type ScheduledStepReceipt,
-    type ScheduledToolCall,
-} from "./ScheduleCommand.ts";
-export {
-    FAMILY_SUBCOMMANDS_BY_FAMILY,
-    INTERACTIVE_COMMANDS,
-    buildPromptBlocks,
-    classifyComposerInput,
-    completeInteractiveCommand,
-    longestCommonPrefix,
-} from "./InteractiveCommands.ts";
-export {
-    BrowserOAuthClient,
-    OIDC_BROADCAST_CHANNEL,
-    OIDC_GRANT_STORAGE_KEY,
-    OIDC_PKCE_STORAGE_KEY,
-    OIDC_REFRESH_LOCK_PREFIX,
-    SingleFlightRefresh,
-    buildAuthorizationServerMetadataUrls,
-    discoverAuthorizationServerMetadata,
-    discoverProtectedResourceMetadata,
-    generatePkcePair,
-    isAllowedOAuthUrl,
-    normalizeOAuthReturnTo,
-    parseJwtExpiresAt,
-    parseWwwAuthenticateResourceMetadata,
-    resolveTokenExpiresAt,
-    selectOAuthBearerToken,
-    withOAuthAccessTokenQuery,
-    type AuthorizationServerMetadata,
-    type BrowserOAuthClientOptions,
-    type OAuthCallbackCompletionResult,
-    type OAuthLockCoordinator,
-    type OAuthPkceTransaction,
-    type OAuthStorageLike,
-    type OAuthStoredGrant,
-    type OAuthUnauthorizedRecoveryResult,
-    type PkcePair,
-    type ProtectedResourceMetadata,
-} from "./OAuthClient.ts";
-export {
-    flattenConfigSelectOptions,
-    formatProblemSummary,
-    parseSessionConfigOptions,
-    projectSessionStatus,
-    rankModelChoices,
-    summarizeOperation,
-    type FlatConfigSelectOption,
-    type ModelChoiceCandidate,
-    type OperationSummary,
-    type ParsedConfigOption,
-    type ParsedSessionConfigOptions,
-    type ProjectedSessionStatus,
-    type SessionPhase,
-    type SessionStatusInput,
-} from "./SessionProjection.ts";
-export type * from "./InteractiveCommands.ts";
 export type * from "./Application.ts";
 export type * from "./Functionality.ts";
-
-export { PLURNK_OPS, PROPOSAL_POLICIES, RUNTIME_TAG, INTERNAL_ROW_OPS, isExecution, isExecutionOp, isPlurnkOp, writtenOp, EFFORTS, SESSION_NAME, SKILL_NAME, UNKNOWN_POSITION, MAX_TIMER_MS } from "./types.ts";
+export {
+    EFFORTS,
+    INTERNAL_ROW_OPS,
+    MAX_TIMER_MS,
+    PLURNK_OPS,
+    PROPOSAL_POLICIES,
+    RUNTIME_TAG,
+    SESSION_NAME,
+    SKILL_NAME,
+    UNKNOWN_POSITION,
+    isExecution,
+    isExecutionOp,
+    isPlurnkOp,
+    writtenOp,
+} from "./types.ts";
 export {
     WorkspaceNameError,
     assertWorkspaceName,
@@ -294,45 +226,7 @@ export {
     type WorkspaceNameFailureReason,
     type WorkspaceNameValidation,
 } from "./WorkspaceName.ts";
-export {
-    extractMultiChoices,
-    extractPrimaryType,
-    extractSingleChoices,
-    extractTitledConstChoices,
-    parseElicitationSchema,
-    resolveLocalSchemaRef,
-    type ElicitationFieldKind,
-    type ParsedElicitationField,
-    type ParsedElicitationSchema,
-    type SchemaChoiceOption,
-} from "./ElicitationSchema.ts";
-export {
-    isClientConfigAllowlistWritable,
-    isValidClientConfigSelector,
-    matchesClientConfigAllowlist,
-    parseClientConfigAllowlist,
-} from "./ClientConfigAllowlist.ts";
-export {
-    NotificationsClient,
-    buildNotificationsUrl,
-    parseSseByteStream,
-    type NotificationsClientOptions,
-    type NotificationsConnectionState,
-    type NotificationsUrlOptions,
-    type SseFrame,
-} from "./NotificationsClient.ts";
 export { MCP_WIRE_TOOL, type McpWireToolDefinition } from "./McpWireTool.ts";
-export {
-    formatBytes,
-    formatStorageBreakdownLine,
-    formatStorageReclaimReport,
-    formatStorageStatusReport,
-    formatStorageUsageLine,
-    isStorageQuotaState,
-    parseStorageSummary,
-    type FormatStorageStatusOptions,
-    type StorageSummary,
-} from "./StorageFormat.ts";
 export { buildMcpResourceUri, resourcePath } from "./McpResourceUri.ts";
 export {
     classifyMimetype,
@@ -344,4 +238,3 @@ export {
     type MimeClassification,
 } from "./MimetypeTaxonomy.ts";
 export type * from "./types.ts";
-export type { ErrorSource, Severity } from "./PlurnkParseError.ts";

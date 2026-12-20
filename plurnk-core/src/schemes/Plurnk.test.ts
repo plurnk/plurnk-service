@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import test, { describe } from "node:test";
 import { parsePath } from "@plurnk/plurnk-parser";
-import { coreRepresentationProvider } from "../core/CoreSchemeServices.ts";
-import type { Db } from "../core/Db.ts";
-import type { PlurnkSchemeContext } from "../core/scheme-types.ts";
-import { plurnkRuntimeDecl } from "../server/FunctionalityManager.ts";
+import { coreRepresentationProvider } from "./CoreSchemeServices.ts";
+import type { Db } from "../sql/Db.ts";
+import type { PlurnkSchemeContext } from "./scheme-types.ts";
+import { plurnkRuntimeDecl } from "../teaching/FunctionalityManager.ts";
 import EnvScheme from "./Env.ts";
 import Plurnk from "./Plurnk.ts";
-import QuestionTool from "./QuestionTool.ts";
+import QuestionTool from "../teaching/QuestionTool.ts";
 import ResourceTreeScheme from "./ResourceTreeScheme.ts";
 import Session from "./Session.ts";
 import Workspace from "./Workspace.ts";

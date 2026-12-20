@@ -1,7 +1,7 @@
+import { discoverAuthorizationServerMetadata } from "@plurnk/plurnk-client-kit";
 import {
     Problems,
     buildCorsHeaders,
-    discoverAuthorizationServerMetadata,
     resolvePublicOrigin,
     type ProblemDetails,
     type RequestHeaders,

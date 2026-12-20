@@ -1,10 +1,10 @@
 import test, { describe, before as beforeAll, after as afterAll } from "node:test";
 import assert from "node:assert/strict";
-import Engine from "../../src/core/Engine.ts";
-import SchemeRegistry from "../../src/core/SchemeRegistry.ts";
+import Engine from "../../src/loop/Engine.ts";
+import SchemeRegistry from "../../src/schemes/SchemeRegistry.ts";
 import type Exec from "../../src/schemes/Exec.ts";
-import ExecutorRegistry, { type RegistryEntry } from "../../src/core/ExecutorRegistry.ts";
-import HostPaths from "../../src/core/HostPaths.ts";
+import ExecutorRegistry, { type RegistryEntry } from "../../src/schemes/ExecutorRegistry.ts";
+import HostPaths from "../../src/config/HostPaths.ts";
 import Daemon from "../../src/server/Daemon.ts";
 import { serverProposals } from "./_approval.ts";
 import { type ExecStatement, type RuntimeTag, type KillStatement } from "@plurnk/plurnk-contracts";

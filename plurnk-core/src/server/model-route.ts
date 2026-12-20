@@ -6,7 +6,7 @@
 import type { ModelRoute, Effort } from "@plurnk/plurnk-contracts";
 import type { ProviderSpec } from "@plurnk/plurnk-providers";
 import { resolveModel } from "@plurnk/plurnk-models";
-import type { Db } from "../core/Db.ts";
+import type { Db } from "../sql/Db.ts";
 
 export const routeForSpec = async (db: Db, spec: ProviderSpec | null): Promise<number | null> => {
     if (spec === null) return null;

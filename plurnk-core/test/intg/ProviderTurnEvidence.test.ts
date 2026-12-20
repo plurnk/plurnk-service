@@ -1,10 +1,10 @@
 import test, { describe } from "node:test";
 import assert from "node:assert/strict";
-import Engine from "../../src/core/Engine.ts";
-import SchemeRegistry from "../../src/core/SchemeRegistry.ts";
-import ExecutorRegistry from "../../src/core/ExecutorRegistry.ts";
-import Turn from "../../src/core/Turn.ts";
-import ModelCall from "../../src/core/ModelCall.ts";
+import Engine from "../../src/loop/Engine.ts";
+import SchemeRegistry from "../../src/schemes/SchemeRegistry.ts";
+import ExecutorRegistry from "../../src/schemes/ExecutorRegistry.ts";
+import Turn from "../../src/session/Turn.ts";
+import ModelCall from "../../src/loop/ModelCall.ts";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -20,11 +20,11 @@ import { viableWindow, testDeferredProviderCapacity } from "./_provider.ts";
 import { completeStmt } from "./_dsl.ts";
 import { Mimetypes, emptyRegistry } from "@plurnk/plurnk-mimetypes";
 import { type ExtensionAttributionContext } from "@plurnk/plurnk-meta";
-import { type Db } from "../../src/core/Db.ts";
+import { type Db } from "../../src/sql/Db.ts";
 import { connect, rpcCall, withDaemon, rpcProblem } from "./_rpc.ts";
 import { makeMockResponse, makeRawMockResponse, mcpMockTurn } from "./_mock.ts";
 import { DEFAULT_MIMETYPES } from "./_scheme.ts";
-import { providerRequestSettlementParams } from "../../src/core/provider-accounting.ts";
+import { providerRequestSettlementParams } from "../../src/loop/provider-accounting.ts";
 
 describe("attribution", () => {
 // {§emission-admission}

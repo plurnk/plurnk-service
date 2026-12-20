@@ -1,4 +1,4 @@
-import StoredPacket from "../core/StoredPacket.ts";
+import StoredPacket from "../packet/StoredPacket.ts";
 // The root module exports the sync class, and the generated typings name every statement on it ({§db-durability}).
 import { SqlRiteSync } from "@possumtech/sqlrite";
 import type {
@@ -8,13 +8,13 @@ import type {
     SessionRollupRow, OpMixRow, ExecutionEnvironmentRow, SearchStateRow, DerivationStateRow,
     DispositionCountRow, DispositionRow, StorageRow, StorageTableRow,
 } from "@plurnk/plurnk-digest";
-import PacketWire from "../core/packet-wire.ts";
-import BudgetReadout from "../core/BudgetReadout.ts";
-import FabricatedLog from "../core/FabricatedLog.ts";
-import { contentWeight } from "../core/content-weight.ts";
-import { renderTarget } from "../core/plurnk-uri.ts";
+import PacketWire from "../packet/packet-wire.ts";
+import BudgetReadout from "../packet/BudgetReadout.ts";
+import FabricatedLog from "../packet/FabricatedLog.ts";
+import { contentWeight } from "../sql/content-weight.ts";
+import { renderTarget } from "../sql/plurnk-uri.ts";
 import { Validator, type ParsedPath } from "@plurnk/plurnk-contracts";
-import { providerRequestFromStorageRow, type ProviderRequestStorageRow } from "../core/provider-accounting.ts";
+import { providerRequestFromStorageRow, type ProviderRequestStorageRow } from "../loop/provider-accounting.ts";
 
 const describeNonError = (value: unknown): string => {
     if (typeof value === "string") return value;

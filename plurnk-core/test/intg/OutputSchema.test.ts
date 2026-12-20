@@ -12,10 +12,10 @@ import {
 } from "@plurnk/plurnk-providers";
 import { Mimetypes } from "@plurnk/plurnk-mimetypes/runtime";
 import { isRecord, type JsonSchema } from "@plurnk/plurnk-contracts";
-import Engine from "../../src/core/Engine.ts";
-import LogEntryProjection from "../../src/core/LogEntryProjection.ts";
-import ProviderInstantiate from "../../src/core/ProviderInstantiate.ts";
-import SchemeRegistry from "../../src/core/SchemeRegistry.ts";
+import Engine from "../../src/loop/Engine.ts";
+import LogEntryProjection from "../../src/content/LogEntryProjection.ts";
+import ProviderInstantiate from "../../src/loop/ProviderInstantiate.ts";
+import SchemeRegistry from "../../src/schemes/SchemeRegistry.ts";
 import { insertLoop, insertSession, insertWorkspace, openMigrated } from "./_db.ts";
 import { mcpMockTurn, userText } from "./_mock.ts";
 import { logEntries, packetSection } from "./_packet.ts";

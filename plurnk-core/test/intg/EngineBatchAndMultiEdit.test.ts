@@ -1,10 +1,10 @@
 import test, { describe, beforeEach, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import Engine from "../../src/core/Engine.ts";
-import SchemeRegistry from "../../src/core/SchemeRegistry.ts";
-import SessionName from "../../src/core/SessionName.ts";
+import Engine from "../../src/loop/Engine.ts";
+import SchemeRegistry from "../../src/schemes/SchemeRegistry.ts";
+import SessionName from "../../src/session/SessionName.ts";
 import EntryManifest from "../../src/schemes/_entry-manifest.ts";
-import ChannelWrite from "../../src/core/ChannelWrite.ts";
+import ChannelWrite from "../../src/schemes/ChannelWrite.ts";
 import { serverProposals } from "./_approval.ts";
 import { Mock } from "@plurnk/plurnk-providers";
 import { openMigrated, seedEnvelope, insertWorkspace, insertSession, insertLoop, seedEntryWithChannel, rootWorkspace } from "./_db.ts";
@@ -19,7 +19,7 @@ import { promisify } from "node:util";
 import { mkdtemp, writeFile, rm, readFile, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
-import { hermeticGitEnv } from "../../src/core/git-env.ts";
+import { hermeticGitEnv } from "../../src/config/git-env.ts";
 
 
 describe("Engine.contextual-anchors", () => {

@@ -1,10 +1,10 @@
 import test, { describe } from "node:test";
 import assert from "node:assert/strict";
-import SearchIndex from "../../src/schemes/_search-index.ts";
-import Engine from "../../src/core/Engine.ts";
-import SchemeRegistry from "../../src/core/SchemeRegistry.ts";
-import PacketWire from "../../src/core/packet-wire.ts";
-import Results from "../../src/core/results.ts";
+import SearchIndex from "../../src/content/_search-index.ts";
+import Engine from "../../src/loop/Engine.ts";
+import SchemeRegistry from "../../src/schemes/SchemeRegistry.ts";
+import PacketWire from "../../src/packet/packet-wire.ts";
+import Results from "../../src/sql/results.ts";
 import EntryCrud from "../../src/schemes/_entry-crud.ts";
 import Workspace from "../../src/schemes/Workspace.ts";
 import { openMigrated, insertWorkspace, insertSession, seedEntryWithChannel, insertLoop, insertTurn } from "./_db.ts";
@@ -23,7 +23,7 @@ import { Mock } from "@plurnk/plurnk-providers";
 import { type ResolvedEditStatement } from "@plurnk/plurnk-schemes";
 import { completeStmt } from "./_dsl.ts";
 import { packetSection } from "./_packet.ts";
-import { type Db } from "../../src/core/Db.ts";
+import { type Db } from "../../src/sql/Db.ts";
 
 describe("derive-dedup-parallel", () => {
 // {§derivation-dedup-parallel}: each identity derives once under bounded

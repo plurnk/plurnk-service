@@ -1,8 +1,8 @@
 import test, { describe } from "node:test";
 import assert from "node:assert/strict";
-import { type LoopUsage } from "../../src/core/Engine.ts";
-import LoopLifecycle from "../../src/core/LoopLifecycle.ts";
-import LogEntryProjection from "../../src/core/LogEntryProjection.ts";
+import { type LoopUsage } from "../../src/loop/Engine.ts";
+import LoopLifecycle from "../../src/session/LoopLifecycle.ts";
+import LogEntryProjection from "../../src/content/LogEntryProjection.ts";
 import { Mock, chatMessageText } from "@plurnk/plurnk-providers";
 import { Validator } from "@plurnk/plurnk-contracts";
 import { seedEntryWithChannel } from "./_db.ts";

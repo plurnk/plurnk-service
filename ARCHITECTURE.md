@@ -79,6 +79,7 @@ flowchart LR
 | Contract area | Owner | Normative source |
 | --- | --- | --- |
 | Session operating card, universal `mcp` wire tool, shared types/wire | `@plurnk/plurnk-contracts` | [`plurnk.md`](./plurnk-contracts/plurnk.md), [`SPEC.md`](./plurnk-contracts/SPEC.md) |
+| Interactive slash/schedule/family commands, browser OAuth PKCE, SSE watch/notifications, session UI projection | `@plurnk/plurnk-client-kit` | [`plurnk-client-kit/SPEC.md`](./plurnk-client-kit/SPEC.md) |
 | `mcp` tool-call lowering, RENO (`{§reno}`), statement parser, and AST serializer (`{§parse-recovery}`, `{§expression-boundaries}`) | `@plurnk/plurnk-parser` | [`plurnk-parser/SPEC.md`](./plurnk-parser/SPEC.md) |
 | Package discovery, knobs, teaching bytes, outbound fetch | `@plurnk/plurnk-meta` | [`plurnk-meta/SPEC.md`](./plurnk-meta/SPEC.md) |
 | Agent Skills documents and resource trees | `@plurnk/plurnk-agent-skills` | [`plurnk-agent-skills/SPEC.md`](./plurnk-agent-skills/SPEC.md) |
@@ -101,6 +102,25 @@ Framework packages define extension contracts; first-party `@plurnk/*` extension
 composes them without absorbing domain logic. Frameworks never depend on extensions of their kind; the
 service manifest owns the default bundled set ({§bundled-set}). Protocol compatibility and version
 negotiation belong to the client-interface module publishing each protocol.
+
+### `plurnk-core/src/` organ hierarchy
+
+Runtime imports inside `plurnk-core/src/` flow strictly downward across VM organs (`observe` → `sql` → `config` → `content` → `launch` → `teaching` → `session` → `schemes` → `packet` → `loop` → `evidence` → `server` → `service.ts`):
+
+| Organ directory | Exclusive responsibility |
+| --- | --- |
+| [`plurnk-core/src/observe`](./plurnk-core/src/observe) | OpenTelemetry API spans, metrics, and GenAI semantic conventions |
+| [`plurnk-core/src/sql`](./plurnk-core/src/sql) | SQLite connection types, UDF modules (`content_weight`, `glob_match`, `sha256`), hashing, URI/file addressing, and operation Results |
+| [`plurnk-core/src/config`](./plurnk-core/src/config) | Cascading environment, `HostPaths`, `ConfigPolicy`, workspace settings, and project-root policy |
+| [`plurnk-core/src/content`](./plurnk-core/src/content) | Line anchors, byte/line selection, pattern edits, FTS/graph search index, and log-body projection |
+| [`plurnk-core/src/launch`](./plurnk-core/src/launch) | Public `./launch` shared-daemon readiness helper |
+| [`plurnk-core/src/teaching`](./plurnk-core/src/teaching) | Model-facing tool specifications (`CoreOperationTools`, `QuestionTool`, `StorageTool`), `ToolResources`, `PlurnkSkill`, and `FunctionalityManager` |
+| [`plurnk-core/src/session`](./plurnk-core/src/session) | Session graph, `fork`, capability scopes, client interactions, proposal policies, and turn/loop records |
+| [`plurnk-core/src/schemes`](./plurnk-core/src/schemes) | Internal URI schemes (`file`, `workspace`, `session`, `log`, `exec`, `storage`, `env`, `plurnk`), capability facets, `SchemeRegistry`, and `ExecutorRegistry` |
+| [`plurnk-core/src/packet`](./plurnk-core/src/packet) | `PacketBuilder`, log writing, context-fit/pressure/storage gauges, `TurnOps`, and `StoredPacket` |
+| [`plurnk-core/src/loop`](./plurnk-core/src/loop) | `Engine`, `LoopDriver`, `TurnRunner`, `Dispatcher`, `ProposalLifecycle`, `StrikeRail`, and provider call orchestration |
+| [`plurnk-core/src/evidence`](./plurnk-core/src/evidence) | Public `./evidence` consistent forensic reader consumed by `@plurnk/plurnk-digest` |
+| [`plurnk-core/src/server`](./plurnk-core/src/server) | `Daemon`, `HttpListener`, `Functionality` coordinator, `ModuleHost`, endpoints, and service CLI subcommands |
 
 ### Project perimeter
 

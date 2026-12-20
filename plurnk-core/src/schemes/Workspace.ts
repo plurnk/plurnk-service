@@ -1,4 +1,4 @@
-import type { SchemeManifest } from "../core/scheme-types.ts";
+import type { SchemeManifest } from "./scheme-types.ts";
 import EntryOps from "./_entry-ops.ts";
 import type { EditResult } from "./_entry-ops.ts";
 import EntryFind from "./_entry-find.ts";
@@ -11,10 +11,10 @@ import type {
     EntryAddress,
     ResolvedEditStatement,
 } from "@plurnk/plurnk-schemes";
-import { CoreSchemeAdapterBase } from "../core/CoreSchemeServices.ts";
-import type { CoreSchemeCallContext } from "../core/CoreSchemeServices.ts";
-import Results, { type SchemeResultBase } from "../core/results.ts";
-import SchemeCtxImpl from "../core/caps/SchemeCtxImpl.ts";
+import { CoreSchemeAdapterBase } from "./CoreSchemeServices.ts";
+import type { CoreSchemeCallContext } from "./CoreSchemeServices.ts";
+import Results, { type SchemeResultBase } from "../sql/results.ts";
+import SchemeCtxImpl from "./caps/SchemeCtxImpl.ts";
 
 // {§session-scheme} Shared workspace commons and generated reference entries live under workspace:///.
 export default class Workspace extends CoreSchemeAdapterBase {

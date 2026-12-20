@@ -1,10 +1,10 @@
 import test, { describe } from "node:test";
 import Workspace from "../../src/schemes/Workspace.ts";
 import assert from "node:assert/strict";
-import Engine from "../../src/core/Engine.ts";
+import Engine from "../../src/loop/Engine.ts";
 import Log from "../../src/schemes/Log.ts";
-import SchemeRegistry from "../../src/core/SchemeRegistry.ts";
-import SearchIndex from "../../src/schemes/_search-index.ts";
+import SchemeRegistry from "../../src/schemes/SchemeRegistry.ts";
+import SearchIndex from "../../src/content/_search-index.ts";
 import { type FindStatement, type ReadStatement, type EditStatement } from "@plurnk/plurnk-contracts";
 import { type ResolvedEditStatement } from "@plurnk/plurnk-schemes";
 import { executionAddress, testExecutors } from "./_execs.ts";

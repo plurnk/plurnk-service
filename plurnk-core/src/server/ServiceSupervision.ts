@@ -5,7 +5,7 @@ import { existsSync, statSync } from "node:fs";
 import { isIPv6 } from "node:net";
 import { parseEnv } from "node:util";
 import { ConfigurationError } from "@plurnk/plurnk-meta";
-import OperatorConfig from "../core/OperatorConfig.ts";
+import OperatorConfig from "../config/OperatorConfig.ts";
 import type { DaemonStatus } from "./DaemonLock.ts";
 
 export interface SystemdUnitProbeResult {

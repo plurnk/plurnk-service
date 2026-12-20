@@ -1,5 +1,5 @@
 import { parseEnv } from "node:util";
-import { BaseHandler, projectJsonToXml, TextCoordinates, type TextRegion, type HandlerContent, type MimeSymbol, type QueryDialect, type QueryMatch } from "@plurnk/plurnk-mimetypes/runtime";
+import { BaseHandler, TextCoordinates, type TextRegion, type HandlerContent, type JsonQueryTarget, type MimeSymbol } from "@plurnk/plurnk-mimetypes/runtime";
 
 // {§dotenv-values}: Node owns value semantics; only source coordinates are projected here.
 export default class Dotenv extends BaseHandler {
@@ -16,33 +16,15 @@ export default class Dotenv extends BaseHandler {
         return { ...parseEnv(toText(content)) };
     }
 
-    override async query(
-        content: HandlerContent,
-        dialect: QueryDialect,
-        pattern: string,
-        flags?: string,
-    ): Promise<QueryMatch[]> {
-        if (dialect === "jsonpath") {
-            const text = toText(content);
-            const byPointer = sourceSpans(text);
-            const regionFor = (pointer: string) => {
+    protected override jsonQueryTarget(content: HandlerContent): JsonQueryTarget {
+        const byPointer = sourceSpans(toText(content));
+        return {
+            value: this.deepJson(content),
+            regions: (pointer) => {
                 const region = byPointer.get(pointer);
                 return region === undefined ? undefined : [region];
-            };
-            const { queryJsonpathObject } = await import("@plurnk/plurnk-mimetypes");
-            return queryJsonpathObject(this.deepJson(content), pattern, regionFor);
-        }
-        return super.query(content, dialect, pattern, flags);
-    }
-
-    override deepXml(content: HandlerContent): Promise<string> {
-        const byPointer = sourceSpans(toText(content));
-        return Promise.resolve(projectJsonToXml(this.deepJson(content), "root", (pointer) => {
-            const region = byPointer.get(pointer);
-            return region === undefined ? undefined : {
-                line: region.startLine, column: region.startColumn, endLine: region.endLine, endColumn: region.endColumn,
-            };
-        }, "value"));
+            },
+        };
     }
 }
 

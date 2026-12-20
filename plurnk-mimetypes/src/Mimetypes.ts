@@ -19,6 +19,7 @@ import { mimetypeSource, type Notice } from "./Notice.ts";
 import MimetypeExtensionError from "./MimetypeExtensionError.ts";
 import MimetypeDerivationError from "./MimetypeDerivationError.ts";
 import Meta, {
+    settleAllOrAggregate,
     type ExtensionAttribution,
     type ExtensionAttributionContext,
 } from "@plurnk/plurnk-meta";
@@ -564,15 +565,10 @@ export default class Mimetypes {
         const handlers = [...this.#handlerInstances.values()];
         this.#handlerInstances.clear();
         this.#grammarFingerprints.clear();
-        const results = await Promise.allSettled([
-            ...handlers.map(async (handler) => (await handler).dispose?.()),
-        ]);
-        const errors = results
-            .filter((result): result is PromiseRejectedResult => result.status === "rejected")
-            .flatMap((result) => result.reason instanceof AggregateError
-                ? [...result.reason.errors]
-                : [result.reason]);
-        if (errors.length > 0) throw new AggregateError(errors, "mimetype resource shutdown failed");
+        await settleAllOrAggregate(
+            handlers.map(async (handler) => (await handler).dispose?.()),
+            "mimetype resource shutdown failed",
+        );
     }
 
     // Raw standalone matchers and grammar-parsed matchers converge on one

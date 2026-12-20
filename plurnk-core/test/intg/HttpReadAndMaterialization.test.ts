@@ -1,10 +1,10 @@
 import test, { describe } from "node:test";
 import assert from "node:assert/strict";
-import Engine from "../../src/core/Engine.ts";
-import SchemeRegistry from "../../src/core/SchemeRegistry.ts";
+import Engine from "../../src/loop/Engine.ts";
+import SchemeRegistry from "../../src/schemes/SchemeRegistry.ts";
 import Http from "@plurnk/plurnk-schemes-http";
 import { type UrlPath, type ReadStatement, type SendStatement } from "@plurnk/plurnk-contracts";
-import { type Db } from "../../src/core/Db.ts";
+import { type Db } from "../../src/sql/Db.ts";
 import { openMigrated, insertWorkspace, insertSession, insertLoop, insertTurn } from "./_db.ts";
 import { makeSchemeCtx, readThroughScheme, makeHandlerCtx, settleOutbound } from "./_scheme.ts";
 import { Mimetypes } from "@plurnk/plurnk-mimetypes";

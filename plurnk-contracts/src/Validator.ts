@@ -505,6 +505,20 @@ export default class Validator {
         return issues;
     }
 
+    static formatLeafError(
+        errors: ReadonlyArray<{ readonly instanceLocation?: string; readonly error?: string }>,
+    ): string | null {
+        const leaf = errors.findLast((item) => item.error !== "False boolean schema.") ?? errors.at(-1);
+        if (leaf === undefined) return null;
+        const path = typeof leaf.instanceLocation === "string" && leaf.instanceLocation.length > 0
+            ? leaf.instanceLocation
+            : "#";
+        const reason = typeof leaf.error === "string" && leaf.error.length > 0
+            ? leaf.error.replace(/\.+$/u, "")
+            : "invalid parameter";
+        return `${path}: ${reason}.`;
+    }
+
     static validateParsedPath(value: unknown): ValidationResult {
         return Validator.validateJsonSchemaInstance(parsedPathSchema, value);
     }

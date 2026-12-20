@@ -15,6 +15,7 @@
     },
     "dependencies": {
         "@opentelemetry/api": "^1.10.0",
+        "@plurnk/plurnk-contracts": "^13.0.0",
         "undici": "^8.14.1"
     },
     "files": [

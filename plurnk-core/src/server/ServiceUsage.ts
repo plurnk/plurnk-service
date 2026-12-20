@@ -16,8 +16,8 @@ import {
 } from "@plurnk/plurnk-contracts";
 import { ConfigurationError, Knob } from "@plurnk/plurnk-meta";
 import { aggregateProviderAccounting, type ProviderRequestAccounting } from "@plurnk/plurnk-providers";
-import type { Db } from "../core/Db.ts";
-import { providerRequestFromStorageRow, type ProviderRequestStorageRow } from "../core/provider-accounting.ts";
+import type { Db } from "../sql/Db.ts";
+import { providerRequestFromStorageRow, type ProviderRequestStorageRow } from "../loop/provider-accounting.ts";
 import { daemonFailure } from "./daemon-results.ts";
 
 const USAGE_WINDOW_MAX_DAYS = 366;

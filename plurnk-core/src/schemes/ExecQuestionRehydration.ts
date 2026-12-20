@@ -1,13 +1,13 @@
 // {§question-tool} {§session-causal-admission} {§exec-stream}
 // Surviving `plurnk.question` stream rehydration and stream close summary formatting.
 import type { Effect } from "@plurnk/plurnk-execs";
-import ChannelWrite, { type StreamCoordinate, type StreamEventNotify, type WakeSessionNotify } from "../core/ChannelWrite.ts";
-import type { RehydratableQuestionRow } from "../core/ClientInteractions.ts";
-import GracefulGateSuspendError from "../core/GracefulGateSuspendError.ts";
-import LiveSubscription from "../core/LiveSubscription.ts";
-import type LiveSubscriptions from "../core/LiveSubscriptions.ts";
-import Results, { type SchemeResult } from "../core/results.ts";
-import type { PlurnkSchemeContext } from "../core/scheme-types.ts";
+import ChannelWrite, { type StreamCoordinate, type StreamEventNotify, type WakeSessionNotify } from "./ChannelWrite.ts";
+import type { RehydratableQuestionRow } from "../session/ClientInteractions.ts";
+import GracefulGateSuspendError from "../session/GracefulGateSuspendError.ts";
+import LiveSubscription from "./LiveSubscription.ts";
+import type LiveSubscriptions from "./LiveSubscriptions.ts";
+import Results, { type SchemeResult } from "../sql/results.ts";
+import type { PlurnkSchemeContext } from "./scheme-types.ts";
 import ExecAbort from "./exec-abort.ts";
 
 export interface ActiveExecAbortEntry {

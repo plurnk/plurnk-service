@@ -10,11 +10,11 @@ import { parsePath } from "@plurnk/plurnk-parser";
 import { GeneratedByteSource } from "@plurnk/plurnk-schemes";
 import { createHash } from "node:crypto";
 import Daemon from "../../src/server/Daemon.ts";
-import HostPaths from "../../src/core/HostPaths.ts";
+import HostPaths from "../../src/config/HostPaths.ts";
 import HostResourceCache, { type FingerprintableResourceTree } from "../../src/server/HostResourceCache.ts";
 import { insertWorkspace, openMigrated, seedEntryWithChannel } from "./_db.ts";
 import { copyStmt, findStmt, readStmt } from "./_dsl.ts";
-import SearchIndex from "../../src/schemes/_search-index.ts";
+import SearchIndex from "../../src/content/_search-index.ts";
 import { DEFAULT_MIMETYPES, makeSchemeCtx } from "./_scheme.ts";
 
 const TEST_OWNER = "acp://operator";

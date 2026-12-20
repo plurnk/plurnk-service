@@ -3,8 +3,8 @@ import test, { describe } from "node:test";
 import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import HostPaths from "./core/HostPaths.ts";
-import OperatorConfig from "./core/OperatorConfig.ts";
+import HostPaths from "./config/HostPaths.ts";
+import OperatorConfig from "./config/OperatorConfig.ts";
 import Paths from "./Paths.ts";
 import Service from "./service.ts";
 

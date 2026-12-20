@@ -8,6 +8,7 @@
             "@plurnk/plurnk-agent-skills",
             "@plurnk/plurnk-aliases",
             "@plurnk/plurnk-auth",
+            "@plurnk/plurnk-client-kit",
             "@plurnk/plurnk-contracts",
             "@plurnk/plurnk-digest",
             "@plurnk/plurnk-execs",
@@ -49,7 +50,10 @@
     "updateInternalDependencies": "minor",
     "ignore": [],
     "format": false,
-    "privatePackages": { "version": false, "tag": false },
+    "privatePackages": {
+        "version": false,
+        "tag": false
+    },
     "___experimentalUnsafeOptions_WILL_CHANGE_IN_PATCH": {
         "onlyUpdatePeerDependentsWhenOutOfRange": true,
         "updateInternalDependents": "out-of-range"

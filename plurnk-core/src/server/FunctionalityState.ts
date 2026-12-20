@@ -15,9 +15,9 @@ import {
 } from "@plurnk/plurnk-contracts";
 import type { RuntimeRegistration } from "@plurnk/plurnk-execs";
 import type { HostFunctionalityAdapter } from "./ModuleHost.ts";
-import type { FunctionalityVerb } from "./FunctionalityManager.ts";
+import type { FunctionalityVerb } from "../teaching/FunctionalityManager.ts";
 import type { FunctionalityInvocation } from "./Functionality.ts";
-import Results, { OperationFailureError } from "../core/results.ts";
+import Results, { OperationFailureError } from "../sql/results.ts";
 
 interface DefinitionRecord {
     readonly origin: FunctionalityOrigin;

@@ -5,9 +5,9 @@ import { PlurnkParser } from "@plurnk/plurnk-parser";
 import { applyPatch, parsePatch, reversePatch, type StructuredPatch } from "diff";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { Db } from "../core/Db.ts";
-import Fork, { ForkCursorInvalidError } from "../core/fork.ts";
-import { entryAddress } from "../core/plurnk-uri.ts";
+import type { Db } from "../sql/Db.ts";
+import Fork, { ForkCursorInvalidError } from "../session/fork.ts";
+import { entryAddress } from "../sql/plurnk-uri.ts";
 import { daemonFailure } from "./daemon-results.ts";
 
 type MutationRow = {

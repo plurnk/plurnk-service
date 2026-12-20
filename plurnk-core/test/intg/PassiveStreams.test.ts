@@ -8,7 +8,7 @@ import { PROTOCOL_VERSION, client as createAcpClient, methods as acpMethods } fr
 import { createWebSocketStream } from "@agentclientprotocol/sdk/experimental/ws-client";
 import { Problems, Validator, type OperationResult, type PassiveStreamResult, type ProblemDetails } from "@plurnk/plurnk-contracts";
 import { Mock } from "@plurnk/plurnk-providers";
-import HostPaths from "../../src/core/HostPaths.ts";
+import HostPaths from "../../src/config/HostPaths.ts";
 import Daemon from "../../src/server/Daemon.ts";
 import HttpListener from "../../src/server/HttpListener.ts";
 import { serverProposals } from "./_approval.ts";

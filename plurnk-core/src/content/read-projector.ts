@@ -6,8 +6,8 @@ import type {
     StoredEntryData,
 } from "@plurnk/plurnk-schemes";
 import { Slicer } from "@plurnk/plurnk-schemes";
-import type { SchemeManifest, PlurnkSchemeContext } from "../core/scheme-types.ts";
-import Results from "../core/results.ts";
+import type { SchemeManifest, PlurnkSchemeContext } from "../schemes/scheme-types.ts";
+import Results from "../sql/results.ts";
 import LineAnchors from "./line-anchors.ts";
 import BodyPreview from "./body-preview.ts";
 import ByteView, { type ByteSource } from "./byte-view.ts";

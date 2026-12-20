@@ -1,21 +1,21 @@
 import test, { describe } from "node:test";
 import assert from "node:assert/strict";
-import Engine from "../../src/core/Engine.ts";
-import PacketWire from "../../src/core/packet-wire.ts";
-import SchemeRegistry from "../../src/core/SchemeRegistry.ts";
-import NoticeChannel from "../../src/core/NoticeChannel.ts";
-import ProviderInstantiate from "../../src/core/ProviderInstantiate.ts";
-import RuntimeSession from "../../src/core/RuntimeSession.ts";
+import Engine from "../../src/loop/Engine.ts";
+import PacketWire from "../../src/packet/packet-wire.ts";
+import SchemeRegistry from "../../src/schemes/SchemeRegistry.ts";
+import NoticeChannel from "../../src/packet/NoticeChannel.ts";
+import ProviderInstantiate from "../../src/loop/ProviderInstantiate.ts";
+import RuntimeSession from "../../src/session/RuntimeSession.ts";
 import LoopDocs from "../../src/server/loopDocs.ts";
 import Daemon from "../../src/server/Daemon.ts";
-import Results, { OperationFailureError } from "../../src/core/results.ts";
-import GitMembership from "../../src/core/git-membership.ts";
+import Results, { OperationFailureError } from "../../src/sql/results.ts";
+import GitMembership from "../../src/schemes/git-membership.ts";
 import ResourceState from "./resource-state.ts";
 import { completeStmt, noteStmt, editStmt, readStmt, urlPath, findStmt } from "./_dsl.ts";
 import { type PlurnkStatement, isExecution } from "@plurnk/plurnk-contracts";
 import { PlurnkParser, parsePath } from "@plurnk/plurnk-parser";
-import { type StoredPacketSection } from "../../src/core/StoredPacket.ts";
-import { contentWeight } from "../../src/core/content-weight.ts";
+import { type StoredPacketSection } from "../../src/packet/StoredPacket.ts";
+import { contentWeight } from "../../src/sql/content-weight.ts";
 import { Mock, type MockResponse, ProviderError } from "@plurnk/plurnk-providers";
 import { openMigrated, insertWorkspace, insertSession, insertLoop, seedEntryWithChannel, rootWorkspace } from "./_db.ts";
 import { packetSection, logEntries } from "./_packet.ts";
@@ -31,8 +31,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { hermeticGitEnv } from "../../src/core/git-env.ts";
-import { type PlurnkSchemeContext } from "../../src/core/scheme-types.ts";
+import { hermeticGitEnv } from "../../src/config/git-env.ts";
+import { type PlurnkSchemeContext } from "../../src/schemes/scheme-types.ts";
 
 describe("contract-notices", () => {
 const UNACCOUNTED = `[${JSON.stringify({

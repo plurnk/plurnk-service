@@ -14,10 +14,10 @@ import {
 } from "@plurnk/plurnk-contracts";
 import { ConfigurationError } from "@plurnk/plurnk-meta";
 import { Mock } from "@plurnk/plurnk-providers";
-import type { Db } from "../../src/core/Db.ts";
-import { hermeticGitEnv } from "../../src/core/git-env.ts";
-import HostPaths from "../../src/core/HostPaths.ts";
-import LoopLifecycle from "../../src/core/LoopLifecycle.ts";
+import type { Db } from "../../src/sql/Db.ts";
+import { hermeticGitEnv } from "../../src/config/git-env.ts";
+import HostPaths from "../../src/config/HostPaths.ts";
+import LoopLifecycle from "../../src/session/LoopLifecycle.ts";
 import Daemon from "../../src/server/Daemon.ts";
 import WorkspaceFiles from "../../src/server/WorkspaceFiles.ts";
 import { serverProposals } from "./_approval.ts";

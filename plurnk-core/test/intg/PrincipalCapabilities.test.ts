@@ -13,7 +13,7 @@ import {
     type WorkspaceFileChangedNotification,
 } from "@plurnk/plurnk-contracts";
 import createMcpModules from "@plurnk/plurnk-mcp/module";
-import HostPaths from "../../src/core/HostPaths.ts";
+import HostPaths from "../../src/config/HostPaths.ts";
 import Daemon from "../../src/server/Daemon.ts";
 import HttpListener from "../../src/server/HttpListener.ts";
 import { insertSession, insertWorkspace, openMigrated, rootWorkspace } from "./_db.ts";

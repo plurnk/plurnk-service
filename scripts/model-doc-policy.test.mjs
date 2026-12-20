@@ -47,7 +47,7 @@ test("{§teaching-corpus} {§lint-gate} inspectModelDocPolicy detects orphaned d
     ];
     const toolProjectionSources = [
         {
-            name: "plurnk-core/src/schemes/CoreOperationTools.ts",
+            name: "plurnk-core/src/teaching/CoreOperationTools.ts",
             content: [
                 "// {§tools-resource-materialization} code comment is allowed",
                 'const workingForm = \'mcp({ server: "plurnk", tool: "read", aside: "...", arguments: { path: "example.ts" } })\';',

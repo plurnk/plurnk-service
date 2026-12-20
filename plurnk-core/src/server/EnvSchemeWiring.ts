@@ -2,16 +2,16 @@
 
 import { isSafeInteger, type ApplicationSessionIdentity, type ApplicationSessionProjection } from "@plurnk/plurnk-contracts";
 import type { Mimetypes } from "@plurnk/plurnk-mimetypes/runtime";
-import { contentWeight } from "../core/content-weight.ts";
-import type { Db } from "../core/Db.ts";
-import type HostPaths from "../core/HostPaths.ts";
-import { OperationFailureError } from "../core/results.ts";
-import type SchemeRegistry from "../core/SchemeRegistry.ts";
+import { contentWeight } from "../sql/content-weight.ts";
+import type { Db } from "../sql/Db.ts";
+import type HostPaths from "../config/HostPaths.ts";
+import { OperationFailureError } from "../sql/results.ts";
+import type SchemeRegistry from "../schemes/SchemeRegistry.ts";
 import Paths from "../Paths.ts";
 import EntryCrud from "../schemes/_entry-crud.ts";
 import EnvScheme from "../schemes/Env.ts";
 import Exec from "../schemes/Exec.ts";
-import EnvFunctionality from "./EnvFunctionality.ts";
+import EnvFunctionality from "../schemes/EnvFunctionality.ts";
 import type Functionality from "./Functionality.ts";
 import type WorkspaceResidency from "./WorkspaceResidency.ts";
 

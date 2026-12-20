@@ -1,19 +1,19 @@
 import { type FindStatement, type ParsedPath, type UrlPath } from "@plurnk/plurnk-contracts";
 import type { SchemeManifest } from "@plurnk/plurnk-schemes";
-import { CoreSchemeAdapterBase, type CoreRepresentationProvider, type CoreRepresentationResolution, type CoreSchemeCallContext } from "../core/CoreSchemeServices.ts";
-import Results from "../core/results.ts";
-import type { Db } from "../core/Db.ts";
-import { contentWeight } from "../core/content-weight.ts";
+import { CoreSchemeAdapterBase, type CoreRepresentationProvider, type CoreRepresentationResolution, type CoreSchemeCallContext } from "./CoreSchemeServices.ts";
+import Results from "../sql/results.ts";
+import type { Db } from "../sql/Db.ts";
+import { contentWeight } from "../sql/content-weight.ts";
 import { TextCoordinates } from "@plurnk/plurnk-mimetypes/runtime";
 import Matcher, { type CandidateMatch } from "../content/matcher.ts";
-import EntryFts from "./_entry-fts.ts";
-import TerminalResult from "../core/TerminalResult.ts";
-import { loopOutcome } from "../core/LoopOutcome.ts";
-import EntryGraph from "./_entry-graph.ts";
+import EntryFts from "../content/_entry-fts.ts";
+import TerminalResult from "../session/TerminalResult.ts";
+import { loopOutcome } from "../session/LoopOutcome.ts";
+import EntryGraph from "../content/_entry-graph.ts";
 import { emptyFindFields, projectFindResult, type FindResult, type FindProjectionResource } from "./_entry-find.ts";
 import { pathScope, pathScopeMatches, pathFolderSummaries } from "./_path-scope.ts";
-import { resolveSearchCandidates } from "./_search-candidate.ts";
-import { renderAddress } from "../core/plurnk-uri.ts";
+import { resolveSearchCandidates } from "../content/_search-candidate.ts";
+import { renderAddress } from "../sql/plurnk-uri.ts";
 
 type Source = { authority: string; pathname: string; content: string; deep_hash: string | null };
 

@@ -5,7 +5,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Mock } from "@plurnk/plurnk-providers";
-import ExecutorRegistry from "../../src/core/ExecutorRegistry.ts";
+import ExecutorRegistry from "../../src/schemes/ExecutorRegistry.ts";
 import { readStmt, urlPath } from "./_dsl.ts";
 import { logEntries, packetSection } from "./_packet.ts";
 import { connect, rpcCall, runLoopToTerminal, withDaemon } from "./_rpc.ts";

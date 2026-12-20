@@ -16,7 +16,7 @@ import {
 import ScopeFormat from "./scope-format.ts";
 import { TextCoordinates } from "@plurnk/plurnk-mimetypes/runtime";
 import { Knob } from "@plurnk/plurnk-meta";
-import Results from "../core/results.ts";
+import Results from "../sql/results.ts";
 
 const rawLineSegments = (text: string): string[] => {
     if (text.length === 0) return [];

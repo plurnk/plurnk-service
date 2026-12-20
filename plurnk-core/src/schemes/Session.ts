@@ -1,4 +1,4 @@
-import type { SchemeManifest } from "../core/scheme-types.ts";
+import type { SchemeManifest } from "./scheme-types.ts";
 import EntryOps from "./_entry-ops.ts";
 import type { EditResult } from "./_entry-ops.ts";
 import EntryFind from "./_entry-find.ts";
@@ -14,14 +14,14 @@ import type {
     RepresentationPreparationResult,
     SchemeCtx,
 } from "@plurnk/plurnk-schemes";
-import { CoreSchemeAdapterBase } from "../core/CoreSchemeServices.ts";
-import type { CoreSchemeCallContext } from "../core/CoreSchemeServices.ts";
-import Results, { type SchemeResultBase } from "../core/results.ts";
-import TerminalResult from "../core/TerminalResult.ts";
-import { loopOutcome } from "../core/LoopOutcome.ts";
-import SessionControlAddress from "../core/SessionControlAddress.ts";
-import SessionControlHandler from "../core/SessionControlHandler.ts";
-import SchemeCtxImpl from "../core/caps/SchemeCtxImpl.ts";
+import { CoreSchemeAdapterBase } from "./CoreSchemeServices.ts";
+import type { CoreSchemeCallContext } from "./CoreSchemeServices.ts";
+import Results, { type SchemeResultBase } from "../sql/results.ts";
+import TerminalResult from "../session/TerminalResult.ts";
+import { loopOutcome } from "../session/LoopOutcome.ts";
+import SessionControlAddress from "../session/SessionControlAddress.ts";
+import SessionControlHandler from "../session/SessionControlHandler.ts";
+import SchemeCtxImpl from "./caps/SchemeCtxImpl.ts";
 import { MessageAttachments } from "@plurnk/plurnk-schemes";
 
 // {§session-scheme} Named scratch is a workspace resource; pathless

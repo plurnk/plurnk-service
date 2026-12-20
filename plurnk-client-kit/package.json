@@ -1,0 +1,65 @@
+{
+    "name": "@plurnk/plurnk-client-kit",
+    "version": "13.0.0",
+    "description": "DOM-safe interactive client, slash-command, WatchStore, OAuth 2.1 PKCE, session-status, elicitation-schema, and storage projection toolkit for Plurnk.",
+    "keywords": [
+        "plurnk",
+        "acp",
+        "agent-client-protocol",
+        "oauth2",
+        "pkce",
+        "sse",
+        "cli",
+        "ui"
+    ],
+    "homepage": "https://github.com/plurnk/plurnk-service/tree/main/plurnk-client-kit#readme",
+    "bugs": {
+        "url": "https://github.com/plurnk/plurnk-service/issues"
+    },
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/plurnk/plurnk-service.git",
+        "directory": "plurnk-client-kit"
+    },
+    "engines": {
+        "node": ">=26"
+    },
+    "license": "MIT",
+    "author": "@wikitopian",
+    "type": "module",
+    "sideEffects": false,
+    "publishConfig": {
+        "access": "public"
+    },
+    "exports": {
+        ".": {
+            "plurnk-dev": "./src/index.ts",
+            "types": "./dist/index.d.ts",
+            "default": "./dist/index.js"
+        },
+        "./oauth": {
+            "plurnk-dev": "./src/OAuthClient.ts",
+            "types": "./dist/OAuthClient.d.ts",
+            "default": "./dist/OAuthClient.js"
+        },
+        "./package.json": "./package.json"
+    },
+    "files": [
+        "dist/**/*",
+        "README.md",
+        "SPEC.md"
+    ],
+    "scripts": {
+        "build:clean": "rm -rf dist",
+        "build:dist": "tsc -p tsconfig.build.json",
+        "build": "npm run build:clean && npm run build:dist",
+        "test:lint": "tsc --noEmit && tsc --noEmit -p tsconfig.browser.json",
+        "test:unit": "node --conditions=plurnk-dev --experimental-test-coverage --test-coverage-include-all '--test-coverage-include=src/**' --test ${PLURNK_TEST_CONCURRENCY:+--test-concurrency=$PLURNK_TEST_CONCURRENCY} --test-timeout=30000 src/*.test.ts",
+        "test": "npm run test:lint && npm run test:unit",
+        "prepublishOnly": "npm test",
+        "prepack": "npm run build"
+    },
+    "dependencies": {
+        "@plurnk/plurnk-contracts": "^13.0.0"
+    }
+}

@@ -1,10 +1,10 @@
 import test, { describe } from "node:test";
 import assert from "node:assert/strict";
 import Daemon from "../../src/server/Daemon.ts";
-import HostPaths from "../../src/core/HostPaths.ts";
+import HostPaths from "../../src/config/HostPaths.ts";
 import Dsl from "./dsl.ts";
-import { OperationFailureError } from "../../src/core/results.ts";
-import RuntimeSession from "../../src/core/RuntimeSession.ts";
+import { OperationFailureError } from "../../src/sql/results.ts";
+import RuntimeSession from "../../src/session/RuntimeSession.ts";
 import SeamSocket from "./_seam.ts";
 import { ownSession, TEST_OWNER } from "./_approval.ts";
 import { rpcCall, subscribeNotifications, connect, withDaemon, waitFor, runLoopToTerminal, rpcProblem } from "./_rpc.ts";
@@ -18,7 +18,7 @@ import { namedModelSession } from "./_sessions.ts";
 import { type PlurnkStatement, type ProblemDetails } from "@plurnk/plurnk-contracts";
 import { type ApplicationPort } from "@plurnk/plurnk-contracts/port";
 import { Mock } from "@plurnk/plurnk-providers";
-import { type Db } from "../../src/core/Db.ts";
+import { type Db } from "../../src/sql/Db.ts";
 
 
 describe("Daemon.workspace-and-seam", () => {

@@ -15,13 +15,13 @@ import {
     type MatchResult,
     type ProblemDetails,
 } from "@plurnk/plurnk-schemes";
-import ErrorDetail from "../core/ErrorDetail.ts";
+import ErrorDetail from "../sql/ErrorDetail.ts";
 import PatternEdits from "./pattern-edits.ts";
-import SearchIndex from "../schemes/_search-index.ts";
-import EntryFts from "../schemes/_entry-fts.ts";
-import EntryGraph from "../schemes/_entry-graph.ts";
-import { resolveSearchCandidates } from "../schemes/_search-candidate.ts";
-import type { PlurnkSchemeContext } from "../core/scheme-types.ts";
+import SearchIndex from "./_search-index.ts";
+import EntryFts from "./_entry-fts.ts";
+import EntryGraph from "./_entry-graph.ts";
+import { resolveSearchCandidates } from "./_search-candidate.ts";
+import type { PlurnkSchemeContext } from "../schemes/scheme-types.ts";
 import LineSelection from "./line-selection.ts";
 
 export type { MatchResult };

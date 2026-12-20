@@ -19,8 +19,8 @@ import {
     type ProviderResponse,
     type ProviderSpec,
 } from "@plurnk/plurnk-providers";
-import LoopLifecycle from "../../src/core/LoopLifecycle.ts";
-import ProviderInstantiate from "../../src/core/ProviderInstantiate.ts";
+import LoopLifecycle from "../../src/session/LoopLifecycle.ts";
+import ProviderInstantiate from "../../src/loop/ProviderInstantiate.ts";
 import Daemon from "../../src/server/Daemon.ts";
 import Service from "../../src/service.ts";
 import { openMigrated } from "./_db.ts";

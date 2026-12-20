@@ -6,15 +6,15 @@ import { dirname, resolve } from "node:path";
 import { Mimetypes } from "@plurnk/plurnk-mimetypes/runtime";
 import { SqlRiteSync } from "@possumtech/sqlrite";
 import { parseAliasesFromEnv, resolveActiveRoute, resolveChildRoute, type ProviderSpec } from "@plurnk/plurnk-providers";
-import ConfigPolicy from "../core/ConfigPolicy.ts";
-import type { Db } from "../core/Db.ts";
-import type HostPaths from "../core/HostPaths.ts";
-import OperatorConfig from "../core/OperatorConfig.ts";
-import type OperatorEnvCascade from "../core/OperatorEnvCascade.ts";
-import type { ServiceConfigOverride } from "../core/OperatorEnvCascade.ts";
-import ServiceSecretStore from "../core/ServiceSecretStore.ts";
+import ConfigPolicy from "../config/ConfigPolicy.ts";
+import type { Db } from "../sql/Db.ts";
+import type HostPaths from "../config/HostPaths.ts";
+import OperatorConfig from "../config/OperatorConfig.ts";
+import type OperatorEnvCascade from "../config/OperatorEnvCascade.ts";
+import type { ServiceConfigOverride } from "../config/OperatorEnvCascade.ts";
+import ServiceSecretStore from "./ServiceSecretStore.ts";
 import Paths from "../Paths.ts";
-import ExecEnv from "../schemes/exec-env.ts";
+import ExecEnv from "../config/exec-env.ts";
 import type ConfigurationDiagnostics from "./ConfigurationDiagnostics.ts";
 import DaemonLock, { type DaemonStatus } from "./DaemonLock.ts";
 import {
@@ -25,9 +25,9 @@ import {
     inspectSystemdUnits,
     staleOperatorFiles,
 } from "./ServiceSupervision.ts";
-import { contentWeight } from "../core/content-weight.ts";
+import { contentWeight } from "../sql/content-weight.ts";
 import HostResourceCache from "./HostResourceCache.ts";
-import PlurnkSkill from "./PlurnkSkill.ts";
+import PlurnkSkill from "../teaching/PlurnkSkill.ts";
 import { formatServiceUsageReport, readOfflineUsageStatus } from "./ServiceUsage.ts";
 
 export interface ResolvedCliConfigEntry {
@@ -49,7 +49,7 @@ export const loadPersistedServiceEntriesSync = (
             reader = new SqlRiteSync({
                 path: dbPath,
                 readOnly: true,
-                dir: [resolve(codeDir, "core")],
+                dir: [resolve(codeDir, "config")],
             });
             const rows = reader.service_config_list.all<{ key: string; value: string }>({});
             for (const row of rows) {
@@ -373,7 +373,7 @@ export const runShareCli = async (args: {
     readonly requiem: boolean;
 }): Promise<void> => {
     const provider = args.requiem
-        ? await (await import("../core/ProviderInstantiate.ts")).default.loadActiveProvider()
+        ? await (await import("../loop/ProviderInstantiate.ts")).default.loadActiveProvider()
         : undefined;
     if (provider === null) throw new Error("no active provider — set PLURNK_MODEL");
     const [{ Share }, { default: EvidenceReader }] = await Promise.all([
@@ -395,7 +395,7 @@ export const runRequiemCli = async (dbPath: string, digestDir: string): Promise<
     const [{ Digest }, { default: EvidenceReader }, { default: ProviderInstantiate }] = await Promise.all([
         import("@plurnk/plurnk-digest"),
         import("@plurnk/plurnk-service/evidence"),
-        import("../core/ProviderInstantiate.ts"),
+        import("../loop/ProviderInstantiate.ts"),
     ]);
     const { path, reportPath, sessions } = await Digest.requiem({
         openEvidence: EvidenceReader.open,

@@ -2,6 +2,7 @@
 import type {
     AcpDiscovery,
     ApplicationDaemonPolicy,
+    ApplicationLogReadFilter,
     ApplicationOverviewWorkspace,
     ApplicationServiceUpdateResult,
     ApplicationSessionKind,
@@ -480,19 +481,7 @@ export interface PlurnkActionMap {
         };
     };
     readonly "log.read": {
-        readonly params: AcpActionTargetParams & {
-            readonly loopId?: number;
-            readonly turnId?: number;
-            readonly sinceId?: number;
-            readonly beforeId?: number;
-            readonly limit?: number;
-            readonly loopSeq?: number;
-            readonly beforeLoopSeq?: number;
-            readonly afterLoopSeq?: number;
-            readonly lastLoops?: number;
-            readonly turnSeq?: number;
-            readonly sequence?: number;
-        };
+        readonly params: AcpActionTargetParams & ApplicationLogReadFilter;
         readonly result: { readonly entries: readonly LogEntryWire[] };
     };
     readonly "entry.read": {

@@ -5,7 +5,7 @@ import { constants } from "node:fs";
 import fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import HostPaths from "../core/HostPaths.ts";
+import HostPaths from "../config/HostPaths.ts";
 
 // {§exec-target-routing} — the one directory a standalone execution source is written to for
 // its run. Empty derives the XDG runtime directory, else the platform temporary directory.

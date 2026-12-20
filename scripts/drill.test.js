@@ -261,7 +261,7 @@ test("{§credential-authority} test entrypoints exclude personal XDG policy whil
     const baseEnv = { ...process.env, HOME: directory, XDG_CONFIG_HOME: directory };
     delete baseEnv.PLURNK_SERVICE_POLICY;
     const live = await liveInvocation();
-    const policyLoader = new URL("../plurnk-core/src/core/packet-inject.ts", import.meta.url).href;
+    const policyLoader = new URL("../plurnk-core/src/packet/packet-inject.ts", import.meta.url).href;
     const profileArgs = candidateDaemonArgs(root, root).slice(0, 1);
     const cases = [
         { name: "daily driving", args: [], expected: personalPolicy },

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
-import { BrowserOAuthClient, OIDC_GRANT_STORAGE_KEY, OIDC_PKCE_STORAGE_KEY } from "@plurnk/plurnk-contracts";
+import { BrowserOAuthClient, OIDC_GRANT_STORAGE_KEY, OIDC_PKCE_STORAGE_KEY } from "@plurnk/plurnk-client-kit";
 import daemonModuleEntry from "./daemon-module.ts";
 import { bootAuthModule, FLOOR, startMockOidcProvider } from "../test/harness.ts";
 import { Module, WorkloadIdentityModule } from "./index.ts";

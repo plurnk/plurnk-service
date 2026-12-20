@@ -28,6 +28,7 @@ import {
     GuardBlockedError,
     isPublicUrl,
     outboundWebSocket,
+    settleAllOrAggregate,
 } from "@plurnk/plurnk-meta";
 import { HostPolicy } from "./Guard.ts";
 import {
@@ -492,22 +493,19 @@ export default class Ws implements SchemeHandler {
     async close(): Promise<void> {
         const owners = [...this.#sockets.values()];
         for (const owner of owners) owner.shutdownRequested = true;
-        const results = await Promise.allSettled(owners.map(async (owner) => {
-            let shutdownError: unknown;
-            try {
-                await owner.shutdown();
-            } catch (error) {
-                shutdownError = error;
-            }
-            await owner.done;
-            if (shutdownError !== undefined) throw shutdownError;
-        }));
-        const errors = results
-            .filter((result): result is PromiseRejectedResult => result.status === "rejected")
-            .flatMap((result) => result.reason instanceof AggregateError
-                ? [...result.reason.errors]
-                : [result.reason]);
-        if (errors.length > 0) throw new AggregateError(errors, "WebSocket shutdown failed");
+        await settleAllOrAggregate(
+            owners.map(async (owner) => {
+                let shutdownError: unknown;
+                try {
+                    await owner.shutdown();
+                } catch (error) {
+                    shutdownError = error;
+                }
+                await owner.done;
+                if (shutdownError !== undefined) throw shutdownError;
+            }),
+            "WebSocket shutdown failed",
+        );
     }
 
     // edit and a recipient send target only an open owner whose native transport

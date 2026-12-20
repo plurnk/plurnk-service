@@ -1,15 +1,15 @@
 import test, { describe } from "node:test";
 import assert from "node:assert/strict";
-import RuntimeSession from "../../src/core/RuntimeSession.ts";
-import Engine from "../../src/core/Engine.ts";
-import LoopLifecycle from "../../src/core/LoopLifecycle.ts";
-import Results from "../../src/core/results.ts";
-import Turn from "../../src/core/Turn.ts";
-import SchemeRegistry from "../../src/core/SchemeRegistry.ts";
+import RuntimeSession from "../../src/session/RuntimeSession.ts";
+import Engine from "../../src/loop/Engine.ts";
+import LoopLifecycle from "../../src/session/LoopLifecycle.ts";
+import Results from "../../src/sql/results.ts";
+import Turn from "../../src/session/Turn.ts";
+import SchemeRegistry from "../../src/schemes/SchemeRegistry.ts";
 import EntryScheme from "./_entry-scheme.ts";
 import LineAnchors from "../../src/content/line-anchors.ts";
 import File from "../../src/schemes/File.ts";
-import MembershipMaterialization from "../../src/core/MembershipMaterialization.ts";
+import MembershipMaterialization from "../../src/schemes/MembershipMaterialization.ts";
 import { type ParsedPath, type ReadStatement, type TextLineMarker, type EditStatement, type KillStatement, type NoteStatement, type MatcherBody, type UrlPath, type PlurnkStatement, type FindStatement } from "@plurnk/plurnk-contracts";
 import { type ResolvedEditStatement, type SchemeCtx } from "@plurnk/plurnk-schemes";
 import { openMigrated, insertWorkspace, insertSession, insertOperationTurn, seedEnvelope, insertLoop, insertTurn } from "./_db.ts";
@@ -21,8 +21,8 @@ import { join } from "node:path";
 import { Mock } from "@plurnk/plurnk-providers";
 import { fixtureExecutors, mcpMockTurn } from "./_mock.ts";
 import { PlurnkParser, parsePath } from "@plurnk/plurnk-parser";
-import { type Db } from "../../src/core/Db.ts";
-import { type PlurnkSchemeContext } from "../../src/core/scheme-types.ts";
+import { type Db } from "../../src/sql/Db.ts";
+import { type PlurnkSchemeContext } from "../../src/schemes/scheme-types.ts";
 import { resourceGroups, resourcePaths } from "./_find.ts";
 
 

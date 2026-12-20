@@ -2,7 +2,7 @@
 // client into a candidate archive directory, then run plurnk-web's hermetic
 // candidate gate (clean clone, lint, browser suites, and packed daemon installation).
 import { execFile, spawn } from "node:child_process";
-import { access, cp, mkdir, mkdtemp, readdir, rm, stat } from "node:fs/promises";
+import { access, cp, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
@@ -105,10 +105,12 @@ try {
     const serviceSpecs = await pack(root, ["--workspaces"]);
     for (const archive of serviceSpecs) await projectTarball(archive);
     const contractsSpec = serviceSpecs.find((spec) => spec.includes("plurnk-plurnk-contracts-"));
+    const clientKitSpec = serviceSpecs.find((spec) => spec.includes("plurnk-plurnk-client-kit-"));
     const parserSpec = serviceSpecs.find((spec) => spec.includes("plurnk-plurnk-parser-"));
     const acpSpec = serviceSpecs.find((spec) => spec.includes("plurnk-plurnk-acp-"));
-    if (contractsSpec === undefined || parserSpec === undefined || acpSpec === undefined) {
-        throw new Error("packed platform omitted @plurnk/plurnk-contracts, @plurnk/plurnk-parser, or @plurnk/plurnk-acp");
+    const coreSpec = serviceSpecs.find((spec) => spec.includes("plurnk-plurnk-service-"));
+    if (contractsSpec === undefined || clientKitSpec === undefined || parserSpec === undefined || acpSpec === undefined) {
+        throw new Error("packed platform omitted @plurnk/plurnk-contracts, @plurnk/plurnk-client-kit, @plurnk/plurnk-parser, or @plurnk/plurnk-acp");
     }
 
     await cp(terminalRoot, terminalStage, {
@@ -118,10 +120,29 @@ try {
             return !["node_modules", "dist"].includes(top);
         },
     });
+    const terminalPkgPath = join(terminalStage, "package.json");
+    const originalTerminalPkgRaw = await readFile(terminalPkgPath, "utf8");
+    const stagedTerminalPkg = JSON.parse(originalTerminalPkgRaw);
+    const localSpecMap = new Map([
+        ["@plurnk/plurnk-contracts", `file:${contractsSpec}`],
+        ["@plurnk/plurnk-client-kit", `file:${clientKitSpec}`],
+        ["@plurnk/plurnk-acp", `file:${acpSpec}`],
+        ...(coreSpec === undefined ? [] : [["@plurnk/plurnk-service", `file:${coreSpec}`]]),
+    ]);
+    for (const sec of ["dependencies", "optionalDependencies"]) {
+        if (!stagedTerminalPkg[sec]) continue;
+        for (const [pkgName, localUrl] of localSpecMap) {
+            if (Object.hasOwn(stagedTerminalPkg[sec], pkgName)) {
+                stagedTerminalPkg[sec][pkgName] = localUrl;
+            }
+        }
+    }
+    await writeFile(terminalPkgPath, `${JSON.stringify(stagedTerminalPkg, null, 4)}\n`);
     await run("npm", [
-        "install", "--ignore-scripts", "--no-audit", "--no-fund",
-        "--package-lock=false", "--no-save", contractsSpec, parserSpec, acpSpec,
+        "install", "--ignore-scripts", "--no-audit", "--no-fund", "--omit=optional",
+        "--package-lock=false", "--no-save", contractsSpec, clientKitSpec, parserSpec, acpSpec,
     ], { cwd: terminalStage, maxBuffer: 64 * 1024 * 1024 });
+    await writeFile(terminalPkgPath, originalTerminalPkgRaw);
     await run("npm", ["run", "build"], { cwd: terminalStage, maxBuffer: 64 * 1024 * 1024 });
     await pack(terminalStage);
 

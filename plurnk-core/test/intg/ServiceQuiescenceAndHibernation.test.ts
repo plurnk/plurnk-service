@@ -11,7 +11,7 @@ import { PROTOCOL_VERSION, client as createAcpClient, methods as acpMethods } fr
 import { createWebSocketStream } from "@agentclientprotocol/sdk/experimental/ws-client";
 import { Validator, type ServiceQuiescence } from "@plurnk/plurnk-contracts";
 import { Mock } from "@plurnk/plurnk-providers";
-import ConfigPolicy from "../../src/core/ConfigPolicy.ts";
+import ConfigPolicy from "../../src/config/ConfigPolicy.ts";
 import Daemon from "../../src/server/Daemon.ts";
 import HttpListener from "../../src/server/HttpListener.ts";
 import { ownSession, TEST_OWNER } from "./_approval.ts";

@@ -3,12 +3,12 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import HostPaths from "../../src/core/HostPaths.ts";
+import HostPaths from "../../src/config/HostPaths.ts";
 import Daemon from "../../src/server/Daemon.ts";
-import ProviderInstantiate from "../../src/core/ProviderInstantiate.ts";
+import ProviderInstantiate from "../../src/loop/ProviderInstantiate.ts";
 import { openMigrated } from "./_db.ts";
 import { bindListener } from "./_http.ts";
-import type { Db } from "../../src/core/Db.ts";
+import type { Db } from "../../src/sql/Db.ts";
 import { ModelProvider, type AttributionHeaderField, type ProviderFetch } from "@plurnk/plurnk-providers";
 import type { DaemonModule, ProviderMetadataContext, ProviderMetadataSeam } from "@plurnk/plurnk-modules";
 

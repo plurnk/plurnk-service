@@ -1,4 +1,4 @@
-import type { Db } from "../src/core/Db.ts";
+import type { Db } from "../src/sql/Db.ts";
 import Envelope, { type SessionRow } from "../src/server/envelope.ts";
 
 export const readSessionTopology = async (db: Db, workspaceId: number): Promise<{ sessions: SessionRow[]; delegatedSessions: number }> => {

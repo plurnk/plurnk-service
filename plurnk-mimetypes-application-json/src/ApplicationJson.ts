@@ -1,19 +1,13 @@
 // {§json-strictness}
 import {
     BaseHandler,
-    projectJsonToXml,
     QueryParseFailureError,
     TextCoordinates,
-} from "@plurnk/plurnk-mimetypes/runtime";
-import type {
-    HandlerContent,
-    MimeSymbol,
-    QueryDialect,
-    QueryMatch,
-    TextRegion,
+    type HandlerContent,
+    type JsonQueryTarget,
+    type MimeSymbol,
 } from "@plurnk/plurnk-mimetypes/runtime";
 import {
-    getNodeValue,
     type Node,
     parse as parseJsonc,
     type ParseError,
@@ -86,82 +80,28 @@ export default class ApplicationJson extends BaseHandler {
         return value ?? null;
     }
 
-    // Override jsonpath dispatch so queries hit the parsed JSON value (the
-    // actual data the model is asking about) rather than the bare-leaves
-    // outline of keys. Line numbers for matches come from jsonc-parser's
-    // positional tree: findNodeAtLocation walks segments to the result node,
-    // and the node's offset maps to a source line.
-    //
-    // regex/glob inherit BaseHandler's defaults against the raw JSON text.
-    // xpath inherits the framework's deep-xml projection.
-    override async query(
-        content: HandlerContent,
-        dialect: QueryDialect,
-        pattern: string,
-        flags?: string,
-    ): Promise<QueryMatch[]> {
-        if (dialect === "jsonpath") {
-            if (typeof content !== "string") {
-                throw new QueryParseFailureError({
-                    mimetype: this.mimetype,
-                    cause: new TypeError("application/json content must be a string"),
-                });
-            }
-            const errors: ParseError[] = [];
-            const allowsRelaxation = this.mimetype === "application/jsonc";
-            const tree = parseTree(content, errors, {
-                allowTrailingComma: allowsRelaxation,
-                disallowComments: !allowsRelaxation,
-            });
-            if (tree === undefined || errors.length > 0) {
-                throw new QueryParseFailureError({
-                    mimetype: this.mimetype,
-                    cause: errors[0]
-                        ? new SyntaxError(printParseErrorCode(errors[0].error))
-                        : new SyntaxError("empty JSON"),
-                });
-            }
-            const value = getNodeValue(tree) as unknown;
-            const { queryJsonpathObject } = await import("@plurnk/plurnk-mimetypes");
-            return queryJsonpathObject(value, pattern, regionFor(tree, content));
-        }
-        return super.query(content, dialect, pattern, flags);
-    }
-
-    // deep-xml carries the SAME source lines as jsonpath ({§mimetype-query}): project the
-    // parsed value, stamping pk:line from the jsonc offsets via the shared
-    // resolver, so xpath-over-deepXml and jsonpath agree. Degrades to the
-    // framework default (positions absent) when the content doesn't parse.
-    override deepXml(content: HandlerContent): Promise<string> {
-        if (typeof content !== "string") return super.deepXml(content);
+    // {§mimetype-query} {§zero-width-column-one-insert} — JSONPath and deep-xml share
+    // jsonc-parser positional value coordinates without widening to the containing property.
+    protected override jsonQueryTarget(content: HandlerContent, mode: "query" | "xml"): JsonQueryTarget | null {
+        const text = this.requireStringQueryContent(content, mode);
+        if (text === null) return null;
+        const errors: ParseError[] = [];
         const allowsRelaxation = this.mimetype === "application/jsonc";
-        const tree = parseTree(content, [], { allowTrailingComma: allowsRelaxation, disallowComments: !allowsRelaxation });
-        if (tree === undefined) return super.deepXml(content);
-        return Promise.resolve(projectJsonToXml(this.deepJson(content), "root", spanFor(tree, content), "value"));
+        const tree = parseTree(text, errors, {
+            allowTrailingComma: allowsRelaxation,
+            disallowComments: !allowsRelaxation,
+        });
+        if (mode === "query" && (tree === undefined || errors.length > 0)) {
+            throw new QueryParseFailureError({
+                mimetype: this.mimetype,
+                cause: errors[0]
+                    ? new SyntaxError(printParseErrorCode(errors[0].error))
+                    : new SyntaxError("empty JSON"),
+            });
+        }
+        if (tree === undefined) return null;
+        return JsonSource.queryTarget(text, tree, mode === "xml" ? () => this.deepJson(text) : undefined);
     }
-}
-
-// {§zero-width-column-one-insert} — both projections retain value coordinates,
-// including lexical quotes and escapes, without widening to the containing property.
-function spanFor(tree: Node, content: string): (pointer: string) => { line: number; endLine: number; column?: number; endColumn?: number } | undefined {
-    const resolve = regionFor(tree, content);
-    return (pointer) => {
-        const region = resolve(pointer)?.[0];
-        return region === undefined ? undefined : {
-            line: region.startLine, endLine: region.endLine, column: region.startColumn, endColumn: region.endColumn,
-        };
-    };
-}
-
-function regionFor(
-    tree: Node,
-    content: string,
-): (pointer: string) => readonly TextRegion[] | undefined {
-    const source = new JsonSource(content, tree);
-    return (pointer) => {
-        const region = source.region(pointer);
-        return region === undefined ? undefined : [region];
-    };
 }
 
 // Walk a jsonc-parser Node tree and emit a field symbol for every property

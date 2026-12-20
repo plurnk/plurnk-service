@@ -150,7 +150,7 @@ test("{§packed-projection} package artifact projection requires runtime-loaded 
         "plurnk-mcp: required runtime artifact is absent: docs/mcp.md",
     ]);
     assert.deepEqual(packageArtifactViolations("plurnk-core", [
-        "dist/core/content_weight.js",
+        "dist/sql/content_weight.js",
         "dist/server/share-worker.js",
         "dist/launch/Launch.js",
         "dist/evidence/EvidenceReader.js",
@@ -176,7 +176,7 @@ test("{§packed-projection} package artifact projection requires runtime-loaded 
         "dist/core/resource-state.sql",
         "dist/core/zero-pin.d.ts",
     ]), [
-        "plurnk-core: required runtime artifact is absent: dist/core/content_weight.js",
+        "plurnk-core: required runtime artifact is absent: dist/sql/content_weight.js",
         "plurnk-core: required runtime artifact is absent: dist/server/share-worker.js",
         "plurnk-core: required runtime artifact is absent: dist/launch/Launch.js",
         "plurnk-core: required runtime artifact is absent: dist/evidence/EvidenceReader.js",

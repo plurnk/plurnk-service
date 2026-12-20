@@ -1,9 +1,9 @@
-import type Engine from "../core/Engine.ts";
-import MembershipMaterialization from "../core/MembershipMaterialization.ts";
-import type WorkspaceGate from "../core/WorkspaceGate.ts";
-import type { Db } from "../core/Db.ts";
-import Results, { OperationFailureError } from "../core/results.ts";
-import type { RegistryEntry } from "../core/ExecutorRegistry.ts";
+import type Engine from "../loop/Engine.ts";
+import MembershipMaterialization from "../schemes/MembershipMaterialization.ts";
+import type WorkspaceGate from "../session/WorkspaceGate.ts";
+import type { Db } from "../sql/Db.ts";
+import Results, { OperationFailureError } from "../sql/results.ts";
+import type { RegistryEntry } from "../schemes/ExecutorRegistry.ts";
 import ClientInput from "./client-input.ts";
 import LoopDocs from "./loopDocs.ts";
 import WorkspaceCapabilities, {

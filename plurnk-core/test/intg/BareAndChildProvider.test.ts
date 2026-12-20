@@ -1,8 +1,8 @@
 import test, { describe } from "node:test";
 import assert from "node:assert/strict";
-import Engine from "../../src/core/Engine.ts";
-import SchemeRegistry from "../../src/core/SchemeRegistry.ts";
-import ProviderInstantiate from "../../src/core/ProviderInstantiate.ts";
+import Engine from "../../src/loop/Engine.ts";
+import SchemeRegistry from "../../src/schemes/SchemeRegistry.ts";
+import ProviderInstantiate from "../../src/loop/ProviderInstantiate.ts";
 import {
     Mock,
     ProviderError,
@@ -19,7 +19,7 @@ import {
 import { insertLoop, insertSession, insertWorkspace, openMigrated } from "./_db.ts";
 import { testProviderCapacity } from "./_provider.ts";
 import { setTimeout as delay } from "node:timers/promises";
-import { type Db } from "../../src/core/Db.ts";
+import { type Db } from "../../src/sql/Db.ts";
 import { connect, rpcCall, runLoopToTerminal, subscribeNotifications, withDaemon, waitFor } from "./_rpc.ts";
 import { makeMockResponse, mcpMockTurn } from "./_mock.ts";
 

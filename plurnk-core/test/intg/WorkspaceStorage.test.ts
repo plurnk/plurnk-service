@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile, copyFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import HostPaths from "../../src/core/HostPaths.ts";
+import HostPaths from "../../src/config/HostPaths.ts";
 import WorkspaceStorage from "../../src/server/WorkspaceStorage.ts";
 import { insertWorkspace, openMigrated } from "./_db.ts";
 import { parseEnv } from "node:util";
@@ -11,20 +11,20 @@ import { Mock } from "@plurnk/plurnk-providers";
 import { Share } from "@plurnk/plurnk-digest";
 import { isRecord, type FunctionalityListResult } from "@plurnk/plurnk-contracts";
 import Daemon from "../../src/server/Daemon.ts";
-import LoopLifecycle from "../../src/core/LoopLifecycle.ts";
+import LoopLifecycle from "../../src/session/LoopLifecycle.ts";
 import EvidenceReader from "../../src/evidence/EvidenceReader.ts";
 import { mcpMockTurn, parseDsl } from "./_mock.ts";
 import { serverProposals, TEST_OWNER } from "./_approval.ts";
 import { waitForDb } from "./_rpc.ts";
 import { namedModelSession } from "./_sessions.ts";
-import SchemeCtxImpl from "../../src/core/caps/SchemeCtxImpl.ts";
+import SchemeCtxImpl from "../../src/schemes/caps/SchemeCtxImpl.ts";
 import { makeSchemeCtx, schemeManifest } from "./_scheme.ts";
-import LiveSubscriptions from "../../src/core/LiveSubscriptions.ts";
-import DbEntryCaps from "../../src/core/caps/DbEntryCaps.ts";
-import DbChannelCaps from "../../src/core/caps/DbChannelCaps.ts";
+import LiveSubscriptions from "../../src/schemes/LiveSubscriptions.ts";
+import DbEntryCaps from "../../src/schemes/caps/DbEntryCaps.ts";
+import DbChannelCaps from "../../src/schemes/caps/DbChannelCaps.ts";
 import { Module as McpModule } from "@plurnk/plurnk-mcp";
 import { Module as ScheduleModule } from "@plurnk/plurnk-schedule";
-import { OperationFailureError } from "../../src/core/results.ts";
+import { OperationFailureError } from "../../src/sql/results.ts";
 
 // ─── WorkspaceStorage.test.ts ───
 {

@@ -8,24 +8,25 @@ import type {
 } from "@plurnk/plurnk-contracts";
 import type { ApplicationPort } from "@plurnk/plurnk-contracts/port";
 import type { Mimetypes } from "@plurnk/plurnk-mimetypes/runtime";
-import type { Db } from "../core/Db.ts";
-import type Engine from "../core/Engine.ts";
-import ExecutorRegistry from "../core/ExecutorRegistry.ts";
-import type HostPaths from "../core/HostPaths.ts";
-import type SchemeRegistry from "../core/SchemeRegistry.ts";
-import StopDeadline from "../core/StopDeadline.ts";
-import { readInstructionsSystem } from "../core/teaching-corpus.ts";
+import type { Db } from "../sql/Db.ts";
+import type Engine from "../loop/Engine.ts";
+import ExecutorRegistry from "../schemes/ExecutorRegistry.ts";
+import type HostPaths from "../config/HostPaths.ts";
+import MembershipMaterialization from "../schemes/MembershipMaterialization.ts";
+import type SchemeRegistry from "../schemes/SchemeRegistry.ts";
+import StopDeadline from "../loop/StopDeadline.ts";
+import { readInstructionsSystem } from "../teaching/teaching-corpus.ts";
 import Exec from "../schemes/Exec.ts";
 import type ClientOperations from "./ClientOperations.ts";
 import type ConfigurationDiagnostics from "./ConfigurationDiagnostics.ts";
 import type DaemonModules from "./DaemonModules.ts";
 import type DrainSupervisor from "./DrainSupervisor.ts";
 import type Functionality from "./Functionality.ts";
-import FunctionalityManager from "./FunctionalityManager.ts";
+import FunctionalityManager from "../teaching/FunctionalityManager.ts";
 import type { HostSetupSeam } from "./ModuleHost.ts";
 import type NotificationHub from "./NotificationHub.ts";
 import type Retention from "./Retention.ts";
-import StorageAccounting from "./StorageAccounting.ts";
+import StorageAccounting from "../schemes/StorageAccounting.ts";
 import type WorkspaceResidency from "./WorkspaceResidency.ts";
 
 export const startDaemonLifecycle = async (args: {
@@ -117,6 +118,7 @@ export const startDaemonLifecycle = async (args: {
                 hostPaths,
                 storageStatus,
                 deleteSession,
+                invalidateMembership: (workspaceId, exactPath) => MembershipMaterialization.invalidate(db, workspaceId, exactPath),
                 invalidateWorkspaceFs: (projectRoot) => storageAccounting.invalidateWorkspaceFs(projectRoot),
                 collectAfterDeletion: (workspaceId) => storageAccounting.collectAfterDeletion(workspaceId),
                 notifyFileChanged: (payload: DaemonNotificationPayloadMap["workspace/file-changed"]) => {

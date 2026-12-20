@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test, { describe, type TestContext } from "node:test";
 import Daemon from "../../src/server/Daemon.ts";
-import EnvDefaults from "../../src/core/env-defaults.ts";
+import EnvDefaults from "../../src/config/env-defaults.ts";
 import { PlurnkParser, parsePath } from "@plurnk/plurnk-parser";
 import { type FunctionalityListResult, type ProblemDetails, writtenOp, type PlurnkStatement, isExecution, isRecord } from "@plurnk/plurnk-contracts";
 import { copyStmt, editStmt, findStmt, readStmt, regex } from "./_dsl.ts";

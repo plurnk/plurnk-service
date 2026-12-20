@@ -3,7 +3,7 @@
 import { isExecution, type PlurnkStatement } from "@plurnk/plurnk-contracts";
 import type { ClientToolCallInput } from "@plurnk/plurnk-modules";
 import { PlurnkParser } from "@plurnk/plurnk-parser";
-import type ExecutorRegistry from "../core/ExecutorRegistry.ts";
+import type ExecutorRegistry from "../schemes/ExecutorRegistry.ts";
 import { daemonFailure } from "./daemon-results.ts";
 
 export const lowerClientToolCalls = (

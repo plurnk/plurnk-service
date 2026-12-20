@@ -34,7 +34,7 @@ import {
     type WorkspaceFileLiveSession,
 } from "@plurnk/plurnk-contracts/port";
 import { MessageScheme, type SchemeRegistrationSeam } from "@plurnk/plurnk-schemes";
-import type { DaemonModule, ModuleQuiescence, ModuleSetupSeam } from "@plurnk/plurnk-modules";
+import { projectAdmissionSubject, type DaemonModule, type ModuleQuiescence, type ModuleSetupSeam } from "@plurnk/plurnk-modules";
 import { createConnectionAgent } from "./agent.ts";
 import type { PromptIdempotencyEntry } from "./agent/context.ts";
 import { resolveModuleOptions, type ModuleOptions, type ResolvedModuleOptions } from "./config.ts";
@@ -253,12 +253,11 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
     }
 
     async close(): Promise<void> {
-        this.stop();
+        this.#stopped = true;
         if (!this.#activated) return;
         this.#activated = false;
-        this.#offEvents?.();
+        for (const detach of [this.#offEvents, this.#offRuntimeStream]) detach?.();
         this.#offEvents = null;
-        this.#offRuntimeStream?.();
         this.#offRuntimeStream = null;
         this.#gates.clear();
         this.#streamOffsets.clear();
@@ -622,10 +621,7 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
             const reqTraceContext = extractW3cTraceContext(req.headers);
             this.#requestContext.run(
                 {
-                    subject: admission.subject,
-                    ...(admission.handle !== undefined ? { handle: admission.handle } : {}),
-                    ...(admission.name !== undefined ? { name: admission.name } : {}),
-                    ...(admission.scopes !== undefined ? { scopes: admission.scopes } : {}),
+                    ...projectAdmissionSubject(admission),
                     canDelegateActor: admission.canDelegateActor === true,
                     ...(admission.identityAssertion !== undefined ? { identityAssertion: admission.identityAssertion } : {}),
                     ...(admission.expiresAt !== undefined ? { expiresAt: admission.expiresAt } : {}),
@@ -704,10 +700,7 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
         const wsOrigin = this.#httpOrigin(req);
         const wsTraceContext = extractW3cTraceContext(req.headers);
         const app = createConnectionAgent(this.#agentContext(wsOrigin), {
-            subject: admission.subject,
-            ...(admission.handle !== undefined ? { handle: admission.handle } : {}),
-            ...(admission.name !== undefined ? { name: admission.name } : {}),
-            ...(admission.scopes !== undefined ? { scopes: admission.scopes } : {}),
+            ...projectAdmissionSubject(admission),
             canDelegateActor: admission.canDelegateActor === true,
             ...(admission.identityAssertion !== undefined ? { identityAssertion: admission.identityAssertion } : {}),
             ...(wsTraceContext !== undefined ? { traceContext: wsTraceContext } : {}),
@@ -724,10 +717,7 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                           try {
                               return await this.#requestContext.run(
                                   {
-                                      subject: admission.subject,
-                                      ...(admission.handle !== undefined ? { handle: admission.handle } : {}),
-                                      ...(admission.name !== undefined ? { name: admission.name } : {}),
-                                      ...(admission.scopes !== undefined ? { scopes: admission.scopes } : {}),
+                                      ...projectAdmissionSubject(admission),
                                       canDelegateActor: admission.canDelegateActor === true,
                                       ...(admission.identityAssertion !== undefined
                                           ? { identityAssertion: admission.identityAssertion }

@@ -15,7 +15,7 @@ import {
     type GrantedFileCapability,
     type PrincipalCapabilities,
 } from "@plurnk/plurnk-contracts";
-import ProjectRootPolicy from "../core/ProjectRootPolicy.ts";
+import ProjectRootPolicy from "../config/ProjectRootPolicy.ts";
 
 export interface WorkspaceAuthorizationTarget {
     readonly id: number;

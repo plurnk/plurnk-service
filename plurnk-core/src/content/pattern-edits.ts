@@ -2,7 +2,7 @@ import { isRecord, type MatcherBody, type TextRegion } from "@plurnk/plurnk-cont
 import { Slicer, type MatchEvidence } from "@plurnk/plurnk-schemes";
 import { TextCoordinates } from "@plurnk/plurnk-mimetypes/runtime";
 import { assertEditBatchReceipt, projectEditReceipt } from "./edit-receipt.ts";
-import type { DispatchResult } from "../core/mutation-types.ts";
+import type { DispatchResult } from "../schemes/mutation-types.ts";
 
 // {§edit-pattern} {§op-invariants} — a matcher's evidence over one resource becomes a batch of
 // ordinary coordinate edits, all relative to the same original content, so the existing batch

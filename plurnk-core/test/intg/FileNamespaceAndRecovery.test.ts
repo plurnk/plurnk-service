@@ -1,14 +1,14 @@
 import test, { describe, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import Engine from "../../src/core/Engine.ts";
-import SchemeRegistry from "../../src/core/SchemeRegistry.ts";
+import Engine from "../../src/loop/Engine.ts";
+import SchemeRegistry from "../../src/schemes/SchemeRegistry.ts";
 import File from "../../src/schemes/File.ts";
-import GitMembership from "../../src/core/git-membership.ts";
-import MembershipMaterialization from "../../src/core/MembershipMaterialization.ts";
+import GitMembership from "../../src/schemes/git-membership.ts";
+import MembershipMaterialization from "../../src/schemes/MembershipMaterialization.ts";
 import EntryCrud from "../../src/schemes/_entry-crud.ts";
-import Namespace from "../../src/core/namespace.ts";
+import Namespace from "../../src/sql/namespace.ts";
 import EvidenceReader from "../../src/evidence/EvidenceReader.ts";
-import SearchIndex from "../../src/schemes/_search-index.ts";
+import SearchIndex from "../../src/content/_search-index.ts";
 import ResourceState from "./resource-state.ts";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -17,7 +17,7 @@ import { tmpdir, homedir } from "node:os";
 import { join, resolve, relative, dirname } from "node:path";
 import { type LineMarker, type FindStatement, type ParsedPath, type ReadStatement, Validator, type Notice } from "@plurnk/plurnk-contracts";
 import { type ResolvedEditStatement } from "@plurnk/plurnk-schemes";
-import { hermeticGitEnv } from "../../src/core/git-env.ts";
+import { hermeticGitEnv } from "../../src/config/git-env.ts";
 import { DEFAULT_MIMETYPES, makeSchemeCtx, readThroughScheme } from "./_scheme.ts";
 import { insertLoop, insertTurn, insertSession, insertWorkspace, openMigrated, rootWorkspace, seedEntryWithChannel, seedEnvelope } from "./_db.ts";
 import { serverProposals, TEST_OWNER } from "./_approval.ts";
@@ -27,7 +27,7 @@ import { makeMockResponse, fixtureExecutors, parseDsl, userText } from "./_mock.
 import { PlurnkParser } from "@plurnk/plurnk-parser";
 import { resourcePaths } from "./_find.ts";
 import { pathToFileURL } from "node:url";
-import { renderTarget } from "../../src/core/plurnk-uri.ts";
+import { renderTarget } from "../../src/sql/plurnk-uri.ts";
 import { testArtifactDirectory } from "../../../scripts/lib/test-artifacts.ts";
 import { testExecutors, executionAddress, quiesceExecs } from "./_execs.ts";
 

@@ -1,8 +1,8 @@
 import type { PlurnkStatement } from "@plurnk/plurnk-contracts";
-import AdministrativeLoop from "../../src/core/AdministrativeLoop.ts";
-import type { Db } from "../../src/core/Db.ts";
-import type Engine from "../../src/core/Engine.ts";
-import Turn from "../../src/core/Turn.ts";
+import AdministrativeLoop from "../../src/session/AdministrativeLoop.ts";
+import type { Db } from "../../src/sql/Db.ts";
+import type Engine from "../../src/loop/Engine.ts";
+import Turn from "../../src/session/Turn.ts";
 import Envelope from "../../src/server/envelope.ts";
 
 // An engine-level READ with the client writer tier: one administrative loop on the reading session, one

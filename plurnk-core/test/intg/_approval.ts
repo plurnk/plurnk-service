@@ -1,7 +1,7 @@
 import type { TestContext } from "node:test";
 import type { ProposalPolicy } from "@plurnk/plurnk-contracts";
-import type { Db } from "../../src/core/Db.ts";
-import SessionOwners from "../../src/core/SessionOwners.ts";
+import type { Db } from "../../src/sql/Db.ts";
+import SessionOwners from "../../src/session/SessionOwners.ts";
 
 export const TEST_OWNER = "test://primary";
 

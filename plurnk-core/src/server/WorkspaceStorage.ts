@@ -1,7 +1,7 @@
 import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
-import type { Db } from "../core/Db.ts";
-import type HostPaths from "../core/HostPaths.ts";
+import type { Db } from "../sql/Db.ts";
+import type HostPaths from "../config/HostPaths.ts";
 
 // {§module-seam-slices}
 export default class WorkspaceStorage {

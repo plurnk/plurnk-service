@@ -1,6 +1,6 @@
 // {§operator-config-workspace-settings} — shared physical filesystem containment helpers.
 // Resolves through existing symlink ancestors and dangling symlinks without touching files outside the check.
-import { lstat, readlink, realpath } from "node:fs/promises";
+import { lstat, readlink, realpath, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 const SYMLINK_HOPS = 40;
@@ -67,4 +67,14 @@ export const isWithinDirectory = async (directory: string, candidate: string): P
     }
     const rel = relative(realDir, realCandidate);
     return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
+};
+
+export const isRegularFile = async (target: string): Promise<boolean> => {
+    try {
+        return (await stat(target)).isFile();
+    } catch (cause) {
+        const code = errnoOf(cause);
+        if (code === "ENOENT" || code === "ENOTDIR") return false;
+        throw cause;
+    }
 };

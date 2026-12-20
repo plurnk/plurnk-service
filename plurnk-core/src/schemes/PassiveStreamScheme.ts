@@ -4,10 +4,10 @@ import type {
     EntryAddress,
     SchemeHandler,
 } from "@plurnk/plurnk-schemes";
-import { CoreSchemeAdapterBase, type CoreSchemeCallContext } from "../core/CoreSchemeServices.ts";
-import { entryCoordinateOf } from "../core/plurnk-uri.ts";
-import type { SchemeResult } from "../core/results.ts";
-import type { SchemeManifest } from "../core/scheme-types.ts";
+import { CoreSchemeAdapterBase, type CoreSchemeCallContext } from "./CoreSchemeServices.ts";
+import { entryCoordinateOf } from "../sql/plurnk-uri.ts";
+import type { SchemeResult } from "../sql/results.ts";
+import type { SchemeManifest } from "./scheme-types.ts";
 import EntryFind from "./_entry-find.ts";
 
 export default class PassiveStreamScheme extends CoreSchemeAdapterBase implements SchemeHandler {

@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import test, { describe } from "node:test";
-import Engine from "../../src/core/Engine.ts";
-import ChannelWrite from "../../src/core/ChannelWrite.ts";
-import LoopLifecycle from "../../src/core/LoopLifecycle.ts";
-import SchemeRegistry from "../../src/core/SchemeRegistry.ts";
-import StrikeRail from "../../src/core/StrikeRail.ts";
-import Turn from "../../src/core/Turn.ts";
+import Engine from "../../src/loop/Engine.ts";
+import ChannelWrite from "../../src/schemes/ChannelWrite.ts";
+import LoopLifecycle from "../../src/session/LoopLifecycle.ts";
+import SchemeRegistry from "../../src/schemes/SchemeRegistry.ts";
+import StrikeRail from "../../src/loop/StrikeRail.ts";
+import Turn from "../../src/session/Turn.ts";
 import ResourceState from "./resource-state.ts";
 import { type Notice } from "@plurnk/plurnk-contracts";
 import { parsePath, PlurnkParser } from "@plurnk/plurnk-parser";

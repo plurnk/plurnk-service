@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { writtenOp } from "@plurnk/plurnk-contracts";
-import type ExecutorRegistry from "../core/ExecutorRegistry.ts";
-import { OperationFailureError } from "../core/results.ts";
+import type ExecutorRegistry from "../schemes/ExecutorRegistry.ts";
+import { OperationFailureError } from "../sql/results.ts";
 import { lowerClientToolCalls } from "./ClientCallLowering.ts";
 
 const fakeExecutors = {

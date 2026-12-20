@@ -63,8 +63,8 @@ const packedExecInventory = (env = {}) => {
         import { pathToFileURL } from "node:url";
         const serviceRoot = resolve("node_modules/@plurnk/plurnk-service");
         const nodeModules = resolve("node_modules");
-        const { default: EnvDefaults } = await import(pathToFileURL(resolve(serviceRoot, "dist/core/env-defaults.js")));
-        const { default: ExecutorRegistry } = await import(pathToFileURL(resolve(serviceRoot, "dist/core/ExecutorRegistry.js")));
+        const { default: EnvDefaults } = await import(pathToFileURL(resolve(serviceRoot, "dist/config/env-defaults.js")));
+        const { default: ExecutorRegistry } = await import(pathToFileURL(resolve(serviceRoot, "dist/schemes/ExecutorRegistry.js")));
         const { discover } = await import(pathToFileURL(resolve(nodeModules, "@plurnk/plurnk-execs/dist/index.js")));
         const files = await EnvDefaults.collect(serviceRoot, nodeModules);
         const merged = EnvDefaults.merge(files);
@@ -91,7 +91,7 @@ const packedMimetypeInventory = () => {
         import { pathToFileURL } from "node:url";
         const serviceRoot = resolve("node_modules/@plurnk/plurnk-service");
         const nodeModules = resolve("node_modules");
-        const { default: EnvDefaults } = await import(pathToFileURL(resolve(serviceRoot, "dist/core/env-defaults.js")));
+        const { default: EnvDefaults } = await import(pathToFileURL(resolve(serviceRoot, "dist/config/env-defaults.js")));
         const files = await EnvDefaults.collect(serviceRoot, nodeModules);
         EnvDefaults.apply(EnvDefaults.merge(files));
         const framework = resolve(nodeModules, "@plurnk/plurnk-mimetypes/dist/index.js");
@@ -356,7 +356,7 @@ const packedTurnOps = "plurnk.send({})";
 // registers the same three; this fixture is a second consumer of the installed dist, not a
 // different contract.
 const installedFunction = (name) => resolve(
-    sandbox, "node_modules", "@plurnk", "plurnk-service", "dist", "core", `${name}.js`,
+    sandbox, "node_modules", "@plurnk", "plurnk-service", "dist", "sql", `${name}.js`,
 );
 // `SqlRiteSync.open` is the constructor that registers them; `new SqlRiteSync` never does.
 const digestFixture = await SqlRiteSync.open({

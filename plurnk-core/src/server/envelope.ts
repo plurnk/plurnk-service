@@ -4,14 +4,14 @@
 // or attach call. Binding a workspace mints nothing and retains no transport binding;
 // each client operation allocates and settles its own administrative loop in the runtime session.
 
-import AdministrativeLoop from "../core/AdministrativeLoop.ts";
-import type { Db } from "../core/Db.ts";
+import AdministrativeLoop from "../session/AdministrativeLoop.ts";
+import type { Db } from "../sql/Db.ts";
 import crypto from "node:crypto";
-import GitMembership from "../core/git-membership.ts";
-import Results, { OperationFailureError, type SchemeResult } from "../core/results.ts";
-import LoopLifecycle from "../core/LoopLifecycle.ts";
-import SessionName from "../core/SessionName.ts";
-import WorkspaceConfig from "../core/WorkspaceConfig.ts";
+import GitMembership from "../schemes/git-membership.ts";
+import Results, { OperationFailureError, type SchemeResult } from "../sql/results.ts";
+import LoopLifecycle from "../session/LoopLifecycle.ts";
+import SessionName from "../session/SessionName.ts";
+import WorkspaceConfig from "../config/WorkspaceConfig.ts";
 import {
     lifecycleOfLoopStatus,
     parseStoredSessionCapabilityScope,

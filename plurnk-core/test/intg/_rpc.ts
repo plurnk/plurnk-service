@@ -4,8 +4,8 @@ import type { OperationResult, ProblemDetails } from "@plurnk/plurnk-contracts";
 import Daemon from "../../src/server/Daemon.ts";
 import SeamSocket from "./_seam.ts";
 import type { Provider } from "@plurnk/plurnk-providers";
-import type { Db } from "../../src/core/Db.ts";
-import type { LoopUsage } from "../../src/core/Engine.ts";
+import type { Db } from "../../src/sql/Db.ts";
+import type { LoopUsage } from "../../src/loop/Engine.ts";
 import { openMigrated } from "./_db.ts";
 
 export interface RpcResponse {

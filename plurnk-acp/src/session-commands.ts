@@ -2,7 +2,8 @@
 
 import { isAbsolute } from "node:path";
 import type { AvailableCommand } from "@agentclientprotocol/sdk/experimental/v2/unstable";
-import { expandLearnCommand, isRecord, type LearnCommandExpansion } from "@plurnk/plurnk-contracts";
+import { expandLearnCommand, type LearnCommandExpansion } from "@plurnk/plurnk-client-kit";
+import { isRecord } from "@plurnk/plurnk-contracts";
 import type { ApplicationPort } from "@plurnk/plurnk-contracts/port";
 
 const AVAILABLE_COMMANDS: readonly AvailableCommand[] = Object.freeze([

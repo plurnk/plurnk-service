@@ -22,7 +22,6 @@ import {
     type SkillWorkspaceSource,
     type FunctionalityDefinitionSource,
     type FunctionalityFamilyHandle,
-    type FunctionalityOutcome,
     type FunctionalityPreparation,
     type FunctionalityPrepared,
     type FunctionalityPreparedDefinition,
@@ -31,7 +30,15 @@ import {
     isRecord,
 } from "@plurnk/plurnk-contracts";
 import { ConfigurationError, Knob, ResourceEnvironment, isLexicallyWithinDirectory, isWithinDirectory } from "@plurnk/plurnk-meta";
-import type { FunctionalityAdapter, FunctionalityDiscovery, ModuleSetupSeam, WorkspacePaths } from "@plurnk/plurnk-modules";
+import {
+    prepareFunctionalityDefinitions,
+    resolveFunctionalityPaths,
+    unavailableFunctionalityAliases,
+    type FunctionalityAdapter,
+    type FunctionalityDiscovery,
+    type ModuleSetupSeam,
+    type WorkspacePaths,
+} from "@plurnk/plurnk-modules";
 import SkillSource, { isFile, isInsidePath } from "./SkillSource.ts";
 import { SkillsActionError, actionError, messageOf } from "./problems.ts";
 
@@ -162,11 +169,7 @@ export default class SkillsFunctionality implements FunctionalityAdapter<never, 
     }
 
     async #pathsFor(identity: FunctionalityIdentity): Promise<WorkspacePaths> {
-        if (identity.scope === "service") {
-            if (this.#seam.servicePaths !== undefined) return this.#seam.servicePaths();
-            return { home: this.#effectiveEnv().HOME ?? "", projectRoot: null, configurationRoots: [], projectRootConfinement: "unrestricted" };
-        }
-        return await this.#seam.workspacePaths(identity.workspaceId);
+        return resolveFunctionalityPaths(this.#seam, identity, this.#effectiveEnv().HOME ?? "");
     }
 
     #isExemptEntry(workspaceId: number, alias: string, entry: FunctionalityPreparedDefinition<SkillDefinition>): boolean {
@@ -769,12 +772,9 @@ export default class SkillsFunctionality implements FunctionalityAdapter<never, 
     async prepare(preparation: FunctionalityPreparation<SkillDefinition, Snapshot>): Promise<FunctionalityPrepared<never, Snapshot>> {
         preparation.signal.throwIfAborted();
         const paths = await this.#seam.workspacePaths(preparation.workspaceId);
-        preparation.signal.throwIfAborted();
-        const definitions = new Map([...preparation.enabled].map(([alias, { definition }]) => [alias, definition]));
-        const exemptAliases = new Set(
-            [...preparation.enabled]
-                .filter(([alias, entry]) => this.#isExemptEntry(preparation.workspaceId, alias, entry))
-                .map(([alias]) => alias),
+        const { definitions, exemptAliases, carried, outcomes } = prepareFunctionalityDefinitions(
+            preparation,
+            this.#isExemptEntry.bind(this),
         );
         // Read before the skills it describes, so content changed while they load is seen as changed.
         const signature = await this.#signature(preparation.workspaceId, paths, definitions, exemptAliases);
@@ -782,8 +782,6 @@ export default class SkillsFunctionality implements FunctionalityAdapter<never, 
         const provided = await this.#seam.readProvidedSkills();
         preparation.signal.throwIfAborted();
         const { previous } = preparation;
-        const carried = new Set(previous?.unavailable ?? []);
-        const outcomes = new Map<string, FunctionalityOutcome>();
         const trees = new Map<string, SkillTree>();
         for (const [alias, definition] of definitions) {
             preparation.signal.throwIfAborted();
@@ -817,7 +815,7 @@ export default class SkillsFunctionality implements FunctionalityAdapter<never, 
             trees,
             definitions,
             exemptAliases,
-            unavailable: [...outcomes].filter(([, outcome]) => outcome.state === "unavailable").map(([alias]) => alias),
+            unavailable: unavailableFunctionalityAliases(outcomes),
         };
         const { workspaceId } = preparation;
         return {

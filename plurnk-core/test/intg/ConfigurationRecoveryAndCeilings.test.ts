@@ -2,7 +2,7 @@ import test, { describe } from "node:test";
 import assert from "node:assert/strict";
 import Daemon from "../../src/server/Daemon.ts";
 import ConfigurationDiagnostics from "../../src/server/ConfigurationDiagnostics.ts";
-import ExecutorRegistry from "../../src/core/ExecutorRegistry.ts";
+import ExecutorRegistry from "../../src/schemes/ExecutorRegistry.ts";
 import { ConfigurationError } from "@plurnk/plurnk-meta";
 import Envelope from "../../src/server/envelope.ts";
 import { execFile } from "node:child_process";
@@ -16,9 +16,9 @@ import { serverProposals } from "./_approval.ts";
 import { Mock } from "@plurnk/plurnk-providers";
 import { makeMockResponse, userText } from "./_mock.ts";
 import { BaseExecutor, type ExecArgs, type ExecutorMetadata } from "@plurnk/plurnk-execs";
-import { hermeticGitEnv } from "../../src/core/git-env.ts";
+import { hermeticGitEnv } from "../../src/config/git-env.ts";
 import { promisify } from "node:util";
-import { type Db } from "../../src/core/Db.ts";
+import { type Db } from "../../src/sql/Db.ts";
 import { viableWindow } from "./_provider.ts";
 
 describe("configuration-recovery", () => {

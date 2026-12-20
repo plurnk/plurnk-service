@@ -1,3 +1,4 @@
+import { findEnclosingSpan } from "../BaseHandler.ts";
 import type { MimeRef, MimeSymbol, RefKind } from "../types.ts";
 import ParserCoordinates from "../ParserCoordinates.ts";
 import type { TreeSitterNode, TreeSitterTree } from "../TreeSitterExtractor.ts";
@@ -110,15 +111,8 @@ function containerIndex(symbols: readonly MimeSymbol[]): DefSpan[] {
 // smallest span wins; equal spans (one-liners nest whole defs on a single
 // line) go to the LATER emission — every walker pushes parents before their
 // children, so the later def is the deeper scope.
+export { findEnclosingSpan };
+
 function enclosingDefPath(defs: readonly DefSpan[], line: number): string | null {
-    let best: DefSpan | null = null;
-    for (const def of defs) {
-        if (line < def.line || line > def.endLine) continue;
-        if (best === null
-            || (def.endLine - def.line) < (best.endLine - best.line)
-            || ((def.endLine - def.line) === (best.endLine - best.line) && def.index > best.index)) {
-            best = def;
-        }
-    }
-    return best === null ? null : best.path;
+    return findEnclosingSpan(defs, line, (def) => def.index)?.path ?? null;
 }

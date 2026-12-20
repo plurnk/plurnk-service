@@ -7,13 +7,13 @@ import { fileURLToPath } from "node:url";
 import { dirname, join, resolve } from "node:path";
 import { access, copyFile, mkdir, readFile, readdir, rename } from "node:fs/promises";
 import { testArtifactDirectory } from "../../../scripts/lib/test-artifacts.ts";
-import type { Db } from "../../src/core/Db.ts";
-import type { MessageOpener } from "../../src/core/ChannelWrite.ts";
-import { sqlFunctionPaths } from "../../src/core/sql-functions.ts";
-import { sqliteSynchronous } from "../../src/core/sqlite-synchronous.ts";
-import GitMembership from "../../src/core/git-membership.ts";
-import Turn from "../../src/core/Turn.ts";
-import StoredPacket, { type DurablePacket } from "../../src/core/StoredPacket.ts";
+import type { Db } from "../../src/sql/Db.ts";
+import type { MessageOpener } from "../../src/schemes/ChannelWrite.ts";
+import { sqlFunctionPaths } from "../../src/sql/sql-functions.ts";
+import { sqliteSynchronous } from "../../src/sql/sqlite-synchronous.ts";
+import GitMembership from "../../src/schemes/git-membership.ts";
+import Turn from "../../src/session/Turn.ts";
+import StoredPacket, { type DurablePacket } from "../../src/packet/StoredPacket.ts";
 
 const PROJECT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 

@@ -1,7 +1,7 @@
 import test, { describe } from "node:test";
 import assert from "node:assert/strict";
-import ServiceHelp from "../../src/core/ServiceHelp.ts";
-import { isCompatibleOptionalPackage } from "../../src/core/env-defaults.ts";
+import ServiceHelp from "../../src/server/ServiceHelp.ts";
+import { isCompatibleOptionalPackage } from "../../src/config/env-defaults.ts";
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { createServer, request } from "node:http";

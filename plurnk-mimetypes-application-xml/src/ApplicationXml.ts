@@ -1,15 +1,12 @@
 // {§xml-shape}
 import {
     BaseHandler,
-    InvalidExpressionError,
     QueryParseFailureError,
-    queryJsonpathObject,
     projectDomToJson,
-    serializeXpathNode,
+    queryDomSource,
 } from "@plurnk/plurnk-mimetypes";
 import type { HandlerContent, MimeSymbol, QueryDialect, QueryMatch, TextRegion } from "@plurnk/plurnk-mimetypes";
 import { ParseError, type Element, type Node as XmlNode } from "@xmldom/xmldom";
-import * as xpath from "xpath";
 import XmlSource from "./XmlSource.ts";
 
 // A node whose type is ELEMENT_NODE is an element: the DOM's own contract.
@@ -60,24 +57,7 @@ export default class ApplicationXml extends BaseHandler {
             if (!(cause instanceof ParseError)) throw cause;
             throw new QueryParseFailureError({ mimetype: this.mimetype, cause });
         }
-        if (dialect === "jsonpath") {
-            const { value, regions } = projectDomToJson(source.document, (node) => source.region(node));
-            return queryJsonpathObject(value, pattern, (pointer) => regions.get(pointer));
-        }
-        let result: xpath.SelectReturnType;
-        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- xpath types its nodes by the browser's DOM; the parsed document walks the same tree
-        try { result = xpath.select(pattern, source.document as unknown as Node); }
-        catch (cause) { throw new InvalidExpressionError({ dialect, expression: pattern, cause }); }
-        if (!Array.isArray(result)) return result === null || result === undefined ? [] : [{ matched: String(result), matching: pattern }];
-        return result.map((node, index) => {
-            // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- an xpath result node is a node of the parsed tree
-            const region = source.region(node as unknown as XmlNode);
-            return {
-                matched: serializeXpathNode(node),
-                matching: result.length > 1 ? "(" + pattern + ")[" + (index + 1) + "]" : pattern,
-                ...(region === undefined ? {} : { regions: [region] }),
-            };
-        });
+        return queryDomSource(source.document, (node) => source.region(node), dialect, pattern);
     }
 }
 

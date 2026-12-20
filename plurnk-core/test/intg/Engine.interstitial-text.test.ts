@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import test, { describe } from "node:test";
-import Engine from "../../src/core/Engine.ts";
-import SchemeRegistry from "../../src/core/SchemeRegistry.ts";
-import Turn from "../../src/core/Turn.ts";
-import LoopLifecycle from "../../src/core/LoopLifecycle.ts";
-import PacketWire from "../../src/core/packet-wire.ts";
+import Engine from "../../src/loop/Engine.ts";
+import SchemeRegistry from "../../src/schemes/SchemeRegistry.ts";
+import Turn from "../../src/session/Turn.ts";
+import LoopLifecycle from "../../src/session/LoopLifecycle.ts";
+import PacketWire from "../../src/packet/packet-wire.ts";
 import { Mock, type ProviderAccounting, type ProviderRequestAccounting, type MockResponse } from "@plurnk/plurnk-providers";
 import { insertLoop, insertSession, insertWorkspace, openMigrated, seedEntryWithChannel, holdChild } from "./_db.ts";
 import { mcpMockTurn, mcpToolCalls } from "./_mock.ts";
@@ -14,18 +14,18 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
-import { type Db } from "../../src/core/Db.ts";
-import { providerRequestSettlementParams } from "../../src/core/provider-accounting.ts";
+import { type Db } from "../../src/sql/Db.ts";
+import { providerRequestSettlementParams } from "../../src/loop/provider-accounting.ts";
 import { testDeferredProviderCapacity } from "./_provider.ts";
 import { DEFAULT_MIMETYPES, schemeManifest } from "./_scheme.ts";
 import { statement } from "./reasoning-fixture.ts";
 import { clientRead } from "./_client-read.ts";
 import { testExecutors, quiesceExecs } from "./_execs.ts";
 import { serverProposals } from "./_approval.ts";
-import ExecutorRegistry, { type RegistryEntry } from "../../src/core/ExecutorRegistry.ts";
-import WorkspaceConfig from "../../src/core/WorkspaceConfig.ts";
+import ExecutorRegistry, { type RegistryEntry } from "../../src/schemes/ExecutorRegistry.ts";
+import WorkspaceConfig from "../../src/config/WorkspaceConfig.ts";
 import type { Executor } from "@plurnk/plurnk-execs";
-import type { SchemeManifest } from "../../src/core/types.ts";
+import type { SchemeManifest } from "../../src/loop/types.ts";
 
 describe("Engine.interstitial-text", () => {
 const engineRun = async (db: Awaited<ReturnType<typeof openMigrated>>, workspaceId: number, sessionId: number, loopId: number, content: string, prompt: string) =>

@@ -1,7 +1,7 @@
 import { serializeSessionCapabilityScope } from "@plurnk/plurnk-contracts";
 import type { ApplicationPort } from "@plurnk/plurnk-contracts/port";
-import type { Db } from "../core/Db.ts";
-import SessionName from "../core/SessionName.ts";
+import type { Db } from "../sql/Db.ts";
+import SessionName from "../session/SessionName.ts";
 import Envelope from "./envelope.ts";
 
 type EnsureArgs = Parameters<ApplicationPort["ensureSessionReference"]>[0];

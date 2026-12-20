@@ -1,16 +1,16 @@
 import test, { describe } from "node:test";
 import assert from "node:assert/strict";
 import Workspace from "../../src/schemes/Workspace.ts";
-import Engine from "../../src/core/Engine.ts";
-import Turn from "../../src/core/Turn.ts";
-import SchemeRegistry from "../../src/core/SchemeRegistry.ts";
+import Engine from "../../src/loop/Engine.ts";
+import Turn from "../../src/session/Turn.ts";
+import SchemeRegistry from "../../src/schemes/SchemeRegistry.ts";
 import EntryScheme from "./_entry-scheme.ts";
 import LineAnchors from "../../src/content/line-anchors.ts";
-import TurnOps from "../../src/core/TurnOps.ts";
+import TurnOps from "../../src/packet/TurnOps.ts";
 import File from "../../src/schemes/File.ts";
-import MembershipMaterialization from "../../src/core/MembershipMaterialization.ts";
+import MembershipMaterialization from "../../src/schemes/MembershipMaterialization.ts";
 import EntryCrud from "../../src/schemes/_entry-crud.ts";
-import PacketWire from "../../src/core/packet-wire.ts";
+import PacketWire from "../../src/packet/packet-wire.ts";
 import { type LineMarker, type ReadStatement, type EditStatement, type MatcherBody, type PlurnkStatement } from "@plurnk/plurnk-contracts";
 import { InvalidOperationResultError } from "@plurnk/plurnk-schemes";
 import { openMigrated, insertWorkspace, insertSession, seedEnvelope, insertLoop, insertTurn } from "./_db.ts";
@@ -23,13 +23,13 @@ import { mkdtemp, writeFile, rm, readFile, mkdir, stat } from "node:fs/promises"
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Mock } from "@plurnk/plurnk-providers";
-import { hermeticGitEnv } from "../../src/core/git-env.ts";
+import { hermeticGitEnv } from "../../src/config/git-env.ts";
 import { rpcCall, connect, withDaemon, runLoopToTerminal, subscribeNotifications, waitFor } from "./_rpc.ts";
 import { makeMockResponse, mcpMockTurn, fixtureExecutors } from "./_mock.ts";
 import { PlurnkParser } from "@plurnk/plurnk-parser";
 import { createHash } from "node:crypto";
-import { type Db } from "../../src/core/Db.ts";
-import { type PlurnkSchemeContext } from "../../src/core/scheme-types.ts";
+import { type Db } from "../../src/sql/Db.ts";
+import { type PlurnkSchemeContext } from "../../src/schemes/scheme-types.ts";
 import { clientRead } from "./_client-read.ts";
 
 

@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { resolveLoopRoute } from "./loop-model.ts";
 import type { ProviderAlias } from "@plurnk/plurnk-providers";
-import { OperationFailureError } from "../core/results.ts";
+import { OperationFailureError } from "../sql/results.ts";
 
 const DECLARED: ProviderAlias[] = [
     { alias: "fireslow", provider: "fireworks-ai", model: "deepseek-v4" },

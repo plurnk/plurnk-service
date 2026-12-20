@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { hermeticGitEnv } from "../../src/core/git-env.ts";
+import { hermeticGitEnv } from "../../src/config/git-env.ts";
 
 export const initializeDemoRepository = (
     workspace: string,

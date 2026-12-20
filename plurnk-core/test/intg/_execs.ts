@@ -1,7 +1,7 @@
 // Integration harness: the executor registry fixtures and execution-output addressing.
 
-import type { Db } from "../../src/core/Db.ts";
-import ExecutorRegistry from "../../src/core/ExecutorRegistry.ts";
+import type { Db } from "../../src/sql/Db.ts";
+import ExecutorRegistry from "../../src/schemes/ExecutorRegistry.ts";
 import { isExecutionOp } from "@plurnk/plurnk-contracts";
 
 // Boot-style executor registry for execution tests. Memoized — built once (discover

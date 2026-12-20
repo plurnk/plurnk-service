@@ -109,6 +109,7 @@ export {
     aggregateProviderAccounting,
     providerCostNormalizer,
     validateProviderRequestAccounting,
+    type ProviderRequestStorageColumns,
 } from "./accounting.ts";
 export type { RawUsage, TokenRates } from "./usage.ts";
 export { ProviderError, RETRYABLE_PROVIDER_KINDS, classifyProviderError, toProviderError } from "./errors.ts";

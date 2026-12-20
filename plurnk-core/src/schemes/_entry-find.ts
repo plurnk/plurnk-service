@@ -13,23 +13,24 @@
 //   <L>     — result pagination: resource or match-location positions N..M
 
 import { PathSyntax, renderJsonResult, type FindStatement, type RangeExtent, type TextRegion } from "@plurnk/plurnk-contracts";
+import { findEnclosingSpan } from "@plurnk/plurnk-mimetypes/runtime";
 import { MimetypeBinary } from "../content/index.ts";
 import BodyPreview from "../content/body-preview.ts";
 import ScopeFormat from "../content/scope-format.ts";
 import ByteView, { type ByteSource } from "../content/byte-view.ts";
-import type { AdmissionProposal, AmbientMembers, PlurnkSchemeContext, SchemeManifest } from "../core/scheme-types.ts";
+import type { AdmissionProposal, AmbientMembers, PlurnkSchemeContext, SchemeManifest } from "./scheme-types.ts";
 import Matcher from "../content/matcher.ts";
-import { entryCoordinateOf, missDetail, missExtensions } from "../core/plurnk-uri.ts";
-import EntryGraph from "./_entry-graph.ts";
+import { entryCoordinateOf, missDetail, missExtensions } from "../sql/plurnk-uri.ts";
+import EntryGraph from "../content/_entry-graph.ts";
 import EntryCrud from "./_entry-crud.ts";
 import EntryManifest, { type CatalogChannel, type CatalogDefaultChannel, type CatalogEntry } from "./_entry-manifest.ts";
-import EntryFts from "./_entry-fts.ts";
-import Results, { type ProblemDetails, type SchemeResultBase } from "../core/results.ts";
-import FileAddress from "../core/FileAddress.ts";
-import ToolResources from "../core/ToolResources.ts";
-import ChannelSegments from "../core/ChannelSegments.ts";
+import EntryFts from "../content/_entry-fts.ts";
+import Results, { type ProblemDetails, type SchemeResultBase } from "../sql/results.ts";
+import FileAddress from "../sql/FileAddress.ts";
+import ToolResources from "../teaching/ToolResources.ts";
+import ChannelSegments from "./ChannelSegments.ts";
 import { Slicer, type MatchEvidence } from "@plurnk/plurnk-schemes";
-import { resolveSearchCandidates, type SearchCandidateSet } from "./_search-candidate.ts";
+import { resolveSearchCandidates, type SearchCandidateSet } from "../content/_search-candidate.ts";
 import { pathFolderSummaries, pathScope, pathScopeMatches, type PathScope, type PathFolderSummary } from "./_path-scope.ts";
 
 export interface Match { pathname: string; matches: MatchEvidence[]; }
@@ -306,18 +307,8 @@ type SymbolDefSpan = {
     readonly endLine: number;
 };
 
-const enclosingSymbolLocator = (defs: readonly SymbolDefSpan[], line: number): string | undefined => {
-    let best: SymbolDefSpan | null = null;
-    for (const def of defs) {
-        if (line < def.line || line > def.endLine) continue;
-        if (best === null
-            || (def.endLine - def.line) < (best.endLine - best.line)
-            || ((def.endLine - def.line) === (best.endLine - best.line) && def.defId > best.defId)) {
-            best = def;
-        }
-    }
-    return best?.locator;
-};
+const enclosingSymbolLocator = (defs: readonly SymbolDefSpan[], line: number): string | undefined =>
+    findEnclosingSpan(defs, line, (def) => def.defId)?.locator;
 
 // {§matcher-dispatch} An indexed dialect over candidates the index does not yet cover.
 const incompleteIndex = (

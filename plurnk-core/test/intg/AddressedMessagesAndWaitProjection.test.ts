@@ -1,11 +1,11 @@
 import test, { describe } from "node:test";
 import assert from "node:assert/strict";
-import Engine from "../../src/core/Engine.ts";
-import LoopLifecycle from "../../src/core/LoopLifecycle.ts";
-import Results from "../../src/core/results.ts";
-import SchemeRegistry from "../../src/core/SchemeRegistry.ts";
-import LogEntryProjection from "../../src/core/LogEntryProjection.ts";
-import LogBody from "../../src/core/LogBody.ts";
+import Engine from "../../src/loop/Engine.ts";
+import LoopLifecycle from "../../src/session/LoopLifecycle.ts";
+import Results from "../../src/sql/results.ts";
+import SchemeRegistry from "../../src/schemes/SchemeRegistry.ts";
+import LogEntryProjection from "../../src/content/LogEntryProjection.ts";
+import LogBody from "../../src/content/LogBody.ts";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

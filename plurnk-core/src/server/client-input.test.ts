@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import ClientInput from "./client-input.ts";
-import { OperationFailureError } from "../core/results.ts";
+import { OperationFailureError } from "../sql/results.ts";
 
 const failureFrom = (run: () => unknown): OperationFailureError => {
     try {

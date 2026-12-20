@@ -5,7 +5,7 @@ import {
     OIDC_BROADCAST_CHANNEL,
     OIDC_GRANT_STORAGE_KEY,
     OIDC_PKCE_STORAGE_KEY,
-} from "@plurnk/plurnk-contracts";
+} from "@plurnk/plurnk-client-kit";
 
 export const AUTH_CALLBACK_PATH = "/auth/callback";
 export const AUTH_CALLBACK_SCRIPT_PATH = "/auth/callback.js";
