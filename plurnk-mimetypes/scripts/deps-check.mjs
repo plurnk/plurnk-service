@@ -185,11 +185,14 @@ function cap(cmd, a, cwd) {
 function auditFresh(pj) {
     const tmp = mkdtempSync(path.join(os.tmpdir(), "plurnk-audit-"));
     try {
+        const externalOnly = (deps) => Object.fromEntries(
+            Object.entries(deps || {}).filter(([k]) => !monorepoWorkspaceNames.has(k)),
+        );
         const slim = {
             name: pj.name,
             version: pj.version || "0.0.0",
-            dependencies: pj.dependencies || {},
-            optionalDependencies: pj.optionalDependencies || {},
+            dependencies: externalOnly(pj.dependencies),
+            optionalDependencies: externalOnly(pj.optionalDependencies),
         };
         writeFileSync(path.join(tmp, "package.json"), JSON.stringify(slim));
         cap("npm", ["install", "--package-lock-only", "--no-audit", "--no-fund", "--ignore-scripts"], tmp);
@@ -301,7 +304,7 @@ if (runPins) {
                 const locked =
                     (wsPrefix ? lock.packages?.[`${wsPrefix}node_modules/${name}`]?.version : undefined)
                     ?? lock.packages?.[`node_modules/${name}`]?.version;
-                if (latest && locked && locked !== latest) {
+                if (latest && locked && cmp(locked, latest) < 0) {
                     lockStale.push({ slug, field, name, locked, latest });
                 }
             }
