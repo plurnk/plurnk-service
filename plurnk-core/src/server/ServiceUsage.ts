@@ -440,7 +440,7 @@ export const readOfflineUsageStatus = async (args: {
         }
         if (userVersion < schemaRange.min) {
             throw new Error(
-                `database schema (version ${userVersion}) precedes the 8.0.0 support floor (schema version ${schemaRange.min}) ({§db-migrations})`,
+                `database schema (version ${userVersion}) precedes the 13.0.0 support floor (schema version ${schemaRange.min}) ({§db-migrations})`,
             );
         }
         if (userVersion > schemaRange.max) {

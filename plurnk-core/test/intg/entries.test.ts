@@ -550,8 +550,8 @@ test("{§db-migrations}: opening a database whose shape disagrees with its versi
         const mismatched = join(dir, "mismatched-baseline");
         await mkdir(mismatched);
         await writeFile(
-            join(mismatched, "026_other.sql"),
-            "-- MIGRATE: 26 other\nCREATE TABLE workspaces (id INTEGER NOT NULL PRIMARY KEY, name TEXT NOT NULL, project_root TEXT);\nCREATE INDEX workspaces_project_root ON workspaces (project_root);\nCREATE TABLE entry_channels (entry_id INTEGER, name TEXT, content TEXT);\n",
+            join(mismatched, "041_other.sql"),
+            "-- MIGRATE: 41 other\nCREATE TABLE workspaces (id INTEGER NOT NULL PRIMARY KEY, name TEXT NOT NULL, project_root TEXT);\nCREATE INDEX workspaces_project_root ON workspaces (project_root);\nCREATE TABLE entry_channels (entry_id INTEGER, name TEXT, content TEXT);\n",
         );
         new SqlRiteSync({ path: dbPath, dir: mismatched }).close();
     });
@@ -583,7 +583,7 @@ test("{§db-migrations}: opening a pre-floor database names both versions read a
         new SqlRiteSync({ path: dbPath, dir: legacy }).close();
     });
     assert.equal(result.code, 1, `the launcher fails closed (stderr: ${result.stderr})`);
-    assert.match(result.stderr, /database schema \(version 22\) precedes the 8\.0\.0 support floor \(schema version 25\); point PLURNK_SERVICE_DB_PATH at a new file or move the database/, "both versions and non-destructive remediation are named");
+    assert.match(result.stderr, /database schema \(version 22\) precedes the 13\.0\.0 support floor \(schema version 41\); point PLURNK_SERVICE_DB_PATH at a new file or move the database/, "both versions and non-destructive remediation are named");
 });
 });
 
@@ -710,8 +710,8 @@ const baselineTriggers = async (): Promise<Array<{ name: string; when: string; w
     const chapters = (await readdir(dir)).filter((name) => name.endsWith(".sql")).toSorted();
     assert.deepEqual(
         chapters,
-        ["025_baseline.sql", "026_exec_streams.sql", "027_session_proposal_policy.sql", "028_schedule_rules.sql", "029_child_model_column.sql", "030_personas_module_owner.sql", "031_service_tier_and_workspace_config.sql", "032_fork_donor_and_cursor.sql", "033_loops_active_status.sql", "034_passive_streams.sql", "035_mailbox_sovereignty_and_obligations.sql", "036_retire_members_model_scope.sql", "037_unified_content_store.sql", "038_monotonic_entity_ids.sql", "039_log_recycle_bin.sql", "040_session_rewind.sql", "041_session_capability_scope.sql"],
-        "the 8.0.0 baseline and 9.x/10.x/11.x/12.x chapters are present in order",
+        ["041_baseline.sql"],
+        "the 13.0.0 baseline is one squashed chapter",
     );
     // {§db-migrations}: a chapter that rebuilds a table redeclares that table's guards, so the
     // latest chapter naming a trigger is its current declaration, and one it drops without
@@ -720,7 +720,7 @@ const baselineTriggers = async (): Promise<Array<{ name: string; when: string; w
     for (const [index, chapter] of chapters.entries()) {
         const text = await readFile(join(dir, chapter), "utf8");
         const version = Number(chapter.split("_")[0]);
-        assert.equal(version, index + 25, `${chapter}: chapters are numbered consecutively from the 8.0.0 baseline (25)`);
+        assert.equal(version, index + 41, `${chapter}: chapters are numbered consecutively from the 13.0.0 baseline (41)`);
         assert.deepEqual(text.match(/^-- MIGRATE: (\d+)/gm), [`-- MIGRATE: ${version}`], `${chapter}: one MIGRATE block, its version is the file's prefix`);
         assert.equal((text.match(/^-- (INIT|PREP|EXEC|TX): /gm) ?? []).length, 0, `${chapter}: a chapter holds shape only; processes live beside their owners`);
         const statements = [
