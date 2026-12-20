@@ -13,7 +13,7 @@ export { default as Manifest } from "./Manifest.ts";
 export { default as NetworkAddress } from "./NetworkAddress.ts";
 export { default as EntryCoordinates } from "./EntryCoordinates.ts";
 export { default as MimetypeClassifier, PathMimetype, TEXT_PRIMITIVE_MIMETYPE } from "./MimetypeClassifier.ts";
-export { default as Slicer } from "./Slicer.ts";
+export { default as Slicer, classifyEditRegionOverlap, type EditConflictRelation } from "./Slicer.ts";
 export type {
     BatchEdit,
     EditResult as LineEditResult,
@@ -37,6 +37,7 @@ export { default as MessageAttachments } from "./MessageAttachments.ts";
 export { default as MessageScheme } from "./MessageScheme.ts";
 export {
     default as FunctionalityResourceFacet,
+    invokeFunctionalityEdit,
     type FunctionalityEditInvocation,
     type FunctionalityResourceFacetOptions,
 } from "./FunctionalityResourceFacet.ts";

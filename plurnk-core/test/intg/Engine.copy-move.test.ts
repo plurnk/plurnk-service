@@ -1,7 +1,7 @@
 import test, { describe } from "node:test";
 import assert from "node:assert/strict";
-import Engine from "../../src/core/Engine.ts";
-import SchemeRegistry from "../../src/core/SchemeRegistry.ts";
+import Engine from "../../src/loop/Engine.ts";
+import SchemeRegistry from "../../src/schemes/SchemeRegistry.ts";
 import EntryScheme from "./_entry-scheme.ts";
 import Workspace from "../../src/schemes/Workspace.ts";
 import EntryCrud, { type EntryData } from "../../src/schemes/_entry-crud.ts";

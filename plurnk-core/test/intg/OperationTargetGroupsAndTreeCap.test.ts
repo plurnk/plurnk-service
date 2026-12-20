@@ -1,11 +1,11 @@
 import test, { describe } from "node:test";
 import assert from "node:assert/strict";
-import Engine from "../../src/core/Engine.ts";
-import SchemeRegistry from "../../src/core/SchemeRegistry.ts";
-import LogEntryProjection from "../../src/core/LogEntryProjection.ts";
-import ProviderInstantiate from "../../src/core/ProviderInstantiate.ts";
-import AdministrativeLoop from "../../src/core/AdministrativeLoop.ts";
-import RuntimeSession from "../../src/core/RuntimeSession.ts";
+import Engine from "../../src/loop/Engine.ts";
+import SchemeRegistry from "../../src/schemes/SchemeRegistry.ts";
+import LogEntryProjection from "../../src/content/LogEntryProjection.ts";
+import ProviderInstantiate from "../../src/loop/ProviderInstantiate.ts";
+import AdministrativeLoop from "../../src/session/AdministrativeLoop.ts";
+import RuntimeSession from "../../src/session/RuntimeSession.ts";
 import Envelope from "../../src/server/envelope.ts";
 import { serverProposals } from "./_approval.ts";
 import { insertWorkspace, openMigrated, insertLoop, insertTurn, insertSession, seedEntryWithChannel } from "./_db.ts";
@@ -13,7 +13,7 @@ import { Mock, type MockResponse, type ProviderAlias } from "@plurnk/plurnk-prov
 import { PlurnkParser } from "@plurnk/plurnk-parser";
 import { makeMockResponse, mcpMockTurn, mcpToolCalls, parseDsl } from "./_mock.ts";
 import { connect, rpcCall, runLoopToTerminal, withDaemon } from "./_rpc.ts";
-import { type Db } from "../../src/core/Db.ts";
+import { type Db } from "../../src/sql/Db.ts";
 import { DEFAULT_MIMETYPES } from "./_scheme.ts";
 
 describe("Engine.operation-target-groups", () => {

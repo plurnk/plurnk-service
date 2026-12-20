@@ -1,26 +1,26 @@
 import { errnoCode, isRecord } from "@plurnk/plurnk-contracts";
 import { lstat, realpath, rm, stat } from "node:fs/promises";
 import type { Stats } from "node:fs";
-import Namespace from "../core/namespace.ts";
-import FileAddress from "../core/FileAddress.ts";
-import ProjectRootPolicy from "../core/ProjectRootPolicy.ts";
-import { entryAddress, missDetail, missExtensions } from "../core/plurnk-uri.ts";
+import Namespace from "../sql/namespace.ts";
+import FileAddress from "../sql/FileAddress.ts";
+import ProjectRootPolicy from "../config/ProjectRootPolicy.ts";
+import { entryAddress, missDetail, missExtensions } from "../sql/plurnk-uri.ts";
 import { relative, isAbsolute, join } from "node:path";
 import { createPatch } from "diff";
 import type { FindStatement, ParsedPath } from "@plurnk/plurnk-contracts";
 import EntryManifest from "./_entry-manifest.ts";
-import GitMembership, { type FileCreationAdmission } from "../core/git-membership.ts";
-import type { SchemeManifest, PlurnkSchemeContext } from "../core/scheme-types.ts";
+import GitMembership, { type FileCreationAdmission } from "./git-membership.ts";
+import type { SchemeManifest, PlurnkSchemeContext } from "./scheme-types.ts";
 import EntryFind, { emptyFindFields } from "./_entry-find.ts";
 import { pathScope } from "./_path-scope.ts";
 import type { FindResult } from "./_entry-find.ts";
 import EntryCrud from "./_entry-crud.ts";
 import type { ReadEntryResult, EntryData, WriteEntryResult, DeleteEntryResult } from "./_entry-crud.ts";
-import { CoreSchemeAdapterBase } from "../core/CoreSchemeServices.ts";
-import type { CoreSchemeCallContext } from "../core/CoreSchemeServices.ts";
-import ErrorDetail from "../core/ErrorDetail.ts";
-import Results, { type SchemeResultBase } from "../core/results.ts";
-import SchemeCtxImpl from "../core/caps/SchemeCtxImpl.ts";
+import { CoreSchemeAdapterBase } from "./CoreSchemeServices.ts";
+import type { CoreSchemeCallContext } from "./CoreSchemeServices.ts";
+import ErrorDetail from "../sql/ErrorDetail.ts";
+import Results, { type SchemeResultBase } from "../sql/results.ts";
+import SchemeCtxImpl from "./caps/SchemeCtxImpl.ts";
 import type { ByteSource } from "../content/byte-view.ts";
 import {
     FileByteSource,
@@ -57,10 +57,10 @@ import {
     assertEditBatchReceipt,
     type EditBatchReceipt,
 } from "../content/index.ts";
-import DbProjectionCaps from "../core/caps/DbProjectionCaps.ts";
-import FileMaterialization from "../core/file-materialization.ts";
-import FileSnapshot from "../core/FileSnapshot.ts";
-import FilePublication, { type PublishedFile } from "../core/FilePublication.ts";
+import DbProjectionCaps from "./caps/DbProjectionCaps.ts";
+import FileMaterialization from "./file-materialization.ts";
+import FileSnapshot from "../sql/FileSnapshot.ts";
+import FilePublication, { type PublishedFile } from "./FilePublication.ts";
 
 type EditResult = SchemeResultBase & { body?: string; attrs?: object; editReceipt?: EditBatchReceipt };
 type ApplyArgs = { attrs: { path?: string; canonical?: string; original?: string; patched?: string; mimetype?: string; editReceipt?: EditBatchReceipt; deletePath?: string; baseSig?: string | null; existed?: boolean; [k: string]: unknown }; body?: string };

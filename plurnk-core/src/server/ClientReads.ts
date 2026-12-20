@@ -1,19 +1,19 @@
 // The client read surface: one entry with its channels, and the log projection. Split out of Daemon, which keeps the delegating entry points.
-import type { Db } from "../core/Db.ts";
+import type { Db } from "../sql/Db.ts";
 import { Knob } from "@plurnk/plurnk-meta";
-import type Engine from "../core/Engine.ts";
+import type Engine from "../loop/Engine.ts";
 import { PlurnkParser, parsePath } from "@plurnk/plurnk-parser";
 import { isRecord, Validator, type ApplicationStream, type ApplicationStreamChannel, type ClientEntryChannel, type ClientEntryFindItem, type ClientEntryFindResult, type EntryReadResult, type FindStatement, type LogEntryWire } from "@plurnk/plurnk-contracts";
 import LogEntry, { type LogEntryRow } from "./logEntry.ts";
 import ClientInput from "./client-input.ts";
-import Results, { OperationFailureError } from "../core/results.ts";
-import RuntimeSession from "../core/RuntimeSession.ts";
-import type WorkspaceGate from "../core/WorkspaceGate.ts";
+import Results, { OperationFailureError } from "../sql/results.ts";
+import RuntimeSession from "../session/RuntimeSession.ts";
+import type WorkspaceGate from "../session/WorkspaceGate.ts";
 import type WorkspaceResidency from "./WorkspaceResidency.ts";
 import { daemonFailure } from "./daemon-results.ts";
-import { renderAddress } from "../core/plurnk-uri.ts";
+import { renderAddress } from "../sql/plurnk-uri.ts";
 import type { ChannelRow } from "./Daemon.ts";
-import type { ComputedClientChannel } from "../core/Dispatcher.ts";
+import type { ComputedClientChannel } from "../loop/Dispatcher.ts";
 
 const entryReadResult = (result: unknown): EntryReadResult =>
     Validator.assertEntryReadResult(result);

@@ -5,7 +5,7 @@ import type {
     ApplicationSessionTitling,
     ApplicationWorkspaceArchiving,
 } from "@plurnk/plurnk-contracts";
-import type { Db } from "../core/Db.ts";
+import type { Db } from "../sql/Db.ts";
 import { daemonFailure } from "./daemon-results.ts";
 
 // The gates of one workspace, each naming the session that waits on it.

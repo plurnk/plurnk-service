@@ -2,14 +2,14 @@ import assert from "node:assert/strict";
 import test, { describe } from "node:test";
 import Functionality from "./Functionality.ts";
 import FunctionalityState, { failure } from "./FunctionalityState.ts";
-import WorkspaceGate from "../core/WorkspaceGate.ts";
+import WorkspaceGate from "../session/WorkspaceGate.ts";
 import ConfigurationDiagnostics from "./ConfigurationDiagnostics.ts";
-import EnvFunctionality from "./EnvFunctionality.ts";
-import FunctionalityManager, { plurnkRuntimeDecl, type FunctionalityVerb } from "./FunctionalityManager.ts";
+import EnvFunctionality from "../schemes/EnvFunctionality.ts";
+import FunctionalityManager, { plurnkRuntimeDecl, type FunctionalityVerb } from "../teaching/FunctionalityManager.ts";
 import { setTimeout as delay } from "node:timers/promises";
 import { type FunctionalityAdmission, type JsonSchema, type WorkspaceCapabilityGate, Problems } from "@plurnk/plurnk-contracts";
 import { type ModuleActionRegistration } from "@plurnk/plurnk-modules";
-import { OperationFailureError } from "../core/results.ts";
+import { OperationFailureError } from "../sql/results.ts";
 import { type HostFunctionalityAdapter, type WorkspaceCapabilityProvider } from "./ModuleHost.ts";
 import { ConfigurationError } from "@plurnk/plurnk-meta";
 

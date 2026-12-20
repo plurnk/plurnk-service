@@ -21,6 +21,38 @@ import type { LineMarker, RangeExtent, TextRegion } from "@plurnk/plurnk-contrac
 import { TextCoordinates, type TextLine } from "@plurnk/plurnk-mimetypes/runtime";
 import Results, { type SchemeResult, type ScopeNormalization } from "./Results.ts";
 
+export type EditConflictRelation = "duplicate" | "shared endpoint" | "one contains the other" | "overlap";
+
+export const classifyEditRegionOverlap = (
+    a: { readonly start: number; readonly end: number; readonly startLine: number; readonly endLine: number },
+    b: { readonly start: number; readonly end: number; readonly startLine: number; readonly endLine: number },
+    options?: { readonly samePointInsertionConflicts?: boolean },
+): { readonly relation: EditConflictRelation; readonly sharedEndpointLine?: number } | null => {
+    const aInsertion = a.start === a.end;
+    const bInsertion = b.start === b.end;
+    const overlaps = aInsertion && bInsertion
+        ? options?.samePointInsertionConflicts === true && a.start === b.start
+        : aInsertion
+            ? a.start > b.start && a.start < b.end
+            : bInsertion
+                ? b.start > a.start && b.start < a.end
+                : a.start < b.end && b.start < a.end;
+    if (!overlaps) return null;
+    const [lo, hi] = a.startLine <= b.startLine ? [a, b] : [b, a];
+    const sharedEndpoint = !aInsertion && !bInsertion && lo.endLine === hi.startLine && lo.startLine !== lo.endLine && hi.startLine !== hi.endLine;
+    const relation: EditConflictRelation = a.start === b.start && a.end === b.end
+        ? "duplicate"
+        : sharedEndpoint
+            ? "shared endpoint"
+            : (a.start <= b.start && b.end <= a.end) || (b.start <= a.start && a.end <= b.end)
+                ? "one contains the other"
+                : "overlap";
+    return {
+        relation,
+        ...(sharedEndpoint ? { sharedEndpointLine: lo.endLine } : {}),
+    };
+};
+
 export interface ScopeError {
     readonly error: string;
     readonly recovery?: string;
@@ -792,23 +824,15 @@ export default class Slicer {
             for (let j = i + 1; j < live.length; j += 1) {
                 const a = live[i];
                 const b = live[j];
-                const aInsertion = a.start === a.end;
-                const bInsertion = b.start === b.end;
-                const overlaps = aInsertion && bInsertion
-                    ? false
-                    : aInsertion
-                        ? a.start > b.start && a.start < b.end
-                        : bInsertion
-                            ? b.start > a.start && b.start < a.end
-                            : a.start < b.end && b.start < a.end;
-                if (!overlaps) continue;
-                const [lo, hi] = a.startLine <= b.startLine ? [a, b] : [b, a];
-                const sharedEndpoint = !aInsertion && !bInsertion && lo.endLine === hi.startLine && lo.startLine !== lo.endLine && hi.startLine !== hi.endLine;
-                const relation = a.start === b.start && a.end === b.end ? "duplicate"
-                    : sharedEndpoint ? "shared endpoint"
-                        : (a.start <= b.start && b.end <= a.end) || (b.start <= a.start && a.end <= b.end) ? "one contains the other"
-                            : "overlap";
-                conflicts.push({ regions: [a.marker.marks, b.marker.marks], relation, ...(sharedEndpoint ? { line: lo.endLine, text: lineText(lo.endLine) } : {}) });
+                const classified = classifyEditRegionOverlap(a, b);
+                if (classified === null) continue;
+                conflicts.push({
+                    regions: [a.marker.marks, b.marker.marks],
+                    relation: classified.relation,
+                    ...(classified.sharedEndpointLine !== undefined
+                        ? { line: classified.sharedEndpointLine, text: lineText(classified.sharedEndpointLine) }
+                        : {}),
+                });
                 conflicted.add(i); conflicted.add(j);
             }
         }

@@ -13,8 +13,8 @@ import {
     type SchemeCtx,
     type SchemeResult,
 } from "@plurnk/plurnk-schemes";
-import { OperationFailureError } from "../core/results.ts";
-import type { EnvRecord } from "../server/EnvFunctionality.ts";
+import { OperationFailureError } from "../sql/results.ts";
+import type { EnvRecord } from "./EnvFunctionality.ts";
 
 interface EnvWorkspaceRegistry {
     readonly env: NodeJS.ProcessEnv;
@@ -271,13 +271,13 @@ export default class EnvScheme implements RuntimeSchemeFacet {
     // {§functionality-replacement} — EDIT assigns a whole value without changing enabledness:
     // `env:///NAME` always writes workspace scope; `env://<session>/NAME` writes `<session>`'s scope.
     async editBatch(statements: readonly ResolvedEditStatement[], ctx: SchemeCtx): Promise<EditBatchResult> {
-        const statement = statements[0];
-        if (statement === undefined || statements.length > 1) {
+        if (statements.length !== 1) {
             return Results.failure(OWNER, "value-whole", 400, "One edit sets one value, whole.", {}, {
                 recovery: 'mcp({ server: "plurnk", tool: "edit", aside: "...", arguments: { path: "env:///NAME", text: "..." } })',
                 retryable: false,
             });
         }
+        const [statement] = statements;
         const named = EnvScheme.#named(statement.target);
         if ("status" in named) return named;
         if (statement.lineMarker !== null || statement.matcher !== null) return EnvScheme.#whole(named.uri, "edit");

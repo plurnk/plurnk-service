@@ -31,7 +31,7 @@ export type {
 } from "./Mimetypes.ts";
 
 // Base classes for handler authors
-export { default as BaseHandler } from "./BaseHandler.ts";
+export { default as BaseHandler, startsWithBytes, type JsonQueryTarget } from "./BaseHandler.ts";
 export { default } from "./BaseHandler.ts";
 export { default as AntlrExtractor } from "./AntlrExtractor.ts";
 export { default as TreeSitterExtractor } from "./TreeSitterExtractor.ts";
@@ -71,6 +71,7 @@ export { buildJsonOutline } from "./buildJsonOutline.ts";
 export type { JsonOutline } from "./buildJsonOutline.ts";
 export {
     globToRegex,
+    queryDomSource,
     queryGlob,
     queryJsonpathObject,
     queryRegex,
@@ -88,7 +89,7 @@ export { GrammarNotInstalledError } from "./treesitter/handler.ts";
 
 // Shared references engine for dedicated handler packages
 // ({§mimetype-references}).
-export { collectReferences } from "./treesitter/refsEngine.ts";
+export { collectReferences, findEnclosingSpan } from "./treesitter/refsEngine.ts";
 export type { RefsCaptureNode, RefsQuery, RefsQueryCapture } from "./treesitter/refsEngine.ts";
 export type {
     ContentOffset,

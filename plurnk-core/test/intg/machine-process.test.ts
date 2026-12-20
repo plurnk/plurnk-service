@@ -1,14 +1,14 @@
 import test, { describe, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import Engine from "../../src/core/Engine.ts";
-import SchemeRegistry from "../../src/core/SchemeRegistry.ts";
-import Fork from "../../src/core/fork.ts";
-import Turn from "../../src/core/Turn.ts";
+import Engine from "../../src/loop/Engine.ts";
+import SchemeRegistry from "../../src/schemes/SchemeRegistry.ts";
+import Fork from "../../src/session/fork.ts";
+import Turn from "../../src/session/Turn.ts";
 import SqlRiteCore from "@possumtech/sqlrite/core";
 import Envelope from "../../src/server/envelope.ts";
-import RuntimeSession from "../../src/core/RuntimeSession.ts";
+import RuntimeSession from "../../src/session/RuntimeSession.ts";
 import { type EditStatement, type LineMarker, type UrlPath, SESSION_NAME } from "@plurnk/plurnk-contracts";
-import { providerRequestSettlementParams } from "../../src/core/provider-accounting.ts";
+import { providerRequestSettlementParams } from "../../src/loop/provider-accounting.ts";
 import { openMigrated, insertWorkspace, insertSession, insertLoop, insertTurn, seedEntryWithChannel, insertOperationTurn, MIGRATIONS_DIR } from "./_db.ts";
 import { testDeferredProviderCapacity } from "./_provider.ts";
 import { findStmt, killStmt, readStmt } from "./_dsl.ts";
@@ -20,7 +20,7 @@ import { Mock } from "@plurnk/plurnk-providers";
 import { rpcCall, connect, withDaemon, runLoopToTerminal } from "./_rpc.ts";
 import { parseLogRecords } from "../LogRecords.ts";
 import { packetSection } from "./_packet.ts";
-import { type Db } from "../../src/core/Db.ts";
+import { type Db } from "../../src/sql/Db.ts";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { copyFile, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
@@ -29,8 +29,8 @@ import { tmpdir } from "node:os";
 // oxlint-disable-next-line eslint/no-restricted-imports -- this witness writes a released-shape database and reads sqlite_master.
 import { DatabaseSync } from "node:sqlite";
 import { SqlRiteSync } from "@possumtech/sqlrite";
-import { SessionNameError } from "../../src/core/SessionName.ts";
-import { sqlFunctionPaths } from "../../src/core/sql-functions.ts";
+import { SessionNameError } from "../../src/session/SessionName.ts";
+import { sqlFunctionPaths } from "../../src/sql/sql-functions.ts";
 
 describe("machine-process", () => {
 // SPEC {§machine-processes} — behavioral ownership at the real operation seam:

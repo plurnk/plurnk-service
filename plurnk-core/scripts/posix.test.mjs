@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
-import ServiceHelp from "../src/core/ServiceHelp.ts";
+import ServiceHelp from "../src/server/ServiceHelp.ts";
 import { renderPosix, resolveManualDate } from "./generate-posix.mjs";
 import { resolveBuildInfoRecord } from "./write-build-info.mjs";
 

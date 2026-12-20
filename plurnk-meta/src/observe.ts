@@ -15,40 +15,16 @@ import {
     type Tracer,
 } from "@opentelemetry/api";
 
+import { parseW3cTraceparent, sanitizeW3cTracestate } from "@plurnk/plurnk-contracts";
+
 // {§observed-span} — redaction-first span helpers and W3C Trace Context propagation shared by every
 // instrumented package. Callers pass identifiers, counts and statuses only; string values are length-capped
 // as a backstop, and a failure marks the span ERROR with the error's class name, never its message.
 
 const MAX_STRING_LENGTH = 300;
-const ZERO_TRACE_ID = "00000000000000000000000000000000";
-const ZERO_SPAN_ID = "0000000000000000";
-const TRACEPARENT_PATTERN = /^([0-9a-f]{2})-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})(?:-(.+))?$/u;
 const TRACESTATE_SIMPLE_KEY = /^[a-z][a-z0-9_\-*/]{0,255}$/u;
 const TRACESTATE_TENANT_KEY = /^[a-z0-9][a-z0-9_\-*/]{0,240}@[a-z][a-z0-9_\-*/]{0,13}$/u;
 const TRACESTATE_VALUE = /^[\x20-\x2b\x2d-\x3c\x3e-\x7e]{0,255}[\x21-\x2b\x2d-\x3c\x3e-\x7e]$/u;
-
-const sanitizeTracestate = (raw: string | undefined): string | undefined => {
-    if (raw === undefined) return undefined;
-    const trimmed = raw.trim();
-    if (trimmed.length === 0) return undefined;
-    const members: string[] = [];
-    const seen = new Set<string>();
-    for (const part of trimmed.split(",")) {
-        const item = part.trim();
-        if (item.length === 0) continue;
-        const eq = item.indexOf("=");
-        if (eq <= 0) return undefined;
-        const key = item.slice(0, eq);
-        const val = item.slice(eq + 1);
-        if (!TRACESTATE_SIMPLE_KEY.test(key) && !TRACESTATE_TENANT_KEY.test(key)) return undefined;
-        if (!TRACESTATE_VALUE.test(val) || seen.has(key)) return undefined;
-        seen.add(key);
-        members.push(`${key}=${val}`);
-        if (members.length > 32) break;
-    }
-    while (members.length > 32 || members.join(",").length > 512) members.pop();
-    return members.length > 0 ? members.join(",") : undefined;
-};
 
 class W3cTraceState implements TraceState {
     readonly #entries: ReadonlyArray<readonly [string, string]>;
@@ -76,7 +52,7 @@ class W3cTraceState implements TraceState {
         }
         const rest = this.#entries.filter(([k]) => k !== key);
         const next = [[key, value] as const, ...rest];
-        const clean = sanitizeTracestate(next.map(([k, v]) => `${k}=${v}`).join(","));
+        const clean = sanitizeW3cTracestate(next.map(([k, v]) => `${k}=${v}`).join(","));
         return clean === undefined ? new W3cTraceState([]) : W3cTraceState.parse(clean);
     }
 
@@ -92,21 +68,13 @@ class W3cTraceState implements TraceState {
 export const spanContextFromCarrier = (
     carrier: { readonly traceparent?: string; readonly tracestate?: string } | null | undefined,
 ): SpanContext | null => {
-    const raw = carrier?.traceparent;
-    if (typeof raw !== "string") return null;
-    const match = TRACEPARENT_PATTERN.exec(raw.trim());
-    if (match === null) return null;
-    const [, version, traceId, spanId, flagsHex, extra] = match;
-    if (version === undefined || traceId === undefined || spanId === undefined || flagsHex === undefined) {
-        return null;
-    }
-    if (version === "ff" || (version === "00" && extra !== undefined)) return null;
-    if (traceId === ZERO_TRACE_ID || spanId === ZERO_SPAN_ID) return null;
-    const cleanState = sanitizeTracestate(carrier?.tracestate);
+    const parsed = parseW3cTraceparent(carrier?.traceparent);
+    if (parsed === null) return null;
+    const cleanState = sanitizeW3cTracestate(carrier?.tracestate);
     return {
-        traceId,
-        spanId,
-        traceFlags: Number.parseInt(flagsHex, 16),
+        traceId: parsed.traceId,
+        spanId: parsed.spanId,
+        traceFlags: parsed.traceFlags,
         isRemote: true,
         ...(cleanState !== undefined ? { traceState: W3cTraceState.parse(cleanState) } : {}),
     };

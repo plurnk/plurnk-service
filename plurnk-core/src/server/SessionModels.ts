@@ -1,9 +1,9 @@
 // The session's model: which provider, model and effort a session or loop runs on — the durable selection and its
 // spawn override, their client get/set surface, per-turn loop policy resolution, and the catalog a client lists.
 // Split out of Daemon, which keeps the delegating entry points.
-import type { Db } from "../core/Db.ts";
-import type { SpawnGenerationOverride } from "../core/ChannelWrite.ts";
-import type { CurationOverflow } from "../core/PacketBuilder.ts";
+import type { Db } from "../sql/Db.ts";
+import type { SpawnGenerationOverride } from "../schemes/ChannelWrite.ts";
+import type { CurationOverflow } from "../packet/PacketBuilder.ts";
 import type { Provider, ProviderSpec } from "@plurnk/plurnk-providers";
 import { projectModelRoute, routeForSpec, specForRoute } from "./model-route.ts";
 import { EFFORTS, Validator, type Effort, type ModelCatalogPage, type ModelCatalogQuery, type ModelRoute } from "@plurnk/plurnk-contracts";
@@ -20,11 +20,11 @@ import {
     UnsupportedEffortError,
 } from "@plurnk/plurnk-providers";
 import ConfigurationError from "@plurnk/plurnk-meta/configuration-error";
-import OperatorConfig from "../core/OperatorConfig.ts";
-import ProviderInstantiate from "../core/ProviderInstantiate.ts";
-import WorkspaceConfig from "../core/WorkspaceConfig.ts";
+import OperatorConfig from "../config/OperatorConfig.ts";
+import ProviderInstantiate from "../loop/ProviderInstantiate.ts";
+import WorkspaceConfig from "../config/WorkspaceConfig.ts";
 import { resolveLoopRoute } from "./loop-model.ts";
-import Results, { OperationFailureError } from "../core/results.ts";
+import Results, { OperationFailureError } from "../sql/results.ts";
 import { daemonFailure, modelRouteLabel } from "./daemon-results.ts";
 import ClientInput from "./client-input.ts";
 import { isolateServiceEndpointCredentials, listModelCatalog } from "./model-catalog.ts";

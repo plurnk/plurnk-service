@@ -1,17 +1,17 @@
 import test, { describe } from "node:test";
 import assert from "node:assert/strict";
-import Engine from "../../src/core/Engine.ts";
-import SchemeRegistry from "../../src/core/SchemeRegistry.ts";
+import Engine from "../../src/loop/Engine.ts";
+import SchemeRegistry from "../../src/schemes/SchemeRegistry.ts";
 import EvidenceReader from "@plurnk/plurnk-service/evidence";
-import LogEntryProjection from "../../src/core/LogEntryProjection.ts";
-import { ProviderAccountingIntegrityError } from "../../src/core/ModelCall.ts";
+import LogEntryProjection from "../../src/content/LogEntryProjection.ts";
+import { ProviderAccountingIntegrityError } from "../../src/loop/ModelCall.ts";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ModelProvider, Mock, ProviderError, type MockResponse, type ProviderAttempt, type ProviderRequestAccounting, type ProviderUsage } from "@plurnk/plurnk-providers";
 import { PlurnkParser } from "@plurnk/plurnk-parser";
 import { Digest } from "@plurnk/plurnk-digest";
-import { OperationFailureError } from "../../src/core/results.ts";
+import { OperationFailureError } from "../../src/sql/results.ts";
 import { insertLoop, insertSession, insertWorkspace, openMigrated, seedEntryWithChannel } from "./_db.ts";
 import { mcpMockTurn, mcpToolCalls } from "./_mock.ts";
 import { logEntries, packetSection, digestStems } from "./_packet.ts";
@@ -876,7 +876,7 @@ test("{§reno} {§emission-admission} mutating @hash,1 / N,1 inserts and cold in
         assert.ok(readOpsTurn1.kind === "statement");
         const opsTurn1 = await clientRead(engine, db, { workspaceId, sessionId, statement: readOpsTurn1.statement });
         assert.equal(opsTurn1.status, 200);
-        assert.ok("content" in opsTurn1);
+        assert.ok("content" in opsTurn1 && typeof opsTurn1.content === "string");
         assert.match(
             opsTurn1.content,
             /plurnk\.read\(\{"path":"mcp:\/\/\/plurnk\.md"\}\) \/\/ discover available tools/u,

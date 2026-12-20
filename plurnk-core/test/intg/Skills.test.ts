@@ -1,7 +1,7 @@
 import test, { describe } from "node:test";
 import assert from "node:assert/strict";
 import Daemon from "../../src/server/Daemon.ts";
-import HostPaths from "../../src/core/HostPaths.ts";
+import HostPaths from "../../src/config/HostPaths.ts";
 import { ownSession, TEST_OWNER } from "./_approval.ts";
 import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
@@ -12,14 +12,14 @@ import { crc32 } from "node:zlib";
 import { parsePath } from "@plurnk/plurnk-parser";
 import { type PlurnkStatement, type ProblemDetails, type FunctionalityListResult, type FunctionalityMutationResult } from "@plurnk/plurnk-contracts";
 import { findStmt, readStmt } from "./_dsl.ts";
-import { type OperationFailureError } from "../../src/core/results.ts";
+import { type OperationFailureError } from "../../src/sql/results.ts";
 import { insertWorkspace, openMigrated } from "./_db.ts";
 import { Mock } from "@plurnk/plurnk-providers";
 import { makeMockResponse } from "./_mock.ts";
 import { viableWindow } from "./_provider.ts";
 import { waitForDb } from "./_rpc.ts";
 import { namedModelSession } from "./_sessions.ts";
-import { type Db } from "../../src/core/Db.ts";
+import { type Db } from "../../src/sql/Db.ts";
 
 describe("Skills", () => {
 // {§skills-module} {§skills-sources} — standard Agent Skills through the shared workspace

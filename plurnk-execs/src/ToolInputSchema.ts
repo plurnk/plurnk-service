@@ -249,7 +249,7 @@ const propertySignature = (raw: JsonSchema, depth = 0, root?: JsonSchema): strin
     return "any";
 };
 
-const inlineCode = (value: string): string => {
+export const inlineCode = (value: string): string => {
     const longest = Math.max(0, ...[...value.matchAll(/`+/gu)].map((match) => match[0].length));
     const fence = "`".repeat(longest + 1);
     const padding = value.startsWith("`") || value.endsWith("`") ? " " : "";

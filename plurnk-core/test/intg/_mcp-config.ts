@@ -4,7 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import HostPaths from "../../src/core/HostPaths.ts";
+import HostPaths from "../../src/config/HostPaths.ts";
 
 export const MCP_FIXTURES = fileURLToPath(new URL("../../../plurnk-mcp/test/fixtures", import.meta.url));
 

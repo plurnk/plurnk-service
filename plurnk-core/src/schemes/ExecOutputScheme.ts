@@ -1,12 +1,12 @@
 import type { FindStatement, KillStatement, ParsedPath, SendStatement } from "@plurnk/plurnk-contracts";
-import type { SchemeManifest } from "../core/scheme-types.ts";
+import type { SchemeManifest } from "./scheme-types.ts";
 import type Exec from "./Exec.ts";
 import EntryFind from "./_entry-find.ts";
 import EntryOps from "./_entry-ops.ts";
 import EntryCrud, { type DeleteEntryResult, type EntryData, type ReadEntryResult, type WriteEntryResult } from "./_entry-crud.ts";
-import { CoreSchemeAdapterBase } from "../core/CoreSchemeServices.ts";
-import type { CoreSchemeCallContext } from "../core/CoreSchemeServices.ts";
-import Results, { type SchemeResult, type SchemeResultBase } from "../core/results.ts";
+import { CoreSchemeAdapterBase } from "./CoreSchemeServices.ts";
+import type { CoreSchemeCallContext } from "./CoreSchemeServices.ts";
+import Results, { type SchemeResult, type SchemeResultBase } from "../sql/results.ts";
 import type { RuntimeSchemeFacet,
     EditBatchResult,
     EntryAddress,
@@ -16,9 +16,9 @@ import type { RuntimeSchemeFacet,
     SchemeCtx,
     ProposalApplyRequest,
     SchemeHandler } from "@plurnk/plurnk-schemes";
-import SchemeCtxImpl from "../core/caps/SchemeCtxImpl.ts";
+import SchemeCtxImpl from "./caps/SchemeCtxImpl.ts";
 import { EntryCoordinates } from "@plurnk/plurnk-schemes";
-import { entryCoordinateOf } from "../core/plurnk-uri.ts";
+import { entryCoordinateOf } from "../sql/plurnk-uri.ts";
 
 // {§execution-output-identity} Stored output and live runtime facets use one entry face.
 export default class ExecOutputScheme extends CoreSchemeAdapterBase implements Pick<SchemeHandler, "kill" | "editBatch"> {

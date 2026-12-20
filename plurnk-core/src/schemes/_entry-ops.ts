@@ -1,22 +1,22 @@
 import EntryCrud from "./_entry-crud.ts";
 import EntryReadable from "./_entry-readable.ts";
 import type { LineMarker, RangeExtent, ReadStatement, TextRegion } from "@plurnk/plurnk-contracts";
-import { entryCoordinateOf, missDetail, missExtensions } from "../core/plurnk-uri.ts";
-import type { PlurnkSchemeContext, SchemeManifest } from "../core/scheme-types.ts";
+import { entryCoordinateOf, missDetail, missExtensions } from "../sql/plurnk-uri.ts";
+import type { PlurnkSchemeContext, SchemeManifest } from "./scheme-types.ts";
 import ByteView, { type ByteSource } from "../content/byte-view.ts";
 import EntryManifest from "./_entry-manifest.ts";
 import { EDIT_NOOP_DETAIL, EditCollision, LineAnchors, MimetypeBinary, ReadProjector, editReceipt } from "../content/index.ts";
 import type { AnchoredReadResult } from "../content/read-projector.ts";
 import type { EditBatchReceipt, LineAnchorPrecondition } from "../content/index.ts";
-import Results, { type SchemeResultBase } from "../core/results.ts";
-import { isSqliteTooBig } from "../core/file-materialization.ts";
-import ChannelSegments from "../core/ChannelSegments.ts";
+import Results, { type SchemeResultBase } from "../sql/results.ts";
+import { isSqliteTooBig } from "./file-materialization.ts";
+import ChannelSegments from "./ChannelSegments.ts";
 import { PathMimetype, Slicer, TEXT_PRIMITIVE_MIMETYPE, type MatchEvidence, type ResolvedEditStatement, type ScopeNormalization, type StoredEntryData } from "@plurnk/plurnk-schemes";
-import { contentHash } from "../core/content-hash.ts";
-import DbProjectionCaps from "../core/caps/DbProjectionCaps.ts";
-import NativeContent from "../core/NativeContent.ts";
-import FileAddress from "../core/FileAddress.ts";
-import ToolResources from "../core/ToolResources.ts";
+import { contentHash } from "../sql/content-hash.ts";
+import DbProjectionCaps from "./caps/DbProjectionCaps.ts";
+import NativeContent from "./NativeContent.ts";
+import FileAddress from "../sql/FileAddress.ts";
+import ToolResources from "../teaching/ToolResources.ts";
 
 // Shared static-method helpers for workspace entry-bearing schemes.
 // Each scheme passes its manifest; helpers extract scheme name, channels,

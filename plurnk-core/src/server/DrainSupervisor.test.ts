@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { Db } from "../core/Db.ts";
-import type { WakeSessionPayload } from "../core/ChannelWrite.ts";
-import Results, { OperationFailureError } from "../core/results.ts";
+import type { Db } from "../sql/Db.ts";
+import type { WakeSessionPayload } from "../schemes/ChannelWrite.ts";
+import Results, { OperationFailureError } from "../sql/results.ts";
 import DrainSupervisor, { type DrainEngine } from "./DrainSupervisor.ts";
 
 const payload: WakeSessionPayload = {

@@ -1,11 +1,11 @@
 import test, { describe } from "node:test";
 import assert from "node:assert/strict";
-import Engine from "../../src/core/Engine.ts";
-import SchemeRegistry from "../../src/core/SchemeRegistry.ts";
-import PacketBuilder from "../../src/core/PacketBuilder.ts";
+import Engine from "../../src/loop/Engine.ts";
+import SchemeRegistry from "../../src/schemes/SchemeRegistry.ts";
+import PacketBuilder from "../../src/packet/PacketBuilder.ts";
 import Dsl from "./dsl.ts";
-import Turn from "../../src/core/Turn.ts";
-import LogEntryProjection from "../../src/core/LogEntryProjection.ts";
+import Turn from "../../src/session/Turn.ts";
+import LogEntryProjection from "../../src/content/LogEntryProjection.ts";
 import { openMigrated, insertWorkspace, insertSession, insertLoop, seedEntryWithChannel } from "./_db.ts";
 import { packetSection, logEntries } from "./_packet.ts";
 import { Mock, type MockResponse, ModelProvider, type ProviderCost } from "@plurnk/plurnk-providers";
@@ -19,7 +19,7 @@ import { mcpMockTurn } from "./_mock.ts";
 import { assertContextFitEvidence, seedAttachmentFixture } from "./_context-fit.ts";
 import { Results } from "@plurnk/plurnk-schemes";
 import { clientRead } from "./_client-read.ts";
-import WorkspaceConfig from "../../src/core/WorkspaceConfig.ts";
+import WorkspaceConfig from "../../src/config/WorkspaceConfig.ts";
 
 describe("cancellation-accounting", () => {
 for (const reported of [false, true]) {

@@ -5,9 +5,9 @@
 
 import type { ApplicationOverviewSession } from "@plurnk/plurnk-contracts";
 import type { Provider } from "@plurnk/plurnk-providers";
-import type { WakeSessionPayload } from "../core/ChannelWrite.ts";
-import type { Db } from "../core/Db.ts";
-import type LoopLifecycle from "../core/LoopLifecycle.ts";
+import type { WakeSessionPayload } from "../schemes/ChannelWrite.ts";
+import type { Db } from "../sql/Db.ts";
+import type LoopLifecycle from "../session/LoopLifecycle.ts";
 import SessionProcess, {
     type DrainEngine,
     type DrainInjectionArgs,

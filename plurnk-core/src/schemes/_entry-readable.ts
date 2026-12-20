@@ -1,5 +1,5 @@
-import type { PlurnkSchemeContext } from "../core/scheme-types.ts";
-import { contentHash } from "../core/content-hash.ts";
+import type { PlurnkSchemeContext } from "./scheme-types.ts";
+import { contentHash } from "../sql/content-hash.ts";
 
 // {§channel-selection} — a readable projection is a channel, never a hidden matching surface.
 // When an entry's source channel lands, the handler's readable projection (when it has one)

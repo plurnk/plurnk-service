@@ -1,5 +1,5 @@
 // The daemon's failure result and the label a model route is named by in its messages.
-import Results, { OperationFailureError } from "../core/results.ts";
+import Results, { OperationFailureError } from "../sql/results.ts";
 import type { ProviderSpec } from "@plurnk/plurnk-providers";
 
 export const daemonFailure = (

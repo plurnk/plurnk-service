@@ -1,8 +1,10 @@
+import type { TextRegion } from "@plurnk/plurnk-contracts";
 import { buildJsonOutline } from "./buildJsonOutline.ts";
 import { format } from "./format.ts";
 import { projectDeepXml } from "./projectDeepXml.ts";
+import { projectJsonToXml } from "./projectJsonToXml.ts";
 import { queryGlob, queryRegex } from "./query-text.ts";
-import { UnsupportedDialectError } from "./QueryError.ts";
+import { QueryParseFailureError, UnsupportedDialectError } from "./QueryError.ts";
 import type {
     HandlerMetadata,
     MimeRef,
@@ -14,6 +16,33 @@ import type {
 // Handler content union; file decoding follows the package declaration while
 // inline callers supply either member directly ({§mimetype-handler-contract}).
 export type HandlerContent = string | Uint8Array;
+
+export interface JsonQueryTarget {
+    readonly value: unknown;
+    readonly regions: (pointer: string) => readonly TextRegion[] | undefined;
+}
+
+export const startsWithBytes = (bytes: Uint8Array, magic: readonly number[], offset = 0): boolean =>
+    bytes.length >= offset + magic.length && magic.every((byte, index) => bytes[offset + index] === byte);
+
+export function findEnclosingSpan<T extends { readonly line: number; readonly endLine: number }>(
+    defs: readonly T[],
+    line: number,
+    orderOf: (def: T) => number,
+): T | null {
+    let best: T | null = null;
+    for (const def of defs) {
+        if (line < def.line || line > def.endLine) continue;
+        if (
+            best === null
+            || (def.endLine - def.line) < (best.endLine - best.line)
+            || ((def.endLine - def.line) === (best.endLine - best.line) && orderOf(def) > orderOf(best))
+        ) {
+            best = def;
+        }
+    }
+    return best;
+}
 
 // Default handler projections ({§mimetype-handler-contract}).
 export default class BaseHandler {
@@ -39,9 +68,18 @@ export default class BaseHandler {
         return null;
     }
 
+    // Optional source-region resolver for JSONPath and deep-XML ({§mimetype-query}).
+    protected jsonQueryTarget(_content: HandlerContent, _mode: "query" | "xml"): JsonQueryTarget | null {
+        return null;
+    }
+
     // Default XPath target: project deep JSON, then the symbol outline
     // ({§mimetype-handler-contract}).
     async deepXml(content: HandlerContent): Promise<string> {
+        const target = this.jsonQueryTarget(content, "xml");
+        if (target !== null) {
+            return projectJsonToXml(target.value, "root", target.regions, "value");
+        }
         return projectDeepXml(
             await this.deepJson(content),
             () => this.extractRaw(content),
@@ -116,10 +154,14 @@ export default class BaseHandler {
                 return queryGlob(text, pattern);
             }
             case "jsonpath": {
+                const target = this.jsonQueryTarget(content, "query");
                 const { queryJsonpathObject } = await import("./query-structural.ts");
+                const readableText = typeof content === "string" ? content : undefined;
+                if (target !== null) {
+                    return queryJsonpathObject(target.value, pattern, target.regions);
+                }
                 // A symbol outline is the default structural fallback.
                 const tree = await this.deepJson(content);
-                const readableText = typeof content === "string" ? content : undefined;
                 if (tree !== null && tree !== undefined) {
                     return queryJsonpathObject(tree, pattern, undefined, readableText);
                 }
@@ -128,7 +170,10 @@ export default class BaseHandler {
             }
             case "xpath": {
                 const readableText = typeof content === "string" ? content : undefined;
-                if (this.deepXml === BaseHandler.prototype.deepXml) {
+                if (
+                    this.deepXml === BaseHandler.prototype.deepXml
+                    && this.jsonQueryTarget === BaseHandler.prototype.jsonQueryTarget
+                ) {
                     const { queryXpathJson } = await import("./query-structural.ts");
                     const tree = await this.deepJson(content);
                     if (tree !== null && tree !== undefined) {
@@ -178,5 +223,20 @@ export default class BaseHandler {
             dialect: "regex",
             reason: "binary content has no text projection for this mimetype",
         });
+    }
+
+    protected requireStringQueryContent(content: HandlerContent, mode: "query" | "xml"): string | null {
+        if (typeof content === "string") return content;
+        if (mode === "query") {
+            throw new QueryParseFailureError({
+                mimetype: this.mimetype,
+                cause: new TypeError(`${this.mimetype} content must be a string`),
+            });
+        }
+        return null;
+    }
+
+    protected decodeUtf8(content: HandlerContent): string {
+        return typeof content === "string" ? content : new TextDecoder("utf-8").decode(content);
     }
 }

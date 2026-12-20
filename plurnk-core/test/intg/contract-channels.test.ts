@@ -3,16 +3,16 @@ import assert from "node:assert/strict";
 import Workspace from "../../src/schemes/Workspace.ts";
 import Exec from "../../src/schemes/Exec.ts";
 import EntryFind from "../../src/schemes/_entry-find.ts";
-import SearchIndex from "../../src/schemes/_search-index.ts";
-import DbChannelCaps from "../../src/core/caps/DbChannelCaps.ts";
-import Engine from "../../src/core/Engine.ts";
-import SchemeRegistry from "../../src/core/SchemeRegistry.ts";
+import SearchIndex from "../../src/content/_search-index.ts";
+import DbChannelCaps from "../../src/schemes/caps/DbChannelCaps.ts";
+import Engine from "../../src/loop/Engine.ts";
+import SchemeRegistry from "../../src/schemes/SchemeRegistry.ts";
 import EntryCrud from "../../src/schemes/_entry-crud.ts";
 import Http from "@plurnk/plurnk-schemes-http";
-import GitMembership from "../../src/core/git-membership.ts";
+import GitMembership from "../../src/schemes/git-membership.ts";
 import { TextCoordinates } from "@plurnk/plurnk-mimetypes";
-import { contentHash } from "../../src/core/content-hash.ts";
-import { type Db } from "../../src/core/Db.ts";
+import { contentHash } from "../../src/sql/content-hash.ts";
+import { type Db } from "../../src/sql/Db.ts";
 import { readThroughScheme, mimetypesFixture, makeSchemeCtx, schemeManifest, DEFAULT_MIMETYPES } from "./_scheme.ts";
 import { openMigrated, insertWorkspace, insertSession, seedEntryWithChannel, insertLoop, insertTurn, seedEnvelope, rootWorkspace } from "./_db.ts";
 import { testExecutors, quiesceExecs } from "./_execs.ts";
@@ -27,7 +27,7 @@ import { execFile } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { hermeticGitEnv } from "../../src/core/git-env.ts";
+import { hermeticGitEnv } from "../../src/config/git-env.ts";
 
 describe("contract-channels", () => {
 // Integration coverage for the SPEC {§channels} channel-topology contract tags.

@@ -7,7 +7,7 @@ import { Mock, chatMessageText } from "@plurnk/plurnk-providers";
 import { parsePath } from "@plurnk/plurnk-parser";
 import { Digest } from "@plurnk/plurnk-digest";
 import EvidenceReader from "../../src/evidence/EvidenceReader.ts";
-import HostPaths from "../../src/core/HostPaths.ts";
+import HostPaths from "../../src/config/HostPaths.ts";
 import Daemon from "../../src/server/Daemon.ts";
 import Retention, { retentionPolicy } from "../../src/server/Retention.ts";
 import { openMigrated } from "./_db.ts";

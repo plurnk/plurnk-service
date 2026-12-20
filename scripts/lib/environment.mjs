@@ -26,7 +26,7 @@ export const realModelNodeFlags = (root = repository, options) => [
 ];
 
 export const applyRealModelEnvironment = async (root = repository, { floor = true, operatorFile } = {}) => {
-    const file = operatorFile ?? new (await import(pathToFileURL(join(root, "plurnk-core", "src", "core", "HostPaths.ts")).href)).default().configFile;
+    const file = operatorFile ?? new (await import(pathToFileURL(join(root, "plurnk-core", "src", "config", "HostPaths.ts")).href)).default().configFile;
     for (const layer of realModelLayers(root, { operatorFile: file }).toReversed()) {
         try { process.loadEnvFile(layer); } catch (cause) { if (cause?.code !== "ENOENT") throw cause; }
     }

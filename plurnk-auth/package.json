@@ -27,6 +27,7 @@
     "author": "@wikitopian",
     "type": "module",
     "dependencies": {
+        "@plurnk/plurnk-client-kit": "^13.0.0",
         "@plurnk/plurnk-contracts": "^13.0.0",
         "@plurnk/plurnk-meta": "^13.0.0",
         "jose": "^6.3.1"

@@ -1,11 +1,11 @@
 import test, { describe } from "node:test";
 import assert from "node:assert/strict";
 import Daemon from "../../src/server/Daemon.ts";
-import Results, { OperationFailureError } from "../../src/core/results.ts";
+import Results, { OperationFailureError } from "../../src/sql/results.ts";
 import LoopDocs from "../../src/server/loopDocs.ts";
-import RuntimeSession from "../../src/core/RuntimeSession.ts";
-import WorkspaceGate from "../../src/core/WorkspaceGate.ts";
-import LoopLifecycle from "../../src/core/LoopLifecycle.ts";
+import RuntimeSession from "../../src/session/RuntimeSession.ts";
+import WorkspaceGate from "../../src/session/WorkspaceGate.ts";
+import LoopLifecycle from "../../src/session/LoopLifecycle.ts";
 import { TEST_OWNER, serverProposals } from "./_approval.ts";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -19,7 +19,7 @@ import { type HostFunctionalityAdapter, type HostSetupSeam } from "../../src/ser
 import { awaitExecOutcome, execOutputEntries } from "./_execs.ts";
 import { fixtureExecutors, makeMockResponse, mcpMockTurn } from "./_mock.ts";
 import { insertWorkspace, insertSession, openMigrated } from "./_db.ts";
-import { type Db } from "../../src/core/Db.ts";
+import { type Db } from "../../src/sql/Db.ts";
 import { connect, rpcCall, runLoopToTerminal, waitForDb } from "./_rpc.ts";
 import { modelOperation, namedModelSession } from "./_sessions.ts";
 

@@ -1,13 +1,13 @@
 import test, { describe } from "node:test";
 import assert from "node:assert/strict";
-import ProviderInstantiate from "../../src/core/ProviderInstantiate.ts";
+import ProviderInstantiate from "../../src/loop/ProviderInstantiate.ts";
 import Daemon from "../../src/server/Daemon.ts";
 import SessionModels from "../../src/server/SessionModels.ts";
 import { serverProposals } from "./_approval.ts";
 import { Mock, ProviderError, type ProviderAlias, type ProviderSpec } from "@plurnk/plurnk-providers";
 import { type Effort } from "@plurnk/plurnk-contracts";
-import { OperationFailureError } from "../../src/core/results.ts";
-import { type Db } from "../../src/core/Db.ts";
+import { OperationFailureError } from "../../src/sql/results.ts";
+import { type Db } from "../../src/sql/Db.ts";
 import { openMigrated } from "./_db.ts";
 import { connect, rpcCall, runLoopToTerminal, waitForDb, withDaemon } from "./_rpc.ts";
 import { makeMockResponse } from "./_mock.ts";

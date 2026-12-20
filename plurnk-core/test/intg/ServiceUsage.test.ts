@@ -10,7 +10,7 @@ import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
 import { Problems, Validator } from "@plurnk/plurnk-contracts";
 import { Mock } from "@plurnk/plurnk-providers";
-import HostPaths from "../../src/core/HostPaths.ts";
+import HostPaths from "../../src/config/HostPaths.ts";
 import Paths from "../../src/Paths.ts";
 import Daemon from "../../src/server/Daemon.ts";
 import { readOfflineUsageStatus } from "../../src/server/ServiceUsage.ts";

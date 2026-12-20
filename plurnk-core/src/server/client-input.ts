@@ -3,7 +3,7 @@
 // Internal invariant violations still throw ordinary implementation errors.
 import { isAbsolute, resolve } from "node:path";
 import { parsePath } from "@plurnk/plurnk-parser";
-import Results, { OperationFailureError } from "../core/results.ts";
+import Results, { OperationFailureError } from "../sql/results.ts";
 import {
     PROPOSAL_POLICIES,
     type ProposalPolicy,
@@ -22,7 +22,7 @@ import {
     isSafeInteger,
     validateWorkspaceName,
 } from "@plurnk/plurnk-contracts";
-import SessionName, { SessionNameError } from "../core/SessionName.ts";
+import SessionName, { SessionNameError } from "../session/SessionName.ts";
 
 
 export default class ClientInput {

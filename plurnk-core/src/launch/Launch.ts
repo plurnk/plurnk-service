@@ -7,7 +7,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { closeSync, mkdirSync, openSync, statSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { join } from "node:path";
-import HostPaths from "../core/HostPaths.ts";
+import HostPaths from "../config/HostPaths.ts";
 
 export interface LaunchOptions {
     // The daemon's argv, executable first — the installed `plurnk-service start`, a pinned

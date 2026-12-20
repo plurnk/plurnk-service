@@ -1,7 +1,8 @@
-import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes } from "node:crypto";
+import { createCipheriv, createHash, hkdfSync, randomBytes } from "node:crypto";
 import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { isRecord, type McpServerDefinition } from "@plurnk/plurnk-contracts";
+import { openAes256GcmJson } from "@plurnk/plurnk-meta";
 import { OWNER, type McpBinding } from "./attachment.ts";
 import { readDefinition } from "./definition.ts";
 import type { OAuthGrant, SerializedOAuthGrant } from "./oauth.ts";
@@ -125,17 +126,14 @@ export default class GrantStore {
         } catch {
             return undefined;
         }
-        if (raw.length <= ENVELOPE_MAGIC.length + gcmIvLength + gcmTagLength) return undefined;
-        if (!raw.subarray(0, ENVELOPE_MAGIC.length).equals(ENVELOPE_MAGIC)) return undefined;
-        const ivOffset = ENVELOPE_MAGIC.length;
-        const tagOffset = ivOffset + gcmIvLength;
-        const cipherOffset = tagOffset + gcmTagLength;
         try {
-            const decipher = createDecipheriv("aes-256-gcm", key, raw.subarray(ivOffset, tagOffset));
-            decipher.setAAD(GrantStore.#aad(scope, alias, subjectDigest));
-            decipher.setAuthTag(raw.subarray(tagOffset, cipherOffset));
-            const plaintext = Buffer.concat([decipher.update(raw.subarray(cipherOffset)), decipher.final()]).toString("utf8");
-            const parsed: unknown = JSON.parse(plaintext);
+            const parsed = openAes256GcmJson(raw, {
+                magic: ENVELOPE_MAGIC,
+                key,
+                aad: GrantStore.#aad(scope, alias, subjectDigest),
+                ivLength: gcmIvLength,
+                tagLength: gcmTagLength,
+            });
             if (!isRecord(parsed) || parsed.version !== 1 || parsed.alias !== alias || !isRecord(parsed.definition) || !isRecord(parsed.grant)) {
                 return undefined;
             }

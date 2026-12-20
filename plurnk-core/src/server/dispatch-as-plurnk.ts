@@ -10,14 +10,14 @@ import {
     type PlurnkStatement,
     type NoteStatement,
 } from "@plurnk/plurnk-contracts";
-import type { Db } from "../core/Db.ts";
-import type Engine from "../core/Engine.ts";
-import ErrorDetail from "../core/ErrorDetail.ts";
+import type { Db } from "../sql/Db.ts";
+import type Engine from "../loop/Engine.ts";
+import ErrorDetail from "../sql/ErrorDetail.ts";
 import Envelope from "./envelope.ts";
-import Turn from "../core/Turn.ts";
-import TurnOps from "../core/TurnOps.ts";
-import Results, { OperationFailureError } from "../core/results.ts";
-import AdministrativeLoop from "../core/AdministrativeLoop.ts";
+import Turn from "../session/Turn.ts";
+import TurnOps from "../packet/TurnOps.ts";
+import Results, { OperationFailureError } from "../sql/results.ts";
+import AdministrativeLoop from "../session/AdministrativeLoop.ts";
 
 export default class DispatchAsPlurnk {
     static async dispatch(

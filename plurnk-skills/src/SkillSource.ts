@@ -8,20 +8,11 @@ import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { parseSkill, skillName } from "@plurnk/plurnk-agent-skills";
-import { Knob, isPublicUrl } from "@plurnk/plurnk-meta";
+import { Knob, isPublicUrl, isRegularFile as isFile } from "@plurnk/plurnk-meta";
 import { actionError, messageOf } from "./problems.ts";
 
+export { isFile };
 const execFileP = promisify(execFile);
-
-export const isFile = async (path: string): Promise<boolean> => {
-    try {
-        return (await stat(path)).isFile();
-    } catch (cause) {
-        const code = errnoCode(cause);
-        if (code === "ENOENT" || code === "ENOTDIR") return false;
-        throw cause;
-    }
-};
 
 export const isInsidePath = (root: string, candidate: string): boolean => {
     const path = relative(root, candidate);

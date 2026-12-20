@@ -274,14 +274,14 @@ describe("default grammar and dependency policy", () => {
 test("{§host-path-layout} {§test-artifact-retention} host path policy rejects direct home reconstruction outside the owning resolvers", () => {
     assert.deepEqual(
         hostPathViolations([{ name: "scripts/tool.mjs", content: 'resolve(homedir(), ".config", "plurnk")' }]),
-        ["scripts/tool.mjs: reconstructs a host path from homedir() outside plurnk-core/src/core/HostPaths.ts or scripts/lib/benchmarks-root.mjs"],
+        ["scripts/tool.mjs: reconstructs a host path from homedir() outside plurnk-core/src/config/HostPaths.ts or scripts/lib/benchmarks-root.mjs"],
     );
     assert.deepEqual(
         hostPathViolations([{ name: "pkg/path.ts", content: 'join(homedir(), ".local", "share")' }]),
-        ["pkg/path.ts: reconstructs a host path from homedir() outside plurnk-core/src/core/HostPaths.ts or scripts/lib/benchmarks-root.mjs"],
+        ["pkg/path.ts: reconstructs a host path from homedir() outside plurnk-core/src/config/HostPaths.ts or scripts/lib/benchmarks-root.mjs"],
     );
     assert.deepEqual(hostPathViolations([
-        { name: "plurnk-core/src/core/HostPaths.ts", content: 'resolve(homedir(), ".config")' },
+        { name: "plurnk-core/src/config/HostPaths.ts", content: 'resolve(homedir(), ".config")' },
         { name: "scripts/lib/benchmarks-root.mjs", content: 'join(homedir(), "benchmarks")' },
         { name: "plurnk-core/src/example.test.ts", content: 'join(homedir(), ".cache")' },
     ]), []);

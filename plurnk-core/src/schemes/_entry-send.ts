@@ -2,8 +2,8 @@
 // message aimed at one is 501 ({§op-methods-op-dispatch}).
 
 import type { SendStatement } from "@plurnk/plurnk-contracts";
-import type { PlurnkSchemeContext, SchemeManifest } from "../core/scheme-types.ts";
-import Results, { type SchemeResult } from "../core/results.ts";
+import type { PlurnkSchemeContext, SchemeManifest } from "./scheme-types.ts";
+import Results, { type SchemeResult } from "../sql/results.ts";
 
 export interface SendResult extends SchemeResult {}
 

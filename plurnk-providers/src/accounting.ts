@@ -13,6 +13,30 @@ import {
 } from "./cost.ts";
 import { validateProviderUsage } from "./usage.ts";
 
+export interface ProviderRequestStorageColumns<
+    Outcome extends "response" | "error" | null = "response" | "error",
+    CostKind extends "charged" | "estimated" | "unknown" | null = "charged" | "estimated" | "unknown",
+> {
+    provider: string;
+    model: string;
+    outcome: Outcome;
+    status: number | null;
+    usage_input: number | null;
+    usage_output: number | null;
+    usage_total: number | null;
+    usage_input_no_cache: number | null;
+    usage_input_cache_read: number | null;
+    usage_input_cache_write: number | null;
+    usage_output_text: number | null;
+    usage_output_reasoning: number | null;
+    cost_kind: CostKind;
+    cost_amount: string | null;
+    cost_currency: string | null;
+    cost_usd_equivalent: string | null;
+    cost_source: string | null;
+    cost_reason: string | null;
+}
+
 const recordOf = (value: unknown): Record<string, unknown> | null => isRecord(value) ? value : null;
 
 const decimalFromNumber = (value: number, subject: string): string => {

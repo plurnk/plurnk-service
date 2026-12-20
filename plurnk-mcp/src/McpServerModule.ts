@@ -11,7 +11,7 @@ import type {
 } from "@modelcontextprotocol/server";
 import { Problems, admitBrowserOrigin, isRecord } from "@plurnk/plurnk-contracts";
 import { InFlightTracker, writeHttpProblem, type ApplicationPort } from "@plurnk/plurnk-contracts/port";
-import type { DaemonModule, ModuleQuiescence } from "@plurnk/plurnk-modules";
+import { parseHttpRequestTarget, projectAdmissionSubject, type DaemonModule, type ModuleQuiescence } from "@plurnk/plurnk-modules";
 import {
     allowOrigin as readAllowOrigin,
     eventsBufferSize,
@@ -39,7 +39,6 @@ import {
     evaluateMcpBearerCapabilities,
     insufficientMcpScopeRefusal,
     isInitializePayload,
-    mcpHttpProblem,
     parseRouteSegments,
     readRequestBody,
     serveHttpExchange,
@@ -484,20 +483,12 @@ export default class McpServerModule implements DaemonModule<never> {
             typeof req.headers.host === "string" && req.headers.host.trim().length > 0
                 ? req.headers.host.trim()
                 : "127.0.0.1";
-        let url: URL;
-        try {
-            url = new URL(req.url ?? "/mcp", `http://${hostHeader}`);
-        } catch {
-            writeHttpProblem(
-                res,
-                mcpHttpProblem("request-target-invalid", 400, "The HTTP request target is invalid.", {
-                    path: req.url ?? null,
-                    stage: "routing",
-                    retryable: false,
-                }),
-            );
+        const targetResult = parseHttpRequestTarget(req.url, "/mcp", `http://${hostHeader}`, MCP_HTTP_OWNER);
+        if (!targetResult.ok) {
+            writeHttpProblem(res, targetResult.problem);
             return;
         }
+        const { url } = targetResult;
 
         const parsedRoute = parseRouteSegments(url.pathname);
         if (!parsedRoute.ok) {
@@ -672,9 +663,7 @@ export default class McpServerModule implements DaemonModule<never> {
                 }
                 if (hasParsedBody && isInitializePayload(parsedBody)) {
                     const claims: McpCallerClaims = {
-                        subject: admission.subject,
-                        ...(admission.handle !== undefined ? { handle: admission.handle } : {}),
-                        ...(admission.name !== undefined ? { name: admission.name } : {}),
+                        ...projectAdmissionSubject(admission),
                         ...(admission.canDelegateActor === true ? { canDelegateActor: true } : {}),
                         capabilityScope: target.capabilityScope,
                     };

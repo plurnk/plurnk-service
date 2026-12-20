@@ -1,9 +1,7 @@
 import {
     BaseHandler,
-    InvalidExpressionError,
     projectDomToJson,
-    queryJsonpathObject,
-    serializeXpathNode,
+    queryDomSource,
 } from "@plurnk/plurnk-mimetypes";
 import type {
     HandlerContent,
@@ -13,9 +11,7 @@ import type {
 } from "@plurnk/plurnk-mimetypes";
 import { parse } from "parse5";
 import type { DefaultTreeAdapterMap } from "parse5";
-import type { Node as XmlNode } from "@xmldom/xmldom";
 import HtmlSource from "./HtmlSource.ts";
-import * as xpath from "xpath";
 import { htmlToMarkdown } from "./htmlToMarkdown.ts";
 import { markdownWrapColumns } from "./wrapMarkdown.ts";
 
@@ -71,34 +67,15 @@ export default class TextHtml extends BaseHandler {
     // whichever channel they address, so this handler keeps the base `toText`
     // (the raw markup) for them.
     override content(content: HandlerContent): string | undefined {
-        const html = typeof content === "string"
-            ? content
-            : new TextDecoder("utf-8").decode(content);
-        return htmlToMarkdown(html);
+        return htmlToMarkdown(this.decodeUtf8(content));
     }
 
     override async query(content: HandlerContent, dialect: QueryDialect, pattern: string, flags?: string): Promise<QueryMatch[]> {
-        if (dialect !== "xpath" && dialect !== "jsonpath") return super.query(content, dialect, pattern, flags);
-        const html = typeof content === "string" ? content : new TextDecoder("utf-8").decode(content);
-        const source = new HtmlSource(html);
-        if (dialect === "jsonpath") {
-            const { value, regions } = projectDomToJson(source.document, (node) => source.region(node));
-            return queryJsonpathObject(value, pattern, (pointer) => regions.get(pointer));
+        if (dialect === "xpath" || dialect === "jsonpath") {
+            const source = new HtmlSource(this.decodeUtf8(content));
+            return queryDomSource(source.document, (node) => source.region(node), dialect, pattern);
         }
-        let result: xpath.SelectReturnType;
-        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- xpath types its nodes by the browser's DOM; the parsed document walks the same tree
-        try { result = xpath.select(pattern, source.document as unknown as Node); }
-        catch (cause) { throw new InvalidExpressionError({ dialect, expression: pattern, cause }); }
-        if (!Array.isArray(result)) return result === null || result === undefined ? [] : [{ matched: String(result), matching: pattern }];
-        return result.map((node, index) => {
-            // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- an xpath result node is a node of the parsed tree
-            const region = source.region(node as unknown as XmlNode);
-            return {
-                matched: serializeXpathNode(node),
-                matching: result.length > 1 ? "(" + pattern + ")[" + (index + 1) + "]" : pattern,
-                ...(region === undefined ? {} : { regions: [region] }),
-            };
-        });
+        return super.query(content, dialect, pattern, flags);
     }
 }
 

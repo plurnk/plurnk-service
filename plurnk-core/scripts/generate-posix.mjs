@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
-import ServiceHelp from "../src/core/ServiceHelp.ts";
+import ServiceHelp from "../src/server/ServiceHelp.ts";
 import { usage } from "../../scripts/lib/usage.mjs";
 
 usage(import.meta, `

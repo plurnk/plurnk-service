@@ -16,14 +16,14 @@ import {
     type ResourceTree,
     type ResourceTreeSource,
 } from "@plurnk/plurnk-schemes";
-import { CoreSchemeAdapterBase, type CoreRepresentationResolution, type CoreSchemeCallContext } from "../core/CoreSchemeServices.ts";
-import SchemeCtxImpl from "../core/caps/SchemeCtxImpl.ts";
-import { contentWeight } from "../core/content-weight.ts";
-import type { PlurnkSchemeContext } from "../core/scheme-types.ts";
-import { entryCoordinateOf, missDetail, missExtensions } from "../core/plurnk-uri.ts";
-import FileMaterialization from "../core/file-materialization.ts";
+import { CoreSchemeAdapterBase, type CoreRepresentationResolution, type CoreSchemeCallContext } from "./CoreSchemeServices.ts";
+import SchemeCtxImpl from "./caps/SchemeCtxImpl.ts";
+import { contentWeight } from "../sql/content-weight.ts";
+import type { PlurnkSchemeContext } from "./scheme-types.ts";
+import { entryCoordinateOf, missDetail, missExtensions } from "../sql/plurnk-uri.ts";
+import FileMaterialization from "./file-materialization.ts";
 import MimetypeBinary from "../content/mimetype-binary.ts";
-import Results from "../core/results.ts";
+import Results from "../sql/results.ts";
 import EntryCrud, { type ReadEntryResult } from "./_entry-crud.ts";
 import EntryFind, {
     emptyFindFields,

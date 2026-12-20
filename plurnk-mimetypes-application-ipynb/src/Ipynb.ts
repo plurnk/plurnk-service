@@ -1,8 +1,7 @@
 // {§ipynb-reading}
-import { BaseHandler, projectJsonToXml } from "@plurnk/plurnk-mimetypes/runtime";
+import { BaseHandler, type HandlerContent, type JsonQueryTarget, type MimeSymbol } from "@plurnk/plurnk-mimetypes/runtime";
 import { JsonSource } from "@plurnk/plurnk-mimetypes-application-json";
-import type { HandlerContent, MimeSymbol, QueryDialect, QueryMatch } from "@plurnk/plurnk-mimetypes/runtime";
-import { getNodeValue, parseTree, type Node } from "jsonc-parser";
+import { parseTree } from "jsonc-parser";
 
 const isStringList = (value: unknown): value is string[] => Array.isArray(value) && value.every((item): item is string => typeof item === "string");
 
@@ -41,42 +40,12 @@ export default class Ipynb extends BaseHandler {
         return safeParse(content);
     }
 
-    // A .ipynb IS json, so a jsonpath match's source line is the line in the
-    // notebook file ({§mimetype-query}) — resolved from jsonc-parser offsets, like
-    // application/json. deepJson is the raw notebook (no annotations), so we
-    // supply a lineFor keyed by JSON pointer.
-    override async query(
-        content: HandlerContent,
-        dialect: QueryDialect,
-        pattern: string,
-        flags?: string,
-    ): Promise<QueryMatch[]> {
-        if (dialect === "jsonpath" && typeof content === "string") {
-            const tree = parseTree(content);
-            if (tree !== undefined) {
-                const { queryJsonpathObject } = await import("@plurnk/plurnk-mimetypes");
-                return queryJsonpathObject(getNodeValue(tree) as unknown, pattern, sourceRegions(tree, content));
-            }
-        }
-        return super.query(content, dialect, pattern, flags);
-    }
-
-    // deep-xml carries the SAME notebook-file lines as jsonpath ({§mimetype-query}): project
-    // the parsed notebook, stamping pk:line from jsonc offsets. Degrades to the
-    // framework default when the content doesn't parse.
-    override deepXml(content: HandlerContent): Promise<string> {
-        if (typeof content !== "string") return super.deepXml(content);
+    // {§mimetype-query} — JSONPath and deep-xml resolve notebook-file lines from jsonc-parser offsets.
+    protected override jsonQueryTarget(content: HandlerContent, mode: "query" | "xml"): JsonQueryTarget | null {
+        if (typeof content !== "string") return null;
         const tree = parseTree(content);
-        if (tree === undefined) return super.deepXml(content);
-        const regions = sourceRegions(tree, content);
-        const span = (pointer: string) => {
-            const region = regions(pointer)?.[0];
-            return region === undefined ? undefined : {
-                line: region.startLine, endLine: region.endLine,
-                column: region.startColumn, endColumn: region.endColumn,
-            };
-        };
-        return Promise.resolve(projectJsonToXml(this.deepJson(content), "root", span, "value"));
+        if (tree === undefined) return null;
+        return JsonSource.queryTarget(content, tree, mode === "xml" ? () => this.deepJson(content) : undefined);
     }
 
     // Strict source gate; orchestrated projections and structural queries call
@@ -117,14 +86,6 @@ interface Projection {
 
 // Parse to a notebook object, or null on anything that isn't one — the
 // degrade-not-throw policy every channel but validate() follows.
-function sourceRegions(tree: Node, content: string): (pointer: string) => QueryMatch["regions"] {
-    const source = new JsonSource(content, tree);
-    return (pointer) => {
-        const region = source.region(pointer);
-        return region === undefined ? undefined : [region];
-    };
-}
-
 function safeParse(content: HandlerContent): Notebook | null {
     let value: unknown;
     try {

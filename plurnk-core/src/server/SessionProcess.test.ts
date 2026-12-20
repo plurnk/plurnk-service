@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test, { describe } from "node:test";
-import type { WakeSessionPayload } from "../core/ChannelWrite.ts";
-import type { Db } from "../core/Db.ts";
-import Results, { type SchemeResult } from "../core/results.ts";
+import type { WakeSessionPayload } from "../schemes/ChannelWrite.ts";
+import type { Db } from "../sql/Db.ts";
+import Results, { type SchemeResult } from "../sql/results.ts";
 import DrainSupervisor, { type DrainEngine } from "./DrainSupervisor.ts";
 
 const PROVIDER_SPEC = { alias: "mocktest", provider: "openai", model: "mocktest" } as const;

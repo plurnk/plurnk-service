@@ -1,10 +1,10 @@
 // {§content-store} — the operator's retention policy, read once from the environment and run
 // as set statements: on the daemon's cadence while it runs, and as a shutdown step before the
 // planner statistics. Packet/response retention is separate from unreferenced-content collection.
-import type { Db } from "../core/Db.ts";
+import type { Db } from "../sql/Db.ts";
 import { ConfigurationError, Knob } from "@plurnk/plurnk-meta";
-import ChannelSegments from "../core/ChannelSegments.ts";
-import ContentUse from "../core/ContentUse.ts";
+import ChannelSegments from "../schemes/ChannelSegments.ts";
+import ContentUse from "../sql/ContentUse.ts";
 
 export interface RetentionPolicy {
     readonly retainPacketTurns: number;   // -1 = every packet

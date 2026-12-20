@@ -44,6 +44,7 @@ import type {
 } from "./types.ts";
 import type {
     ApplicationDaemonPolicy,
+    ApplicationLogReadFilter,
     ApplicationOwnerIdentity,
     ApplicationCallerPrincipal,
     ProposalResolution,
@@ -252,20 +253,9 @@ export interface ApplicationPort extends HttpHost {
     cancelLoop(args: { readonly workspaceId: number; readonly loopId: number; readonly reason?: string }): Promise<boolean>;
     // {§expression-boundaries} — the workspace's available names also permit slotless invocation.
     executorTags(workspaceId: number): readonly string[];
-    readLog(args: {
+    readLog(args: ApplicationLogReadFilter & {
         readonly workspaceId: number;
         readonly sessionId: number;
-        readonly loopId?: number;
-        readonly turnId?: number;
-        readonly sinceId?: number;
-        readonly beforeId?: number;
-        readonly limit?: number;
-        readonly loopSeq?: number;
-        readonly beforeLoopSeq?: number;
-        readonly afterLoopSeq?: number;
-        readonly lastLoops?: number;
-        readonly turnSeq?: number;
-        readonly sequence?: number;
     }): Promise<LogEntryWire[]>;
     /** {§acp-status-descendants} Each alias is the route a session seeded from it gets, its configured effort included. */
     listProviders(): { readonly aliases: Array<ApplicationProviderAlias> };
@@ -571,15 +561,7 @@ export interface ApplicationPort extends HttpHost {
         readonly path: string;
     }): Promise<WorkspaceFileDownload>;
     /** {§workspace-files} Stream a binary or text upload directly to a workspace project file with quota and revision checks. */
-    uploadWorkspaceFile?(args: {
-        readonly workspaceId: number;
-        readonly path: string;
-        readonly stream: AsyncIterable<Uint8Array>;
-        readonly expectedHash?: string;
-        readonly createOnly?: boolean;
-        readonly signal?: AbortSignal;
-        readonly actor?: string;
-    }): Promise<WorkspaceFileWriteResult>;
+    uploadWorkspaceFile?(args: UploadWorkspaceFileArgs): Promise<WorkspaceFileWriteResult>;
     /** {§workspace-files} Attach a write-capable peer to an ephemeral UTF-8 Yjs collaborative file room. */
     openWorkspaceFileLiveSession?(args: {
         readonly workspaceId: number;
@@ -595,6 +577,16 @@ export interface ApplicationPort extends HttpHost {
         readonly workspaceName?: string;
         readonly signal?: AbortSignal;
     }): Promise<ShareExportDownload>;
+}
+
+export interface UploadWorkspaceFileArgs {
+    readonly workspaceId: number;
+    readonly path: string;
+    readonly stream: AsyncIterable<Uint8Array>;
+    readonly expectedHash?: string;
+    readonly createOnly?: boolean;
+    readonly signal?: AbortSignal;
+    readonly actor?: string;
 }
 
 export {

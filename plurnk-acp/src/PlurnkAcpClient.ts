@@ -1,6 +1,7 @@
 // {§acp-daemon-client} {§acp-proposal-resolve} {§acp-history-window} Runtime-neutral ACP v2 daemon client
 // supporting Streamable HTTP and WebSocket (`?passive=1`), typed `_plurnk/action` calls, bound-session
 // `_plurnk_cursor` resume across reconnects, GateController handles, and `service/hibernating` awareness.
+import { resolveClientRequestHeaders } from "@plurnk/plurnk-client-kit";
 import {
     MemoryAcpCookieStore,
     createHttpStream,
@@ -624,21 +625,7 @@ export class PlurnkAcpClient {
     }
 
     async #resolveHeaders(): Promise<Record<string, string>> {
-        const dynamicHeaders = this.#options.getHeaders !== undefined ? await this.#options.getHeaders() : {};
-        const dynamicToken = this.#options.getToken !== undefined ? await this.#options.getToken() : this.#options.token;
-        const headers: Record<string, string> = {
-            ...this.#options.headers,
-            ...dynamicHeaders,
-        };
-        if (
-            typeof dynamicToken === "string"
-            && dynamicToken.length > 0
-            && headers.Authorization === undefined
-            && headers.authorization === undefined
-        ) {
-            headers.Authorization = `Bearer ${dynamicToken}`;
-        }
-        return headers;
+        return resolveClientRequestHeaders(this.#options);
     }
 
     async #fetchWithAuth(

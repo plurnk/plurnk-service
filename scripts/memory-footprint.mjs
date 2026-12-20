@@ -50,10 +50,10 @@ const measureDaemonLifecycle = () => {
     const dbPath = join(scratch, "plurnk.db");
     try {
         const daemonUrl = pathToFileURL(join(root, "plurnk-core/dist/server/Daemon.js")).href;
-        const hostPathsUrl = pathToFileURL(join(root, "plurnk-core/dist/core/HostPaths.js")).href;
+        const hostPathsUrl = pathToFileURL(join(root, "plurnk-core/dist/config/HostPaths.js")).href;
         const sqlriteUrl = pathToFileURL(join(root, "node_modules/@possumtech/sqlrite/SqlRite.js")).href;
-        const envDefaultsUrl = pathToFileURL(join(root, "plurnk-core/dist/core/env-defaults.js")).href;
-        const sqlFunctionsUrl = pathToFileURL(join(root, "plurnk-core/dist/core/sql-functions.js")).href;
+        const envDefaultsUrl = pathToFileURL(join(root, "plurnk-core/dist/config/env-defaults.js")).href;
+        const sqlFunctionsUrl = pathToFileURL(join(root, "plurnk-core/dist/sql/sql-functions.js")).href;
         const serviceRoot = join(root, "plurnk-core");
         const nodeModulesDir = join(root, "node_modules");
         const migrationsDir = join(root, "plurnk-core/migrations");

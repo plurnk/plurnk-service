@@ -1,15 +1,15 @@
 // Integration harness: scheme and handler contexts, proposal settlement, client reads through a scheme.
 
 import { Mimetypes } from "@plurnk/plurnk-mimetypes";
-import type { Db } from "../../src/core/Db.ts";
-import type { SchemeManifest, PlurnkSchemeContext } from "../../src/core/scheme-types.ts";
-import SchemeCtxImpl from "../../src/core/caps/SchemeCtxImpl.ts";
-import LiveSubscriptions from "../../src/core/LiveSubscriptions.ts";
-import Engine from "../../src/core/Engine.ts";
-import SchemeRegistry from "../../src/core/SchemeRegistry.ts";
+import type { Db } from "../../src/sql/Db.ts";
+import type { SchemeManifest, PlurnkSchemeContext } from "../../src/schemes/scheme-types.ts";
+import SchemeCtxImpl from "../../src/schemes/caps/SchemeCtxImpl.ts";
+import LiveSubscriptions from "../../src/schemes/LiveSubscriptions.ts";
+import Engine from "../../src/loop/Engine.ts";
+import SchemeRegistry from "../../src/schemes/SchemeRegistry.ts";
 import type { ApplicationOwnerIdentity, ReadStatement } from "@plurnk/plurnk-contracts";
 import { Results, type EntryReadResult } from "@plurnk/plurnk-schemes";
-import { contentHash } from "../../src/core/content-hash.ts";
+import { contentHash } from "../../src/sql/content-hash.ts";
 import { clientRead } from "./_client-read.ts";
 
 // Discover the same installed content handlers as the runtime.

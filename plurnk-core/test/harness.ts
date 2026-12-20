@@ -62,13 +62,13 @@ export { seedDemoFixture, type DemoFixture } from "./intg/_demo-fixture.ts";
 export { seedAttachmentFixture, assertContextFitEvidence, type AttachmentFixture } from "./intg/_context-fit.ts";
 
 export { default as Daemon } from "../src/server/Daemon.ts";
-export { default as Engine } from "../src/core/Engine.ts";
-export { default as SchemeRegistry } from "../src/core/SchemeRegistry.ts";
-export { default as LogEntryProjection } from "../src/core/LogEntryProjection.ts";
-export { default as StoredPacket } from "../src/core/StoredPacket.ts";
-export { RESULT_EXCEEDS_BUDGET } from "../src/core/ContextFit.ts";
-export { hermeticGitEnv } from "../src/core/git-env.ts";
-export type { Db } from "../src/core/Db.ts";
+export { default as Engine } from "../src/loop/Engine.ts";
+export { default as SchemeRegistry } from "../src/schemes/SchemeRegistry.ts";
+export { default as LogEntryProjection } from "../src/content/LogEntryProjection.ts";
+export { default as StoredPacket } from "../src/packet/StoredPacket.ts";
+export { RESULT_EXCEEDS_BUDGET } from "../src/packet/ContextFit.ts";
+export { hermeticGitEnv } from "../src/config/git-env.ts";
+export type { Db } from "../src/sql/Db.ts";
 
 export { buildPdf } from "../../plurnk-mimetypes-application-pdf/test/buildPdf.ts";
 export { wav } from "../../plurnk-mimetypes-audio/test/wav.ts";

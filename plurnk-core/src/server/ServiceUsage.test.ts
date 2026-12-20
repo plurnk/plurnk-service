@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Problems, Validator } from "@plurnk/plurnk-contracts";
 import { ConfigurationError } from "@plurnk/plurnk-meta";
-import ConfigPolicy from "../core/ConfigPolicy.ts";
+import ConfigPolicy from "../config/ConfigPolicy.ts";
 import Paths from "../Paths.ts";
 import {
     computeServiceUsageStatus,

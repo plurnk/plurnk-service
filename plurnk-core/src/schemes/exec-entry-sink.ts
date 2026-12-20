@@ -13,20 +13,20 @@ import {
     type WebMaterializedResult,
     type WebMaterializer,
 } from "@plurnk/plurnk-schemes";
-import type { PlurnkSchemeContext } from "../core/scheme-types.ts";
-import type { EntryAddressResolution } from "../core/EntryAddressBinding.ts";
+import type { PlurnkSchemeContext } from "./scheme-types.ts";
+import type { EntryAddressResolution } from "./EntryAddressBinding.ts";
 import EntryCrud from "./_entry-crud.ts";
 import type { EntryData } from "./_entry-crud.ts";
-import { renderAddress } from "../core/plurnk-uri.ts";
-import Results, { OperationFailureError, type SchemeResult } from "../core/results.ts";
-import DbProjectionCaps from "../core/caps/DbProjectionCaps.ts";
-import SessionControlAddress from "../core/SessionControlAddress.ts";
-import Turn from "../core/Turn.ts";
-import AdministrativeLoop from "../core/AdministrativeLoop.ts";
-import RuntimeSession from "../core/RuntimeSession.ts";
-import LoopLifecycle from "../core/LoopLifecycle.ts";
-import LogEntryProjection from "../core/LogEntryProjection.ts";
-import LogBody from "../core/LogBody.ts";
+import { renderAddress } from "../sql/plurnk-uri.ts";
+import Results, { OperationFailureError, type SchemeResult } from "../sql/results.ts";
+import DbProjectionCaps from "./caps/DbProjectionCaps.ts";
+import SessionControlAddress from "../session/SessionControlAddress.ts";
+import Turn from "../session/Turn.ts";
+import AdministrativeLoop from "../session/AdministrativeLoop.ts";
+import RuntimeSession from "../session/RuntimeSession.ts";
+import LoopLifecycle from "../session/LoopLifecycle.ts";
+import LogEntryProjection from "../content/LogEntryProjection.ts";
+import LogBody from "../content/LogBody.ts";
 
 // {§execution-output-identity}: the web-fetch the sink calls when the executor hands content:null —
 // the registry's web materializer ({§scheme-operation-dispatch}: checked byte acquisition,

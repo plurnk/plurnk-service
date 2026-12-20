@@ -16,6 +16,7 @@ import {
     isRecord,
     isSafeInteger,
     normalizeExteriorActorProfiles,
+    projectExteriorActorProfile,
     toolKindOf,
     type ApplicationInboxMessage,
     type ApplicationLoopPacket,
@@ -326,16 +327,7 @@ export default class SessionTranslator {
             ]),
         ].filter((a): a is string => typeof a === "string" && a.length > 0);
         const replyActor = replyActors[0];
-        const attrsActor: ExteriorActorProfile | undefined =
-            isRecord(attrs.actor) && typeof attrs.actor.id === "string" && typeof attrs.actor.handle === "string"
-                ? {
-                      id: attrs.actor.id,
-                      handle: attrs.actor.handle,
-                      ...(typeof attrs.actor.name === "string" && attrs.actor.name.length > 0
-                          ? { name: attrs.actor.name }
-                          : {}),
-                  }
-                : undefined;
+        const attrsActor: ExteriorActorProfile | undefined = projectExteriorActorProfile(attrs.actor);
         const strippedAttrs = stripBodyAttrs(attrs);
         const opMeta = {
             id: entry.id,

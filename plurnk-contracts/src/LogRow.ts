@@ -11,6 +11,18 @@ export type LogAddressColumns = {
     fragment: string | null;
 };
 
+export const emptyLogAddressColumns = (overrides: Partial<LogAddressColumns> = {}): LogAddressColumns => ({
+    scheme: null,
+    username: null,
+    password: null,
+    hostname: null,
+    port: null,
+    pathname: null,
+    query: null,
+    fragment: null,
+    ...overrides,
+});
+
 export type ProposalToolKind = Extract<NonNullable<ProposalProjection["subject"]>, { type: "tool_call" }>["kind"];
 
 /**

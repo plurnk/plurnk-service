@@ -1,7 +1,6 @@
 // {§persona-scheme} — `persona://` resource-tree source (`READ`, `FIND`, `EDIT`, `KILL`).
 import {
     PathSyntax,
-    Problems,
     SKILL_NAME,
     Validator,
     errnoCode,
@@ -12,6 +11,7 @@ import { SkillResourceError } from "@plurnk/plurnk-agent-skills";
 import {
     EntryCoordinates,
     Results as SchemeResults,
+    invokeFunctionalityEdit,
     type EditBatchResult,
     type EntryCoordinate,
     type RepresentationPreparationResult,
@@ -158,20 +158,13 @@ export class PersonaScheme implements ResourceTreeSource {
                 { target: target.raw, retryable: false },
             );
         }
-        try {
-            await this.#invoke(
-                "replace",
-                { alias: address.authority, ...definition },
-                { workspaceId: ctx.workspaceId, sessionId: ctx.sessionId },
-                "operation",
-            );
-        } catch (cause) {
-            const problem = Problems.fromError(cause);
-            if (problem === null) throw cause;
-            return { status: problem.status, problem };
-        }
-        await ctx.entries.delete(address.pathname);
-        return { status: 200 };
+        return invokeFunctionalityEdit(
+            (verb, params, identity, caller) => this.#invoke(verb === "add" ? "replace" : verb, params, identity, caller),
+            "replace",
+            { alias: address.authority, ...definition },
+            ctx,
+            address.pathname,
+        );
     }
 
     async kill(statement: KillStatement, ctx: SchemeCtx): Promise<SchemeResult> {
@@ -219,19 +212,12 @@ export class PersonaScheme implements ResourceTreeSource {
                 { target: targetRaw },
             );
         }
-        try {
-            await this.#invoke(
-                entry.origin === "workspace" ? "remove" : "disable",
-                { alias: address.authority },
-                { workspaceId: ctx.workspaceId, sessionId: ctx.sessionId },
-                "operation",
-            );
-        } catch (cause) {
-            const problem = Problems.fromError(cause);
-            if (problem === null) throw cause;
-            return { status: problem.status, problem };
-        }
-        await ctx.entries.delete(address.pathname);
-        return { status: 200 };
+        return invokeFunctionalityEdit(
+            (verb, params, identity, caller) => this.#invoke(verb === "add" ? "replace" : verb, params, identity, caller),
+            entry.origin === "workspace" ? "remove" : "disable",
+            { alias: address.authority },
+            ctx,
+            address.pathname,
+        );
     }
 }

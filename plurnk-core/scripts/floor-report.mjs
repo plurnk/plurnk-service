@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { Mock } from "@plurnk/plurnk-providers";
 import { connect, rpcCall, runLoopToTerminal, withDaemon } from "../test/intg/_rpc.ts";
 import { parseLogRecords } from "../test/LogRecords.ts";
-import { contentWeight } from "../src/core/content-weight.ts";
+import { contentWeight } from "../src/sql/content-weight.ts";
 import { usage } from "../../scripts/lib/usage.mjs";
 
 usage(import.meta, `

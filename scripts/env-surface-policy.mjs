@@ -40,7 +40,7 @@ const TIMER_LITERAL = /\b(?:setTimeout|setInterval|delay|sleep|AbortSignal\.time
 // A reader that accepts a fallback can supply a value the panel never stated — and the one that
 // existed also swallowed an invalid value silently. These are the standard's own defaults, not ours.
 const STANDARD_FALLBACK = new Map([
-    ["plurnk-core/src/core/HostPaths.ts", "the XDG base-directory specification defines these fallbacks"],
+    ["plurnk-core/src/config/HostPaths.ts", "the XDG base-directory specification defines these fallbacks"],
 ]);
 
 // `PLURNK_*` strings that are not knobs. Each squats in the knob namespace and says why it may.

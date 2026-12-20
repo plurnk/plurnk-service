@@ -1,4 +1,4 @@
-import type { ChatMessage, ProviderAccounting, ProviderRequestAccounting } from "@plurnk/plurnk-providers";
+import type { ChatMessage, ProviderAccounting, ProviderRequestAccounting, ProviderRequestStorageColumns } from "@plurnk/plurnk-providers";
 import type { DigestEvidence, EvidencePacket, OpenEvidence } from "./evidence.ts";
 
 export interface WorkspaceRow { id: number; name: string }
@@ -74,7 +74,10 @@ export interface ModelCallRow {
     parse_errors: string | null;
     log_entry_id: number | null;
 }
-export interface ProviderRequestRow {
+export interface ProviderRequestRow extends ProviderRequestStorageColumns<
+    "response" | "error" | null,
+    "charged" | "estimated" | "unknown" | null
+> {
     payloads_retired_at?: string | null;
     accounting: ProviderRequestAccounting | null;
     id: number;
@@ -86,25 +89,7 @@ export interface ProviderRequestRow {
     session_id: number | null;
     workspace_id: number;
     sequence: number;
-    provider: string;
-    model: string;
     state: "pending" | "settled";
-    outcome: "response" | "error" | null;
-    status: number | null;
-    usage_input: number | null;
-    usage_output: number | null;
-    usage_total: number | null;
-    usage_input_no_cache: number | null;
-    usage_input_cache_read: number | null;
-    usage_input_cache_write: number | null;
-    usage_output_text: number | null;
-    usage_output_reasoning: number | null;
-    cost_kind: "charged" | "estimated" | "unknown" | null;
-    cost_amount: string | null;
-    cost_currency: string | null;
-    cost_usd_equivalent: string | null;
-    cost_source: string | null;
-    cost_reason: string | null;
     started_at: string;
     completed_at: string | null;
 }

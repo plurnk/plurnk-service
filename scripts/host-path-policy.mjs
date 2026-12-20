@@ -13,7 +13,7 @@ Writes: violations to stdout; exit 1 on any.
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const IGNORED_DIRECTORIES = new Set([".git", ".tmp", "coverage", "dist", "node_modules"]);
 const TEXT_EXTENSIONS = new Set([".cjs", ".js", ".json", ".md", ".mjs", ".sh", ".ts"]);
-const PATH_OWNER = "plurnk-core/src/core/HostPaths.ts";
+const PATH_OWNER = "plurnk-core/src/config/HostPaths.ts";
 // {§test-artifact-retention} — the benchmark home is an evidence location, not a daemon host path,
 // and the candidate launcher ({§share}) must resolve it without TypeScript: its
 // one resolver forms exactly one path, `~/benchmarks`, and is the one other owner.

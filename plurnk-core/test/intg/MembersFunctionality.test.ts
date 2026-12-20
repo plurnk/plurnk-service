@@ -1,8 +1,8 @@
 import test, { describe } from "node:test";
 import assert from "node:assert/strict";
 import Daemon from "../../src/server/Daemon.ts";
-import GitMembership from "../../src/core/git-membership.ts";
-import LoopLifecycle from "../../src/core/LoopLifecycle.ts";
+import GitMembership from "../../src/schemes/git-membership.ts";
+import LoopLifecycle from "../../src/session/LoopLifecycle.ts";
 import MembersFunctionality from "../../src/server/MembersFunctionality.ts";
 import { ownSession, TEST_OWNER, serverProposals } from "./_approval.ts";
 import { execFile } from "node:child_process";
@@ -12,18 +12,18 @@ import { join, dirname } from "node:path";
 import { promisify } from "node:util";
 import { PlurnkParser } from "@plurnk/plurnk-parser";
 import { type PlurnkStatement } from "@plurnk/plurnk-contracts";
-import { OperationFailureError } from "../../src/core/results.ts";
+import { OperationFailureError } from "../../src/sql/results.ts";
 import { insertWorkspace, openMigrated, insertSession, insertLoop, rootWorkspace } from "./_db.ts";
-import GitState from "../../src/core/git-state.ts";
-import PacketBuilder from "../../src/core/PacketBuilder.ts";
-import SchemeRegistry from "../../src/core/SchemeRegistry.ts";
+import GitState from "../../src/schemes/git-state.ts";
+import PacketBuilder from "../../src/packet/PacketBuilder.ts";
+import SchemeRegistry from "../../src/schemes/SchemeRegistry.ts";
 import { Mock } from "@plurnk/plurnk-providers";
 import { makeMockResponse, fixtureExecutors, mcpMockTurn } from "./_mock.ts";
 import { waitForDb } from "./_rpc.ts";
 import { modelOperation } from "./_sessions.ts";
-import { type Db } from "../../src/core/Db.ts";
+import { type Db } from "../../src/sql/Db.ts";
 import { awaitExecOutcome, execOutputEntries } from "./_execs.ts";
-import { hermeticGitEnv } from "../../src/core/git-env.ts";
+import { hermeticGitEnv } from "../../src/config/git-env.ts";
 
 describe("members-functionality", () => {
 // {§tools-resource-materialization} {§functionality-replacement}

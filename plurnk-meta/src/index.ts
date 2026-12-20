@@ -23,17 +23,77 @@
 //                        land on the monorepo root's. Null when nothing is found;
 //                        the fallback is the caller's policy.
 
+import { createDecipheriv } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import path from "node:path";
+import ConfigurationError from "./ConfigurationError.ts";
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
     value !== null && typeof value === "object" && !Array.isArray(value);
 
 export { default as Knob } from "./Knob.ts";
-export { default as ConfigurationError } from "./ConfigurationError.ts";
+export { ConfigurationError };
 export { default as ResourceEnvironment } from "./ResourceEnvironment.ts";
 export { default as ErrorDetail } from "./ErrorDetail.ts";
+
+export const collectConfigurationFailures = (
+    checks: ReadonlyArray<() => unknown>,
+): Array<{ readonly key: string; readonly message: string }> => {
+    const contained: Array<{ readonly key: string; readonly message: string }> = [];
+    for (const check of checks) {
+        try {
+            check();
+        } catch (cause) {
+            if (!(cause instanceof ConfigurationError)) throw cause;
+            contained.push({ key: cause.key, message: cause.message });
+        }
+    }
+    return contained;
+};
+
+export const collectSettledRejections = (results: readonly PromiseSettledResult<unknown>[]): unknown[] =>
+    results
+        .filter((result): result is PromiseRejectedResult => result.status === "rejected")
+        .flatMap((result) => result.reason instanceof AggregateError
+            ? [...result.reason.errors]
+            : [result.reason]);
+
+export const settleAllOrAggregate = async (
+    tasks: Iterable<Promise<unknown>>,
+    message: string,
+): Promise<void> => {
+    const errors = collectSettledRejections(await Promise.allSettled(tasks));
+    if (errors.length > 0) throw new AggregateError(errors, message);
+};
+
+export const openAes256GcmJson = (
+    raw: Buffer,
+    options: {
+        readonly magic: Buffer;
+        readonly key: Buffer;
+        readonly aad: Buffer;
+        readonly ivLength?: number;
+        readonly tagLength?: number;
+    },
+): unknown => {
+    const ivLength = options.ivLength ?? 12;
+    const tagLength = options.tagLength ?? 16;
+    if (raw.length <= options.magic.length + ivLength + tagLength) {
+        throw new Error("corrupt AES-256-GCM envelope");
+    }
+    if (!raw.subarray(0, options.magic.length).equals(options.magic)) {
+        throw new Error("invalid AES-256-GCM envelope magic");
+    }
+    const ivOffset = options.magic.length;
+    const tagOffset = ivOffset + ivLength;
+    const cipherOffset = tagOffset + tagLength;
+    const decipher = createDecipheriv("aes-256-gcm", options.key, raw.subarray(ivOffset, tagOffset));
+    decipher.setAAD(options.aad);
+    decipher.setAuthTag(raw.subarray(tagOffset, cipherOffset));
+    const plaintext = Buffer.concat([decipher.update(raw.subarray(cipherOffset)), decipher.final()]).toString("utf8");
+    return JSON.parse(plaintext);
+};
 
 export interface PackageCandidate {
     dir: string;
@@ -115,7 +175,7 @@ export {
     type DnsAllResolver,
     type PublicUrlOptions,
 } from "./public-url.ts";
-export { isLexicallyWithinDirectory, isWithinDirectory, resolvePhysical } from "./path-containment.ts";
+export { isLexicallyWithinDirectory, isRegularFile, isWithinDirectory, resolvePhysical } from "./path-containment.ts";
 
 export const TEACHING_CORPUS = Object.freeze({
     skill: "skills/plurnk/SKILL.md",

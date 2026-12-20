@@ -1,19 +1,19 @@
 import test, { describe, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import RuntimeSession from "../../src/core/RuntimeSession.ts";
-import Engine from "../../src/core/Engine.ts";
-import SchemeRegistry from "../../src/core/SchemeRegistry.ts";
+import RuntimeSession from "../../src/session/RuntimeSession.ts";
+import Engine from "../../src/loop/Engine.ts";
+import SchemeRegistry from "../../src/schemes/SchemeRegistry.ts";
 import Daemon from "../../src/server/Daemon.ts";
 import Dsl from "./dsl.ts";
-import Turn from "../../src/core/Turn.ts";
-import Fork from "../../src/core/fork.ts";
-import SessionOwners from "../../src/core/SessionOwners.ts";
-import ProposalPolicies from "../../src/core/ProposalPolicies.ts";
+import Turn from "../../src/session/Turn.ts";
+import Fork from "../../src/session/fork.ts";
+import SessionOwners from "../../src/session/SessionOwners.ts";
+import ProposalPolicies from "../../src/session/ProposalPolicies.ts";
 import DispatchAsPlurnk from "../../src/server/dispatch-as-plurnk.ts";
 import Envelope from "../../src/server/envelope.ts";
 import LoopDocs from "../../src/server/loopDocs.ts";
 import SeamSocket from "./_seam.ts";
-import { OperationFailureError } from "../../src/core/results.ts";
+import { OperationFailureError } from "../../src/sql/results.ts";
 import { serverProposals, TEST_OWNER } from "./_approval.ts";
 import { mkdir, mkdtemp, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -23,7 +23,7 @@ import { Mock } from "@plurnk/plurnk-providers";
 import { rpcCall, connect, withDaemon, runLoopToTerminal, waitForDb, HARNESS_WAIT_MS, rpcProblem, subscribeNotifications, waitFor } from "./_rpc.ts";
 import { makeMockResponse } from "./_mock.ts";
 import { Validator, Problems, type EditStatement, type UrlPath, type ParsedPath, type ClientEntry, type EntryReadResult as EntryReadWire, type KillStatement, type NoteStatement, type SessionOwner } from "@plurnk/plurnk-contracts";
-import { contentWeight } from "../../src/core/content-weight.ts";
+import { contentWeight } from "../../src/sql/content-weight.ts";
 import { copyStmt, editStmt, fullReplace, moveStmt, urlPath } from "./_dsl.ts";
 import { logEntries, packetSection } from "./_packet.ts";
 import { modelOperation } from "./_sessions.ts";
@@ -31,7 +31,7 @@ import { PlurnkParser } from "@plurnk/plurnk-parser";
 import { schemeManifest } from "./_scheme.ts";
 import { viableWindow } from "./_provider.ts";
 import type { EntryEditResult, ResolvedEditStatement, SchemeCtx, SchemeHandler } from "@plurnk/plurnk-schemes";
-import type { SchemeManifest } from "../../src/core/scheme-types.ts";
+import type { SchemeManifest } from "../../src/schemes/scheme-types.ts";
 
 
 describe("actor-boundary", () => {

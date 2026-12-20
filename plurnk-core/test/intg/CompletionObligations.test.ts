@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import test, { describe, type TestContext } from "node:test";
-import Engine from "../../src/core/Engine.ts";
-import ChannelWrite from "../../src/core/ChannelWrite.ts";
-import LoopLifecycle from "../../src/core/LoopLifecycle.ts";
-import { loopOutcome } from "../../src/core/LoopOutcome.ts";
-import SchemeRegistry from "../../src/core/SchemeRegistry.ts";
-import StrikeRail from "../../src/core/StrikeRail.ts";
-import Results from "../../src/core/results.ts";
+import Engine from "../../src/loop/Engine.ts";
+import ChannelWrite from "../../src/schemes/ChannelWrite.ts";
+import LoopLifecycle from "../../src/session/LoopLifecycle.ts";
+import { loopOutcome } from "../../src/session/LoopOutcome.ts";
+import SchemeRegistry from "../../src/schemes/SchemeRegistry.ts";
+import StrikeRail from "../../src/loop/StrikeRail.ts";
+import Results from "../../src/sql/results.ts";
 import DispatchAsPlurnk from "../../src/server/dispatch-as-plurnk.ts";
 import { type ParsedPath, isExecutionOp } from "@plurnk/plurnk-contracts";
 import { Mock, type ProviderGenerateArgs } from "@plurnk/plurnk-providers";
@@ -19,7 +19,7 @@ import { makeMockResponse, makeRawMockResponse, mcpMockTurn, mcpToolCalls } from
 import { serverProposals } from "./_approval.ts";
 import { hostname } from "node:os";
 import { viableWindow } from "./_provider.ts";
-import { type Db } from "../../src/core/Db.ts";
+import { type Db } from "../../src/sql/Db.ts";
 import { PlurnkParser } from "@plurnk/plurnk-parser";
 import ResourceState from "./resource-state.ts";
 

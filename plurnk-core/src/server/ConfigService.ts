@@ -16,16 +16,16 @@ import {
     type ProposalPolicy,
 } from "@plurnk/plurnk-contracts";
 import type { ModuleActionRegistration } from "@plurnk/plurnk-modules";
-import ConfigPolicy, { type SessionConfigKey } from "../core/ConfigPolicy.ts";
-import type { Db } from "../core/Db.ts";
-import type HostPaths from "../core/HostPaths.ts";
-import OperatorConfig from "../core/OperatorConfig.ts";
-import type { ServiceConfigOverride } from "../core/OperatorEnvCascade.ts";
-import ProviderInstantiate from "../core/ProviderInstantiate.ts";
-import Results, { OperationFailureError } from "../core/results.ts";
-import ServiceSecretStore from "../core/ServiceSecretStore.ts";
-import WorkspaceConfig from "../core/WorkspaceConfig.ts";
-import ExecEnv from "../schemes/exec-env.ts";
+import ConfigPolicy, { type SessionConfigKey } from "../config/ConfigPolicy.ts";
+import type { Db } from "../sql/Db.ts";
+import type HostPaths from "../config/HostPaths.ts";
+import OperatorConfig from "../config/OperatorConfig.ts";
+import type { ServiceConfigOverride } from "../config/OperatorEnvCascade.ts";
+import ProviderInstantiate from "../loop/ProviderInstantiate.ts";
+import Results, { OperationFailureError } from "../sql/results.ts";
+import ServiceSecretStore from "./ServiceSecretStore.ts";
+import WorkspaceConfig from "../config/WorkspaceConfig.ts";
+import ExecEnv from "../config/exec-env.ts";
 import ClientInput from "./client-input.ts";
 import { daemonFailure } from "./daemon-results.ts";
 

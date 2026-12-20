@@ -1,5 +1,5 @@
-import { findNodeAtLocation, type Node } from "jsonc-parser";
-import { TextCoordinates, type TextRegion } from "@plurnk/plurnk-mimetypes/runtime";
+import { findNodeAtLocation, getNodeValue, type Node } from "jsonc-parser";
+import { TextCoordinates, type JsonQueryTarget, type TextRegion } from "@plurnk/plurnk-mimetypes/runtime";
 
 // {§mimetype-query} — RFC 6901 tokens name object keys unless their parent is
 // an array. Selected values retain lexical quotes, never property punctuation.
@@ -10,6 +10,13 @@ export default class JsonSource {
     constructor(content: string, tree: Node) {
         this.#tree = tree;
         this.#coordinates = new TextCoordinates(content);
+    }
+
+    static queryTarget(content: string, tree: Node, xmlValue?: () => unknown): JsonQueryTarget {
+        return {
+            value: xmlValue === undefined ? (getNodeValue(tree) as unknown) : xmlValue(),
+            regions: new JsonSource(content, tree).regions(),
+        };
     }
 
     region(pointer: string): TextRegion | undefined {
@@ -27,6 +34,13 @@ export default class JsonSource {
         const region = this.region(pointer);
         return region === undefined ? undefined : {
             line: region.startLine, column: region.startColumn, endLine: region.endLine, endColumn: region.endColumn,
+        };
+    }
+
+    regions(): (pointer: string) => readonly TextRegion[] | undefined {
+        return (pointer) => {
+            const region = this.region(pointer);
+            return region === undefined ? undefined : [region];
         };
     }
 }

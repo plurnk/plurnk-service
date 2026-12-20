@@ -83,6 +83,7 @@
     },
     "dependencies": {
         "@agentclientprotocol/sdk": "^2.15.0",
+        "@plurnk/plurnk-client-kit": "^13.0.0",
         "@plurnk/plurnk-contracts": "^13.0.0",
         "@plurnk/plurnk-parser": "^13.0.0",
         "diff": "^9.0.0",

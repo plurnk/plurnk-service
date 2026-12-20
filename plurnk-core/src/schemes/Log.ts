@@ -5,26 +5,26 @@ import {
     type KillStatement,
     type ParsedPath,
 } from "@plurnk/plurnk-contracts";
-import type { SchemeManifest, PlurnkSchemeContext } from "../core/scheme-types.ts";
+import type { SchemeManifest, PlurnkSchemeContext } from "./scheme-types.ts";
 import Matcher from "../content/matcher.ts";
 import { emptyFindFields, projectFindResult } from "./_entry-find.ts";
 import type { FindResult, Match, CatalogScope, FindProjectionResource } from "./_entry-find.ts";
-import { CoreSchemeAdapterBase } from "../core/CoreSchemeServices.ts";
+import { CoreSchemeAdapterBase } from "./CoreSchemeServices.ts";
 import type {
     CoreRepresentationProvider,
     CoreRepresentationResolution,
     CoreSchemeCallContext,
-} from "../core/CoreSchemeServices.ts";
-import Results, { type ProblemDetails, type SchemeResultBase } from "../core/results.ts";
-import LogBody from "../core/LogBody.ts";
-import LogEntryProjection from "../core/LogEntryProjection.ts";
-import LogVisibility, { type LogFoldRanges } from "../core/LogVisibility.ts";
+} from "./CoreSchemeServices.ts";
+import Results, { type ProblemDetails, type SchemeResultBase } from "../sql/results.ts";
+import LogBody from "../content/LogBody.ts";
+import LogEntryProjection from "../content/LogEntryProjection.ts";
+import LogVisibility, { type LogFoldRanges } from "../content/LogVisibility.ts";
 import { TextCoordinates } from "@plurnk/plurnk-mimetypes/runtime";
 import LineSelection from "../content/line-selection.ts";
-import { contentWeight } from "../core/content-weight.ts";
-import EntryFts from "./_entry-fts.ts";
-import EntryGraph from "./_entry-graph.ts";
-import { resolveSearchCandidates, type SearchCandidateSet } from "./_search-candidate.ts";
+import { contentWeight } from "../sql/content-weight.ts";
+import EntryFts from "../content/_entry-fts.ts";
+import EntryGraph from "../content/_entry-graph.ts";
+import { resolveSearchCandidates, type SearchCandidateSet } from "../content/_search-candidate.ts";
 import { pathFolderSummaries, pathScope, pathScopeMatches } from "./_path-scope.ts";
 import type { CatalogChannel, CatalogDefaultChannel } from "./_entry-manifest.ts";
 import type { SchemeHandler } from "@plurnk/plurnk-schemes";

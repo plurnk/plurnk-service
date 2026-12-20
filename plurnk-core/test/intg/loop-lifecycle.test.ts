@@ -1,12 +1,12 @@
 import test, { describe } from "node:test";
 import assert from "node:assert/strict";
-import LoopLifecycle from "../../src/core/LoopLifecycle.ts";
-import Results, { OperationFailureError } from "../../src/core/results.ts";
-import Turn from "../../src/core/Turn.ts";
-import LoopDriver from "../../src/core/LoopDriver.ts";
-import SessionCap from "../../src/core/session-cap.ts";
+import LoopLifecycle from "../../src/session/LoopLifecycle.ts";
+import Results, { OperationFailureError } from "../../src/sql/results.ts";
+import Turn from "../../src/session/Turn.ts";
+import LoopDriver from "../../src/loop/LoopDriver.ts";
+import SessionCap from "../../src/session/session-cap.ts";
 import Daemon from "../../src/server/Daemon.ts";
-import Engine from "../../src/core/Engine.ts";
+import Engine from "../../src/loop/Engine.ts";
 import { insertLoop, insertSession, insertWorkspace, openMigrated, holdChild } from "./_db.ts";
 import { serverProposals } from "./_approval.ts";
 import { Mock } from "@plurnk/plurnk-providers";

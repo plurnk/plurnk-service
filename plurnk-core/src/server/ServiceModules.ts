@@ -12,7 +12,7 @@ import { validateConfiguration as validateSchedule } from "@plurnk/plurnk-schedu
 import createScheduleModule from "@plurnk/plurnk-schedule/module";
 import createPersonasModule from "@plurnk/plurnk-personas/module";
 import createSkillsModule from "@plurnk/plurnk-skills/module";
-import { isCompatibleOptionalPackage } from "../core/env-defaults.ts";
+import { isCompatibleOptionalPackage } from "../config/env-defaults.ts";
 import type { HostSetupSeam } from "./ModuleHost.ts";
 
 interface ComposedDaemonModule {

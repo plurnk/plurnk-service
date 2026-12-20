@@ -24,16 +24,16 @@ import {
     withRootTraceContext,
 } from "@plurnk/plurnk-meta";
 import { aggregateProviderAccounting, type Provider, type ProviderSpec } from "@plurnk/plurnk-providers";
-import AdministrativeLoop from "../core/AdministrativeLoop.ts";
-import type { MessageOpener, WakeSessionPayload } from "../core/ChannelWrite.ts";
-import type { Db } from "../core/Db.ts";
-import type Engine from "../core/Engine.ts";
-import type { LoopUsage } from "../core/Engine.ts";
-import ErrorDetail from "../core/ErrorDetail.ts";
-import type LoopLifecycle from "../core/LoopLifecycle.ts";
-import { readOptimisticSettlementMs } from "../core/optimistic-settlement.ts";
-import Results, { OperationFailureError, type SchemeResult } from "../core/results.ts";
-import WorkspaceConfig from "../core/WorkspaceConfig.ts";
+import AdministrativeLoop from "../session/AdministrativeLoop.ts";
+import type { MessageOpener, WakeSessionPayload } from "../schemes/ChannelWrite.ts";
+import type { Db } from "../sql/Db.ts";
+import type Engine from "../loop/Engine.ts";
+import type { LoopUsage } from "../loop/Engine.ts";
+import ErrorDetail from "../sql/ErrorDetail.ts";
+import type LoopLifecycle from "../session/LoopLifecycle.ts";
+import { readOptimisticSettlementMs } from "../loop/optimistic-settlement.ts";
+import Results, { OperationFailureError, type SchemeResult } from "../sql/results.ts";
+import WorkspaceConfig from "../config/WorkspaceConfig.ts";
 import { genAiAgentAttributes } from "../observe/genai.ts";
 import { LOOP_TERMINALS, recordCounter } from "../observe/metrics.ts";
 import { observed } from "../observe/spans.ts";

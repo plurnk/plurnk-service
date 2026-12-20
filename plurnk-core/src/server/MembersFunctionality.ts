@@ -9,10 +9,10 @@ import { stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import { errnoCode, PathSyntax, isRecord, type FunctionalityCandidate, type FunctionalityDefinitionSource, type FunctionalityDiscoverPage, type FunctionalityDiscoverQuery, type FunctionalityFamilyHandle, type FunctionalityIdentity, type FunctionalityOrigin, type JsonSchema, type FunctionalityAdmission, type FunctionalityCaller, type FunctionalityOutcome, type FunctionalityPreparation, type FunctionalityPrepared, type FunctionalityServiceDefinition } from "@plurnk/plurnk-contracts";
 import { FunctionalityResourceFacet, type RuntimeSchemeFacet } from "@plurnk/plurnk-schemes";
-import type { Db } from "../core/Db.ts";
+import type { Db } from "../sql/Db.ts";
 import { ConfigurationError, Knob } from "@plurnk/plurnk-meta";
-import type Engine from "../core/Engine.ts";
-import GitMembership, { type OverlayResolution, type OverlayRow } from "../core/git-membership.ts";
+import type Engine from "../loop/Engine.ts";
+import GitMembership, { type OverlayResolution, type OverlayRow } from "../schemes/git-membership.ts";
 import {
     MEMBERS_FAMILY,
     MEMBERS_OWNER,
@@ -27,10 +27,10 @@ import {
     serviceMembers,
     validateMembersGlobSyntax,
     type MembersDefinition,
-} from "../core/members-rules.ts";
-import ProjectRootPolicy, { type ParsedProjectRootPolicy } from "../core/ProjectRootPolicy.ts";
-import Results, { OperationFailureError } from "../core/results.ts";
-import PathGlob from "../core/PathGlob.ts";
+} from "../schemes/members-rules.ts";
+import ProjectRootPolicy, { type ParsedProjectRootPolicy } from "../config/ProjectRootPolicy.ts";
+import Results, { OperationFailureError } from "../sql/results.ts";
+import PathGlob from "../sql/PathGlob.ts";
 import Paths from "../Paths.ts";
 import type { FunctionalityAddressing, FunctionalityAdapter, FunctionalityDiscovery } from "@plurnk/plurnk-modules";
 

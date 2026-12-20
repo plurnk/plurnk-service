@@ -1,5 +1,5 @@
 // {§pdf-magic}
-import { BaseHandler } from "@plurnk/plurnk-mimetypes/runtime";
+import { BaseHandler, startsWithBytes as startsWith } from "@plurnk/plurnk-mimetypes/runtime";
 import type { HandlerContent } from "@plurnk/plurnk-mimetypes/runtime";
 
 // application/pdf handler. Binary mimetype — the framework hands the bytes in as a Uint8Array.
@@ -24,9 +24,6 @@ const UTF8_BOM = [0xef, 0xbb, 0xbf];
 const PAGES_NODE = /\/Type\s*\/Pages\b[^>]*?\/Count\s+(\d+)|\/Count\s+(\d+)[^>]*?\/Type\s*\/Pages\b/gu;
 // Only the page tree is scanned, not page content streams; a bound keeps a pathological file cheap.
 const SCAN_LIMIT = 8 * 1024 * 1024;
-
-const startsWith = (bytes: Uint8Array, magic: readonly number[], offset = 0): boolean =>
-    bytes.length >= offset + magic.length && magic.every((byte, index) => bytes[offset + index] === byte);
 
 const pageCount = (bytes: Uint8Array): number | null => {
     const text = new TextDecoder("latin1").decode(bytes.subarray(0, SCAN_LIMIT));

@@ -2,8 +2,8 @@
 // every later call with that name reads the same session, as a client's thread does ({§acp-daemon-client}).
 import type { PlurnkStatement } from "@plurnk/plurnk-contracts";
 import type { ApplicationPort } from "@plurnk/plurnk-contracts/port";
-import type { Db } from "../../src/core/Db.ts";
-import type { DispatchResult } from "../../src/core/Dispatcher.ts";
+import type { Db } from "../../src/sql/Db.ts";
+import type { DispatchResult } from "../../src/loop/Dispatcher.ts";
 import type Daemon from "../../src/server/Daemon.ts";
 import LoopDocs from "../../src/server/loopDocs.ts";
 import { insertLoop, insertTurn } from "./_db.ts";

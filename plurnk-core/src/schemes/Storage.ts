@@ -15,11 +15,11 @@ import {
     type CoreRepresentationProvider,
     type CoreRepresentationResolution,
     type CoreSchemeCallContext,
-} from "../core/CoreSchemeServices.ts";
-import { contentWeight } from "../core/content-weight.ts";
-import HostPaths from "../core/HostPaths.ts";
-import Results from "../core/results.ts";
-import StorageAccounting from "../server/StorageAccounting.ts";
+} from "./CoreSchemeServices.ts";
+import { contentWeight } from "../sql/content-weight.ts";
+import HostPaths from "../config/HostPaths.ts";
+import Results from "../sql/results.ts";
+import StorageAccounting from "./StorageAccounting.ts";
 import { emptyFindFields, projectFindResult, type FindProjectionResource, type FindResult } from "./_entry-find.ts";
 import { pathScope, pathScopeMatches } from "./_path-scope.ts";
 

@@ -21,7 +21,7 @@ import { basename, dirname } from "node:path";
 import * as awarenessProtocol from "y-protocols/awareness";
 import * as syncProtocol from "y-protocols/sync";
 import * as Y from "yjs";
-import Results, { OperationFailureError } from "../core/results.ts";
+import Results, { OperationFailureError } from "../sql/results.ts";
 import WorkspaceFiles from "./WorkspaceFiles.ts";
 
 const MSG_SYNC = 0;

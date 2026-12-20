@@ -1,4 +1,4 @@
-import { BaseHandler } from "@plurnk/plurnk-mimetypes/runtime";
+import { BaseHandler, startsWithBytes as startsWith } from "@plurnk/plurnk-mimetypes/runtime";
 import type { HandlerContent } from "@plurnk/plurnk-mimetypes/runtime";
 import * as ExifReader from "exifreader";
 
@@ -70,8 +70,6 @@ const FORMAT_BY_MIMETYPE: Record<string, ImageFacts["format"]> = {
 
 const LABEL: Record<ImageFacts["format"], string> = { png: "PNG", jpeg: "JPEG", gif: "GIF", webp: "WebP" };
 
-const startsWith = (bytes: Uint8Array, magic: readonly number[], offset = 0): boolean =>
-    bytes.length >= offset + magic.length && magic.every((byte, index) => bytes[offset + index] === byte);
 const ascii = (bytes: Uint8Array, offset: number, length: number): string =>
     String.fromCharCode(...bytes.subarray(offset, offset + length));
 const be16 = (bytes: Uint8Array, at: number): number => (bytes[at] << 8) | bytes[at + 1];

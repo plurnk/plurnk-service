@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test, { describe } from "node:test";
-import Engine from "../../src/core/Engine.ts";
-import SchemeRegistry from "../../src/core/SchemeRegistry.ts";
-import LogEntryProjection from "../../src/core/LogEntryProjection.ts";
+import Engine from "../../src/loop/Engine.ts";
+import SchemeRegistry from "../../src/schemes/SchemeRegistry.ts";
+import LogEntryProjection from "../../src/content/LogEntryProjection.ts";
 import SessionOverview from "../../src/server/SessionOverview.ts";
 import NotificationsEndpoint from "../../src/server/NotificationsEndpoint.ts";
 import { PlurnkParser } from "@plurnk/plurnk-parser";
@@ -10,8 +10,8 @@ import {
     hydrateWatchState,
     projectWatchOverview,
     reduceWatchNotification,
-    type Notice,
-} from "@plurnk/plurnk-contracts";
+} from "@plurnk/plurnk-client-kit";
+import type { Notice } from "@plurnk/plurnk-contracts";
 import { Mock, type MockResponse, ModelProvider } from "@plurnk/plurnk-providers";
 import { DEFAULT_MIMETYPES } from "./_scheme.ts";
 import { insertLoop, insertSession, insertWorkspace, openMigrated, seedEntryWithChannel } from "./_db.ts";

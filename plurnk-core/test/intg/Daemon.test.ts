@@ -1,9 +1,9 @@
 import test, { describe } from "node:test";
 import assert from "node:assert/strict";
 import Daemon from "../../src/server/Daemon.ts";
-import ServiceTeardown from "../../src/core/ServiceTeardown.ts";
+import ServiceTeardown from "../../src/server/ServiceTeardown.ts";
 import Dsl from "./dsl.ts";
-import Results, { OperationFailureError } from "../../src/core/results.ts";
+import Results, { OperationFailureError } from "../../src/sql/results.ts";
 import personasModule from "@plurnk/plurnk-personas/module";
 import skillsModule from "@plurnk/plurnk-skills/module";
 import { TEST_OWNER } from "./_approval.ts";

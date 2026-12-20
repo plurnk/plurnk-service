@@ -1,8 +1,7 @@
 // {§sarif-reading} — OASIS SARIF 2.1.0 (`application/sarif+json`) projection, symbols, and JSON source regions.
-import { BaseHandler, projectJsonToXml } from "@plurnk/plurnk-mimetypes/runtime";
+import { BaseHandler, type HandlerContent, type JsonQueryTarget, type MimeSymbol } from "@plurnk/plurnk-mimetypes/runtime";
 import { JsonSource } from "@plurnk/plurnk-mimetypes-application-json";
-import type { HandlerContent, MimeSymbol, QueryDialect, QueryMatch } from "@plurnk/plurnk-mimetypes/runtime";
-import { getNodeValue, parseTree, type Node } from "jsonc-parser";
+import { getNodeValue, parseTree } from "jsonc-parser";
 
 interface SarifMessage {
     readonly text?: unknown;
@@ -98,41 +97,18 @@ export default class Sarif extends BaseHandler {
         return safeParseSarif(content);
     }
 
-    override async query(
-        content: HandlerContent,
-        dialect: QueryDialect,
-        pattern: string,
-        flags?: string,
-    ): Promise<QueryMatch[]> {
-        if (dialect === "jsonpath" && typeof content === "string") {
-            const tree = parseTree(content);
-            if (tree !== undefined && isSarifLog(getNodeValue(tree))) {
-                const { queryJsonpathObject } = await import("@plurnk/plurnk-mimetypes");
-                return queryJsonpathObject(getNodeValue(tree) as unknown, pattern, sourceRegions(tree, content));
-            }
-        }
-        return super.query(content, dialect, pattern, flags);
-    }
-
-    override deepXml(content: HandlerContent): Promise<string> {
-        if (typeof content !== "string") return super.deepXml(content);
-        const parsed = this.deepJson(content);
-        if (parsed === null) return super.deepXml(content);
+    protected override jsonQueryTarget(content: HandlerContent, mode: "query" | "xml"): JsonQueryTarget | null {
+        if (typeof content !== "string") return null;
+        const parsed = mode === "xml" ? this.deepJson(content) : null;
+        if (mode === "xml" && parsed === null) return null;
         const tree = parseTree(content);
-        if (tree === undefined) return super.deepXml(content);
-        const regions = sourceRegions(tree, content);
-        const span = (pointer: string) => {
-            const region = regions(pointer)?.[0];
-            return region === undefined
-                ? undefined
-                : {
-                      line: region.startLine,
-                      endLine: region.endLine,
-                      column: region.startColumn,
-                      endColumn: region.endColumn,
-                  };
+        if (tree === undefined) return null;
+        const treeValue = mode === "query" ? (getNodeValue(tree) as unknown) : parsed;
+        if (mode === "query" && !isSarifLog(treeValue)) return null;
+        return {
+            value: treeValue,
+            regions: new JsonSource(content, tree).regions(),
         };
-        return Promise.resolve(projectJsonToXml(parsed, "root", span, "value"));
     }
 
     override validate(content: HandlerContent): void {
@@ -162,14 +138,6 @@ function safeParseSarif(content: HandlerContent): SarifLog | null {
         throw cause;
     }
     return isSarifLog(value) ? value : null;
-}
-
-function sourceRegions(tree: Node, content: string): (pointer: string) => QueryMatch["regions"] {
-    const source = new JsonSource(content, tree);
-    return (pointer) => {
-        const region = source.region(pointer);
-        return region === undefined ? undefined : [region];
-    };
 }
 
 function isSuppressed(result: SarifResult): boolean {

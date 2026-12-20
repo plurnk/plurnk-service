@@ -393,6 +393,17 @@ export const extractExteriorActorId = (sourceOrAddress: string | null | undefine
  * Validate and deduplicate an ordered list of `ExteriorActorProfile` records by durable `id`,
  * omitting malformed, `_plurnk`, or unnamed default exterior entries.
  */
+export const projectExteriorActorProfile = (raw: unknown): ExteriorActorProfile | undefined => {
+    if (!isPlainRecord(raw) || typeof raw.id !== "string" || typeof raw.handle !== "string") {
+        return undefined;
+    }
+    return {
+        id: raw.id,
+        handle: raw.handle,
+        ...(typeof raw.name === "string" && raw.name.length > 0 ? { name: raw.name } : {}),
+    };
+};
+
 export const normalizeExteriorActorProfiles = (raw: unknown): ExteriorActorProfile[] => {
     if (!Array.isArray(raw)) return [];
     const seen = new Set<string>();

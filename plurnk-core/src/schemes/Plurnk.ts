@@ -20,19 +20,19 @@ import type {
     EntryAddress,
     ResolvedEditStatement,
 } from "@plurnk/plurnk-schemes";
-import SchemeCtxImpl from "../core/caps/SchemeCtxImpl.ts";
+import SchemeCtxImpl from "./caps/SchemeCtxImpl.ts";
 import {
     CoreSchemeAdapterBase,
     type CoreRepresentationProvider,
     type CoreRepresentationResolution,
     type CoreSchemeCallContext,
-} from "../core/CoreSchemeServices.ts";
-import type { Db } from "../core/Db.ts";
-import MessageResources from "../core/MessageResources.ts";
-import { missDetail, missExtensions, renderAddress } from "../core/plurnk-uri.ts";
-import Results, { type SchemeResultBase } from "../core/results.ts";
-import type { PlurnkSchemeContext, SchemeManifest } from "../core/scheme-types.ts";
-import ToolResources from "../core/ToolResources.ts";
+} from "./CoreSchemeServices.ts";
+import type { Db } from "../sql/Db.ts";
+import MessageResources from "./MessageResources.ts";
+import { missDetail, missExtensions, renderAddress } from "../sql/plurnk-uri.ts";
+import Results, { type SchemeResultBase } from "../sql/results.ts";
+import type { PlurnkSchemeContext, SchemeManifest } from "./scheme-types.ts";
+import ToolResources from "../teaching/ToolResources.ts";
 import EntryCrud, { type DeleteEntryResult, type EntryData, type ReadEntryResult, type WriteEntryResult } from "./_entry-crud.ts";
 import EntryFind, { type FindResult } from "./_entry-find.ts";
 import EntryManifest from "./_entry-manifest.ts";
@@ -53,21 +53,13 @@ interface StoredSessionRow {
     readonly loopObservations: string;
 }
 
-interface StoredLoopRow {
-    readonly id: number;
-    readonly sessionId: number;
-    readonly sequence: number;
-    readonly status: number;
-    readonly prompt: string;
-    readonly promptSource: string | null;
-    readonly claimedAt: string | null;
-    readonly terminatedAt: string | null;
+type StoredLoopRow = Omit<ApplicationLoopProjection, "terminalResult"> & {
     readonly terminalResult: string | null;
     readonly packetCount: number;
     readonly waitUntil: number | null;
     readonly invocationSessionId: number | null;
     readonly invocation: string | null;
-}
+};
 
 interface StoredOpenStreamRow {
     readonly id: number;

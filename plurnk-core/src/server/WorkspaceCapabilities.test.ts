@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import test, { describe, type TestContext } from "node:test";
 import WorkspaceCapabilities, { workspaceCapabilityPolicy } from "./WorkspaceCapabilities.ts";
-import StopDeadline from "../core/StopDeadline.ts";
-import HostPaths from "../core/HostPaths.ts";
-import { workspacePaths, agentRootScopes } from "./AgentRoots.ts";
+import StopDeadline from "../loop/StopDeadline.ts";
+import HostPaths from "../config/HostPaths.ts";
+import { workspacePaths, agentRootScopes } from "../config/AgentRoots.ts";
 
 describe("WorkspaceCapabilities", () => {
 const deferred = <T = void>() => {

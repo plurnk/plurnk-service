@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import test, { describe } from "node:test";
-import Engine from "../../src/core/Engine.ts";
-import Turn from "../../src/core/Turn.ts";
-import Fork from "../../src/core/fork.ts";
-import SchemeRegistry from "../../src/core/SchemeRegistry.ts";
+import Engine from "../../src/loop/Engine.ts";
+import Turn from "../../src/session/Turn.ts";
+import Fork from "../../src/session/fork.ts";
+import SchemeRegistry from "../../src/schemes/SchemeRegistry.ts";
 import EvidenceReader from "@plurnk/plurnk-service/evidence";
-import LoopLifecycle from "../../src/core/LoopLifecycle.ts";
+import LoopLifecycle from "../../src/session/LoopLifecycle.ts";
 import type Exec from "../../src/schemes/Exec.ts";
 import { isLogEntryKind } from "@plurnk/plurnk-contracts";
 import LogEntry, { type LogEntryRow } from "../../src/server/logEntry.ts";

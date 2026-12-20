@@ -1,8 +1,8 @@
 import { SpanKind, SpanStatusCode } from "@opentelemetry/api";
 import { Mock } from "@plurnk/plurnk-providers";
-import Engine from "../../src/core/Engine.ts";
-import ProviderInstantiate from "../../src/core/ProviderInstantiate.ts";
-import SchemeRegistry from "../../src/core/SchemeRegistry.ts";
+import Engine from "../../src/loop/Engine.ts";
+import ProviderInstantiate from "../../src/loop/ProviderInstantiate.ts";
+import SchemeRegistry from "../../src/schemes/SchemeRegistry.ts";
 import { insertLoop, insertSession, insertWorkspace, openMigrated } from "../intg/_db.ts";
 import { mcpMockTurn } from "../intg/_mock.ts";
 import { mountMemoryTracing } from "../intg/_observe-memory.ts";

@@ -1,10 +1,10 @@
 import test, { describe } from "node:test";
 import assert from "node:assert/strict";
 import EvidenceReader from "@plurnk/plurnk-service/evidence";
-import Engine from "../../src/core/Engine.ts";
-import SchemeRegistry from "../../src/core/SchemeRegistry.ts";
-import Turn from "../../src/core/Turn.ts";
-import StoredPacket from "../../src/core/StoredPacket.ts";
+import Engine from "../../src/loop/Engine.ts";
+import SchemeRegistry from "../../src/schemes/SchemeRegistry.ts";
+import Turn from "../../src/session/Turn.ts";
+import StoredPacket from "../../src/packet/StoredPacket.ts";
 import Daemon from "../../src/server/Daemon.ts";
 import HttpListener from "../../src/server/HttpListener.ts";
 import { extractTarGzStream } from "@plurnk/plurnk-contracts/port";

@@ -25,7 +25,7 @@ import {
 import type { RuntimeRegistration } from "@plurnk/plurnk-execs";
 import type { RuntimeSchemeFacet } from "@plurnk/plurnk-schemes";
 import type { ContainedConfiguration, DaemonModule, FunctionalitySeam, ModuleQuiescence, ModuleSetupSeam } from "@plurnk/plurnk-modules";
-import { ConfigurationError } from "@plurnk/plurnk-meta";
+import { ConfigurationError, collectConfigurationFailures } from "@plurnk/plurnk-meta";
 
 import type ServerConnection from "./client.ts";
 import type { ServerConnectionOptions } from "./client.ts";
@@ -206,20 +206,13 @@ export default class Module implements DaemonModule<SetupSeam> {
             if (!(cause instanceof ConfigurationError)) throw cause;
             contained.push({ key: cause.key, message: cause.message });
         }
-        for (const check of [
+        contained.push(...collectConfigurationFailures([
             () => workspaceTransports(environ),
             () => publicOnly(environ),
             () => httpsOnly(environ),
             () => maxResponseBytes(environ),
             () => mcpHosts(environ),
-        ]) {
-            try {
-                check();
-            } catch (cause) {
-                if (!(cause instanceof ConfigurationError)) throw cause;
-                contained.push({ key: cause.key, message: cause.message });
-            }
-        }
+        ]));
         this.#registry = registry;
         this.contained = contained;
     }

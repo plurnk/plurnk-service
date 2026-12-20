@@ -39,6 +39,34 @@ export interface FunctionalityResourceFacetOptions {
     readonly selectParams?: (alias: string) => Readonly<Record<string, unknown>>;
 }
 
+export const invokeFunctionalityEdit = async (
+    invoke: (
+        verb: "add" | "replace" | "remove" | "disable",
+        params: Readonly<Record<string, unknown>>,
+        identity: { readonly workspaceId: number; readonly sessionId: number },
+        caller: "operation",
+    ) => Promise<unknown>,
+    verb: "add" | "replace" | "remove" | "disable",
+    params: Readonly<Record<string, unknown>>,
+    ctx: SchemeCtx,
+    pathnameToClear: string,
+): Promise<EditBatchResult> => {
+    try {
+        await invoke(
+            verb,
+            params,
+            { workspaceId: ctx.workspaceId, sessionId: ctx.sessionId },
+            "operation",
+        );
+    } catch (cause) {
+        const problem = Problems.fromError(cause);
+        if (problem === null) throw cause;
+        return { status: problem.status, problem };
+    }
+    await ctx.entries.delete(pathnameToClear);
+    return { status: 200 };
+};
+
 export default class FunctionalityResourceFacet implements RuntimeSchemeFacet {
     readonly manifest: NonNullable<RuntimeSchemeFacet["manifest"]>;
     readonly #options: FunctionalityResourceFacetOptions;
@@ -178,20 +206,13 @@ export default class FunctionalityResourceFacet implements RuntimeSchemeFacet {
         if ("status" in named) return named;
         const invocation = this.#options.toEditInvocation(named.alias, statement.body);
         if ("status" in invocation) return invocation;
-        try {
-            await this.#requireHandle().invoke(
-                invocation.verb,
-                invocation.params,
-                { workspaceId: ctx.workspaceId, sessionId: ctx.sessionId },
-                "operation",
-            );
-        } catch (cause) {
-            const problem = Problems.fromError(cause);
-            if (problem === null) throw cause;
-            return { status: problem.status, problem };
-        }
-        await ctx.entries.delete(named.pathname);
-        return { status: 200 };
+        return invokeFunctionalityEdit(
+            (verb, params, identity, caller) => this.#requireHandle().invoke(verb, params, identity, caller),
+            invocation.verb,
+            invocation.params,
+            ctx,
+            named.pathname,
+        );
     }
 
     async kill(statement: KillStatement, ctx: SchemeCtx): Promise<SchemeResult> {
@@ -222,19 +243,12 @@ export default class FunctionalityResourceFacet implements RuntimeSchemeFacet {
         }
         const verb = inherited ? "disable" : "remove";
         const params = this.#options.selectParams ? this.#options.selectParams(named.alias) : { alias: named.alias };
-        try {
-            await handle.invoke(
-                verb,
-                params,
-                { workspaceId: ctx.workspaceId, sessionId: ctx.sessionId },
-                "operation",
-            );
-        } catch (cause) {
-            const problem = Problems.fromError(cause);
-            if (problem === null) throw cause;
-            return { status: problem.status, problem };
-        }
-        await ctx.entries.delete(named.pathname);
-        return { status: 200 };
+        return invokeFunctionalityEdit(
+            (v, p, identity, caller) => handle.invoke(v, p, identity, caller),
+            verb,
+            params,
+            ctx,
+            named.pathname,
+        );
     }
 }

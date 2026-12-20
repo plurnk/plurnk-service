@@ -1,11 +1,12 @@
 import { JSONPathEnvironment, JSONPathError, type JSONPathQuery, type JSONValue } from "json-p3";
-import { DOMParser } from "@xmldom/xmldom";
+import { DOMParser, type Document as XmlDocument, type Node as XmlNode } from "@xmldom/xmldom";
 import * as xpath from "xpath";
 import { Validator, type TextRegion } from "@plurnk/plurnk-contracts";
 import { InvalidExpressionError, QueryParseFailureError } from "./QueryError.ts";
 import type { LineSpan, QueryMatch } from "./types.ts";
 import TextCoordinates from "./TextCoordinates.ts";
 import { PK_NS, PK_PREFIX, type ProjectLineFor, type ProjectionKind } from "./projectJsonToXml.ts";
+import { projectDomToJson } from "./projectDomToJson.ts";
 import { projectJsonToDom, type ProjectedDocument } from "./projectJsonToDom.ts";
 import { ancestorChain, explicitRegion, explicitSpan, spanOfValue } from "./outline-lines.ts";
 
@@ -113,6 +114,32 @@ export function queryXpathDocument(
         throw new InvalidExpressionError({ dialect: "xpath", expression: pattern, cause });
     }
     return shapeXpathResult(pattern, result, readableText);
+}
+
+export function queryDomSource(
+    document: XmlDocument,
+    regionFor: (node: XmlNode) => TextRegion | undefined,
+    dialect: "jsonpath" | "xpath",
+    pattern: string,
+): QueryMatch[] {
+    if (dialect === "jsonpath") {
+        const { value, regions } = projectDomToJson(document, regionFor);
+        return queryJsonpathObject(value, pattern, (pointer) => regions.get(pointer));
+    }
+    let result: xpath.SelectReturnType;
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- xpath types its nodes by the browser's DOM; the parsed document walks the same tree
+    try { result = xpath.select(pattern, document as unknown as Node); }
+    catch (cause) { throw new InvalidExpressionError({ dialect, expression: pattern, cause }); }
+    if (!Array.isArray(result)) return result === null || result === undefined ? [] : [{ matched: String(result), matching: pattern }];
+    return result.map((node, index) => {
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- an xpath result node is a node of the parsed tree
+        const region = regionFor(node as unknown as XmlNode);
+        return {
+            matched: serializeXpathNode(node),
+            matching: result.length > 1 ? `(${pattern})[${index + 1}]` : pattern,
+            ...(region === undefined ? {} : { regions: [region] }),
+        };
+    });
 }
 
 function shapeXpathResult(

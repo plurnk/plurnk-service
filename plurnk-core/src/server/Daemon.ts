@@ -68,6 +68,7 @@ import type {
     HttpUpgradeHandler,
     ShareExportDownload,
     ShareExportFormat,
+    UploadWorkspaceFileArgs,
     WorkspaceFileDownload,
     WorkspaceFileLivePeer,
     WorkspaceFileLiveSession,
@@ -93,23 +94,23 @@ import {
 } from "@plurnk/plurnk-providers";
 import type { ResourceTreeSource, SchemeHandler } from "@plurnk/plurnk-schemes";
 import { SERVICE_VERSION } from "../build-info.ts";
-import type { StreamEventPayload } from "../core/ChannelWrite.ts";
-import { contentWeight } from "../core/content-weight.ts";
-import type { Db } from "../core/Db.ts";
-import Engine, { type WorkspaceDerivationStatus } from "../core/Engine.ts";
-import HostPaths from "../core/HostPaths.ts";
-import LoopLifecycle from "../core/LoopLifecycle.ts";
-import MessageResources from "../core/MessageResources.ts";
-import ProviderInstantiate from "../core/ProviderInstantiate.ts";
-import type { ReasoningEventPayload } from "../core/ReasoningEvent.ts";
-import { OperationFailureError, type SchemeResult } from "../core/results.ts";
-import SchemeRegistry from "../core/SchemeRegistry.ts";
-import ServiceUpdater from "../core/ServiceUpdater.ts";
-import type StopDeadline from "../core/StopDeadline.ts";
-import { readInstructionsSystem } from "../core/teaching-corpus.ts";
-import WorkspaceGate from "../core/WorkspaceGate.ts";
+import type { StreamEventPayload } from "../schemes/ChannelWrite.ts";
+import { contentWeight } from "../sql/content-weight.ts";
+import type { Db } from "../sql/Db.ts";
+import Engine, { type WorkspaceDerivationStatus } from "../loop/Engine.ts";
+import HostPaths from "../config/HostPaths.ts";
+import LoopLifecycle from "../session/LoopLifecycle.ts";
+import MessageResources from "../schemes/MessageResources.ts";
+import ProviderInstantiate from "../loop/ProviderInstantiate.ts";
+import type { ReasoningEventPayload } from "../loop/ReasoningEvent.ts";
+import { OperationFailureError, type SchemeResult } from "../sql/results.ts";
+import SchemeRegistry from "../schemes/SchemeRegistry.ts";
+import ServiceUpdater from "./ServiceUpdater.ts";
+import type StopDeadline from "../loop/StopDeadline.ts";
+import { readInstructionsSystem } from "../teaching/teaching-corpus.ts";
+import WorkspaceGate from "../session/WorkspaceGate.ts";
 import Exec from "../schemes/Exec.ts";
-import ExecEnv from "../schemes/exec-env.ts";
+import ExecEnv from "../config/exec-env.ts";
 import ResourceTreeScheme from "../schemes/ResourceTreeScheme.ts";
 import ClientInput from "./client-input.ts";
 import { lowerClientToolCalls } from "./ClientCallLowering.ts";
@@ -164,7 +165,7 @@ import {
     writeDaemonWorkspaceModuleState,
 } from "./DaemonSeamHelpers.ts";
 import DrainSupervisor, { type DrainInjectionArgs, type DrainInjectionResult } from "./DrainSupervisor.ts";
-import EnvFunctionality from "./EnvFunctionality.ts";
+import EnvFunctionality from "../schemes/EnvFunctionality.ts";
 import { bindDaemonExecScheme, createDaemonEnvFunctionality } from "./EnvSchemeWiring.ts";
 import Functionality from "./Functionality.ts";
 import type HttpListener from "./HttpListener.ts";
@@ -180,13 +181,13 @@ import type {
 } from "./ModuleHost.ts";
 import NotificationHub, { type NotifyTarget } from "./NotificationHub.ts";
 import NotificationsEndpoint from "./NotificationsEndpoint.ts";
-import PlurnkSkill from "./PlurnkSkill.ts";
+import PlurnkSkill from "../teaching/PlurnkSkill.ts";
 import HostResourceCache from "./HostResourceCache.ts";
 import QuiescenceEndpoint from "./QuiescenceEndpoint.ts";
 import type Retention from "./Retention.ts";
 import SessionModels, { type EffortSource } from "./SessionModels.ts";
 import ShareEndpoint from "./ShareEndpoint.ts";
-import StorageAccounting from "./StorageAccounting.ts";
+import StorageAccounting from "../schemes/StorageAccounting.ts";
 import StorageEndpoint from "./StorageEndpoint.ts";
 import WorkspacePlaces from "./WorkspacePlaces.ts";
 import WorkspaceResidency from "./WorkspaceResidency.ts";
@@ -1406,15 +1407,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         );
     }
 
-    uploadWorkspaceFile(args: {
-        readonly workspaceId: number;
-        readonly path: string;
-        readonly stream: AsyncIterable<Uint8Array>;
-        readonly expectedHash?: string;
-        readonly createOnly?: boolean;
-        readonly signal?: AbortSignal;
-        readonly actor?: string;
-    }): Promise<WorkspaceFileWriteResult> {
+    uploadWorkspaceFile(args: UploadWorkspaceFileArgs): Promise<WorkspaceFileWriteResult> {
         this.#syncEnvironment();
         const workspaceId = ClientInput.assertId("workspace.files.upload", "workspaceId", args.workspaceId);
         const actor = normalizeFileChangeActor(args.actor);

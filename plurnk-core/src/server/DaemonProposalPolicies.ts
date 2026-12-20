@@ -10,10 +10,10 @@ import {
     type ProposalProjection,
     type ProposalResolution,
 } from "@plurnk/plurnk-contracts";
-import type { Db } from "../core/Db.ts";
-import type Engine from "../core/Engine.ts";
-import ProposalPolicies from "../core/ProposalPolicies.ts";
-import WorkspaceConfig from "../core/WorkspaceConfig.ts";
+import type { Db } from "../sql/Db.ts";
+import type Engine from "../loop/Engine.ts";
+import ProposalPolicies from "../session/ProposalPolicies.ts";
+import WorkspaceConfig from "../config/WorkspaceConfig.ts";
 import ClientInput from "./client-input.ts";
 import { daemonFailure } from "./daemon-results.ts";
 import type SessionModels from "./SessionModels.ts";

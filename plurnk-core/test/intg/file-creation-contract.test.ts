@@ -1,12 +1,12 @@
 import test, { describe } from "node:test";
 import assert from "node:assert/strict";
-import Engine from "../../src/core/Engine.ts";
-import SchemeRegistry from "../../src/core/SchemeRegistry.ts";
+import Engine from "../../src/loop/Engine.ts";
+import SchemeRegistry from "../../src/schemes/SchemeRegistry.ts";
 import File from "../../src/schemes/File.ts";
-import GitMembership from "../../src/core/git-membership.ts";
-import MembershipMaterialization from "../../src/core/MembershipMaterialization.ts";
+import GitMembership from "../../src/schemes/git-membership.ts";
+import MembershipMaterialization from "../../src/schemes/MembershipMaterialization.ts";
 import EntryCrud from "../../src/schemes/_entry-crud.ts";
-import LogEntryProjection from "../../src/core/LogEntryProjection.ts";
+import LogEntryProjection from "../../src/content/LogEntryProjection.ts";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile, realpath } from "node:fs/promises";
@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { type LineMarker, isExecutionOp, type FindStatement, type MatcherBody, type ParsedPath, type ReadStatement } from "@plurnk/plurnk-contracts";
 import { MimetypeClassifier, type ResolvedEditStatement } from "@plurnk/plurnk-schemes";
-import { hermeticGitEnv } from "../../src/core/git-env.ts";
+import { hermeticGitEnv } from "../../src/config/git-env.ts";
 import { DEFAULT_MIMETYPES, makeSchemeCtx, readThroughScheme } from "./_scheme.ts";
 import { insertLoop, insertOperationTurn, insertTurn, insertSession, insertWorkspace, openMigrated, rootWorkspace } from "./_db.ts";
 import { serverProposals } from "./_approval.ts";
@@ -22,8 +22,8 @@ import { Mock } from "@plurnk/plurnk-providers";
 import { rpcCall, connect, withDaemon, runLoopToTerminal } from "./_rpc.ts";
 import { makeMockResponse, fixtureExecutors, mcpMockTurn } from "./_mock.ts";
 import { PlurnkParser } from "@plurnk/plurnk-parser";
-import { type Db } from "../../src/core/Db.ts";
-import { type PlurnkSchemeContext } from "../../src/core/scheme-types.ts";
+import { type Db } from "../../src/sql/Db.ts";
+import { type PlurnkSchemeContext } from "../../src/schemes/scheme-types.ts";
 import { resourcePaths } from "./_find.ts";
 
 

@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test, { describe } from "node:test";
 import Http from "@plurnk/plurnk-schemes-http";
-import Engine from "../../src/core/Engine.ts";
-import SchemeRegistry from "../../src/core/SchemeRegistry.ts";
+import Engine from "../../src/loop/Engine.ts";
+import SchemeRegistry from "../../src/schemes/SchemeRegistry.ts";
 import Paths from "../../src/Paths.ts";
 import { PlurnkParser } from "@plurnk/plurnk-parser";
 import { type FindStatement, type ParsedPath, type ReadStatement, Validator } from "@plurnk/plurnk-contracts";

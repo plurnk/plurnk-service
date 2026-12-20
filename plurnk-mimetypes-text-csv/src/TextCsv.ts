@@ -1,14 +1,11 @@
 import {
     BaseHandler,
-    projectJsonToXml,
     QueryParseFailureError,
     TextCoordinates,
-} from "@plurnk/plurnk-mimetypes/runtime";
-import type {
-    HandlerContent,
-    MimeSymbol,
-    QueryDialect,
-    QueryMatch,
+    type HandlerContent,
+    type JsonQueryTarget,
+    type MimeSymbol,
+    type QueryMatch,
 } from "@plurnk/plurnk-mimetypes/runtime";
 
 // {§csv-records}: the tokenizer owns both field values and physical record boundaries.
@@ -43,43 +40,20 @@ export default class TextCsv extends BaseHandler {
         return toRowObjects(parseRecords(content));
     }
 
-    override async query(
-        content: HandlerContent,
-        dialect: QueryDialect,
-        pattern: string,
-        flags?: string,
-    ): Promise<QueryMatch[]> {
-        if (dialect === "jsonpath") {
-            if (typeof content !== "string") {
-                throw new QueryParseFailureError({
-                    mimetype: this.mimetype,
-                    cause: new TypeError(`${this.mimetype} content must be a string`),
-                });
-            }
-            let records: CsvRecord[];
-            try {
-                records = parseRecords(content);
-            } catch (cause) {
-                throw new QueryParseFailureError({ mimetype: this.mimetype, cause });
-            }
-            const { queryJsonpathObject } = await import("@plurnk/plurnk-mimetypes");
-            return queryJsonpathObject(toRowObjects(records), pattern, sourceRegions(content, records));
+    protected override jsonQueryTarget(content: HandlerContent, mode: "query" | "xml"): JsonQueryTarget | null {
+        const text = this.requireStringQueryContent(content, mode);
+        if (text === null) return null;
+        let records: CsvRecord[];
+        try {
+            records = parseRecords(text);
+        } catch (cause) {
+            if (mode === "query") throw new QueryParseFailureError({ mimetype: this.mimetype, cause });
+            throw cause;
         }
-        return super.query(content, dialect, pattern, flags);
-    }
-
-    override deepXml(content: HandlerContent): Promise<string> {
-        if (typeof content !== "string") return super.deepXml(content);
-        const records = parseRecords(content);
-        const regions = sourceRegions(content, records);
-        const span = (pointer: string) => {
-            const region = regions(pointer)?.[0];
-            return region === undefined ? undefined : {
-                line: region.startLine, endLine: region.endLine,
-                column: region.startColumn, endColumn: region.endColumn,
-            };
+        return {
+            value: toRowObjects(records),
+            regions: sourceRegions(text, records),
         };
-        return Promise.resolve(projectJsonToXml(toRowObjects(records), "root", span, "value"));
     }
 }
 

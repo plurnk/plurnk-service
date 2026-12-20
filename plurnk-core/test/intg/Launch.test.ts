@@ -1,12 +1,12 @@
 import test, { describe } from "node:test";
 import assert from "node:assert/strict";
 import Launch, { LaunchError, READINESS_LINE, type LaunchedDaemon } from "../../src/launch/Launch.ts";
-import ProviderInstantiate from "../../src/core/ProviderInstantiate.ts";
-import Engine from "../../src/core/Engine.ts";
-import LoopLifecycle from "../../src/core/LoopLifecycle.ts";
-import SchemeRegistry from "../../src/core/SchemeRegistry.ts";
-import Fork from "../../src/core/fork.ts";
-import Results from "../../src/core/results.ts";
+import ProviderInstantiate from "../../src/loop/ProviderInstantiate.ts";
+import Engine from "../../src/loop/Engine.ts";
+import LoopLifecycle from "../../src/session/LoopLifecycle.ts";
+import SchemeRegistry from "../../src/schemes/SchemeRegistry.ts";
+import Fork from "../../src/session/fork.ts";
+import Results from "../../src/sql/results.ts";
 import Daemon from "../../src/server/Daemon.ts";
 import { createServer } from "node:http";
 import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";

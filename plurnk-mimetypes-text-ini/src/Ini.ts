@@ -1,9 +1,11 @@
 import {
     BaseHandler,
-    projectJsonToXml,
     TextCoordinates,
+    type HandlerContent,
+    type JsonQueryTarget,
+    type MimeSymbol,
+    type TextRegion,
 } from "@plurnk/plurnk-mimetypes/runtime";
-import type { HandlerContent, MimeSymbol, QueryDialect, QueryMatch, TextRegion } from "@plurnk/plurnk-mimetypes/runtime";
 
 // The record guard, local since this package holds no contracts dependency.
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -48,30 +50,12 @@ export default class Ini extends BaseHandler {
     }
 
     // {§mimetype-query}: both structural views consume the same source map.
-    override async query(
-        content: HandlerContent,
-        dialect: QueryDialect,
-        pattern: string,
-        flags?: string,
-    ): Promise<QueryMatch[]> {
-        if (dialect === "jsonpath") {
-            const text = toText(content);
-            const byPointer = sourceSpans(text);
-            const { queryJsonpathObject } = await import("@plurnk/plurnk-mimetypes");
-            return queryJsonpathObject(this.deepJson(content), pattern, (pointer) => byPointer.get(pointer));
-        }
-        return super.query(content, dialect, pattern, flags);
-    }
-
-    override deepXml(content: HandlerContent): Promise<string> {
-        const text = toText(content);
-        const byPointer = sourceSpans(text);
-        return Promise.resolve(projectJsonToXml(
-            this.deepJson(content),
-            "root",
-            (pointer) => byPointer.get(pointer),
-            "value",
-        ));
+    protected override jsonQueryTarget(content: HandlerContent): JsonQueryTarget {
+        const byPointer = sourceSpans(toText(content));
+        return {
+            value: this.deepJson(content),
+            regions: (pointer) => byPointer.get(pointer),
+        };
     }
 }
 

@@ -1,13 +1,13 @@
 import test, { describe, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import Engine from "../../src/core/Engine.ts";
+import Engine from "../../src/loop/Engine.ts";
 import Log from "../../src/schemes/Log.ts";
-import SchemeRegistry from "../../src/core/SchemeRegistry.ts";
-import SearchIndex from "../../src/schemes/_search-index.ts";
-import PacketWire from "../../src/core/packet-wire.ts";
-import Fork from "../../src/core/fork.ts";
+import SchemeRegistry from "../../src/schemes/SchemeRegistry.ts";
+import SearchIndex from "../../src/content/_search-index.ts";
+import PacketWire from "../../src/packet/packet-wire.ts";
+import Fork from "../../src/session/fork.ts";
 import LogEntry from "../../src/server/logEntry.ts";
-import Turn from "../../src/core/Turn.ts";
+import Turn from "../../src/session/Turn.ts";
 import { testExecutors, quiesceExecs } from "./_execs.ts";
 import { openMigrated, insertWorkspace, insertSession, insertLoop, insertTurn, seedEnvelope, rootWorkspace, seedEntryWithChannel } from "./_db.ts";
 import { makeSchemeCtx, readLog, DEFAULT_MIMETYPES } from "./_scheme.ts";
@@ -22,9 +22,9 @@ import { parseLogRecords } from "../LogRecords.ts";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { applyPatch, parsePatch, reversePatch } from "diff";
-import { hermeticGitEnv } from "../../src/core/git-env.ts";
-import { contentWeight } from "../../src/core/content-weight.ts";
-import { type Db } from "../../src/core/Db.ts";
+import { hermeticGitEnv } from "../../src/config/git-env.ts";
+import { contentWeight } from "../../src/sql/content-weight.ts";
+import { type Db } from "../../src/sql/Db.ts";
 
 
 describe("log-mutation-patch", () => {

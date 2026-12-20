@@ -3,11 +3,11 @@
 // idempotent message addresses, and atomic subtree cancellation before entering SessionProcess.
 // Lock partial order: WorkspaceAdmission(workspaceId) < SessionProcess(sessionId).
 
-import ChannelWrite from "../core/ChannelWrite.ts";
-import type { Db } from "../core/Db.ts";
-import type LoopLifecycle from "../core/LoopLifecycle.ts";
-import MessageResources from "../core/MessageResources.ts";
-import Results, { OperationFailureError, type SchemeResult } from "../core/results.ts";
+import ChannelWrite from "../schemes/ChannelWrite.ts";
+import type { Db } from "../sql/Db.ts";
+import type LoopLifecycle from "../session/LoopLifecycle.ts";
+import MessageResources from "../schemes/MessageResources.ts";
+import Results, { OperationFailureError, type SchemeResult } from "../sql/results.ts";
 import type SessionProcess from "./SessionProcess.ts";
 import type { AdmittedDelivery, DrainInjectionArgs } from "./SessionProcess.ts";
 

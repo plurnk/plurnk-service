@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import SqlRiteCore from "@possumtech/sqlrite/core";
 import { Share } from "@plurnk/plurnk-digest";
-import { sqlFunctionPaths } from "../src/core/sql-functions.ts";
+import { sqlFunctionPaths } from "../src/sql/sql-functions.ts";
 import { usage } from "../../scripts/lib/usage.mjs";
 
 usage(import.meta, `

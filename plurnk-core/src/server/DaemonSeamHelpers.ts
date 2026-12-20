@@ -21,24 +21,24 @@ import type {
     WorkspacePaths,
 } from "@plurnk/plurnk-modules";
 import { MODULE_METADATA_MAX_KEYS, isValidModuleMetadataKey } from "@plurnk/plurnk-providers";
-import type { Db } from "../core/Db.ts";
-import type Engine from "../core/Engine.ts";
-import type { RegistryEntry } from "../core/ExecutorRegistry.ts";
-import FileCreationPolicy from "../core/file-creation-policy.ts";
-import type HostPaths from "../core/HostPaths.ts";
-import ProjectRootPolicy, { type ParsedProjectRootPolicy } from "../core/ProjectRootPolicy.ts";
-import Results, { OperationFailureError } from "../core/results.ts";
-import WorkspaceConfig from "../core/WorkspaceConfig.ts";
-import { workspacePaths } from "./AgentRoots.ts";
+import type { Db } from "../sql/Db.ts";
+import type Engine from "../loop/Engine.ts";
+import type { RegistryEntry } from "../schemes/ExecutorRegistry.ts";
+import FileCreationPolicy from "../config/file-creation-policy.ts";
+import type HostPaths from "../config/HostPaths.ts";
+import ProjectRootPolicy, { type ParsedProjectRootPolicy } from "../config/ProjectRootPolicy.ts";
+import Results, { OperationFailureError } from "../sql/results.ts";
+import WorkspaceConfig from "../config/WorkspaceConfig.ts";
+import { workspacePaths } from "../config/AgentRoots.ts";
 import ClientInput from "./client-input.ts";
 import type DrainSupervisor from "./DrainSupervisor.ts";
-import EnvFunctionality, { ENV_OWNER } from "./EnvFunctionality.ts";
+import EnvFunctionality, { ENV_OWNER } from "../schemes/EnvFunctionality.ts";
 import LogEntry from "./logEntry.ts";
 import type { HostSetupSeam } from "./ModuleHost.ts";
 import type NotificationHub from "./NotificationHub.ts";
 import NotificationsEndpoint from "./NotificationsEndpoint.ts";
 import type SessionModels from "./SessionModels.ts";
-import type StorageAccounting from "./StorageAccounting.ts";
+import type StorageAccounting from "../schemes/StorageAccounting.ts";
 import type WorkspacePlaces from "./WorkspacePlaces.ts";
 
 export const emitCommittedLogEntry = async (

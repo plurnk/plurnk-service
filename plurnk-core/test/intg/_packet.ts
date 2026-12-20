@@ -2,8 +2,8 @@
 
 import { join } from "node:path";
 import { readFile } from "node:fs/promises";
-import type { Db } from "../../src/core/Db.ts";
-import PacketWire from "../../src/core/packet-wire.ts";
+import type { Db } from "../../src/sql/Db.ts";
+import PacketWire from "../../src/packet/packet-wire.ts";
 import { parseLogRecords, type LogRecord } from "../LogRecords.ts";
 
 // {§message-completion}: evaluate delivered text independently of execution outcome.

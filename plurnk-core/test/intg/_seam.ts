@@ -8,7 +8,7 @@
 import type { ClientEnvelope, PlurnkStatement } from "@plurnk/plurnk-contracts";
 import Dsl from "./dsl.ts";
 import type Daemon from "../../src/server/Daemon.ts";
-import Results, { OperationFailureError } from "../../src/core/results.ts";
+import Results, { OperationFailureError } from "../../src/sql/results.ts";
 import { namedModelSession } from "./_sessions.ts";
 
 type Listener = (data: string) => void;

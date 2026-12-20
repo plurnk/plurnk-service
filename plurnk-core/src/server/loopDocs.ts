@@ -3,8 +3,8 @@
 // and `mcp:///` entries ({§session-initialization-entry}, {§tools-resource-materialization}) without
 // recording synthetic `_plurnk` turns or pinning superseded catalog revisions (#1695).
 import { createHash } from "node:crypto";
-import type Engine from "../core/Engine.ts";
-import type { Db } from "../core/Db.ts";
+import type Engine from "../loop/Engine.ts";
+import type { Db } from "../sql/Db.ts";
 
 export default class LoopDocs {
     // {§tools-resource-materialization} —

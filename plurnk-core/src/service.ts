@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 // oxlint-disable-next-line import/no-unassigned-import -- {§startup-admission}: it must evaluate before every later import
-import "./core/runtime-guard.ts";
+import "./config/runtime-guard.ts";
 import { parseArgs } from "node:util";
 import { existsSync, mkdirSync } from "node:fs";
 import { request as httpRequest } from "node:http";
@@ -11,26 +11,26 @@ import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import SqlRite from "@possumtech/sqlrite";
 import { errnoCode } from "@plurnk/plurnk-contracts";
-import type { Db } from "./core/Db.ts";
-import { sqlFunctionPaths } from "./core/sql-functions.ts";
-import { sqliteSynchronous, sqliteWorker } from "./core/sqlite-synchronous.ts";
+import type { Db } from "./sql/Db.ts";
+import { sqlFunctionPaths } from "./sql/sql-functions.ts";
+import { sqliteSynchronous, sqliteWorker } from "./sql/sqlite-synchronous.ts";
 import type Daemon from "./server/Daemon.ts";
 import DaemonLock, { type DaemonStatus } from "./server/DaemonLock.ts";
-import ServiceHelp from "./core/ServiceHelp.ts";
-import EnvDefaults from "./core/env-defaults.ts";
-import EnvCatalog from "./core/env-catalog.ts";
-import HostPaths from "./core/HostPaths.ts";
-import OperatorConfig from "./core/OperatorConfig.ts";
-import OperatorEnvCascade, { type CascadeReloadResult, type CliFlagOverride, type ServiceConfigOverride } from "./core/OperatorEnvCascade.ts";
+import ServiceHelp from "./server/ServiceHelp.ts";
+import EnvDefaults from "./config/env-defaults.ts";
+import EnvCatalog from "./config/env-catalog.ts";
+import HostPaths from "./config/HostPaths.ts";
+import OperatorConfig from "./config/OperatorConfig.ts";
+import OperatorEnvCascade, { type CascadeReloadResult, type CliFlagOverride, type ServiceConfigOverride } from "./config/OperatorEnvCascade.ts";
 import Meta, { ConfigurationError } from "@plurnk/plurnk-meta";
 import { candidatesOfSpec, formatModelReadinessCauses, parseAliasesFromEnv, resolveActiveRoute, resolveChildRoute, routeReadiness } from "@plurnk/plurnk-providers";
 import type { ProviderSpec } from "@plurnk/plurnk-providers";
 import ConfigurationDiagnostics from "./server/ConfigurationDiagnostics.ts";
-import { workspacePaths } from "./server/AgentRoots.ts";
+import { workspacePaths } from "./config/AgentRoots.ts";
 import { formatBuildInfo, getBuildInfo } from "./build-info.ts";
-import ServiceTeardown from "./core/ServiceTeardown.ts";
+import ServiceTeardown from "./server/ServiceTeardown.ts";
 import { loadCatalogCache } from "@plurnk/plurnk-models";
-import ServiceUpdater from "./core/ServiceUpdater.ts";
+import ServiceUpdater from "./server/ServiceUpdater.ts";
 import {
     loadPersistedServiceEntriesSync,
     resolveEffectiveEntries,

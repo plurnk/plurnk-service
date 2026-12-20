@@ -3,7 +3,7 @@
 import { spawn } from "node:child_process";
 import { mkdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import HostPaths from "../../src/core/HostPaths.ts";
+import HostPaths from "../../src/config/HostPaths.ts";
 import { gateResourceEnvironment } from "../../../scripts/lib/gate-environment.mjs";
 import { realModelNodeFlags } from "../../../scripts/lib/environment.mjs";
 import { tierRunPath } from "../../../scripts/lib/test-artifacts.ts";

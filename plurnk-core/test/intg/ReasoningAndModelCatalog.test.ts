@@ -1,9 +1,9 @@
 import test, { describe } from "node:test";
 import assert from "node:assert/strict";
 import Daemon from "../../src/server/Daemon.ts";
-import RuntimeSession from "../../src/core/RuntimeSession.ts";
-import Engine from "../../src/core/Engine.ts";
-import SchemeRegistry from "../../src/core/SchemeRegistry.ts";
+import RuntimeSession from "../../src/session/RuntimeSession.ts";
+import Engine from "../../src/loop/Engine.ts";
+import SchemeRegistry from "../../src/schemes/SchemeRegistry.ts";
 import EvidenceReader from "@plurnk/plurnk-service/evidence";
 import { Mock, type MockResponse, ModelProvider } from "@plurnk/plurnk-providers";
 import { Validator } from "@plurnk/plurnk-contracts";

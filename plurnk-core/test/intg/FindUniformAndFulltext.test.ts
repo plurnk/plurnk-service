@@ -1,9 +1,9 @@
 import test, { describe } from "node:test";
 import assert from "node:assert/strict";
 import Workspace from "../../src/schemes/Workspace.ts";
-import Engine from "../../src/core/Engine.ts";
-import SchemeRegistry from "../../src/core/SchemeRegistry.ts";
-import SearchIndex from "../../src/schemes/_search-index.ts";
+import Engine from "../../src/loop/Engine.ts";
+import SchemeRegistry from "../../src/schemes/SchemeRegistry.ts";
+import SearchIndex from "../../src/content/_search-index.ts";
 import EntryFind from "../../src/schemes/_entry-find.ts";
 import Session from "../../src/schemes/Session.ts";
 import EntryManifest from "../../src/schemes/_entry-manifest.ts";
@@ -11,7 +11,7 @@ import { type FindStatement, type MatcherBody, type UrlPath, type ReadStatement,
 import { type ResolvedEditStatement } from "@plurnk/plurnk-schemes";
 import { openMigrated, insertWorkspace, insertSession, seedEntryWithChannel, insertLoop, insertTurn } from "./_db.ts";
 import { makeSchemeCtx, readThroughScheme } from "./_scheme.ts";
-import { type Db } from "../../src/core/Db.ts";
+import { type Db } from "../../src/sql/Db.ts";
 import { fixtureExecutors } from "./_mock.ts";
 import { PlurnkParser, parsePath } from "@plurnk/plurnk-parser";
 import { Mimetypes } from "@plurnk/plurnk-mimetypes";

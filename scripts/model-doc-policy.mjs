@@ -25,9 +25,9 @@ export const RUNTIME_INJECTED_PLURNK_VARS = new Set([
 ]);
 
 const TOOL_PROJECTION_SOURCES = [
-    "plurnk-core/src/schemes/CoreOperationTools.ts",
-    "plurnk-core/src/schemes/QuestionTool.ts",
-    "plurnk-core/src/schemes/StorageTool.ts",
+    "plurnk-core/src/teaching/CoreOperationTools.ts",
+    "plurnk-core/src/teaching/QuestionTool.ts",
+    "plurnk-core/src/teaching/StorageTool.ts",
 ];
 
 const SPEC_TAG_PATTERN = /\{?§[a-z][a-z0-9-]*\}?/gu;
@@ -213,7 +213,7 @@ export const collectRepositoryModelDocInputs = async (root = ROOT) => {
 
     // 1. Teaching corpus (`plurnk-meta/src/index.ts`) consumed via `PlurnkSkill.ts`.
     const metaIndex = await readFile(join(root, "plurnk-meta/src/index.ts"), "utf8");
-    const plurnkSkill = await readFile(join(root, "plurnk-core/src/server/PlurnkSkill.ts"), "utf8");
+    const plurnkSkill = await readFile(join(root, "plurnk-core/src/teaching/PlurnkSkill.ts"), "utf8");
     const corePaths = await readFile(join(root, "plurnk-core/src/Paths.ts"), "utf8");
 
     const metaCorpusEntries = new Map();
