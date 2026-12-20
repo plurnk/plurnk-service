@@ -649,6 +649,51 @@ describe("Reflective Emission Normalization (RENO) matrix ({§reno})", () => {
                 expectedOps: 'plurnk.find({"path":"src/ledger.ts","range":"10","pattern":"/TOK/"}) // find tokens',
             },
             {
+                label: "non-HTTP find with arbitrary dummy non-string headers ({ x: 1 }) strips residual headers while wss:// preserves headers",
+                call: {
+                    name: "mcp",
+                    arguments: {
+                        server: "plurnk",
+                        tool: "find",
+                        aside: "locate reconciliation code in ledger",
+                        arguments: {
+                            path: "ledger.md",
+                            pattern: "~reconciliation",
+                            headers: { x: 1 },
+                        },
+                    },
+                },
+                expectedCall: {
+                    server: "plurnk",
+                    tool: "find",
+                    aside: "locate reconciliation code in ledger",
+                    arguments: { path: "ledger.md", pattern: "~reconciliation" },
+                },
+                expectedOps: 'plurnk.find({"path":"ledger.md","pattern":"~reconciliation"}) // locate reconciliation code in ledger',
+            },
+            {
+                label: "ws/wss targets preserve explicit headers alongside http/https",
+                call: {
+                    name: "mcp",
+                    arguments: {
+                        server: "plurnk",
+                        tool: "read",
+                        aside: "subscribe stream",
+                        arguments: {
+                            path: "wss://events.example.com/feed",
+                            headers: { Authorization: "Bearer tok" },
+                        },
+                    },
+                },
+                expectedCall: {
+                    server: "plurnk",
+                    tool: "read",
+                    aside: "subscribe stream",
+                    arguments: { path: "wss://events.example.com/feed", headers: { Authorization: "Bearer tok" } },
+                },
+                expectedOps: 'plurnk.read({"path":"wss://events.example.com/feed","headers":{"Authorization":"Bearer tok"}}) // subscribe stream',
+            },
+            {
                 label: "standalone sh ignores benign timeoutMs / timeout_ms options cleanly",
                 call: {
                     name: "mcp",
