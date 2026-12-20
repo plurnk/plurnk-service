@@ -438,14 +438,14 @@ test("{§provider-effort} Meta Muse adaptive reasoning is requested even when th
                 id: "chatcmpl-meta",
                 object: "chat.completion.chunk",
                 created: 1,
-                model: "muse-spark-1.2-contributor",
+                model: "muse-spark-1.2",
                 choices: [{ index: 0, delta: { content: "done" }, finish_reason: "stop" }],
             })}`,
             `data: ${JSON.stringify({
                 id: "chatcmpl-meta",
                 object: "chat.completion.chunk",
                 created: 2,
-                model: "muse-spark-1.2-contributor",
+                model: "muse-spark-1.2",
                 choices: [],
                 usage: {
                     prompt_tokens: 2,
@@ -462,7 +462,7 @@ test("{§provider-effort} Meta Muse adaptive reasoning is requested even when th
         ...env,
         META_MODEL_API_KEY: "test-key",
         PLURNK_PROVIDERS_EFFORT: "adaptive",
-    }, "muse-spark-1.2-contributor");
+    }, "muse-spark-1.2");
     const result = await provider?.generate({
         sessionId: "session",
         messages: [{ role: "user", content: "hello" }],
