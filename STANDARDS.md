@@ -6,8 +6,8 @@ Generated deterministically from `deps-waivers.json` (`npm run standards:write`;
 
 | Package | Workspaces | Pin | Verified | Budget |
 | --- | --- | --- | --- | --- |
-| `@agentclientprotocol/sdk` | `plurnk-acp` | `2.15.0` (caret) | 2026-12-12 | 14d |
-| `@earendil-works/pi-ai` | `plurnk-providers` | `1.10.0` (exact) | 2026-12-12 | 14d |
+| `@agentclientprotocol/sdk` | `plurnk-acp` | `2.15.0` (caret) | 2026-12-20 | 14d |
+| `@earendil-works/pi-ai` | `plurnk-providers` | `1.10.0` (exact) | 2026-12-20 | 14d |
 | `@modelcontextprotocol/client` | `plurnk-mcp` | `2.6.0` (exact) | 2026-12-17 | 14d |
 | `@modelcontextprotocol/core` | `plurnk-mcp` | `2.6.0` (exact) | 2026-12-17 | 14d |
 | `@modelcontextprotocol/server` | `plurnk-core`, `plurnk-mcp` | `2.6.0` (exact) | 2026-12-17 | 14d |
@@ -19,11 +19,11 @@ Generated deterministically from `deps-waivers.json` (`npm run standards:write`;
 | --- | --- | --- | --- | --- | --- |
 | MCP | [Model Context Protocol (core schema)](https://github.com/modelcontextprotocol/modelcontextprotocol) | `8c5d07c807` | `adopted` | {§mcp-authority}, {§mcp-http-server} · `plurnk-mcp/src/McpServerModule.test.ts` | 2026-12-17 |
 | MCP | [MCP Tasks Extension (SEP-2663)](https://github.com/modelcontextprotocol/ext-tasks) | `09781e83a0` | `adopted` | {§mcp-tasks}, {§mcp-http-server} · `plurnk-mcp/src/McpServerModule.test.ts` | 2026-12-17 |
-| MCP | [MCP Skills Extension (SEP-2640)](https://github.com/modelcontextprotocol/ext-skills) | `c040fe23ec` | `adopted` | {§mcp-skills}, {§skills-sources} · `plurnk-mcp/src/McpResources.test.ts` | 2026-12-17 |
+| MCP | [MCP Skills Extension (SEP-2640)](https://github.com/modelcontextprotocol/ext-skills) | `1556add740` | `adopted` | {§mcp-skills}, {§skills-sources} · `plurnk-mcp/src/McpResources.test.ts` | 2026-12-20 |
 | MCP | [MCP Auth Extensions (Client Credentials & EMA)](https://github.com/modelcontextprotocol/ext-auth) | `7b5b697afa` | `adopted` | {§oauth-client-credentials}, {§mcp-ema}, {§auth-oauth} · `plurnk-mcp/src/ema.test.ts` · [#664](https://github.com/plurnk/plurnk-service/issues/664) | 2026-12-17 |
 | MCP | [MCP Events Extension (SEP-3415)](https://github.com/modelcontextprotocol/ext-events) | `537c03d081` | `adopted` | {§mcp-events}, {§mcp-http-server} · `plurnk-mcp/src/Events.test.ts` · [#663](https://github.com/plurnk/plurnk-service/issues/663) | 2026-12-17 |
 | MCP | [MCP Server Cards (SEP-2127)](https://github.com/modelcontextprotocol/ext-server-card) | `28db12c9b4` | `implementing` | [#665](https://github.com/plurnk/plurnk-service/issues/665) | 2026-12-17 |
-| MCP | [MCP Apps Extension (SEP-1865)](https://github.com/modelcontextprotocol/ext-apps) | `7ddbd2d16f` | `excluded` | Plurnk is a headless/terminal/ACP agentic VM without an embedded MCP iframe chatbot UI host; plurnk-web renders native ACP surfaces instead. (Re-evaluate: MCP Apps defines a headless/non-DOM projection or plurnk-web adds sandboxed tool-UI rendering) | 2026-12-17 |
+| MCP | [MCP Apps Extension (SEP-1865)](https://github.com/modelcontextprotocol/ext-apps) | `28501ce9f6` | `excluded` | Plurnk is a headless/terminal/ACP agentic VM without an embedded MCP iframe chatbot UI host; plurnk-web renders native ACP surfaces instead. (Re-evaluate: MCP Apps defines a headless/non-DOM projection or plurnk-web adds sandboxed tool-UI rendering) | 2026-12-20 |
 | ACP | [Agent Client Protocol v2](https://github.com/agentclientprotocol/agent-client-protocol) | `schema-v2.0.0-beta.8` | `adopted` | {§acp-daemon-client}, {§acp-plurnk-metadata} · `plurnk-acp/src/Module.test.ts` · [#667](https://github.com/plurnk/plurnk-service/issues/667) | 2026-12-17 |
 | ACP | [Agent Client Protocol TCK](https://github.com/agentclientprotocol/acp-tck) | `9ac481c8f4` | `adopted` | {§acp-daemon-client}, {§acp-first-party-client-conformance} · `plurnk-acp/src/Module.test.ts` · [#667](https://github.com/plurnk/plurnk-service/issues/667) | 2026-12-17 |
 | Skills | [Agent Skills Specification](https://github.com/agentskills/agentskills) | `83021e2be4` | `adopted` | {§agent-skills-directory}, {§skills-module} · `plurnk-agent-skills/src/SkillDirectory.test.ts` | 2026-12-17 |

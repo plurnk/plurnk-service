@@ -87,6 +87,6 @@
         "@plurnk/plurnk-contracts": "^13.0.0",
         "@plurnk/plurnk-parser": "^13.0.0",
         "diff": "^9.0.0",
-        "ws": "^8.23.3"
+        "ws": "^8.23.4"
     }
 }
