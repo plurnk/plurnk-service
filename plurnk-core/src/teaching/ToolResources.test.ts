@@ -582,7 +582,7 @@ test("{§functionality-model-projection} {§tools-resource-materialization} rend
     );
     assert.match(
         indexDoc.content,
-        /^`edit` `\{"path": ""\}` — Create a file or entry, or edit existing text by pattern or 1-based range \("@a1b2c" from read's N<@hash> gutter or "@a1b2c,@d3e4f" to replace; "1,-1" for whole entry; "0" to prepend line\(s\); "-1" to append line\(s\); "@a1b2c,1,@a1b2c,1" to insert before @a1b2c\)\./m,
+        /^`edit` `\{"path": ""\}` — Create a file or entry, or replace all pattern matches or a 1-based\/@hash range \("@a1b2c" from read's N<@hash> gutter or "42" replaces a line; "@a1b2c,@d3e4f" or "42,50" replaces a span, "1,-1" whole entry; "0" prepends; "-1" appends; "@a1b2c,1,@a1b2c,1" inserts before @a1b2c; "@a1b2c,5,@a1b2c,8" columns \[5,8\)\)\./m,
     );
     assert.match(
         indexDoc.content,
@@ -602,8 +602,8 @@ test("{§functionality-model-projection} {§tools-resource-materialization} rend
     );
     assert.doesNotMatch(
         indexDoc.content,
-        /@a1b2c,5,@a1b2c,8|\[SC,EC\)|@a1b2c,1,@a1b2c,3/,
-        "4-coordinate column spans stay in edit.json rather than the 1-line server summary",
+        /mcp:\/\/\/plurnk\/\w+\.json/,
+        "mcp:///plurnk.md stays self-sufficient without schema pull-bait",
     );
     assert.doesNotMatch(indexDoc.content, /Schema: mcp:\/\/\/plurnk\//);
     assert.doesNotMatch(indexDoc.content, /plurnk\.\w+\(/, "mcp:///plurnk.md contains zero call-syntax examples");
