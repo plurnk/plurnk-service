@@ -50,6 +50,23 @@ export const packageLicenseViolations = (dir, manifest, rootLicense, workspaceLi
     return [];
 };
 
+export const workspaceOrderViolations = (entries) => {
+    const indexByName = new Map(entries.map(({ dir, manifest }, index) => [manifest.name, { dir, index }]));
+    const violations = [];
+    for (let index = 0; index < entries.length; index += 1) {
+        const { dir, manifest } = entries[index];
+        for (const section of ["dependencies", "peerDependencies", "optionalDependencies", "devDependencies"]) {
+            for (const dep of Object.keys(manifest[section] ?? {})) {
+                const target = indexByName.get(dep);
+                if (target !== undefined && target.index > index) {
+                    violations.push(`${dir}: precedes workspace dependency ${dep} (${target.dir}) in package.json#workspaces`);
+                }
+            }
+        }
+    }
+    return violations;
+};
+
 export const inspectPackageBuilds = async (root) => {
     const rootManifest = JSON.parse(await readFile(path.join(root, "package.json"), "utf8"));
     if (!Array.isArray(rootManifest.workspaces)) {
@@ -58,9 +75,11 @@ export const inspectPackageBuilds = async (root) => {
     const rootLicense = await readFile(path.join(root, "LICENSE"), "utf8");
 
     const violations = [];
+    const entries = [];
     let distPackages = 0;
     for (const dir of rootManifest.workspaces) {
         const manifest = JSON.parse(await readFile(path.join(root, dir, "package.json"), "utf8"));
+        entries.push({ dir, manifest });
         let buildTsconfig = null;
         let workspaceLicense = null;
         try {
@@ -81,6 +100,7 @@ export const inspectPackageBuilds = async (root) => {
             ...packageBuildViolations(dir, manifest, buildTsconfig),
         );
     }
+    violations.push(...workspaceOrderViolations(entries));
     return { distPackages, violations };
 };
 

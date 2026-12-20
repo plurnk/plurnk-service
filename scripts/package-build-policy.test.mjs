@@ -9,7 +9,13 @@ import { promisify } from "node:util";
 import { packRecords, viewManifest } from "./lib/npm-json.mjs";
 import { packageArtifactViolations } from "./lib/package-artifacts.mjs";
 import { DEV_CONDITION, projectManifest, sourceMapViolations } from "./lib/package-projection.mjs";
-import { inspectPackageBuilds, packageBuildViolations, packageLicenseViolations, shipsDist } from "./package-build-policy.mjs";
+import {
+    inspectPackageBuilds,
+    packageBuildViolations,
+    packageLicenseViolations,
+    shipsDist,
+    workspaceOrderViolations,
+} from "./package-build-policy.mjs";
 import { checkPackageTypes } from "./package-types.mjs";
 
 const run = promisify(execFile);
@@ -69,6 +75,19 @@ test("{§packed-projection} every publishable workspace ships a LICENSE identica
     const repoRoot = fileURLToPath(new URL("../", import.meta.url));
     const { violations } = await inspectPackageBuilds(repoRoot);
     assert.deepEqual(violations, []);
+});
+
+test("{§packed-projection} root workspaces list precedes every workspace with its declared workspace dependencies", () => {
+    assert.deepEqual(workspaceOrderViolations([
+        { dir: "plurnk-contracts", manifest: { name: "@plurnk/plurnk-contracts" } },
+        { dir: "plurnk-meta", manifest: { name: "@plurnk/plurnk-meta", dependencies: { "@plurnk/plurnk-contracts": "^14.0.0" } } },
+    ]), []);
+    assert.deepEqual(workspaceOrderViolations([
+        { dir: "plurnk-meta", manifest: { name: "@plurnk/plurnk-meta", dependencies: { "@plurnk/plurnk-contracts": "^14.0.0" } } },
+        { dir: "plurnk-contracts", manifest: { name: "@plurnk/plurnk-contracts" } },
+    ]), [
+        "plurnk-meta: precedes workspace dependency @plurnk/plurnk-contracts (plurnk-contracts) in package.json#workspaces",
+    ]);
 });
 
 const packedFiles = ["package.json", "dist/index.js", "dist/index.d.ts", "dist/Subpath.js", "dist/Subpath.d.ts", "README.md"];
