@@ -1,5 +1,11 @@
 # @plurnk/plurnk-mimetypes-text-diff
 
+## 14.0.0
+
+### Patch Changes
+
+- @plurnk/plurnk-mimetypes@14.0.0
+
 ## 13.0.0
 
 ### Patch Changes

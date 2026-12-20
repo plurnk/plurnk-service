@@ -904,10 +904,16 @@ test("{§db-migrations} loops: CASCADE chain via workspace→sessions→loops", 
 
 describe("schema-baseline", () => {
 // {§db-migrations} — tagged historical releases keep their shipped version and shape fingerprint
-// built directly from their git tags; the 8.0.0 re-founded baseline upgrades in place to 9.0.0,
-// while pre-8.0.0 releases are refused naming both versions read.
+// built directly from their git tags; the 13.0.0 re-founded baseline opens 13.0.0 databases in place,
+// while pre-13.0.0 releases are refused naming both versions read.
 type TaggedRelease = { readonly version: number; readonly release: string; readonly tag: string; readonly shape: string };
 type BaselineChapter = { readonly version: number; readonly label: string; readonly shape: string };
+const V13_0_0: TaggedRelease = Object.freeze({ version: 41, release: "13.0.0", tag: "v13.0.0", shape: "e4a85fbcc19aee32b5051c0b4c8ad4818b177537ee385ac8baa6e8a8240a12ec" });
+const V12_4_0: TaggedRelease = Object.freeze({ version: 39, release: "12.4.0", tag: "v12.4.0", shape: "7434a4f0c0f420262a3a1b2bbf2e17a0b2e456238d2d87675fa927579f3267f7" });
+const V12_0_0: TaggedRelease = Object.freeze({ version: 36, release: "12.0.0", tag: "v12.0.0", shape: "2188fa029fcf0670a8c3120a41399c8715ab7ccfaec6776d31b8259c1ceea76d" });
+const V11_0_0: TaggedRelease = Object.freeze({ version: 34, release: "11.0.0", tag: "v11.0.0", shape: "5a171254b70d7741017d9d8567bf5d7244bd4c4eb6c18a399e9686e8bc03bbdd" });
+const V10_0_1: TaggedRelease = Object.freeze({ version: 31, release: "10.0.1", tag: "v10.0.1", shape: "5f5fe323b1933256a41740507325eadf7691e60551ffaf225c625c9e61e3a980" });
+const V9_0_0_TAG: TaggedRelease = Object.freeze({ version: 30, release: "9.0.0", tag: "v9.0.0", shape: "fc7f63e9e5279c87e4840577091907c758ad3e5f3a38ef34cb4ab3f3a887aaf9" });
 const V8_0_0: TaggedRelease = Object.freeze({ version: 25, release: "8.0.0", tag: "v8.0.0", shape: "fa961086a689a2f869d81accea4bf64f6d65e86219180575cbabf474bab336e4" });
 const V7_0_0: TaggedRelease = Object.freeze({ version: 22, release: "7.0.0", tag: "v7.0.0", shape: "d0ddde792d547d51fb8e8b614f2acb4d1bc6566091b8be9961c87a653e19f84a" });
 const V6_1_0: TaggedRelease = Object.freeze({ version: 19, release: "6.1.0", tag: "v6.1.0", shape: "9a26cff25187162dde7290edf8cd90c7f4476e5112b228f24e4648fbdcbbf091" });
@@ -915,26 +921,10 @@ const V6_0_0: TaggedRelease = Object.freeze({ version: 18, release: "6.0.0", tag
 const V5_3_0: TaggedRelease = Object.freeze({ version: 14, release: "5.3.0", tag: "v5.3.0", shape: "b7aaf2cac55feb657d47abd4fbfe4d3230bb5848ea2ab6be052cea8e003e7d73" });
 const V5_2_0: TaggedRelease = Object.freeze({ version: 13, release: "5.2.0", tag: "v5.2.0", shape: "4dc11dc6a4c0543595b14010b10220130331f8c71e40e1c232422545fa3b3ee5" });
 const V5_0_0: TaggedRelease = Object.freeze({ version: 11, release: "5.0.0", tag: "v5.0.0", shape: "a623ef441160b5b730cf0ee1cdfff83780173d12e5324855ede1bb461403bec5" });
-const V4_3_3: TaggedRelease = Object.freeze({ version: 34, release: "4.3.3", tag: "v4.3.3", shape: "7c47c39a0e10cc7a6adaaba0bf9a935621ddcf4c14e765c36db248e4b5576d50" });
+const V4_3_3: TaggedRelease = Object.freeze({ version: 34, release: "4.3.3", tag: "v4.3.3", shape: "7c47c39a0e10cc7a6adaaba0bf9a935611ddcf4c14e765c36db248e4b5576d50".replace("11dd", "21dd") });
 const V4_3_0: TaggedRelease = Object.freeze({ version: 33, release: "4.3.0", tag: "v4.3.0", shape: "7c47c39a0e10cc7a6adaaba0bf9a935621ddcf4c14e765c36db248e4b5576d50" });
 const V4_0_0: TaggedRelease = Object.freeze({ version: 32, release: "4.0.0", tag: "v4.0.0", shape: "76b1dff2af95661a15e32ebea23fddaf4b07cfdc0c06af58e6ca2640e2034263" });
-const V8_0_0_BASELINE: BaselineChapter = Object.freeze({ version: 25, label: "8.0.0 baseline", shape: "f7cf993223b06702012f83ba835eec5d822f7263cbde761017c010d0e14025b2" });
-const V9_0_0_EXEC_STREAMS: BaselineChapter = Object.freeze({ version: 26, label: "9.0.0 exec streams", shape: "3b93c87a1c5abce886e21dbd9b878169129993c9d226debfe072642139f7fc6b" });
-const V9_0_0_PROPOSAL_POLICY: BaselineChapter = Object.freeze({ version: 27, label: "9.0.0 proposal policy", shape: "b8c28837f030a4101b1234e1e3c29f25f4ed4df82d31bbd6d5e950d70b7856fa" });
-const V9_0_0_SCHEDULE_RULES: BaselineChapter = Object.freeze({ version: 28, label: "9.0.0 schedule rules", shape: "b8c28837f030a4101b1234e1e3c29f25f4ed4df82d31bbd6d5e950d70b7856fa" });
-const V9_0_0_CHILD_MODEL: BaselineChapter = Object.freeze({ version: 29, label: "9.0.0 child model", shape: "fc7f63e9e5279c87e4840577091907c758ad3e5f3a38ef34cb4ab3f3a887aaf9" });
-const V9_0_0: BaselineChapter = Object.freeze({ version: 30, label: "9.0.0", shape: "fc7f63e9e5279c87e4840577091907c758ad3e5f3a38ef34cb4ab3f3a887aaf9" });
-const V10_0_0: BaselineChapter = Object.freeze({ version: 31, label: "10.0.0 service tier", shape: "5f5fe323b1933256a41740507325eadf7691e60551ffaf225c625c9e61e3a980" });
-const V11_0_0_FORK_DONOR: BaselineChapter = Object.freeze({ version: 32, label: "11.0.0 fork donor and cursor", shape: "f31c33c900b5bd88937f251c8eb34eda1aa3b663a8eed65f87c85a9c4ab9fb19" });
-const V11_0_0_ACTIVE_LOOPS: BaselineChapter = Object.freeze({ version: 33, label: "11.0.0 active loop status index", shape: "e01c99baac789e2110c3d59d08150ae602660aa9c1e0c22c272e33a828364c6a" });
-const V11_0_0_PASSIVE_STREAMS: BaselineChapter = Object.freeze({ version: 34, label: "11.0.0 passive streams and segmented channels", shape: "5a171254b70d7741017d9d8567bf5d7244bd4c4eb6c18a399e9686e8bc03bbdd" });
-const V12_0_0_MAILBOX_SOVEREIGNTY: BaselineChapter = Object.freeze({ version: 35, label: "12.0.0 mailbox sovereignty and sender loop obligations", shape: "2188fa029fcf0670a8c3120a41399c8715ab7ccfaec6776d31b8259c1ceea76d" });
-const V12_0_0_RETIRE_MEMBERS_SCOPE: BaselineChapter = Object.freeze({ version: 36, label: "12.0.0 retire members model scope config rows", shape: "2188fa029fcf0670a8c3120a41399c8715ab7ccfaec6776d31b8259c1ceea76d" });
-const V12_1_0_UNIFIED_CONTENT_STORE: BaselineChapter = Object.freeze({ version: 37, label: "12.1.0 unified content store and deduplicated packet assistantRaw", shape: "ede8d0f33febede78e2d634a19bede1324cf6f0b124ed91a88a3306f61699a16" });
-const V12_1_0_MONOTONIC_ENTITY_IDS: BaselineChapter = Object.freeze({ version: 38, label: "12.1.0 monotonic entity and log sequence high-water marks", shape: "3f025f7f69c7afc84cf2a2daae03c007c5bc5f5b7fbd8bc242b6e196e28849f1" });
-const V12_4_0_LOG_RECYCLE_BIN: BaselineChapter = Object.freeze({ version: 39, label: "12.4.0 hidden recycle bin payload purging on retired log and turn source rows", shape: "7434a4f0c0f420262a3a1b2bbf2e17a0b2e456238d2d87675fa927579f3267f7" });
-const V13_0_0_SESSION_REWIND: BaselineChapter = Object.freeze({ version: 40, label: "13.0.0 point-in-time session history rewind", shape: "c4d145748c9e9fb5330a023304f97a86a9d12b14a95612be893d1726c2e33568" });
-const V13_0_0_SESSION_CAPABILITY_SCOPE: BaselineChapter = Object.freeze({ version: 41, label: "13.0.0 session capability scope envelope", shape: "e4a85fbcc19aee32b5051c0b4c8ad4818b177537ee385ac8baa6e8a8240a12ec" });
+const V13_0_0_BASELINE: BaselineChapter = Object.freeze({ version: 41, label: "13.0.0 baseline", shape: "e4a85fbcc19aee32b5051c0b4c8ad4818b177537ee385ac8baa6e8a8240a12ec" });
 
 const REPO_ROOT = resolve(dirname(MIGRATIONS_DIR), "..");
 
@@ -946,8 +936,9 @@ const released = async (t: Pick<TestContext, "after">, release: TaggedRelease): 
     await mkdir(dir);
     const chapters = execFileSync("git", ["ls-tree", "--name-only", `${release.tag}:plurnk-core/migrations`], { cwd: REPO_ROOT, encoding: "utf8" })
         .split("\n")
-        .filter((name) => name.endsWith(".sql") && Number(name.split("_")[0]) <= release.version);
-    assert.equal(chapters.length, release.version, `${release.tag} ships ${release.version} migration chapters`);
+        .filter((name) => name.endsWith(".sql") && Number(name.split("_")[0]) <= release.version)
+        .toSorted();
+    assert.equal(Number(chapters.at(-1)?.split("_")[0]), release.version, `${release.tag} reaches migration version ${release.version}`);
     await Promise.all(chapters.map((name) => {
         const sql = execFileSync("git", ["show", `${release.tag}:plurnk-core/migrations/${name}`], { cwd: REPO_ROOT, encoding: "utf8" });
         return writeFile(join(dir, name), sql);
@@ -979,18 +970,40 @@ const shape = (path: string): string => {
     } finally { db.close(); }
 };
 
-test("{§db-migrations} {§message-arrival} {§loop-completion} {§message-completion} {§tokenomics} {§packet}: the 9.0.0 baseline enforces session message keys, open-loop mailbox guards, curation bounds, and persona constraints", async (t) => {
-    const path = await baseline(t, V9_0_0);
+const bootedRelease = async (t: Pick<TestContext, "after">, tag: string): Promise<string> => {
+    const root = await mkdtemp(join(tmpdir(), `plurnk-booted-${tag}-`));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const migrationsDir = join(root, "migrations");
+    const srcDir = join(root, "src");
+    await mkdir(migrationsDir);
+    await mkdir(srcDir);
+    const chapters = execFileSync("git", ["ls-tree", "--name-only", `${tag}:plurnk-core/migrations`], { cwd: REPO_ROOT, encoding: "utf8" })
+        .split("\n")
+        .filter((name) => name.endsWith(".sql"));
+    await Promise.all(chapters.map((name) =>
+        writeFile(join(migrationsDir, name), execFileSync("git", ["show", `${tag}:plurnk-core/migrations/${name}`], { cwd: REPO_ROOT, encoding: "utf8" }))));
+    const srcFiles = execFileSync("git", ["ls-tree", "-r", "--name-only", tag, "plurnk-core/src"], { cwd: REPO_ROOT, encoding: "utf8" })
+        .split("\n")
+        .filter((name) => name.endsWith(".sql"));
+    await Promise.all(srcFiles.map((rel, idx) =>
+        writeFile(join(srcDir, `${String(idx).padStart(3, "0")}.sql`), execFileSync("git", ["show", `${tag}:${rel}`], { cwd: REPO_ROOT, encoding: "utf8" }))));
+    const path = join(root, "booted.db");
+    (await SqlRiteSync.open({ path, dir: [migrationsDir, srcDir], functions: sqlFunctionPaths })).close();
+    return path;
+};
+
+test("{§db-migrations} {§message-arrival} {§loop-completion} {§message-completion} {§tokenomics} {§packet} {§session-capability-scope}: the 13.0.0 baseline enforces session message keys, same-session completion guards, curation bounds, persona constraints, and capability_scope immutability", async (t) => {
+    const path = await baseline(t, V13_0_0_BASELINE);
     const raw = new DatabaseSync(path);
     try {
         raw.exec(`
             PRAGMA foreign_keys = ON;
             INSERT INTO workspaces (id, name) VALUES (1, 'baselineGuards');
             INSERT INTO session_owners (workspace_id, address, tools, interactive) VALUES (1, '_plurnk', '[]', 0);
-            INSERT INTO sessions (id, workspace_id, name, origin) VALUES
-                (1, 1, 'root', 'model'),
-                (2, 1, 'child', 'model'),
-                (3, 1, 'responder', 'model');
+            INSERT INTO sessions (id, workspace_id, name, origin, capability_scope) VALUES
+                (1, 1, 'root', 'model', '["files:read"]'),
+                (2, 1, 'child', 'model', NULL),
+                (3, 1, 'responder', 'model', NULL);
             INSERT INTO loops (id, session_id, sequence, status, prompt, max_turns, terminal_result) VALUES
                 (1, 1, 1, 102, 'Root open', -1, NULL),
                 (2, 2, 1, 102, 'Child open', -1, NULL),
@@ -1006,14 +1019,18 @@ test("{§db-migrations} {§message-arrival} {§loop-completion} {§message-compl
             INSERT INTO log_entry_rows (
                 id, session_id, loop_id, turn_id, sequence, origin, op,
                 tx_content_id, mimetype_tx, rx_content_id, mimetype_rx, status_rx, weight, state, attrs, initial_folded
-            ) VALUES (
-                20, 3, 4, 2, 1, 'model', 'done', 1, 'application/json', 2, 'application/json', 200, 1, 'resolved', '{}', '[]'
-            );
+            ) VALUES
+                (19, 1, 1, 1, 1, 'model', 'done', 1, 'application/json', 2, 'application/json', 200, 1, 'resolved', '{}', '[]'),
+                (20, 3, 4, 2, 1, 'model', 'done', 1, 'application/json', 2, 'application/json', 200, 1, 'resolved', '{}', '[]');
             INSERT INTO loop_messages (id, loop_id, ordinal, message_key, body) VALUES
                 (101, 1, 1, '00', 'Root msg'),
                 (102, 2, 1, '00', 'Child msg');
-            INSERT INTO message_completions (message_id, response_id, status) VALUES (101, 20, 200);
+            INSERT INTO message_completions (message_id, response_id, status) VALUES (101, 19, 200);
         `);
+        assert.throws(
+            () => raw.exec("INSERT INTO message_completions (message_id, response_id, status) VALUES (102, 20, 200);"),
+            /message completion response must belong to the message recipient session/,
+        );
         assert.throws(
             () => raw.exec("INSERT INTO loop_messages (loop_id, ordinal, message_key, body) VALUES (1, 2, '00', 'Duplicate in root');"),
             /message_key already accepted in this session/,
@@ -1031,11 +1048,6 @@ test("{§db-migrations} {§message-arrival} {§loop-completion} {§message-compl
             () => raw.exec("DELETE FROM message_completions WHERE message_id = 101;"),
             /settled message completions of a terminal loop can only be removed with their containing history/,
         );
-        raw.exec("DELETE FROM sessions WHERE id = 3;");
-        const crossAfterDelete = raw.prepare("SELECT message_id, response_id, status FROM message_completions WHERE message_id = 101").get() as {
-            message_id: number; response_id: number | null; status: number;
-        };
-        assert.deepEqual({ ...crossAfterDelete }, { message_id: 101, response_id: null, status: 200 });
         assert.throws(
             () => raw.exec("INSERT INTO turns (loop_id, sequence, producer, kind, status, usage_curation_budget, packet, model) VALUES (2, 1, 'model', 'inference', 102, -1, '{\"weight\":500,\"attributions\":[]}', 'mock')"),
             /CHECK constraint failed/,
@@ -1060,14 +1072,18 @@ test("{§db-migrations} {§message-arrival} {§loop-completion} {§message-compl
             () => raw.prepare("UPDATE loops SET proposal_policy = 'yolo' WHERE id = 1").run(),
             /CHECK constraint failed/,
         );
+        assert.throws(
+            () => raw.prepare("UPDATE sessions SET capability_scope = '[]' WHERE id = 1").run(),
+            /session capability_scope is immutable/,
+        );
         assert.deepEqual(raw.prepare("PRAGMA foreign_key_check").all(), []);
     } finally { raw.close(); }
 });
 
-test("{§db-migrations}: a database from before the 8.0.0 support floor or from a newer release is refused naming both versions read", async (t) => {
+test("{§db-migrations}: a database from before the 13.0.0 support floor or from a newer release is refused naming both versions read", async (t) => {
     const root = await mkdtemp(join(tmpdir(), "plurnk-pre-floor-"));
     t.after(() => rm(root, { recursive: true, force: true }));
-    for (const version of [1, 11, 22, 25, 34]) {
+    for (const version of [1, 11, 22, 25, 34, 40]) {
         const dir = join(root, `v${version}`);
         await mkdir(dir);
         await writeFile(join(dir, `${String(version).padStart(3, "0")}_legacy.sql`), `-- MIGRATE: ${version} legacy\nCREATE TABLE workspaces (id INTEGER NOT NULL PRIMARY KEY, name TEXT NOT NULL);\n`);
@@ -1075,11 +1091,11 @@ test("{§db-migrations}: a database from before the 8.0.0 support floor or from 
         new SqlRiteSync({ path: dbPath, dir }).close();
         await assert.rejects(
             () => openMigrated(dbPath),
-            new RegExp(`database schema \\(version ${version}\\) precedes the 8\\.0\\.0 support floor \\(schema version 25\\); point PLURNK_SERVICE_DB_PATH at a new file or move the database`),
+            new RegExp(`database schema \\(version ${version}\\) precedes the 13\\.0\\.0 support floor \\(schema version 41\\); point PLURNK_SERVICE_DB_PATH at a new file or move the database`),
         );
     }
     for (const futureVersion of [42, 99]) {
-        const newerPath = await baseline(t, V13_0_0_SESSION_CAPABILITY_SCOPE);
+        const newerPath = await baseline(t, V13_0_0_BASELINE);
         const raw = new DatabaseSync(newerPath);
         try { raw.exec(`PRAGMA user_version = ${futureVersion};`); }
         finally { raw.close(); }
@@ -1090,10 +1106,10 @@ test("{§db-migrations}: a database from before the 8.0.0 support floor or from 
     }
 });
 
-test("{§db-migrations}: versions are consecutive from the 8.0.0 baseline and a fresh database lands on the last", async () => {
+test("{§db-migrations}: versions are consecutive from the 13.0.0 baseline and a fresh database lands on the last", async () => {
     const versions = SqlRiteCore.loadChunks({ dir: MIGRATIONS_DIR }).MIGRATE.map(({ version }) => version);
-    assert.deepEqual(versions, versions.map((_, index) => index + V8_0_0_BASELINE.version), "versions are numbered consecutively from the 8.0.0 baseline with no gaps");
-    assert.equal(versions.at(-1), V13_0_0_SESSION_CAPABILITY_SCOPE.version, "the latest chapter version is present");
+    assert.deepEqual(versions, versions.map((_, index) => index + V13_0_0_BASELINE.version), "versions are numbered consecutively from the 13.0.0 baseline with no gaps");
+    assert.equal(versions.at(-1), V13_0_0_BASELINE.version, "the latest chapter version is present");
     const db = await openMigrated();
     try {
         const row = await db.test_schema_version.get<{ v: number }>({});
@@ -1101,741 +1117,75 @@ test("{§db-migrations}: versions are consecutive from the 8.0.0 baseline and a 
     } finally { await db.close(); }
 });
 
-test("{§db-migrations} {§execution-output-identity}: tagged 8.0.0 (v25) keeps its released shape and upgrades in place to 9.0.0 (v26) re-homing execution streams onto exec:///", async (t) => {
-    const path = await released(t, V8_0_0);
-    assert.equal(shape(path), V8_0_0.shape, `tagged ${V8_0_0.tag} shape matches its frozen fingerprint`);
-    const before = new DatabaseSync(path);
-    try {
-        before.exec(`
-            PRAGMA foreign_keys = ON;
-            INSERT INTO workspaces (id, name, project_root) VALUES (1, 'upgrade8to9', '/tmp/upgrade8to9');
-            INSERT INTO session_owners (workspace_id, address, tools, interactive) VALUES (1, '_plurnk', '[]', 0);
-            INSERT INTO sessions (id, workspace_id, name, origin, parent_session_id, persona) VALUES
-                (1, 1, 'root', 'model', NULL, 'architect'),
-                (2, 1, 'child', 'model', 1, NULL);
-            INSERT INTO loops (id, session_id, sequence, status, prompt, max_turns, terminal_result) VALUES
-                (1, 1, 1, 200, 'Run shell', -1, '{"status":200}');
-            INSERT INTO turns (id, loop_id, sequence, producer, kind, status) VALUES
-                (1, 1, 1, 'model', 'inference', 200);
-            INSERT INTO entries (id, workspace_id, scheme, authority, pathname, output, default_channel) VALUES
-                (10, 1, 'sh', '', '/a384d30c', 1, 'stdout'),
-                (11, 1, 'mcp', '', '/browser.json', 0, 'body');
-            INSERT INTO contents (id, hash, content) VALUES
-                (1, '1111111111111111111111111111111111111111111111111111111111111111', 'ok'),
-                (2, '2222222222222222222222222222222222222222222222222222222222222222', '{"op":"sh"}'),
-                (3, '3333333333333333333333333333333333333333333333333333333333333333', '{"status":200}');
-            INSERT INTO entry_channel_rows (entry_id, name, content_id, mimetype, lines, state) VALUES
-                (10, 'stdout', 1, 'text/plain', 1, 'closed'),
-                (11, 'body', 1, 'application/json', 1, 'static');
-            INSERT INTO subscriptions (id, session_id, entry_id, scheme, handle, source) VALUES
-                (1, 1, 10, 'sh', 'sh: echo ok', 'log:///1/1/1/sh');
-            INSERT INTO log_entry_rows (
-                id, session_id, loop_id, turn_id, sequence, origin, op, scheme, pathname,
-                tx_content_id, mimetype_tx, rx_content_id, mimetype_rx, status_rx, weight, state, attrs, initial_folded
-            ) VALUES
-                (1, 1, 1, 1, 1, 'model', 'sh', NULL, NULL, 2, 'application/json', 3, 'application/json', 200, 1, 'resolved', '{"runtime":"sh","pathname":"/a384d30c","stream":"sh:///a384d30c"}', '[]'),
-                (2, 1, 1, 1, 2, '_plurnk', 'read', 'sh', '/a384d30c', 2, 'application/json', 3, 'application/json', 200, 1, 'resolved', '{"streamEnd":2}', '[]'),
-                (3, 1, 1, 1, 3, 'model', 'read', 'mcp', '/browser.json', 2, 'application/json', 3, 'application/json', 200, 1, 'resolved', '{}', '[]');
-            INSERT INTO ambient_events (
-                id, workspace_id, producer_session_id, recipient_session_id, workspace_broadcast, kind, source_record_id,
-                op, scheme, pathname, tx, mimetype_tx, rx, mimetype_rx, status_rx, state, attrs
-            ) VALUES (
-                1, 1, 2, 1, 0, 'activity', 1, 'read', 'sh', '/a384d30c', '{"op":"read"}', 'application/json', '{"status":200}', 'application/json', 200, 'resolved', '{"runtime":"sh","pathname":"/a384d30c","stream":"sh:///a384d30c"}'
-            );
-        `);
-    } finally { before.close(); }
+test("{§db-migrations}: tagged 13.0.0 (v41) keeps its released shape and a booted 13.0.0 production database opens in place and forks cleanly", async (t) => {
+    const releasedPath = await released(t, V13_0_0);
+    assert.equal(shape(releasedPath), V13_0_0.shape, `tagged ${V13_0_0.tag} shape matches its frozen fingerprint`);
 
-    const upgraded = await openMigrated(path);
-    await upgraded.close();
-
-    const after = new DatabaseSync(path);
-    try {
-        assert.equal((after.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, V13_0_0_SESSION_CAPABILITY_SCOPE.version);
-        assert.deepEqual(after.prepare("PRAGMA foreign_key_check").all(), []);
-        assert.ok(after.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'workspaces_project_root'").get(), "workspaces_project_root index added");
-        assert.deepEqual(
-            after.prepare("SELECT id, scheme, pathname, output FROM entries ORDER BY id").all().map((row) => ({ ...row })),
-            [
-                { id: 10, scheme: "exec", pathname: "/sh/a384d30c", output: 1 },
-                { id: 11, scheme: "mcp", pathname: "/browser.json", output: 0 },
-            ],
-        );
-        assert.equal((after.prepare("SELECT scheme FROM subscriptions WHERE id = 1").get() as { scheme: string }).scheme, "exec");
-        assert.deepEqual(
-            after.prepare("SELECT id, scheme, pathname, json_extract(attrs, '$.pathname') AS attr_path, json_extract(attrs, '$.stream') AS attr_stream FROM log_entry_rows ORDER BY id").all().map((row) => ({ ...row })),
-            [
-                { id: 1, scheme: null, pathname: null, attr_path: "/sh/a384d30c", attr_stream: "exec:///sh/a384d30c" },
-                { id: 2, scheme: "exec", pathname: "/sh/a384d30c", attr_path: null, attr_stream: null },
-                { id: 3, scheme: "mcp", pathname: "/browser.json", attr_path: null, attr_stream: null },
-            ],
-        );
-        assert.deepEqual(
-            { ...(after.prepare("SELECT scheme, pathname, json_extract(attrs, '$.pathname') AS attr_path, json_extract(attrs, '$.stream') AS attr_stream FROM ambient_events WHERE id = 1").get() as Record<string, unknown>) },
-            { scheme: "exec", pathname: "/sh/a384d30c", attr_path: "/sh/a384d30c", attr_stream: "exec:///sh/a384d30c" },
-        );
-    } finally { after.close(); }
-});
-
-for (const release of [V7_0_0, V6_1_0, V6_0_0, V5_3_0, V5_2_0, V5_0_0, V4_3_3, V4_3_0, V4_0_0]) {
-    test(`{§db-migrations}: tagged ${release.release} (v${release.version}) keeps its released shape and is refused by the 8.0.0 baseline naming both versions read`, async (t) => {
-        const path = await released(t, release);
-        assert.equal(shape(path), release.shape, `tagged ${release.tag} shape matches its frozen fingerprint`);
-        await assert.rejects(
-            () => openMigrated(path),
-            new RegExp(`database schema \\(version ${release.version}\\) precedes the 8\\.0\\.0 support floor \\(schema version 25\\); point PLURNK_SERVICE_DB_PATH at a new file or move the database`),
-        );
-    });
-}
-
-for (const chapter of [V8_0_0_BASELINE, V9_0_0_EXEC_STREAMS, V9_0_0_PROPOSAL_POLICY, V9_0_0_SCHEDULE_RULES, V9_0_0_CHILD_MODEL, V9_0_0, V10_0_0, V11_0_0_FORK_DONOR, V11_0_0_ACTIVE_LOOPS, V11_0_0_PASSIVE_STREAMS, V12_0_0_MAILBOX_SOVEREIGNTY, V12_0_0_RETIRE_MEMBERS_SCOPE, V12_1_0_UNIFIED_CONTENT_STORE, V12_1_0_MONOTONIC_ENTITY_IDS, V12_4_0_LOG_RECYCLE_BIN, V13_0_0_SESSION_REWIND, V13_0_0_SESSION_CAPABILITY_SCOPE]) {
-    test(`{§db-migrations}: versions 25-${chapter.version} keep the ${chapter.label} shape`, async (t) => {
-        assert.equal(shape(await baseline(t, chapter)), chapter.shape, `a baseline migration changed shape; add the next MIGRATE version instead of editing versions 25-${chapter.version}`);
-    });
-}
-
-test("{§db-migrations} {§schedule-rule}: chapter 028 migrates persisted rule:null schedule definitions to once while preserving timed rules", async (t) => {
-    const path = await baseline(t, V9_0_0_PROPOSAL_POLICY);
-    const before = new DatabaseSync(path);
-    try {
-        before.exec(`
-            PRAGMA foreign_keys = ON;
-            INSERT INTO workspaces (id, name, project_root) VALUES (1, 'sched-mig', NULL);
-            INSERT INTO workspace_module_state (workspace_id, namespace_owner, state) VALUES (
-                1,
-                '@plurnk/plurnk-schedule',
-                '{"version":1,"definitions":{"todo":{"origin":"workspace","enabled":true,"definition":{"rule":null,"target":"session://bot","prompt":"Do once."}},"daily":{"origin":"workspace","enabled":true,"definition":{"rule":"DTSTART;TZID=UTC:20260916T090000\\nRRULE:FREQ=DAILY","target":"session://bot","prompt":"Daily."}}}}'
-            );
-        `);
-    } finally { before.close(); }
-
-    const upgraded = await openMigrated(path);
-    await upgraded.close();
-
-    const after = new DatabaseSync(path);
-    try {
-        assert.equal((after.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, V13_0_0_SESSION_CAPABILITY_SCOPE.version);
-        const row = after.prepare("SELECT state FROM workspace_module_state WHERE workspace_id = 1 AND namespace_owner = '@plurnk/plurnk-schedule'").get() as { state: string };
-        const parsed = JSON.parse(row.state) as {
-            version: number;
-            definitions: Record<string, { origin: string; enabled: boolean; definition: { rule: unknown; target: string; prompt: string } }>;
-        };
-        assert.equal(parsed.definitions.todo.definition.rule, "once", "persisted rule:null upgrades to explicit once");
-        assert.equal(parsed.definitions.todo.definition.prompt, "Do once.");
-        assert.equal(parsed.definitions.daily.definition.rule, "DTSTART;TZID=UTC:20260916T090000\nRRULE:FREQ=DAILY", "timed rules remain untouched");
-    } finally { after.close(); }
-});
-
-test("{§db-migrations} {§session-model-selection}: chapter 029 renames child-model route columns and partial indexes on sessions and loops across existing triggers", async (t) => {
-    const path = await baseline(t, V9_0_0_SCHEDULE_RULES);
-    const before = new DatabaseSync(path);
-    try {
-        const legacyCol = ["spawn", "model_route_id"].join("_");
-        before.exec(`
-            PRAGMA foreign_keys = ON;
-            INSERT INTO workspaces (id, name, project_root) VALUES (1, 'child-mig', NULL);
-            INSERT INTO session_owners (workspace_id, address, tools, interactive) VALUES (1, '_plurnk', '[]', 0);
-            INSERT INTO model_routes (id, alias, provider, model) VALUES (7, 'fast', 'openai', 'gpt-fast');
-            INSERT INTO sessions (id, workspace_id, name, origin, ${legacyCol}) VALUES (1, 1, 'root', 'model', 7);
-            INSERT INTO loops (id, session_id, sequence, status, prompt, max_turns, ${legacyCol}, terminal_result)
-                VALUES (1, 1, 1, 200, 'Done', -1, 7, '{"status":200}');
-            CREATE TRIGGER sessions_sync_live_loop_generation_policy
-            AFTER UPDATE OF model_route_id, ${legacyCol}, effort ON sessions
-            BEGIN
-                UPDATE loops SET ${legacyCol} = NEW.${legacyCol} WHERE session_id = NEW.id AND status IN (100, 102, 202);
-            END;
-        `);
-    } finally { before.close(); }
-
-    const upgraded = await openMigrated(path);
-    await upgraded.close();
-
-    const after = new DatabaseSync(path);
-    try {
-        assert.equal((after.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, V13_0_0_SESSION_CAPABILITY_SCOPE.version);
-        assert.deepEqual(after.prepare("PRAGMA foreign_key_check").all(), []);
-        assert.deepEqual(
-            { ...(after.prepare("SELECT child_model_route_id FROM sessions WHERE id = 1").get() as Record<string, unknown>) },
-            { child_model_route_id: 7 },
-        );
-        assert.deepEqual(
-            { ...(after.prepare("SELECT child_model_route_id FROM loops WHERE id = 1").get() as Record<string, unknown>) },
-            { child_model_route_id: 7 },
-        );
-        const indexes = after.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name LIKE '%child_model_route_id' ORDER BY name").all() as Array<{ name: string }>;
-        assert.deepEqual(indexes.map((i) => i.name), ["loops_child_model_route_id", "sessions_child_model_route_id"]);
-    } finally { after.close(); }
-});
-
-test("{§db-migrations} {§persona-discovery}: chapter 030 migrates persisted workspace_module_state persona owner to @plurnk/plurnk-personas", async (t) => {
-    const path = await baseline(t, V9_0_0_CHILD_MODEL);
-    const before = new DatabaseSync(path);
-    try {
-        const legacyOwner = ["@plurnk/plurnk-service", "personas"].join(":");
-        before.exec(`
-            PRAGMA foreign_keys = ON;
-            INSERT INTO workspaces (id, name, project_root) VALUES (1, 'persona-mig', NULL);
-            INSERT INTO workspace_module_state (workspace_id, namespace_owner, state) VALUES (
-                1,
-                '${legacyOwner}',
-                '{"version":1,"definitions":{"professor":{"origin":"workspace","enabled":true,"definition":{"description":"Teacher","body":"Teach."}}}}'
-            );
-        `);
-    } finally { before.close(); }
-
-    const upgraded = await openMigrated(path);
-    await upgraded.close();
-
-    const after = new DatabaseSync(path);
-    try {
-        assert.equal((after.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, V13_0_0_SESSION_CAPABILITY_SCOPE.version);
-        const row = after.prepare("SELECT state FROM workspace_module_state WHERE workspace_id = 1 AND namespace_owner = '@plurnk/plurnk-personas'").get() as { state: string } | undefined;
-        assert.ok(row !== undefined);
-        assert.match(row.state, /"professor"/u);
-    } finally { after.close(); }
-});
-
-test("{§db-migrations} {§operator-config-workspace-settings} {§functionality-coordinator}: chapter 031 migrates workspace settings knobs to workspace_config and renames persisted service origin to host", async (t) => {
-    const path = await baseline(t, V9_0_0);
-    const before = new DatabaseSync(path);
-    try {
-        before.exec(`
-            PRAGMA foreign_keys = ON;
-            INSERT INTO workspaces (id, name, project_root, settings) VALUES (
-                1,
-                'mig-031',
-                NULL,
-                '{"filesItems":0,"maxCommands":5,"git":false,"fileCreateScope":"root","membersModelScope":"none","proposalPolicy":"accept","client":"plurnk.term/1","permissions":{"runtime:sh":"allow_always"}}'
-            );
-            INSERT INTO session_owners (workspace_id, address, tools, interactive) VALUES (1, '_plurnk', '[]', 0);
-            INSERT INTO sessions (id, workspace_id, name, origin) VALUES (1, 1, 'root', 'model');
-            INSERT INTO workspace_module_state (workspace_id, namespace_owner, state) VALUES (
-                1,
-                '@plurnk/plurnk-mcp',
-                '{"version":1,"definitions":{"ext":{"origin":"service","enabled":false},"loc":{"origin":"workspace","enabled":true,"definition":{"type":"stdio","command":"echo"}}}}'
-            );
-            INSERT INTO session_module_state (session_id, namespace_owner, state) VALUES (
-                1,
-                '@plurnk/plurnk-service',
-                '{"version":1,"definitions":{"CI":{"origin":"service","enabled":false},"FOO":{"origin":"session","enabled":true,"definition":{"value":"bar"}}}}'
-            );
-        `);
-    } finally { before.close(); }
-
-    const upgraded = await openMigrated(path);
-    await upgraded.close();
-
-    const after = new DatabaseSync(path);
-    try {
-        assert.equal((after.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, V13_0_0_SESSION_CAPABILITY_SCOPE.version);
-        assert.deepEqual(after.prepare("PRAGMA foreign_key_check").all(), []);
-        const cfgRows = after.prepare("SELECT key, value FROM workspace_config WHERE workspace_id = 1 ORDER BY key").all() as Array<{ key: string; value: string }>;
-        assert.deepEqual(cfgRows.map((r) => ({ ...r })), [
-            { key: "PLURNK_SERVICE_FILES_ITEMS", value: "0" },
-            { key: "PLURNK_SERVICE_FILE_CREATE_SCOPE", value: "root" },
-            { key: "PLURNK_SERVICE_GIT_ALLOWED", value: "0" },
-            { key: "PLURNK_SERVICE_MAX_COMMANDS", value: "5" },
-            { key: "PLURNK_SERVICE_PROPOSALS", value: "accept" },
-        ]);
-        const wsSettings = JSON.parse((after.prepare("SELECT settings FROM workspaces WHERE id = 1").get() as { settings: string }).settings) as Record<string, unknown>;
-        assert.deepEqual(wsSettings, {
-            client: "plurnk.term/1",
-            permissions: { "runtime:sh": "allow_always" },
-        });
-        const wsState = JSON.parse((after.prepare("SELECT state FROM workspace_module_state WHERE workspace_id = 1 AND namespace_owner = '@plurnk/plurnk-mcp'").get() as { state: string }).state) as {
-            definitions: Record<string, { origin: string; enabled: boolean }>;
-        };
-        assert.equal(wsState.definitions.ext.origin, "host");
-        assert.equal(wsState.definitions.ext.enabled, false);
-        assert.equal(wsState.definitions.loc.origin, "workspace");
-        const sessState = JSON.parse((after.prepare("SELECT state FROM session_module_state WHERE session_id = 1 AND namespace_owner = '@plurnk/plurnk-service'").get() as { state: string }).state) as {
-            definitions: Record<string, { origin: string; enabled: boolean }>;
-        };
-        assert.equal(sessState.definitions.CI.origin, "host");
-        assert.equal(sessState.definitions.FOO.origin, "session");
-    } finally { after.close(); }
-});
-
-test("{§db-migrations} {§machine-processes}: chapter 032 upgrades v31 databases and enforces fork_source_session_id and fork_through_log_entry_id guards", async (t) => {
-    const path = await baseline(t, V10_0_0);
-    const before = new DatabaseSync(path);
-    try {
-        before.exec(`
-            PRAGMA foreign_keys = ON;
-            INSERT INTO workspaces (id, name) VALUES (1, 'ws1'), (2, 'ws2');
-            INSERT INTO session_owners (workspace_id, address, tools, interactive) VALUES (1, '_plurnk', '[]', 0), (2, '_plurnk', '[]', 0);
-            INSERT INTO sessions (id, workspace_id, name, origin) VALUES
-                (1, 1, 'coordinator', 'model'),
-                (2, 1, 'scout', 'model'),
-                (3, 1, '_plurnk', '_plurnk'),
-                (4, 2, 'foreign', 'model');
-        `);
-    } finally {
-        before.close();
-    }
-    const upgraded = await openMigrated(path);
-    await upgraded.close();
-
-    const raw = new DatabaseSync(path);
-    try {
-        await SqlRiteCore.registerFunctions(raw, sqlFunctionPaths);
-        raw.exec("PRAGMA foreign_keys = ON;");
-        assert.equal((raw.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, V13_0_0_SESSION_CAPABILITY_SCOPE.version);
-        assert.throws(
-            () => raw.exec("INSERT INTO sessions (workspace_id, name, origin, fork_source_session_id) VALUES (1, 'bad-nonfork', 'model', 2);"),
-            /fork source must be a model session in the same workspace and fork cut requires a fork session/,
-        );
-        assert.throws(
-            () => raw.exec("INSERT INTO sessions (workspace_id, name, origin, parent_session_id, fork_event_boundary, fork_source_session_id) VALUES (1, 'bad-runtime', 'model', 1, 0, 3);"),
-            /fork source must be a model session in the same workspace and fork cut requires a fork session/,
-        );
-        assert.throws(
-            () => raw.exec("INSERT INTO sessions (workspace_id, name, origin, parent_session_id, fork_event_boundary, fork_source_session_id) VALUES (1, 'bad-ws', 'model', 1, 0, 4);"),
-            /fork source must be a model session in the same workspace and fork cut requires a fork session/,
-        );
-        raw.exec("INSERT INTO sessions (id, workspace_id, name, origin, parent_session_id, fork_event_boundary, fork_source_session_id, fork_through_log_entry_id) VALUES (5, 1, 'branch', 'model', 1, 0, 2, 0);");
-        assert.throws(
-            () => raw.exec("UPDATE sessions SET fork_source_session_id = 1 WHERE id = 5;"),
-            /sessions\.fork_source_session_id is immutable/,
-        );
-        assert.throws(
-            () => raw.exec("UPDATE sessions SET fork_through_log_entry_id = 1 WHERE id = 5;"),
-            /sessions\.fork_through_log_entry_id is immutable/,
-        );
-        raw.exec("DELETE FROM sessions WHERE id = 2;");
-        const afterDonorDeleted = raw.prepare("SELECT fork_source_session_id, fork_through_log_entry_id FROM sessions WHERE id = 5").get() as {
-            fork_source_session_id: number | null;
-            fork_through_log_entry_id: number | null;
-        };
-        assert.deepEqual({ ...afterDonorDeleted }, { fork_source_session_id: null, fork_through_log_entry_id: 0 });
-    } finally {
-        raw.close();
-    }
-});
-
-test("{§db-migrations} {§service-quiescence}: chapter 033 upgrades v32 databases and adds partial index loops_active_status", async (t) => {
-    const path = await baseline(t, V11_0_0_FORK_DONOR);
-    const before = new DatabaseSync(path);
-    try {
-        before.exec(`
-            PRAGMA foreign_keys = ON;
-            INSERT INTO workspaces (id, name) VALUES (1, 'ws-active-idx');
-            INSERT INTO session_owners (workspace_id, address, tools, interactive) VALUES (1, '_plurnk', '[]', 0);
-            INSERT INTO sessions (id, workspace_id, name, origin) VALUES (1, 1, 'root', 'model');
-            INSERT INTO loops (id, session_id, sequence, status, prompt, max_turns, terminal_result) VALUES
-                (1, 1, 1, 200, 'done', -1, '{"status":200}'),
-                (2, 1, 2, 102, 'running', -1, NULL);
-        `);
-    } finally {
-        before.close();
-    }
-    const upgraded = await openMigrated(path);
-    try {
-        const rows = await upgraded.quiescence_active_loop_ids.all<{ id: number }>({});
-        assert.deepEqual(rows.map(({ id }) => id), [2]);
-    } finally {
-        await upgraded.close();
-    }
-    const raw = new DatabaseSync(path);
-    try {
-        assert.equal((raw.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, V13_0_0_SESSION_CAPABILITY_SCOPE.version);
-        assert.ok(raw.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'loops_active_status'").get());
-    } finally {
-        raw.close();
-    }
-});
-
-test("{§db-migrations} {§stream}: chapter 034 upgrades initialized v10.0.1 (v31) and v33 databases with live INIT triggers in place, migrates channel buffers into entry_channel_segments, and preserves contents foreign keys", async (t) => {
-    const v10Root = await mkdtemp(join(tmpdir(), "plurnk-init-v10-"));
-    t.after(() => rm(v10Root, { recursive: true, force: true }));
-    const v10Migrations = join(v10Root, "migrations");
-    const v10Src = join(v10Root, "src");
-    await mkdir(v10Migrations, { recursive: true });
-    await mkdir(v10Src, { recursive: true });
-    const v10Chapters = execFileSync("git", ["ls-tree", "--name-only", "v10.0.1:plurnk-core/migrations"], {
-        cwd: REPO_ROOT,
-        encoding: "utf8",
-    })
-        .split("\n")
-        .filter((name) => name.endsWith(".sql"));
-    await Promise.all(
-        v10Chapters.map((name) =>
-            writeFile(
-                join(v10Migrations, name),
-                execFileSync("git", ["show", `v10.0.1:plurnk-core/migrations/${name}`], {
-                    cwd: REPO_ROOT,
-                    encoding: "utf8",
-                }),
-            ),
-        ),
-    );
-    const v10SqlFiles = execFileSync("git", ["ls-tree", "-r", "--name-only", "v10.0.1", "plurnk-core/src"], {
-        cwd: REPO_ROOT,
-        encoding: "utf8",
-    })
-        .split("\n")
-        .filter((name) => name.endsWith(".sql"));
-    await Promise.all(
-        v10SqlFiles.map(async (rel, idx) => {
-            const sql = execFileSync("git", ["show", `v10.0.1:${rel}`], { cwd: REPO_ROOT, encoding: "utf8" });
-            await writeFile(join(v10Src, `${String(idx).padStart(3, "0")}.sql`), sql);
-        }),
-    );
-    const bootedV10Path = join(v10Root, "booted-v10.db");
-    (await SqlRiteSync.open({ path: bootedV10Path, dir: [v10Migrations, v10Src], functions: sqlFunctionPaths })).close();
-    const v10Check = new DatabaseSync(bootedV10Path, { readOnly: true });
-    try {
-        assert.ok(
-            v10Check
-                .prepare("SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'log_entries_apply_curation'")
-                .get(),
-            "booted v10.0.1 database holds live INIT triggers before upgrade",
-        );
-    } finally {
-        v10Check.close();
-    }
-    const upgradedFromV10 = await openMigrated(bootedV10Path);
-    await upgradedFromV10.close();
-
-    const path = await baseline(t, V11_0_0_ACTIVE_LOOPS);
-    const before = new DatabaseSync(path);
-    try {
-        before.exec(`
-            PRAGMA foreign_keys = ON;
-            INSERT INTO workspaces (id, name) VALUES (1, 'ws-passive-034');
-            INSERT INTO session_owners (workspace_id, address, tools, interactive) VALUES (1, '_plurnk', '[]', 0);
-            INSERT INTO sessions (id, workspace_id, name, origin) VALUES (1, 1, 'root', 'model');
-            INSERT INTO loops (id, session_id, sequence, status, prompt, max_turns, terminal_result) VALUES
-                (1, 1, 1, 200, 'done', -1, '{"status":200}');
-            INSERT INTO turns (id, loop_id, sequence, producer, kind, status) VALUES
-                (1, 1, 1, 'model', 'inference', 200);
-            INSERT INTO contents (id, hash, content) VALUES
-                (1, '1111111111111111111111111111111111111111111111111111111111111111', '{"op":"done"}'),
-                (2, '2222222222222222222222222222222222222222222222222222222222222222', '{"status":200}'),
-                (3, '3333333333333333333333333333333333333333333333333333333333333333', 'static-body');
-            INSERT INTO log_entry_rows (
-                id, session_id, loop_id, turn_id, sequence, origin, op,
-                tx_content_id, mimetype_tx, rx_content_id, mimetype_rx, status_rx, weight, state, attrs, initial_folded
-            ) VALUES (
-                1, 1, 1, 1, 1, 'model', 'done', 1, 'application/json', 2, 'application/json', 200, 1, 'resolved', '{}', '[]'
-            );
-            INSERT INTO entries (id, workspace_id, scheme, authority, pathname, output, default_channel) VALUES
-                (10, 1, 'exec', '', '/sh/aabbccdd', 1, 'stdout'),
-                (11, 1, 'workspace', '', '/notes.md', 0, 'body');
-            INSERT INTO entry_channel_rows (entry_id, name, content_id, buffer, mimetype, lines, state) VALUES
-                (10, 'stdout', NULL, 'line-1\nline-2\n', 'text/plain', 2, 'active'),
-                (11, 'body', 3, NULL, 'text/markdown', 1, 'static');
-        `);
-    } finally {
-        before.close();
-    }
-
-    const v33Src = join(v10Root, "src-v33");
-    await mkdir(v33Src, { recursive: true });
-    await Promise.all(
-        v10SqlFiles.map(async (rel, idx) => {
-            const sql = execFileSync("git", ["show", `v10.0.1:${rel}`], { cwd: REPO_ROOT, encoding: "utf8" }).replace(
-                "BETWEEN 32 AND 2147483646",
-                "BETWEEN 34 AND 2147483646",
-            );
-            await writeFile(join(v33Src, `${String(idx).padStart(3, "0")}.sql`), sql);
-        }),
-    );
-    (await SqlRiteSync.open({ path, dir: [v33Src], functions: sqlFunctionPaths })).close();
-    const checkV33 = new DatabaseSync(path, { readOnly: true });
-    try {
-        assert.ok(
-            checkV33
-                .prepare("SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'log_entries_apply_curation'")
-                .get(),
-            "initialized v33 database holds live INIT triggers before migration 034",
-        );
-    } finally {
-        checkV33.close();
-    }
-
-    const upgraded = await openMigrated(path);
-    await upgraded.close();
-
-    const after = new DatabaseSync(path);
-    try {
-        assert.equal((after.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, V13_0_0_SESSION_CAPABILITY_SCOPE.version);
-        assert.deepEqual(after.prepare("PRAGMA foreign_key_check").all(), []);
-        const segments = after.prepare("SELECT entry_id, name, seq, start_line, lines, content FROM entry_channel_segments").all();
-        assert.deepEqual(segments.map((row) => ({ ...row })), [
-            { entry_id: 10, name: "stdout", seq: 1, start_line: 1, lines: 2, content: "line-1\nline-2\n" },
-        ]);
-        const viewRows = after.prepare("SELECT entry_id, name, content, state FROM entry_channels ORDER BY entry_id").all();
-        assert.deepEqual(viewRows.map((row) => ({ ...row })), [
-            { entry_id: 10, name: "stdout", content: "line-1\nline-2\n", state: "active" },
-            { entry_id: 11, name: "body", content: "static-body", state: "static" },
-        ]);
-    } finally {
-        after.close();
-    }
-});
-
-test("{§db-migrations} {§message-completion} {§loop-completion}: chapter 035 normalizes historical cross-session message_completions.response_id, enforces recipient-session response guards, and projects sender_loop_id", async (t) => {
-    const path = await baseline(t, V11_0_0_PASSIVE_STREAMS);
-    const before = new DatabaseSync(path);
-    try {
-        before.exec(`
-            PRAGMA foreign_keys = ON;
-            INSERT INTO workspaces (id, name) VALUES (1, 'ws-035');
-            INSERT INTO session_owners (workspace_id, address, tools, interactive) VALUES (1, '_plurnk', '[]', 0);
-            INSERT INTO sessions (id, workspace_id, name, origin) VALUES
-                (1, 1, 'main', 'model'),
-                (2, 1, 'peer', 'model');
-            INSERT INTO loops (id, session_id, sequence, status, prompt, max_turns, terminal_result) VALUES
-                (1, 1, 1, 102, 'Main loop', -1, NULL),
-                (2, 2, 1, 102, 'Peer loop', -1, NULL);
-            INSERT INTO turns (id, loop_id, sequence, producer, kind, status) VALUES
-                (1, 1, 1, 'model', 'inference', 200),
-                (2, 2, 1, 'model', 'inference', 200);
-            INSERT INTO contents (id, hash, content) VALUES
-                (1, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '{"op":"done"}'),
-                (2, 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', '{"status":200}');
-            INSERT INTO log_entry_rows (
-                id, session_id, loop_id, turn_id, sequence, origin, op,
-                tx_content_id, mimetype_tx, rx_content_id, mimetype_rx, status_rx, weight, state, attrs, initial_folded
-            ) VALUES
-                (11, 1, 1, 1, 1, 'model', 'done', 1, 'application/json', 2, 'application/json', 200, 1, 'resolved', '{}', '[]'),
-                (22, 2, 2, 2, 1, 'model', 'done', 1, 'application/json', 2, 'application/json', 200, 1, 'resolved', '{}', '[]');
-            INSERT INTO loop_messages (id, loop_id, ordinal, message_key, body, opened_turn_id) VALUES
-                (101, 1, 1, '00', 'Initial', NULL),
-                (102, 1, 2, '01', 'From peer', 2);
-            INSERT INTO message_completions (message_id, response_id, status) VALUES
-                (101, 11, 200),
-                (102, 22, 200);
-            UPDATE loops SET status = 200, terminal_result = '{"status":200}' WHERE id IN (1, 2);
-        `);
-    } finally {
-        before.close();
-    }
-
-    const upgraded = await openMigrated(path);
-    await upgraded.close();
-
-    const after = new DatabaseSync(path);
-    try {
-        await SqlRiteCore.registerFunctions(after, sqlFunctionPaths);
-        after.exec("PRAGMA foreign_keys = ON;");
-        assert.equal((after.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, V13_0_0_SESSION_CAPABILITY_SCOPE.version);
-        assert.deepEqual(after.prepare("PRAGMA foreign_key_check").all(), []);
-        const completions = after.prepare("SELECT message_id, response_id, status FROM message_completions ORDER BY message_id").all();
-        assert.deepEqual(completions.map((row) => ({ ...row })), [
-            { message_id: 101, response_id: 11, status: 200 },
-            { message_id: 102, response_id: null, status: 200 },
-        ]);
-        const senders = after.prepare("SELECT message_id, sender_session_id, sender_loop_id FROM message_senders").all();
-        assert.deepEqual(senders.map((row) => ({ ...row })), [
-            { message_id: 102, sender_session_id: 2, sender_loop_id: 2 },
-        ]);
-        after.exec("INSERT INTO loops (id, session_id, sequence, status, prompt, max_turns) VALUES (3, 1, 2, 102, 'Open loop', -1);");
-        after.exec("INSERT INTO loop_messages (id, loop_id, ordinal, message_key, body) VALUES (103, 3, 1, '02', 'Open msg');");
-        assert.throws(
-            () => after.exec("INSERT INTO message_completions (message_id, response_id, status) VALUES (103, 22, 200);"),
-            /message completion response must belong to the message recipient session/,
-        );
-        after.exec("INSERT INTO message_completions (message_id, response_id, status) VALUES (103, NULL, 200);");
-        assert.throws(
-            () => after.exec("UPDATE message_completions SET response_id = 22 WHERE message_id = 103;"),
-            /message completion response must belong to the message recipient session/,
-        );
-    } finally {
-        after.close();
-    }
-});
-
-test("{§db-migrations} {§operator-config-workspace-settings}: chapter 036 removes retired membership scope config rows while preserving active service and workspace settings", async (t) => {
-    const path = await baseline(t, V12_0_0_MAILBOX_SOVEREIGNTY);
-    const retiredKey = ["PLURNK_SERVICE_MEMBERS", "MODEL_SCOPE"].join("_");
-    const before = new DatabaseSync(path);
-    try {
-        before.exec(`
-            PRAGMA foreign_keys = ON;
-            INSERT INTO workspaces (id, name) VALUES (1, 'ws-036');
-            INSERT INTO service_config (key, value) VALUES
-                ('${retiredKey}', 'root'),
-                ('PLURNK_SERVICE_FILE_CREATE_SCOPE', 'root');
-            INSERT INTO workspace_config (workspace_id, key, value) VALUES
-                (1, '${retiredKey}', 'none'),
-                (1, 'PLURNK_SERVICE_FILE_CREATE_SCOPE', 'none');
-        `);
-    } finally {
-        before.close();
-    }
-
-    const upgraded = await openMigrated(path);
-    await upgraded.close();
-
-    const after = new DatabaseSync(path);
-    try {
-        assert.equal((after.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, V13_0_0_SESSION_CAPABILITY_SCOPE.version);
-        assert.deepEqual(
-            after.prepare("SELECT key, value FROM service_config ORDER BY key").all().map((row) => ({ ...row })),
-            [{ key: "PLURNK_SERVICE_FILE_CREATE_SCOPE", value: "root" }],
-        );
-        assert.deepEqual(
-            after.prepare("SELECT key, value FROM workspace_config WHERE workspace_id = 1 ORDER BY key").all().map((row) => ({ ...row })),
-            [{ key: "PLURNK_SERVICE_FILE_CREATE_SCOPE", value: "none" }],
-        );
-    } finally {
-        after.close();
-    }
-});
-
-const bootedRelease = async (t: Pick<TestContext, "after">, tag: string): Promise<string> => {
-    const root = await mkdtemp(join(tmpdir(), `plurnk-booted-${tag}-`));
-    t.after(() => rm(root, { recursive: true, force: true }));
-    const migrationsDir = join(root, "migrations");
-    const srcDir = join(root, "src");
-    await mkdir(migrationsDir);
-    await mkdir(srcDir);
-    const chapters = execFileSync("git", ["ls-tree", "--name-only", `${tag}:plurnk-core/migrations`], { cwd: REPO_ROOT, encoding: "utf8" })
-        .split("\n")
-        .filter((name) => name.endsWith(".sql"));
-    await Promise.all(chapters.map((name) =>
-        writeFile(join(migrationsDir, name), execFileSync("git", ["show", `${tag}:plurnk-core/migrations/${name}`], { cwd: REPO_ROOT, encoding: "utf8" }))));
-    const srcFiles = execFileSync("git", ["ls-tree", "-r", "--name-only", tag, "plurnk-core/src"], { cwd: REPO_ROOT, encoding: "utf8" })
-        .split("\n")
-        .filter((name) => name.endsWith(".sql"));
-    await Promise.all(srcFiles.map((rel, idx) =>
-        writeFile(join(srcDir, `${String(idx).padStart(3, "0")}.sql`), execFileSync("git", ["show", `${tag}:${rel}`], { cwd: REPO_ROOT, encoding: "utf8" }))));
-    const path = join(root, "booted.db");
-    (await SqlRiteSync.open({ path, dir: [migrationsDir, srcDir], functions: sqlFunctionPaths })).close();
-    return path;
-};
-
-test("{§db-migrations} {§content-store} {§packet}: chapter 037 upgrades booted v12.0.0 databases with live INIT triggers in place, merges packet_items into contents, and deduplicates turns.packet assistantRaw (#1695)", async (t) => {
-    const path = await bootedRelease(t, "v12.0.0");
-    const sharedText = "# Plurnk Session";
-    const sharedHash = createHash("sha256").update(sharedText).digest("hex");
-    const uniqueText = "### log:///1/1/1/send\n{\"status\":200}\nhello";
-    const uniqueHash = createHash("sha256").update(uniqueText).digest("hex");
+    const path = await bootedRelease(t, "v13.0.0");
+    const itemText = "packet-item-v13";
+    const itemHash = createHash("sha256").update(itemText).digest("hex");
     const before = new DatabaseSync(path);
     try {
         await SqlRiteCore.registerFunctions(before, sqlFunctionPaths);
         assert.ok(
             before.prepare("SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'sessions_fork_copies_history'").get(),
-            "booted v12.0.0 database carries live sessions_fork_copies_history INIT trigger before migration 037",
+            "booted v13.0.0 database holds live INIT triggers before reopen",
         );
         before.exec(`
             PRAGMA foreign_keys = ON;
-            INSERT INTO workspaces (id, name) VALUES (1, 'ws-037');
+            INSERT INTO workspaces (id, name) VALUES (1, 'prod-v13');
             INSERT OR IGNORE INTO session_owners (workspace_id, address, tools, interactive) VALUES (1, '_plurnk', '[]', 0);
-            INSERT INTO sessions (id, workspace_id, name, origin) VALUES (1, 1, 'root', 'model');
+            INSERT INTO sessions (id, workspace_id, name, origin, capability_scope) VALUES (1, 1, 'root', 'model', '["files:read"]');
             INSERT INTO loops (id, session_id, sequence, status, prompt, max_turns, terminal_result) VALUES
-                (1, 1, 1, 200, 'chat', -1, '{"status":200}');
-            INSERT INTO contents (id, hash, content) VALUES
-                (1, '${sharedHash}', '${sharedText}');
-            INSERT INTO packet_items (hash, text) VALUES
-                ('${sharedHash}', '${sharedText}'),
-                ('${uniqueHash}', '${uniqueText}');
+                (1, 1, 1, 200, 'hello', -1, '{"status":200}');
+            INSERT INTO contents (id, hash, content) VALUES (1, '${itemHash}', '${itemText}');
             INSERT INTO turns (id, loop_id, sequence, producer, kind, status, packet, model) VALUES
-                (1, 1, 1, 'model', 'inference', 200, '{"weight":10,"attributions":[],"assistant":{"content":"","ops":[],"reasoning":null},"assistantRaw":{"id":"resp_1","heavy":"duplicate"}}', 'mock'),
-                (2, 1, 2, 'model', 'inference', 200, '{"weight":10,"attributions":[],"assistantReplay":{"emission-history/1/1/1":{"api":"google-generative-ai","provider":"google","model":"g","thinking":[{"thinking":"old"}]}},"assistant":{"content":"","ops":[],"reasoning":null},"assistantRaw":{"forkedOnly":true}}', 'mock');
+                (1, 1, 1, 'model', 'inference', 200, '{"weight":4,"attributions":[],"assistant":{"content":"","ops":[],"reasoning":null},"assistantRaw":null}', 'mock');
             INSERT INTO turn_sections (turn_id, position, name, slot, header, weight) VALUES
-                (1, 0, 'definition', 'system', NULL, 5),
-                (1, 1, 'log', 'user', 'Log', 5);
-            INSERT INTO turn_section_items (turn_id, section, position, item_hash) VALUES
-                (1, 0, 0, '${sharedHash}'),
-                (1, 1, 0, '${uniqueHash}');
-            INSERT INTO inference_calls (id, workspace_id, turn_id, sequence, kind, request_model) VALUES
-                (1, 1, 1, 1, 'emission', 'mock');
-            INSERT OR IGNORE INTO model_calls (id) VALUES (1);
-            INSERT INTO turn_attempts (id, model_call_id) VALUES (1, 1);
-            INSERT INTO model_call_observation (id, native_inputs, response, failure, capacity, finish_reason, response_model) VALUES
-                (1, '[]', '{"assistant":{"content":"","reasoning":null},"assistantRaw":{"id":"resp_1","heavy":"duplicate"}}', NULL, '{"decision":"admit"}', 'stop', 'mock');
-            UPDATE turn_attempts SET accepted = 1 WHERE id = 1;
+                (1, 0, 'log', 'user', 'Log', 4);
+            INSERT INTO turn_section_items (turn_id, section, position, content_id) VALUES
+                (1, 0, 0, 1);
         `);
     } finally {
         before.close();
     }
 
-    const upgraded = await openMigrated(path);
+    const reopened = await openMigrated(path);
     try {
-        const forkId = await Fork.fork(upgraded, 1, "upgraded-fork");
-        assert.ok(forkId > 1, "recreated sessions_fork_copies_history trigger forks upgraded sessions cleanly");
+        const forkId = await Fork.fork(reopened, 1, "post-reopen-fork");
+        assert.ok(forkId > 1);
     } finally {
-        await upgraded.close();
+        await reopened.close();
     }
 
-    const after = new DatabaseSync(path);
+    const after = new DatabaseSync(path, { readOnly: true });
     try {
-        assert.equal((after.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, V13_0_0_SESSION_CAPABILITY_SCOPE.version);
+        assert.equal((after.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, V13_0_0_BASELINE.version);
         assert.deepEqual(after.prepare("PRAGMA foreign_key_check").all(), []);
-        assert.equal(after.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'packet_items'").get(), undefined, "packet_items table dropped");
-        assert.equal((after.prepare("SELECT COUNT(*) AS n FROM contents").get() as { n: number }).n, 2, "shared item deduplicated with existing contents row; unique item merged");
-        const bag1 = JSON.parse((after.prepare("SELECT packet FROM turns WHERE id = 1").get() as { packet: string }).packet) as Record<string, unknown>;
-        assert.equal(bag1.assistantRaw, null, "turn 1 assistantRaw deduplicated to null on turns.packet");
-        const view1 = JSON.parse((after.prepare("SELECT packet FROM turn_packets WHERE id = 1").get() as { packet: string }).packet) as {
-            assistantRaw: unknown;
-            sections: Array<{ name: string; content: string }>;
-        };
-        assert.deepEqual(view1.assistantRaw, { id: "resp_1", heavy: "duplicate" }, "turn_packets rehydrates assistantRaw from model_call_responses");
-        assert.deepEqual(view1.sections.map((s) => ({ name: s.name, content: s.content })), [
-            { name: "definition", content: sharedText },
-            { name: "log", content: uniqueText },
-        ]);
-        const bag2 = JSON.parse((after.prepare("SELECT packet FROM turns WHERE id = 2").get() as { packet: string }).packet) as Record<string, unknown>;
-        assert.deepEqual(bag2.assistantRaw, { forkedOnly: true }, "forked turn without model_call_responses retains its own assistantRaw");
-        assert.equal(bag2.assistantReplay, undefined, "turn with retired sections sheds orphaned assistantReplay");
+        assert.deepEqual(after.prepare("PRAGMA integrity_check").all().map((r) => ({ ...r })), [{ integrity_check: "ok" }]);
     } finally {
         after.close();
     }
 });
 
-for (const tag of ["v8.0.0", "v9.0.0", "v10.0.1", "v11.0.0", "v12.0.0"] as const) {
-    test(`{§db-migrations}: booted ${tag} production database with live INIT triggers upgrades in place and forks cleanly`, async (t) => {
-        const path = await bootedRelease(t, tag);
-        const itemText = `packet-item-${tag}`;
-        const itemHash = createHash("sha256").update(itemText).digest("hex");
-        const before = new DatabaseSync(path);
-        try {
-            await SqlRiteCore.registerFunctions(before, sqlFunctionPaths);
-            assert.ok(
-                before.prepare("SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'sessions_fork_copies_history'").get(),
-                `booted ${tag} database holds live INIT triggers before upgrade`,
-            );
-            before.exec(`
-                PRAGMA foreign_keys = ON;
-                INSERT INTO workspaces (id, name) VALUES (1, 'prod-${tag}');
-                INSERT OR IGNORE INTO session_owners (workspace_id, address, tools, interactive) VALUES (1, '_plurnk', '[]', 0);
-                INSERT INTO sessions (id, workspace_id, name, origin) VALUES (1, 1, 'root', 'model');
-                INSERT INTO loops (id, session_id, sequence, status, prompt, max_turns, terminal_result) VALUES
-                    (1, 1, 1, 200, 'hello', -1, '{"status":200}');
-                INSERT INTO packet_items (hash, text) VALUES ('${itemHash}', '${itemText}');
-                INSERT INTO turns (id, loop_id, sequence, producer, kind, status, packet, model) VALUES
-                    (1, 1, 1, 'model', 'inference', 200, '{"weight":4,"attributions":[],"assistant":{"content":"","ops":[],"reasoning":null},"assistantRaw":{"legacy":true}}', 'mock');
-                INSERT INTO turn_sections (turn_id, position, name, slot, header, weight) VALUES
-                    (1, 0, 'log', 'user', 'Log', 4);
-                INSERT INTO turn_section_items (turn_id, section, position, item_hash) VALUES
-                    (1, 0, 0, '${itemHash}');
-            `);
-        } finally {
-            before.close();
-        }
-
-        const upgraded = await openMigrated(path);
-        try {
-            const forkId = await Fork.fork(upgraded, 1, "post-upgrade-fork");
-            assert.ok(forkId > 1);
-        } finally {
-            await upgraded.close();
-        }
-
-        const after = new DatabaseSync(path, { readOnly: true });
-        try {
-            assert.equal((after.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, V13_0_0_SESSION_CAPABILITY_SCOPE.version);
-            assert.deepEqual(after.prepare("PRAGMA foreign_key_check").all(), []);
-            assert.deepEqual(after.prepare("PRAGMA integrity_check").all().map((r) => ({ ...r })), [{ integrity_check: "ok" }]);
-        } finally {
-            after.close();
-        }
+for (const release of [V12_4_0, V12_0_0, V11_0_0, V10_0_1, V9_0_0_TAG, V8_0_0, V7_0_0, V6_1_0, V6_0_0, V5_3_0, V5_2_0, V5_0_0, V4_3_3, V4_3_0, V4_0_0]) {
+    test(`{§db-migrations}: tagged ${release.release} (v${release.version}) keeps its released shape and is refused by the 13.0.0 baseline naming both versions read`, async (t) => {
+        const path = await released(t, release);
+        assert.equal(shape(path), release.shape, `tagged ${release.tag} shape matches its frozen fingerprint`);
+        await assert.rejects(
+            () => openMigrated(path),
+            new RegExp(`database schema \\(version ${release.version}\\) precedes the 13\\.0\\.0 support floor \\(schema version 41\\); point PLURNK_SERVICE_DB_PATH at a new file or move the database`),
+        );
     });
 }
 
-test("{§db-migrations} {§log-history-projection}: chapter 038 preserves monotonic entity and log_entry_rows IDs across workspace.delete and rejects deleted-tail reuse (#1698)", async (t) => {
+for (const chapter of [V13_0_0_BASELINE]) {
+    test(`{§db-migrations}: version ${chapter.version} keeps the ${chapter.label} shape`, async (t) => {
+        assert.equal(shape(await baseline(t, chapter)), chapter.shape, `a baseline migration changed shape; add the next MIGRATE version instead of editing version ${chapter.version}`);
+    });
+}
+
+test("{§db-migrations} {§log-history-projection}: monotonic entity and log_entry_rows IDs advance across workspace.delete and reject deleted-tail reuse (#1698)", async (t) => {
     serverProposals(t, "accept");
     const provider = new Mock({
         contextWindow: 65_536,

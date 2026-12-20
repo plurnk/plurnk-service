@@ -265,7 +265,7 @@ test("{§provider-request-accounting} {§application-session-observation} Daemon
     }
     await assert.rejects(
         () => readOfflineUsageStatus({ dbPath: oldDbPath, codeDir, projectRoot: Paths.packageRoot, timeZone: "UTC" }),
-        /precedes the 8\.0\.0 support floor \(schema version 25\)/u,
+        /precedes the 13\.0\.0 support floor \(schema version 41\)/u,
     );
 
     const futureDbPath = join(sandbox, "future-v999.db");

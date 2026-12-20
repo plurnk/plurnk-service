@@ -29,7 +29,7 @@
             "requirement": "caret",
             "resolved": "2.15.0",
             "verifiedLatest": "2.15.0",
-            "verifiedAt": "2026-12-12",
+            "verifiedAt": "2026-12-20",
             "budgetDays": 14,
             "why": "ACP v2 draft; wire protocol and TypeScript SDK surface may change in any release"
         },
@@ -41,7 +41,7 @@
             "requirement": "exact",
             "resolved": "1.10.0",
             "verifiedLatest": "1.10.0",
-            "verifiedAt": "2026-12-12",
+            "verifiedAt": "2026-12-20",
             "budgetDays": 14,
             "why": "rapid-cadence multi-provider LLM substrate with no shipped changelog; pinned exact across plurnk-providers"
         },
@@ -157,14 +157,14 @@
                 "repo": "modelcontextprotocol/ext-skills",
                 "track": "branch",
                 "ref": "main",
-                "pinned": "c040fe23ec084fbb540390f994a50c8c75e72f7b",
+                "pinned": "1556add740cef9fb4322ee084f6ecaa4574fdece",
                 "disposition": "adopted",
                 "specTags": [
                     "mcp-skills",
                     "skills-sources"
                 ],
                 "testWitness": "plurnk-mcp/src/McpResources.test.ts",
-                "verifiedAt": "2026-12-17",
+                "verifiedAt": "2026-12-20",
                 "budgetDays": 14,
                 "notes": "Skills discovery, SHA-256 manifest verification, and materialization over MCP"
             },
@@ -225,11 +225,11 @@
                 "repo": "modelcontextprotocol/ext-apps",
                 "track": "branch",
                 "ref": "main",
-                "pinned": "7ddbd2d16feb3ed9150b58e02dbc19bb36f069b0",
+                "pinned": "28501ce9f6db6f3adf170915ebdbb2dac6915da3",
                 "disposition": "excluded",
                 "rationale": "Plurnk is a headless/terminal/ACP agentic VM without an embedded MCP iframe chatbot UI host; plurnk-web renders native ACP surfaces instead.",
                 "reevaluateOn": "MCP Apps defines a headless/non-DOM projection or plurnk-web adds sandboxed tool-UI rendering",
-                "verifiedAt": "2026-12-17",
+                "verifiedAt": "2026-12-20",
                 "budgetDays": 14,
                 "notes": "Explicitly excluded in plurnk-mcp/SPEC.md"
             },
