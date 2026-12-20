@@ -1,5 +1,5 @@
-// Copy-paste audit (#891): jscpd over every workspace's runtime source, cross-package pairs only.
-// On demand: `npm run audit:clones`; never a gate.
+// {§lint-gate} — Cross-package copy-paste gate: jscpd over every workspace's runtime source,
+// failing on any cross-package clone pair (>= 50 tokens).
 import { execFile } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -8,11 +8,13 @@ import { promisify } from "node:util";
 import { usage } from "../lib/usage.mjs";
 
 usage(import.meta, `
-usage: npm run audit:clones
-Copy-paste audit: jscpd over every workspace's runtime source, cross-package pairs only (#891). A report, never a gate.
+usage: npm run audit:clones   (gated in npm test)
+Cross-package copy-paste gate: jscpd over every workspace's runtime source, cross-package pairs only ({§lint-gate}).
 Reads: plurnk-*/src.
-Writes: the report to stdout.
+Writes: the report to stdout; exit 1 if any cross-package clone pair (>= 50 tokens) is found.
 `);
+
+const MAX_CROSS_PACKAGE_CLONES = 0;
 
 export const inspectClones = async (root, jscpdBin = join(resolve(import.meta.dirname, "../.."), "node_modules/.bin/jscpd")) => {
     const packageOf = (file) => file.split("/")[0];
@@ -44,4 +46,5 @@ if (import.meta.main) {
     const span = ({ name, startLoc, endLoc }) => `${name}:${startLoc.line}-${endLoc.line}`;
     for (const { firstFile, secondFile, lines } of crossPackage) console.log(`${String(lines).padStart(4)} lines  ${span(firstFile)}  ~  ${span(secondFile)}`);
     console.log(`audit:clones — ${crossPackage.length} cross-package clone pair(s) of ${total} total (min 50 tokens)`);
+    process.exitCode = crossPackage.length > MAX_CROSS_PACKAGE_CLONES ? 1 : 0;
 }

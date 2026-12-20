@@ -1,6 +1,6 @@
-// Packet Token Floor report — a measurement INSTRUMENT, never a gate.
-// A report, never a gate: always exits 0; a broken measurement prints loudly
-// and yields nothing else.
+// Packet Token Floor decomposition report ({§tokenomics}, {§teaching-corpus}).
+// `teaching-corpus.test.ts` gates the Turn-0 `chars/2` ceiling; this script prints
+// the human-readable per-op decomposition at the end of the drill.
 //
 // The metric: input weight of the FIRST model call for a fresh session in an
 // empty project under the selected config — the price of existing, before any work.
@@ -17,7 +17,7 @@ import { usage } from "../../scripts/lib/usage.mjs";
 
 usage(import.meta, `
 usage: npm run report:floor   (from plurnk-core)
-Measures the packet token floor: the input weight of a fresh session's first model call in an empty project under the selected configuration. A report, never a gate; always exits 0.
+Measures and decomposes the packet token floor: the input weight of a fresh session's first model call in an empty project under the selected configuration ({§tokenomics}, {§teaching-corpus}; Turn-0 ceiling gated in teaching-corpus.test.ts).
 Reads: the Mock-tier bootstrap and .env.defaults.
 Writes: the report to stdout.
 `);
@@ -88,7 +88,7 @@ try {
     const systemTokens = approxTokens(system);
     const userTokens = approxTokens(user) + approxTokens(assistant);
 
-    console.log("packet token floor (fresh session, empty project, mock model) — report only, never a gate");
+    console.log("packet token floor (fresh session, empty project, mock model; ceiling gated in teaching-corpus.test.ts)");
     console.log(`  system prompt : ~${systemTokens} tok (${system.length} chars)`);
     console.log(`  user packet   : ~${userTokens} tok (${user.length} chars)`);
     console.log(`    log rows    : ${rows.length} rows, ${rowActive} tok active, ${rowMetadata} metadata — daemon-weighed (mock weigher; ratios comparable, scale differs from the ~ estimates)`);

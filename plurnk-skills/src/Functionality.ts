@@ -29,15 +29,21 @@ import {
     type WorkspaceCapabilityIdentity,
     isRecord,
 } from "@plurnk/plurnk-contracts";
-import { ConfigurationError, Knob, ResourceEnvironment, isLexicallyWithinDirectory, isWithinDirectory } from "@plurnk/plurnk-meta";
 import {
+    ConfigurationError,
+    Knob,
+    ResourceEnvironment,
+    isLexicallyWithinDirectory,
+    isWithinDirectory,
     prepareFunctionalityDefinitions,
     resolveFunctionalityPaths,
     unavailableFunctionalityAliases,
-    type FunctionalityAdapter,
-    type FunctionalityDiscovery,
-    type ModuleSetupSeam,
-    type WorkspacePaths,
+} from "@plurnk/plurnk-meta";
+import type {
+    FunctionalityAdapter,
+    FunctionalityDiscovery,
+    ModuleSetupSeam,
+    WorkspacePaths,
 } from "@plurnk/plurnk-modules";
 import SkillSource, { isFile, isInsidePath } from "./SkillSource.ts";
 import { SkillsActionError, actionError, messageOf } from "./problems.ts";

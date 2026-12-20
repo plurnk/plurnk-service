@@ -6,15 +6,20 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, rm, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { MCP_WIRE_TOOL } from "@plurnk/plurnk-contracts";
 import { TEACHING_CORPUS } from "@plurnk/plurnk-meta";
+import { Mock, chatMessageText } from "@plurnk/plurnk-providers";
 import Engine from "../../src/loop/Engine.ts";
 import SchemeRegistry from "../../src/schemes/SchemeRegistry.ts";
+import { contentWeight } from "../../src/sql/content-weight.ts";
 import { liveTextReader, teachingCorpusReader } from "../../src/teaching/teaching-corpus.ts";
 import LoopDocs from "../../src/server/loopDocs.ts";
 import PlurnkSkill from "../../src/teaching/PlurnkSkill.ts";
+import { parseLogRecords } from "../LogRecords.ts";
 import { DEFAULT_MIMETYPES } from "./_scheme.ts";
 import Paths from "../../src/Paths.ts";
 import { insertSession, insertWorkspace, openMigrated } from "./_db.ts";
+import { connect, rpcCall, runLoopToTerminal, withDaemon } from "./_rpc.ts";
 
 const corpusRoot = async (): Promise<string> => {
     const root = await mkdtemp(join(tmpdir(), "plurnk-teaching-"));
@@ -121,6 +126,73 @@ test("{§teaching-corpus} {§packet-inject} transient ENOENT after an initial re
         await mkdir(sessionDoc);
         await assert.rejects(() => readTeaching(TEACHING_CORPUS.docs.session.source), /could not be read/);
     } finally {
+        await rm(root, { recursive: true, force: true });
+    }
+});
+
+test("{§tokenomics} {§session-initialization-entry} {§teaching-corpus} Turn-0 packet floor, operating card, and universal mcp wire tool stay within chars/2 weight ceilings", async () => {
+    const cardText = await readFile(Paths.instructionsSystem, "utf8");
+    const cardWeight = contentWeight(cardText);
+    assert.ok(cardWeight <= 125, `plurnk.md weight ${cardWeight} exceeded ceiling 125`);
+
+    const wireToolWeight = contentWeight(JSON.stringify(MCP_WIRE_TOOL));
+    assert.ok(wireToolWeight <= 200, `MCP_WIRE_TOOL JSON weight ${wireToolWeight} exceeded ceiling 200`);
+
+    const prevFilesItems = process.env.PLURNK_SERVICE_FILES_ITEMS;
+    process.env.PLURNK_SERVICE_FILES_ITEMS = "-1";
+    const root = await mkdtemp(join(tmpdir(), "plurnk-turn0-floor-"));
+    try {
+        const provider = new Mock({
+            contextWindow: 65_536,
+            responses: [{
+                assistant: {
+                    content: "",
+                    reasoning: null,
+                    toolCalls: [{ id: "floor_0", name: "mcp", arguments: { server: "plurnk", tool: "done", aside: "complete floor probe", arguments: { text: "ok" } } }],
+                },
+            }],
+        });
+
+        await withDaemon(provider, async (_db, _daemon, addr) => {
+            const ws = await connect(addr);
+            try {
+                await rpcCall(ws, 1, "workspace.create", {
+                    name: `floor-${crypto.randomUUID()}`,
+                    projectRoot: root,
+                });
+                await runLoopToTerminal(ws, 2, { prompt: "ping" });
+            } finally {
+                ws.close();
+            }
+        });
+
+        const messages = provider.received[0];
+        assert.ok(messages !== undefined, "expected first model call to be captured");
+        const system = messages.filter((m) => m.role === "system").map((m) => chatMessageText(m)).join("\n");
+        const userAndTool = messages.filter((m) => m.role === "user" || m.role === "tool").map((m) => chatMessageText(m)).join("\n\n");
+        const assistant = messages.filter((m) => m.role === "assistant").map((m) => chatMessageText(m)).join("\n\n");
+
+        const logSection = /(?:^|\n)## Log\n([\s\S]*?)(?=\n## |$)/u.exec(userAndTool);
+        assert.ok(logSection !== null, "expected Turn-0 packet to contain ## Log section");
+        const rows = parseLogRecords(logSection[1].trim()).map((row) => ({
+            logPath: row.logPath,
+            active: row.tokens ?? 0,
+        }));
+        const rowActive = rows.reduce((sum, row) => sum + row.active, 0);
+        const totalTextWeight = contentWeight(system) + contentWeight(userAndTool) + contentWeight(assistant);
+        const breakdown = rows.map((row) => `${row.logPath}=${row.active}`).join(", ");
+
+        assert.ok(
+            rowActive <= 6_250,
+            `Turn-0 active log weight ${rowActive} exceeded ceiling 6250 (${breakdown})`,
+        );
+        assert.ok(
+            totalTextWeight <= 6_600,
+            `Turn-0 wire text weight ${totalTextWeight} exceeded ceiling 6600 (${breakdown})`,
+        );
+    } finally {
+        if (prevFilesItems === undefined) delete process.env.PLURNK_SERVICE_FILES_ITEMS;
+        else process.env.PLURNK_SERVICE_FILES_ITEMS = prevFilesItems;
         await rm(root, { recursive: true, force: true });
     }
 });

@@ -21,7 +21,7 @@ import { join } from "node:path";
 
 
 describe("ChannelWrite", () => {
-// Tests for src/core/ChannelWrite.ts — channel-write helpers + subscription
+// Tests for src/schemes/ChannelWrite.ts — channel-write helpers + subscription
 // registry primitives for streaming schemes.
 
 

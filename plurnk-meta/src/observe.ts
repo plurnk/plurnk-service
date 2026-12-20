@@ -92,7 +92,7 @@ export const activeTraceContext = (
     const sc = span?.spanContext();
     if (sc === undefined || !trace.isSpanContextValid(sc)) return undefined;
     const flagsHex = (sc.traceFlags & 0xff).toString(16).padStart(2, "0");
-    const serializedState = sanitizeTracestate(sc.traceState?.serialize());
+    const serializedState = sanitizeW3cTracestate(sc.traceState?.serialize());
     return {
         traceparent: `00-${sc.traceId}-${sc.spanId}-${flagsHex}`,
         ...(serializedState !== undefined ? { tracestate: serializedState } : {}),

@@ -7,8 +7,8 @@ import { usage } from "../lib/usage.mjs";
 import { shipsDist } from "../package-build-policy.mjs";
 
 usage(import.meta, `
-usage: npm run audit:direction
-Runtime import-direction audit with dependency-cruiser over the built output: runtime imports are the compiler's output, not a second reading of TypeScript (#1053). On demand, never a gate.
+usage: npm run direction:check   (or npm run audit:direction to build first; gated in npm test)
+Runtime import-direction gate with dependency-cruiser over built output: enforces cross-package owner boundaries, runtime cycle freedom, and the intra-plurnk-core downward VM organ order ({§lint-gate}).
 Reads: each workspace's dist/ (or shipped JS for dist-less workspaces).
 Writes: violations to stdout; exit 1 on any.
 `);

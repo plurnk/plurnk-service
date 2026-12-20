@@ -2,7 +2,7 @@ import type { TextRegion } from "@plurnk/plurnk-contracts";
 import { buildJsonOutline } from "./buildJsonOutline.ts";
 import { format } from "./format.ts";
 import { projectDeepXml } from "./projectDeepXml.ts";
-import { projectJsonToXml } from "./projectJsonToXml.ts";
+import { projectJsonToXml, type ProjectLineFor } from "./projectJsonToXml.ts";
 import { queryGlob, queryRegex } from "./query-text.ts";
 import { QueryParseFailureError, UnsupportedDialectError } from "./QueryError.ts";
 import type {
@@ -20,6 +20,7 @@ export type HandlerContent = string | Uint8Array;
 export interface JsonQueryTarget {
     readonly value: unknown;
     readonly regions: (pointer: string) => readonly TextRegion[] | undefined;
+    readonly xmlLineFor?: ProjectLineFor;
 }
 
 export const startsWithBytes = (bytes: Uint8Array, magic: readonly number[], offset = 0): boolean =>
@@ -78,7 +79,7 @@ export default class BaseHandler {
     async deepXml(content: HandlerContent): Promise<string> {
         const target = this.jsonQueryTarget(content, "xml");
         if (target !== null) {
-            return projectJsonToXml(target.value, "root", target.regions, "value");
+            return projectJsonToXml(target.value, "root", target.xmlLineFor ?? target.regions, "value");
         }
         return projectDeepXml(
             await this.deepJson(content),

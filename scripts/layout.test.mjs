@@ -8,6 +8,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { inspectClones } from "./audit/clones.mjs";
 import { inspectDirections } from "./audit/direction.mjs";
+import { CORE_ORGAN_LAYERS } from "./lib/dependency-cruiser.mjs";
 
 const root = join(import.meta.dirname, "..");
 const rootUrl = new URL("../", import.meta.url);
@@ -216,6 +217,35 @@ test("{§lint-gate} runtime direction audit scans shipped JS for dist-less works
     const report = await inspectDirections(tempRoot);
     assert.deepEqual(report.violations, []);
     assert.equal(report.modules.length, 2);
+});
+
+test("{§lint-gate} every production entry directly under plurnk-core/src belongs to a declared VM organ layer", async () => {
+    const entries = await readdir(join(root, "plurnk-core/src"), { withFileTypes: true });
+    const productionEntries = entries
+        .map((entry) => entry.name)
+        .filter((name) => !/\.test\.[^.]+$/u.test(name))
+        .toSorted();
+    const declaredEntries = CORE_ORGAN_LAYERS.map((layer) => layer.entry).toSorted();
+    assert.deepEqual(productionEntries, declaredEntries);
+});
+
+test("{§lint-gate} runtime direction audit rejects upward organ imports inside plurnk-core while allowing downward edges", async (t) => {
+    const tempRoot = await directionFixture(t, {
+        "plurnk-core/src/sql/ok.ts": "export const ok = 1;",
+        "plurnk-core/src/sql/low.ts": 'export { high } from "../schemes/high.js";',
+        "plurnk-core/src/teaching/tool.ts": 'export { daemon } from "../server/daemon.js";',
+        "plurnk-core/src/schemes/high.ts": "export const high = 2;",
+        "plurnk-core/src/packet/pkt.ts": 'export { eng } from "../loop/eng.js";',
+        "plurnk-core/src/loop/eng.ts": 'import { ok } from "../sql/ok.js"; export const eng = ok;',
+        "plurnk-core/src/server/daemon.ts": "export const daemon = 3;",
+    });
+    const { violations } = await inspectDirections(tempRoot);
+    const rules = violations.map(({ rule }) => rule.name).toSorted();
+    assert.deepEqual(rules, [
+        "no-core-organ-upward-from-packet",
+        "no-core-organ-upward-from-sql",
+        "no-core-organ-upward-from-teaching",
+    ]);
 });
 
 test("{§scripts-layout} cross-package clone audit filters intra-package duplicates and ranks cross-package pairs", async (t) => {

@@ -214,7 +214,6 @@ try {
     const clientKitSpec = serviceSpecs.find((spec) => spec.includes("plurnk-plurnk-client-kit-"));
     const parserSpec = serviceSpecs.find((spec) => spec.includes("plurnk-plurnk-parser-"));
     const acpSpec = serviceSpecs.find((spec) => spec.includes("plurnk-plurnk-acp-"));
-    const coreSpec = serviceSpecs.find((spec) => spec.includes("plurnk-plurnk-service-"));
     if (contractsSpec === undefined || clientKitSpec === undefined || parserSpec === undefined || acpSpec === undefined) {
         throw new Error("packed platform omitted @plurnk/plurnk-contracts, @plurnk/plurnk-client-kit, @plurnk/plurnk-parser, or @plurnk/plurnk-acp");
     }
@@ -233,19 +232,18 @@ try {
         ["@plurnk/plurnk-contracts", `file:${contractsSpec}`],
         ["@plurnk/plurnk-client-kit", `file:${clientKitSpec}`],
         ["@plurnk/plurnk-acp", `file:${acpSpec}`],
-        ...(coreSpec === undefined ? [] : [["@plurnk/plurnk-service", `file:${coreSpec}`]]),
     ]);
-    for (const sec of ["dependencies", "optionalDependencies"]) {
-        if (!stagedTerminalPkg[sec]) continue;
+    delete stagedTerminalPkg.optionalDependencies;
+    if (stagedTerminalPkg.dependencies) {
         for (const [pkgName, localUrl] of localSpecMap) {
-            if (Object.hasOwn(stagedTerminalPkg[sec], pkgName)) {
-                stagedTerminalPkg[sec][pkgName] = localUrl;
+            if (Object.hasOwn(stagedTerminalPkg.dependencies, pkgName)) {
+                stagedTerminalPkg.dependencies[pkgName] = localUrl;
             }
         }
     }
     await writeFile(terminalPkgPath, `${JSON.stringify(stagedTerminalPkg, null, 4)}\n`);
     await run("npm", [
-        "install", "--ignore-scripts", "--no-audit", "--no-fund", "--omit=optional",
+        "install", "--ignore-scripts", "--no-audit", "--no-fund",
         "--package-lock=false", "--no-save", contractsSpec, clientKitSpec, parserSpec, acpSpec,
     ], { cwd: terminalStage, maxBuffer: 64 * 1024 * 1024 });
     await writeFile(terminalPkgPath, originalTerminalPkgRaw);

@@ -266,9 +266,9 @@ export async function* parseSseByteStream(
 export const resolveClientRequestHeaders = async (
     options: {
         readonly headers?: Readonly<Record<string, string>>;
-        readonly getHeaders?: () => Record<string, string> | Promise<Record<string, string>>;
-        readonly token?: string;
-        readonly getToken?: () => string | undefined | Promise<string | undefined>;
+        readonly getHeaders?: () => Readonly<Record<string, string>> | Promise<Readonly<Record<string, string>>>;
+        readonly token?: string | null;
+        readonly getToken?: () => string | null | undefined | Promise<string | null | undefined>;
     },
     defaults: Readonly<Record<string, string>> = {},
 ): Promise<Record<string, string>> => {

@@ -21,6 +21,7 @@ import {
     hasWorkspaceSessionAccess,
     isRecord,
     isSessionCapabilitySubset,
+    projectAdmissionSubject,
     resolvePublicOrigin,
     satisfiesCapabilityScope,
     type ProblemDetails,
@@ -34,7 +35,7 @@ import {
     type WorkspaceFileLiveSession,
 } from "@plurnk/plurnk-contracts/port";
 import { MessageScheme, type SchemeRegistrationSeam } from "@plurnk/plurnk-schemes";
-import { projectAdmissionSubject, type DaemonModule, type ModuleQuiescence, type ModuleSetupSeam } from "@plurnk/plurnk-modules";
+import type { DaemonModule, ModuleQuiescence, ModuleSetupSeam } from "@plurnk/plurnk-modules";
 import { createConnectionAgent } from "./agent.ts";
 import type { PromptIdempotencyEntry } from "./agent/context.ts";
 import { resolveModuleOptions, type ModuleOptions, type ResolvedModuleOptions } from "./config.ts";
