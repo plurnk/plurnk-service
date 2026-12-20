@@ -210,20 +210,49 @@ const NON_HTTP_HEADER_SELECTION_KEYS = [
     "range", "lines", "line", "scope", "region", "limit", "pattern", "matcher", "query",
 ] as const;
 
-const NON_HTTP_HEADER_IGNORED_KEYS: ReadonlySet<string> = new Set([
-    "case", "ignoreCase", "ignore_case", "caseSensitive", "case_sensitive",
-    "Accept", "accept", "select", "include", "include-lines", "include_lines",
-    "summary", "compact", "patternDialect", "pattern_dialect",
-    "x-plurnk-detail", "token-deltas", "lastEventId",
-]);
+const HEADER_CAPABLE_SCHEME_RE = /(?:^|[\s,|])(?:https?|wss?):\/\//iu;
 
-const NON_HTTP_HEADER_DISPLAY_TOGGLES: ReadonlySet<string> = new Set([
-    "recursive",
-    "lineNumbers", "line_numbers", "line-numbers", "line-number", "lineNumber",
-    "includeLineNumbers", "include_line_numbers", "includeLineNumber",
-    "showLine", "show_line", "showLines", "show_lines",
-    "withHashes", "with_hashes",
-]);
+const mentionsHeaderCapableScheme = (value: unknown): boolean => {
+    if (typeof value === "string") return HEADER_CAPABLE_SCHEME_RE.test(value.trim());
+    if (Array.isArray(value)) return value.some((entry) => mentionsHeaderCapableScheme(entry));
+    if (isRecord(value)) {
+        return mentionsHeaderCapableScheme([
+            value.path, value.paths, value.target, value.targets, value.uri, value.resource,
+            value.file_path, value.filePath, value.filepath, value.file,
+        ]);
+    }
+    return false;
+};
+
+const hoistNonHttpHeaderSelections = (
+    obj: Record<string, unknown>,
+    hdrs: Readonly<Record<string, unknown>>,
+    allowed: ReadonlySet<string>,
+    opLabel: string,
+): void => {
+    for (const selKey of NON_HTTP_HEADER_SELECTION_KEYS) {
+        if (allowed.has(selKey) && hdrs[selKey] !== undefined && typeof hdrs[selKey] !== "boolean" && isBlankOption(obj[selKey])) {
+            obj[selKey] = hdrs[selKey];
+        }
+    }
+    if (allowed.has("limit") && isBlankOption(obj.limit)) {
+        for (const limitAlias of ["max", "maxResults", "max_results", "maxMatches", "max_matches"] as const) {
+            if (hdrs[limitAlias] !== undefined && hdrs[limitAlias] !== null && isIntegerLineValue(hdrs[limitAlias])) {
+                obj.limit = hdrs[limitAlias];
+                break;
+            }
+        }
+    }
+    if (
+        (opLabel === "plurnk.read" || opLabel === "plurnk.find")
+        && hdrs.offset !== undefined
+        && hdrs.offset !== null
+        && isIntegerLineValue(hdrs.offset)
+        && isBlankOption(obj.offset)
+    ) {
+        obj.offset = hdrs.offset;
+    }
+};
 
 export const assertAllowedKeys = (
     obj: Record<string, unknown>,
@@ -259,7 +288,7 @@ export const assertAllowedKeys = (
                         obj.headers = parsedHeaders;
                     }
                 } catch {
-                    // leave scalar string for toHeaders diagnostic
+                    // leave scalar string for toHeaders diagnostic on HTTP/WS targets
                 }
             }
         }
@@ -267,63 +296,34 @@ export const assertAllowedKeys = (
     while (isRecord(obj.headers) && Object.keys(obj.headers).length === 1 && isRecord(obj.headers.headers)) {
         obj.headers = obj.headers.headers;
     }
-    if (allowCommentaryKeys && isRecord(obj.headers)) {
-        const rawTarget = obj.path ?? obj.target ?? obj.uri ?? obj.resource ?? obj.file_path ?? obj.filePath ?? obj.filepath ?? obj.file ?? obj.from ?? obj.source;
-        const isHttpTarget = typeof rawTarget === "string" && /^https?:\/\//iu.test(rawTarget.trim());
-        if (!isHttpTarget) {
-            const hdrs = { ...obj.headers };
-            let mutated = false;
-            for (const selKey of NON_HTTP_HEADER_SELECTION_KEYS) {
-                if (allowed.has(selKey) && hdrs[selKey] !== undefined) {
-                    if (typeof hdrs[selKey] !== "boolean" && isBlankOption(obj[selKey])) {
-                        obj[selKey] = hdrs[selKey];
-                    }
-                    delete hdrs[selKey];
-                    mutated = true;
-                }
-            }
-            if (allowed.has("limit")) {
-                for (const limitAlias of ["max", "maxResults", "max_results", "maxMatches", "max_matches"] as const) {
-                    if (hdrs[limitAlias] !== undefined && (isIntegerLineValue(hdrs[limitAlias]) || hdrs[limitAlias] === null)) {
-                        if (hdrs[limitAlias] !== null && isBlankOption(obj.limit)) {
-                            obj.limit = hdrs[limitAlias];
-                        }
-                        delete hdrs[limitAlias];
-                        mutated = true;
-                    }
-                }
-            }
-            if (hdrs.offset !== undefined && (isIntegerLineValue(hdrs.offset) || hdrs.offset === null)) {
-                if ((opLabel === "plurnk.read" || opLabel === "plurnk.find") && hdrs.offset !== null && isBlankOption(obj.offset)) {
-                    obj.offset = hdrs.offset;
-                }
-                if (
-                    opLabel === "plurnk.read"
-                    || opLabel === "plurnk.find"
-                    || hdrs.offset === null
-                    || Number(String(hdrs.offset).trim()) === 0
-                ) {
-                    delete hdrs.offset;
-                    mutated = true;
-                }
-            }
-            for (const ignKey of Object.keys(hdrs)) {
-                if (
-                    NON_HTTP_HEADER_IGNORED_KEYS.has(ignKey)
-                    || (NON_HTTP_HEADER_DISPLAY_TOGGLES.has(ignKey) && (typeof hdrs[ignKey] === "boolean" || hdrs[ignKey] === null))
-                    || (
-                        (ignKey === "context" || ignKey === "before" || ignKey === "after" || ignKey === "maxLines" || ignKey === "max_lines")
-                        && (isIntegerLineValue(hdrs[ignKey]) || typeof hdrs[ignKey] === "boolean" || hdrs[ignKey] === null)
-                    )
-                ) {
-                    delete hdrs[ignKey];
-                    mutated = true;
-                }
-            }
-            if (Object.keys(hdrs).length === 0) {
+    if (allowCommentaryKeys) {
+        if (opLabel === "plurnk.move" || opLabel === "plurnk.copy") {
+            const fromCapable = mentionsHeaderCapableScheme([
+                obj.from, obj.source, obj.src, obj.oldPath, obj.old_path,
+                obj.path, obj.uri, obj.resource, obj.file_path, obj.filePath, obj.filepath, obj.file, obj.target,
+            ]);
+            const toCapable = mentionsHeaderCapableScheme([
+                obj.to, obj.destination, obj.dest, obj.path2, obj.newPath, obj.new_path,
+                obj.target, obj.path, obj.uri, obj.resource, obj.file_path, obj.filePath, obj.filepath, obj.file,
+            ]);
+            if (!fromCapable) {
+                if (isRecord(obj.headers)) hoistNonHttpHeaderSelections(obj, obj.headers, allowed, opLabel);
                 delete obj.headers;
-            } else if (mutated) {
-                obj.headers = hdrs;
+                delete obj.fromHeaders;
+                delete obj.sourceHeaders;
+            }
+            if (!toCapable) {
+                delete obj.toHeaders;
+                delete obj.destinationHeaders;
+            }
+        } else if (obj.headers !== undefined) {
+            const hasHeaderCapableTarget = mentionsHeaderCapableScheme([
+                obj.path, obj.paths, obj.target, obj.targets, obj.uri, obj.resource,
+                obj.file_path, obj.filePath, obj.filepath, obj.file, obj.to, obj.id, obj.ids, obj.edits,
+            ]);
+            if (!hasHeaderCapableTarget) {
+                if (isRecord(obj.headers)) hoistNonHttpHeaderSelections(obj, obj.headers, allowed, opLabel);
+                delete obj.headers;
             }
         }
     }
