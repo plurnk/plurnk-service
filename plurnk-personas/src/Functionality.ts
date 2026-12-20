@@ -34,15 +34,20 @@ import {
     assertContainedPath,
     type SkillTree,
 } from "@plurnk/plurnk-agent-skills";
-import { ConfigurationError, isLexicallyWithinDirectory, isRegularFile as isFile, isWithinDirectory } from "@plurnk/plurnk-meta";
 import {
+    ConfigurationError,
+    isLexicallyWithinDirectory,
+    isRegularFile as isFile,
+    isWithinDirectory,
     prepareFunctionalityDefinitions,
     resolveFunctionalityPaths,
     unavailableFunctionalityAliases,
-    type FunctionalityAdapter,
-    type FunctionalityDiscovery,
-    type ModuleSetupSeam,
-    type WorkspacePaths,
+} from "@plurnk/plurnk-meta";
+import type {
+    FunctionalityAdapter,
+    FunctionalityDiscovery,
+    ModuleSetupSeam,
+    WorkspacePaths,
 } from "@plurnk/plurnk-modules";
 import type { ResourceTreeSource } from "@plurnk/plurnk-schemes";
 import {

@@ -13,9 +13,11 @@ export default class JsonSource {
     }
 
     static queryTarget(content: string, tree: Node, xmlValue?: () => unknown): JsonQueryTarget {
+        const source = new JsonSource(content, tree);
         return {
             value: xmlValue === undefined ? (getNodeValue(tree) as unknown) : xmlValue(),
-            regions: new JsonSource(content, tree).regions(),
+            regions: source.regions(),
+            xmlLineFor: (pointer) => source.span(pointer),
         };
     }
 

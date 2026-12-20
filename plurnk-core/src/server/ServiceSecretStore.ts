@@ -58,6 +58,7 @@ export default class ServiceSecretStore {
             aad: ENVELOPE_AAD,
             ivLength: gcmIvLength,
             tagLength: gcmTagLength,
+            label: "service secret store",
         });
         if (!isRecord(parsed) || parsed.version !== 1 || !isRecord(parsed.entries)) {
             throw new Error("invalid service secret store payload");

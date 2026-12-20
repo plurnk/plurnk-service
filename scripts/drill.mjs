@@ -11,7 +11,7 @@ import { usage } from "./lib/usage.mjs";
 
 usage(import.meta, `
 usage: npm test   (node scripts/drill.mjs; the pre-push hook runs it on a push to main)
-The deterministic gate: the platform's one build, root lint and unit, then every workspace's lint, unit and intg tiers, client conformance (when ../plurnk or PLURNK_CLIENT_CHECKOUT is present, and unconditionally on canonical main pushes), web conformance (when ../plurnk-web or PLURNK_WEB_CHECKOUT is present, and unconditionally on canonical main pushes), and offline dependency ledger checks (plus live deps:drift on canonical main pushes). Each node --test tier emits Node's native per-file coverage table as report-only output (--experimental-test-coverage --test-coverage-include-all --test-coverage-include=<scope> must precede --test or Node silently swallows it; --test-coverage-include scopes the table and all-files roll-up to the package's own source so imported workspace dependencies do not pollute it; {§lint-gate}). Test detail is printed only when a phase goes red; no phase can fail on coverage.
+The deterministic gate: the platform's one build, root lint, runtime import direction, cross-package clone check, and root unit, then every workspace's lint, unit and intg tiers, client conformance (when ../plurnk or PLURNK_CLIENT_CHECKOUT is present, and unconditionally on canonical main pushes), web conformance (when ../plurnk-web or PLURNK_WEB_CHECKOUT is present, and unconditionally on canonical main pushes), and offline dependency ledger checks (plus live deps:drift on canonical main pushes). Each node --test tier emits Node's native per-file coverage table as report-only output (--experimental-test-coverage --test-coverage-include-all --test-coverage-include=<scope> must precede --test or Node silently swallows it; --test-coverage-include scopes the table and all-files roll-up to the package's own source so imported workspace dependencies do not pollute it; {§lint-gate}). Test detail is printed only when a phase goes red; no phase can fail on coverage.
 Reads: PLURNK_GATE_BASE and PLURNK_GATE_HEAD from the pre-push hook, to scope intg to the changed workspaces (full on a root or framework change) and require client conformance, web conformance and deps:drift; the hook runs it in a throwaway worktree beside this checkout, built from the pushed commit with this checkout's node_modules copied whole (run npm install after a lockfile change).
 Writes: the phase summary and per-file coverage tables to stdout; exit 1 on any red phase.
 `);
@@ -261,6 +261,8 @@ if (import.meta.main) {
         const runPhases = async () => {
             if (!(await phase("build", "build", [rootTarget]))) return 1;
             if (!(await phase("root", "root:lint", [rootTarget]))) return 1;
+            if (!(await phase("direction", "direction:check", [rootTarget]))) return 1;
+            if (!(await phase("clones", "audit:clones", [rootTarget]))) return 1;
             if (!(await phase("root unit", "root:unit", [rootTarget]))) return 1;
             if (!(await phase("lint", "test:lint", workspaces))) return 1;
             if (!(await phase("unit", "test:unit", workspaces))) return 1;
@@ -291,8 +293,7 @@ if (import.meta.main) {
             // live registry drift additionally gates canonical main pushes.
             if (!(await phase("deps", "deps:check", [rootTarget]))) return 1;
             if (process.env.PLURNK_GATE_HEAD && !(await phase("deps drift", "deps:drift", [rootTarget]))) return 1;
-            // Packet Token Floor — a report, never a gate. The script always exits 0 and its output IS the
-            // deliverable, so it runs outside phase() and prints directly.
+            // Packet Token Floor decomposition report (`teaching-corpus.test.ts` gates the Turn-0 ceiling).
             console.log((await run(rootTarget.dir, "report:floor")).out.trim());
             console.log(`drill green in ${Math.round((Date.now() - t0) / 1000)}s`);
             return 0;

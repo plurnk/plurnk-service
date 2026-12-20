@@ -18,6 +18,7 @@ import {
     isRecord,
     isSafeInteger,
     matchesNotificationFilter,
+    parseHttpRequestTarget,
     parseScopedRoute,
     toDaemonControlEnvelope,
     type DaemonNotification,
@@ -29,7 +30,7 @@ import {
 } from "@plurnk/plurnk-contracts";
 import { attachSseKeepAlive, writeHttpProblem, type ApplicationPort } from "@plurnk/plurnk-contracts/port";
 import { Knob } from "@plurnk/plurnk-meta";
-import { parseHttpRequestTarget, type DaemonModule, type ModuleQuiescence } from "@plurnk/plurnk-modules";
+import type { DaemonModule, ModuleQuiescence } from "@plurnk/plurnk-modules";
 import ProjectRootPolicy from "../config/ProjectRootPolicy.ts";
 import { OperationFailureError } from "../sql/results.ts";
 import {
@@ -156,7 +157,7 @@ export default class NotificationsEndpoint implements DaemonModule {
             );
             return;
         }
-        const targetResult = parseHttpRequestTarget(req.url, "/notifications", "http://listener", NOTIFICATIONS_OWNER);
+        const targetResult = parseHttpRequestTarget(req.url, "/notifications", "http://listener", "daemon:notifications");
         if (!targetResult.ok) {
             writeProblem(res, targetResult.problem);
             return;

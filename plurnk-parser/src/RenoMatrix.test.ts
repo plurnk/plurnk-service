@@ -162,26 +162,6 @@ describe("Reflective Emission Normalization (RENO) matrix ({§reno})", () => {
                 },
                 expectedOps: 'plurnk.read({"path":"README.md","range":"1,-1"}) // whole file',
             },
-            {
-                label: "multi-anchor list '@ZMMe2,@b78x9,@AHrUZ' normalizes to endpoints '@ZMMe2,@AHrUZ'",
-                call: {
-                    name: "mcp",
-                    arguments: {
-                        server: "plurnk",
-                        tool: "edit",
-                        aside: "replace 3 lines",
-                        arguments: { path: "src/app.ts", range: "@ZMMe2,@b78x9,@AHrUZ", text: "replaced" },
-                    },
-                },
-                expectedCall: {
-                    server: "plurnk",
-                    tool: "edit",
-                    aside: "replace 3 lines",
-                    arguments: { path: "src/app.ts", range: "@ZMMe2,@AHrUZ", text: "replaced" },
-                },
-                expectedOps: 'plurnk.edit({"path":"src/app.ts","range":"@ZMMe2,@AHrUZ","text":"replaced"}) // replace 3 lines',
-            },
-
             // 2. Cold introspection probes & file/search verb reflexes
             {
                 label: "plurnk.describe({}) normalizes to plurnk.read mcp:///plurnk.md",

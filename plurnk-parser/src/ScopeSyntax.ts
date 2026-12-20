@@ -267,9 +267,6 @@ export const parseTextLineMarker = (
             `range: "${marks[0]},1,${marks[0]},1"`,
         );
     }
-    if (marks.length >= 3 && marks.every((mark): mark is string => typeof mark === "string" && mark.startsWith("@"))) {
-        return { marks: [marks[0], marks[marks.length - 1]] };
-    }
     if (
         marks.length === 3
         && typeof marks[0] === "string" && marks[0].startsWith("@")

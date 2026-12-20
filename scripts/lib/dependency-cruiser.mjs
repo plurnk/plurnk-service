@@ -1,8 +1,35 @@
-// Runtime import-direction audit (#1053). On demand only: `npm run audit:direction`; never a gate.
-// Package classes by directory: core `plurnk-core`, frameworks `plurnk-<kind>`,
-// their extensions `plurnk-<kind>-<name>` ({§core-extension-composition}); the parser is imported only
-// where AGENTS.md declares (the service, plurnk-acp, plurnk-execs).
+// {§lint-gate} {§core-extension-composition} — Runtime import-direction gate over built dist output.
+// Enforces cross-package framework/leaf/parser boundaries and the intra-plurnk-core downward VM organ DAG.
 const FRAMEWORKS = "schemes|execs|mimetypes|providers";
+
+export const CORE_ORGAN_LAYERS = [
+    { name: "paths", entry: "Paths.ts", pattern: "Paths\\.js$" },
+    { name: "observe", entry: "observe", pattern: "observe/" },
+    { name: "sql", entry: "sql", pattern: "sql/" },
+    { name: "config", entry: "config", pattern: "config/" },
+    { name: "build-info", entry: "build-info.ts", pattern: "build-info\\.js$" },
+    { name: "content", entry: "content", pattern: "content/" },
+    { name: "launch", entry: "launch", pattern: "launch/" },
+    { name: "teaching", entry: "teaching", pattern: "teaching/" },
+    { name: "session", entry: "session", pattern: "session/" },
+    { name: "schemes", entry: "schemes", pattern: "schemes/" },
+    { name: "packet", entry: "packet", pattern: "packet/" },
+    { name: "loop", entry: "loop", pattern: "loop/" },
+    { name: "evidence", entry: "evidence", pattern: "evidence/" },
+    { name: "server", entry: "server", pattern: "server/" },
+    { name: "service", entry: "service.ts", pattern: "service\\.js$" },
+];
+
+const coreOrganRules = CORE_ORGAN_LAYERS.slice(0, -1).map((layer, index) => {
+    const higher = CORE_ORGAN_LAYERS.slice(index + 1).map((above) => above.pattern).join("|");
+    return {
+        name: `no-core-organ-upward-from-${layer.name}`,
+        comment: `plurnk-core/${layer.entry} sits below higher VM organs and must not import upward into them`,
+        severity: "error",
+        from: { path: `^plurnk-core/dist/(?:${layer.pattern})` },
+        to: { path: `^plurnk-core/dist/(?:${higher})` },
+    };
+});
 
 export default {
     forbidden: [
@@ -41,6 +68,7 @@ export default {
             from: {},
             to: { circular: true },
         },
+        ...coreOrganRules,
     ],
     options: {
         doNotFollow: { path: "node_modules" },

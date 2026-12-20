@@ -27,6 +27,13 @@ import { createDecipheriv } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import path from "node:path";
+import type {
+    FunctionalityIdentity,
+    FunctionalityOutcome,
+    FunctionalityPreparation,
+    FunctionalityPreparedDefinition,
+    ProjectRootConfinement,
+} from "@plurnk/plurnk-contracts";
 import ConfigurationError from "./ConfigurationError.ts";
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
@@ -75,15 +82,17 @@ export const openAes256GcmJson = (
         readonly aad: Buffer;
         readonly ivLength?: number;
         readonly tagLength?: number;
+        readonly label?: string;
     },
 ): unknown => {
     const ivLength = options.ivLength ?? 12;
     const tagLength = options.tagLength ?? 16;
+    const label = options.label ?? "AES-256-GCM envelope";
     if (raw.length <= options.magic.length + ivLength + tagLength) {
-        throw new Error("corrupt AES-256-GCM envelope");
+        throw new Error(`corrupt ${label}`);
     }
     if (!raw.subarray(0, options.magic.length).equals(options.magic)) {
-        throw new Error("invalid AES-256-GCM envelope magic");
+        throw new Error(`invalid ${label} magic`);
     }
     const ivOffset = options.magic.length;
     const tagOffset = ivOffset + ivLength;
@@ -94,6 +103,57 @@ export const openAes256GcmJson = (
     const plaintext = Buffer.concat([decipher.update(raw.subarray(cipherOffset)), decipher.final()]).toString("utf8");
     return JSON.parse(plaintext);
 };
+
+export interface FunctionalityWorkspacePaths {
+    readonly home: string;
+    readonly projectRoot: string | null;
+    readonly projectRootConfinement?: ProjectRootConfinement;
+    readonly workspaceName?: string;
+    readonly configurationRoots: readonly {
+        readonly scope: string;
+        readonly directory: string;
+    }[];
+}
+
+export const resolveFunctionalityPaths = async <Paths extends FunctionalityWorkspacePaths = FunctionalityWorkspacePaths>(
+    seam: {
+        workspacePaths(workspaceId: number): Promise<Paths>;
+        servicePaths?(): Paths;
+    },
+    identity: FunctionalityIdentity,
+    home: string,
+): Promise<FunctionalityWorkspacePaths> => {
+    if (identity.scope === "service") {
+        if (seam.servicePaths !== undefined) return seam.servicePaths();
+        return { home, projectRoot: null, configurationRoots: [], projectRootConfinement: "unrestricted" };
+    }
+    return await seam.workspacePaths(identity.workspaceId);
+};
+
+export const prepareFunctionalityDefinitions = <Definition extends object, Snapshot extends { readonly unavailable?: readonly string[] }>(
+    preparation: FunctionalityPreparation<Definition, Snapshot>,
+    isExempt: (workspaceId: number, alias: string, entry: FunctionalityPreparedDefinition<Definition>) => boolean,
+): {
+    readonly definitions: Map<string, Definition>;
+    readonly exemptAliases: Set<string>;
+    readonly carried: Set<string>;
+    readonly outcomes: Map<string, FunctionalityOutcome>;
+} => {
+    preparation.signal.throwIfAborted();
+    return {
+        definitions: new Map([...preparation.enabled].map(([alias, { definition }]) => [alias, definition])),
+        exemptAliases: new Set(
+            [...preparation.enabled]
+                .filter(([alias, entry]) => isExempt(preparation.workspaceId, alias, entry))
+                .map(([alias]) => alias),
+        ),
+        carried: new Set(preparation.previous?.unavailable ?? []),
+        outcomes: new Map<string, FunctionalityOutcome>(),
+    };
+};
+
+export const unavailableFunctionalityAliases = (outcomes: ReadonlyMap<string, FunctionalityOutcome>): string[] =>
+    [...outcomes].filter(([, outcome]) => outcome.state === "unavailable").map(([alias]) => alias);
 
 export interface PackageCandidate {
     dir: string;

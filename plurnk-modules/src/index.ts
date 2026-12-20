@@ -15,98 +15,20 @@ import type {
     FunctionalityDiscoverQuery,
     FunctionalityFamilyHandle,
     FunctionalityIdentity,
-    FunctionalityOutcome,
     FunctionalityOrigin,
     FunctionalityPreparation,
     FunctionalityPrepared,
-    FunctionalityPreparedDefinition,
     FunctionalityScope,
     FunctionalityServiceDefinition,
     HttpModuleSurface,
     JsonSchema,
     Notice,
     PlurnkStatement,
-    ProblemDetails,
     ProjectRootConfinement,
     WorkloadIdentityAuthority,
     WorkspaceCapabilityIdentity,
 } from "@plurnk/plurnk-contracts";
-import { Problems } from "@plurnk/plurnk-contracts";
 import type { ApplicationPort } from "@plurnk/plurnk-contracts/port";
-
-export const resolveFunctionalityPaths = async (
-    seam: Pick<ModuleSetupSeam, "workspacePaths" | "servicePaths">,
-    identity: FunctionalityIdentity,
-    home: string,
-): Promise<WorkspacePaths> => {
-    if (identity.scope === "service") {
-        if (seam.servicePaths !== undefined) return seam.servicePaths();
-        return { home, projectRoot: null, configurationRoots: [], projectRootConfinement: "unrestricted" };
-    }
-    return await seam.workspacePaths(identity.workspaceId);
-};
-
-export const prepareFunctionalityDefinitions = <Definition extends object, Snapshot extends { readonly unavailable?: readonly string[] }>(
-    preparation: FunctionalityPreparation<Definition, Snapshot>,
-    isExempt: (workspaceId: number, alias: string, entry: FunctionalityPreparedDefinition<Definition>) => boolean,
-): {
-    readonly definitions: Map<string, Definition>;
-    readonly exemptAliases: Set<string>;
-    readonly carried: Set<string>;
-    readonly outcomes: Map<string, FunctionalityOutcome>;
-} => {
-    preparation.signal.throwIfAborted();
-    return {
-        definitions: new Map([...preparation.enabled].map(([alias, { definition }]) => [alias, definition])),
-        exemptAliases: new Set(
-            [...preparation.enabled]
-                .filter(([alias, entry]) => isExempt(preparation.workspaceId, alias, entry))
-                .map(([alias]) => alias),
-        ),
-        carried: new Set(preparation.previous?.unavailable ?? []),
-        outcomes: new Map<string, FunctionalityOutcome>(),
-    };
-};
-
-export const unavailableFunctionalityAliases = (outcomes: ReadonlyMap<string, FunctionalityOutcome>): string[] =>
-    [...outcomes].filter(([, outcome]) => outcome.state === "unavailable").map(([alias]) => alias);
-
-export const parseHttpRequestTarget = (
-    rawUrl: string | undefined,
-    fallbackPath: string,
-    baseOrigin: string,
-    owner: string,
-): { readonly ok: true; readonly url: URL } | { readonly ok: false; readonly problem: ProblemDetails } => {
-    try {
-        return { ok: true, url: new URL(rawUrl ?? fallbackPath, baseOrigin) };
-    } catch {
-        return {
-            ok: false,
-            problem: Problems.create(owner, "request-target-invalid", 400, "The HTTP request target is invalid.", {
-                path: rawUrl ?? null,
-                stage: "routing",
-                retryable: false,
-            }),
-        };
-    }
-};
-
-export const projectAdmissionSubject = (admission: {
-    readonly subject: string;
-    readonly handle?: string;
-    readonly name?: string;
-    readonly scopes?: ReadonlySet<string>;
-}): {
-    readonly subject: string;
-    readonly handle?: string;
-    readonly name?: string;
-    readonly scopes?: ReadonlySet<string>;
-} => ({
-    subject: admission.subject,
-    ...(admission.handle !== undefined ? { handle: admission.handle } : {}),
-    ...(admission.name !== undefined ? { name: admission.name } : {}),
-    ...(admission.scopes !== undefined ? { scopes: admission.scopes } : {}),
-});
 
 export type ModuleActionScope = "daemon" | "workspace" | "session";
 

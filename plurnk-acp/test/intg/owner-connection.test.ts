@@ -509,7 +509,7 @@ test(
             { Mock, ProviderError },
         ] = await Promise.all([
             import(join(SERVICE, "src/server/Daemon.ts")),
-            import(join(SERVICE, "src/core/ProviderInstantiate.ts")),
+            import(join(SERVICE, "src/loop/ProviderInstantiate.ts")),
             import(join(SERVICE, "test/intg/_mock.ts")),
             import(join(SERVICE, "test/intg/_rpc.ts")),
             import("@plurnk/plurnk-providers"),

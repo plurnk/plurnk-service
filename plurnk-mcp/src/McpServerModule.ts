@@ -9,9 +9,9 @@ import type {
     McpServer,
     RegisteredTool,
 } from "@modelcontextprotocol/server";
-import { Problems, admitBrowserOrigin, isRecord } from "@plurnk/plurnk-contracts";
+import { Problems, admitBrowserOrigin, isRecord, parseHttpRequestTarget, projectAdmissionSubject } from "@plurnk/plurnk-contracts";
 import { InFlightTracker, writeHttpProblem, type ApplicationPort } from "@plurnk/plurnk-contracts/port";
-import { parseHttpRequestTarget, projectAdmissionSubject, type DaemonModule, type ModuleQuiescence } from "@plurnk/plurnk-modules";
+import type { DaemonModule, ModuleQuiescence } from "@plurnk/plurnk-modules";
 import {
     allowOrigin as readAllowOrigin,
     eventsBufferSize,
@@ -483,7 +483,7 @@ export default class McpServerModule implements DaemonModule<never> {
             typeof req.headers.host === "string" && req.headers.host.trim().length > 0
                 ? req.headers.host.trim()
                 : "127.0.0.1";
-        const targetResult = parseHttpRequestTarget(req.url, "/mcp", `http://${hostHeader}`, MCP_HTTP_OWNER);
+        const targetResult = parseHttpRequestTarget(req.url, "/mcp", `http://${hostHeader}`, "mcp:http");
         if (!targetResult.ok) {
             writeHttpProblem(res, targetResult.problem);
             return;

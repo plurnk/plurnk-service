@@ -564,3 +564,41 @@ export const admitBearerRequest = async (
             : {}),
     };
 };
+
+export const parseHttpRequestTarget = (
+    rawUrl: string | undefined,
+    fallbackPath: string,
+    baseOrigin: string,
+    owner: string,
+): { readonly ok: true; readonly url: URL } | { readonly ok: false; readonly problem: ProblemDetails } => {
+    try {
+        return { ok: true, url: new URL(rawUrl ?? fallbackPath, baseOrigin) };
+    } catch {
+        return {
+            ok: false,
+            problem: Problems.create(owner, "request-target-invalid", 400, "The HTTP request target is invalid.", {
+                code: `${owner.replaceAll(":", "/")}/request-target-invalid`,
+                path: rawUrl ?? null,
+                stage: "routing",
+                retryable: false,
+            }),
+        };
+    }
+};
+
+export const projectAdmissionSubject = (admission: {
+    readonly subject: string | null;
+    readonly handle?: string;
+    readonly name?: string;
+    readonly scopes?: readonly string[];
+}): {
+    readonly subject: string | null;
+    readonly handle?: string;
+    readonly name?: string;
+    readonly scopes?: readonly string[];
+} => ({
+    subject: admission.subject,
+    ...(admission.handle !== undefined ? { handle: admission.handle } : {}),
+    ...(admission.name !== undefined ? { name: admission.name } : {}),
+    ...(admission.scopes !== undefined ? { scopes: admission.scopes } : {}),
+});
