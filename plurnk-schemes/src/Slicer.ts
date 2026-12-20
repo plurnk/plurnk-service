@@ -281,19 +281,35 @@ export default class Slicer {
     }
 
     // {§zero-width-column-one-insert} — an edit body inserted at a zero-width column-1 region inserts
-    // whole lines, so a non-empty body that does not end in a newline gains the content's separator.
-    // Every other body is returned verbatim.
+    // whole lines, so a non-empty body without explicit `\r` adopts a uniform non-LF source separator
+    // and gains a trailing separator when absent. Every other body is returned verbatim.
     static wholeLineBody(content: string, marker: LineMarker, body: string): string {
         const [startLine, startColumn, endLine, endColumn] = marker.marks;
         const zeroWidthAtColumnOne = marker.marks.length === 4
             && startLine === endLine && startColumn === 1 && endColumn === 1;
-        if (!zeroWidthAtColumnOne || body.length === 0 || /[\r\n]$/.test(body)) return body;
-        return `${body}${Slicer.#preferredSeparator(content, TextCoordinates.lines(content))}`;
+        if (!zeroWidthAtColumnOne || body.length === 0) return body;
+        const lines = TextCoordinates.lines(content);
+        const separator = Slicer.#preferredSeparator(content, lines);
+        const normalized = Slicer.#normalizeWholeLineBodySeparators(lines, separator, body);
+        return /[\r\n]$/.test(normalized) ? normalized : `${normalized}${separator}`;
     }
 
     static #preferredSeparator(content: string, lines: readonly TextLine[]): string {
         return lines.find(({ separator }) => separator.length > 0)?.separator
             ?? (content.includes("\r\n") ? "\r\n" : content.includes("\r") ? "\r" : "\n");
+    }
+
+    static #hasUniformNonLfSeparator(lines: readonly TextLine[], separator: string): boolean {
+        return separator !== "\n"
+            && lines.some((line) => line.separator === separator)
+            && lines.every((line) => line.separator === "" || line.separator === separator);
+    }
+
+    static #normalizeWholeLineBodySeparators(lines: readonly TextLine[], separator: string, body: string): string {
+        if (body.length === 0 || body.includes("\r") || !body.includes("\n")) return body;
+        return Slicer.#hasUniformNonLfSeparator(lines, separator)
+            ? body.replaceAll("\n", separator)
+            : body;
     }
 
     static #lineTextReplacement(
@@ -310,16 +326,17 @@ export default class Slicer {
         const norm = Slicer.#normalize(marker, lines.length, "line", false);
         if ("error" in norm) return norm;
         const separator = Slicer.#preferredSeparator(content, lines);
+        const normalizedBody = Slicer.#normalizeWholeLineBodySeparators(lines, separator, body);
         if (norm.kind === "before-first") {
-            const inserted = body.length > 0 && content.length > 0 && !/[\r\n]$/.test(body)
-                ? `${body}${separator}`
-                : body;
+            const inserted = normalizedBody.length > 0 && content.length > 0 && !/[\r\n]$/.test(normalizedBody)
+                ? `${normalizedBody}${separator}`
+                : normalizedBody;
             return { start: 0, end: 0, body: inserted, startLine: 1, endLine: 1 };
         }
         if (norm.kind === "after-last") {
             const stripped = content.length > 0 && !/[\r\n]$/.test(content)
-                ? body.replace(/(?:\r\n|\r|\n)$/, "")
-                : body;
+                ? normalizedBody.replace(/(?:\r\n|\r|\n)$/, "")
+                : normalizedBody;
             const prefix = stripped.length > 0 && content.length > 0 && !/[\r\n]$/.test(content) && !/^[\r\n]/.test(stripped)
                 ? separator
                 : "";
@@ -338,13 +355,13 @@ export default class Slicer {
         const last = lines[norm.end - 1];
         if (first === undefined || last === undefined) {
             if (lines.length === 0 && norm.start === 1 && norm.end === 0) {
-                return { start: 0, end: 0, body, startLine: 1, endLine: 1 };
+                return { start: 0, end: 0, body: normalizedBody, startLine: 1, endLine: 1 };
             }
             return { error: `Line range ${norm.start},${norm.end} cannot be resolved.` };
         }
-        const inserted = body.length > 0 && last.separator.length > 0 && !/[\r\n]$/.test(body)
-            ? `${body}${last.separator}`
-            : body;
+        const inserted = normalizedBody.length > 0 && last.separator.length > 0 && !/[\r\n]$/.test(normalizedBody)
+            ? `${normalizedBody}${last.separator}`
+            : normalizedBody;
         return {
             start: first.start,
             end: last.end,

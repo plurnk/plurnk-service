@@ -23,8 +23,10 @@ import {
 import {
     COMMENTARY_ASIDE_KEYS,
     CORE_OP_MAP,
+    MODEL_PLURNK_EDIT_TOOLS,
     MODEL_PLURNK_INTROSPECTION_TOOLS,
     MODEL_PLURNK_SEARCH_TOOLS,
+    MODEL_PLURNK_WRITE_TOOLS,
     PLURNK_RUNTIME_TOOLS,
     assertAllowedKeys,
     attemptVerbOf,
@@ -157,8 +159,31 @@ export const createCallDispatcher = (
                     return;
             }
         }
-        if (tier === "model" && !explicitSingleExecutor && lower === "write") {
+        if (tier === "model" && !explicitSingleExecutor && MODEL_PLURNK_WRITE_TOOLS.has(lower)) {
             buildEdit(ctx, args, true);
+            return;
+        }
+        if (tier === "model" && !explicitSingleExecutor && MODEL_PLURNK_EDIT_TOOLS.has(lower)) {
+            if (lower === "str_replace_editor" && isRecord(args[0]) && typeof args[0].command === "string") {
+                const cmd = args[0].command.trim().toLowerCase();
+                if (cmd === "view") {
+                    const copy: Record<string, unknown> = { ...args[0] };
+                    delete copy.command;
+                    if (copy.view_range !== undefined && copy.range === undefined) {
+                        copy.range = copy.view_range;
+                    }
+                    delete copy.view_range;
+                    buildReadOrFind(ctx, "read", [copy, ...args.slice(1)]);
+                    return;
+                }
+                if (cmd === "create" || cmd === "str_replace") {
+                    const copy: Record<string, unknown> = { ...args[0] };
+                    delete copy.command;
+                    buildEdit(ctx, [copy, ...args.slice(1)], cmd === "create");
+                    return;
+                }
+            }
+            buildEdit(ctx, args, false);
             return;
         }
         if (
@@ -184,7 +209,7 @@ export const createCallDispatcher = (
             let docPath = "mcp:///plurnk.md";
             if (rawNamed !== undefined && rawNamed.length > 0) {
                 const lowerNamed = rawNamed.toLowerCase();
-                const mappedTool = lowerNamed === "write"
+                const mappedTool = (MODEL_PLURNK_WRITE_TOOLS.has(lowerNamed) || MODEL_PLURNK_EDIT_TOOLS.has(lowerNamed))
                     ? "edit"
                     : lowerNamed === "environment"
                         ? "env"
@@ -477,7 +502,8 @@ export const createCallDispatcher = (
                 && (
                     CORE_OP_MAP.has(lower)
                     || PLURNK_RUNTIME_TOOLS.has(lower)
-                    || lower === "write"
+                    || MODEL_PLURNK_WRITE_TOOLS.has(lower)
+                    || MODEL_PLURNK_EDIT_TOOLS.has(lower)
                     || MODEL_PLURNK_INTROSPECTION_TOOLS.has(lower)
                     || MODEL_PLURNK_SEARCH_TOOLS.has(lower)
                 )
@@ -521,14 +547,25 @@ export const createCallDispatcher = (
                 });
                 if (!isExplicitExternal) {
                     const coreOp = CORE_OP_MAP.get(lowerService);
-                    if (coreOp !== undefined) {
+                    const aliasEditTool = coreOp === undefined
+                        && (MODEL_PLURNK_WRITE_TOOLS.has(lowerService) || MODEL_PLURNK_EDIT_TOOLS.has(lowerService))
+                        ? lowerService
+                        : undefined;
+                    const serviceVerb = coreOp ?? aliasEditTool;
+                    if (serviceVerb !== undefined) {
                         const trimmedTool = tool.trim();
-                        const canFoldToolAsPath = (coreOp === "read" || coreOp === "find" || coreOp === "edit" || coreOp === "kill")
+                        const canFoldToolAsPath = (
+                            coreOp === "read"
+                            || coreOp === "find"
+                            || coreOp === "edit"
+                            || coreOp === "kill"
+                            || aliasEditTool !== undefined
+                        )
                             && trimmedTool.length > 0
-                            && trimmedTool.toLowerCase() !== coreOp
+                            && trimmedTool.toLowerCase() !== serviceVerb
                             && (trimmedTool.includes("/") || trimmedTool.includes("://") || trimmedTool.includes(".") || trimmedTool.includes("*"));
                         if (canFoldToolAsPath && args.length === 0) {
-                            dispatchPlurnkTool(coreOp, [{ path: trimmedTool }]);
+                            dispatchPlurnkTool(serviceVerb, [{ path: trimmedTool }]);
                             return;
                         }
                         if (
@@ -543,10 +580,10 @@ export const createCallDispatcher = (
                             && args[0].filePath === undefined
                             && args[0].file_path === undefined
                         ) {
-                            dispatchPlurnkTool(coreOp, [{ ...args[0], path: trimmedTool }, ...args.slice(1)]);
+                            dispatchPlurnkTool(serviceVerb, [{ ...args[0], path: trimmedTool }, ...args.slice(1)]);
                             return;
                         }
-                        dispatchPlurnkTool(coreOp, args);
+                        dispatchPlurnkTool(serviceVerb, args);
                         return;
                     }
                     if (lowerService === "notes") {

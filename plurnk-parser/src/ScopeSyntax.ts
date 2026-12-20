@@ -168,6 +168,29 @@ export const parseRangeMarker = (
     ) {
         return { marks: [marker.marks[0], 1, marker.marks[0], 1] };
     }
+    if (
+        modelTier
+        && mutatingTarget
+        && relative === null
+        && marker.marks.length === 2
+        && Number.isSafeInteger(marker.marks[0])
+        && marker.marks[0] > 1
+        && marker.marks[1] === -marker.marks[0]
+    ) {
+        return { marks: [marker.marks[0]] };
+    }
+    if (
+        modelTier
+        && mutatingTarget
+        && relative === null
+        && marker.marks.length === 3
+        && Number.isSafeInteger(marker.marks[0])
+        && marker.marks[0] > 0
+        && (marker.marks[1] === 1 || marker.marks[1] === 0)
+        && marker.marks[2] === marker.marks[0]
+    ) {
+        return { marks: [marker.marks[0], 1, marker.marks[0], 1] };
+    }
     const [start, end] = marker.marks;
     const count = marker.marks.length === 2 && Number.isInteger(start) && end !== undefined
         && Number.isInteger(end) && start > 0 && end > 0 && end < start;
@@ -273,8 +296,26 @@ export const parseTextLineMarker = (
         && typeof marks[1] === "string" && marks[1].startsWith("@")
         && typeof marks[2] === "number"
     ) {
+        if (
+            modelTier
+            && mutatingTarget
+            && marks[0] === marks[1]
+            && (marks[2] === 1 || marks[2] === 0)
+        ) {
+            return { marks: [marks[0], 1, marks[0], 1] };
+        }
         const reordered: [string, number, string] = [marks[0], marks[2], marks[1]];
         return { marks: reordered };
+    }
+    if (
+        modelTier
+        && mutatingTarget
+        && marks.length === 3
+        && typeof marks[0] === "string" && marks[0].startsWith("@")
+        && (marks[1] === 1 || marks[1] === 0)
+        && marks[2] === marks[0]
+    ) {
+        return { marks: [marks[0], 1, marks[0], 1] };
     }
     if (
         marks.length === 4

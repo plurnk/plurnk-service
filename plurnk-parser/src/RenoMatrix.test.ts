@@ -476,6 +476,179 @@ describe("Reflective Emission Normalization (RENO) matrix ({§reno})", () => {
                 expectedOps: 'plurnk.kill({"path":"log:///1/1/1/read"}) // drop log row',
             },
             {
+                label: "edit '1241,-1241' normalizes mirrored whole-entry reflex to single line '1241'",
+                call: {
+                    name: "mcp",
+                    arguments: {
+                        server: "plurnk",
+                        tool: "edit",
+                        aside: "replace line 1241",
+                        arguments: { path: "src/app.ts", range: "1241,-1241", text: "return ok;" },
+                    },
+                },
+                expectedCall: {
+                    server: "plurnk",
+                    tool: "edit",
+                    aside: "replace line 1241",
+                    arguments: { path: "src/app.ts", range: "1241", text: "return ok;" },
+                },
+                expectedOps: 'plurnk.edit({"path":"src/app.ts","range":"1241","text":"return ok;"}) // replace line 1241',
+            },
+            {
+                label: "edit '@fusKX,1,@fusKX' and '110,1,110' normalize truncated 3-mark insert to column-1 zero-width insert",
+                call: {
+                    name: "mcp",
+                    arguments: {
+                        server: "plurnk",
+                        tool: "edit",
+                        aside: "insert before anchor",
+                        arguments: { path: "src/app.ts", range: "@fusKX,1,@fusKX", text: "guard();" },
+                    },
+                },
+                expectedCall: {
+                    server: "plurnk",
+                    tool: "edit",
+                    aside: "insert before anchor",
+                    arguments: { path: "src/app.ts", range: "@fusKX,1,@fusKX,1", text: "guard();" },
+                },
+                expectedOps: 'plurnk.edit({"path":"src/app.ts","range":"@fusKX,1,@fusKX,1","text":"guard();"}) // insert before anchor',
+            },
+            {
+                label: "edit '@fusKX,@fusKX,1' normalizes reordered 3-mark insert to '@fusKX,1,@fusKX,1'",
+                call: {
+                    name: "mcp",
+                    arguments: {
+                        server: "plurnk",
+                        tool: "edit",
+                        aside: "insert before anchor",
+                        arguments: { path: "src/app.ts", range: "@fusKX,@fusKX,1", text: "guard();" },
+                    },
+                },
+                expectedCall: {
+                    server: "plurnk",
+                    tool: "edit",
+                    aside: "insert before anchor",
+                    arguments: { path: "src/app.ts", range: "@fusKX,1,@fusKX,1", text: "guard();" },
+                },
+                expectedOps: 'plurnk.edit({"path":"src/app.ts","range":"@fusKX,1,@fusKX,1","text":"guard();"}) // insert before anchor',
+            },
+            {
+                label: "edit '110,1,110' normalizes numeric 3-mark insert to '110,1,110,1'",
+                call: {
+                    name: "mcp",
+                    arguments: {
+                        server: "plurnk",
+                        tool: "edit",
+                        aside: "insert before line 110",
+                        arguments: { path: "src/app.ts", range: "110,1,110", text: "guard();" },
+                    },
+                },
+                expectedCall: {
+                    server: "plurnk",
+                    tool: "edit",
+                    aside: "insert before line 110",
+                    arguments: { path: "src/app.ts", range: "110,1,110,1", text: "guard();" },
+                },
+                expectedOps: 'plurnk.edit({"path":"src/app.ts","range":"110,1,110,1","text":"guard();"}) // insert before line 110',
+            },
+            {
+                label: "write_file lowers to whole-entry plurnk.edit ('1,-1')",
+                call: {
+                    name: "write_file",
+                    arguments: { aside: "write config", file_path: "config.json", content: "{}\n" },
+                },
+                expectedCall: {
+                    server: "plurnk",
+                    tool: "edit",
+                    aside: "write config",
+                    arguments: { path: "config.json", range: "1,-1", text: "{}\n" },
+                },
+                expectedOps: 'plurnk.edit({"path":"config.json","range":"1,-1","text":"{}\\n"}) // write config',
+            },
+            {
+                label: "str_replace_editor view command routes to plurnk.read with view_range",
+                call: {
+                    name: "mcp",
+                    arguments: {
+                        server: "plurnk",
+                        tool: "str_replace_editor",
+                        aside: "inspect lines",
+                        arguments: { command: "view", path: "src/app.ts", view_range: [10, 25] },
+                    },
+                },
+                expectedCall: {
+                    server: "plurnk",
+                    tool: "read",
+                    aside: "inspect lines",
+                    arguments: { path: "src/app.ts", range: "10,25" },
+                },
+                expectedOps: 'plurnk.read({"path":"src/app.ts","range":"10,25"}) // inspect lines',
+            },
+            {
+                label: "str_replace with old_str, new_str, and replace_all: true lowers to canonical pattern edit",
+                call: {
+                    name: "mcp",
+                    arguments: {
+                        server: "str_replace",
+                        tool: "src/app.ts",
+                        aside: "rename token",
+                        arguments: { old_str: "OLD_TOK", new_str: "NEW_TOK", replace_all: true },
+                    },
+                },
+                expectedCall: {
+                    server: "plurnk",
+                    tool: "edit",
+                    aside: "rename token",
+                    arguments: { path: "src/app.ts", pattern: "OLD_TOK", text: "NEW_TOK" },
+                },
+                expectedOps: 'plurnk.edit({"path":"src/app.ts","pattern":"OLD_TOK","text":"NEW_TOK"}) // rename token',
+            },
+            {
+                label: "non-HTTP read headers with offset, limit, lineNumbers, and vacuous display hints hoist to range and omit headers",
+                call: {
+                    name: "mcp",
+                    arguments: {
+                        server: "plurnk",
+                        tool: "read",
+                        aside: "read slice",
+                        arguments: {
+                            path: "src/ledger.ts",
+                            headers: { offset: 100, limit: 50, lineNumbers: true, includeLineNumber: true, "line-numbers": true },
+                        },
+                    },
+                },
+                expectedCall: {
+                    server: "plurnk",
+                    tool: "read",
+                    aside: "read slice",
+                    arguments: { path: "src/ledger.ts", range: "100,149" },
+                },
+                expectedOps: 'plurnk.read({"path":"src/ledger.ts","range":"100,149"}) // read slice',
+            },
+            {
+                label: "non-HTTP find with vacuous headers: [] or display filter hints omits headers cleanly",
+                call: {
+                    name: "mcp",
+                    arguments: {
+                        server: "plurnk",
+                        tool: "find",
+                        aside: "find tokens",
+                        arguments: {
+                            path: "src/ledger.ts",
+                            pattern: "/TOK/",
+                            headers: { Accept: "text/plain", "include-lines": "true", maxMatches: 10 },
+                        },
+                    },
+                },
+                expectedCall: {
+                    server: "plurnk",
+                    tool: "find",
+                    aside: "find tokens",
+                    arguments: { path: "src/ledger.ts", range: "10", pattern: "/TOK/" },
+                },
+                expectedOps: 'plurnk.find({"path":"src/ledger.ts","range":"10","pattern":"/TOK/"}) // find tokens',
+            },
+            {
                 label: "standalone sh ignores benign timeoutMs / timeout_ms options cleanly",
                 call: {
                     name: "mcp",
@@ -576,5 +749,139 @@ describe("Reflective Emission Normalization (RENO) matrix ({§reno})", () => {
         );
         const collidingStmt = singleStatement(collidingAlias);
         assert.equal(PlurnkParser.toMcpCall(collidingStmt).server, "foo-bar");
+
+        // 5. replace_all: false refuses rather than silently replacing every match ({§reno} non-destructive bias).
+        const replaceOneOnly = PlurnkParser.lowerMcpCall({
+            name: "mcp",
+            arguments: {
+                server: "plurnk",
+                tool: "edit",
+                aside: "single replace",
+                arguments: { path: "a.ts", old_string: "foo", new_string: "bar", replace_all: false },
+            },
+        });
+        assert.equal(replaceOneOnly.items[0]?.kind, "error");
+
+        // 6. Statements tier keeps top-level edit([...]) and pathless edits[] strict.
+        assert.equal(
+            PlurnkParser.parseStatements('plurnk.edit([{ path: "a.ts", range: "1", text: "x" }])').items[0]?.kind,
+            "error",
+        );
+        assert.equal(
+            PlurnkParser.parseStatements('plurnk.edit({ edits: [{ path: "a.ts", range: "1", text: "x" }] })').items[0]?.kind,
+            "error",
+        );
+    });
+
+    test("{§reno} {§parser-lowering}: multi-edit tool names, top-level edit([...]) arrays, Edits/changes aliases, and cross-file per-item paths lower into ordered canonical plurnk.edit statements (#680)", () => {
+        // 1. multi_edit on one file with Edits alias and truncated 3-mark insert
+        const sameFile = PlurnkParser.lowerMcpCall({
+            name: "mcp",
+            arguments: {
+                server: "plurnk",
+                tool: "multi_edit",
+                aside: "patch two hunks",
+                arguments: {
+                    path: "src/ledger.ts",
+                    Edits: [
+                        { range: "@a1b2c,1,@a1b2c", text: "// guard" },
+                        { range: "@d3e4f", text: "return total;" },
+                    ],
+                },
+            },
+        });
+        assert.equal(sameFile.items.length, 2);
+        const sameStmts = sameFile.items.map((item) => {
+            assert.equal(item.kind, "statement");
+            return item.statement;
+        });
+        assert.deepEqual(sameStmts.map((s) => PlurnkParser.toMcpCall(s)), [
+            {
+                server: "plurnk",
+                tool: "edit",
+                aside: "patch two hunks",
+                arguments: { path: "src/ledger.ts", range: "@a1b2c,1,@a1b2c,1", text: "// guard" },
+            },
+            {
+                server: "plurnk",
+                tool: "edit",
+                aside: "patch two hunks",
+                arguments: { path: "src/ledger.ts", range: "@d3e4f", text: "return total;" },
+            },
+        ]);
+
+        // 2. Cross-file edits[] without outer path (plus per-item aside override)
+        const crossFile = PlurnkParser.lowerMcpCall({
+            name: "multiedit",
+            arguments: {
+                aside: "update pair",
+                changes: [
+                    { path: "src/a.ts", range: "12,-12", text: "const a = 1;" },
+                    { file_path: "src/b.ts", aside: "second file", range: "4", text: "const b = 2;", headers: [] },
+                ],
+            },
+        });
+        assert.equal(crossFile.items.length, 2);
+        const crossStmts = crossFile.items.map((item) => {
+            assert.equal(item.kind, "statement");
+            return item.statement;
+        });
+        assert.deepEqual(crossStmts.map((s) => PlurnkParser.toMcpCall(s)), [
+            {
+                server: "plurnk",
+                tool: "edit",
+                aside: "update pair",
+                arguments: { path: "src/a.ts", range: "12", text: "const a = 1;" },
+            },
+            {
+                server: "plurnk",
+                tool: "edit",
+                aside: "second file",
+                arguments: { path: "src/b.ts", range: "4", text: "const b = 2;" },
+            },
+        ]);
+
+        // 3. Top-level array arguments on plurnk.edit (including JSON-stringified array)
+        const arrayEdit = PlurnkParser.lowerMcpCall({
+            name: "mcp",
+            arguments: {
+                server: "plurnk",
+                tool: "edit",
+                aside: "batch array",
+                arguments: JSON.stringify([
+                    { path: "src/x.ts", range: "@qAVg2", text: "export const x = 1;" },
+                    { path: "src/y.ts", pattern: "/OLD/", text: "NEW" },
+                ]),
+            },
+        });
+        assert.equal(arrayEdit.items.length, 2);
+        const arrayStmts = arrayEdit.items.map((item) => {
+            assert.equal(item.kind, "statement");
+            return item.statement;
+        });
+        assert.equal(
+            PlurnkParser.stringify(arrayStmts),
+            [
+                'plurnk.edit({"path":"src/x.ts","range":"@qAVg2","text":"export const x = 1;"}) // batch array',
+                'plurnk.edit({"path":"src/y.ts","pattern":"/OLD/","text":"NEW"}) // batch array',
+            ].join("\n\n"),
+        );
+
+        // 4. Cross-file edits[] missing path on an item when outer path is omitted refuses cleanly
+        const missingItemPath = PlurnkParser.lowerMcpCall({
+            name: "mcp",
+            arguments: {
+                server: "plurnk",
+                tool: "multi_edit",
+                aside: "incomplete",
+                arguments: {
+                    edits: [
+                        { path: "src/a.ts", range: "1", text: "ok" },
+                        { range: "2", text: "missing target" },
+                    ],
+                },
+            },
+        });
+        assert.equal(missingItemPath.items[0]?.kind, "error");
     });
 });

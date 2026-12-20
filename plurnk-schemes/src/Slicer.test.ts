@@ -279,10 +279,31 @@ test("{§slicer-text-algebra} lineMarkerEdit implements line replacement, deleti
     );
 });
 
-test("{§slicer-text-algebra} lineMarkerEdit preserves the source newline convention", () => {
+test("{§slicer-text-algebra} lineMarkerEdit preserves the source newline convention across single-line and multi-line bodies", () => {
     assert.equal(
         Slicer.lineMarkerEdit("one\r\ntwo\r\n", { marks: [1] }, "ONE").result,
         "ONE\r\ntwo\r\n",
+    );
+    assert.equal(
+        Slicer.lineMarkerEdit("one\r\ntwo\r\n", { marks: [1] }, "ONE_A\nONE_B").result,
+        "ONE_A\r\nONE_B\r\ntwo\r\n",
+    );
+    assert.equal(
+        Slicer.lineMarkerEdit("one\r\ntwo\r\nthree\r\n", { marks: [1, 2] }, "A\nB\n").result,
+        "A\r\nB\r\nthree\r\n",
+    );
+    assert.equal(
+        Slicer.lineMarkerEdit("one\r\ntwo\r\n", { marks: [0] }, "H1\nH2").result,
+        "H1\r\nH2\r\none\r\ntwo\r\n",
+    );
+    assert.equal(
+        Slicer.lineMarkerEdit("one\r\ntwo\r\n", { marks: [-1] }, "T1\nT2").result,
+        "one\r\ntwo\r\nT1\r\nT2\r\n",
+    );
+    assert.equal(
+        Slicer.lineMarkerEdit("one\r\ntwo\n", { marks: [1] }, "A\nB").result,
+        "A\nB\r\ntwo\n",
+        "mixed-newline targets do not rewrite internal body newlines",
     );
     assert.equal(
         Slicer.lineMarkerEdit("one\rtwo\r", { marks: [-1] }, "three").result,
@@ -592,6 +613,8 @@ test("{§slicer-text-algebra} {§diagnostic-observation} EDIT <0,795> is refused
 test("{§zero-width-column-one-insert} wholeLineBody appends the content's separator only for a non-empty body at a zero-width column-1 region; the Slicer itself stays verbatim", () => {
     assert.equal(Slicer.wholeLineBody("a\nb", { marks: [2, 1, 2, 1] }, "X"), "X\n");
     assert.equal(Slicer.wholeLineBody("a\r\nb", { marks: [2, 1, 2, 1] }, "X"), "X\r\n", "the content's own separator");
+    assert.equal(Slicer.wholeLineBody("a\r\nb\r\n", { marks: [2, 1, 2, 1] }, "X\nY"), "X\r\nY\r\n", "multi-line LF body adopts uniform CRLF");
+    assert.equal(Slicer.wholeLineBody("a\r\nb\r\n", { marks: [2, 1, 2, 1] }, "X\n"), "X\r\n", "trailing LF adopts uniform CRLF");
     assert.equal(Slicer.wholeLineBody("a\nb", { marks: [2, 1, 2, 1] }, "X\n"), "X\n", "a trailing newline gains nothing");
     assert.equal(Slicer.wholeLineBody("a\nb", { marks: [2, 1, 2, 1] }, ""), "", "an empty body inserts nothing");
     assert.equal(Slicer.wholeLineBody("a\nb", { marks: [2, 2, 2, 2] }, "X"), "X", "off column 1 is byte-exact");

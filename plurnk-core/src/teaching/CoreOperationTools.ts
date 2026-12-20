@@ -103,7 +103,7 @@ const CORE_OPERATION_SPECS: readonly CoreOperationToolSpec[] = [
     {
         op: "edit",
         target: "edit",
-        summary: "Create a file or entry, or edit existing text by pattern or 1-based range (\"@a1b2c\" from read's N<@hash> gutter or \"@a1b2c,@d3e4f\" to replace; \"1,-1\" for whole entry; \"0\" to prepend line(s); \"-1\" to append line(s); \"@a1b2c,1,@a1b2c,1\" to insert before @a1b2c).",
+        summary: "Create a file or entry, or replace all pattern matches or a 1-based/@hash range (\"@a1b2c\" from read's N<@hash> gutter or \"42\" replaces a line; \"@a1b2c,@d3e4f\" or \"42,50\" replaces a span, \"1,-1\" whole entry; \"0\" prepends; \"-1\" appends; \"@a1b2c,1,@a1b2c,1\" inserts before @a1b2c; \"@a1b2c,5,@a1b2c,8\" columns [5,8)).",
         inputSchema: {
             type: "object",
             additionalProperties: false,
@@ -114,7 +114,7 @@ const CORE_OPERATION_SPECS: readonly CoreOperationToolSpec[] = [
                     type: "string",
                     description: "1-based inclusive line or Unicode code-point column scope: `@a1b2c` or `42` (replace that single line, from read's `1<@a1b2c>` prefix on editable entries or 1-based line number); `@a1b2c,@d3e4f` or `42,50` (inclusive line span — replaces both boundary lines and everything between; `1,-1` replaces the whole entry); `@a1b2c,5,@a1b2c,8` or `42,5,42,8` (column span [SC, EC), e.g. `bar` in `foo bar baz`); `@a1b2c,1,@a1b2c,1` or `42,1,42,1` (zero-width whole-line insert before that line); `0` / `-1` (insert line(s) before first / after last line; trailing newline optional).",
                 },
-                pattern: { type: "string", description: "Pattern whose matches are replaced by text (see skill://plurnk/pattern.md)." },
+                pattern: { type: "string", description: "Pattern whose matches are all replaced by text (see skill://plurnk/pattern.md)." },
                 text: { type: "string", description: "Literal replacement text or file content (empty string deletes)." },
                 headers: HEADERS_SCHEMA,
             },
