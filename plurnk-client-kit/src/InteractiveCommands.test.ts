@@ -133,11 +133,11 @@ test("{§contract-representations} {§client-interactive-commands} completeInter
     );
     assert.deepEqual(
         completeInteractiveCommand("/schedule replace deploy --manual --st", snapshot).suggestions.map((s) => s.value),
-        ["--step"],
+        ["--sticky", "--step"],
     );
-    assert.equal(
-        completeInteractiveCommand("/schedule replace deploy --manual --st", snapshot).suggestions[0]?.trailingSpace,
-        true,
+    assert.deepEqual(
+        completeInteractiveCommand("/schedule replace deploy --manual --st", snapshot).suggestions.map((s) => s.trailingSpace),
+        [false, true],
     );
 
     // {§client-collection-browsing} List, discover, and /models option completion

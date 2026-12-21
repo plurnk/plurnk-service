@@ -1,0 +1,26 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.plurnk.xyz/v0/ClientEntryDeleteResult.json",
+    "title": "ClientEntryDeleteResult",
+    "description": "Structured deletion result for entry.delete over virtual Extended Storage schemes (session:// and workspace:///).",
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["deleted", "target"],
+    "properties": {
+        "deleted": {
+            "type": "boolean"
+        },
+        "target": {
+            "type": "string",
+            "minLength": 1
+        },
+        "channel": {
+            "type": ["string", "null"],
+            "minLength": 1
+        },
+        "previousRevision": {
+            "type": ["string", "null"],
+            "minLength": 1
+        }
+    }
+}

@@ -332,3 +332,116 @@ test("{§acp-action-binding} {§client-schedule-command} formatFamilyRows, forma
     );
     assert.equal(extractScheduleProblem(new Error("plain")), null);
 });
+
+test("{§acp-action-binding} {§client-schedule-command} parseFamilyCommand('schedule') and formatters support declarative RFC 8984 Task obligations, review/submit/fail transitions, and --on URI event triggers", () => {
+    assert.deepEqual(
+        parseFamilyCommand("schedule", [
+            "add",
+            "daily-math",
+            "--rule",
+            "DTSTART;VALUE=DATE:20261221\nRRULE:FREQ=DAILY",
+            "--title",
+            "Math Chapter 4",
+            "--description",
+            "Show work in workspace:///math/ch4.jpg",
+            "--owner",
+            "session://coach",
+            "--assignee",
+            "kid1",
+            "--sticky",
+        ]).params,
+        {
+            alias: "daily-math",
+            rule: "DTSTART;VALUE=DATE:20261221\nRRULE:FREQ=DAILY",
+            title: "Math Chapter 4",
+            description: "Show work in workspace:///math/ch4.jpg",
+            owner: "session://coach",
+            assignee: "acp://kid1",
+            sticky: true,
+        },
+    );
+
+    assert.deepEqual(
+        parseFamilyCommand("schedule", [
+            "add",
+            "on-upload",
+            "--on",
+            "workspace:///submissions/**",
+            "--target",
+            "coach",
+            "--prompt",
+            "Grade new upload",
+        ]).params,
+        {
+            alias: "on-upload",
+            target: "session://coach",
+            prompt: "Grade new upload",
+            on: "workspace:///submissions/**",
+        },
+    );
+
+    assert.deepEqual(parseFamilyCommand("schedule", ["review", "daily-math"]).params, {
+        alias: "daily-math",
+        status: "review",
+    });
+    assert.deepEqual(parseFamilyCommand("schedule", ["submit", "daily-math"]).params, {
+        alias: "daily-math",
+        status: "review",
+    });
+    assert.deepEqual(parseFamilyCommand("schedule", ["fail", "daily-math"]).params, {
+        alias: "daily-math",
+        status: "fail",
+    });
+
+    const taskRow = formatFamilyRows("schedule", {
+        family: "schedule",
+        offset: 0,
+        total: 1,
+        definitions: [
+            {
+                alias: "daily-math",
+                state: "active",
+                detail: { status: "review", rule: "2026-12-21" },
+                definition: {
+                    rule: "2026-12-21",
+                    title: "Math Chapter 4",
+                    owner: "session://coach",
+                    assignee: "acp://kid1",
+                },
+            },
+        ],
+    });
+    assert.match(taskRow, /daily-math {2}active {2}task {2}status=review {2}2026-12-21 {2}Math Chapter 4 · assignee=acp:\/\/kid1 owner=session:\/\/coach/u);
+
+    const taskInspect = formatScheduleInspect({
+        alias: "daily-math",
+        state: "active",
+        origin: "workspace",
+        detail: { status: "review", rule: "2026-12-21", occurrence: "2026-12-21", streak: 4, reviewAt: "2026-12-21T15:00:00Z" },
+        definition: {
+            rule: "2026-12-21",
+            title: "Math Chapter 4",
+            description: "Show work",
+            owner: "session://coach",
+            assignee: "acp://kid1",
+            sticky: true,
+        },
+    });
+    assert.match(taskInspect, /kind:\s+task/u);
+    assert.match(taskInspect, /title:\s+Math Chapter 4/u);
+    assert.match(taskInspect, /owner:\s+session:\/\/coach/u);
+    assert.match(taskInspect, /assignee:\s+acp:\/\/kid1/u);
+    assert.match(taskInspect, /streak:\s+4/u);
+
+    assert.equal(
+        formatFamilyResult("schedule", "workspace.schedule.status", { alias: "daily-math" }, {
+            alias: "daily-math",
+            status: "review",
+            occurrence: "2026-12-21",
+            streak: 4,
+            reviewAt: "2026-12-21T15:00:00Z",
+            loopId: 12,
+        }),
+        "daily-math  review  (2026-12-21 · streak 4 · review 2026-12-21T15:00:00Z · loop 12)",
+    );
+});

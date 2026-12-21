@@ -16,7 +16,11 @@ import {
 import { parsePath } from "../TargetSyntax.ts";
 import type { LoweringContext } from "./context.ts";
 
-const normalizePlurnkToolObject = (toolName: string, input: Record<string, unknown>): Record<string, unknown> => {
+const normalizePlurnkToolObject = (
+    toolName: string,
+    input: Record<string, unknown>,
+    modelTier = false,
+): Record<string, unknown> => {
     const keyMap: Record<string, string> = {};
     if (toolName === "members") {
         for (const k of ["paths", "files", "file", "glob", "name", "alias"]) keyMap[k] = "path";
@@ -36,6 +40,10 @@ const normalizePlurnkToolObject = (toolName: string, input: Record<string, unkno
         } else if (toolName === "schedule") {
             keyMap.text = "prompt";
             keyMap.message = "prompt";
+            if (modelTier) {
+                keyMap.note = "description";
+                keyMap.summary = "title";
+            }
         } else if (toolName === "skills") {
             keyMap.path = "source";
             keyMap.file = "source";
@@ -47,11 +55,14 @@ const normalizePlurnkToolObject = (toolName: string, input: Record<string, unkno
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(input)) {
         if (v === undefined) continue;
+        const normalizedVal = modelTier && toolName === "schedule" && k === "status" && v === "submitted"
+            ? "review"
+            : v;
         const mapped = keyMap[k];
         if (mapped !== undefined && !Object.hasOwn(input, mapped) && !Object.hasOwn(out, mapped)) {
-            out[mapped] = v;
+            out[mapped] = normalizedVal;
         } else {
-            out[k] = v;
+            out[k] = normalizedVal;
         }
     }
     return out;
@@ -79,7 +90,7 @@ export const buildPlurnkTool = (
     let body: string | null = null;
     if (first !== undefined && first !== null && first !== "") {
         if (isRecord(first)) {
-            body = JSON.stringify(normalizePlurnkToolObject(toolName, first));
+            body = JSON.stringify(normalizePlurnkToolObject(toolName, first, ctx.tier === "model"));
         } else {
             body = typeof first === "string" ? first : JSON.stringify(first);
         }

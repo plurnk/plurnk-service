@@ -424,7 +424,7 @@ export interface ApplicationLogReadFilter {
     readonly sequence?: number;
 }
 
-export type ScheduleStatus = "open" | "done" | "fail";
+export type ScheduleStatus = "open" | "review" | "done" | "fail";
 
 export interface ScheduledToolCall {
     readonly server: string;
@@ -448,7 +448,12 @@ export interface ScheduleRunResult {
     readonly status: ScheduleStatus;
     readonly loopId?: number | null;
     readonly lastFiredAt?: string | null;
+    readonly reviewAt?: string | null;
     readonly doneAt?: string | null;
+    readonly occurrence?: string | null;
+    readonly streak?: number;
+    readonly owner?: string | null;
+    readonly assignee?: string | null;
     readonly results?: readonly ScheduledStepReceipt[];
 }
 

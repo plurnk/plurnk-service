@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Duplex, Readable } from "node:stream";
 import type {
+    ClientEntryDeleteResult,
     ClientEntryFindResult,
     ClientEntryWriteResult,
     FunctionalityPreparationActivity,
@@ -113,6 +114,17 @@ export interface WorkspaceFileDownload {
     readonly sizeBytes: number;
     readonly mimetype: string;
     readonly revision: WorkspaceFileRevision;
+    readonly openStream: () => Readable;
+}
+
+/** {§methods} Streamed virtual entry download descriptor returned by `ApplicationPort.openWorkspaceEntryDownload`. */
+export interface WorkspaceEntryDownload {
+    readonly target: string;
+    readonly channel: string;
+    readonly mimetype: string;
+    readonly binary: boolean;
+    readonly sizeBytes: number;
+    readonly revision: string;
     readonly openStream: () => Readable;
 }
 
@@ -397,9 +409,30 @@ export interface ApplicationPort extends HttpHost {
         readonly sessionId?: number;
         readonly actor?: string;
         readonly target: string;
-        readonly content: string;
+        readonly content?: string;
+        readonly bytes?: Uint8Array;
+        readonly mimetype?: string;
+        readonly encoding?: "utf8" | "base64";
         readonly mode?: "replace" | "append";
+        readonly expectedRevision?: string;
+        readonly createOnly?: boolean;
     }): Promise<ClientEntryWriteResult>;
+    /** {§methods} Delete a client-writable virtual Extended Storage entry or named channel (`session://` or `workspace:///`). */
+    deleteEntry?(args: {
+        readonly workspaceId: number;
+        readonly sessionId?: number;
+        readonly actor?: string;
+        readonly target: string;
+        readonly channel?: string;
+        readonly expectedRevision?: string;
+    }): Promise<ClientEntryDeleteResult>;
+    /** {§methods} Open a binary or UTF-8 streamed virtual entry download with SHA-256 `revision` without requiring a `sessionId`. */
+    openWorkspaceEntryDownload?(args: {
+        readonly workspaceId: number;
+        readonly sessionId?: number;
+        readonly target: string;
+        readonly channel?: string;
+    }): Promise<WorkspaceEntryDownload>;
     /** {§methods} Discover virtual entries across non-file URI schemes (`session://`, `workspace:///`, `plurnk:///`, `skill://`, `mcp:///`, `log:///`, `exec:///`, `ops://`). */
     findEntries?(args: {
         readonly workspaceId: number;
