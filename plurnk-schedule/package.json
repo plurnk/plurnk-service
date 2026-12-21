@@ -15,6 +15,11 @@
             "types": "./dist/index.d.ts",
             "default": "./dist/index.js"
         },
+        "./rules": {
+            "plurnk-dev": "./src/rules.ts",
+            "types": "./dist/rules.d.ts",
+            "default": "./dist/rules.js"
+        },
         "./module": {
             "plurnk-dev": "./src/daemon-module.ts",
             "types": "./dist/daemon-module.d.ts",

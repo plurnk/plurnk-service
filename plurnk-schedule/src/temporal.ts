@@ -1,7 +1,7 @@
 // {§schedule-rule} — the runtime's Temporal object (Node 26 ships it globally). TypeScript's
 // libraries do not declare it yet, so the package types it through the recurrence library's own
 // Temporal surface and refuses to load on a runtime without it.
-import type { TemporalImplementation, TemporalZonedDateTime } from "rrule-temporal";
+import type { TemporalImplementation, TemporalPlainDate, TemporalZonedDateTime } from "rrule-temporal";
 
 interface TemporalDuration {
     readonly sign: number;
@@ -16,6 +16,10 @@ interface TemporalPlainDateTime {
     toZonedDateTime(timeZone: string): TemporalZonedDateTime;
 }
 
+interface TemporalOverflowOptions {
+    readonly overflow?: "constrain" | "reject";
+}
+
 interface TemporalRuntime extends TemporalImplementation {
     readonly Instant: {
         from(item: string): TemporalInstant;
@@ -25,10 +29,16 @@ interface TemporalRuntime extends TemporalImplementation {
         from(item: string | Readonly<Record<string, number>>): TemporalDuration;
     };
     readonly ZonedDateTime: {
-        from(item: string): TemporalZonedDateTime;
+        from(item: string, options?: TemporalOverflowOptions): TemporalZonedDateTime;
     };
     readonly PlainDateTime: {
-        from(item: string): TemporalPlainDateTime;
+        from(item: string, options?: TemporalOverflowOptions): TemporalPlainDateTime;
+    };
+    readonly PlainDate: {
+        from(
+            item: string | { readonly year: number; readonly month: number; readonly day: number },
+            options?: TemporalOverflowOptions,
+        ): TemporalPlainDate;
     };
 }
 
@@ -47,6 +57,21 @@ const pad = (value: number, width = 2): string => String(value).padStart(width, 
 
 export const formatIcalLocal = (moment: TemporalZonedDateTime): string =>
     `${pad(moment.year, 4)}${pad(moment.month)}${pad(moment.day)}T${pad(moment.hour)}${pad(moment.minute)}${pad(moment.second)}`;
+
+export const formatIcalDate = (date: { readonly year: number; readonly month: number; readonly day: number }): string =>
+    `${pad(date.year, 4)}${pad(date.month)}${pad(date.day)}`;
+
+export const formatIsoDate = (date: { readonly year: number; readonly month: number; readonly day: number }): string =>
+    `${pad(date.year, 4)}-${pad(date.month)}-${pad(date.day)}`;
+
+const CALENDAR_DATE = /^(?:\d{4}-\d{2}-\d{2}|\d{8})$/u;
+
+export const parsePlainDate = (raw: string): TemporalPlainDate => {
+    if (!CALENDAR_DATE.test(raw)) {
+        throw new RangeError(`Calendar date '${raw}' must be YYYY-MM-DD or YYYYMMDD.`);
+    }
+    return runtime.PlainDate.from(raw, { overflow: "reject" });
+};
 
 const SHORTHAND_DURATION = /^\+(\d+)\s*([smhdw])$/iu;
 const ISO_DURATION = /^[+-]?P(?=\d|T\d)/iu;
@@ -91,6 +116,7 @@ export const parseInstantTarget = (
     const match = ISO_DATETIME.exec(raw);
     if (match === null) return { kind: "unmatched" };
     const datePart = match[1];
+    parsePlainDate(datePart);
     const rawTime = match[2];
     const timePart = rawTime.split(":").length === 2 ? `${rawTime}:00` : rawTime;
     const offsetPart = match[3] ?? "";
@@ -100,7 +126,7 @@ export const parseInstantTarget = (
         const full = `${datePart}T${timePart}${offsetPart}[${bracketZone}]`;
         return {
             kind: "matched",
-            moment: runtime.ZonedDateTime.from(full).round({ smallestUnit: "second", roundingMode: "floor" }),
+            moment: runtime.ZonedDateTime.from(full, { overflow: "reject" }).round({ smallestUnit: "second", roundingMode: "floor" }),
         };
     }
     if (offsetPart !== "") {
@@ -113,7 +139,7 @@ export const parseInstantTarget = (
     }
     return {
         kind: "matched",
-        moment: runtime.PlainDateTime.from(`${datePart}T${timePart}`)
+        moment: runtime.PlainDateTime.from(`${datePart}T${timePart}`, { overflow: "reject" })
             .toZonedDateTime(zone)
             .round({ smallestUnit: "second", roundingMode: "floor" }),
     };

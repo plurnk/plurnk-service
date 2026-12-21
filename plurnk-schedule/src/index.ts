@@ -18,15 +18,23 @@ export {
 } from "./Scheduler.ts";
 export {
     assertZone,
+    defaultCatchup,
     describeRule,
+    formatCalendarDate,
+    isOneShotRule,
+    latestOnOrBefore,
     minimumRecurrenceSpacingMs,
     nextOccurrence,
     normalizeRule,
+    occurrenceKey,
+    occursOnDate,
     parseRule,
+    previousBefore,
     ScheduleRuleError,
     upcoming,
     type ParsedRule,
     type ScheduleRuleCode,
+    type TemporalZonedDateTime,
 } from "./rules.ts";
 export {
     DEFINITION_SCHEMA,
