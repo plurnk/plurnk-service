@@ -24,6 +24,7 @@ import {
     SkillsExtension,
     memorySkillFiles,
     type Skill,
+    type SkillReadResult,
     type SkillSource,
 } from "@modelcontextprotocol/server/ext/skills";
 import { plurnkJsonSchemaValidator } from "./server/ToolCatalog.ts";
@@ -1736,6 +1737,213 @@ test("{§mcp-event-watch} {§mcp-events} {§mcp-module} workspace.mcp.events.wat
         assert.equal(appended.length, 1, "workspace teardown aborts active background watchers");
         assert.ok(closedTargets.some((c) => c.workspaceId === 1 && c.target === "ci:///events/deploy%2Fstarted"));
     } finally {
+        await h.teardown(1).catch(() => undefined);
+        await h.module.stop();
+    }
+});
+
+test("{§mcp-skills} {§mcp-setup} workspace.mcp.skills includeManifest and readPath lazily serve verified multi-hundred-resource SEP-2640 skills with zero warmup asset reads and reconnect unavailable attachments on publish-unavailable refresh", async (t) => {
+    const pngHeader = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01, 0x02, 0x03, 0x04]);
+    const filesMap: Record<string, string | Uint8Array> = {
+        "curriculum/SKILL.md":
+            "---\nname: curriculum\ndescription: Large visual curriculum.\n---\nRead chapters and figures on demand.\n",
+        "curriculum/chapters/ch1.md": "# Chapter 1\nLinear equations.\n",
+    };
+    for (let i = 1; i <= 250; i += 1) {
+        const padded = String(i).padStart(3, "0");
+        filesMap[`curriculum/figures/fig-${padded}.png`] = Buffer.concat([pngHeader, Buffer.from(`fig-${padded}`)]);
+    }
+    const loaded = await SkillsExtension.load(memorySkillFiles(filesMap));
+    const assetReads: string[] = [];
+    let tamperAsset = false;
+    const countingSource: SkillSource = {
+        async list() {
+            return { skills: [...loaded.entries] };
+        },
+        async get(uri) {
+            return loaded.entries.find((s) => s.uri === uri);
+        },
+        async read(uri): Promise<SkillReadResult | undefined> {
+            assetReads.push(uri);
+            if (tamperAsset && uri.endsWith("/figures/fig-001.png")) {
+                return { bytes: new Uint8Array(Buffer.from("tampered-bytes")), mimeType: "image/png" };
+            }
+            const prefix = "skill://";
+            const relKey = uri.startsWith(prefix) ? uri.slice(prefix.length) : uri;
+            const val = filesMap[relKey];
+            if (val === undefined) return undefined;
+            if (typeof val === "string") {
+                return { text: val, mimeType: "text/markdown" };
+            }
+            return { bytes: val, mimeType: "image/png" };
+        },
+    };
+
+    // Reserve an unbound port first so initial workspace preparation observes ECONNREFUSED ("unavailable").
+    const portReservation = createServer();
+    await new Promise<void>((resolve) => portReservation.listen(0, "127.0.0.1", resolve));
+    const reservedPort = (portReservation.address() as AddressInfo).port;
+    await new Promise<void>((resolve) => portReservation.close(() => resolve()));
+
+    const url = `http://127.0.0.1:${reservedPort}/mcp`;
+    const def: McpServerDefinition = {
+        ...httpServer("curriculum-srv", url),
+        plurnkSkills: ["curriculum"],
+    };
+    const h = harness({ PLURNK_MCP_curriculum_srv: JSON.stringify(def) });
+    await h.setup();
+
+    let lateHttp: ReturnType<typeof createServer> | null = null;
+    try {
+        // 1. Cold-boot warmup against ECONNREFUSED publishes "unavailable" under publish-unavailable
+        const initial = await h.adapter().prepare({
+            signal: new AbortController().signal,
+            workspaceId: 1,
+            enabled: new Map([["curriculum-srv", { definition: def }]]),
+            previous: null,
+            failure: "publish-unavailable",
+            admissions: [],
+            progress: () => {},
+            retain: () => () => {},
+        });
+        initial.publish();
+        await initial.commit();
+        assert.equal(initial.outcomes.get("curriculum-srv")?.state, "unavailable");
+
+        // Unrelated client mutation (`failure: "reject"`) carries unchanged unavailable attachment without throwing
+        const carried = await h.adapter().prepare({
+            signal: new AbortController().signal,
+            workspaceId: 1,
+            enabled: new Map([["curriculum-srv", { definition: def }]]),
+            previous: initial.snapshot,
+            failure: "reject",
+            admissions: [],
+            progress: () => {},
+            retain: () => () => {},
+        });
+        assert.equal(carried.outcomes.get("curriculum-srv")?.state, "unavailable");
+        await carried.abort();
+
+        // 2. Now bind the HTTP MCP server on the reserved port and run a publish-unavailable refresh
+        const ext = new SkillsExtension({ source: countingSource });
+        const mcpHandler = createMcpHandler(() => {
+            const srv = new McpServer({ name: "curriculum-srv", version: "1.0.0" }, { extensions: [ext] });
+            srv.registerTool(
+                "check_progress",
+                { description: "Check progress.", inputSchema: z.object({}) },
+                async () => ({ content: [{ type: "text", text: "ok" }] }),
+            );
+            return srv;
+        });
+        t.after(() => mcpHandler.close());
+        lateHttp = createServer(async (req, res) => {
+            const chunks: Buffer[] = [];
+            for await (const chunk of req) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+            const headers = new Headers();
+            for (const [k, v] of Object.entries(req.headers)) {
+                if (typeof v === "string") headers.set(k, v);
+            }
+            const webRes = await mcpHandler.fetch(
+                new Request(`http://127.0.0.1:${reservedPort}${req.url ?? "/mcp"}`, {
+                    method: req.method ?? "POST",
+                    headers,
+                    ...(chunks.length > 0 ? { body: new Uint8Array(Buffer.concat(chunks)) } : {}),
+                }),
+            );
+            const outHeaders: Record<string, string> = {};
+            webRes.headers.forEach((v, k) => {
+                outHeaders[k] = v;
+            });
+            res.writeHead(webRes.status, outHeaders);
+            if (webRes.body === null) {
+                res.end();
+                return;
+            }
+            for await (const part of webRes.body) {
+                res.write(Buffer.from(part));
+            }
+            res.end();
+        });
+        await new Promise<void>((resolve) => lateHttp!.listen(reservedPort, "127.0.0.1", resolve));
+
+        const recovered = await h.adapter().prepare({
+            signal: new AbortController().signal,
+            workspaceId: 1,
+            enabled: new Map([["curriculum-srv", { definition: def }]]),
+            previous: initial.snapshot,
+            failure: "publish-unavailable",
+            admissions: [],
+            progress: () => {},
+            retain: () => () => {},
+        });
+        recovered.publish();
+        await recovered.commit();
+        assert.equal(recovered.outcomes.get("curriculum-srv")?.state, "active");
+        assert.equal(recovered.runtimes.length, 1);
+
+        // 3. includeManifest verifies SKILL.md + returns all 251 non-SKILL.md resource entries with ZERO asset reads!
+        assetReads.length = 0;
+        const skillsAction = h.actions.get("workspace.mcp.skills")!;
+        const manifestRes = (await skillsAction.handler(
+            { server: "curriculum-srv", skill: "curriculum", includeManifest: true, verify: true },
+            { scope: "workspace", workspaceId: 1 },
+        )) as {
+            found: boolean;
+            skill: {
+                commit: string;
+                skillMdBase64: string;
+                resources: Array<{ path: string; size?: number; mimeType?: string }>;
+            };
+        };
+        assert.equal(manifestRes.found, true);
+        assert.equal(manifestRes.skill.commit.length, 64);
+        assert.match(Buffer.from(manifestRes.skill.skillMdBase64, "base64").toString("utf8"), /Large visual curriculum/u);
+        assert.equal(manifestRes.skill.resources.length, 251);
+        assert.deepEqual(assetReads, ["skill://curriculum/SKILL.md"], "0 non-SKILL.md asset reads during includeManifest");
+
+        // 4. readPath fetches and verifies one single asset on demand
+        assetReads.length = 0;
+        const figRes = (await skillsAction.handler(
+            { server: "curriculum-srv", skill: "curriculum", readPath: "figures/fig-001.png", verify: true },
+            { scope: "workspace", workspaceId: 1 },
+        )) as { found: boolean; resourceFound: boolean; file: { path: string; base64: string; mimeType?: string } };
+        assert.equal(figRes.found, true);
+        assert.equal(figRes.resourceFound, true);
+        assert.equal(figRes.file.path, "figures/fig-001.png");
+        assert.equal(figRes.file.mimeType, "image/png");
+        assert.deepEqual(Buffer.from(figRes.file.base64, "base64"), filesMap["curriculum/figures/fig-001.png"]);
+        assert.deepEqual(assetReads, ["skill://curriculum/figures/fig-001.png"]);
+
+        // Missing or traversal readPath performs 0 remote asset reads
+        assetReads.length = 0;
+        const missingAsset = (await skillsAction.handler(
+            { server: "curriculum-srv", skill: "curriculum", readPath: "figures/fig-999.png", verify: true },
+            { scope: "workspace", workspaceId: 1 },
+        )) as { found: boolean; resourceFound: boolean };
+        assert.deepEqual(missingAsset, { found: true, resourceFound: false });
+        const traversalAsset = (await skillsAction.handler(
+            { server: "curriculum-srv", skill: "curriculum", readPath: "../secret.txt", verify: true },
+            { scope: "workspace", workspaceId: 1 },
+        )) as { found: boolean; resourceFound: boolean };
+        assert.deepEqual(traversalAsset, { found: true, resourceFound: false });
+        assert.deepEqual(assetReads, []);
+
+        // Tampered asset bytes fail SHA-256 verification with 502 skill-verification-failed
+        tamperAsset = true;
+        await rejectsManagementProblem(
+            async () =>
+                skillsAction.handler(
+                    { server: "curriculum-srv", skill: "curriculum", readPath: "figures/fig-001.png", verify: true },
+                    { scope: "workspace", workspaceId: 1 },
+                ),
+            "skill-verification-failed",
+            502,
+        );
+    } finally {
+        if (lateHttp !== null) {
+            lateHttp.closeAllConnections();
+            await new Promise<void>((resolve) => lateHttp!.close(() => resolve()));
+        }
         await h.teardown(1).catch(() => undefined);
         await h.module.stop();
     }

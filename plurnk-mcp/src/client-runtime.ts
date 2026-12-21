@@ -7,7 +7,12 @@ export {
 } from "./client.ts";
 export { StdioWatchdog } from "./stdioWatchdog.ts";
 export { SkillVerificationError } from "@modelcontextprotocol/client/ext/skills";
-export { computeSkillCommit, fetchVerifiedSkillFiles } from "./skills.ts";
+export {
+    computeSkillCommit,
+    fetchVerifiedSkillAsset,
+    fetchVerifiedSkillFiles,
+    fetchVerifiedSkillManifest,
+} from "./skills.ts";
 export {
     default as McpExecutor,
     runtimeDecl,

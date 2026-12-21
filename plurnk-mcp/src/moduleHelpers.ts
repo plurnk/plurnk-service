@@ -368,6 +368,8 @@ export const executeSkillsAction = async ({
     const server = requiredString(params, "server");
     const skillName = typeof params.skill === "string" && params.skill.length > 0 ? params.skill : undefined;
     const includeFiles = params.includeFiles === true;
+    const includeManifest = params.includeManifest === true;
+    const readPath = typeof params.readPath === "string" && params.readPath.length > 0 ? params.readPath : undefined;
     const verify = params.verify === true;
     return await withServerConnection(workspaceId, server, async (connection) => {
         const rt = await loadClientRuntime();
@@ -389,6 +391,17 @@ export const executeSkillsAction = async ({
             }
             const matched = skills.find((s) => s.frontmatter.name === skillName);
             if (matched === undefined) return { found: false };
+            if (readPath !== undefined) {
+                const asset = await rt.fetchVerifiedSkillAsset(connection, matched, readPath);
+                if (!asset.found) {
+                    return { found: true, resourceFound: false };
+                }
+                return {
+                    found: true,
+                    resourceFound: true,
+                    file: asset.file,
+                };
+            }
             if (includeFiles) {
                 const verified = await rt.fetchVerifiedSkillFiles(connection, matched);
                 return {
@@ -400,6 +413,21 @@ export const executeSkillsAction = async ({
                         commit: verified.commit,
                         dynamic: matched.resources === "dynamic",
                         files: verified.files,
+                    },
+                };
+            }
+            if (includeManifest) {
+                const manifest = await rt.fetchVerifiedSkillManifest(connection, matched);
+                return {
+                    found: true,
+                    skill: {
+                        name: matched.frontmatter.name,
+                        description: matched.frontmatter.description,
+                        uri: matched.uri,
+                        commit: manifest.commit,
+                        dynamic: matched.resources === "dynamic",
+                        skillMdBase64: manifest.skillMdBase64,
+                        resources: manifest.resources,
                     },
                 };
             }
