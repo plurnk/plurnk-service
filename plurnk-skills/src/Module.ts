@@ -3,6 +3,7 @@ import { SkillResourceError } from "@plurnk/plurnk-agent-skills";
 import { Knob, collectConfigurationFailures } from "@plurnk/plurnk-meta";
 import type { ContainedConfiguration, DaemonModule, FunctionalitySeam } from "@plurnk/plurnk-modules";
 import { Results, type ResourceTreeRegistrationSeam, type ResourceTreeSource } from "@plurnk/plurnk-schemes";
+import { SkillsActionError } from "./problems.ts";
 import SkillsFunctionality, {
     publicOnly,
     serviceSkills,
@@ -53,6 +54,13 @@ export default class Module implements DaemonModule<SetupSeam> {
         const target = `skill://${address.authority}${address.pathname}`;
         if (errnoCode(cause) === "ENOENT") {
             return Results.failure("scheme:skill", "entry-not-found", 404, `No skill resource exists at ${target}.`, {}, { target });
+        }
+        if (cause instanceof SkillsActionError) {
+            const slug = cause.problem.type.split("/").at(-1) ?? "source-unreachable";
+            return Results.failure("scheme:skill", slug, cause.problem.status, cause.problem.detail, {}, {
+                target,
+                retryable: cause.problem.retryable === true,
+            });
         }
         if (!(cause instanceof SkillResourceError)) return null;
         const outside = cause.code === "SKILL_PATH_OUTSIDE_ROOT";
