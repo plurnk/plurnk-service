@@ -34,6 +34,7 @@ import {
     extractHookToolCalls,
     isDeclarativeDefinition,
     isPromptDefinition,
+    isPureDeclarativeDefinition,
     isScriptDefinition,
     isTriggerMap,
     isUntimedRule,
@@ -54,6 +55,12 @@ import {
     type ParsedRule,
 } from "./rules.ts";
 import Scheduler, {
+    ScheduleFunctionalityError,
+    assertStatusTransitionAllowed,
+    principalMatches,
+    resolveParticipantPrincipalUri,
+    resolveScheduleAccess,
+    type ScheduleAccess,
     type ScheduleStatus,
     type ScheduledRule,
     type SchedulerOptions,
@@ -91,15 +98,14 @@ interface Snapshot {
 
 export interface ScheduleFunctionalityOptions extends Omit<SchedulerOptions, "settled"> {}
 
-export class ScheduleFunctionalityError extends Error {
-    readonly problem: ProblemDetails;
-
-    constructor(problem: ProblemDetails, cause?: unknown) {
-        super(problem.detail, cause === undefined ? undefined : { cause });
-        this.name = "ScheduleFunctionalityError";
-        this.problem = problem;
-    }
-}
+export {
+    ScheduleFunctionalityError,
+    assertStatusTransitionAllowed,
+    principalMatches,
+    resolveParticipantPrincipalUri,
+    resolveScheduleAccess,
+    type ScheduleAccess,
+};
 
 const problem = (
     code: string,
@@ -121,22 +127,10 @@ const failure = (
 
 const messageOf = (cause: unknown): string => cause instanceof Error ? cause.message : String(cause);
 
-export const resolveParticipantPrincipalUri = (identity: {
-    readonly actor?: { readonly id?: string };
-    readonly sessionName?: string;
-}): string | undefined => {
-    const actorId = identity.actor?.id;
-    if (typeof actorId === "string" && actorId.length > 0) {
-        return `acp://${actorId}`;
-    }
-    const sessionName = identity.sessionName;
-    if (typeof sessionName === "string" && sessionName.length > 0) {
-        return `session://${sessionName}`;
-    }
-    return undefined;
-};
-
-const requireParticipantPrincipalUri = (alias: string, identity: FunctionalityIdentity): string => {
+const requireParticipantPrincipalUri = (
+    alias: string,
+    identity: { readonly actor?: { readonly id?: string }; readonly sessionName?: string },
+): string => {
     const uri = resolveParticipantPrincipalUri(identity);
     if (uri === undefined) {
         throw failure(
@@ -147,29 +141,6 @@ const requireParticipantPrincipalUri = (alias: string, identity: FunctionalityId
         );
     }
     return uri;
-};
-
-const assertParticipantDefinitionAllowed = (
-    alias: string,
-    definition: ScheduleDefinition,
-    principalUri: string,
-): void => {
-    if (isPromptDefinition(definition) || isScriptDefinition(definition) || definition.on !== undefined) {
-        throw failure(
-            "schedule-execution-forbidden",
-            403,
-            "Participant actors may only author declarative obligations without prompt, run, or event-trigger payloads.",
-            { alias, retryable: false },
-        );
-    }
-    if (definition.owner !== undefined && definition.owner !== principalUri) {
-        throw failure(
-            "schedule-owner-forbidden",
-            403,
-            `Participant actors may only author obligations owned by their own ${principalUri.startsWith("session://") ? "session://<name>" : "acp://<id>"} identity.`,
-            { alias, retryable: false },
-        );
-    }
 };
 
 export default class ScheduleFunctionality implements FunctionalityAdapter<never, RuntimeSchemeFacet, ScheduleDefinition, Snapshot> {
@@ -206,7 +177,7 @@ export default class ScheduleFunctionality implements FunctionalityAdapter<never
         this.#scheduler = new Scheduler({
             ...options,
             report: this.#report,
-            settled: (workspaceId) => { this.#settled(workspaceId); },
+            settled: (workspaceId) => this.#settled(workspaceId),
             policy: () => schedulePolicy(this.#env),
         });
         this.scheme = new ScheduleResources(() => this.#handle);
@@ -326,15 +297,19 @@ export default class ScheduleFunctionality implements FunctionalityAdapter<never
         return this.#scheduler;
     }
 
-    // {§schedule-principals} — non-admin participant actors and attenuated sessions only view obligations they own or are assigned to.
+    // {§schedule-principals} — non-admin participant actors and attenuated sessions view pure declarative obligations under `schedule:read`/`schedule:write`, or obligations they own or are assigned to.
     canViewDefinition(_alias: string, definition: ScheduleDefinition, identity: FunctionalityIdentity): boolean {
         if (identity.isAdmin !== false) return true;
+        const access = resolveScheduleAccess(identity);
+        if ((access === "read" || access === "write") && isPureDeclarativeDefinition(definition)) {
+            return true;
+        }
         const principalUri = resolveParticipantPrincipalUri(identity);
         if (principalUri === undefined) return false;
-        return definition.owner === principalUri || definition.assignee === principalUri;
+        return principalMatches(definition.owner, principalUri) || principalMatches(definition.assignee, principalUri);
     }
 
-    // {§schedule-principals} — confine non-admin participant actors and attenuated sessions to declarative obligations owned by their own URI.
+    // {§schedule-principals} — confine non-admin participant actors and attenuated sessions to pure declarative obligations under `schedule:write` or self-ownership.
     assertActionAllowed(
         verb: "add" | "replace" | "enable" | "disable" | "remove",
         alias: string,
@@ -343,12 +318,35 @@ export default class ScheduleFunctionality implements FunctionalityAdapter<never
         nextDefinition?: ScheduleDefinition,
     ): void {
         if (identity.isAdmin !== false) return;
+        const access = resolveScheduleAccess(identity);
+        if (nextDefinition !== undefined && !isPureDeclarativeDefinition(nextDefinition)) {
+            throw failure(
+                "schedule-execution-forbidden",
+                403,
+                "Participant actors may only author declarative obligations without prompt, run, or event-trigger payloads.",
+                { alias, retryable: false },
+            );
+        }
+        if (current !== undefined && !isPureDeclarativeDefinition(current.definition)) {
+            throw failure(
+                "schedule-execution-forbidden",
+                403,
+                "Participant actors cannot modify executable or trigger-bearing schedules.",
+                { alias, retryable: false },
+            );
+        }
+        if (access === "write") return;
         const principalUri = requireParticipantPrincipalUri(alias, identity);
         if (verb === "add" || verb === "replace") {
-            if (nextDefinition !== undefined) {
-                assertParticipantDefinitionAllowed(alias, nextDefinition, principalUri);
+            if (nextDefinition?.owner !== undefined && !principalMatches(nextDefinition.owner, principalUri)) {
+                throw failure(
+                    "schedule-owner-forbidden",
+                    403,
+                    `Participant actors may only author obligations owned by their own ${principalUri.startsWith("session://") ? "session://<name>" : "acp://<id>"} identity.`,
+                    { alias, retryable: false },
+                );
             }
-            if (current !== undefined && current.definition.owner !== principalUri) {
+            if (current !== undefined && !principalMatches(current.definition.owner, principalUri)) {
                 throw failure(
                     "schedule-owner-forbidden",
                     403,
@@ -358,7 +356,7 @@ export default class ScheduleFunctionality implements FunctionalityAdapter<never
             }
             return;
         }
-        if (current === undefined || current.definition.owner !== principalUri) {
+        if (current === undefined || !principalMatches(current.definition.owner, principalUri)) {
             throw failure(
                 "schedule-owner-forbidden",
                 403,
@@ -426,10 +424,33 @@ export default class ScheduleFunctionality implements FunctionalityAdapter<never
             );
         }
         if (identity.isAdmin === false) {
-            const principalUri = requireParticipantPrincipalUri(alias, identity);
-            assertParticipantDefinitionAllowed(alias, definition, principalUri);
-            if (definition.owner === undefined) {
-                definition = { ...definition, owner: principalUri };
+            if (!isPureDeclarativeDefinition(definition)) {
+                throw failure(
+                    "schedule-execution-forbidden",
+                    403,
+                    "Participant actors may only author declarative obligations without prompt, run, or event-trigger payloads.",
+                    { alias, retryable: false },
+                );
+            }
+            const access = resolveScheduleAccess(identity);
+            const principalUri = resolveParticipantPrincipalUri(identity);
+            if (access === "write") {
+                if (definition.owner === undefined && principalUri !== undefined) {
+                    definition = { ...definition, owner: principalUri };
+                }
+            } else {
+                const requiredUri = requireParticipantPrincipalUri(alias, identity);
+                if (definition.owner !== undefined && !principalMatches(definition.owner, requiredUri)) {
+                    throw failure(
+                        "schedule-owner-forbidden",
+                        403,
+                        `Participant actors may only author obligations owned by their own ${requiredUri.startsWith("session://") ? "session://<name>" : "acp://<id>"} identity.`,
+                        { alias, retryable: false },
+                    );
+                }
+                if (definition.owner === undefined) {
+                    definition = { ...definition, owner: requiredUri };
+                }
             }
         }
         if (this.#environment?.lowerClientCalls !== undefined) {
@@ -462,6 +483,7 @@ export default class ScheduleFunctionality implements FunctionalityAdapter<never
         current: { readonly origin: FunctionalityOrigin; readonly definition: ScheduleDefinition; readonly enabled: boolean } | undefined,
         identity: FunctionalityIdentity,
     ): Promise<void> {
+        this.assertActionAllowed(verb, alias, current, identity);
         if (verb !== "enable" || current === undefined || current.origin === "host") return;
         if (isUntimedRule(current.definition.rule)) return;
         let parsed: ParsedRule;
@@ -533,22 +555,50 @@ export default class ScheduleFunctionality implements FunctionalityAdapter<never
         return rules;
     }
 
-    async prepare(preparation: FunctionalityPreparation<ScheduleDefinition, Snapshot>): Promise<FunctionalityPrepared<never, Snapshot>> {
-        preparation.signal.throwIfAborted();
-        const { workspaceId, previous } = preparation;
-        const activePolicy = this.#readPolicy();
-        await this.#scheduler.ensureLedger(workspaceId);
-        let admission: { alias: string; at: number } | undefined;
-        const [current] = preparation.admissions;
-        if (current !== undefined) {
-            const { alias, definition, preparation: at } = current;
-            if (typeof at !== "number" || !Number.isFinite(at)) {
-                throw new Error("Schedule admission has no valid preparation timestamp.");
-            }
-            if (!isDeepStrictEqual(previous?.rules.get(alias)?.definition, definition)) {
-                admission = { alias, at };
-            }
+    async coldOutcomes(
+        enabled: ReadonlyMap<string, { readonly definition: unknown; readonly origin?: FunctionalityOrigin }>,
+        identity: FunctionalityIdentity,
+    ): Promise<ReadonlyMap<string, FunctionalityOutcome>> {
+        if (identity.workspaceId === undefined || enabled.size === 0) {
+            return new Map();
         }
+        const projected = await this.#projectOutcomes({
+            workspaceId: identity.workspaceId,
+            enabled,
+            previous: null,
+            failure: "publish-unavailable",
+            reportFailures: false,
+            tolerateInvalidPolicy: true,
+        });
+        return projected.outcomes;
+    }
+
+    async #projectOutcomes(options: {
+        readonly workspaceId: number;
+        readonly enabled: ReadonlyMap<string, { readonly definition: unknown; readonly origin?: FunctionalityOrigin }>;
+        readonly previous: Snapshot | null;
+        readonly failure: "publish-unavailable" | "reject";
+        readonly force?: string;
+        readonly admission?: { readonly alias: string; readonly at: number };
+        readonly reportFailures: boolean;
+        readonly tolerateInvalidPolicy: boolean;
+    }): Promise<{
+        readonly rules: Map<string, ScheduledRule>;
+        readonly unavailable: Map<string, string>;
+        readonly outcomes: Map<string, FunctionalityOutcome>;
+    }> {
+        const { workspaceId, previous } = options;
+        let activePolicy: ApplicationSchedulePolicy | null = null;
+        let policyProblem: ProblemDetails | null = null;
+        try {
+            activePolicy = this.#readPolicy();
+        } catch (cause) {
+            if (!options.tolerateInvalidPolicy || !(cause instanceof ScheduleFunctionalityError)) {
+                throw cause;
+            }
+            policyProblem = cause.problem;
+        }
+        await this.#scheduler.ensureLedger(workspaceId);
         const defaultZone = await this.#zone({ workspaceId }).catch(() => "UTC");
         const rules = new Map<string, ScheduledRule>();
         const unavailable = new Map<string, string>();
@@ -558,9 +608,9 @@ export default class ScheduleFunctionality implements FunctionalityAdapter<never
         let workspaceOpenTimed = 0;
 
         // Preserve slots held by unchanged resident schedules before newly admitted or force-enabled aliases.
-        const orderedEntries = [...preparation.enabled].toSorted(([leftAlias], [rightAlias]) => {
-            const leftResident = previous !== null && previous.rules.has(leftAlias) && preparation.force !== leftAlias ? 0 : 1;
-            const rightResident = previous !== null && previous.rules.has(rightAlias) && preparation.force !== rightAlias ? 0 : 1;
+        const orderedEntries = [...options.enabled].toSorted(([leftAlias], [rightAlias]) => {
+            const leftResident = previous !== null && previous.rules.has(leftAlias) && options.force !== leftAlias ? 0 : 1;
+            const rightResident = previous !== null && previous.rules.has(rightAlias) && options.force !== rightAlias ? 0 : 1;
             if (leftResident !== rightResident) return leftResident - rightResident;
             return leftAlias.localeCompare(rightAlias);
         });
@@ -577,8 +627,8 @@ export default class ScheduleFunctionality implements FunctionalityAdapter<never
                 const text = JSON.stringify(raw);
                 const fresh = previous?.unavailable.get(alias) !== text;
                 const unreadable = problem("rule-invalid", 400, `The rule of '${alias}' is unreadable: ${messageOf(cause)}`, { alias, retryable: false });
-                if (preparation.failure === "reject" && fresh) throw new ScheduleFunctionalityError(unreadable, cause);
-                if (fresh) this.#report(`schedule '${alias}' unavailable in workspace ${workspaceId}`, cause);
+                if (options.failure === "reject" && fresh) throw new ScheduleFunctionalityError(unreadable, cause);
+                if (options.reportFailures && fresh) this.#report(`schedule '${alias}' unavailable in workspace ${workspaceId}`, cause);
                 unavailable.set(alias, text);
                 stagedOutcomes.set(alias, { state: "unavailable", problem: unreadable });
                 continue;
@@ -588,7 +638,7 @@ export default class ScheduleFunctionality implements FunctionalityAdapter<never
                 : (origin ?? "workspace");
             const catchup = definition.catchup ?? defaultCatchup(parsed);
 
-            const ledger = preparation.force === alias
+            const ledger = options.force === alias
                 ? undefined
                 : this.#scheduler.projectedLedgerEntry(workspaceId, alias, { definition, parsed }, now);
 
@@ -601,29 +651,34 @@ export default class ScheduleFunctionality implements FunctionalityAdapter<never
 
             const status: ScheduleStatus = ledger?.status ?? "open";
             if (effectiveOrigin !== "host" && parsed !== null) {
-                if (activePolicy.minIntervalSeconds > 0) {
+                if (policyProblem !== null) {
+                    unavailable.set(alias, `policy:${parsed.text}`);
+                    stagedOutcomes.set(alias, { state: "unavailable", problem: policyProblem });
+                    continue;
+                }
+                if (activePolicy !== null && activePolicy.minIntervalSeconds > 0) {
                     const spacingMs = minimumRecurrenceSpacingMs(parsed, now);
                     if (spacingMs !== null && spacingMs < activePolicy.minIntervalSeconds * 1000) {
                         const marker = `interval:${activePolicy.minIntervalSeconds}:${parsed.text}`;
-                        const fresh = previous?.unavailable.get(alias) !== marker || preparation.force === alias;
+                        const fresh = previous?.unavailable.get(alias) !== marker || options.force === alias;
                         const forbidden = intervalForbiddenProblem(alias, spacingMs, activePolicy.minIntervalSeconds);
-                        if (preparation.failure === "reject" && fresh) throw new ScheduleFunctionalityError(forbidden);
-                        if (fresh) this.#report(`schedule '${alias}' unavailable in workspace ${workspaceId}: ${forbidden.detail}`, forbidden);
+                        if (options.failure === "reject" && fresh) throw new ScheduleFunctionalityError(forbidden);
+                        if (options.reportFailures && fresh) this.#report(`schedule '${alias}' unavailable in workspace ${workspaceId}: ${forbidden.detail}`, forbidden);
                         unavailable.set(alias, marker);
                         stagedOutcomes.set(alias, { state: "unavailable", problem: forbidden });
                         continue;
                     }
                 }
-                if (status === "open" && (activePolicy.maxPerWorkspace > 0 || activePolicy.maxTotal > 0)) {
+                if (status === "open" && activePolicy !== null && (activePolicy.maxPerWorkspace > 0 || activePolicy.maxTotal > 0)) {
                     const exceedsWorkspace = activePolicy.maxPerWorkspace > 0 && workspaceOpenTimed + 1 > activePolicy.maxPerWorkspace;
                     const exceedsTotal = !exceedsWorkspace && activePolicy.maxTotal > 0 && otherTotal + workspaceOpenTimed + 1 > activePolicy.maxTotal;
                     if (exceedsWorkspace || exceedsTotal) {
                         const scope = exceedsWorkspace ? "workspace" : "service";
                         const marker = `limit:${scope}:${exceedsWorkspace ? activePolicy.maxPerWorkspace : "total"}:${parsed.text}`;
-                        const fresh = previous?.unavailable.get(alias) !== marker || preparation.force === alias;
+                        const fresh = previous?.unavailable.get(alias) !== marker || options.force === alias;
                         const exceeded = scheduleLimitProblem(alias, scope, exceedsWorkspace ? activePolicy.maxPerWorkspace : undefined);
-                        if (preparation.failure === "reject" && fresh) throw new ScheduleFunctionalityError(exceeded);
-                        if (fresh) this.#report(`schedule '${alias}' unavailable in workspace ${workspaceId}: ${exceeded.detail}`, exceeded);
+                        if (options.failure === "reject" && fresh) throw new ScheduleFunctionalityError(exceeded);
+                        if (options.reportFailures && fresh) this.#report(`schedule '${alias}' unavailable in workspace ${workspaceId}: ${exceeded.detail}`, exceeded);
                         unavailable.set(alias, marker);
                         stagedOutcomes.set(alias, { state: "unavailable", problem: exceeded });
                         continue;
@@ -635,8 +690,8 @@ export default class ScheduleFunctionality implements FunctionalityAdapter<never
             rules.set(alias, { alias, definition, parsed, catchup, origin: effectiveOrigin });
             const zone = parsed?.zone ?? defaultZone;
             const pureDeclarative = isDeclarativeDefinition(definition) && !(isTriggerMap(definition.on) && definition.on.due !== undefined);
-            const cursor = admission?.alias === alias && ledger === undefined
-                ? admission.at
+            const cursor = options.admission?.alias === alias && ledger === undefined
+                ? options.admission.at
                 : !pureDeclarative && catchup && ledger !== undefined
                     ? (ledger.lastFiredAt ?? ledger.createdAt)
                     : now;
@@ -651,7 +706,6 @@ export default class ScheduleFunctionality implements FunctionalityAdapter<never
             const occurrence = ledger !== undefined
                 ? ledger.occurrence
                 : this.#scheduler.initialOccurrence({ definition, parsed }, now);
-            const streak = ledger?.streak ?? 0;
             const kind = isScriptDefinition(definition)
                 ? "run"
                 : isPromptDefinition(definition)
@@ -666,7 +720,6 @@ export default class ScheduleFunctionality implements FunctionalityAdapter<never
                     kind,
                     status,
                     occurrence,
-                    streak,
                     rule: parsed === null ? definition.rule : parsed.text,
                     zone,
                     text,
@@ -690,10 +743,38 @@ export default class ScheduleFunctionality implements FunctionalityAdapter<never
         }
 
         const outcomes = new Map<string, FunctionalityOutcome>();
-        for (const alias of preparation.enabled.keys()) {
+        for (const alias of options.enabled.keys()) {
             const outcome = stagedOutcomes.get(alias);
             if (outcome !== undefined) outcomes.set(alias, outcome);
         }
+
+        return { rules, unavailable, outcomes };
+    }
+
+    async prepare(preparation: FunctionalityPreparation<ScheduleDefinition, Snapshot>): Promise<FunctionalityPrepared<never, Snapshot>> {
+        preparation.signal.throwIfAborted();
+        const { workspaceId, previous } = preparation;
+        let admission: { alias: string; at: number } | undefined;
+        const [current] = preparation.admissions;
+        if (current !== undefined) {
+            const { alias, definition, preparation: at } = current;
+            if (typeof at !== "number" || !Number.isFinite(at)) {
+                throw new Error("Schedule admission has no valid preparation timestamp.");
+            }
+            if (!isDeepStrictEqual(previous?.rules.get(alias)?.definition, definition)) {
+                admission = { alias, at };
+            }
+        }
+        const { rules, unavailable, outcomes } = await this.#projectOutcomes({
+            workspaceId,
+            enabled: preparation.enabled,
+            previous,
+            failure: preparation.failure,
+            ...(preparation.force === undefined ? {} : { force: preparation.force }),
+            ...(admission === undefined ? {} : { admission }),
+            reportFailures: true,
+            tolerateInvalidPolicy: false,
+        });
 
         const snapshot: Snapshot = { rules, unavailable };
         return {
@@ -709,6 +790,10 @@ export default class ScheduleFunctionality implements FunctionalityAdapter<never
     }
 
     async teardown(_snapshot: Snapshot, _identity: WorkspaceCapabilityIdentity): Promise<void> {}
+
+    async resolveZone(identity: FunctionalityIdentity): Promise<string> {
+        return this.#zone(identity);
+    }
 
     async #zone(identity: FunctionalityIdentity): Promise<string> {
         const environment = this.#environment === null || identity.workspaceId === undefined
@@ -738,12 +823,14 @@ export default class ScheduleFunctionality implements FunctionalityAdapter<never
         }
     }
 
-    #settled(workspaceId: number): void {
+    async #settled(workspaceId: number): Promise<void> {
         const handle = this.#handle;
         if (handle === null) return;
-        void handle.refresh({ workspaceId }, { gate: "none" }).catch((cause: unknown) => {
+        try {
+            await handle.refresh({ workspaceId }, { gate: "none" });
+        } catch (cause) {
             if (cause instanceof Error && cause.name === "AbortError") return;
             this.#report(`schedule outcomes did not refresh for workspace ${workspaceId}`, cause);
-        });
+        }
     }
 }

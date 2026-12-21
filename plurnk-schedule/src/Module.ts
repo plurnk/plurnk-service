@@ -12,7 +12,7 @@ import type { DaemonModule, FunctionalitySeam, ModuleQuiescence } from "@plurnk/
 import type { RuntimeSchemeFacet } from "@plurnk/plurnk-schemes";
 import ScheduleFunctionality, {
     ScheduleFunctionalityError,
-    resolveParticipantPrincipalUri,
+    assertStatusTransitionAllowed,
     type EnvironmentSeam,
     type ScheduleFunctionalityOptions,
 } from "./Functionality.ts";
@@ -81,7 +81,6 @@ const ACTION_OUTPUT: JsonSchema = Object.freeze({
         alias: { type: "string", minLength: 1 },
         status: { type: "string", enum: ["open", "review", "done", "fail"] },
         occurrence: { type: ["string", "null"] },
-        streak: { type: "integer", minimum: 0 },
         title: { type: ["string", "null"] },
         description: { type: ["string", "null"] },
         owner: { type: ["string", "null"] },
@@ -91,6 +90,7 @@ const ACTION_OUTPUT: JsonSchema = Object.freeze({
         lastFiredAt: { type: ["string", "null"] },
         reviewAt: { type: ["string", "null"] },
         doneAt: { type: ["string", "null"] },
+        lastDoneAt: { type: ["string", "null"] },
         results: { type: "array", items: STEP_RECEIPT_SCHEMA },
     },
 });
@@ -156,15 +156,18 @@ export default class Module implements DaemonModule<SetupSeam, StartSeam> {
                     }
                     await this.#syncWorkspace(context.workspaceId);
                     const outcome = await this.#functionality.scheduler.runNow(context.workspaceId, alias);
+                    const activeRule = this.#functionality.scheduler.rule(context.workspaceId, alias);
+                    const zone = activeRule?.parsed?.zone
+                        ?? await this.#functionality.resolveZone({ workspaceId: context.workspaceId }).catch(() => "UTC");
                     return {
                         alias: outcome.alias,
                         status: outcome.status,
                         occurrence: outcome.occurrence,
-                        streak: outcome.streak,
                         loopId: outcome.loopId,
-                        lastFiredAt: isoString(zoned(outcome.lastFiredAt, "UTC")),
-                        reviewAt: outcome.reviewAt === null ? null : isoString(zoned(outcome.reviewAt, "UTC")),
-                        doneAt: outcome.doneAt === null ? null : isoString(zoned(outcome.doneAt, "UTC")),
+                        lastFiredAt: isoString(zoned(outcome.lastFiredAt, zone)),
+                        reviewAt: outcome.reviewAt === null ? null : isoString(zoned(outcome.reviewAt, zone)),
+                        doneAt: outcome.doneAt === null ? null : isoString(zoned(outcome.doneAt, zone)),
+                        lastDoneAt: outcome.lastDoneAt === null ? null : isoString(zoned(outcome.lastDoneAt, zone)),
                         ...(outcome.definition.title === undefined ? {} : { title: outcome.definition.title }),
                         ...(outcome.definition.description === undefined ? {} : { description: outcome.definition.description }),
                         ...(outcome.definition.owner === undefined ? {} : { owner: outcome.definition.owner }),
@@ -188,60 +191,39 @@ export default class Module implements DaemonModule<SetupSeam, StartSeam> {
                             ? params.status
                             : "open";
                     await this.#syncWorkspace(context.workspaceId);
+                    const callerContext = {
+                        ...(context.actor === undefined ? {} : { actor: context.actor }),
+                        ...(context.sessionName === undefined ? {} : { sessionName: context.sessionName }),
+                        ...(context.isAdmin === undefined ? {} : { isAdmin: context.isAdmin }),
+                        ...(context.scheduleAccess === undefined ? {} : { scheduleAccess: context.scheduleAccess }),
+                        ...(context.scopes === undefined ? {} : { scopes: context.scopes }),
+                    };
                     if (context.isAdmin === false) {
-                        const callerUri = resolveParticipantPrincipalUri(context);
-                        if (callerUri === undefined) {
-                            throw actionError(
-                                "schedule-forbidden",
-                                403,
-                                "Participant actors require an authenticated actor identity.",
-                                alias,
-                            );
-                        }
                         const activeRule = this.#functionality.scheduler.rule(context.workspaceId, alias);
-                        if (
-                            activeRule === undefined
-                            || (activeRule.definition.owner !== callerUri && activeRule.definition.assignee !== callerUri)
-                        ) {
-                            throw actionError(
-                                "not-found",
-                                404,
-                                `Schedule '${alias}' does not exist or is disabled in this workspace.`,
-                                alias,
-                            );
-                        }
-                        if (
-                            activeRule.definition.assignee === callerUri
-                            && activeRule.definition.owner !== callerUri
-                            && status !== "open"
-                            && status !== "review"
-                        ) {
-                            throw actionError(
-                                "schedule-transition-forbidden",
-                                403,
-                                `Assignee '${callerUri}' may only transition '${alias}' to 'open' or 'review'.`,
-                                alias,
-                            );
-                        }
+                        const projected = activeRule === undefined
+                            ? undefined
+                            : this.#functionality.scheduler.projectedLedgerEntry(context.workspaceId, alias, activeRule);
+                        const priorStatus: ScheduleStatus = projected?.status ?? "open";
+                        assertStatusTransitionAllowed(alias, activeRule, priorStatus, status, callerContext);
                     }
                     const entry = await this.#functionality.scheduler.setStatus(
                         context.workspaceId,
                         alias,
                         status,
-                        {
-                            ...(context.actor === undefined ? {} : { actor: context.actor }),
-                            ...(context.isAdmin === undefined ? {} : { isAdmin: context.isAdmin }),
-                        },
+                        callerContext,
                     );
+                    const activeRule = this.#functionality.scheduler.rule(context.workspaceId, alias);
+                    const zone = activeRule?.parsed?.zone
+                        ?? await this.#functionality.resolveZone({ workspaceId: context.workspaceId }).catch(() => "UTC");
                     return {
                         alias,
                         status: entry.status,
                         occurrence: entry.occurrence,
-                        streak: entry.streak,
                         loopId: entry.loopId,
-                        lastFiredAt: entry.lastFiredAt === null ? null : isoString(zoned(entry.lastFiredAt, "UTC")),
-                        reviewAt: entry.reviewAt === null ? null : isoString(zoned(entry.reviewAt, "UTC")),
-                        doneAt: entry.doneAt === null ? null : isoString(zoned(entry.doneAt, "UTC")),
+                        lastFiredAt: entry.lastFiredAt === null ? null : isoString(zoned(entry.lastFiredAt, zone)),
+                        reviewAt: entry.reviewAt === null ? null : isoString(zoned(entry.reviewAt, zone)),
+                        doneAt: entry.doneAt === null ? null : isoString(zoned(entry.doneAt, zone)),
+                        lastDoneAt: entry.lastDoneAt === null ? null : isoString(zoned(entry.lastDoneAt, zone)),
                         ...(entry.definition.title === undefined ? {} : { title: entry.definition.title }),
                         ...(entry.definition.description === undefined ? {} : { description: entry.definition.description }),
                         ...(entry.definition.owner === undefined ? {} : { owner: entry.definition.owner }),

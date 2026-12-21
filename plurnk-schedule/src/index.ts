@@ -5,6 +5,10 @@ export {
     SCHEDULE_OCCURRENCE_KIND,
     SCHEDULE_OWNER,
     ScheduleFunctionalityError,
+    principalMatches,
+    resolveParticipantPrincipalUri,
+    resolveScheduleAccess,
+    type ScheduleAccess,
     type ScheduleFunctionalityOptions,
 } from "./Functionality.ts";
 export {
@@ -32,7 +36,9 @@ export {
     assertZone,
     defaultCatchup,
     describeRule,
+    endOfCalendarDayMs,
     formatCalendarDate,
+    isAllDayOccurrenceActive,
     isOneShotRule,
     latestOnOrBefore,
     minimumRecurrenceSpacingMs,
@@ -57,6 +63,7 @@ export {
     isDeclarativeDefinition,
     isHookScriptAction,
     isPromptDefinition,
+    isPureDeclarativeDefinition,
     isScriptDefinition,
     isTriggerMap,
     isUntimedRule,

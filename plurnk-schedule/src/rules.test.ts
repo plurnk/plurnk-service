@@ -5,7 +5,9 @@ import {
     assertZone,
     defaultCatchup,
     describeRule,
+    endOfCalendarDayMs,
     formatCalendarDate,
+    isAllDayOccurrenceActive,
     isOneShotRule,
     latestOnOrBefore,
     minimumRecurrenceSpacingMs,
@@ -357,6 +359,57 @@ test("{§schedule-rule} America/New_York DST spring-forward and fall-back transi
     ]);
 });
 
+test("{§schedule-rule} midnight-DST zones (America/Havana, America/Asuncion) never skip spring-forward calendar dates on VALUE=DATE rules", () => {
+    // Cuba springs forward at 00:00 -> 01:00 on Sunday 2026-03-08.
+    const beforeHavanaSpring = Date.UTC(2026, 2, 5, 12, 0, 0);
+    const havanaDaily = normalizeRule(
+        "DTSTART;VALUE=DATE:20260306\nRRULE:FREQ=DAILY;COUNT=4",
+        "America/Havana",
+        beforeHavanaSpring,
+    );
+    assert.equal(havanaDaily.allDay, true);
+    assert.equal(havanaDaily.zone, "America/Havana");
+    const havanaOccs = upcoming(havanaDaily, beforeHavanaSpring, 5);
+    assert.deepEqual(havanaOccs.map((m) => occurrenceKey(havanaDaily, m)), [
+        "2026-03-06",
+        "2026-03-07",
+        "2026-03-08",
+        "2026-03-09",
+    ]);
+    assert.deepEqual(havanaOccs.map(isoString), [
+        "2026-03-06T00:00:00-05:00[America/Havana]",
+        "2026-03-07T00:00:00-05:00[America/Havana]",
+        "2026-03-08T01:00:00-04:00[America/Havana]",
+        "2026-03-09T00:00:00-04:00[America/Havana]",
+    ]);
+    for (const day of ["2026-03-06", "2026-03-07", "2026-03-08", "2026-03-09"]) {
+        assert.equal(occursOnDate(havanaDaily, day), true, `Havana occursOnDate ${day}`);
+    }
+    // Check active day interval [startOfDay(2026-03-08), startOfDay(2026-03-09)) in America/Havana
+    const mar08Start = havanaOccs[2].epochMilliseconds;
+    const mar09Start = havanaOccs[3].epochMilliseconds;
+    assert.equal(endOfCalendarDayMs("2026-03-07", "America/Havana"), mar08Start);
+    assert.equal(endOfCalendarDayMs("2026-03-08", "America/Havana"), mar09Start);
+    assert.equal(isAllDayOccurrenceActive(havanaDaily, "2026-03-08", mar08Start - 1), false);
+    assert.equal(isAllDayOccurrenceActive(havanaDaily, "2026-03-08", mar08Start), true);
+    assert.equal(isAllDayOccurrenceActive(havanaDaily, "2026-03-08", mar09Start - 1), true);
+    assert.equal(isAllDayOccurrenceActive(havanaDaily, "2026-03-08", mar09Start), false);
+    assert.equal(occurrenceKey(havanaDaily, latestOnOrBefore(havanaDaily, mar08Start + 60_000)!), "2026-03-08");
+    assert.equal(occurrenceKey(havanaDaily, previousBefore(havanaDaily, mar09Start)!), "2026-03-08");
+
+    // America/Asuncion VALUE=DATE consecutive calendar expansion across October dates
+    const beforeAsuncion = Date.UTC(2024, 9, 4, 12, 0, 0);
+    const asuncionDaily = normalizeRule(
+        "DTSTART;VALUE=DATE:20241005\nRRULE:FREQ=DAILY;COUNT=4",
+        "America/Asuncion",
+        beforeAsuncion,
+    );
+    assert.deepEqual(
+        upcoming(asuncionDaily, beforeAsuncion, 5).map((m) => occurrenceKey(asuncionDaily, m)),
+        ["2024-10-05", "2024-10-06", "2024-10-07", "2024-10-08"],
+    );
+});
+
 test("{§schedule-rule} formatCalendarDate, occursOnDate, latestOnOrBefore, previousBefore, and occurrenceKey cover allDay and timed rules", () => {
     const allDayRule = normalizeRule(
         "DTSTART;VALUE=DATE:20261221\nRRULE:FREQ=DAILY;COUNT=3\nEXDATE;VALUE=DATE:20261222\nRDATE;VALUE=DATE:20261225",
@@ -444,7 +497,9 @@ test("{§schedule-rule} @plurnk/plurnk-schedule/rules resolves as a daemon-free 
         "assertZone",
         "defaultCatchup",
         "describeRule",
+        "endOfCalendarDayMs",
         "formatCalendarDate",
+        "isAllDayOccurrenceActive",
         "isOneShotRule",
         "latestOnOrBefore",
         "minimumRecurrenceSpacingMs",

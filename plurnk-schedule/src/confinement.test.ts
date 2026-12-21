@@ -218,7 +218,7 @@ test("{§schedule-residency} PLURNK_SCHEDULE_MAX_PER_WORKSPACE and PLURNK_SCHEDU
 
     // Workspace 1: arm host-hourly (exempt), manual-job (untimed, exempt), once-job (untimed, exempt), and 2 timed workspace schedules (zzz, mmm -> 2/2 workspace, 2/3 total).
     const zzz = (await adapter.admit({ alias: "zzz", rule: "0 * * * *", target: "session://ops", prompt: "Z." }, { workspaceId: 1 })).definition;
-    const mmm = (await adapter.admit({ alias: "mmm", rule: "+30m", target: "session://ops", prompt: "M." }, { workspaceId: 1 })).definition;
+    const mmm = (await adapter.admit({ alias: "mmm", rule: "DTSTART;TZID=UTC:20260916T120000\nRRULE:FREQ=HOURLY", target: "session://ops", prompt: "M." }, { workspaceId: 1 })).definition;
     const manualDef = (await adapter.admit({ alias: "manual-job", rule: "manual", target: "session://ops", prompt: "Manual." }, { workspaceId: 1 })).definition;
     const onceDef = (await adapter.admit({ alias: "once-job", rule: "once", target: "session://ops", prompt: "Once." }, { workspaceId: 1 })).definition;
 
