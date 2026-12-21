@@ -191,26 +191,19 @@ export default class Module implements DaemonModule<SetupSeam, StartSeam> {
                             ? params.status
                             : "open";
                     await this.#syncWorkspace(context.workspaceId);
-                    const callerContext = {
-                        ...(context.actor === undefined ? {} : { actor: context.actor }),
-                        ...(context.sessionName === undefined ? {} : { sessionName: context.sessionName }),
-                        ...(context.isAdmin === undefined ? {} : { isAdmin: context.isAdmin }),
-                        ...(context.scheduleAccess === undefined ? {} : { scheduleAccess: context.scheduleAccess }),
-                        ...(context.scopes === undefined ? {} : { scopes: context.scopes }),
-                    };
                     if (context.isAdmin === false) {
                         const activeRule = this.#functionality.scheduler.rule(context.workspaceId, alias);
                         const projected = activeRule === undefined
                             ? undefined
                             : this.#functionality.scheduler.projectedLedgerEntry(context.workspaceId, alias, activeRule);
                         const priorStatus: ScheduleStatus = projected?.status ?? "open";
-                        assertStatusTransitionAllowed(alias, activeRule, priorStatus, status, callerContext);
+                        assertStatusTransitionAllowed(alias, activeRule, priorStatus, status, context);
                     }
                     const entry = await this.#functionality.scheduler.setStatus(
                         context.workspaceId,
                         alias,
                         status,
-                        callerContext,
+                        context,
                     );
                     const activeRule = this.#functionality.scheduler.rule(context.workspaceId, alias);
                     const zone = activeRule?.parsed?.zone
