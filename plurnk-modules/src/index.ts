@@ -133,6 +133,21 @@ export interface FunctionalityAdapter<Runtime = never, SchemeFacet = never, Defi
         current: { readonly origin: FunctionalityOrigin; readonly definition: Definition; readonly enabled: boolean } | undefined,
         identity: FunctionalityIdentity,
     ): Promise<void> | void;
+    // {§functionality-adapter} Guard client-originated (`caller === "action"`) lifecycle mutations
+    // for non-admin exterior actor participants (`identity.isAdmin === false`).
+    assertActionAllowed?(
+        verb: "add" | "replace" | "enable" | "disable" | "remove",
+        alias: string,
+        current: { readonly origin: FunctionalityOrigin; readonly definition: Definition; readonly enabled: boolean } | undefined,
+        identity: FunctionalityIdentity,
+        nextDefinition?: Definition,
+    ): Promise<void> | void;
+    // {§functionality-adapter} Optional per-principal visibility filter applied to `list` projections.
+    canViewDefinition?(
+        alias: string,
+        definition: Definition,
+        identity: FunctionalityIdentity,
+    ): boolean;
     prepare(preparation: FunctionalityPreparation<Definition, Snapshot>): Promise<FunctionalityPrepared<Runtime, Snapshot>>;
     // {§functionality-adapter} Persist attempt-local `admission.preparation` sidecar state for a committed
     // `service`-scope `add` or `replace` before warm workspaces refresh.

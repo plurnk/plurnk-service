@@ -476,9 +476,15 @@ export default class Functionality {
                     outputSchema: verb === "list" ? LIST_RESULT : verb === "discover" ? DISCOVER_RESULT : MUTATION_RESULT,
                     handler: async (params, context) => {
                         if (context.scope === "daemon" || context.scope !== scope) throw new Error(`${scope}.${family}.${verb} requires a ${scope}-scoped context.`);
+                        const principal = {
+                            ...(context.subject === undefined ? {} : { subject: context.subject }),
+                            ...(context.actor === undefined ? {} : { actor: context.actor }),
+                            ...(context.scopes === undefined ? {} : { scopes: context.scopes }),
+                            ...(context.isAdmin === undefined ? {} : { isAdmin: context.isAdmin }),
+                        };
                         const identity: FunctionalityIdentity = context.scope === "session"
-                            ? { workspaceId: context.workspaceId, sessionId: context.sessionId, scope }
-                            : { workspaceId: context.workspaceId, scope };
+                            ? { workspaceId: context.workspaceId, sessionId: context.sessionId, scope, ...principal }
+                            : { workspaceId: context.workspaceId, scope, ...principal };
                         return (await this.invoke(family, verb, params, identity, "action")).body;
                     },
                 });
@@ -934,7 +940,7 @@ export default class Functionality {
 
     async #list(
         adapter: HostFunctionalityAdapter,
-        identity: WorkspaceCapabilityIdentity,
+        identity: WorkspaceScopedIdentity,
         query: FunctionalityListQuery = {},
     ): Promise<FunctionalityListResult> {
         const family = this.#families.get(this.#key(identity.workspaceId, adapter.family));
@@ -945,12 +951,16 @@ export default class Functionality {
         const outcomes = family?.prepared?.outcomes;
         // {§functionality-inspection} — an enabled definition no resident publication has prepared, whether
         // the family is cold or the definition arrived out of band since, is dormant.
-        const projections = [...effective.values()].map((definition) => {
-            const outcome = isDeepStrictEqual(family?.enabled.get(definition.alias), FunctionalityState.binding(definition))
-                ? outcomes?.get(definition.alias)
-                : undefined;
-            return FunctionalityState.projection(definition, outcome ?? { state: "dormant" });
-        });
+        const projections = [...effective.values()]
+            .filter((definition) =>
+                adapter.canViewDefinition === undefined
+                || adapter.canViewDefinition(definition.alias, definition.definition, identity))
+            .map((definition) => {
+                const outcome = isDeepStrictEqual(family?.enabled.get(definition.alias), FunctionalityState.binding(definition))
+                    ? outcomes?.get(definition.alias)
+                    : undefined;
+                return FunctionalityState.projection(definition, outcome ?? { state: "dormant" });
+            });
         return filterAndPageList(adapter.family, projections, query);
     }
 

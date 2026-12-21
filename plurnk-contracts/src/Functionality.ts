@@ -1,16 +1,24 @@
 // {§functionality-adapter} — the seam between the workspace Functionality coordinator (core) and
 // a family adapter (a module). Declared once here because a module never imports core: every
 // package that meets the seam imports these shapes rather than restating them (#884).
+import type { ExteriorActorProfile } from "./ActorIdentity.ts";
 import type { FunctionalityCandidate, FunctionalityDiscoverQuery, FunctionalityProvenance, ProblemDetails } from "./types.ts";
 
 export type FunctionalityOrigin = "host" | "service" | "workspace" | "session";
 export type FunctionalityScope = "service" | "workspace" | "session";
 
+export interface FunctionalityCallerPrincipal {
+    readonly subject?: string;
+    readonly actor?: ExteriorActorProfile;
+    readonly scopes?: readonly string[];
+    readonly isAdmin?: boolean;
+}
+
 export interface WorkspaceCapabilityIdentity {
     readonly workspaceId: number;
 }
 
-export interface ServiceCapabilityIdentity {
+export interface ServiceCapabilityIdentity extends FunctionalityCallerPrincipal {
     readonly scope: "service";
     readonly workspaceId?: undefined;
     readonly sessionId?: undefined;
@@ -20,7 +28,7 @@ export interface ServiceCapabilityIdentity {
 // no workspace; workspace and session verbs name their workspace (and optional Session).
 export type FunctionalityIdentity =
     | ServiceCapabilityIdentity
-    | (WorkspaceCapabilityIdentity & {
+    | (WorkspaceCapabilityIdentity & FunctionalityCallerPrincipal & {
         readonly sessionId?: number;
         readonly scope?: "workspace" | "session";
     });

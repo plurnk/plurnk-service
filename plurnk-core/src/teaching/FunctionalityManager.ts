@@ -437,8 +437,8 @@ export default class FunctionalityManager extends BaseExecutor {
             };
             properties.status = {
                 type: "string",
-                enum: ["open", "done", "fail"],
-                description: "Set an obligation's lifecycle status (open, done, or fail).",
+                enum: ["open", "review", "done", "fail"],
+                description: "Set an obligation's lifecycle status (open, review, done, or fail).",
             };
         }
         if (verbs.includes("discover") && isRecord(entry.inputSchemas.discover)) {
@@ -681,6 +681,8 @@ export default class FunctionalityManager extends BaseExecutor {
             } else if (entry.family === "schedule") {
                 keyMap.text = "prompt";
                 keyMap.message = "prompt";
+                keyMap.note = "description";
+                keyMap.summary = "title";
             } else if (entry.family === "skills") {
                 keyMap.path = "source";
                 keyMap.file = "source";
@@ -703,6 +705,10 @@ export default class FunctionalityManager extends BaseExecutor {
             }
             if (entry.family === "schedule" && k === "run" && isRecord(v)) {
                 out.run = [v];
+                continue;
+            }
+            if (entry.family === "schedule" && k === "status" && v === "submitted") {
+                out.status = "review";
                 continue;
             }
             const mapped = keyMap[k];

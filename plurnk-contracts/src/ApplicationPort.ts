@@ -76,6 +76,8 @@ import type {
 } from "./Application.ts";
 import type {
     ApplicationRuntimeStreamHandler,
+    DaemonNotificationEvent,
+    DaemonNotificationPayloadMap,
     NotificationFilter,
     NotificationReplayResult,
 } from "./ApplicationNotifications.ts";
@@ -190,6 +192,11 @@ export interface ApplicationPort extends HttpHost {
         context: ApplicationActionContext,
     ): Promise<unknown>;
     subscribeToEvents(handler: ApplicationEventHandler, filter?: NotificationFilter): () => void;
+    emitNotification?<E extends DaemonNotificationEvent>(
+        workspaceId: number | null,
+        event: E,
+        data: DaemonNotificationPayloadMap[E],
+    ): void;
     subscribeToRuntimeStream?(handler: ApplicationRuntimeStreamHandler): () => void;
     readonly notificationEpoch?: string;
     readonly notificationLatestId?: number;

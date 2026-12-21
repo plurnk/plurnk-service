@@ -428,6 +428,9 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
                 if (family === "members" && workspaceId !== null) {
                     void this.#workspaceFileRooms.reconcileWorkspaceMembership(workspaceId);
                 }
+                if (family === "mcp" && workspaceId !== null && this.#functionality.families().includes("skills")) {
+                    void this.#functionality.refresh("skills", { workspaceId }, { gate: "try", ifChanged: true }).catch(() => undefined);
+                }
             },
             authorizationCompleted: (workspaceId, family, aliases) =>
                 notifyFunctionalityAuthorizationCompleted(this.#db, this.#engine, this.#drains, workspaceId, family, aliases),
@@ -2026,6 +2029,14 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
 
     notifyNotice(workspaceId: number, payload: { sessionId: number | null; loopId: number; notice: Notice }): void {
         this.#notifications.notifyNotice(workspaceId, payload);
+    }
+
+    emitNotification<E extends keyof DaemonNotificationPayloadMap>(
+        workspaceId: number | null,
+        event: E,
+        data: DaemonNotificationPayloadMap[E],
+    ): void {
+        this.#notifications.broadcast(workspaceId === null ? "all" : { workspaceId }, event, data);
     }
 
     inject(args: DrainInjectionArgs): Promise<DrainInjectionResult> {
