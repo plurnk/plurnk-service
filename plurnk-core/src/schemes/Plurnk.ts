@@ -35,10 +35,10 @@ import {
 } from "./CoreSchemeServices.ts";
 import type { Db } from "../sql/Db.ts";
 import MessageResources from "./MessageResources.ts";
-import { missDetail, missExtensions, renderAddress } from "../sql/plurnk-uri.ts";
+import { deriveLogOriginMessageId, missDetail, missExtensions, renderAddress } from "../sql/plurnk-uri.ts";
 import Results, { type SchemeResultBase } from "../sql/results.ts";
 import type { PlurnkSchemeContext, SchemeManifest } from "./scheme-types.ts";
-import { deriveLogOriginMessageId, type LogEntryRow as StoredLogEntryRow } from "../server/logEntry.ts";
+import type { LogEntryRow as StoredLogEntryRow } from "../server/logEntry.ts";
 import ToolResources from "../teaching/ToolResources.ts";
 import EntryCrud, { type DeleteEntryResult, type EntryData, type ReadEntryResult, type WriteEntryResult } from "./_entry-crud.ts";
 import EntryFind, { type FindResult } from "./_entry-find.ts";
