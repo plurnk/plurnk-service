@@ -757,11 +757,28 @@ const CALLER_TARGET_ALIASES: ReadonlySet<string> = new Set([
     "session://caller",
 ]);
 
+const CONCLUSION_SELF_TARGET_ALIASES: ReadonlySet<string> = new Set([
+    "done",
+    "fail",
+    "reply",
+    "response",
+    "self",
+    "current",
+    "default",
+    "open",
+]);
+
 export const isCallerTargetAlias = (raw: string): boolean =>
     CALLER_TARGET_ALIASES.has(raw.trim().toLowerCase());
 
-export const isConclusionCallerAlias = (raw: string): boolean =>
-    isCallerTargetAlias(raw) || /^session:\/\/[^/]+\/?$/iu.test(raw.trim());
+export const isConclusionCallerAlias = (raw: string): boolean => {
+    const normalized = raw.trim().toLowerCase();
+    return (
+        CALLER_TARGET_ALIASES.has(normalized)
+        || CONCLUSION_SELF_TARGET_ALIASES.has(normalized)
+        || /^session:\/\/[^/]+\/?$/iu.test(raw.trim())
+    );
+};
 
 export const isBareScriptFilename = (runtime: string, value: unknown): value is string => {
     if (typeof value !== "string") return false;
