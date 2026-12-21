@@ -3,7 +3,7 @@
 // WorkspaceAdmission serializers. Owns lifecycle start/stop/idle, settlement fault aggregation,
 // and causal event routing across sessions without daemon-wide O(N) session scans.
 
-import type { ApplicationOverviewSession } from "@plurnk/plurnk-contracts";
+import type { ApplicationOverviewSession, ExteriorActorProfile } from "@plurnk/plurnk-contracts";
 import type { Provider } from "@plurnk/plurnk-providers";
 import type { WakeSessionPayload } from "../schemes/ChannelWrite.ts";
 import type { Db } from "../sql/Db.ts";
@@ -63,6 +63,11 @@ export default class DrainSupervisor {
         workspaceId: number,
         sessionId: number,
     ) => Promise<ApplicationOverviewSession | null>;
+    readonly #readLoopActors?: (
+        workspaceId: number,
+        sessionId: number,
+        loopId: number,
+    ) => Promise<readonly ExteriorActorProfile[]>;
     readonly #emit: EmitEvent;
 
     readonly #sessions = new Map<number, SessionProcess>();
@@ -83,6 +88,7 @@ export default class DrainSupervisor {
         resolvePassiveProvider,
         emitLogEntry,
         readSessionSummary,
+        readLoopActors,
         emit,
     }: {
         db: Db;
@@ -97,6 +103,11 @@ export default class DrainSupervisor {
             workspaceId: number,
             sessionId: number,
         ) => Promise<ApplicationOverviewSession | null>;
+        readLoopActors?: (
+            workspaceId: number,
+            sessionId: number,
+            loopId: number,
+        ) => Promise<readonly ExteriorActorProfile[]>;
         emit: EmitEvent;
     }) {
         this.#db = db;
@@ -108,6 +119,7 @@ export default class DrainSupervisor {
         this.#resolvePassiveProvider = resolvePassiveProvider;
         this.#emitLogEntry = emitLogEntry;
         this.#readSessionSummary = readSessionSummary;
+        this.#readLoopActors = readLoopActors;
         this.#emit = emit;
         this.#admission = new WorkspaceAdmission({
             db,
@@ -442,6 +454,7 @@ export default class DrainSupervisor {
             ...(this.#resolvePassiveProvider !== undefined ? { resolvePassiveProvider: this.#resolvePassiveProvider } : {}),
             emitLogEntry: this.#emitLogEntry,
             ...(this.#readSessionSummary !== undefined ? { readSessionSummary: this.#readSessionSummary } : {}),
+            ...(this.#readLoopActors !== undefined ? { readLoopActors: this.#readLoopActors } : {}),
             emit: this.#emit,
             isAcceptingWork: () => this.#acceptingWork,
             isStopping: () => this.#stopping,

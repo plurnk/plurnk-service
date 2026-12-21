@@ -326,6 +326,7 @@ test("{§proposal-projection}: boot recovery removes a request whose process-loc
         turn_id: ids.turnId,
         recipient: TEST_OWNER,
         request: JSON.stringify(request),
+        target_actor: null,
     });
     assert.ok(inserted !== undefined);
 

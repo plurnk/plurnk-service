@@ -1,10 +1,16 @@
 import {
     Validator,
     extractMessageId,
+    isDefaultExteriorActor,
+    isRecord,
+    normalizeExteriorActorProfiles,
+    parseExteriorActor,
+    projectExteriorActorProfile,
     type ClientInteractionProjection,
     type ClientInteractionRequest,
     type ClientInteractionResolution,
     type ApplicationOwnerIdentity,
+    type ExteriorActorProfile,
     type LoopGateSettledNotification,
 } from "@plurnk/plurnk-contracts";
 import type { Db } from "../sql/Db.ts";
@@ -22,6 +28,7 @@ export interface RehydratableQuestionRow {
     readonly promptSource?: string | null;
     readonly recipient: string;
     readonly request: string;
+    readonly targetActor?: string | null;
     readonly entryId: number;
     readonly pathname: string;
     readonly subscriptionId: number;
@@ -46,6 +53,7 @@ interface InteractionRow {
     readonly promptSource?: string | null;
     readonly recipient: string;
     readonly request: string;
+    readonly targetActor?: string | null;
 }
 
 interface Settlement {
@@ -91,13 +99,95 @@ const unsupportedInteraction = (loopId: number, toolName: string): OperationFail
 
 export default class ClientInteractions {
     readonly #db: Db;
+    readonly #resolveCausalActors:
+        | ((args: {
+              readonly workspaceId: number;
+              readonly sessionId: number;
+              readonly loopId: number;
+          }) => Promise<readonly ExteriorActorProfile[]>)
+        | undefined;
     readonly #pending = new Map<number, InteractionWaiter>();
     readonly #registering = new Set<Promise<void>>();
     readonly #listeners: Array<(event: ClientInteractionPendingEvent) => void> = [];
     readonly #settledListeners: Array<(event: ClientInteractionSettledEvent) => void> = [];
 
-    constructor(db: Db) {
+    constructor(
+        db: Db,
+        options?: {
+            readonly resolveCausalActors?: (args: {
+                readonly workspaceId: number;
+                readonly sessionId: number;
+                readonly loopId: number;
+            }) => Promise<readonly ExteriorActorProfile[]>;
+        },
+    ) {
         this.#db = db;
+        this.#resolveCausalActors = options?.resolveCausalActors;
+    }
+
+    static #parseTargetActor(stored: string | null | undefined): ExteriorActorProfile | undefined {
+        if (typeof stored !== "string" || stored.length === 0) return undefined;
+        try {
+            const parsed: unknown = JSON.parse(stored);
+            const projected = projectExteriorActorProfile(parsed);
+            return projected !== undefined && !isDefaultExteriorActor(projected.id) ? projected : undefined;
+        } catch {
+            return undefined;
+        }
+    }
+
+    async #resolveTargetActor(ids: {
+        readonly workspaceId: number;
+        readonly sessionId: number;
+        readonly loopId: number;
+    }): Promise<ExteriorActorProfile | undefined> {
+        const openRows = await this.#db.client_interaction_loop_open_messages.all<{
+            source: string | null;
+            evidence: string;
+        }>({
+            workspace_id: ids.workspaceId,
+            session_id: ids.sessionId,
+            loop_id: ids.loopId,
+        });
+        const collected: ExteriorActorProfile[] = [];
+        let sawUnattendedSource = false;
+        for (const row of openRows) {
+            let evidenceActor: unknown;
+            try {
+                const parsed: unknown = JSON.parse(row.evidence);
+                if (isRecord(parsed)) evidenceActor = parsed.actor;
+            } catch {
+                evidenceActor = undefined;
+            }
+            const projected = projectExteriorActorProfile(evidenceActor);
+            if (projected !== undefined && !isDefaultExteriorActor(projected.id)) {
+                collected.push(projected);
+                continue;
+            }
+            if (
+                typeof row.source === "string" &&
+                (row.source.startsWith("acp://") || row.source.startsWith("mcp://"))
+            ) {
+                const parsed = parseExteriorActor(row.source);
+                if (parsed !== null && !isDefaultExteriorActor(parsed.id)) {
+                    collected.push({
+                        id: parsed.id,
+                        handle: parsed.handle,
+                        ...(parsed.name !== undefined ? { name: parsed.name } : {}),
+                    });
+                    continue;
+                }
+            }
+            if (!(typeof row.source === "string" && row.source.startsWith("session://"))) {
+                sawUnattendedSource = true;
+            }
+        }
+        let unique = normalizeExteriorActorProfiles(collected);
+        if (unique.length === 0 && !sawUnattendedSource && this.#resolveCausalActors !== undefined) {
+            const inherited = await this.#resolveCausalActors(ids).catch(() => []);
+            unique = normalizeExteriorActorProfiles(inherited);
+        }
+        return unique.length === 1 ? unique[0] : undefined;
     }
 
     onPending(listener: (event: ClientInteractionPendingEvent) => void): void {
@@ -127,6 +217,7 @@ export default class ClientInteractions {
         try {
             const recipient = await this.recipient(ids.sessionId, exact.toolName);
             if (recipient === null) throw unsupportedInteraction(ids.loopId, exact.toolName);
+            const targetActor = await this.#resolveTargetActor(ids);
             const inserted = await this.#db.client_interaction_insert.get<{
                 id: number;
                 promptSource?: string | null;
@@ -138,6 +229,7 @@ export default class ClientInteractions {
                 turn_id: ids.turnId,
                 recipient,
                 request: JSON.stringify(exact),
+                target_actor: targetActor === undefined ? null : JSON.stringify(targetActor),
             });
             if (inserted === undefined) {
                 throw new Error(
@@ -152,7 +244,16 @@ export default class ClientInteractions {
                 });
             }
             const originMessageId = extractMessageId(inserted.promptSource, inserted.sessionName);
-            waiterPromise = this.#bindWaiter(interactionId, exact, recipient, ids, signal, true, originMessageId);
+            waiterPromise = this.#bindWaiter(
+                interactionId,
+                exact,
+                recipient,
+                ids,
+                signal,
+                true,
+                originMessageId,
+                targetActor,
+            );
         } finally {
             this.#registering.delete(registration.promise);
             registration.resolve();
@@ -163,6 +264,8 @@ export default class ClientInteractions {
     rehydrate(row: RehydratableQuestionRow, signal?: AbortSignal): Promise<ClientInteractionResolution> {
         const parsed: unknown = JSON.parse(row.request);
         const exact = Validator.assertClientInteractionRequest(parsed);
+        const originMessageId = extractMessageId(row.promptSource, row.sessionName);
+        const targetActor = ClientInteractions.#parseTargetActor(row.targetActor);
         return this.#bindWaiter(
             row.interactionId,
             exact,
@@ -175,6 +278,8 @@ export default class ClientInteractions {
             },
             signal,
             false,
+            originMessageId,
+            targetActor,
         );
     }
 
@@ -204,6 +309,7 @@ export default class ClientInteractions {
         signal: AbortSignal | undefined,
         emitPendingNow: boolean,
         originMessageId: string | null = null,
+        targetActor?: ExteriorActorProfile,
     ): Promise<ClientInteractionResolution> {
         const deferred = Promise.withResolvers<ClientInteractionResolution>();
         let settled = false;
@@ -282,6 +388,7 @@ export default class ClientInteractions {
                     recipient,
                     request: exact,
                     ...(originMessageId === null ? {} : { originMessageId }),
+                    ...(targetActor === undefined ? {} : { targetActor }),
                 }),
                 workspaceId: ids.workspaceId,
             };
@@ -346,6 +453,7 @@ export default class ClientInteractions {
             throw new Error(`Pending client interaction ${row.interactionId} has invalid request JSON.`, { cause });
         }
         const originMessageId = extractMessageId(row.promptSource, row.sessionName);
+        const targetActor = ClientInteractions.#parseTargetActor(row.targetActor);
         return Validator.assertClientInteractionProjection({
             interactionId: row.interactionId,
             sessionId: row.sessionId,
@@ -354,6 +462,7 @@ export default class ClientInteractions {
             recipient: row.recipient,
             request: Validator.assertClientInteractionRequest(request),
             ...(originMessageId === null ? {} : { originMessageId }),
+            ...(targetActor === undefined ? {} : { targetActor }),
         });
     }
 }

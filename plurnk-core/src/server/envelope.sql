@@ -41,7 +41,7 @@ RETURNING id, name;
 -- PREP: envelope_get_session_by_id
 SELECT id, name, workspace_id, created_at, origin, owner,
        parent_session_id AS parentSessionId, archived_at, title, persona,
-       provider_identity, capability_scope,
+       provider_identity, capability_scope, visibility,
        CASE WHEN fork_event_boundary IS NOT NULL THEN 'fork'
             WHEN parent_session_id IS NOT NULL THEN 'work'
             ELSE 'root' END AS kind,
@@ -53,7 +53,7 @@ WHERE id = $id;
 -- PREP: envelope_get_session_by_name
 SELECT id, name, workspace_id, created_at, origin, owner,
        parent_session_id AS parentSessionId, archived_at, title, persona,
-       provider_identity, capability_scope,
+       provider_identity, capability_scope, visibility,
        CASE WHEN fork_event_boundary IS NOT NULL THEN 'fork'
             WHEN parent_session_id IS NOT NULL THEN 'work'
             ELSE 'root' END AS kind,
@@ -65,7 +65,7 @@ WHERE workspace_id = $workspace_id AND name = $name;
 -- PREP: envelope_list_sessions_for_workspace
 -- {§machine-processes} $archived: null lists every session, 1 only archived ones, 0 only unarchived ones.
 SELECT id, name, created_at, origin, owner, parent_session_id AS parentSessionId, archived_at, title, persona,
-       provider_identity, capability_scope,
+       provider_identity, capability_scope, visibility,
        CASE WHEN fork_event_boundary IS NOT NULL THEN 'fork'
             WHEN parent_session_id IS NOT NULL THEN 'work'
             ELSE 'root' END AS kind,
@@ -82,6 +82,26 @@ ORDER BY created_at DESC;
 -- {§persona-discovery}: bind or clear a model session's active workspace persona.
 UPDATE sessions
 SET persona = $persona
+WHERE workspace_id = $workspace_id AND id = $id
+RETURNING id;
+
+-- PREP: session_capability_scope_update
+-- {§session-capability-scope}: monotonically tighten a model session's capability_scope ceiling.
+UPDATE sessions
+SET capability_scope = $capability_scope
+WHERE workspace_id = $workspace_id AND id = $id
+RETURNING id;
+
+-- PREP: session_visibility_read
+-- {§application-session-observation}: read a model session's visibility posture.
+SELECT visibility
+FROM sessions
+WHERE workspace_id = $workspace_id AND id = $id;
+
+-- PREP: session_visibility_update
+-- {§application-session-observation}: update a model session's visibility posture.
+UPDATE sessions
+SET visibility = $visibility
 WHERE workspace_id = $workspace_id AND id = $id
 RETURNING id;
 
@@ -181,3 +201,16 @@ SELECT id, name, project_root, created_at, archived_at
 FROM workspaces
 WHERE $archived IS NULL OR (archived_at IS NOT NULL) = $archived
 ORDER BY created_at DESC;
+
+-- PREP: session_active_loop_messages
+-- {§application-session-observation} {§message-arrival}: inbound messages on a session's active (unterminated) loops, or one specific loop, in arrival order.
+SELECT s.source, s.evidence, s.loop_id, l.status AS loop_status
+FROM message_sources s
+JOIN loops l ON l.id = s.loop_id
+WHERE s.workspace_id = $workspace_id
+  AND s.session_id = $session_id
+  AND (
+      ($loop_id IS NOT NULL AND s.loop_id = $loop_id)
+      OR ($loop_id IS NULL AND l.terminated_at IS NULL)
+  )
+ORDER BY s.loop_id ASC, s.ordinal ASC;

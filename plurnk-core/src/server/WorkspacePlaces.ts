@@ -2,10 +2,13 @@
 // Workspace and session envelope operations, listing, overview, hiding, references, and forking.
 
 import {
+    SESSION_VISIBILITIES,
     intersectSessionCapabilityScopes,
     isSafeInteger,
     isSessionCapabilitySubset,
+    isSessionVisibility,
     normalizeSessionCapabilityScope,
+    serializeSessionCapabilityScope,
     type ApplicationGauge,
     type ApplicationLoopProjection,
     type ApplicationPersonaProjection,
@@ -24,9 +27,10 @@ import {
     type DaemonNotificationPayloadMap,
     type SessionCapabilityScope,
     type SessionOwner,
+    type SessionVisibility,
 } from "@plurnk/plurnk-contracts";
 import type { ApplicationPort } from "@plurnk/plurnk-contracts/port";
-import { Knob } from "@plurnk/plurnk-meta";
+import { ConfigurationError, Knob } from "@plurnk/plurnk-meta";
 import type { ProviderAccounting } from "@plurnk/plurnk-providers";
 import { realpath, rm } from "node:fs/promises";
 import { resolve } from "node:path";
@@ -61,7 +65,8 @@ export default class WorkspacePlaces {
     readonly #workspaceStorage: WorkspaceStorage | undefined;
     readonly #evictWorkspace: ((workspaceId: number) => Promise<boolean>) | undefined;
     readonly #resolvePersona: ((workspaceId: number, personaName: string) => Promise<ApplicationPersonaProjection | null>) | undefined;
-    readonly #personaPolicyChanged: ((sessionId: number, persona: string | null) => Promise<void>) | undefined;
+    readonly #personaPolicyChanged: ((sessionId: number, persona?: string | null) => Promise<void>) | undefined;
+    readonly #explicitVisibilitySessions = new Set<number>();
     readonly #parseWorkspaceConfig: (raw: unknown) => ReadonlyMap<string, string>;
     readonly #broadcast: <E extends DaemonNotificationEvent>(
         target: NotifyTarget,
@@ -79,7 +84,7 @@ export default class WorkspacePlaces {
         readonly evictWorkspace?: (workspaceId: number) => Promise<boolean>;
         readonly parseWorkspaceConfig: (raw: unknown) => ReadonlyMap<string, string>;
         readonly resolvePersona?: (workspaceId: number, personaName: string) => Promise<ApplicationPersonaProjection | null>;
-        readonly personaPolicyChanged?: (sessionId: number, persona: string | null) => Promise<void>;
+        readonly personaPolicyChanged?: (sessionId: number, persona?: string | null) => Promise<void>;
         readonly broadcast: <E extends DaemonNotificationEvent>(
             target: NotifyTarget,
             method: E,
@@ -219,12 +224,13 @@ export default class WorkspacePlaces {
                 { retryable: false },
             );
         }
-        type Row = Omit<ApplicationSessionProjection, "createdAt" | "archivedAt" | "lifecycle" | "capabilityScope" | "workloadSubject"> & {
+        type Row = Omit<ApplicationSessionProjection, "createdAt" | "archivedAt" | "lifecycle" | "capabilityScope" | "workloadSubject" | "visibility"> & {
             workspace_id: number;
             created_at: string;
             archived_at: string | null;
             provider_identity?: string;
             capability_scope?: string | null;
+            visibility?: string;
             loopObservations: string;
         };
         // {§session-scheme} — a lookup is no minting door: it resolves any name a listing returns,
@@ -503,6 +509,8 @@ export default class WorkspacePlaces {
             kind: session.kind,
             lifecycle: session.lifecycle,
             ...(session.persona != null ? { persona: session.persona } : {}),
+            ...(session.visibility !== undefined ? { visibility: session.visibility } : {}),
+            ...(session.capabilityScope !== undefined ? { capabilityScope: session.capabilityScope } : {}),
         });
     }
 
@@ -648,6 +656,9 @@ export default class WorkspacePlaces {
             ? undefined
             : (await storage.status({ workspaceId, refresh: true, autoReclaimOnPressure: false })).usedBytes;
         const deletion = await Places.deleteSession(this.#db, (id) => this.#placeGates(id), workspaceId, sessionId);
+        for (const removedId of deletion.sessionIds) {
+            this.#explicitVisibilitySessions.delete(removedId);
+        }
         const reclaimed = storage === null || storage === undefined
             ? null
             : await storage.collectAfterDeletion(workspaceId, bytesBefore);
@@ -678,11 +689,171 @@ export default class WorkspacePlaces {
         };
     }
 
+    async resolveCascadeVisibility(workspaceId: number): Promise<SessionVisibility> {
+        const raw = (await WorkspaceConfig.readEffectiveKey(this.#db, workspaceId, "PLURNK_SESSION_VISIBILITY"))?.trim();
+        if (raw === undefined || raw.length === 0) return "workspace";
+        if (!isSessionVisibility(raw)) {
+            throw new ConfigurationError(
+                "PLURNK_SESSION_VISIBILITY",
+                `PLURNK_SESSION_VISIBILITY must be one of ${SESSION_VISIBILITIES.join(", ")}; got ${JSON.stringify(raw)}.`,
+            );
+        }
+        return raw;
+    }
+
+    async readSessionVisibilityOverride(args: {
+        readonly workspaceId: number;
+        readonly sessionId: number;
+    }): Promise<SessionVisibility | null> {
+        const [{ visibility }, cascade] = await Promise.all([
+            this.readSessionVisibility(args),
+            this.resolveCascadeVisibility(args.workspaceId),
+        ]);
+        if (this.#explicitVisibilitySessions.has(args.sessionId) || visibility !== cascade) {
+            return visibility;
+        }
+        return null;
+    }
+
+    async unsetSessionVisibilityOverride(args: {
+        readonly workspaceId: number;
+        readonly sessionId: number;
+    }): Promise<boolean> {
+        const workspaceId = ClientInput.assertId("session.config.unset", "workspaceId", args.workspaceId);
+        const sessionId = ClientInput.assertId("session.config.unset", "sessionId", args.sessionId);
+        await this.#sessionModels().assertModelSession(workspaceId, sessionId);
+        const [{ visibility: current }, cascade] = await Promise.all([
+            this.readSessionVisibility({ workspaceId, sessionId }),
+            this.resolveCascadeVisibility(workspaceId),
+        ]);
+        const hadExplicit = this.#explicitVisibilitySessions.delete(sessionId);
+        const changed = current !== cascade;
+        if (!hadExplicit && !changed) return false;
+        if (changed) {
+            await this.#db.session_visibility_update.get({
+                workspace_id: workspaceId,
+                id: sessionId,
+                visibility: cascade,
+            });
+            await this.#personaPolicyChanged?.(sessionId);
+        }
+        return true;
+    }
+
+    async readSessionVisibility(args: {
+        readonly workspaceId: number;
+        readonly sessionId: number;
+    }): Promise<{ readonly visibility: SessionVisibility }> {
+        const workspaceId = ClientInput.assertId("session.visibility.get", "workspaceId", args.workspaceId);
+        const sessionId = ClientInput.assertId("session.visibility.get", "sessionId", args.sessionId);
+        await this.#sessionModels().assertModelSession(workspaceId, sessionId);
+        const row = await this.#db.session_visibility_read.get<{ visibility: string }>({
+            workspace_id: workspaceId,
+            id: sessionId,
+        });
+        return {
+            visibility: isSessionVisibility(row?.visibility) ? row.visibility : "workspace",
+        };
+    }
+
+    async setSessionVisibility(args: {
+        readonly workspaceId: number;
+        readonly sessionId: number;
+        readonly visibility: SessionVisibility;
+    }): Promise<{ readonly visibility: SessionVisibility }> {
+        const workspaceId = ClientInput.assertId("session.visibility.set", "workspaceId", args.workspaceId);
+        const sessionId = ClientInput.assertId("session.visibility.set", "sessionId", args.sessionId);
+        await this.#sessionModels().assertModelSession(workspaceId, sessionId);
+        if (!isSessionVisibility(args.visibility)) {
+            throw daemonFailure(
+                "daemon:input",
+                "visibility-invalid",
+                400,
+                `Session visibility must be one of ${SESSION_VISIBILITIES.join(", ")}; got ${JSON.stringify(args.visibility)}.`,
+                { field: "visibility", allowedValues: [...SESSION_VISIBILITIES], retryable: false },
+            );
+        }
+        await this.#db.session_visibility_update.get({
+            workspace_id: workspaceId,
+            id: sessionId,
+            visibility: args.visibility,
+        });
+        this.#explicitVisibilitySessions.add(sessionId);
+        await this.#personaPolicyChanged?.(sessionId);
+        return { visibility: args.visibility };
+    }
+
+    async attenuateSessionCapabilityScope(args: {
+        readonly workspaceId: number;
+        readonly sessionId: number;
+        readonly capabilityScope: readonly string[] | null;
+    }): Promise<{ readonly capabilityScope: readonly string[] | null }> {
+        const workspaceId = ClientInput.assertId("session.capability.attenuate", "workspaceId", args.workspaceId);
+        const sessionId = ClientInput.assertId("session.capability.attenuate", "sessionId", args.sessionId);
+        await this.#sessionModels().assertModelSession(workspaceId, sessionId);
+        if (args.capabilityScope !== null && !Array.isArray(args.capabilityScope)) {
+            throw daemonFailure(
+                "session:capability",
+                "capability-scope-invalid",
+                400,
+                "capabilityScope must be null or an array of capability scope tokens.",
+                { workspaceId, sessionId, retryable: false },
+            );
+        }
+        const normalized = normalizeSessionCapabilityScope(args.capabilityScope);
+        if (!normalized.ok) {
+            throw daemonFailure(
+                "session:capability",
+                "capability-scope-invalid",
+                400,
+                `Invalid session capability scope(s): ${normalized.malformedScopes.join(", ")}.`,
+                { workspaceId, sessionId, malformedScopes: [...normalized.malformedScopes], retryable: false },
+            );
+        }
+        const existing = await this.readSession({ workspaceId, identity: { id: sessionId } });
+        const currentScope: SessionCapabilityScope = existing?.capabilityScope ?? null;
+        if (!isSessionCapabilitySubset(normalized.scope, currentScope)) {
+            throw daemonFailure(
+                "daemon:session",
+                "capability-escalation-forbidden",
+                403,
+                "Session capability scope can only be attenuated to a subset of its current ceiling.",
+                {
+                    workspaceId,
+                    sessionId,
+                    currentCapabilityScope: currentScope,
+                    requestedCapabilityScope: normalized.scope,
+                    retryable: false,
+                },
+            );
+        }
+        await this.#db.session_capability_scope_update.get({
+            workspace_id: workspaceId,
+            id: sessionId,
+            capability_scope: serializeSessionCapabilityScope(normalized.scope),
+        });
+        await this.#personaPolicyChanged?.(sessionId);
+        return { capabilityScope: normalized.scope };
+    }
+
     // {§methods-workspace-create}: a fresh session is model-origin, with an empty private log.
     // {§machine-processes} Sessions have independent histories within a shared workspace.
     async createSession(args: ApplicationSessionCreation): Promise<{ sessionId: number; sessionName: string }> {
         const workspaceId = ClientInput.assertId("session.create", "workspaceId", args.workspaceId);
         const name = ClientInput.assertOptionalSessionName("session.create", "name", args.name);
+        let requestedVisibility: SessionVisibility | undefined;
+        if (args.visibility !== undefined) {
+            if (!isSessionVisibility(args.visibility)) {
+                throw daemonFailure(
+                    "daemon:input",
+                    "visibility-invalid",
+                    400,
+                    `Session visibility must be one of ${SESSION_VISIBILITIES.join(", ")}; got ${JSON.stringify(args.visibility)}.`,
+                    { field: "visibility", allowedValues: [...SESSION_VISIBILITIES], retryable: false },
+                );
+            }
+            requestedVisibility = args.visibility;
+        }
         const workspace = await this.#db.envelope_get_workspace.get<{ id: number }>({ id: workspaceId });
         if (workspace === undefined) {
             throw daemonFailure(
@@ -754,6 +925,26 @@ export default class WorkspacePlaces {
                 matchedPersona = (await this.#resolvePersona?.(workspaceId, defaultPersona)) ?? null;
             }
         }
+        if (matchedPersona?.scopes !== undefined) {
+            const personaScope = normalizeSessionCapabilityScope(matchedPersona.scopes);
+            if (!personaScope.ok) {
+                throw daemonFailure(
+                    "session:capability",
+                    "capability-scope-invalid",
+                    400,
+                    `Invalid persona capability scope(s): ${personaScope.malformedScopes.join(", ")}.`,
+                    { workspaceId, persona: matchedPersona.name, malformedScopes: [...personaScope.malformedScopes], retryable: false },
+                );
+            }
+            resolvedCapabilityScope = intersectSessionCapabilityScopes(
+                personaScope.scope,
+                resolvedCapabilityScope ?? parentScope,
+            );
+        }
+        const resolvedVisibility: SessionVisibility =
+            requestedVisibility
+            ?? matchedPersona?.visibility
+            ?? await this.resolveCascadeVisibility(workspaceId);
         let session;
         try {
             session = await Envelope.createModelSession(
@@ -764,11 +955,15 @@ export default class WorkspacePlaces {
                 args.owner,
                 matchedPersona?.name ?? null,
                 resolvedCapabilityScope,
+                resolvedVisibility,
             );
         }
         catch (error) {
             if (name === undefined || !(error instanceof SessionNameConflictError)) throw error;
             throw await this.#sessionNameConflict(workspaceId, name);
+        }
+        if (requestedVisibility !== undefined || matchedPersona?.visibility !== undefined) {
+            this.#explicitVisibilitySessions.add(session.id);
         }
         if (matchedPersona !== null && (matchedPersona.model !== undefined || matchedPersona.effort !== undefined)) {
             await this.#sessionModels().applyPersonaGenerationDefaults({
@@ -817,7 +1012,47 @@ export default class WorkspacePlaces {
                 { workspaceId, sessionId, persona: personaName, retryable: false },
             );
         }
+        const currentScope: SessionCapabilityScope = existing?.capabilityScope ?? null;
+        let nextScope: SessionCapabilityScope = currentScope;
+        let scopeChanged = false;
+        if (matched.scopes !== undefined) {
+            const normalizedPersonaScope = normalizeSessionCapabilityScope(matched.scopes);
+            if (!normalizedPersonaScope.ok) {
+                throw daemonFailure(
+                    "session:capability",
+                    "capability-scope-invalid",
+                    400,
+                    `Invalid persona capability scope(s): ${normalizedPersonaScope.malformedScopes.join(", ")}.`,
+                    { workspaceId, sessionId, persona: matched.name, malformedScopes: [...normalizedPersonaScope.malformedScopes], retryable: false },
+                );
+            }
+            if (!isSessionCapabilitySubset(currentScope, normalizedPersonaScope.scope)) {
+                nextScope = intersectSessionCapabilityScopes(currentScope, normalizedPersonaScope.scope);
+                scopeChanged = true;
+            }
+        }
+        let visibilityChanged = false;
+        if (matched.visibility !== undefined) {
+            if (existing?.visibility !== matched.visibility) {
+                visibilityChanged = true;
+            }
+            this.#explicitVisibilitySessions.add(sessionId);
+        }
         await this.#db.session_persona_update.get({ workspace_id: workspaceId, id: sessionId, persona: matched.name });
+        if (scopeChanged) {
+            await this.#db.session_capability_scope_update.get({
+                workspace_id: workspaceId,
+                id: sessionId,
+                capability_scope: serializeSessionCapabilityScope(nextScope),
+            });
+        }
+        if (matched.visibility !== undefined) {
+            await this.#db.session_visibility_update.get({
+                workspace_id: workspaceId,
+                id: sessionId,
+                visibility: matched.visibility,
+            });
+        }
         let policyAlreadyAnnounced = false;
         if (matched.model !== undefined || matched.effort !== undefined) {
             policyAlreadyAnnounced = await this.#sessionModels().applyPersonaGenerationDefaults({
@@ -827,7 +1062,7 @@ export default class WorkspacePlaces {
                 ...(matched.effort === undefined ? {} : { effort: matched.effort }),
             });
         }
-        if (!policyAlreadyAnnounced && previousPersona !== matched.name) {
+        if (!policyAlreadyAnnounced && (previousPersona !== matched.name || scopeChanged || visibilityChanged)) {
             await this.#personaPolicyChanged?.(sessionId, matched.name);
         }
         return { persona: matched.name };
@@ -854,6 +1089,7 @@ export default class WorkspacePlaces {
         cursorId?: string | null;
         name?: string;
         capabilityScope?: readonly string[] | null;
+        visibility?: SessionVisibility;
     }): Promise<{ sessionId: number; sessionName: string | null; parentSessionId: number; sourceSessionId?: number }> {
         const workspaceId = ClientInput.assertId("run.fork", "workspaceId", args.workspaceId);
         const sessionId = ClientInput.assertId("run.fork", "sessionId", args.sessionId);
@@ -861,6 +1097,15 @@ export default class WorkspacePlaces {
             ? sessionId
             : ClientInput.assertId("run.fork", "fromSessionId", args.fromSessionId);
         const name = ClientInput.assertOptionalSessionName("run.fork", "name", args.name);
+        if (args.visibility !== undefined && !isSessionVisibility(args.visibility)) {
+            throw daemonFailure(
+                "daemon:input",
+                "visibility-invalid",
+                400,
+                `Session visibility must be one of ${SESSION_VISIBILITIES.join(", ")}; got ${JSON.stringify(args.visibility)}.`,
+                { field: "visibility", allowedValues: [...SESSION_VISIBILITIES], retryable: false },
+            );
+        }
         // {§machine-processes} A branch is a model's: only a model session's log forks.
         await this.#sessionModels().assertModelSession(workspaceId, sessionId);
         if (sourceSessionId !== sessionId) {
@@ -936,10 +1181,14 @@ export default class WorkspacePlaces {
                 sourceSessionId,
                 throughLogEntryId,
                 capabilityScope: resolvedForkScope,
+                ...(args.visibility === undefined ? {} : { visibility: args.visibility }),
             });
         } catch (error) {
             if (name === undefined || !(error instanceof SessionNameConflictError)) throw error;
             throw await this.#sessionNameConflict(workspaceId, name);
+        }
+        if (args.visibility !== undefined) {
+            this.#explicitVisibilitySessions.add(branchSessionId);
         }
         const branch = await this.#db.envelope_get_session_by_id.get<{ name: string }>({ id: branchSessionId });
         await this.announceSessionCreated(workspaceId, branchSessionId);

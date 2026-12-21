@@ -1094,14 +1094,14 @@ test("{§db-migrations}: a database from before the 13.0.0 support floor or from
             new RegExp(`database schema \\(version ${version}\\) precedes the 13\\.0\\.0 support floor \\(schema version 41\\); point PLURNK_SERVICE_DB_PATH at a new file or move the database`),
         );
     }
-    for (const futureVersion of [42, 99]) {
+    for (const futureVersion of [43, 99]) {
         const newerPath = await baseline(t, V13_0_0_BASELINE);
         const raw = new DatabaseSync(newerPath);
         try { raw.exec(`PRAGMA user_version = ${futureVersion};`); }
         finally { raw.close(); }
         await assert.rejects(
             () => openMigrated(newerPath),
-            new RegExp(`database schema \\(version ${futureVersion}\\) is newer than this build \\(schema version 41\\); run the @plurnk/plurnk-service release that wrote it or point PLURNK_SERVICE_DB_PATH at another file`),
+            new RegExp(`database schema \\(version ${futureVersion}\\) is newer than this build \\(schema version 42\\); run the @plurnk/plurnk-service release that wrote it or point PLURNK_SERVICE_DB_PATH at another file`),
         );
     }
 });
@@ -1109,7 +1109,7 @@ test("{§db-migrations}: a database from before the 13.0.0 support floor or from
 test("{§db-migrations}: versions are consecutive from the 13.0.0 baseline and a fresh database lands on the last", async () => {
     const versions = SqlRiteCore.loadChunks({ dir: MIGRATIONS_DIR }).MIGRATE.map(({ version }) => version);
     assert.deepEqual(versions, versions.map((_, index) => index + V13_0_0_BASELINE.version), "versions are numbered consecutively from the 13.0.0 baseline with no gaps");
-    assert.equal(versions.at(-1), V13_0_0_BASELINE.version, "the latest chapter version is present");
+    assert.equal(versions.at(-1), 42, "the latest chapter version is present");
     const db = await openMigrated();
     try {
         const row = await db.test_schema_version.get<{ v: number }>({});
@@ -1160,7 +1160,7 @@ test("{§db-migrations}: tagged 13.0.0 (v41) keeps its released shape and a boot
 
     const after = new DatabaseSync(path, { readOnly: true });
     try {
-        assert.equal((after.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, V13_0_0_BASELINE.version);
+        assert.equal((after.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 42);
         assert.deepEqual(after.prepare("PRAGMA foreign_key_check").all(), []);
         assert.deepEqual(after.prepare("PRAGMA integrity_check").all().map((r) => ({ ...r })), [{ integrity_check: "ok" }]);
     } finally {

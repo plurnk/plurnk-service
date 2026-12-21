@@ -17,6 +17,48 @@ DELETE FROM workspace_module_state
 WHERE workspace_id = $workspace_id
   AND namespace_owner = $namespace_owner;
 
+-- Keyed durable workspace module entries ({§module-lifecycle}).
+
+-- PREP: workspace_module_entry_get
+SELECT entry_key, value, updated_at
+FROM workspace_module_entries
+WHERE workspace_id = $workspace_id
+  AND module = $module
+  AND kind = $kind
+  AND entry_key = $entry_key;
+
+-- PREP: workspace_module_entry_list
+SELECT entry_key, value, updated_at
+FROM workspace_module_entries
+WHERE workspace_id = $workspace_id
+  AND module = $module
+  AND kind = $kind
+  AND ($prefix IS NULL OR (entry_key >= $prefix AND substr(entry_key, 1, length($prefix)) = $prefix))
+  AND ($after_key IS NULL OR entry_key > $after_key)
+ORDER BY entry_key ASC
+LIMIT $limit;
+
+-- PREP: workspace_module_entry_put
+INSERT INTO workspace_module_entries (workspace_id, module, kind, entry_key, value, updated_at)
+VALUES ($workspace_id, $module, $kind, $entry_key, $value, $updated_at)
+ON CONFLICT (workspace_id, module, kind, entry_key) DO UPDATE SET
+    value = excluded.value,
+    updated_at = excluded.updated_at;
+
+-- PREP: workspace_module_entry_delete
+DELETE FROM workspace_module_entries
+WHERE workspace_id = $workspace_id
+  AND module = $module
+  AND kind = $kind
+  AND entry_key = $entry_key
+RETURNING entry_key;
+
+-- PREP: workspace_module_entry_clear
+DELETE FROM workspace_module_entries
+WHERE workspace_id = $workspace_id
+  AND module = $module
+  AND kind = $kind;
+
 -- PREP: workspace_open_model_loops
 SELECT l.id AS loop_id, l.session_id, l.status
 FROM loops l

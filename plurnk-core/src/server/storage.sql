@@ -24,7 +24,8 @@ SELECT
         w.created_at,
         COALESCE((SELECT MAX(e.updated_at) FROM entries e WHERE e.workspace_id = w.id), w.created_at),
         COALESCE((SELECT MAX(le.at) FROM log_entry_rows le JOIN sessions s ON s.id = le.session_id WHERE s.workspace_id = w.id), w.created_at),
-        COALESCE((SELECT MAX(s.created_at) FROM sessions s WHERE s.workspace_id = w.id), w.created_at)
+        COALESCE((SELECT MAX(s.created_at) FROM sessions s WHERE s.workspace_id = w.id), w.created_at),
+        COALESCE((SELECT MAX(wme.updated_at) FROM workspace_module_entries wme WHERE wme.workspace_id = w.id), w.created_at)
     ) AS updated_at,
     (
         COALESCE((
@@ -107,6 +108,16 @@ SELECT
             JOIN loops l ON l.id = m.loop_id
             JOIN sessions s ON s.id = l.session_id
             WHERE s.workspace_id = w.id
+        ), 0)
+        + COALESCE((
+            SELECT SUM(
+                length(CAST(wme.module AS BLOB))
+                + length(CAST(wme.kind AS BLOB))
+                + length(CAST(wme.entry_key AS BLOB))
+                + length(CAST(wme.value AS BLOB))
+            )
+            FROM workspace_module_entries wme
+            WHERE wme.workspace_id = w.id
         ), 0)
     ) AS db_bytes,
     (

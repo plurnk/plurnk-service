@@ -1,9 +1,17 @@
 -- Durable pending client interactions. {§proposal-projection}
 
+-- PREP: client_interaction_loop_open_messages
+SELECT s.source, s.evidence
+FROM unanswered_messages s
+WHERE s.workspace_id = $workspace_id
+  AND s.session_id = $session_id
+  AND s.loop_id = $loop_id
+ORDER BY s.ordinal ASC;
+
 -- PREP: client_interaction_insert
 -- Insert only when all supplied coordinates describe one existing operation.
-INSERT INTO client_interactions (session_id, loop_id, turn_id, recipient, request)
-SELECT $session_id, $loop_id, $turn_id, $recipient, $request
+INSERT INTO client_interactions (session_id, loop_id, turn_id, recipient, request, target_actor)
+SELECT $session_id, $loop_id, $turn_id, $recipient, $request, $target_actor
 WHERE EXISTS (
     SELECT 1
     FROM turns t
@@ -27,7 +35,8 @@ SELECT i.id AS interactionId,
        i.turn_id AS turnId,
        l.prompt_source AS promptSource,
        i.recipient,
-       i.request
+       i.request,
+       i.target_actor AS targetActor
 FROM client_interactions i
 JOIN sessions w ON w.id = i.session_id
 JOIN loops l ON l.id = i.loop_id
@@ -56,6 +65,7 @@ SELECT i.id AS interactionId,
        l.prompt_source AS promptSource,
        i.recipient,
        i.request,
+       i.target_actor AS targetActor,
        e.id AS entryId,
        e.pathname AS pathname,
        sub.id AS subscriptionId,

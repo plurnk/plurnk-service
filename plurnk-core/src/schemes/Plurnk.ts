@@ -1,7 +1,9 @@
 import {
     extractMessageId,
+    isDefaultExteriorActor,
     lifecycleOfLoopStatus,
     normalizeExteriorActorProfiles,
+    projectExteriorActorProfile,
     selectSessionLoop,
     Validator,
     type ApplicationInboxMessage,
@@ -100,6 +102,7 @@ interface StoredInteractionRow {
     readonly turnId: number;
     readonly recipient: string;
     readonly request: string;
+    readonly targetActor?: string | null;
 }
 
 interface StoredLogEntryRow {
@@ -503,14 +506,22 @@ export default class Plurnk extends CoreSchemeAdapterBase {
             }));
         const pendingInteractions: ClientInteractionProjection[] = interactionRows
             .filter((row) => row.sessionId === sessionId && activeLoopIds.has(row.loopId))
-            .map((row) => Validator.assertClientInteractionProjection({
-                interactionId: row.interactionId,
-                sessionId: row.sessionId,
-                loopId: row.loopId,
-                turnId: row.turnId,
-                recipient: row.recipient,
-                request: Validator.assertClientInteractionRequest(JSON.parse(row.request)),
-            }));
+            .map((row) => {
+                const candidateActor = projectExteriorActorProfile(Plurnk.#parseJsonOrNull(row.targetActor ?? null));
+                const targetActor =
+                    candidateActor !== undefined && !isDefaultExteriorActor(candidateActor.id)
+                        ? candidateActor
+                        : undefined;
+                return Validator.assertClientInteractionProjection({
+                    interactionId: row.interactionId,
+                    sessionId: row.sessionId,
+                    loopId: row.loopId,
+                    turnId: row.turnId,
+                    recipient: row.recipient,
+                    request: Validator.assertClientInteractionRequest(JSON.parse(row.request)),
+                    ...(targetActor === undefined ? {} : { targetActor }),
+                });
+            });
         return {
             workspaceId,
             sessionId,

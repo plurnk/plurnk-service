@@ -12,8 +12,11 @@ import {
 import {
     EFFORTS,
     PROPOSAL_POLICIES,
+    SESSION_VISIBILITIES,
     SKILL_NAME,
+    isSessionVisibility,
     type ProposalPolicy,
+    type SessionVisibility,
 } from "@plurnk/plurnk-contracts";
 import { ConfigurationError } from "@plurnk/plurnk-meta";
 import ExecEnv from "./exec-env.ts";
@@ -27,7 +30,8 @@ export type SessionConfigKey =
     | "PLURNK_MODEL_CHILD"
     | "PLURNK_PERSONA"
     | "PLURNK_PROVIDERS_EFFORT"
-    | "PLURNK_SERVICE_PROPOSALS";
+    | "PLURNK_SERVICE_PROPOSALS"
+    | "PLURNK_SESSION_VISIBILITY";
 
 export type HostOnlyReason =
     | { readonly kind: "bind-time" }
@@ -112,6 +116,7 @@ const WORKSPACE_KEYS = new Set<string>([
     "PLURNK_MODEL_CHILD",
     "PLURNK_PERSONA",
     "PLURNK_PROVIDERS_EFFORT",
+    "PLURNK_SESSION_VISIBILITY",
 ]);
 
 // Knobs persisted on the session ring (`sessions` cascade columns).
@@ -121,6 +126,7 @@ const SESSION_KEYS = new Set<SessionConfigKey>([
     "PLURNK_PERSONA",
     "PLURNK_PROVIDERS_EFFORT",
     "PLURNK_SERVICE_PROPOSALS",
+    "PLURNK_SESSION_VISIBILITY",
 ]);
 
 // Monotonically narrowing ceilings: inner tiers may tighten, never widen.
@@ -202,6 +208,7 @@ const parseSessionKey = (key: string): SessionConfigKey | null => {
         case "PLURNK_PERSONA":
         case "PLURNK_PROVIDERS_EFFORT":
         case "PLURNK_SERVICE_PROPOSALS":
+        case "PLURNK_SESSION_VISIBILITY":
             return key;
         default:
             return null;
@@ -467,6 +474,18 @@ export default class ConfigPolicy {
         return policy;
     }
 
+    static validateSessionVisibility(value: string): SessionVisibility {
+        if (!isSessionVisibility(value)) {
+            throw failConfig(
+                400,
+                "config-value-invalid",
+                `PLURNK_SESSION_VISIBILITY must be one of ${SESSION_VISIBILITIES.join(", ")}; got ${JSON.stringify(value)}.`,
+                { key: "PLURNK_SESSION_VISIBILITY", allowedValues: [...SESSION_VISIBILITIES] },
+            );
+        }
+        return value;
+    }
+
     // {§operator-config-precedence} Validate typed knob values at write time so invalid settings are
     // refused immediately rather than deferred to the next turn.
     static validateValue(key: string, value: unknown): string {
@@ -495,6 +514,9 @@ export default class ConfigPolicy {
         }
         if (key === "PLURNK_SERVICE_PROPOSALS") {
             return ConfigPolicy.validateProposalPolicy(value);
+        }
+        if (key === "PLURNK_SESSION_VISIBILITY") {
+            return ConfigPolicy.validateSessionVisibility(value);
         }
         if (key === "PLURNK_PERSONA") {
             if (value.length === 0) return value;

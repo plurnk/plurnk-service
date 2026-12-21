@@ -5,7 +5,7 @@ import {
     effectiveWorkspaceFileAccess,
     evaluatePrincipalCapabilities,
     globalFilesAccessCeiling,
-    hasWorkspaceSessionAccess,
+    hasWorkspaceParticipantAccess,
     listGrantedWorkspaceFileCapabilities,
     sanitizeActorDisplayName,
     type ApplicationDaemonPolicy,
@@ -19,6 +19,7 @@ import ProjectRootPolicy from "../config/ProjectRootPolicy.ts";
 
 export interface WorkspaceAuthorizationTarget {
     readonly id: number;
+    readonly name?: string;
     readonly projectRoot: string | null;
 }
 
@@ -48,10 +49,16 @@ const FAIL_CLOSED_CAPABILITIES: PrincipalCapabilities = {
     fullAuthority: false,
     acp: false,
     acpWorkspaces: new Set(),
+    acpWorkspaceNames: new Set(),
     sessionAll: false,
     sessionWorkspaces: new Set(),
+    sessionWorkspaceNames: new Set(),
+    actorAll: false,
+    actorWorkspaces: new Set(),
+    actorWorkspaceNames: new Set(),
     filesAll: "none",
     filesByWorkspace: new Map(),
+    filesByWorkspaceName: new Map(),
     execAll: false,
     execRuntimes: new Set(),
     mcpAll: false,
@@ -61,6 +68,11 @@ const FAIL_CLOSED_CAPABILITIES: PrincipalCapabilities = {
     hasRecognizedCapability: true,
     malformedScopes: [],
 };
+
+const toWorkspaceScopeTarget = (workspace: WorkspaceAuthorizationTarget) => ({
+    id: workspace.id,
+    ...(workspace.name !== undefined ? { name: workspace.name } : {}),
+});
 
 export const evaluatePrincipalFromCredentials = (
     scopes: readonly string[] | undefined,
@@ -106,7 +118,7 @@ const resolvePrincipalWorkspaceFileAccess = async (
     if (!admitted) {
         return "none";
     }
-    return effectiveWorkspaceFileAccess(capabilities, workspace.id);
+    return effectiveWorkspaceFileAccess(capabilities, toWorkspaceScopeTarget(workspace));
 };
 
 export const authorizeWorkspaceFileAccess = async (
@@ -121,7 +133,7 @@ export const authorizeWorkspaceFileAccess = async (
     if (workspace === null) {
         return { ok: false, reason: "not-found" };
     }
-    const scopeAccess = effectiveWorkspaceFileAccess(capabilities, workspace.id);
+    const scopeAccess = effectiveWorkspaceFileAccess(capabilities, toWorkspaceScopeTarget(workspace));
     if (scopeAccess === "none") {
         return { ok: false, reason: "not-found" };
     }
@@ -152,12 +164,13 @@ export const filterWorkspacesForPrincipal = async <T extends WorkspaceAuthorizat
     }
     const out: Array<T & { readonly capabilities?: readonly GrantedFileCapability[] }> = [];
     for (const ws of workspaces) {
+        const target = toWorkspaceScopeTarget(ws);
         const access = await resolvePrincipalWorkspaceFileAccess(capabilities, ws, options);
-        const sessionGranted = hasWorkspaceSessionAccess(capabilities, ws.id);
-        if (access === "none" && !sessionGranted) continue;
+        const participantGranted = hasWorkspaceParticipantAccess(capabilities, target);
+        if (access === "none" && !participantGranted) continue;
         out.push({
             ...ws,
-            capabilities: access === "none" ? [] : listGrantedWorkspaceFileCapabilities(capabilities, ws.id),
+            capabilities: access === "none" ? [] : listGrantedWorkspaceFileCapabilities(capabilities, target),
         });
     }
     return out;
@@ -167,6 +180,7 @@ export const isPrincipalNotificationVisible = (
     capabilities: PrincipalCapabilities,
     notification: Pick<DaemonNotification, "event" | "workspaceId">,
     grantedWorkspaceIds: ReadonlySet<number>,
+    grantedWorkspaceNames?: ReadonlyMap<number, string>,
 ): boolean => {
     if (isPrincipalFullAuthority(capabilities)) {
         return true;
@@ -177,7 +191,13 @@ export const isPrincipalNotificationVisible = (
     if (!grantedWorkspaceIds.has(notification.workspaceId)) {
         return false;
     }
-    if (hasWorkspaceSessionAccess(capabilities, notification.workspaceId)) {
+    const target = {
+        id: notification.workspaceId,
+        ...(grantedWorkspaceNames?.get(notification.workspaceId) !== undefined
+            ? { name: grantedWorkspaceNames.get(notification.workspaceId) }
+            : {}),
+    };
+    if (hasWorkspaceParticipantAccess(capabilities, target)) {
         return true;
     }
     return RESTRICTED_NOTIFICATION_EVENTS.has(notification.event);

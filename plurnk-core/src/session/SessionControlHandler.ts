@@ -1,14 +1,20 @@
 // WORK and FORK dispatch: the session creation and control statements, split out of Dispatcher.
 import {
     EFFORTS,
+    SESSION_VISIBILITIES,
     Validator,
+    intersectSessionCapabilityScopes,
+    isSessionVisibility,
+    normalizeSessionCapabilityScope,
     type ApplicationPersonaProjection,
     type Effort,
     type ForkStatement,
     type JsonSchema,
     type SessionCapabilityScope,
+    type SessionVisibility,
     type WorkStatement,
 } from "@plurnk/plurnk-contracts";
+import { ConfigurationError } from "@plurnk/plurnk-meta";
 import type { Db } from "../sql/Db.ts";
 import SessionCapabilities from "./SessionCapabilities.ts";
 import SessionName, { SessionNameError, SessionNameConflictError } from "./SessionName.ts";
@@ -253,7 +259,7 @@ export default class SessionControlHandler {
 
         let sessionId: number;
         try {
-            const created = await this.#createSession(statement, ctx, name, matchedPersona?.name, donorSession?.id);
+            const created = await this.#createSession(statement, ctx, name, matchedPersona, donorSession?.id);
             if ("status" in created) return created;
             sessionId = created.id;
         } catch (error) {
@@ -343,6 +349,18 @@ export default class SessionControlHandler {
         return { status: 200, body: name, attrs: { session: SessionControlAddress.render(name), delivered: "message", ...(opener === undefined ? {} : { message }) } };
     }
 
+    async #resolveCascadeVisibility(workspaceId: number): Promise<SessionVisibility> {
+        const raw = (await WorkspaceConfig.readEffectiveKey(this.#db, workspaceId, "PLURNK_SESSION_VISIBILITY"))?.trim();
+        if (raw === undefined || raw.length === 0) return "workspace";
+        if (!isSessionVisibility(raw)) {
+            throw new ConfigurationError(
+                "PLURNK_SESSION_VISIBILITY",
+                `PLURNK_SESSION_VISIBILITY must be one of ${SESSION_VISIBILITIES.join(", ")}; got ${JSON.stringify(raw)}.`,
+            );
+        }
+        return raw;
+    }
+
     // {§machine-processes} Every session work or fork creates is a model's. A model's is its child; a
     // person's operation acts for them ({§connection-lifecycle}): their work starts a root session they
     // own, and their fork branches the session they act for.
@@ -350,7 +368,7 @@ export default class SessionControlHandler {
         statement: WorkStatement | ForkStatement,
         ctx: PlurnkSchemeContext,
         name: string | undefined,
-        persona: string | undefined,
+        matchedPersona: ApplicationPersonaProjection | null,
         donorSessionId?: number,
     ): Promise<{ readonly id: number } | DispatchResult> {
         const effective = await SessionCapabilities.resolveEffective(this.#db, ctx);
@@ -363,7 +381,15 @@ export default class SessionControlHandler {
             ...(donorSessionId === undefined ? {} : { donorSessionId }),
         });
         if (!childCheck.ok) return childCheck.result;
-        const childScope: SessionCapabilityScope = childCheck.scope;
+        let childScope: SessionCapabilityScope = childCheck.scope;
+        if (matchedPersona?.scopes !== undefined) {
+            const personaScope = normalizeSessionCapabilityScope(matchedPersona.scopes);
+            if (!personaScope.ok) {
+                return SessionCapabilities.invalidScopeFailure(statement.op, personaScope.malformedScopes);
+            }
+            childScope = intersectSessionCapabilityScopes(personaScope.scope, childScope);
+        }
+        const persona = matchedPersona?.name;
 
         const claim = (options: {
             workspaceId: number;
@@ -371,6 +397,7 @@ export default class SessionControlHandler {
             owner?: string;
             persona?: string;
             capabilityScope?: SessionCapabilityScope;
+            visibility?: SessionVisibility;
         }) => name === undefined
             ? SessionName.claimAuto(this.#db, options)
             : SessionName.claimNamed(this.#db, name, options);
@@ -385,16 +412,19 @@ export default class SessionControlHandler {
                         {
                             ...(donorSessionId === undefined ? {} : { sourceSessionId: donorSessionId }),
                             capabilityScope: childScope,
+                            ...(matchedPersona?.visibility === undefined ? {} : { visibility: matchedPersona.visibility }),
                         },
                     ),
                 };
             }
             const parent = await this.#db.session_get.get<{ workspace_id: number }>({ id: ctx.sessionId });
             if (parent?.workspace_id !== ctx.workspaceId) throw new Error("session control: parent is absent from this workspace");
+            const visibility = matchedPersona?.visibility ?? await this.#resolveCascadeVisibility(ctx.workspaceId);
             return claim({
                 workspaceId: ctx.workspaceId,
                 parentSessionId: ctx.sessionId,
                 capabilityScope: childScope,
+                visibility,
                 ...(persona === undefined ? {} : { persona }),
             });
         }
@@ -414,6 +444,7 @@ export default class SessionControlHandler {
                     {
                         ...(donorSessionId === undefined ? {} : { sourceSessionId: donorSessionId }),
                         capabilityScope: childScope,
+                        ...(matchedPersona?.visibility === undefined ? {} : { visibility: matchedPersona.visibility }),
                     },
                 ),
             };
@@ -421,10 +452,12 @@ export default class SessionControlHandler {
         const person = await this.#db.envelope_client_operation_person.get<{ person: string }>({ loop_id: ctx.loopId });
         if (person === undefined) throw new Error("session control: a client operation's loop names no person");
         await SessionOwners.admit(this.#db, ctx.workspaceId, person.person);
+        const visibility = matchedPersona?.visibility ?? await this.#resolveCascadeVisibility(ctx.workspaceId);
         return claim({
             workspaceId: ctx.workspaceId,
             owner: person.person,
             capabilityScope: childScope,
+            visibility,
             ...(persona === undefined ? {} : { persona }),
         });
     }

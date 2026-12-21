@@ -7,6 +7,7 @@ import {
     isRecord,
     parseStoredSessionCapabilityScope,
     type SessionCapabilityScope,
+    type SessionVisibility,
 } from "@plurnk/plurnk-contracts";
 import type { Db } from "../sql/Db.ts";
 import SessionName from "./SessionName.ts";
@@ -18,6 +19,7 @@ export interface ForkOptions {
     readonly sourceSessionId?: number;
     readonly throughLogEntryId?: number | null;
     readonly capabilityScope?: SessionCapabilityScope;
+    readonly visibility?: SessionVisibility;
 }
 
 export class ForkCursorInvalidError extends Error {
@@ -64,6 +66,7 @@ export default class Fork {
             forkSnapshot: true,
             capabilityScope: effectiveScope,
             ...(persona === undefined ? {} : { persona }),
+            ...(forkOptions?.visibility === undefined ? {} : { visibility: forkOptions.visibility }),
         } as const;
         const branch = name === undefined
             ? await SessionName.claimAuto(db, options)

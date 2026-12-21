@@ -71,6 +71,14 @@ interface CapabilityProviderSeam {
 
 // Everything the daemon hands a module at setup: every published slice, and core's own interface.
 export type HostSetupSeam = ModuleSetupSeam
+    & Required<Pick<
+        ModuleSetupSeam,
+        | "readWorkspaceModuleEntry"
+        | "listWorkspaceModuleEntries"
+        | "writeWorkspaceModuleEntry"
+        | "deleteWorkspaceModuleEntry"
+        | "clearWorkspaceModuleEntries"
+    >>
     & FunctionalitySeam<RuntimeRegistration, RuntimeSchemeFacet>
     & RuntimeRegistrationSeam
     & SchemeRegistrationSeam

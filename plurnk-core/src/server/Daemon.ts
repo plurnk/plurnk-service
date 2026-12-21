@@ -2,7 +2,14 @@
 // the transport-free module seam ({§rpc}).
 
 import { dirname, resolve } from "node:path";
-import { errnoCode } from "@plurnk/plurnk-contracts";
+import {
+    errnoCode,
+    isDefaultExteriorActor,
+    isRecord,
+    normalizeExteriorActorProfiles,
+    parseExteriorActor,
+    projectExteriorActorProfile,
+} from "@plurnk/plurnk-contracts";
 import type {
     ApplicationCallerPrincipal,
     ApplicationDaemonPolicy,
@@ -54,6 +61,7 @@ import type {
     ServiceStorageStatus,
     ServiceUsageStatus,
     SessionOwner,
+    SessionVisibility,
     TraceContextCarrier,
     WorkspaceFileDeleteResult,
     WorkspaceFileMoveResult,
@@ -85,6 +93,8 @@ import type {
     ModuleActionRegistration,
     ProviderMetadataContext,
     ProviderMetadataContributor,
+    WorkspaceModuleEntryListQuery,
+    WorkspaceModuleEntryRecord,
     WorkspacePaths,
 } from "@plurnk/plurnk-modules";
 import {
@@ -153,15 +163,20 @@ import {
     announceSessionPolicy,
     buildServicePaths,
     buildWorkspacePaths,
+    clearDaemonWorkspaceModuleEntries,
     collectProviderMetadata,
+    deleteDaemonWorkspaceModuleEntry,
     emitCommittedLogEntry,
+    listDaemonWorkspaceModuleEntries,
     normalizeRuntimeRegistration,
     notifyFunctionalityAuthorizationCompleted,
     openDaemonShareExport,
     readDaemonServiceModuleState,
+    readDaemonWorkspaceModuleEntry,
     readSessionEnvironmentSnapshot,
     replaceDaemonServiceModuleState,
     shareDaemonWorkspace,
+    writeDaemonWorkspaceModuleEntry,
     writeDaemonWorkspaceModuleState,
 } from "./DaemonSeamHelpers.ts";
 import DrainSupervisor, { type DrainInjectionArgs, type DrainInjectionResult } from "./DrainSupervisor.ts";
@@ -286,6 +301,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
     readonly #reloadEnvironment: ((options?: { readonly force?: boolean }) => { readonly generation: number }) | undefined;
     readonly #workspaceEnvGenerations = new Map<number, number>();
     readonly #sessionPrincipals = new Map<string, ApplicationCallerPrincipal>();
+    readonly #sessionCausalActors = new Map<string, readonly ExteriorActorProfile[]>();
     #lastActivityMs: number = Date.now();
     #idleSinceMs: number | null = this.#lastActivityMs;
     #activityGeneration = 0;
@@ -462,6 +478,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
             reasoningEventNotify: (workspaceId, event) => this.notifyReasoningEvent(workspaceId, event),
             wakeSessionNotify: (payload) => this.#drains.notifyWakeSession(payload),
             injectSession: (args) => this.#delivery.injectSession(args),
+            resolveCausalActors: (args) => this.readSessionCausalActors(args),
             resolvePersona: async (workspaceId, personaName) => {
                 const personas = await (this.#personaReader?.(workspaceId) ?? Promise.resolve([]));
                 return personas.find((p) => p.name === personaName) ?? null;
@@ -552,6 +569,8 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
                 });
                 return overview.sessions[0] ?? null;
             },
+            readLoopActors: (workspaceId, sessionId, loopId) =>
+                this.readSessionCausalActors({ workspaceId, sessionId, loopId }),
             emit: (workspaceId, method, params) => {
                 if (method === "notice/event") {
                     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- method narrowed to "notice/event"
@@ -593,6 +612,34 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
                 const personas = await (this.#personaReader?.(workspaceId) ?? Promise.resolve([]));
                 return personas.find((p) => p.name === personaName) ?? null;
             },
+            onSessionInjected: async ({ workspaceId, sourceSessionId, sourceLoopId, targetSessionId, explicitActor }) => {
+                if (sourceSessionId === targetSessionId && explicitActor === undefined) return;
+                const targetKey = `${workspaceId}:${targetSessionId}`;
+                const targetOpen = await this.#readActiveOpenExteriorActors(workspaceId, targetSessionId);
+                if (explicitActor !== undefined && !isDefaultExteriorActor(explicitActor.id)) {
+                    const normalized = projectExteriorActorProfile(explicitActor);
+                    if (normalized !== undefined) {
+                        this.#sessionCausalActors.set(
+                            targetKey,
+                            normalizeExteriorActorProfiles([...targetOpen, normalized]),
+                        );
+                    }
+                    return;
+                }
+                const parentActors = await this.readSessionCausalActors({
+                    workspaceId,
+                    sessionId: sourceSessionId,
+                    loopId: sourceLoopId,
+                });
+                if (parentActors.length > 0) {
+                    this.#sessionCausalActors.set(
+                        targetKey,
+                        normalizeExteriorActorProfiles([...targetOpen, ...parentActors]),
+                    );
+                } else if (targetOpen.length === 0) {
+                    this.#sessionCausalActors.delete(targetKey);
+                }
+            },
         });
         this.#reads = new ClientReads({
             db: this.#db,
@@ -606,10 +653,11 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
             bridge: configBridge ?? null,
             sessionDelegate: {
                 read: async (workspaceId, sessionId) => {
-                    const [modelState, proposalState, session] = await Promise.all([
+                    const [modelState, proposalState, session, visibility] = await Promise.all([
                         this.#sessionModels.readSessionConfigOverrides({ workspaceId, sessionId }),
                         readSessionPolicy(this.#db, this.#sessionModels, workspaceId, sessionId),
                         this.#places.readSession({ workspaceId, identity: { id: sessionId } }),
+                        this.#places.readSessionVisibilityOverride({ workspaceId, sessionId }),
                     ]);
                     return {
                         modelSelector: modelState.modelSelector,
@@ -617,6 +665,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
                         persona: session?.persona ?? null,
                         explicitEffort: modelState.explicitEffort,
                         proposalPolicy: proposalState.policy,
+                        visibility,
                     };
                 },
                 setModel: async (workspaceId, sessionId, selector) => {
@@ -660,6 +709,11 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
                     await this.setSessionProposalPolicy({ workspaceId, sessionId, policy: null });
                     return true;
                 },
+                setVisibility: async (workspaceId, sessionId, visibility) => {
+                    await this.setSessionVisibility({ workspaceId, sessionId, visibility });
+                },
+                unsetVisibility: (workspaceId, sessionId) =>
+                    this.#places.unsetSessionVisibilityOverride({ workspaceId, sessionId }),
             },
             onServiceConfigChanged: () => this.reloadEnvironmentNow({ force: true, hydrateServiceConfig: false, broadcastReload: false }),
             onConfigChanged: (event) => {
@@ -686,7 +740,8 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
                 const personas = await (this.#personaReader?.(workspaceId) ?? Promise.resolve([]));
                 return personas.find((p) => p.name === personaName) ?? null;
             },
-            personaPolicyChanged: (sessionId, persona) => this.#announceSessionPolicy(sessionId, { persona }),
+            personaPolicyChanged: (sessionId, persona) =>
+                this.#announceSessionPolicy(sessionId, persona === undefined ? undefined : { persona }),
             broadcast: (target, method, params) => this.#notifications.broadcast(target, method, params),
         });
         this.#clientOperations = new ClientOperations({
@@ -863,7 +918,109 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         return await MessageResources.admission(this.#db, workspaceId, args.address, args.body);
     }
 
-    runLoop(args: {
+    static #extractExteriorActorFromSourceAndActor(
+        source: string | null | undefined,
+        actor: unknown,
+    ): ExteriorActorProfile | undefined {
+        const projected = projectExteriorActorProfile(actor);
+        if (projected !== undefined && !isDefaultExteriorActor(projected.id)) {
+            return projected;
+        }
+        if (typeof source === "string" && (source.startsWith("acp://") || source.startsWith("mcp://"))) {
+            const parsed = parseExteriorActor(source);
+            if (parsed !== null && !isDefaultExteriorActor(parsed.id)) {
+                return {
+                    id: parsed.id,
+                    handle: parsed.handle,
+                    ...(parsed.name !== undefined ? { name: parsed.name } : {}),
+                };
+            }
+        }
+        return undefined;
+    }
+
+    async #readActiveOpenExteriorActors(
+        workspaceId: number,
+        sessionId: number,
+    ): Promise<readonly ExteriorActorProfile[]> {
+        const openMessages = await MessageResources.open(this.#db, { workspaceId, sessionId }).catch(() => []);
+        const collected: ExteriorActorProfile[] = [];
+        for (const msg of openMessages) {
+            if (msg.lifecycle !== "queued" && msg.lifecycle !== "running" && msg.lifecycle !== "parked") {
+                continue;
+            }
+            const actor = Daemon.#extractExteriorActorFromSourceAndActor(msg.source, msg.actor);
+            if (actor !== undefined) collected.push(actor);
+        }
+        return normalizeExteriorActorProfiles(collected);
+    }
+
+    async readSessionCausalActors(args: {
+        readonly workspaceId: number;
+        readonly sessionId: number;
+        readonly loopId?: number;
+    }): Promise<readonly ExteriorActorProfile[]> {
+        const { workspaceId, sessionId, loopId } = args;
+        if (
+            !Number.isSafeInteger(workspaceId) ||
+            workspaceId <= 0 ||
+            !Number.isSafeInteger(sessionId) ||
+            sessionId <= 0
+        ) {
+            return [];
+        }
+        if (loopId !== undefined && (!Number.isSafeInteger(loopId) || loopId <= 0)) {
+            return [];
+        }
+        const openMessages = await MessageResources.open(this.#db, { workspaceId, sessionId }).catch(() => []);
+        const relevantOpen = openMessages.filter((msg) =>
+            loopId !== undefined
+                ? msg.loopId === loopId
+                : msg.lifecycle === "queued" || msg.lifecycle === "running" || msg.lifecycle === "parked",
+        );
+        const openActors: ExteriorActorProfile[] = [];
+        for (const msg of relevantOpen) {
+            const actor = Daemon.#extractExteriorActorFromSourceAndActor(msg.source, msg.actor);
+            if (actor !== undefined) openActors.push(actor);
+        }
+        if (openActors.length > 0) {
+            return normalizeExteriorActorProfiles(openActors);
+        }
+
+        const activeRows = await this.#db.session_active_loop_messages
+            .all<{ source: string | null; evidence: string; loop_id: number; loop_status: number }>({
+                workspace_id: workspaceId,
+                session_id: sessionId,
+                loop_id: loopId ?? null,
+            })
+            .catch(() => []);
+        const loopActors: ExteriorActorProfile[] = [];
+        let sawUnattendedNonSessionSource = false;
+        for (const row of activeRows) {
+            let evidenceActor: unknown;
+            try {
+                const parsed: unknown = JSON.parse(row.evidence);
+                if (isRecord(parsed)) evidenceActor = parsed.actor;
+            } catch {
+                evidenceActor = undefined;
+            }
+            const actor = Daemon.#extractExteriorActorFromSourceAndActor(row.source, evidenceActor);
+            if (actor !== undefined) {
+                loopActors.push(actor);
+            } else if (!(typeof row.source === "string" && row.source.startsWith("session://"))) {
+                sawUnattendedNonSessionSource = true;
+            }
+        }
+        if (loopActors.length > 0) {
+            return normalizeExteriorActorProfiles(loopActors);
+        }
+        if (sawUnattendedNonSessionSource) {
+            return [];
+        }
+        return this.#sessionCausalActors.get(`${workspaceId}:${sessionId}`) ?? [];
+    }
+
+    async runLoop(args: {
         workspaceId: number;
         sessionId: number;
         loopId?: number;
@@ -911,6 +1068,22 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
                 }
             } else if (args.wake !== false && !(typeof args.source === "string" && args.source.startsWith("session://"))) {
                 this.#sessionPrincipals.delete(key);
+            }
+
+            const incomingActor = Daemon.#extractExteriorActorFromSourceAndActor(args.source, args.actor);
+            if (incomingActor !== undefined) {
+                const openActors = await this.#readActiveOpenExteriorActors(args.workspaceId, args.sessionId);
+                this.#sessionCausalActors.set(
+                    key,
+                    normalizeExteriorActorProfiles([...openActors, incomingActor]),
+                );
+            } else if (args.wake !== false && !(typeof args.source === "string" && args.source.startsWith("session://"))) {
+                const openActors = await this.#readActiveOpenExteriorActors(args.workspaceId, args.sessionId);
+                if (openActors.length > 0) {
+                    this.#sessionCausalActors.set(key, openActors);
+                } else {
+                    this.#sessionCausalActors.delete(key);
+                }
             }
         }
         return this.#delivery.runLoop(deliveryArgs);
@@ -1279,6 +1452,9 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
             for (const key of this.#sessionPrincipals.keys()) {
                 if (key.startsWith(prefix)) this.#sessionPrincipals.delete(key);
             }
+            for (const key of this.#sessionCausalActors.keys()) {
+                if (key.startsWith(prefix)) this.#sessionCausalActors.delete(key);
+            }
         }
         return this.#places.deleteWorkspace(args);
     }
@@ -1443,16 +1619,24 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         return this.#places.setSessionArchived(args);
     }
 
-    deleteSession(args: { readonly workspaceId: number; readonly sessionId: number }): Promise<ApplicationSessionDeletion> {
+    async deleteSession(args: { readonly workspaceId: number; readonly sessionId: number }): Promise<ApplicationSessionDeletion> {
         if (
             typeof args.workspaceId === "number" &&
             Number.isSafeInteger(args.workspaceId) &&
             typeof args.sessionId === "number" &&
             Number.isSafeInteger(args.sessionId)
         ) {
-            this.#sessionPrincipals.delete(`${args.workspaceId}:${args.sessionId}`);
+            const key = `${args.workspaceId}:${args.sessionId}`;
+            this.#sessionPrincipals.delete(key);
+            this.#sessionCausalActors.delete(key);
         }
-        return this.#places.deleteSession(args);
+        const deleted = await this.#places.deleteSession(args);
+        for (const deletedId of deleted.sessionIds) {
+            const key = `${args.workspaceId}:${deletedId}`;
+            this.#sessionPrincipals.delete(key);
+            this.#sessionCausalActors.delete(key);
+        }
+        return deleted;
     }
 
     setSessionTitle(args: { readonly workspaceId: number; readonly sessionId: number; readonly title: string }): Promise<ApplicationSessionTitling> {
@@ -1464,16 +1648,49 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         return this.#places.createSession(args);
     }
 
-    forkSession(args: {
+    async forkSession(args: {
         workspaceId: number;
         sessionId: number;
         fromSessionId?: number;
         cursorId?: string | null;
         name?: string;
         capabilityScope?: readonly string[] | null;
+        visibility?: SessionVisibility;
     }): Promise<{ sessionId: number; sessionName: string | null; parentSessionId: number; sourceSessionId?: number }> {
         this.#syncEnvironment();
-        return this.#places.forkSession(args);
+        const forked = await this.#places.forkSession(args);
+        const donorId = args.fromSessionId ?? args.sessionId;
+        const donorActors = await this.readSessionCausalActors({
+            workspaceId: args.workspaceId,
+            sessionId: donorId,
+        });
+        if (donorActors.length > 0) {
+            this.#sessionCausalActors.set(`${args.workspaceId}:${forked.sessionId}`, donorActors);
+        }
+        return forked;
+    }
+
+    attenuateSessionCapabilityScope(args: {
+        readonly workspaceId: number;
+        readonly sessionId: number;
+        readonly capabilityScope: readonly string[] | null;
+    }): Promise<{ readonly capabilityScope: readonly string[] | null }> {
+        return this.#places.attenuateSessionCapabilityScope(args);
+    }
+
+    readSessionVisibility(args: {
+        readonly workspaceId: number;
+        readonly sessionId: number;
+    }): Promise<{ readonly visibility: SessionVisibility }> {
+        return this.#places.readSessionVisibility(args);
+    }
+
+    setSessionVisibility(args: {
+        readonly workspaceId: number;
+        readonly sessionId: number;
+        readonly visibility: SessionVisibility;
+    }): Promise<{ readonly visibility: SessionVisibility }> {
+        return this.#places.setSessionVisibility(args);
     }
 
     async registerRuntimes(registrations: readonly RuntimeRegistration[]): Promise<void> {
@@ -1613,6 +1830,71 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         return writeDaemonWorkspaceModuleState(this.#db, workspaceId, namespaceOwner, state);
     }
 
+    readWorkspaceModuleEntry(
+        workspaceId: number,
+        namespaceOwner: string,
+        kind: string,
+        key: string,
+    ): Promise<WorkspaceModuleEntryRecord | null> {
+        return readDaemonWorkspaceModuleEntry(this.#db, this.#residency, workspaceId, namespaceOwner, kind, key);
+    }
+
+    listWorkspaceModuleEntries(
+        workspaceId: number,
+        namespaceOwner: string,
+        kind: string,
+        query?: WorkspaceModuleEntryListQuery,
+    ): Promise<readonly WorkspaceModuleEntryRecord[]> {
+        return listDaemonWorkspaceModuleEntries(this.#db, this.#residency, workspaceId, namespaceOwner, kind, query);
+    }
+
+    writeWorkspaceModuleEntry(
+        workspaceId: number,
+        namespaceOwner: string,
+        kind: string,
+        key: string,
+        value: unknown,
+    ): Promise<WorkspaceModuleEntryRecord> {
+        return writeDaemonWorkspaceModuleEntry(
+            this.#db,
+            this.#residency,
+            this.#storageAccounting,
+            workspaceId,
+            namespaceOwner,
+            kind,
+            key,
+            value,
+        );
+    }
+
+    deleteWorkspaceModuleEntry(
+        workspaceId: number,
+        namespaceOwner: string,
+        kind: string,
+        key: string,
+    ): Promise<boolean> {
+        return deleteDaemonWorkspaceModuleEntry(
+            this.#db,
+            this.#residency,
+            this.#storageAccounting,
+            workspaceId,
+            namespaceOwner,
+            kind,
+            key,
+        );
+    }
+
+    clearWorkspaceModuleEntries(workspaceId: number, namespaceOwner: string, kind: string): Promise<number> {
+        return clearDaemonWorkspaceModuleEntries(
+            this.#db,
+            this.#residency,
+            this.#storageAccounting,
+            workspaceId,
+            namespaceOwner,
+            kind,
+        );
+    }
+
     async lowerClientCalls(calls: readonly ClientToolCallInput[], workspaceId?: number): Promise<readonly PlurnkStatement[]> {
         return lowerClientToolCalls(calls, this.#engine.executors, workspaceId);
     }
@@ -1714,6 +1996,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         if (!this.#started) return;
         this.#started = false;
         this.#sessionPrincipals.clear();
+        this.#sessionCausalActors.clear();
         await this.#workspaceFileRooms.closeAll();
         await stopDaemon({
             db: this.#db,
@@ -1765,7 +2048,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         return exec instanceof Exec && exec.hasActiveSpawns(sessionId);
     }
 
-    #announceSessionPolicy(sessionId: number, override?: { readonly persona: string | null }): Promise<void> {
+    #announceSessionPolicy(sessionId: number, override?: { readonly persona?: string | null }): Promise<void> {
         return announceSessionPolicy(
             this.#db,
             this.#sessionModels,

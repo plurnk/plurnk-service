@@ -1065,6 +1065,7 @@ describe("service-tier-config-and-functionality", () => {
                         ["PLURNK_PERSONA", "default", "", true],
                         ["PLURNK_PROVIDERS_EFFORT", "host", "off", true],
                         ["PLURNK_SERVICE_PROPOSALS", "workspace", "reject", true],
+                        ["PLURNK_SESSION_VISIBILITY", "host", "workspace", false],
                     ],
                 );
 

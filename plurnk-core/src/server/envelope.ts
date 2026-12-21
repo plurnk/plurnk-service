@@ -13,6 +13,7 @@ import LoopLifecycle from "../session/LoopLifecycle.ts";
 import SessionName from "../session/SessionName.ts";
 import WorkspaceConfig from "../config/WorkspaceConfig.ts";
 import {
+    isSessionVisibility,
     lifecycleOfLoopStatus,
     parseStoredSessionCapabilityScope,
     selectSessionLoop,
@@ -20,6 +21,7 @@ import {
     type ClientEnvelope,
     type LoopLifecycle as SessionLifecycle,
     type SessionCapabilityScope,
+    type SessionVisibility,
 } from "@plurnk/plurnk-contracts";
 
 const envelopeFailure = (
@@ -55,6 +57,7 @@ export interface SessionRow {
     archivedAt: string | null;
     title?: string | null;
     persona?: string | null;
+    visibility?: SessionVisibility;
     capabilityScope?: readonly string[] | null;
     workloadSubject?: string;
     // {§application-session-observation}
@@ -74,6 +77,7 @@ interface RawSessionQueryRow {
     persona?: string | null;
     provider_identity?: string;
     capability_scope?: string | null;
+    visibility?: string;
     kind: ApplicationSessionKind;
     loopObservations: string;
 }
@@ -86,12 +90,13 @@ export const sessionLifecycle = (loopObservations: string): SessionLifecycle => 
 
 export const projectSessionRow = <T extends RawSessionQueryRow>(
     row: T,
-): Omit<T, "created_at" | "archived_at" | "loopObservations" | "title" | "persona" | "provider_identity" | "capability_scope"> & {
+): Omit<T, "created_at" | "archived_at" | "loopObservations" | "title" | "persona" | "provider_identity" | "capability_scope" | "visibility"> & {
     createdAt: string;
     archivedAt: string | null;
     lifecycle: SessionLifecycle;
     title?: string;
     persona?: string;
+    visibility: SessionVisibility;
     capabilityScope: readonly string[] | null;
     workloadSubject?: string;
 } => {
@@ -103,6 +108,7 @@ export const projectSessionRow = <T extends RawSessionQueryRow>(
         persona,
         provider_identity: providerIdentity,
         capability_scope: rawCapabilityScope,
+        visibility: rawVisibility,
         ...rest
     } = row;
     return {
@@ -111,6 +117,7 @@ export const projectSessionRow = <T extends RawSessionQueryRow>(
         archivedAt,
         ...(typeof title === "string" ? { title } : {}),
         ...(typeof persona === "string" ? { persona } : {}),
+        visibility: isSessionVisibility(rawVisibility) ? rawVisibility : "workspace",
         capabilityScope: parseStoredSessionCapabilityScope(rawCapabilityScope),
         ...(typeof providerIdentity === "string" && providerIdentity.length > 0
             ? { workloadSubject: `agent/${providerIdentity}` }
@@ -209,6 +216,7 @@ export default class Envelope {
         owner?: string,
         persona?: string | null,
         capabilityScope?: SessionCapabilityScope,
+        visibility?: SessionVisibility,
     ): Promise<{ id: number; name: string }> {
         const options = {
             workspaceId,
@@ -216,6 +224,7 @@ export default class Envelope {
             owner,
             ...(persona === undefined ? {} : { persona }),
             ...(capabilityScope === undefined ? {} : { capabilityScope }),
+            ...(visibility === undefined ? {} : { visibility }),
             origin: "model" as const,
         };
         return name === undefined

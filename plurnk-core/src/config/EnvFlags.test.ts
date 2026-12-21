@@ -243,9 +243,10 @@ const shippedEnv = async (): Promise<Map<string, string>> => {
 test("{§operator-config-precedence} the template ships no double policy, no active model, ONLY service-owned knobs", async () => {
     const env = await shippedEnv();
     assert.equal(env.get("PLURNK_MODEL"), undefined, "no active PLURNK_MODEL ships");
-    const SERVICE_OWNED = /^(PLURNK_SERVICE_|PLURNK_MEMBERS_|PLURNK_PERSONAS_)/;
+    const SERVICE_OWNED = /^(PLURNK_SERVICE_|PLURNK_MEMBERS_|PLURNK_PERSONAS_|PLURNK_SESSION_VISIBILITY$)/;
     const foreign = [...env.keys()].filter((k) => !SERVICE_OWNED.test(k));
     assert.deepEqual(foreign, [], `the template declares only service-owned knobs; foreign: ${foreign.join(", ")}`);
+    assert.equal(env.get("PLURNK_SESSION_VISIBILITY"), "workspace", "model sessions default to workspace visibility");
     assert.equal(env.get("PLURNK_SERVICE_MAX_TURNS"), "-1", "model-call ceilings are opt-in, not a lifetime allowance");
     assert.equal(env.get("PLURNK_SERVICE_PREVIEW_LINES"), "100", "the only correct default is 100");
     assert.equal(env.get("PLURNK_SERVICE_PREVIEW_CHARS"), "16000");
