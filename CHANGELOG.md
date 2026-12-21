@@ -8,6 +8,50 @@ Issue numbers (`#N`) reference our private development forge rather than public
 GitHub issues — our apologies for the opaque provenance; open public bug reports
 and questions on [GitHub issues](https://github.com/plurnk/plurnk-service/issues).
 
+## 14.0.0 — 2026-12-20
+
+Breaking:
+
+- core: re-found SQLite baseline at 13.0.0 schema v41 (#686)
+
+Features:
+
+- parser: normalize multi-edit shapes, insert/line ranges, and headers (#680)
+- core: add test-only edit teaching override seam in live harness (#681)
+- reno: verb-aware RENO recovery sweep and reflection matrix (#683)
+- mcp: implement Enterprise-Managed Authorization ID-JAG profile (#664)
+- mcp: isolate multiplayer OAuth grants, causal principals, and approvals (#669)
+- mcp: implement SEP-3415 MCP Events extension (#663)
+
+Fixes:
+
+- parser: strip residual non-HTTP headers after option hoisting on model tier (#683)
+- release: synchronize server.json npm package version in metadata:write (#686)
+- build: enforce topological workspace build order in package.json (#686)
+- mimetypes: permit candidate lockfile versions ahead of published npm tip (#686)
+- teaching: align Turn-0 edit summary with editlab empirical findings (#680)
+- schemes: preserve uniform CRLF/CR separators on whole-line edits (#680)
+- core: align Turn-0 edit/storage summaries, over-quota kill, and mcp docs (#678)
+- core: disambiguate edit range summary and echo anchor in @hash,1 recovery (#677)
+- core: normalize log braces, slashless file URIs, discover alias, env 404 (#675)
+- core: re-run Turn 0 after aborted init and surface runtimes on 400 (#674)
+- core: default facet channel, disambiguate final turn, bracketed log slots (#672)
+- mcp: gate sampling advertisement on explicit Open Work opt-in (#666)
+- acp: pass ACP TCK v2 conformance audit (#667)
+- core: contiguous tool media, linear editedSpan, HTTP timeout, skill:/// RENO (#668)
+- metadata: align server.json with official MCP Registry package schema (#661)
+
+Refactors:
+
+- platform: extract client-kit, partition core organs, and deduplicate clones (#684)
+
+Documentation:
+
+- constitution: restore 7-claim MANIFESTO.md, root doc roles, and reno spec (#682)
+- release: codify cross-repository SemVer etiquette (#671)
+- spec: codify canonical-English VM control plane invariant (#670)
+- changelog: record v13.0.0 release (#1767)
+
 ## 13.0.0 — 2026-12-14
 
 Breaking:
