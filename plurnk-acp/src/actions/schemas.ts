@@ -430,6 +430,95 @@ export const BUILTIN_ACTIONS: Readonly<
             },
         },
     },
+    "workspace.actors.list": {
+        scope: "workspace",
+        inputSchema: {
+            type: "object",
+            additionalProperties: false,
+            properties: {
+                ...TARGET_PROPS,
+                includeInactive: { type: "boolean" },
+            },
+        },
+        outputSchema: {
+            type: "object",
+            required: ["policy", "actors"],
+            additionalProperties: false,
+            properties: {
+                policy: { enum: ["open", "closed"] },
+                actors: { type: "array", items: { type: "object" } },
+            },
+        },
+    },
+    "workspace.actors.set": {
+        scope: "workspace",
+        inputSchema: {
+            type: "object",
+            required: ["actor"],
+            additionalProperties: false,
+            properties: {
+                ...TARGET_PROPS,
+                actor: { type: "object" },
+            },
+        },
+        outputSchema: {
+            type: "object",
+            required: ["actor"],
+            additionalProperties: false,
+            properties: {
+                actor: { type: "object" },
+            },
+        },
+    },
+    "workspace.actors.remove": {
+        scope: "workspace",
+        inputSchema: {
+            type: "object",
+            required: ["id"],
+            additionalProperties: false,
+            properties: {
+                ...TARGET_PROPS,
+                id: { type: "string", minLength: 1 },
+            },
+        },
+        outputSchema: {
+            type: "object",
+            required: ["id", "removed"],
+            additionalProperties: false,
+            properties: {
+                id: { type: "string", minLength: 1 },
+                removed: { type: "boolean" },
+            },
+        },
+    },
+    "session.capability.attenuate": {
+        scope: "session",
+        inputSchema: {
+            type: "object",
+            required: ["scopes"],
+            additionalProperties: false,
+            properties: {
+                ...TARGET_PROPS,
+                scopes: {
+                    type: "array",
+                    items: { type: "string" },
+                },
+            },
+        },
+        outputSchema: {
+            type: "object",
+            required: ["workspaceId", "sessionId", "capabilityScope"],
+            additionalProperties: false,
+            properties: {
+                workspaceId: { type: "integer", minimum: 1 },
+                sessionId: { type: "integer", minimum: 1 },
+                capabilityScope: {
+                    type: ["array", "null"],
+                    items: { type: "string" },
+                },
+            },
+        },
+    },
     "session.loops": {
         scope: "workspace",
         inputSchema: {

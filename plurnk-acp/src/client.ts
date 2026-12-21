@@ -43,6 +43,7 @@ import type {
     ScheduleRunResult,
     ScheduleStatus,
     ScheduledToolCall,
+    ScimUser,
     ServiceQuiescence,
     ServiceStorageReclaimResult,
     ServiceStorageStatus,
@@ -470,6 +471,37 @@ export interface PlurnkActionMap {
             readonly limit?: number;
         };
         readonly result: { readonly prompts: readonly string[] };
+    };
+    readonly "workspace.actors.list": {
+        readonly params: AcpActionTargetParams & {
+            readonly includeInactive?: boolean;
+        };
+        readonly result: {
+            readonly policy: "open" | "closed";
+            readonly actors: readonly ScimUser[];
+        };
+    };
+    readonly "workspace.actors.set": {
+        readonly params: AcpActionTargetParams & {
+            readonly actor: Readonly<Record<string, unknown>>;
+        };
+        readonly result: { readonly actor: ScimUser };
+    };
+    readonly "workspace.actors.remove": {
+        readonly params: AcpActionTargetParams & {
+            readonly id: string;
+        };
+        readonly result: { readonly id: string; readonly removed: boolean };
+    };
+    readonly "session.capability.attenuate": {
+        readonly params: AcpActionTargetParams & {
+            readonly scopes: readonly string[];
+        };
+        readonly result: {
+            readonly workspaceId: number;
+            readonly sessionId: number;
+            readonly capabilityScope: readonly string[] | null;
+        };
     };
     readonly "session.loops": {
         readonly params: AcpActionTargetParams & {

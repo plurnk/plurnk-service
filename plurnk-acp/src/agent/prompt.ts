@@ -11,16 +11,14 @@ import {
 } from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import {
     Problems,
-    actorsMatch,
     extractW3cTraceContext,
-    formatExteriorActorInput,
+    hasAnySessionAccess,
     isDefaultExteriorActor,
     isRecord,
     isSessionCapabilitySubset,
-    parseExteriorActor,
-    sanitizeActorHandle,
+    isWorkspaceActorOnlyPrincipal,
+    isWorkspaceFullAuthority,
     type ApplicationCallerPrincipal,
-    type ExteriorActorProfile,
     type MessageResource,
     type ProblemDetails,
 } from "@plurnk/plurnk-contracts";
@@ -33,13 +31,16 @@ import {
 } from "../session-commands.ts";
 import {
     assertPeerSessionCeiling,
+    evaluatePeerCapabilities,
     extractPlurnkMeta,
     parseRequestedSessionScope,
     registerAcpSessionOwner,
+    resolveCallerIdentity,
     resolveSessionBinding,
     throwAcpInsufficientScope,
     throwSessionNotFound,
     toRequestError,
+    workspaceScopeTarget,
 } from "../sessions.ts";
 import {
     joinPromptSegments,
@@ -55,11 +56,16 @@ export const registerSessionPromptHandler = (app: AgentApp, rt: AgentPeerRuntime
     const {
         seam,
         opts,
+        actorDirectory,
+        peers,
         promptIdempotency,
         httpOrigin,
         requestSubject,
         requestHandle,
         requestName,
+        requestPicture,
+        requestLocale,
+        requestZoneinfo,
         requestCanDelegateActor,
         requestIdentityAssertion,
         requestExpiresAt,
@@ -98,26 +104,53 @@ export const registerSessionPromptHandler = (app: AgentApp, rt: AgentPeerRuntime
                       }
                     : ctx.params._meta;
             const activeScopes = rt.activeScopes();
+            const peerCaps = evaluatePeerCapabilities(seam, activeScopes);
+            const verifiedSubject = requestSubject?.(peer.subject) ?? peer.subject ?? null;
+            const verifiedHandle = requestHandle?.(peer.handle) ?? peer.handle;
+            const verifiedName = requestName?.(peer.name) ?? peer.name;
+            const verifiedPicture = requestPicture?.(peer.picture) ?? peer.picture;
+            const verifiedLocale = requestLocale?.(peer.locale) ?? peer.locale;
+            const verifiedZoneinfo = requestZoneinfo?.(peer.zoneinfo) ?? peer.zoneinfo;
+            const canDelegateActor = requestCanDelegateActor?.(peer.canDelegateActor) ?? peer.canDelegateActor ?? false;
+            const verifiedIdentityAssertion =
+                requestIdentityAssertion?.(peer.identityAssertion) ?? peer.identityAssertion;
+            const verifiedExpiresAt = requestExpiresAt?.(peer.expiresAt) ?? peer.expiresAt;
+            const authActive = seam.credentials?.face() !== null;
+
             const existingBound = peer.sessions.get(ctx.params.sessionId);
             if (existingBound !== undefined) {
-                const { ceiling } = assertPeerSessionCeiling(
-                    seam,
-                    activeScopes,
+                const existingWsTarget = workspaceScopeTarget(
                     existingBound.workspaceId,
-                    existingBound.capabilityScope,
-                    existingBound.sessionName,
+                    existingBound.workspaceName,
                 );
-                if (plurnkMeta.scopes !== undefined) {
-                    const requested = parseRequestedSessionScope(
-                        plurnkMeta.scopes,
-                        ceiling,
-                        existingBound.workspaceId,
+                const existingActorOnly = isWorkspaceActorOnlyPrincipal(peerCaps, existingWsTarget);
+                if (existingActorOnly) {
+                    if (plurnkMeta.scopes !== undefined || plurnkMeta.attenuate === true) {
+                        throwAcpInsufficientScope([
+                            `acp:${existingBound.workspaceId}`,
+                            `session:${existingBound.workspaceId}`,
+                        ]);
+                    }
+                } else {
+                    const { ceiling } = assertPeerSessionCeiling(
+                        seam,
+                        activeScopes,
+                        existingWsTarget,
+                        existingBound.capabilityScope,
+                        existingBound.sessionName,
                     );
-                    if (!isSessionCapabilitySubset(existingBound.capabilityScope, requested)) {
-                        throwAcpInsufficientScope(
-                            [`acp:${existingBound.workspaceId}`],
-                            `Session '${existingBound.sessionName}' holds capabilities outside the requested _meta.plurnk.scopes.`,
+                    if (plurnkMeta.scopes !== undefined) {
+                        const requested = parseRequestedSessionScope(
+                            plurnkMeta.scopes,
+                            ceiling,
+                            existingBound.workspaceId,
                         );
+                        if (!isSessionCapabilitySubset(existingBound.capabilityScope, requested)) {
+                            throwAcpInsufficientScope(
+                                [`acp:${existingBound.workspaceId}`],
+                                `Session '${existingBound.sessionName}' holds capabilities outside the requested _meta.plurnk.scopes.`,
+                            );
+                        }
                     }
                 }
             }
@@ -125,9 +158,10 @@ export const registerSessionPromptHandler = (app: AgentApp, rt: AgentPeerRuntime
                 throwSessionNotFound(ctx.params.sessionId);
             }
             const allowImplicitCreate =
-                plurnkMeta.workspaceId !== undefined ||
-                plurnkMeta.workspaceName !== undefined ||
-                plurnkMeta.projectRoot !== undefined;
+                hasAnySessionAccess(peerCaps) &&
+                (plurnkMeta.workspaceId !== undefined ||
+                    plurnkMeta.workspaceName !== undefined ||
+                    plurnkMeta.projectRoot !== undefined);
             const bound = existingBound
                 ?? (await resolveSessionBinding(
                     seam,
@@ -139,94 +173,64 @@ export const registerSessionPromptHandler = (app: AgentApp, rt: AgentPeerRuntime
                     bindingMeta,
                     opts.historyPageChars,
                     activeScopes,
+                    {
+                        ...(actorDirectory !== undefined ? { actorDirectory } : {}),
+                        peers,
+                        requestIdentity: {
+                            subject: verifiedSubject,
+                            handle: verifiedHandle,
+                            name: verifiedName,
+                            picture: verifiedPicture,
+                            locale: verifiedLocale,
+                            zoneinfo: verifiedZoneinfo,
+                            canDelegateActor,
+                        },
+                    },
                 ));
+            const wsTarget = workspaceScopeTarget(bound.workspaceId, bound.workspaceName);
+            const actorOnly = isWorkspaceActorOnlyPrincipal(peerCaps, wsTarget);
+            if (actorOnly && plurnkMeta.proposalPolicy !== undefined) {
+                throwAcpInsufficientScope([`acp:${bound.workspaceId}`, `session:${bound.workspaceId}`]);
+            }
             if (
+                !actorOnly &&
                 existingBound !== undefined &&
                 plurnkMeta.control !== false &&
                 (plurnkMeta.interactive !== undefined || plurnkMeta.tools !== undefined)
             ) {
                 await registerAcpSessionOwner(seam, bound.workspaceId, plurnkMeta);
             }
-            const verifiedSubject = requestSubject?.(peer.subject) ?? peer.subject ?? null;
-            const verifiedHandle = requestHandle?.(peer.handle) ?? peer.handle;
-            const verifiedName = requestName?.(peer.name) ?? peer.name;
-            const canDelegateActor = requestCanDelegateActor?.(peer.canDelegateActor) ?? peer.canDelegateActor ?? false;
-            const verifiedIdentityAssertion =
-                requestIdentityAssertion?.(peer.identityAssertion) ?? peer.identityAssertion;
-            const verifiedExpiresAt = requestExpiresAt?.(peer.expiresAt) ?? peer.expiresAt;
-            const authActive = seam.credentials?.face() !== null;
-            let principalId: string;
-            let actorProfile: ExteriorActorProfile | undefined;
-            if (plurnkMeta.actor !== undefined) {
-                const parsedActor = parseExteriorActor(plurnkMeta.actor, "acp");
-                if (parsedActor === null) {
-                    const formatted = formatExteriorActorInput(plurnkMeta.actor);
-                    const problem = Problems.create(
-                        "acp",
-                        "actor-invalid",
-                        400,
-                        `Invalid exterior actor '${formatted}'.`,
-                    );
-                    throw new RequestError(-32602, problem.detail, { ...problem, problem });
+            const callerIdentity = resolveCallerIdentity(
+                seam,
+                {
+                    subject: verifiedSubject,
+                    handle: verifiedHandle,
+                    name: verifiedName,
+                    picture: verifiedPicture,
+                    locale: verifiedLocale,
+                    zoneinfo: verifiedZoneinfo,
+                    canDelegateActor,
+                    scopes: activeScopes,
+                },
+                plurnkMeta.actor,
+            );
+            const { principalId, actorProfile, isDelegatedExteriorActor } = callerIdentity;
+            if (actorDirectory !== undefined) {
+                await actorDirectory.assertActorRosterAdmitted({
+                    workspaceId: bound.workspaceId,
+                    actorId: principalId,
+                    isFullWorkspaceAuthority: isWorkspaceFullAuthority(peerCaps, wsTarget),
+                    isDelegatedExteriorActor,
+                });
+                if (callerIdentity.claims !== undefined) {
+                    await actorDirectory.autoUpsertActorClaims(bound.workspaceId, callerIdentity.claims);
                 }
-                const subjectMatches = verifiedSubject !== null && actorsMatch(plurnkMeta.actor, verifiedSubject);
-                const delegatedAllowed = canDelegateActor && !isDefaultExteriorActor(parsedActor.id);
-                if (authActive && !subjectMatches && !delegatedAllowed) {
-                    const problem = Problems.create(
-                        "acp",
-                        "actor-not-authorized",
-                        403,
-                        `Actor '${parsedActor.id}' does not match authenticated subject '${verifiedSubject ?? ""}'.`,
-                    );
-                    throw new RequestError(-32000, problem.detail, {
-                        ...problem,
-                        problem,
-                    });
-                }
-                principalId = parsedActor.id;
-                if (!isDefaultExteriorActor(principalId)) {
-                    const explicitHandleProvided =
-                        typeof plurnkMeta.actor === "object" &&
-                        plurnkMeta.actor !== null &&
-                        plurnkMeta.actor.handle !== undefined &&
-                        plurnkMeta.actor.handle !== null;
-                    const explicitNameProvided =
-                        typeof plurnkMeta.actor === "object" &&
-                        plurnkMeta.actor !== null &&
-                        plurnkMeta.actor.name !== undefined &&
-                        plurnkMeta.actor.name !== null;
-                    const effectiveName = explicitNameProvided
-                        ? parsedActor.name
-                        : subjectMatches
-                          ? verifiedName
-                          : parsedActor.name;
-                    const effectiveHandle = explicitHandleProvided
-                        ? parsedActor.handle
-                        : subjectMatches && verifiedHandle !== undefined
-                          ? verifiedHandle
-                          : parsedActor.handle;
-                    actorProfile = {
-                        id: principalId,
-                        handle: effectiveHandle,
-                        ...(effectiveName !== undefined ? { name: effectiveName } : {}),
-                    };
-                }
-            } else if (verifiedSubject !== null && verifiedSubject.trim().length > 0) {
-                const parsedSubject = parseExteriorActor(verifiedSubject, "acp");
-                const fallbackSubject = verifiedSubject.replace(/^acp:\/\//u, "").trim();
-                principalId = parsedSubject?.id ?? (fallbackSubject.length > 0 ? fallbackSubject : "operator");
-                if (!isDefaultExteriorActor(principalId)) {
-                    actorProfile = {
-                        id: principalId,
-                        handle: verifiedHandle ?? parsedSubject?.handle ?? sanitizeActorHandle(principalId) ?? "actor",
-                        ...(verifiedName !== undefined ? { name: verifiedName } : {}),
-                    };
-                }
-            } else {
-                principalId = "operator";
             }
             const displayActor = actorProfile?.handle ?? principalId;
-            const isDelegatedExteriorActor = plurnkMeta.actor !== undefined && !isDefaultExteriorActor(principalId);
+            const forbidOperatorCommands =
+                (plurnkMeta.actor !== undefined && !isDefaultExteriorActor(principalId)) ||
+                actorOnly ||
+                bound.isolatedActorId !== undefined;
 
             const promptSegments: PromptSegment[] = [];
             const promptOpenPaths: string[] = [];
@@ -271,7 +275,7 @@ export const registerSessionPromptHandler = (app: AgentApp, rt: AgentPeerRuntime
                         cmdInput,
                         bound.projectRoot,
                     );
-                    if (isDelegatedExteriorActor && (resolved?.kind === "builtin" || resolved?.kind === "learn")) {
+                    if (forbidOperatorCommands && (resolved?.kind === "builtin" || resolved?.kind === "learn")) {
                         const problem = Problems.create(
                             "acp",
                             "actor-not-authorized",
@@ -365,7 +369,7 @@ export const registerSessionPromptHandler = (app: AgentApp, rt: AgentPeerRuntime
                 }
             }
             if (
-                !isDelegatedExteriorActor &&
+                !forbidOperatorCommands &&
                 pendingBuiltinCommand === null &&
                 promptSegments.length === 1 &&
                 promptSegments[0].kind === "text" &&

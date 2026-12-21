@@ -1,4 +1,4 @@
-// {§acp-overview} Workspace and session overview projection for session/list.
+// {§acp-overview} {§acp-actor-isolation} Workspace and session overview projection for session/list.
 
 import { isAbsolute, resolve } from "node:path";
 import {
@@ -8,15 +8,30 @@ import {
 } from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import {
     Problems,
-    hasWorkspaceSessionAccess,
+    addressOf,
+    extractExteriorActorId,
+    hasWorkspaceParticipantAccess,
     isRecord,
     isSafeInteger,
+    isWorkspaceActorOnlyPrincipal,
+    isWorkspaceFullAuthority,
     type ApplicationOverviewWorkspace,
     type ApplicationSessionOverview,
+    type SessionVisibility,
 } from "@plurnk/plurnk-contracts";
 import type { ApplicationPort } from "@plurnk/plurnk-contracts/port";
+import type { ActorDirectory } from "./actors.ts";
 import type { ResolvedModuleOptions } from "./config.ts";
-import { evaluatePeerCapabilities, formatSessionId, throwAcpInsufficientScope } from "./sessions.ts";
+import { attrRecord } from "./log-entry-projection.ts";
+import {
+    computeIsolatedActorId,
+    evaluatePeerCapabilities,
+    extractPlurnkMeta,
+    formatSessionId,
+    resolveCallerIdentity,
+    throwAcpInsufficientScope,
+    workspaceScopeTarget,
+} from "./sessions.ts";
 
 export interface OverviewRequestOptions {
     readonly cwd?: string | null;
@@ -118,26 +133,58 @@ export const parseOverviewRequest = (
     };
 };
 
+export interface OverviewCallerContext {
+    readonly actorDirectory?: ActorDirectory;
+    readonly rawMeta?: unknown;
+    readonly identity?: {
+        readonly subject?: string | null;
+        readonly handle?: string;
+        readonly name?: string;
+        readonly picture?: string;
+        readonly locale?: string;
+        readonly zoneinfo?: string;
+        readonly canDelegateActor?: boolean;
+    };
+}
+
 export const listSessionsOverview = async (
     seam: ApplicationPort,
     opts: ResolvedModuleOptions,
     origin: string,
     query: OverviewRequestOptions = {},
     activeScopes?: readonly string[],
+    callerContext?: OverviewCallerContext,
 ): Promise<ListSessionsResponse> => {
     const effectiveLimit = query.limit ?? opts.overviewSessions;
     const effectiveExcerptChars = query.excerptChars ?? opts.excerptChars;
     const archiveFilter = query.archived ?? "exclude";
     const peerCaps = evaluatePeerCapabilities(seam, activeScopes);
     const fullGlobalAuthority = peerCaps.acp || peerCaps.fullAuthority;
-    const canViewWorkspace = (wsId: number): boolean =>
-        fullGlobalAuthority || hasWorkspaceSessionAccess(peerCaps, wsId);
+    const plurnkMeta = extractPlurnkMeta(callerContext?.rawMeta);
+    const callerIdentity = resolveCallerIdentity(
+        seam,
+        {
+            ...callerContext?.identity,
+            scopes: activeScopes,
+        },
+        plurnkMeta.actor,
+    );
 
-    const rawWorkspaces = (await seam.listWorkspaces({ archived: false })).filter((w) => canViewWorkspace(w.id));
+    const allKnownWorkspaces = await seam.listWorkspaces();
+    const wsNameById = new Map<number, string>(allKnownWorkspaces.map((w) => [w.id, w.name]));
+    const canViewWorkspace = (wsId: number, wsName?: string): boolean =>
+        fullGlobalAuthority ||
+        hasWorkspaceParticipantAccess(
+            peerCaps,
+            workspaceScopeTarget(wsId, wsName ?? wsNameById.get(wsId)),
+        );
+
+    const rawWorkspaces = allKnownWorkspaces.filter(
+        (w) => w.archivedAt === null && canViewWorkspace(w.id, w.name),
+    );
     let resolvedWorkspaceId = query.workspaceId;
     if (resolvedWorkspaceId === undefined && query.workspaceName !== undefined) {
-        const allWs = await seam.listWorkspaces();
-        const foundWs = allWs.find((w) => w.name === query.workspaceName);
+        const foundWs = allKnownWorkspaces.find((w) => w.name === query.workspaceName);
         if (foundWs === undefined) {
             const problem = Problems.create(
                 "daemon:workspace",
@@ -152,6 +199,15 @@ export const listSessionsOverview = async (
     }
     if (resolvedWorkspaceId !== undefined && !canViewWorkspace(resolvedWorkspaceId)) {
         throwAcpInsufficientScope([`acp:${resolvedWorkspaceId}`, `session:${resolvedWorkspaceId}`]);
+    }
+    if (resolvedWorkspaceId !== undefined && callerContext?.actorDirectory !== undefined) {
+        const wsTarget = workspaceScopeTarget(resolvedWorkspaceId, wsNameById.get(resolvedWorkspaceId));
+        await callerContext.actorDirectory.assertActorRosterAdmitted({
+            workspaceId: resolvedWorkspaceId,
+            actorId: callerIdentity.principalId,
+            isFullWorkspaceAuthority: isWorkspaceFullAuthority(peerCaps, wsTarget),
+            isDelegatedExteriorActor: callerIdentity.isDelegatedExteriorActor,
+        });
     }
 
     const [overview, recentOverview] = await Promise.all([
@@ -178,20 +234,19 @@ export const listSessionsOverview = async (
         });
     }
     for (const ws of overview.workspaces) {
-        if (canViewWorkspace(ws.id)) {
+        if (canViewWorkspace(ws.id, ws.name)) {
             wsById.set(ws.id, ws);
         }
     }
     if (recentOverview !== null) {
         for (const ws of recentOverview.workspaces) {
-            if (canViewWorkspace(ws.id)) {
+            if (canViewWorkspace(ws.id, ws.name)) {
                 wsById.set(ws.id, ws);
             }
         }
     }
     if (resolvedWorkspaceId !== undefined && canViewWorkspace(resolvedWorkspaceId) && !wsById.has(resolvedWorkspaceId)) {
-        const allWs = await seam.listWorkspaces();
-        const foundWs = allWs.find((w) => w.id === resolvedWorkspaceId);
+        const foundWs = allKnownWorkspaces.find((w) => w.id === resolvedWorkspaceId);
         if (foundWs !== undefined) {
             wsById.set(foundWs.id, {
                 id: foundWs.id,
@@ -202,11 +257,132 @@ export const listSessionsOverview = async (
         }
     }
 
+    if (callerContext?.actorDirectory !== undefined && resolvedWorkspaceId === undefined) {
+        const deniedWsIds: number[] = [];
+        let lastRejection: unknown;
+        for (const ws of wsById.values()) {
+            const wsTarget = workspaceScopeTarget(ws.id, ws.name);
+            try {
+                await callerContext.actorDirectory.assertActorRosterAdmitted({
+                    workspaceId: ws.id,
+                    actorId: callerIdentity.principalId,
+                    isFullWorkspaceAuthority: isWorkspaceFullAuthority(peerCaps, wsTarget),
+                    isDelegatedExteriorActor: callerIdentity.isDelegatedExteriorActor,
+                });
+            } catch (err) {
+                deniedWsIds.push(ws.id);
+                lastRejection = err;
+            }
+        }
+        if (deniedWsIds.length > 0 && deniedWsIds.length === wsById.size && lastRejection !== undefined) {
+            throw lastRejection;
+        }
+        for (const deniedId of deniedWsIds) {
+            wsById.delete(deniedId);
+        }
+    }
+
+    const visibilityBySessionKey = new Map<string, SessionVisibility>();
+    await Promise.all(
+        [...wsById.keys()].map(async (wsId) => {
+            const rows = await seam.listSessions(wsId).catch(() => []);
+            for (const row of rows) {
+                visibilityBySessionKey.set(`${wsId}:${row.id}`, row.visibility ?? "workspace");
+            }
+        }),
+    );
+
+    const isolatedActorBySessionId = new Map<number, string>();
+    const openingOwnedIds = new Set<number>();
+    const replyOwnedIds = new Set<number>();
+    const allCandidateSessions = [
+        ...overview.sessions,
+        ...(recentOverview?.sessions ?? []),
+    ];
+    const seenSessionKeys = new Set<string>();
+    const isolatedCandidates: Array<{
+        readonly s: ApplicationSessionOverview["sessions"][number];
+        readonly actorId: string;
+    }> = [];
+    for (const s of allCandidateSessions) {
+        const ws = wsById.get(s.workspaceId);
+        if (ws === undefined) continue;
+        const key = `${s.workspaceId}:${s.id}`;
+        if (seenSessionKeys.has(key)) continue;
+        seenSessionKeys.add(key);
+        const vis = visibilityBySessionKey.get(key) ?? "workspace";
+        const isolatedId = computeIsolatedActorId(
+            peerCaps,
+            workspaceScopeTarget(ws.id, ws.name),
+            vis,
+            callerIdentity.principalId,
+        );
+        if (isolatedId !== undefined) {
+            isolatedActorBySessionId.set(s.id, isolatedId);
+            isolatedCandidates.push({ s, actorId: isolatedId });
+        }
+    }
+
+    await Promise.all(
+        isolatedCandidates.map(async ({ s, actorId }) => {
+            const [msgs, logRows] = await Promise.all([
+                seam.readMessages({ workspaceId: s.workspaceId, sessionId: s.id }).catch(() => []),
+                seam.readLog({ workspaceId: s.workspaceId, sessionId: s.id, limit: 50 }).catch(() => []),
+            ]);
+            if (msgs.length > 0) {
+                const firstMsg = msgs[0];
+                if (
+                    firstMsg !== undefined &&
+                    (firstMsg.actor?.id === actorId ||
+                        extractExteriorActorId(firstMsg.source ?? "") === actorId)
+                ) {
+                    openingOwnedIds.add(s.id);
+                }
+            } else {
+                const sendRows = logRows
+                    .filter((r) => r.origin === "_plurnk" && r.op === "send")
+                    .toSorted((a, b) => a.id - b.id);
+                const firstSend = sendRows[0];
+                if (firstSend !== undefined) {
+                    const attrs = attrRecord(firstSend.attrs);
+                    if (
+                        (isRecord(attrs.actor) && attrs.actor.id === actorId) ||
+                        extractExteriorActorId(firstSend.source) === actorId
+                    ) {
+                        openingOwnedIds.add(s.id);
+                    }
+                }
+            }
+            if (s.reply !== null) {
+                const replyRow = logRows.find(
+                    (r) =>
+                        r.id === s.reply!.id ||
+                        `${r.loopSeq}/${r.turnSeq}/${r.sequence}` === s.reply!.coordinate,
+                );
+                if (
+                    replyRow !== undefined &&
+                    ((Array.isArray(replyRow.repliedToActors) &&
+                        replyRow.repliedToActors.some((p) => p.id === actorId)) ||
+                        (Array.isArray(replyRow.repliedToSources) &&
+                            replyRow.repliedToSources.some(
+                                (src) => extractExteriorActorId(src) === actorId,
+                            )) ||
+                        extractExteriorActorId(addressOf(replyRow)) === actorId)
+                ) {
+                    replyOwnedIds.add(s.id);
+                }
+            }
+        }),
+    );
+
     const additionalDirsByWs = new Map<number, string[]>();
     const hasMembersList = (seam.listModuleActions?.() ?? []).some((a) => a.name === "workspace.members.list");
     if (hasMembersList) {
         await Promise.all(
             [...wsById.values()].map(async (ws) => {
+                if (isWorkspaceActorOnlyPrincipal(peerCaps, workspaceScopeTarget(ws.id, ws.name))) {
+                    return;
+                }
                 const listed = await seam
                     .invokeModuleAction("workspace.members.list", {}, { scope: "workspace", workspaceId: ws.id })
                     .catch(() => null);
@@ -241,15 +417,25 @@ export const listSessionsOverview = async (
         const rawProjectLabel = ws?.projectLabel ?? null;
         const cwd = rawProjectRoot ?? "/";
         const additionalDirectories = additionalDirsByWs.get(s.workspaceId);
-        const reply = s.reply;
-        const replyAt = reply !== null ? new Date(reply.at).toISOString() : undefined;
+        const isolatedActorId = isolatedActorBySessionId.get(s.id);
+        const visibleReply =
+            isolatedActorId === undefined || replyOwnedIds.has(s.id) ? s.reply : null;
+        const visibleOpening =
+            isolatedActorId === undefined || openingOwnedIds.has(s.id) ? s.opening : undefined;
+        const visibleGates =
+            isolatedActorId === undefined
+                ? s.gates
+                : overview.interactions.filter(
+                      (i) => i.sessionId === s.id && i.targetActor?.id === isolatedActorId,
+                  ).length;
+        const replyAt = visibleReply !== null ? new Date(visibleReply.at).toISOString() : undefined;
         const replyMeta =
-            reply !== null
+            visibleReply !== null
                 ? {
-                      ...reply,
+                      ...visibleReply,
                       body: {
                           url: `${origin}/acp/${s.workspaceId}/${s.id}/entry?target=${encodeURIComponent(
-                              `log:///${reply.coordinate}`,
+                              `log:///${visibleReply.coordinate}`,
                           )}`,
                           mimeType: "text/plain",
                       },
@@ -274,11 +460,11 @@ export const listSessionsOverview = async (
                     parentOrigin: s.parentOrigin,
                     kind: s.kind,
                     lifecycle: s.lifecycle,
-                    gates: s.gates,
+                    gates: visibleGates,
                     archived,
                     ...(typeof s.title === "string" ? { title: s.title } : {}),
                     ...(typeof s.persona === "string" ? { persona: s.persona } : {}),
-                    ...(s.opening !== undefined ? { opening: s.opening } : {}),
+                    ...(visibleOpening !== undefined ? { opening: visibleOpening } : {}),
                     projectRoot: rawProjectRoot,
                     projectLabel: rawProjectLabel,
                     reply: replyMeta,
@@ -296,7 +482,7 @@ export const listSessionsOverview = async (
             ? []
             : overview.sessions
                   .filter((s) => {
-                      if (!canViewWorkspace(s.workspaceId)) return false;
+                      if (!wsById.has(s.workspaceId) || !canViewWorkspace(s.workspaceId)) return false;
                       if (isHiddenSubagent(s.parentSessionId, s.kind)) return false;
                       if (!query.cwd) return true;
                       const ws = wsById.get(s.workspaceId);
@@ -354,12 +540,14 @@ export const listSessionsOverview = async (
     const recentSessions =
         recentOverview !== null
             ? recentOverview.sessions
-                  .filter((s) => canViewWorkspace(s.workspaceId))
+                  .filter((s) => wsById.has(s.workspaceId) && canViewWorkspace(s.workspaceId))
                   .map((s) => mapSession(s, false))
             : undefined;
 
     const allowedSessionIds = new Set(
-        overview.sessions.filter((s) => canViewWorkspace(s.workspaceId)).map((s) => s.id),
+        overview.sessions
+            .filter((s) => wsById.has(s.workspaceId) && canViewWorkspace(s.workspaceId))
+            .map((s) => s.id),
     );
     return {
         sessions,
@@ -369,10 +557,18 @@ export const listSessionsOverview = async (
                 workspaces: [...wsById.values()],
                 proposals: fullGlobalAuthority
                     ? overview.proposals
-                    : overview.proposals.filter((p) => allowedSessionIds.has(p.sessionId)),
+                    : overview.proposals.filter(
+                          (p) =>
+                              allowedSessionIds.has(p.sessionId) &&
+                              !isolatedActorBySessionId.has(p.sessionId),
+                      ),
                 interactions: fullGlobalAuthority
                     ? overview.interactions
-                    : overview.interactions.filter((i) => allowedSessionIds.has(i.sessionId)),
+                    : overview.interactions.filter((i) => {
+                          if (!allowedSessionIds.has(i.sessionId)) return false;
+                          const isolatedId = isolatedActorBySessionId.get(i.sessionId);
+                          return isolatedId === undefined || i.targetActor?.id === isolatedId;
+                      }),
                 omitted: overview.omitted,
                 ...(recentSessions !== undefined && recentOverview !== null
                     ? {

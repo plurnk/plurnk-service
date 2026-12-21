@@ -10,10 +10,12 @@ import {
     evaluatePrincipalCapabilities,
     excerptOf,
     formatExteriorActorInput,
+    hasWorkspaceParticipantAccess,
     hasWorkspaceSessionAccess,
     isDefaultExteriorActor,
     isRecord,
     isSafeInteger,
+    isSessionCapabilitySubset,
     isWorkspaceFullAuthority,
     lifecycleOfLoopStatus,
     parseExteriorActor,
@@ -24,6 +26,7 @@ import {
 } from "@plurnk/plurnk-contracts";
 import type { ApplicationPort } from "@plurnk/plurnk-contracts/port";
 import { PlurnkParser } from "@plurnk/plurnk-parser";
+import type { ActorDirectory } from "../actors.ts";
 import type { PlurnkActionCallbacks } from "../actions.ts";
 import SessionTranslator from "../SessionTranslator.ts";
 import { resolveModuleOptions } from "../config.ts";
@@ -34,11 +37,14 @@ import {
     assertPeerWorkspaceFullAuthority,
     evaluatePeerCapabilities,
     formatSessionId,
+    parseRequestedSessionScope,
     parseSessionId,
+    resolveCallerIdentity,
     resolveWorkspace,
     throwAcpInsufficientScope,
     throwSessionNotFound,
     toRequestError,
+    workspaceScopeTarget,
     type AcpPeer,
 } from "../sessions.ts";
 import { buildDiscovery } from "./schemas.ts";
@@ -50,6 +56,7 @@ export const resolveActionTarget = async (
     createWorkspace = false,
 ): Promise<{
     readonly workspaceId: number;
+    readonly workspaceName: string;
     readonly sessionName: string;
     readonly sessionId: number;
     readonly hasSession: boolean;
@@ -111,6 +118,7 @@ export const resolveActionTarget = async (
     const sessionName = session?.name ?? explicitSessionName ?? sessionHint ?? "session1";
     return {
         workspaceId: ws.workspaceId,
+        workspaceName: ws.workspaceName,
         sessionName,
         sessionId: session?.id ?? 1,
         hasSession: session !== null,
@@ -132,8 +140,13 @@ export const dispatchBuiltinAction = async (args: {
     readonly verifiedSubject: string | null;
     readonly verifiedHandle: string | undefined;
     readonly verifiedName: string | undefined;
+    readonly verifiedPicture?: string;
+    readonly verifiedLocale?: string;
+    readonly verifiedZoneinfo?: string;
     readonly delegationEnabled: boolean;
     readonly verifiedScopes?: readonly string[];
+    readonly actorDirectory?: ActorDirectory;
+    readonly peers?: Iterable<AcpPeer>;
 }): Promise<{ readonly handled: true; readonly result: unknown } | { readonly handled: false }> => {
     const {
         seam,
@@ -149,8 +162,13 @@ export const dispatchBuiltinAction = async (args: {
         verifiedSubject,
         verifiedHandle,
         verifiedName,
+        verifiedPicture,
+        verifiedLocale,
+        verifiedZoneinfo,
         delegationEnabled,
         verifiedScopes,
+        actorDirectory,
+        peers,
     } = args;
 
     if (kind === "ping") {
@@ -208,7 +226,11 @@ export const dispatchBuiltinAction = async (args: {
                   ? { name: params.name }
                   : { projectRoot: typeof params.projectRoot === "string" ? params.projectRoot : "" },
         );
-        assertPeerWorkspaceCeiling(seam, verifiedScopes, attached.workspaceId);
+        assertPeerWorkspaceCeiling(
+            seam,
+            verifiedScopes,
+            workspaceScopeTarget(attached.workspaceId, attached.workspaceName),
+        );
         return {
             handled: true,
             result: attached,
@@ -340,7 +362,11 @@ export const dispatchBuiltinAction = async (args: {
 
     if (kind === "workspace.sessions") {
         const target = await resolveActionTarget(seam, rawParams, params, false);
-        assertPeerWorkspaceCeiling(seam, verifiedScopes, target.workspaceId);
+        assertPeerWorkspaceCeiling(
+            seam,
+            verifiedScopes,
+            workspaceScopeTarget(target.workspaceId, target.workspaceName),
+        );
         const archived =
             typeof params.archived === "boolean"
                 ? params.archived
@@ -361,7 +387,11 @@ export const dispatchBuiltinAction = async (args: {
             params,
             false,
         );
-        assertPeerWorkspaceFullAuthority(seam, verifiedScopes, target.workspaceId);
+        assertPeerWorkspaceFullAuthority(
+            seam,
+            verifiedScopes,
+            workspaceScopeTarget(target.workspaceId, target.workspaceName),
+        );
         const nextName = typeof params.name === "string" ? params.name : typeof params.to === "string" ? params.to : "";
         const renamed = await seam.renameWorkspace(target.workspaceId, nextName);
         callbacks?.onWorkspaceRenamed?.(renamed.id, renamed.name);
@@ -370,7 +400,11 @@ export const dispatchBuiltinAction = async (args: {
 
     if (kind === "workspace.archive") {
         const target = await resolveActionTarget(seam, rawParams, params, false);
-        assertPeerWorkspaceFullAuthority(seam, verifiedScopes, target.workspaceId);
+        assertPeerWorkspaceFullAuthority(
+            seam,
+            verifiedScopes,
+            workspaceScopeTarget(target.workspaceId, target.workspaceName),
+        );
         const archived = typeof params.archived === "boolean" ? params.archived : true;
         return {
             handled: true,
@@ -386,7 +420,11 @@ export const dispatchBuiltinAction = async (args: {
             throw RequestError.internalError({ detail: "workspace.delete is not supported by this daemon." });
         }
         const target = await resolveActionTarget(seam, rawParams, params, false);
-        assertPeerWorkspaceFullAuthority(seam, verifiedScopes, target.workspaceId);
+        assertPeerWorkspaceFullAuthority(
+            seam,
+            verifiedScopes,
+            workspaceScopeTarget(target.workspaceId, target.workspaceName),
+        );
         return {
             handled: true,
             result: await seam.deleteWorkspace({
@@ -398,7 +436,11 @@ export const dispatchBuiltinAction = async (args: {
 
     if (kind === "workspace.share") {
         const target = await resolveActionTarget(seam, rawParams, params, false);
-        assertPeerWorkspaceFullAuthority(seam, verifiedScopes, target.workspaceId);
+        assertPeerWorkspaceFullAuthority(
+            seam,
+            verifiedScopes,
+            workspaceScopeTarget(target.workspaceId, target.workspaceName),
+        );
         return {
             handled: true,
             result: await seam.shareWorkspace({
@@ -479,11 +521,14 @@ export const dispatchBuiltinAction = async (args: {
             const requiredCap = requiredWorkspaceCapabilityForFileAction(kind);
             if (
                 requiredCap !== null &&
-                !satisfiesCapabilityScope(evaluated.capabilities, `${requiredCap}:${workspaceId}`)
+                !satisfiesCapabilityScope(evaluated.capabilities, `${requiredCap}:${workspaceId}`, granted)
             ) {
                 if (
                     requiredCap === "files:read" &&
-                    !hasWorkspaceSessionAccess(evaluated.capabilities, workspaceId)
+                    !hasWorkspaceSessionAccess(
+                        evaluated.capabilities,
+                        workspaceScopeTarget(matched.id, matched.name),
+                    )
                 ) {
                     throw toRequestError({
                         problem: Problems.create(
@@ -598,7 +643,11 @@ export const dispatchBuiltinAction = async (args: {
 
     if (kind === "workspace.prompts") {
         const target = await resolveActionTarget(seam, rawParams, params, false);
-        assertPeerWorkspaceCeiling(seam, verifiedScopes, target.workspaceId);
+        assertPeerWorkspaceCeiling(
+            seam,
+            verifiedScopes,
+            workspaceScopeTarget(target.workspaceId, target.workspaceName),
+        );
         const prompts = await seam.listPrompts(
             target.workspaceId,
             typeof params.limit === "number" ? params.limit : undefined,
@@ -607,12 +656,115 @@ export const dispatchBuiltinAction = async (args: {
         return { handled: true, result: { prompts } };
     }
 
+    if (
+        kind === "workspace.actors.list" ||
+        kind === "workspace.actors.set" ||
+        kind === "workspace.actors.remove"
+    ) {
+        if (actorDirectory === undefined) {
+            throw RequestError.internalError({ detail: "Workspace actor directory is unavailable." });
+        }
+        const target = await resolveActionTarget(seam, rawParams, params, false);
+        const wsTarget = workspaceScopeTarget(target.workspaceId, target.workspaceName);
+        if (kind === "workspace.actors.list") {
+            const caps = evaluatePeerCapabilities(seam, verifiedScopes);
+            if (!hasWorkspaceParticipantAccess(caps, wsTarget)) {
+                throwAcpInsufficientScope([
+                    `acp:${target.workspaceId}`,
+                    `session:${target.workspaceId}`,
+                    `actor:${target.workspaceId}`,
+                ]);
+            }
+            const callerIdentity = resolveCallerIdentity(seam, {
+                subject: verifiedSubject,
+                handle: verifiedHandle,
+                name: verifiedName,
+                picture: verifiedPicture,
+                locale: verifiedLocale,
+                zoneinfo: verifiedZoneinfo,
+                canDelegateActor: delegationEnabled,
+                scopes: verifiedScopes,
+            });
+            await actorDirectory.assertActorRosterAdmitted({
+                workspaceId: target.workspaceId,
+                actorId: callerIdentity.principalId,
+                isFullWorkspaceAuthority: isWorkspaceFullAuthority(caps, wsTarget),
+                isDelegatedExteriorActor: callerIdentity.isDelegatedExteriorActor,
+            });
+            const includeInactive =
+                params.includeInactive === true && isWorkspaceFullAuthority(caps, wsTarget);
+            return {
+                handled: true,
+                result: await actorDirectory.listActors(target.workspaceId, { includeInactive }),
+            };
+        }
+        assertPeerWorkspaceFullAuthority(seam, verifiedScopes, wsTarget);
+        if (kind === "workspace.actors.set") {
+            const actor = await actorDirectory.setActor(target.workspaceId, params.actor);
+            return { handled: true, result: { actor } };
+        }
+        const removed = await actorDirectory.removeActor(
+            target.workspaceId,
+            typeof params.id === "string" ? params.id : "",
+        );
+        return { handled: true, result: removed };
+    }
+
+    if (kind === "session.capability.attenuate") {
+        if (typeof seam.attenuateSessionCapabilityScope !== "function") {
+            throw RequestError.internalError({ detail: "session.capability.attenuate is not supported by this daemon." });
+        }
+        const target = await resolveActionTarget(seam, rawParams, params, false);
+        if (!target.hasSession) {
+            return throwSessionNotFound(target.sessionName);
+        }
+        const wsTarget = workspaceScopeTarget(target.workspaceId, target.workspaceName);
+        const { ceiling } = assertPeerSessionCeiling(
+            seam,
+            verifiedScopes,
+            wsTarget,
+            target.sessionCapabilityScope,
+            target.sessionName,
+        );
+        const rawScopes = Array.isArray(params.scopes)
+            ? params.scopes.filter((s): s is string => typeof s === "string")
+            : [];
+        const requestedScope = parseRequestedSessionScope(rawScopes, ceiling, target.workspaceId);
+        if (!isSessionCapabilitySubset(requestedScope, target.sessionCapabilityScope)) {
+            throwAcpInsufficientScope(
+                [`acp:${target.workspaceId}`],
+                `Requested scopes cannot widen session '${target.sessionName}' beyond its current capability scope.`,
+            );
+        }
+        const attenuated = await seam.attenuateSessionCapabilityScope({
+            workspaceId: target.workspaceId,
+            sessionId: target.sessionId,
+            capabilityScope: requestedScope,
+        });
+        for (const p of peers ?? (peer !== undefined ? [peer] : [])) {
+            for (const s of p.sessions.values()) {
+                if (s.workspaceId === target.workspaceId && s.sessionId === target.sessionId) {
+                    s.capabilityScope = attenuated.capabilityScope;
+                }
+            }
+        }
+        return {
+            handled: true,
+            result: {
+                workspaceId: target.workspaceId,
+                sessionId: target.sessionId,
+                capabilityScope: attenuated.capabilityScope,
+            },
+        };
+    }
+
     if (kind === "session.loops") {
         const target = await resolveActionTarget(seam, rawParams, params, false);
+        const wsTarget = workspaceScopeTarget(target.workspaceId, target.workspaceName);
         if (target.hasSession) {
-            assertPeerSessionCeiling(seam, verifiedScopes, target.workspaceId, target.sessionCapabilityScope, target.sessionName);
+            assertPeerSessionCeiling(seam, verifiedScopes, wsTarget, target.sessionCapabilityScope, target.sessionName);
         } else {
-            assertPeerWorkspaceCeiling(seam, verifiedScopes, target.workspaceId);
+            assertPeerWorkspaceCeiling(seam, verifiedScopes, wsTarget);
         }
         const rawLoops = await seam.listSessionLoops({ workspaceId: target.workspaceId, sessionId: target.sessionId });
         const excerptChars = callbacks?.excerptChars ?? resolveModuleOptions().excerptChars;
@@ -662,10 +814,11 @@ export const dispatchBuiltinAction = async (args: {
 
     if (kind === "log.read") {
         const target = await resolveActionTarget(seam, rawParams, params, false);
+        const wsTarget = workspaceScopeTarget(target.workspaceId, target.workspaceName);
         if (target.hasSession) {
-            assertPeerSessionCeiling(seam, verifiedScopes, target.workspaceId, target.sessionCapabilityScope, target.sessionName);
+            assertPeerSessionCeiling(seam, verifiedScopes, wsTarget, target.sessionCapabilityScope, target.sessionName);
         } else {
-            assertPeerWorkspaceCeiling(seam, verifiedScopes, target.workspaceId);
+            assertPeerWorkspaceCeiling(seam, verifiedScopes, wsTarget);
         }
         const entries = await seam.readLog({
             workspaceId: target.workspaceId,
@@ -687,10 +840,11 @@ export const dispatchBuiltinAction = async (args: {
 
     if (kind === "entry.read") {
         const target = await resolveActionTarget(seam, rawParams, params, false);
+        const wsTarget = workspaceScopeTarget(target.workspaceId, target.workspaceName);
         if (target.hasSession) {
-            assertPeerSessionCeiling(seam, verifiedScopes, target.workspaceId, target.sessionCapabilityScope, target.sessionName);
+            assertPeerSessionCeiling(seam, verifiedScopes, wsTarget, target.sessionCapabilityScope, target.sessionName);
         } else {
-            assertPeerWorkspaceFullAuthority(seam, verifiedScopes, target.workspaceId);
+            assertPeerWorkspaceFullAuthority(seam, verifiedScopes, wsTarget);
         }
         await seam.activateWorkspace?.({ workspaceId: target.workspaceId });
         return {
@@ -710,7 +864,11 @@ export const dispatchBuiltinAction = async (args: {
             throw RequestError.internalError({ detail: "entry.write is not supported by this daemon." });
         }
         const target = await resolveActionTarget(seam, rawParams, params, false);
-        assertPeerWorkspaceFullAuthority(seam, verifiedScopes, target.workspaceId);
+        assertPeerWorkspaceFullAuthority(
+            seam,
+            verifiedScopes,
+            workspaceScopeTarget(target.workspaceId, target.workspaceName),
+        );
         await seam.activateWorkspace?.({ workspaceId: target.workspaceId });
         return {
             handled: true,
@@ -730,10 +888,11 @@ export const dispatchBuiltinAction = async (args: {
             throw RequestError.internalError({ detail: "entry.find is not supported by this daemon." });
         }
         const target = await resolveActionTarget(seam, rawParams, params, false);
+        const wsTarget = workspaceScopeTarget(target.workspaceId, target.workspaceName);
         if (target.hasSession) {
-            assertPeerSessionCeiling(seam, verifiedScopes, target.workspaceId, target.sessionCapabilityScope, target.sessionName);
+            assertPeerSessionCeiling(seam, verifiedScopes, wsTarget, target.sessionCapabilityScope, target.sessionName);
         } else {
-            assertPeerWorkspaceFullAuthority(seam, verifiedScopes, target.workspaceId);
+            assertPeerWorkspaceFullAuthority(seam, verifiedScopes, wsTarget);
         }
         await seam.activateWorkspace?.({ workspaceId: target.workspaceId });
         return {
@@ -758,7 +917,11 @@ export const dispatchBuiltinAction = async (args: {
             || (typeof rawParams.session === "string" && rawParams.session.trim().length > 0)
             || (typeof params.session === "string" && params.session.trim().length > 0);
         const target = await resolveActionTarget(seam, rawParams, params, false);
-        assertPeerWorkspaceFullAuthority(seam, verifiedScopes, target.workspaceId);
+        assertPeerWorkspaceFullAuthority(
+            seam,
+            verifiedScopes,
+            workspaceScopeTarget(target.workspaceId, target.workspaceName),
+        );
         if (explicitSession && !target.hasSession) {
             throwSessionNotFound(target.sessionName);
         }
@@ -780,7 +943,11 @@ export const dispatchBuiltinAction = async (args: {
             throw RequestError.internalError({ detail: "stream.close is not supported by this daemon." });
         }
         const target = await resolveActionTarget(seam, rawParams, params, false);
-        assertPeerWorkspaceFullAuthority(seam, verifiedScopes, target.workspaceId);
+        assertPeerWorkspaceFullAuthority(
+            seam,
+            verifiedScopes,
+            workspaceScopeTarget(target.workspaceId, target.workspaceName),
+        );
         return {
             handled: true,
             result: await seam.closePassiveStream({
@@ -829,7 +996,13 @@ export const dispatchBuiltinAction = async (args: {
                 workspaceId: found.workspaceId,
                 identity: { id: found.sessionId },
             });
-            assertPeerSessionCeiling(seam, verifiedScopes, found.workspaceId, session?.capabilityScope ?? null, session?.name);
+            assertPeerSessionCeiling(
+                seam,
+                verifiedScopes,
+                workspaceScopeTarget(projected.workspaceId, projected.workspaceName),
+                session?.capabilityScope ?? null,
+                session?.name,
+            );
             return { handled: true, result: projected };
         }
         if (kind === "session.reference.ensure") {
@@ -840,12 +1013,14 @@ export const dispatchBuiltinAction = async (args: {
                 if (defaultWs === undefined) {
                     throwAcpInsufficientScope(["acp"]);
                 }
-                const derived = deriveWorkspaceSessionCapabilityScope(caps, defaultWs.id);
+                const defaultWsTarget = workspaceScopeTarget(defaultWs.id, defaultWs.name);
+                const derived = deriveWorkspaceSessionCapabilityScope(caps, defaultWsTarget);
                 if (!derived.allowed) {
                     return throwAcpInsufficientScope([`acp:${defaultWs.id}`, `session:${defaultWs.id}`]);
                 }
                 const existing = await seam.readSessionReference({ namespace, reference });
                 if (existing !== null) {
+                    const projected = await projectRefBinding(existing);
                     const existingSession = await seam.readSession({
                         workspaceId: existing.workspaceId,
                         identity: { id: existing.sessionId },
@@ -853,13 +1028,13 @@ export const dispatchBuiltinAction = async (args: {
                     assertPeerSessionCeiling(
                         seam,
                         verifiedScopes,
-                        existing.workspaceId,
+                        workspaceScopeTarget(projected.workspaceId, projected.workspaceName),
                         existingSession?.capabilityScope ?? null,
                         existingSession?.name,
                     );
-                    return { handled: true, result: await projectRefBinding(existing) };
+                    return { handled: true, result: projected };
                 }
-                if (!isWorkspaceFullAuthority(caps, defaultWs.id) && defaultWs.name !== "default") {
+                if (!isWorkspaceFullAuthority(caps, defaultWsTarget) && defaultWs.name !== "default") {
                     throwAcpInsufficientScope(["acp"]);
                 }
                 const allocated = await seam.ensureSessionReference({
@@ -878,6 +1053,7 @@ export const dispatchBuiltinAction = async (args: {
             }
             const existing = await seam.readSessionReference({ namespace, reference });
             if (existing !== null) {
+                const projected = await projectRefBinding(existing);
                 const existingSession = await seam.readSession({
                     workspaceId: existing.workspaceId,
                     identity: { id: existing.sessionId },
@@ -885,7 +1061,7 @@ export const dispatchBuiltinAction = async (args: {
                 assertPeerSessionCeiling(
                     seam,
                     verifiedScopes,
-                    existing.workspaceId,
+                    workspaceScopeTarget(projected.workspaceId, projected.workspaceName),
                     existingSession?.capabilityScope ?? null,
                     existingSession?.name,
                 );
@@ -900,7 +1076,13 @@ export const dispatchBuiltinAction = async (args: {
         if (!target.hasSession) {
             return throwSessionNotFound(target.sessionName);
         }
-        assertPeerSessionCeiling(seam, verifiedScopes, target.workspaceId, target.sessionCapabilityScope, target.sessionName);
+        assertPeerSessionCeiling(
+            seam,
+            verifiedScopes,
+            workspaceScopeTarget(target.workspaceId, target.workspaceName),
+            target.sessionCapabilityScope,
+            target.sessionName,
+        );
         const bound = await seam.bindSessionReference({
             workspaceId: target.workspaceId,
             sessionId: target.sessionId,
@@ -917,15 +1099,37 @@ export const dispatchBuiltinAction = async (args: {
             || (typeof params.cwd === "string" && params.cwd.length > 0 && params.cwd !== "/");
         const allowCreateWs = hasCwd && (peerCaps.acp || peerCaps.fullAuthority);
         const target = await resolveActionTarget(seam, rawParams, params, allowCreateWs);
+        const wsTarget = workspaceScopeTarget(target.workspaceId, target.workspaceName);
         const { ceiling } = target.hasSession
             ? assertPeerSessionCeiling(
                   seam,
                   verifiedScopes,
-                  target.workspaceId,
+                  wsTarget,
                   target.sessionCapabilityScope,
                   target.sessionName,
               )
-            : assertPeerWorkspaceCeiling(seam, verifiedScopes, target.workspaceId);
+            : assertPeerWorkspaceCeiling(seam, verifiedScopes, wsTarget);
+        const callerIdentity = resolveCallerIdentity(seam, {
+            subject: verifiedSubject,
+            handle: verifiedHandle,
+            name: verifiedName,
+            picture: verifiedPicture,
+            locale: verifiedLocale,
+            zoneinfo: verifiedZoneinfo,
+            canDelegateActor: delegationEnabled,
+            scopes: verifiedScopes,
+        });
+        if (actorDirectory !== undefined) {
+            await actorDirectory.assertActorRosterAdmitted({
+                workspaceId: target.workspaceId,
+                actorId: callerIdentity.principalId,
+                isFullWorkspaceAuthority: isWorkspaceFullAuthority(peerCaps, wsTarget),
+                isDelegatedExteriorActor: callerIdentity.isDelegatedExteriorActor,
+            });
+            if (callerIdentity.claims !== undefined) {
+                await actorDirectory.autoUpsertActorClaims(target.workspaceId, callerIdentity.claims);
+            }
+        }
         await seam.activateWorkspace?.({ workspaceId: target.workspaceId });
         const text = typeof params.text === "string" ? params.text : "";
         const executors = seam.executorTags?.(target.workspaceId) ?? ["sh", "js"];
@@ -1000,6 +1204,43 @@ export const dispatchBuiltinAction = async (args: {
                             ],
                         },
                     };
+                }
+                if (actorDirectory !== undefined) {
+                    try {
+                        await actorDirectory.assertActorRosterAdmitted({
+                            workspaceId: target.workspaceId,
+                            actorId: parsedActor.id,
+                            isFullWorkspaceAuthority: isWorkspaceFullAuthority(peerCaps, wsTarget),
+                            isDelegatedExteriorActor: !subjectMatches && !isDefaultExteriorActor(parsedActor.id),
+                        });
+                        if (!isDefaultExteriorActor(parsedActor.id)) {
+                            await actorDirectory.autoUpsertActorClaims(target.workspaceId, {
+                                id: parsedActor.id,
+                                handle: subjectMatches ? (verifiedHandle ?? parsedActor.handle) : parsedActor.handle,
+                                ...(subjectMatches && verifiedName !== undefined
+                                    ? { name: verifiedName }
+                                    : parsedActor.name !== undefined
+                                      ? { name: parsedActor.name }
+                                      : {}),
+                            });
+                        }
+                    } catch (err) {
+                        const problem = Problems.fromError(err);
+                        if (problem !== null) {
+                            return {
+                                handled: true,
+                                result: {
+                                    results: [
+                                        Validator.assertOperationResult({
+                                            status: problem.status ?? 403,
+                                            problem,
+                                        }),
+                                    ],
+                                },
+                            };
+                        }
+                        throw err;
+                    }
                 }
                 if (
                     typeof stmt.actor === "string" &&

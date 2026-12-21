@@ -364,7 +364,6 @@ export const isResponseMessage = (
     if (statusRx < 200 || statusRx >= 300) return false;
     if (text.trim().length === 0) return false;
     const deliveredReply = attrs.kind === "reply";
-    if (entry.origin !== "model" && !deliveredReply) return false;
     const repliedToList = isRecord(parsedRx)
         ? Array.isArray(parsedRx.repliedTo)
             ? parsedRx.repliedTo
@@ -372,6 +371,15 @@ export const isResponseMessage = (
               ? parsedRx.receipt.repliedTo
               : null
         : null;
+    const proactiveRuntimeAcpSend =
+        entry.origin === "_plurnk" &&
+        entry.op === "send" &&
+        attrs.kind !== "message" &&
+        typeof entry.answering !== "string" &&
+        entry.scheme === "acp" &&
+        repliedToList !== null &&
+        repliedToList.some((addr) => typeof addr === "string" && addr.startsWith("acp://"));
+    if (entry.origin !== "model" && !deliveredReply && !proactiveRuntimeAcpSend) return false;
     if (deliveredReply) {
         const sessionName = sessionId.slice(sessionId.indexOf("#") + 1);
         return repliedToList !== null

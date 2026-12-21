@@ -6,6 +6,7 @@ import type { McpOverAcpCaller, PromptResponse, SessionUpdate } from "@agentclie
 import { extensionForMimetype, isRecord, type TraceContextCarrier } from "@plurnk/plurnk-contracts";
 import type { ApplicationPort } from "@plurnk/plurnk-contracts/port";
 import type { PlurnkActionCallbacks } from "../actions.ts";
+import type { ActorDirectory } from "../actors.ts";
 import type { ResolvedModuleOptions } from "../config.ts";
 import type { OptionSyncTracker } from "../events.ts";
 import type { GateTracker } from "../gates.ts";
@@ -45,6 +46,7 @@ export const evictSessionPromptIdempotency = (
 export interface ConnectionAgentContext {
     readonly seam: ApplicationPort;
     readonly opts: ResolvedModuleOptions;
+    readonly actorDirectory?: ActorDirectory;
     readonly peers: Set<AcpPeer>;
     readonly gates: GateTracker;
     readonly optionSync: OptionSyncTracker;
@@ -53,6 +55,9 @@ export interface ConnectionAgentContext {
     readonly requestSubject?: (fallback?: string | null) => string | null;
     readonly requestHandle?: (fallback?: string) => string | undefined;
     readonly requestName?: (fallback?: string) => string | undefined;
+    readonly requestPicture?: (fallback?: string) => string | undefined;
+    readonly requestLocale?: (fallback?: string) => string | undefined;
+    readonly requestZoneinfo?: (fallback?: string) => string | undefined;
     readonly requestScopes?: (fallback?: readonly string[]) => readonly string[] | undefined;
     readonly requestCanDelegateActor?: (fallback?: boolean) => boolean | undefined;
     readonly requestIdentityAssertion?: (fallback?: string) => string | undefined;

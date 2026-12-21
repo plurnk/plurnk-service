@@ -18,9 +18,17 @@ import {
     type SessionUpdate,
     type UnarchiveSessionResponse,
 } from "@agentclientprotocol/sdk/experimental/v2/unstable";
-import { isDefaultExteriorActor, isRecord, lifecycleOfLoopStatus, parseExteriorActor, selectSessionLoop } from "@plurnk/plurnk-contracts";
+import {
+    extractExteriorActorId,
+    isDefaultExteriorActor,
+    isRecord,
+    isWorkspaceActorOnlyPrincipal,
+    lifecycleOfLoopStatus,
+    parseExteriorActor,
+    selectSessionLoop,
+} from "@plurnk/plurnk-contracts";
 import { broadcastConfigOptionsUpdate } from "../events.ts";
-import { projectInboxItems, readAllLogEntries } from "../log-entry-projection.ts";
+import { projectInboxItems, readActorLogEntries, readAllLogEntries } from "../log-entry-projection.ts";
 import { parseReplayCursorId, type ReplayCursor } from "../replay.ts";
 import SessionTranslator from "../SessionTranslator.ts";
 import { buildAvailableCommands } from "../session-commands.ts";
@@ -41,6 +49,7 @@ import {
     assertSinglePortSecurity,
     buildBackgroundWork,
     buildSessionDescendants,
+    evaluatePeerCapabilities,
     extractPlurnkMeta,
     formatSessionId,
     isDescendantSession,
@@ -48,9 +57,11 @@ import {
     parseRequestedSessionScope,
     resolveSessionBinding,
     selectBoundSessionForTarget,
+    throwAcpInsufficientScope,
     toAcpUsage,
     toRequestError,
     tryListProviders,
+    workspaceScopeTarget,
     type BoundSession,
 } from "../sessions.ts";
 import {
@@ -67,15 +78,41 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
     const {
         seam,
         opts,
+        actorDirectory,
         peers,
         gates,
         optionSync,
         promptIdempotency,
         httpOrigin,
         requestSubject,
+        requestHandle,
+        requestName,
+        requestPicture,
+        requestLocale,
+        requestZoneinfo,
+        requestCanDelegateActor,
         notifyPeerSession,
         broadcastSessionUpdate,
     } = rt.host;
+
+    const currentRequestIdentity = () => ({
+        subject: requestSubject ? requestSubject(peer.subject) : (peer.subject ?? null),
+        handle: requestHandle ? requestHandle(peer.handle) : peer.handle,
+        name: requestName ? requestName(peer.name) : peer.name,
+        picture: requestPicture ? requestPicture(peer.picture) : peer.picture,
+        locale: requestLocale ? requestLocale(peer.locale) : peer.locale,
+        zoneinfo: requestZoneinfo ? requestZoneinfo(peer.zoneinfo) : peer.zoneinfo,
+        canDelegateActor:
+            (requestCanDelegateActor
+                ? requestCanDelegateActor(peer.canDelegateActor)
+                : peer.canDelegateActor) === true,
+    });
+
+    const bindingOptions = () => ({
+        ...(actorDirectory !== undefined ? { actorDirectory } : {}),
+        peers,
+        requestIdentity: currentRequestIdentity(),
+    });
 
     const findActiveSubtreeSessionIds = async (
         workspaceId: number,
@@ -119,6 +156,7 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
                 ctx.params._meta,
                 opts.historyPageChars,
                 activeScopes,
+                bindingOptions(),
             );
             peer.closedSessions?.delete(bound.acpSessionId);
             peer.closedSessions?.delete(formatSessionId(bound.workspaceId, bound.sessionName));
@@ -132,7 +170,11 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
                     (opt) => isRecord(opt) && typeof opt.configId === "string" && isWorkspaceScopedConfigId(opt.configId),
                 );
             if (hasAdditionalDirs || hasMcpServers || hasWorkspaceScopedOptions) {
-                assertPeerWorkspaceFullAuthority(seam, activeScopes, bound.workspaceId);
+                assertPeerWorkspaceFullAuthority(
+                    seam,
+                    activeScopes,
+                    workspaceScopeTarget(bound.workspaceId, bound.workspaceName),
+                );
             }
             peer.suppressInitialOptionUpdates = (peer.suppressInitialOptionUpdates ?? 0) + 1;
             try {
@@ -251,6 +293,7 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
                     );
                 }
             }
+            const activeScopes = rt.activeScopes();
             const bound = await resolveSessionBinding(
                 seam,
                 httpOrigin(),
@@ -260,8 +303,31 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
                 false,
                 ctx.params._meta,
                 opts.historyPageChars,
-                rt.activeScopes(),
+                activeScopes,
+                bindingOptions(),
             );
+            const wsTarget = workspaceScopeTarget(bound.workspaceId, bound.workspaceName);
+            const peerCaps = evaluatePeerCapabilities(seam, activeScopes);
+            const actorOnly = isWorkspaceActorOnlyPrincipal(peerCaps, wsTarget);
+            const hasAdditionalDirs =
+                Array.isArray(ctx.params.additionalDirectories) && ctx.params.additionalDirectories.length > 0;
+            const hasMcpServers =
+                Array.isArray(ctx.params.mcpServers) && ctx.params.mcpServers.length > 0;
+            const hasSystemPrompt =
+                ctx.params.systemPrompt !== undefined && ctx.params.systemPrompt !== null;
+            const hasConfigOptions =
+                Array.isArray(ctx.params.configOptions) && ctx.params.configOptions.length > 0;
+            const hasWorkspaceScopedOptions =
+                Array.isArray(ctx.params.configOptions) &&
+                ctx.params.configOptions.some(
+                    (opt) => isRecord(opt) && typeof opt.configId === "string" && isWorkspaceScopedConfigId(opt.configId),
+                );
+            if (actorOnly && (hasAdditionalDirs || hasMcpServers || hasSystemPrompt || hasConfigOptions)) {
+                throwAcpInsufficientScope([`acp:${bound.workspaceId}`, `session:${bound.workspaceId}`]);
+            }
+            if (!actorOnly && (hasAdditionalDirs || hasMcpServers || hasWorkspaceScopedOptions)) {
+                assertPeerWorkspaceFullAuthority(seam, activeScopes, wsTarget);
+            }
             peer.closedSessions?.delete(ctx.params.sessionId);
             peer.closedSessions?.delete(bound.acpSessionId);
             peer.closedSessions?.delete(formatSessionId(bound.workspaceId, bound.sessionName));
@@ -272,66 +338,92 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
             const prevConfigGen = optionSync.configGeneration(bound.workspaceId);
             const prevCommandsGen = optionSync.commandsGeneration(bound.workspaceId);
             let optionsApplied = false;
-            peer.suppressInitialOptionUpdates = (peer.suppressInitialOptionUpdates ?? 0) + 1;
-            try {
-                await applyAdditionalDirectories(
-                    seam,
-                    bound.workspaceId,
-                    bound.projectRoot,
-                    ctx.params.additionalDirectories,
-                );
-                await applyAcpMcpServers(
-                    seam,
-                    mcpBridge,
-                    ctx.client,
-                    bound.workspaceId,
-                    ctx.params.mcpServers,
-                );
-                await applySystemPrompt(
-                    seam,
-                    bound.workspaceId,
-                    bound.sessionId,
-                    bound.sessionName,
-                    ctx.params.systemPrompt,
-                );
-                optionsApplied = await applyInitialConfigOptions(seam, bound, ctx.params.configOptions);
-            } finally {
-                peer.suppressInitialOptionUpdates = Math.max(0, (peer.suppressInitialOptionUpdates ?? 1) - 1);
+            if (!actorOnly) {
+                peer.suppressInitialOptionUpdates = (peer.suppressInitialOptionUpdates ?? 0) + 1;
+                try {
+                    await applyAdditionalDirectories(
+                        seam,
+                        bound.workspaceId,
+                        bound.projectRoot,
+                        ctx.params.additionalDirectories,
+                    );
+                    await applyAcpMcpServers(
+                        seam,
+                        mcpBridge,
+                        ctx.client,
+                        bound.workspaceId,
+                        ctx.params.mcpServers,
+                    );
+                    await applySystemPrompt(
+                        seam,
+                        bound.workspaceId,
+                        bound.sessionId,
+                        bound.sessionName,
+                        ctx.params.systemPrompt,
+                    );
+                    optionsApplied = await applyInitialConfigOptions(seam, bound, ctx.params.configOptions);
+                } finally {
+                    peer.suppressInitialOptionUpdates = Math.max(0, (peer.suppressInitialOptionUpdates ?? 1) - 1);
+                }
             }
 
             const resumeMeta = extractPlurnkMeta(ctx.params._meta);
+            const isolatedActorId = bound.isolatedActorId;
             const useWindow =
                 !shouldReplay ||
                 resumeMeta.window === true ||
                 resumeMeta.historyLoops !== undefined ||
                 resumeMeta.historyPageChars !== undefined;
             const effectiveHistoryLoops = resumeMeta.historyLoops ?? opts.historyLoops;
-            const providerCatalog = tryListProviders(seam);
-            const [entries, inbox, openMessages, loops, proposals, interactions, workspaceSessions, configOptions, availableCommands, modelInfo, spend, streams, budget] = await Promise.all([
-                readAllLogEntries(seam, {
-                    workspaceId: bound.workspaceId,
-                    sessionId: bound.sessionId,
-                    ...(resumeCursor !== undefined
-                        ? { afterLoopSeq: resumeCursor.loopSeq - 1 }
-                        : useWindow
-                          ? { lastLoops: effectiveHistoryLoops + 1 }
-                          : {}),
-                }),
+            const providerCatalog = isolatedActorId !== undefined ? { aliases: null, problem: null } : tryListProviders(seam);
+            const [entries, inbox, openMessages, loops, proposals, interactions, workspaceSessions, configOptions, rawAvailableCommands, modelInfo, spend, streams, budget] = await Promise.all([
+                isolatedActorId !== undefined && resumeCursor === undefined
+                    ? readActorLogEntries(seam, {
+                          workspaceId: bound.workspaceId,
+                          sessionId: bound.sessionId,
+                          actor: isolatedActorId,
+                          targetLoops: useWindow ? effectiveHistoryLoops + 1 : opts.historyLoops + 1,
+                      })
+                    : readAllLogEntries(seam, {
+                          workspaceId: bound.workspaceId,
+                          sessionId: bound.sessionId,
+                          ...(resumeCursor !== undefined
+                              ? { afterLoopSeq: resumeCursor.loopSeq - 1 }
+                              : useWindow
+                                ? { lastLoops: effectiveHistoryLoops + 1 }
+                                : {}),
+                      }),
                 seam.readInbox({ workspaceId: bound.workspaceId, sessionId: bound.sessionId }),
                 seam.readOpenMessages({ workspaceId: bound.workspaceId, sessionId: bound.sessionId }),
                 seam.listSessionLoops({ workspaceId: bound.workspaceId, sessionId: bound.sessionId }),
-                seam.pendingProposals(bound.workspaceId),
+                isolatedActorId !== undefined ? Promise.resolve([]) : seam.pendingProposals(bound.workspaceId),
                 seam.pendingClientInteractions(bound.workspaceId),
                 seam.listSessions(bound.workspaceId),
-                buildConfigOptions(seam, bound.workspaceId, bound.sessionId),
+                isolatedActorId !== undefined
+                    ? Promise.resolve([])
+                    : buildConfigOptions(seam, bound.workspaceId, bound.sessionId),
                 buildAvailableCommands(seam, bound.workspaceId, {
                     includeSkills: peer.supportsSkillCommands === true,
                 }),
-                seam.readSessionModel({ workspaceId: bound.workspaceId, sessionId: bound.sessionId }),
-                seam.sessionAccounting({ workspaceId: bound.workspaceId, sessionId: bound.sessionId }),
-                seam.readStreams({ workspaceId: bound.workspaceId, sessionId: bound.sessionId }),
-                seam.sessionGauge({ workspaceId: bound.workspaceId, sessionId: bound.sessionId }),
+                isolatedActorId !== undefined
+                    ? Promise.resolve({ model: null, childModel: null })
+                    : seam.readSessionModel({ workspaceId: bound.workspaceId, sessionId: bound.sessionId }),
+                isolatedActorId !== undefined
+                    ? Promise.resolve(null)
+                    : seam.sessionAccounting({ workspaceId: bound.workspaceId, sessionId: bound.sessionId }),
+                isolatedActorId !== undefined
+                    ? Promise.resolve([])
+                    : seam.readStreams({ workspaceId: bound.workspaceId, sessionId: bound.sessionId }),
+                isolatedActorId !== undefined
+                    ? Promise.resolve(null)
+                    : seam.sessionGauge({ workspaceId: bound.workspaceId, sessionId: bound.sessionId }),
             ]);
+            const availableCommands =
+                actorOnly || isolatedActorId !== undefined
+                    ? rawAvailableCommands
+                          .filter((c) => c.type === "skill")
+                          .map((c) => ({ type: "skill" as const, name: c.name, description: c.description }))
+                    : rawAvailableCommands;
 
             if (optionsApplied) {
                 if (optionSync.configGeneration(bound.workspaceId) > prevConfigGen) {
@@ -389,8 +481,16 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
                       }
                     : {}),
                 ...(resumeCursor !== undefined ? { fromCursor: resumeCursor } : {}),
-                ...(resumeMeta.projection !== undefined ? { projection: resumeMeta.projection } : {}),
-                openStreamTargets: new Set(streams.map((s) => s.target)),
+                ...(isolatedActorId !== undefined
+                    ? {
+                          projection: "messages" as const,
+                          actor: isolatedActorId,
+                          strictActorId: true,
+                      }
+                    : resumeMeta.projection !== undefined
+                      ? { projection: resumeMeta.projection }
+                      : {}),
+                openStreamTargets: isolatedActorId !== undefined ? new Set() : new Set(streams.map((s) => s.target)),
             });
 
             const heldUpdates = bound.heldUpdates;
@@ -417,6 +517,10 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
                         const entityKey = `${wholeKind}:${update.messageId}`;
                         if (!openedWholeEntities.has(entityKey)) {
                             openedWholeEntities.add(entityKey);
+                            if (isolatedActorId !== undefined && wholeKind !== "agent_thought") {
+                                bound.deliveredMessageIds ??= new Set();
+                                bound.deliveredMessageIds.add(update.messageId);
+                            }
                             const wholeUpdate: SessionUpdate =
                                 wholeKind === "user_message"
                                     ? { sessionUpdate: "user_message", messageId: update.messageId, content: [] }
@@ -460,7 +564,9 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
                 title: resumedTitle,
             });
 
-            const isOperatorPeer = peer.subject === null || peer.subject === undefined || isDefaultExteriorActor(peer.subject);
+            const isOperatorPeer =
+                isolatedActorId === undefined &&
+                (peer.subject === null || peer.subject === undefined || isDefaultExteriorActor(peer.subject));
             if (isOperatorPeer) {
                 for (const notice of seam.configurationNotices(bound.workspaceId)) {
                     for (const { update } of bound.translator.notice(notice)) {
@@ -468,7 +574,7 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
                     }
                 }
             }
-            if (providerCatalog.problem !== null) {
+            if (isolatedActorId === undefined && providerCatalog.problem !== null) {
                 notifyPeerSession(peer, bound.acpSessionId, {
                     sessionUpdate: "notice",
                     severity: "error",
@@ -482,35 +588,44 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
             const proposalMap = new Map(proposals.map((p) => [p.logEntryId, p]));
             const interactionMap = new Map(interactions.map((i) => [i.interactionId, i]));
             for (const activeGate of activeGates) {
-                if (activeGate.kind === "proposal" && activeGate.proposal !== undefined) {
+                if (isolatedActorId === undefined && activeGate.kind === "proposal" && activeGate.proposal !== undefined) {
                     proposalMap.set(activeGate.proposal.logEntryId, activeGate.proposal);
                 } else if (activeGate.kind === "interaction" && activeGate.interaction !== undefined) {
                     interactionMap.set(activeGate.interaction.interactionId, activeGate.interaction);
                 }
             }
-            const mergedProposals = [...proposalMap.values()];
+            const mergedProposals = isolatedActorId !== undefined ? [] : [...proposalMap.values()];
             const mergedInteractions = [...interactionMap.values()];
 
-            const sessionProposals = mergedProposals.filter(
-                (p) =>
-                    p.disposition.decision === "review" &&
-                    selectBoundSessionForTarget(peer, bound.workspaceId, p.sessionId, workspaceSessions) === bound,
-            );
-            const sessionInteractions = mergedInteractions.filter(
-                (i) => selectBoundSessionForTarget(peer, bound.workspaceId, i.sessionId, workspaceSessions) === bound,
-            );
+            const sessionProposals =
+                isolatedActorId !== undefined
+                    ? []
+                    : mergedProposals.filter(
+                          (p) =>
+                              p.disposition.decision === "review" &&
+                              selectBoundSessionForTarget(peer, bound.workspaceId, p.sessionId, workspaceSessions) === bound,
+                      );
+            const sessionInteractions = mergedInteractions.filter((i) => {
+                if (isolatedActorId !== undefined) {
+                    return i.sessionId === bound.sessionId && i.targetActor?.id === isolatedActorId;
+                }
+                return selectBoundSessionForTarget(peer, bound.workspaceId, i.sessionId, workspaceSessions) === bound;
+            });
 
             const activeLoop = selectSessionLoop(loops);
             const lifecycle = activeLoop !== null ? lifecycleOfLoopStatus(activeLoop.status) : "idle";
             const hasPendingAction = sessionProposals.length > 0 || sessionInteractions.length > 0;
-            const resumeBackground = buildBackgroundWork(
-                bound.workspaceId,
-                bound.sessionId,
-                streams,
-                workspaceSessions,
-                mergedProposals,
-                mergedInteractions,
-            );
+            const resumeBackground =
+                isolatedActorId !== undefined
+                    ? []
+                    : buildBackgroundWork(
+                          bound.workspaceId,
+                          bound.sessionId,
+                          streams,
+                          workspaceSessions,
+                          mergedProposals,
+                          mergedInteractions,
+                      );
             bound.background = resumeBackground;
 
             const replayedTerminals = new Set<string>();
@@ -561,7 +676,10 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
                 }
             }
 
-            const resumeUsage = toAcpUsage(spend.usage ?? spend.knownUsage);
+            const resumeUsage =
+                isolatedActorId !== undefined || spend === null
+                    ? null
+                    : toAcpUsage(spend.usage ?? spend.knownUsage);
 
             const currentState: SessionUpdate = hasPendingAction
                 ? { sessionUpdate: "state_update", state: "requires_action", background: resumeBackground }
@@ -665,6 +783,52 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
 
             const refLoop = activeLoop ?? loops.at(-1) ?? null;
             const resumeOrigin = httpOrigin();
+            const projectedInbox = projectInboxItems(
+                inbox,
+                bound.acpSessionId,
+                resumeOrigin,
+                bound.workspaceId,
+                bound.sessionId,
+            );
+            const projectedOpenMessages = projectInboxItems(
+                openMessages,
+                bound.acpSessionId,
+                resumeOrigin,
+                bound.workspaceId,
+                bound.sessionId,
+            );
+            const matchesIsolatedItem = (item: (typeof projectedInbox)[number]): boolean =>
+                isolatedActorId === undefined ||
+                item.actorProfile?.id === isolatedActorId ||
+                extractExteriorActorId(item.path) === isolatedActorId;
+
+            if (isolatedActorId !== undefined) {
+                return {
+                    configOptions,
+                    availableCommands,
+                    _meta: {
+                        plurnk: {
+                            sessionId: bound.sessionId,
+                            workspace: {
+                                id: bound.workspaceId,
+                                name: bound.workspaceName,
+                            },
+                            session: {
+                                id: bound.sessionId,
+                                name: bound.sessionName,
+                                visibility: bound.visibility,
+                            },
+                            status: {
+                                lifecycle,
+                                descendants: [],
+                                inbox: projectedInbox.filter(matchesIsolatedItem),
+                                openMessages: projectedOpenMessages.filter(matchesIsolatedItem),
+                            },
+                            history: replayed.history,
+                        },
+                    },
+                };
+            }
 
             return {
                 configOptions,
@@ -684,6 +848,7 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
                             id: bound.sessionId,
                             name: bound.sessionName,
                             capabilityScope: bound.capabilityScope,
+                            visibility: bound.visibility,
                         },
                         status: {
                             lifecycle,
@@ -696,8 +861,8 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
                             claimedAt: toEpochMs(refLoop?.claimedAt),
                             terminatedAt: toEpochMs(refLoop?.terminatedAt),
                             descendants: buildSessionDescendants(workspaceSessions, proposals, interactions, bound.sessionId),
-                            inbox: projectInboxItems(inbox, bound.acpSessionId, resumeOrigin, bound.workspaceId, bound.sessionId),
-                            openMessages: projectInboxItems(openMessages, bound.acpSessionId, resumeOrigin, bound.workspaceId, bound.sessionId),
+                            inbox: projectedInbox,
+                            openMessages: projectedOpenMessages,
                             spend,
                         },
                         budget,
@@ -728,7 +893,11 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
                 ctx.params.archived,
                 ctx.params.cursor,
             );
-            return await listSessionsOverview(seam, opts, origin, query, rt.activeScopes());
+            return await listSessionsOverview(seam, opts, origin, query, rt.activeScopes(), {
+                ...(actorDirectory !== undefined ? { actorDirectory } : {}),
+                rawMeta: ctx.params._meta,
+                identity: currentRequestIdentity(),
+            });
         } catch (err) {
             throw toRequestError(err);
         }
@@ -854,7 +1023,7 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
                 assertPeerSessionCeiling(
                     seam,
                     activeScopes,
-                    cachedParent.workspaceId,
+                    workspaceScopeTarget(cachedParent.workspaceId, cachedParent.workspaceName),
                     cachedParent.capabilityScope,
                     cachedParent.sessionName,
                 );
@@ -870,6 +1039,7 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
                     undefined,
                     opts.historyPageChars,
                     activeScopes,
+                    bindingOptions(),
                 ));
             const parentRow = await seam.readSession({
                 workspaceId: parent.workspaceId,
@@ -880,10 +1050,11 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
                     detail: `Child subagent session '${ctx.params.sessionId}' cannot be forked.`,
                 });
             }
+            const parentWsTarget = workspaceScopeTarget(parent.workspaceId, parent.workspaceName);
             const { ceiling } = assertPeerSessionCeiling(
                 seam,
                 activeScopes,
-                parent.workspaceId,
+                parentWsTarget,
                 parent.capabilityScope,
                 parent.sessionName,
             );
@@ -900,7 +1071,7 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
                     (opt) => isRecord(opt) && typeof opt.configId === "string" && isWorkspaceScopedConfigId(opt.configId),
                 );
             if (hasMcpServers || hasWorkspaceScopedOptions) {
-                assertPeerWorkspaceFullAuthority(seam, activeScopes, parent.workspaceId);
+                assertPeerWorkspaceFullAuthority(seam, activeScopes, parentWsTarget);
             }
             let fromSessionId: number | undefined;
             if (plurnkMeta.fromSession !== undefined) {
@@ -940,6 +1111,7 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
                 undefined,
                 opts.historyPageChars,
                 activeScopes,
+                bindingOptions(),
             );
             peer.closedSessions?.delete(newSessionId);
             peer.suppressInitialOptionUpdates = (peer.suppressInitialOptionUpdates ?? 0) + 1;
@@ -998,7 +1170,7 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
                 assertPeerSessionCeiling(
                     seam,
                     activeScopes,
-                    cachedBound.workspaceId,
+                    workspaceScopeTarget(cachedBound.workspaceId, cachedBound.workspaceName),
                     cachedBound.capabilityScope,
                     cachedBound.sessionName,
                 );
@@ -1015,6 +1187,7 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
                     undefined,
                     opts.historyPageChars,
                     activeScopes,
+                    bindingOptions(),
                 ));
             const verifiedSubject = requestSubject?.() ?? peer.subject ?? null;
             const callerActor =
@@ -1055,9 +1228,15 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
     app.onRequest(methods.agent.session.close, async (ctx): Promise<CloseSessionResponse> => {
         peer.client = ctx.client;
         try {
+            const activeScopes = rt.activeScopes();
             const bound = peer.sessions.get(ctx.params.sessionId);
             if (bound !== undefined) {
-                assertPeerSessionCeiling(seam, rt.activeScopes(), bound.workspaceId, bound.capabilityScope, bound.sessionName);
+                const wsTarget = workspaceScopeTarget(bound.workspaceId, bound.workspaceName);
+                const peerCaps = evaluatePeerCapabilities(seam, activeScopes);
+                const actorOnly = isWorkspaceActorOnlyPrincipal(peerCaps, wsTarget);
+                if (!actorOnly) {
+                    assertPeerSessionCeiling(seam, activeScopes, wsTarget, bound.capabilityScope, bound.sessionName);
+                }
                 const row = await seam
                     .readSession({ workspaceId: bound.workspaceId, identity: { id: bound.sessionId } })
                     .catch(() => null);
@@ -1074,7 +1253,7 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
                         ),
                 );
                 const subtreeIds = new Set<number>([bound.sessionId]);
-                if (!otherPeersWatching) {
+                if (!actorOnly && bound.isolatedActorId === undefined && !otherPeersWatching) {
                     const activeSubtreeIds = await findActiveSubtreeSessionIds(bound.workspaceId, subtreeIds);
                     if (bound.foregroundState !== "idle" || activeSubtreeIds.size > 0) {
                         const allSessions = await seam.listSessions(bound.workspaceId).catch(() => []);
@@ -1104,7 +1283,8 @@ export const registerSessionLifecycleHandlers = (app: AgentApp, rt: AgentPeerRun
                     ctx.params.sessionId,
                     undefined,
                     ctx.params._meta,
-                    rt.activeScopes(),
+                    activeScopes,
+                    { allowActorParticipant: true },
                 ).catch(() => null);
                 if (lookedUp !== null && lookedUp.session.parentSessionId !== null && lookedUp.session.kind === "work") {
                     throw RequestError.invalidParams({

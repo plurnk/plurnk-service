@@ -461,7 +461,11 @@ export const resolveSessionOptions = async (
         );
         existingWorkspaceId = resolved.workspaceId;
         if (options?.scopes !== undefined) {
-            assertPeerWorkspaceCeiling(seam, options.scopes, existingWorkspaceId);
+            assertPeerWorkspaceCeiling(
+                seam,
+                options.scopes,
+                { id: resolved.workspaceId, name: resolved.workspaceName },
+            );
         }
     } catch (err) {
         const problem = extractProblemFromError(err);

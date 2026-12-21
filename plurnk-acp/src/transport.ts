@@ -1,17 +1,24 @@
-// {§acp-http-authorization} {§acp-body-reference} {§acp-history-window} HTTP/WebSocket transport admission, CORS, and resource routes.
+// {§acp-http-authorization} {§acp-body-reference} {§acp-history-window} {§acp-actor-isolation} HTTP/WebSocket transport admission, CORS, and resource routes.
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { basename } from "node:path";
 import { pipeline } from "node:stream/promises";
 import {
     Problems,
+    addressOf,
     admitBearerRequest,
     admitBrowserOrigin,
     buildCorsHeaders,
+    createInsufficientScopeRefusal,
+    effectiveWorkspaceFileAccess,
+    extractExteriorActorId,
+    isRecord,
     type BearerAdmission,
     type BrowserOriginAdmission,
     type CredentialAuthority,
+    type PrincipalCapabilities,
     type ProblemDetails,
+    type WorkspaceScopeTarget,
 } from "@plurnk/plurnk-contracts";
 import {
     writeHttpProblem,
@@ -20,7 +27,13 @@ import {
 } from "@plurnk/plurnk-contracts/port";
 import { MimetypeClassifier } from "@plurnk/plurnk-schemes";
 import type { ResolvedModuleOptions } from "./config.ts";
-import { readActorLogEntries, readAllLogEntries } from "./log-entry-projection.ts";
+import {
+    attrRecord,
+    normalizeActorTarget,
+    parseJsonOrValue,
+    readActorLogEntries,
+    readAllLogEntries,
+} from "./log-entry-projection.ts";
 import { parseReplayCursorId, type ReplayProjectionMode } from "./replay.ts";
 import SessionTranslator from "./SessionTranslator.ts";
 
@@ -75,6 +88,184 @@ export const admitRequest = (
         allowQueryToken,
     });
 
+const assertIsolatedEntryAccess = async (args: {
+    readonly seam: ApplicationPort;
+    readonly res: ServerResponse;
+    readonly resourceOrigin: string;
+    readonly workspaceId: number;
+    readonly wsTarget: WorkspaceScopeTarget;
+    readonly sessionId: number;
+    readonly target: string;
+    readonly channelParam: string | null;
+    readonly isolatedActorId: string;
+    readonly capabilities: PrincipalCapabilities;
+}): Promise<boolean> => {
+    const {
+        seam,
+        res,
+        resourceOrigin,
+        workspaceId,
+        wsTarget,
+        sessionId,
+        target,
+        channelParam,
+        isolatedActorId,
+        capabilities,
+    } = args;
+    const rejectForbiddenActor = (detail: string): false => {
+        writeHttpProblem(
+            res,
+            httpProblem("actor-not-authorized", 403, detail, {
+                actor: isolatedActorId,
+                target,
+                stage: "authorization",
+                retryable: false,
+            }),
+        );
+        return false;
+    };
+
+    if (channelParam === "reasoning") {
+        return rejectForbiddenActor(
+            `Actor '${isolatedActorId}' is not authorized to read reasoning channel on '${target}'.`,
+        );
+    }
+
+    const strippedTarget = target.split("#", 1)[0]?.trim() ?? "";
+    if (strippedTarget.startsWith("skill://")) {
+        return true;
+    }
+
+    if (strippedTarget.startsWith("workspace://") || strippedTarget.startsWith("file://")) {
+        if (effectiveWorkspaceFileAccess(capabilities, wsTarget) !== "none") {
+            return true;
+        }
+        const refusal = createInsufficientScopeRefusal({
+            domain: "acp:http",
+            codePrefix: "acp/http",
+            resourceOrigin,
+            requiredScopes: [`files:read:${workspaceId}`],
+        });
+        res.setHeader("www-authenticate", refusal.challenge);
+        writeHttpProblem(res, refusal.problem);
+        return false;
+    }
+
+    if (strippedTarget.startsWith("acp://")) {
+        const uriActorId = extractExteriorActorId(strippedTarget);
+        if (uriActorId === isolatedActorId) {
+            return true;
+        }
+        return rejectForbiddenActor(
+            `Actor '${isolatedActorId}' is not authorized to read resource '${target}'.`,
+        );
+    }
+
+    if (strippedTarget.startsWith("message://")) {
+        const [messages, inbox, openMessages, logRows] = await Promise.all([
+            seam.readMessages({ workspaceId, sessionId }).catch(() => []),
+            seam.readInbox({ workspaceId, sessionId }).catch(() => []),
+            seam.readOpenMessages({ workspaceId, sessionId }).catch(() => []),
+            readAllLogEntries(seam, { workspaceId, sessionId }).catch(() => []),
+        ]);
+        const matchedInbox = [...inbox, ...openMessages].find((m) => m.path === strippedTarget);
+        if (matchedInbox !== undefined) {
+            if (
+                matchedInbox.actor?.id === isolatedActorId ||
+                extractExteriorActorId(matchedInbox.source ?? "") === isolatedActorId
+            ) {
+                return true;
+            }
+            return rejectForbiddenActor(
+                `Actor '${isolatedActorId}' is not authorized to read message '${target}'.`,
+            );
+        }
+        const matchedRow = logRows.find((r) => addressOf(r) === strippedTarget);
+        if (matchedRow !== undefined) {
+            const attrs = attrRecord(matchedRow.attrs);
+            if (
+                (isRecord(attrs.actor) && attrs.actor.id === isolatedActorId) ||
+                extractExteriorActorId(matchedRow.source) === isolatedActorId
+            ) {
+                return true;
+            }
+            return rejectForbiddenActor(
+                `Actor '${isolatedActorId}' is not authorized to read message '${target}'.`,
+            );
+        }
+        const matchedMsg = messages.find(
+            (m) => m.source === strippedTarget || m.repliedTo.includes(strippedTarget),
+        );
+        if (matchedMsg !== undefined) {
+            if (
+                matchedMsg.actor?.id === isolatedActorId ||
+                extractExteriorActorId(matchedMsg.source ?? "") === isolatedActorId
+            ) {
+                return true;
+            }
+        }
+        return rejectForbiddenActor(
+            `Actor '${isolatedActorId}' is not authorized to read message '${target}'.`,
+        );
+    }
+
+    const logMatch = /^log:\/\/\/([1-9]\d*)\/([1-9]\d*)\/([1-9]\d*)(?:\/(send|done|fail))?$/u.exec(strippedTarget);
+    if (logMatch !== null) {
+        const loopSeq = Number(logMatch[1]);
+        const turnSeq = Number(logMatch[2]);
+        const sequence = Number(logMatch[3]);
+        const opLeaf = logMatch[4];
+        const rows = await seam
+            .readLog({ workspaceId, sessionId, loopSeq, turnSeq, sequence })
+            .catch(() => []);
+        const matchedRow = rows.find(
+            (r) =>
+                r.loopSeq === loopSeq &&
+                r.turnSeq === turnSeq &&
+                r.sequence === sequence &&
+                (r.op === "send" || r.op === "done" || r.op === "fail") &&
+                (opLeaf === undefined || r.op === opLeaf),
+        );
+        if (matchedRow !== undefined) {
+            const attrs = attrRecord(matchedRow.attrs);
+            const parsedRx = parseJsonOrValue(matchedRow.rx);
+            const ownsInbound =
+                matchedRow.origin === "_plurnk" &&
+                matchedRow.op === "send" &&
+                ((isRecord(attrs.actor) && attrs.actor.id === isolatedActorId) ||
+                    extractExteriorActorId(matchedRow.source) === isolatedActorId);
+            const ownsReply =
+                (Array.isArray(matchedRow.repliedToActors) &&
+                    matchedRow.repliedToActors.some((p) => p.id === isolatedActorId)) ||
+                (Array.isArray(matchedRow.repliedToSources) &&
+                    matchedRow.repliedToSources.some(
+                        (src) => extractExteriorActorId(src) === isolatedActorId,
+                    )) ||
+                extractExteriorActorId(addressOf(matchedRow)) === isolatedActorId ||
+                (isRecord(parsedRx) &&
+                    Array.isArray(parsedRx.repliedToActors) &&
+                    parsedRx.repliedToActors.some(
+                        (p) => isRecord(p) && p.id === isolatedActorId,
+                    )) ||
+                (isRecord(parsedRx) &&
+                    Array.isArray(parsedRx.repliedTo) &&
+                    parsedRx.repliedTo.some(
+                        (src) => typeof src === "string" && extractExteriorActorId(src) === isolatedActorId,
+                    ));
+            if (ownsInbound || ownsReply) {
+                return true;
+            }
+        }
+        return rejectForbiddenActor(
+            `Actor '${isolatedActorId}' is not authorized to read log resource '${target}'.`,
+        );
+    }
+
+    return rejectForbiddenActor(
+        `Actor '${isolatedActorId}' is not authorized to read internal resource '${target}'.`,
+    );
+};
+
 export const handleEntryRoute = async (
     seam: ApplicationPort,
     res: ServerResponse,
@@ -82,6 +273,12 @@ export const handleEntryRoute = async (
     sessionId: number,
     url: URL,
     method: "GET" | "HEAD" = "GET",
+    isolation?: {
+        readonly isolatedActorId: string;
+        readonly capabilities: PrincipalCapabilities;
+        readonly wsTarget: WorkspaceScopeTarget;
+        readonly resourceOrigin: string;
+    },
 ): Promise<void> => {
     for (const key of url.searchParams.keys()) {
         if (key !== "target" && key !== "channel" && key !== "offset" && key !== "access_token") {
@@ -129,6 +326,23 @@ export const handleEntryRoute = async (
         return;
     }
     const offset = offsetParam !== null ? Number(offsetParam) : undefined;
+    if (isolation !== undefined) {
+        const permitted = await assertIsolatedEntryAccess({
+            seam,
+            res,
+            resourceOrigin: isolation.resourceOrigin,
+            workspaceId,
+            wsTarget: isolation.wsTarget,
+            sessionId,
+            target,
+            channelParam,
+            isolatedActorId: isolation.isolatedActorId,
+            capabilities: isolation.capabilities,
+        });
+        if (!permitted) {
+            return;
+        }
+    }
     const readResult =
         channelParam === null && offset === undefined
             ? await seam.readEntryChannel({ workspaceId, sessionId, target })
@@ -415,6 +629,7 @@ export const handleMessagesRoute = async (
     workspaceId: number,
     sessionId: number,
     url: URL,
+    isolatedActorId?: string,
 ): Promise<void> => {
     const acpSessionId = url.searchParams.get("session") ?? `${workspaceId}#session1`;
     const beforeParam = url.searchParams.get("before");
@@ -463,7 +678,31 @@ export const handleMessagesRoute = async (
         );
         return;
     }
-    const actorFilter = actorParam !== null ? actorParam.trim() : undefined;
+    const rawActorFilter = actorParam !== null ? actorParam.trim() : undefined;
+    if (
+        isolatedActorId !== undefined &&
+        rawActorFilter !== undefined &&
+        normalizeActorTarget(rawActorFilter) !== isolatedActorId
+    ) {
+        writeHttpProblem(
+            res,
+            httpProblem(
+                "actor-not-authorized",
+                403,
+                `Actor '${isolatedActorId}' is not authorized to read messages for '${rawActorFilter}'.`,
+                {
+                    actor: isolatedActorId,
+                    requestedActor: rawActorFilter,
+                    stage: "authorization",
+                    retryable: false,
+                },
+            ),
+        );
+        return;
+    }
+    const actorFilter = isolatedActorId ?? rawActorFilter;
+    const effectiveProjection: ReplayProjectionMode | undefined =
+        isolatedActorId !== undefined ? "messages" : projection;
 
     const limitRaw = url.searchParams.get("limit");
     let explicitLimit: number | undefined;
@@ -586,8 +825,9 @@ export const handleMessagesRoute = async (
         ...(beforeLoop !== undefined ? { beforeLoopSeq: beforeLoop } : {}),
         ...(afterLoop !== undefined ? { afterLoopSeq: afterLoop } : {}),
         ...(parsedCursor !== null ? { fromCursor: parsedCursor } : {}),
-        ...(projection !== undefined ? { projection } : {}),
+        ...(effectiveProjection !== undefined ? { projection: effectiveProjection } : {}),
         ...(actorFilter !== undefined ? { actor: actorFilter } : {}),
+        ...(isolatedActorId !== undefined ? { strictActorId: true } : {}),
         ...(explicitLimit !== undefined ? { limitParam: explicitLimit } : {}),
     });
     res.writeHead(200, {

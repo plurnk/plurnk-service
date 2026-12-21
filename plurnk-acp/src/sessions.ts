@@ -1,4 +1,4 @@
-// {§acp-daemon-client} {§acp-session-owner} {§acp-action-binding} Session and workspace binding, ownership, and single-port admission.
+// {§acp-daemon-client} {§acp-session-owner} {§acp-action-binding} {§acp-actor-isolation} Session and workspace binding, ownership, tenancy, and single-port admission.
 
 import { isAbsolute } from "node:path";
 import type { McpOverAcpHttpBridge } from "@agentclientprotocol/sdk/experimental/mcp-http";
@@ -15,27 +15,40 @@ import {
 import {
     Problems,
     Validator,
+    actorsMatch,
     createInsufficientScopeRefusal,
     deriveWorkspaceSessionCapabilityScope,
     evaluatePrincipalCapabilities,
+    formatExteriorActorInput,
+    hasAnyActorAccess,
+    hasAnySessionAccess,
+    hasWorkspaceParticipantAccess,
     intersectSessionCapabilityScopes,
+    isDefaultExteriorActor,
     isRecord,
     isSafeInteger,
     isSessionCapabilitySubset,
+    isWorkspaceActorOnlyPrincipal,
     isWorkspaceFullAuthority,
     normalizeSessionCapabilityScope,
+    parseExteriorActor,
+    sanitizeActorHandle,
     type ApplicationSessionProjection,
     type ClientInteractionProjection,
     type ExteriorActorInput,
     type ExteriorActorObject,
+    type ExteriorActorProfile,
     type JsonSchema,
     type PrincipalCapabilities,
     type ProblemDetails,
     type ProposalProjection,
     type ProviderAccounting,
     type SessionCapabilityScope,
+    type SessionVisibility,
+    type WorkspaceScopeTarget,
 } from "@plurnk/plurnk-contracts";
 import type { ApplicationPort } from "@plurnk/plurnk-contracts/port";
+import type { ActorDirectory, VerifiedActorClaims } from "./actors.ts";
 import type { AcpDescendantState } from "./client.ts";
 import SessionTranslator, { terminalIdForEntry } from "./SessionTranslator.ts";
 
@@ -51,7 +64,10 @@ export interface BoundSession {
     readonly projectLabel: string | null;
     readonly sessionId: number;
     readonly sessionName: string;
-    readonly capabilityScope: SessionCapabilityScope;
+    capabilityScope: SessionCapabilityScope;
+    visibility: SessionVisibility;
+    isolatedActorId?: string;
+    deliveredMessageIds?: Set<string>;
     readonly translator: SessionTranslator;
     background: BackgroundWork[];
     foregroundState: "idle" | "running" | "requires_action";
@@ -62,6 +78,9 @@ export interface AcpPeer {
     readonly subject?: string | null;
     readonly handle?: string;
     readonly name?: string;
+    readonly picture?: string;
+    readonly locale?: string;
+    readonly zoneinfo?: string;
     readonly scopes?: readonly string[];
     readonly canDelegateActor?: boolean;
     readonly identityAssertion?: string;
@@ -563,6 +582,7 @@ export const extractPlurnkMeta = (meta: unknown): {
     readonly outputSchema?: JsonSchema;
     readonly reference?: { readonly namespace: string; readonly reference: string };
     readonly scopes?: readonly string[];
+    readonly attenuate?: boolean;
 } => {
     if (!isRecord(meta) || !isRecord(meta.plurnk)) return {};
     const p = meta.plurnk;
@@ -727,6 +747,12 @@ export const extractPlurnkMeta = (meta: unknown): {
         }
         scopes = p.scopes;
     }
+    if (p.attenuate !== undefined && typeof p.attenuate !== "boolean") {
+        throw RequestError.invalidParams({
+            detail: "_meta.plurnk.attenuate must be a boolean.",
+        });
+    }
+    const attenuate = p.attenuate;
     return {
         ...(workspaceId !== undefined ? { workspaceId } : {}),
         ...(workspaceName !== undefined ? { workspaceName } : {}),
@@ -758,6 +784,7 @@ export const extractPlurnkMeta = (meta: unknown): {
         ...(outputSchema !== undefined ? { outputSchema } : {}),
         ...(reference !== undefined ? { reference } : {}),
         ...(scopes !== undefined ? { scopes } : {}),
+        ...(attenuate !== undefined ? { attenuate } : {}),
     };
 };
 
@@ -899,15 +926,197 @@ export const evaluatePeerCapabilities = (
     return evaluated.capabilities;
 };
 
+export const workspaceScopeTarget = (
+    workspaceId: number,
+    workspaceName?: string,
+): WorkspaceScopeTarget =>
+    workspaceName !== undefined && workspaceName.length > 0
+        ? { id: workspaceId, name: workspaceName }
+        : workspaceId;
+
+const workspaceTargetSuffix = (wsTarget: WorkspaceScopeTarget): string =>
+    typeof wsTarget === "number"
+        ? String(wsTarget)
+        : typeof wsTarget.id === "number"
+          ? String(wsTarget.id)
+          : (wsTarget.name ?? "");
+
+export interface ResolvedCallerIdentity {
+    readonly principalId: string;
+    readonly actorProfile?: ExteriorActorProfile;
+    readonly isDelegatedExteriorActor: boolean;
+    readonly claims?: VerifiedActorClaims;
+}
+
+export const resolveCallerIdentity = (
+    seam: ApplicationPort,
+    identity: {
+        readonly subject?: string | null;
+        readonly handle?: string;
+        readonly name?: string;
+        readonly picture?: string;
+        readonly locale?: string;
+        readonly zoneinfo?: string;
+        readonly canDelegateActor?: boolean;
+        readonly scopes?: readonly string[];
+    },
+    explicitActor?: ExteriorActorInput,
+): ResolvedCallerIdentity => {
+    const authActive = seam.credentials?.face() !== null;
+    const verifiedSubject = identity.subject ?? null;
+    const verifiedHandle = identity.handle;
+    const verifiedName = identity.name;
+    const canDelegateActor = identity.canDelegateActor === true;
+
+    let principalId: string;
+    let actorProfile: ExteriorActorProfile | undefined;
+    let subjectMatches = false;
+
+    if (explicitActor !== undefined) {
+        const parsedActor = parseExteriorActor(explicitActor, "acp");
+        if (parsedActor === null) {
+            const formatted = formatExteriorActorInput(explicitActor);
+            const problem = Problems.create(
+                "acp",
+                "actor-invalid",
+                400,
+                `Invalid exterior actor '${formatted}'.`,
+            );
+            throw new RequestError(-32602, problem.detail, { ...problem, problem });
+        }
+        subjectMatches = verifiedSubject !== null && actorsMatch(explicitActor, verifiedSubject);
+        const delegatedAllowed = canDelegateActor && !isDefaultExteriorActor(parsedActor.id);
+        if (authActive && !subjectMatches && !delegatedAllowed) {
+            const problem = Problems.create(
+                "acp",
+                "actor-not-authorized",
+                403,
+                `Actor '${parsedActor.id}' does not match authenticated subject '${verifiedSubject ?? ""}'.`,
+            );
+            throw new RequestError(-32000, problem.detail, { ...problem, problem });
+        }
+        principalId = parsedActor.id;
+        if (!isDefaultExteriorActor(principalId)) {
+            const explicitHandleProvided =
+                typeof explicitActor === "object" &&
+                explicitActor !== null &&
+                explicitActor.handle !== undefined &&
+                explicitActor.handle !== null;
+            const explicitNameProvided =
+                typeof explicitActor === "object" &&
+                explicitActor !== null &&
+                explicitActor.name !== undefined &&
+                explicitActor.name !== null;
+            const effectiveName = explicitNameProvided
+                ? parsedActor.name
+                : subjectMatches
+                  ? verifiedName
+                  : parsedActor.name;
+            const effectiveHandle = explicitHandleProvided
+                ? parsedActor.handle
+                : subjectMatches && verifiedHandle !== undefined
+                  ? verifiedHandle
+                  : parsedActor.handle;
+            actorProfile = {
+                id: principalId,
+                handle: effectiveHandle,
+                ...(effectiveName !== undefined ? { name: effectiveName } : {}),
+            };
+        }
+    } else if (verifiedSubject !== null && verifiedSubject.trim().length > 0) {
+        const parsedSubject = parseExteriorActor(verifiedSubject, "acp");
+        const fallbackSubject = verifiedSubject.replace(/^acp:\/\//u, "").trim();
+        principalId = parsedSubject?.id ?? (fallbackSubject.length > 0 ? fallbackSubject : "operator");
+        subjectMatches = true;
+        if (!isDefaultExteriorActor(principalId)) {
+            actorProfile = {
+                id: principalId,
+                handle: verifiedHandle ?? parsedSubject?.handle ?? sanitizeActorHandle(principalId) ?? "actor",
+                ...(verifiedName !== undefined ? { name: verifiedName } : {}),
+            };
+        }
+    } else {
+        principalId = "operator";
+    }
+
+    if (authActive) {
+        const evaluated = evaluatePrincipalCapabilities(identity.scopes, {
+            scopesSupported: seam.credentials?.face()?.scopesSupported,
+        });
+        if (
+            evaluated.ok &&
+            !evaluated.capabilities.acp &&
+            !evaluated.capabilities.fullAuthority &&
+            !hasAnySessionAccess(evaluated.capabilities) &&
+            hasAnyActorAccess(evaluated.capabilities) &&
+            (verifiedSubject === null || isDefaultExteriorActor(principalId))
+        ) {
+            const problem = Problems.create(
+                "acp",
+                "actor-not-authorized",
+                403,
+                "Actor participant tokens require a non-default verified subject.",
+            );
+            throw new RequestError(-32000, problem.detail, { ...problem, problem });
+        }
+    }
+
+    const isDelegatedExteriorActor =
+        explicitActor !== undefined && !subjectMatches && !isDefaultExteriorActor(principalId);
+    const claims: VerifiedActorClaims | undefined = !isDefaultExteriorActor(principalId)
+        ? {
+              id: principalId,
+              ...(actorProfile?.handle !== undefined ? { handle: actorProfile.handle } : {}),
+              ...(actorProfile?.name !== undefined ? { name: actorProfile.name } : {}),
+              ...(subjectMatches && identity.picture !== undefined ? { picture: identity.picture } : {}),
+              ...(subjectMatches && identity.locale !== undefined ? { locale: identity.locale } : {}),
+              ...(subjectMatches && identity.zoneinfo !== undefined ? { zoneinfo: identity.zoneinfo } : {}),
+          }
+        : undefined;
+
+    return {
+        principalId,
+        ...(actorProfile !== undefined ? { actorProfile } : {}),
+        isDelegatedExteriorActor,
+        ...(claims !== undefined ? { claims } : {}),
+    };
+};
+
+export const computeIsolatedActorId = (
+    capabilities: PrincipalCapabilities,
+    wsTarget: WorkspaceScopeTarget,
+    visibility: SessionVisibility | undefined,
+    principalId: string,
+): string | undefined => {
+    if (capabilities.acp || capabilities.fullAuthority || isWorkspaceFullAuthority(capabilities, wsTarget)) {
+        return undefined;
+    }
+    const actorOnly = isWorkspaceActorOnlyPrincipal(capabilities, wsTarget);
+    if (!actorOnly && (visibility ?? "workspace") !== "actor") {
+        return undefined;
+    }
+    if (isDefaultExteriorActor(principalId)) {
+        const problem = Problems.create(
+            "acp",
+            "actor-not-authorized",
+            403,
+            "Actor-isolated session access requires a non-default verified actor identity.",
+        );
+        throw new RequestError(-32000, problem.detail, { ...problem, problem });
+    }
+    return principalId;
+};
+
 export const assertPeerWorkspaceCeiling = (
     seam: ApplicationPort,
     scopes: readonly string[] | undefined,
-    workspaceId: number,
+    wsTarget: WorkspaceScopeTarget,
 ): { readonly capabilities: PrincipalCapabilities; readonly ceiling: SessionCapabilityScope } => {
+    const suffix = workspaceTargetSuffix(wsTarget);
     const capabilities = evaluatePeerCapabilities(seam, scopes);
-    const derived = deriveWorkspaceSessionCapabilityScope(capabilities, workspaceId);
+    const derived = deriveWorkspaceSessionCapabilityScope(capabilities, wsTarget);
     if (!derived.allowed) {
-        return throwAcpInsufficientScope([`acp:${workspaceId}`, `session:${workspaceId}`]);
+        return throwAcpInsufficientScope([`acp:${suffix}`, `session:${suffix}`]);
     }
     return { capabilities, ceiling: derived.scope };
 };
@@ -915,14 +1124,15 @@ export const assertPeerWorkspaceCeiling = (
 export const assertPeerSessionCeiling = (
     seam: ApplicationPort,
     scopes: readonly string[] | undefined,
-    workspaceId: number,
+    wsTarget: WorkspaceScopeTarget,
     sessionScope: SessionCapabilityScope,
     sessionName?: string,
 ): { readonly capabilities: PrincipalCapabilities; readonly ceiling: SessionCapabilityScope } => {
-    const { capabilities, ceiling } = assertPeerWorkspaceCeiling(seam, scopes, workspaceId);
+    const suffix = workspaceTargetSuffix(wsTarget);
+    const { capabilities, ceiling } = assertPeerWorkspaceCeiling(seam, scopes, wsTarget);
     if (!isSessionCapabilitySubset(sessionScope, ceiling)) {
         return throwAcpInsufficientScope(
-            [`acp:${workspaceId}`],
+            [`acp:${suffix}`],
             sessionName !== undefined
                 ? `Session '${sessionName}' holds capabilities outside the bearer token's capability scope.`
                 : "Target session holds capabilities outside the bearer token's capability scope.",
@@ -968,11 +1178,12 @@ export const parseRequestedSessionScope = (
 export const assertPeerWorkspaceFullAuthority = (
     seam: ApplicationPort,
     scopes: readonly string[] | undefined,
-    workspaceId: number,
+    wsTarget: WorkspaceScopeTarget,
 ): void => {
+    const suffix = workspaceTargetSuffix(wsTarget);
     const capabilities = evaluatePeerCapabilities(seam, scopes);
-    if (!isWorkspaceFullAuthority(capabilities, workspaceId)) {
-        throwAcpInsufficientScope([`acp:${workspaceId}`]);
+    if (!isWorkspaceFullAuthority(capabilities, wsTarget)) {
+        throwAcpInsufficientScope([`acp:${suffix}`]);
     }
 };
 
@@ -991,6 +1202,7 @@ export const lookupSessionTarget = async (
     cwd?: string,
     meta?: unknown,
     activeScopes?: readonly string[],
+    options?: { readonly allowActorParticipant?: boolean },
 ): Promise<{
     readonly workspaceId: number;
     readonly workspaceName: string;
@@ -1054,13 +1266,17 @@ export const lookupSessionTarget = async (
                 return throwSessionNotFound(rawSessionId);
             }
             if (activeScopes !== undefined) {
-                assertPeerSessionCeiling(
-                    seam,
-                    activeScopes,
-                    attached.workspaceId,
-                    session.capabilityScope ?? null,
-                    session.name,
-                );
+                const wsTarget = workspaceScopeTarget(attached.workspaceId, attached.workspaceName);
+                const caps = evaluatePeerCapabilities(seam, activeScopes);
+                if (!(options?.allowActorParticipant === true && isWorkspaceActorOnlyPrincipal(caps, wsTarget))) {
+                    assertPeerSessionCeiling(
+                        seam,
+                        activeScopes,
+                        wsTarget,
+                        session.capabilityScope ?? null,
+                        session.name,
+                    );
+                }
             }
             return {
                 workspaceId: attached.workspaceId,
@@ -1102,13 +1318,17 @@ export const lookupSessionTarget = async (
         return throwSessionNotFound(rawSessionId);
     }
     if (activeScopes !== undefined) {
-        assertPeerSessionCeiling(
-            seam,
-            activeScopes,
-            workspaceId,
-            session.capabilityScope ?? null,
-            session.name,
-        );
+        const wsTarget = workspaceScopeTarget(workspaceId, workspaceName);
+        const caps = evaluatePeerCapabilities(seam, activeScopes);
+        if (!(options?.allowActorParticipant === true && isWorkspaceActorOnlyPrincipal(caps, wsTarget))) {
+            assertPeerSessionCeiling(
+                seam,
+                activeScopes,
+                wsTarget,
+                session.capabilityScope ?? null,
+                session.name,
+            );
+        }
     }
     return {
         workspaceId,
@@ -1145,6 +1365,19 @@ export const resolveSessionBinding = async (
     meta?: unknown,
     historyPageChars?: number,
     activeScopes?: readonly string[],
+    bindingOptions?: {
+        readonly actorDirectory?: ActorDirectory;
+        readonly peers?: Iterable<AcpPeer>;
+        readonly requestIdentity?: {
+            readonly subject?: string | null;
+            readonly handle?: string;
+            readonly name?: string;
+            readonly picture?: string;
+            readonly locale?: string;
+            readonly zoneinfo?: string;
+            readonly canDelegateActor?: boolean;
+        };
+    },
 ): Promise<BoundSession> => {
     const plurnkMeta = extractPlurnkMeta(meta);
     const allowCreate = plurnkMeta.create ?? createIfMissing;
@@ -1178,9 +1411,12 @@ export const resolveSessionBinding = async (
                     plurnkMeta.projectRoot === undefined
                 ) {
                     const granted = await seam.listWorkspaces({ archived: false, scopes: effectiveScopes });
-                    const matching = granted.find(
-                        (ws) => deriveWorkspaceSessionCapabilityScope(peerCapabilities, ws.id).allowed,
-                    );
+                    const matching = granted.find((ws) => {
+                        const target = workspaceScopeTarget(ws.id, ws.name);
+                        return allowCreate
+                            ? deriveWorkspaceSessionCapabilityScope(peerCapabilities, target).allowed
+                            : hasWorkspaceParticipantAccess(peerCapabilities, target);
+                    });
                     if (matching !== undefined) {
                         return {
                             workspaceId: matching.id,
@@ -1309,78 +1545,178 @@ export const resolveSessionBinding = async (
         requestedSessionName = plurnkMeta.sessionName;
     }
 
-    const derived = deriveWorkspaceSessionCapabilityScope(peerCapabilities, workspaceId);
-    if (!derived.allowed) {
-        return throwAcpInsufficientScope([`acp:${workspaceId}`, `session:${workspaceId}`]);
-    }
-    const requestedScope = parseRequestedSessionScope(plurnkMeta.scopes, derived.scope, workspaceId);
+    const wsTarget = workspaceScopeTarget(workspaceId, workspaceName);
+    const actorOnly = isWorkspaceActorOnlyPrincipal(peerCapabilities, wsTarget);
+    const callerIdentity = resolveCallerIdentity(
+        seam,
+        {
+            subject:
+                bindingOptions?.requestIdentity?.subject !== undefined
+                    ? bindingOptions.requestIdentity.subject
+                    : peer.subject,
+            handle: bindingOptions?.requestIdentity?.handle ?? peer.handle,
+            name: bindingOptions?.requestIdentity?.name ?? peer.name,
+            picture: bindingOptions?.requestIdentity?.picture ?? peer.picture,
+            locale: bindingOptions?.requestIdentity?.locale ?? peer.locale,
+            zoneinfo: bindingOptions?.requestIdentity?.zoneinfo ?? peer.zoneinfo,
+            canDelegateActor:
+                bindingOptions?.requestIdentity?.canDelegateActor ?? peer.canDelegateActor,
+            scopes: effectiveScopes,
+        },
+        plurnkMeta.actor,
+    );
 
-    const takeControl = plurnkMeta.control !== false;
-    if (takeControl) {
-        if (plurnkMeta.activate === true) {
-            await seam.activateWorkspace({ workspaceId });
+    if (bindingOptions?.actorDirectory !== undefined) {
+        await bindingOptions.actorDirectory.assertActorRosterAdmitted({
+            workspaceId,
+            actorId: callerIdentity.principalId,
+            isFullWorkspaceAuthority: isWorkspaceFullAuthority(peerCapabilities, wsTarget),
+            isDelegatedExteriorActor: callerIdentity.isDelegatedExteriorActor,
+        });
+    }
+
+    let session: ApplicationSessionProjection | null;
+    if (actorOnly) {
+        if (allowCreate || plurnkMeta.create === true) {
+            return throwAcpInsufficientScope(
+                [`acp:${workspaceId}`, `session:${workspaceId}`],
+                "Actor participant tokens cannot create sessions.",
+            );
         }
-        await registerAcpSessionOwner(seam, workspaceId, plurnkMeta);
-    }
-
-    let session = requestedSessionName !== undefined
-        ? await seam.readSession({ workspaceId, identity: { name: requestedSessionName } })
-        : null;
-
-    if (session === null) {
-        if (!allowCreate) {
+        if (plurnkMeta.scopes !== undefined || plurnkMeta.attenuate === true) {
+            return throwAcpInsufficientScope(
+                [`acp:${workspaceId}`, `session:${workspaceId}`],
+                "Actor participant tokens cannot modify session capability scopes.",
+            );
+        }
+        session =
+            requestedSessionName !== undefined
+                ? await seam.readSession({ workspaceId, identity: { name: requestedSessionName } })
+                : null;
+        if (session === null) {
             const label = rawSessionId ?? requestedSessionName ?? "unknown";
             return throwSessionNotFound(label);
         }
-        const created = await seam.createSession({
-            workspaceId,
-            ...(requestedSessionName !== undefined ? { name: requestedSessionName } : {}),
-            ...(takeControl ? { owner: OWNER_ADDRESS } : {}),
-            ...(requestedScope !== null ? { capabilityScope: requestedScope } : {}),
-        });
-        session = await seam.readSession({
-            workspaceId,
-            identity: { id: created.sessionId },
-        });
-        if (session === null) throw new Error(`Failed to read newly created session ${created.sessionId}`);
+        if (bindingOptions?.actorDirectory !== undefined && callerIdentity.claims !== undefined) {
+            await bindingOptions.actorDirectory.autoUpsertActorClaims(workspaceId, callerIdentity.claims);
+        }
     } else {
-        const existingScope = session.capabilityScope ?? null;
-        if (!isSessionCapabilitySubset(existingScope, derived.scope)) {
-            return throwAcpInsufficientScope(
-                [`acp:${workspaceId}`],
-                `Session '${session.name}' holds capabilities outside the bearer token's capability scope.`,
-            );
+        const derived = deriveWorkspaceSessionCapabilityScope(peerCapabilities, wsTarget);
+        if (!derived.allowed) {
+            return throwAcpInsufficientScope([`acp:${workspaceId}`, `session:${workspaceId}`]);
         }
-        if (plurnkMeta.scopes !== undefined && !isSessionCapabilitySubset(existingScope, requestedScope)) {
-            return throwAcpInsufficientScope(
-                [`acp:${workspaceId}`],
-                `Session '${session.name}' holds capabilities outside the requested _meta.plurnk.scopes.`,
-            );
-        }
+        const requestedScope = parseRequestedSessionScope(plurnkMeta.scopes, derived.scope, workspaceId);
+
+        const takeControl = plurnkMeta.control !== false;
         if (takeControl) {
-            if (session.archivedAt !== null) {
-                await seam.setSessionArchived({
+            if (plurnkMeta.activate === true) {
+                await seam.activateWorkspace({ workspaceId });
+            }
+            await registerAcpSessionOwner(seam, workspaceId, plurnkMeta);
+        }
+
+        session =
+            requestedSessionName !== undefined
+                ? await seam.readSession({ workspaceId, identity: { name: requestedSessionName } })
+                : null;
+
+        if (session === null) {
+            if (!allowCreate) {
+                const label = rawSessionId ?? requestedSessionName ?? "unknown";
+                return throwSessionNotFound(label);
+            }
+            const created = await seam.createSession({
+                workspaceId,
+                ...(requestedSessionName !== undefined ? { name: requestedSessionName } : {}),
+                ...(takeControl ? { owner: OWNER_ADDRESS } : {}),
+                ...(requestedScope !== null ? { capabilityScope: requestedScope } : {}),
+            });
+            session = await seam.readSession({
+                workspaceId,
+                identity: { id: created.sessionId },
+            });
+            if (session === null) throw new Error(`Failed to read newly created session ${created.sessionId}`);
+        } else {
+            const existingScope = session.capabilityScope ?? null;
+            if (plurnkMeta.attenuate === true && plurnkMeta.scopes !== undefined) {
+                if (!isSessionCapabilitySubset(requestedScope, existingScope)) {
+                    return throwAcpInsufficientScope(
+                        [`acp:${workspaceId}`],
+                        `Requested _meta.plurnk.scopes cannot widen session '${session.name}' beyond its current capability scope.`,
+                    );
+                }
+                if (typeof seam.attenuateSessionCapabilityScope === "function") {
+                    const attenuated = await seam.attenuateSessionCapabilityScope({
+                        workspaceId,
+                        sessionId: session.id,
+                        capabilityScope: requestedScope,
+                    });
+                    session = { ...session, capabilityScope: attenuated.capabilityScope };
+                    for (const p of bindingOptions?.peers ?? [peer]) {
+                        for (const s of p.sessions.values()) {
+                            if (s.workspaceId === workspaceId && s.sessionId === session.id) {
+                                s.capabilityScope = attenuated.capabilityScope;
+                            }
+                        }
+                    }
+                } else {
+                    session = { ...session, capabilityScope: requestedScope };
+                }
+            } else {
+                if (!isSessionCapabilitySubset(existingScope, derived.scope)) {
+                    return throwAcpInsufficientScope(
+                        [`acp:${workspaceId}`],
+                        `Session '${session.name}' holds capabilities outside the bearer token's capability scope.`,
+                    );
+                }
+                if (plurnkMeta.scopes !== undefined && !isSessionCapabilitySubset(existingScope, requestedScope)) {
+                    return throwAcpInsufficientScope(
+                        [`acp:${workspaceId}`],
+                        `Session '${session.name}' holds capabilities outside the requested _meta.plurnk.scopes.`,
+                    );
+                }
+            }
+            if (takeControl) {
+                if (session.archivedAt !== null) {
+                    await seam.setSessionArchived({
+                        workspaceId,
+                        sessionId: session.id,
+                        archived: false,
+                    });
+                }
+                await seam.claimSessionOwner({
                     workspaceId,
                     sessionId: session.id,
-                    archived: false,
+                    owner: OWNER_ADDRESS,
                 });
             }
-            await seam.claimSessionOwner({
+        }
+
+        if (plurnkMeta.reference !== undefined && typeof seam.bindSessionReference === "function") {
+            await seam.bindSessionReference({
                 workspaceId,
                 sessionId: session.id,
-                owner: OWNER_ADDRESS,
+                namespace: plurnkMeta.reference.namespace,
+                reference: plurnkMeta.reference.reference,
             });
+        }
+        if (bindingOptions?.actorDirectory !== undefined && callerIdentity.claims !== undefined) {
+            await bindingOptions.actorDirectory.autoUpsertActorClaims(workspaceId, callerIdentity.claims);
         }
     }
 
-    if (plurnkMeta.reference !== undefined && typeof seam.bindSessionReference === "function") {
-        await seam.bindSessionReference({
-            workspaceId,
-            sessionId: session.id,
-            namespace: plurnkMeta.reference.namespace,
-            reference: plurnkMeta.reference.reference,
-        });
-    }
+    const visibility: SessionVisibility =
+        session.visibility ??
+        (typeof seam.readSessionVisibility === "function"
+            ? (await seam.readSessionVisibility({ workspaceId, sessionId: session.id }).catch(() => null))?.visibility
+            : undefined) ??
+        "workspace";
+    const isolatedActorId = computeIsolatedActorId(
+        peerCapabilities,
+        wsTarget,
+        visibility,
+        callerIdentity.principalId,
+    );
 
     const canonicalSessionId = formatSessionId(workspaceId, session.name);
     const acpSessionId = rawSessionId !== undefined && rawSessionId.length > 0 ? rawSessionId : canonicalSessionId;
@@ -1417,8 +1753,13 @@ export const resolveSessionBinding = async (
         sessionId: session.id,
         sessionName: session.name,
         capabilityScope: session.capabilityScope ?? null,
+        visibility,
+        ...(isolatedActorId !== undefined ? { isolatedActorId } : {}),
+        ...(existingBound?.deliveredMessageIds !== undefined
+            ? { deliveredMessageIds: existingBound.deliveredMessageIds }
+            : {}),
         translator,
-        background: existingBound?.background ?? [],
+        background: isolatedActorId !== undefined ? [] : (existingBound?.background ?? []),
         foregroundState: existingBound?.foregroundState ?? "idle",
     };
     peer.sessions.set(acpSessionId, bound);

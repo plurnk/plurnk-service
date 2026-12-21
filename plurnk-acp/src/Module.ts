@@ -1,4 +1,4 @@
-// {§acp-event-translation} {§acp-session-owner} {§acp-body-reference} {§acp-proposal-resolve} {§acp-topology-scope}
+// {§acp-event-translation} {§acp-session-owner} {§acp-body-reference} {§acp-proposal-resolve} {§acp-topology-scope} {§acp-actor-directory} {§acp-actor-isolation}
 // Pure ACP v2 server module on `/acp`.
 // Exposes Streamable HTTP (`http://<host>:<port>/acp`) and WebSocket (`ws://<host>:<port>/acp`)
 // backed by `@agentclientprotocol/sdk`, translating between standard ACP v2 methods/notifications
@@ -17,15 +17,20 @@ import {
     createInsufficientScopeRefusal,
     deriveWorkspaceSessionCapabilityScope,
     evaluatePrincipalCapabilities,
+    extractExteriorActorId,
     extractW3cTraceContext,
+    hasWorkspaceParticipantAccess,
     hasWorkspaceSessionAccess,
     isRecord,
     isSessionCapabilitySubset,
+    isWorkspaceActorOnlyPrincipal,
+    isWorkspaceFullAuthority,
     projectAdmissionSubject,
     resolvePublicOrigin,
     satisfiesCapabilityScope,
     type ProblemDetails,
     type TraceContextCarrier,
+    type WorkspaceScopeTarget,
 } from "@plurnk/plurnk-contracts";
 import {
     InFlightTracker,
@@ -34,8 +39,10 @@ import {
     type ApplicationPort,
     type WorkspaceFileLiveSession,
 } from "@plurnk/plurnk-contracts/port";
-import { MessageScheme, type SchemeRegistrationSeam } from "@plurnk/plurnk-schemes";
+import type { SchemeRegistrationSeam } from "@plurnk/plurnk-schemes";
 import type { DaemonModule, ModuleQuiescence, ModuleSetupSeam } from "@plurnk/plurnk-modules";
+import AcpActorScheme from "./AcpActorScheme.ts";
+import { ActorDirectory, type ActorPersistenceSeam } from "./actors.ts";
 import { createConnectionAgent } from "./agent.ts";
 import type { PromptIdempotencyEntry } from "./agent/context.ts";
 import { resolveModuleOptions, type ModuleOptions, type ResolvedModuleOptions } from "./config.ts";
@@ -46,7 +53,14 @@ import {
     dispatchRuntimeStreamEvent,
 } from "./events.ts";
 import { GateTracker } from "./gates.ts";
-import { type AcpPeer, type BoundSession } from "./sessions.ts";
+import { updateMatchesActor } from "./replay.ts";
+import {
+    computeIsolatedActorId,
+    resolveCallerIdentity,
+    workspaceScopeTarget,
+    type AcpPeer,
+    type BoundSession,
+} from "./sessions.ts";
 import {
     HEADER_CONNECTION_ID,
     admitAcpBrowserOrigin,
@@ -64,12 +78,17 @@ import {
 
 export type { ModuleOptions } from "./config.ts";
 
-export type AcpSetupSeam = SchemeRegistrationSeam & Pick<ModuleSetupSeam, "httpAddress">;
+export type AcpSetupSeam = SchemeRegistrationSeam &
+    Pick<ModuleSetupSeam, "httpAddress"> &
+    ActorPersistenceSeam;
 
 interface RequestConnectionContext {
     readonly subject: string | null;
     readonly handle?: string;
     readonly name?: string;
+    readonly picture?: string;
+    readonly locale?: string;
+    readonly zoneinfo?: string;
     readonly scopes?: readonly string[];
     readonly canDelegateActor: boolean;
     readonly identityAssertion?: string;
@@ -128,6 +147,8 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
     readonly mounts: readonly string[] = Object.freeze(["/acp"]);
     #seam!: ApplicationPort;
     readonly #opts: ResolvedModuleOptions;
+    readonly #actors: ActorDirectory;
+    readonly #rawEnv: NodeJS.ProcessEnv | undefined;
     #wss!: WebSocketServer;
     #acpServer!: AcpServer;
     #nodeHttpHandler!: (req: IncomingMessage, res: ServerResponse) => void;
@@ -152,6 +173,8 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
 
     private constructor(opts: ModuleOptions) {
         this.#opts = resolveModuleOptions(opts);
+        this.#rawEnv = opts.env;
+        this.#actors = new ActorDirectory(this.#rawEnv);
     }
 
     static create(opts: ModuleOptions = {}): Module {
@@ -159,7 +182,8 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
     }
 
     async setup(seam: AcpSetupSeam): Promise<void> {
-        await seam.registerScheme?.("acp", new MessageScheme("acp"));
+        this.#actors.bindSetupSeam(seam);
+        await seam.registerScheme?.("acp", new AcpActorScheme(this.#actors));
     }
 
     async start(seam: ApplicationPort): Promise<void> {
@@ -181,6 +205,9 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                     subject: ctx?.subject ?? null,
                     ...(ctx?.handle !== undefined ? { handle: ctx.handle } : {}),
                     ...(ctx?.name !== undefined ? { name: ctx.name } : {}),
+                    ...(ctx?.picture !== undefined ? { picture: ctx.picture } : {}),
+                    ...(ctx?.locale !== undefined ? { locale: ctx.locale } : {}),
+                    ...(ctx?.zoneinfo !== undefined ? { zoneinfo: ctx.zoneinfo } : {}),
                     ...(ctx?.scopes !== undefined ? { scopes: ctx.scopes } : {}),
                     canDelegateActor: ctx?.canDelegateActor === true,
                     ...(ctx?.identityAssertion !== undefined ? { identityAssertion: ctx.identityAssertion } : {}),
@@ -290,6 +317,7 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
         return {
             seam: this.#seam,
             opts: this.#opts,
+            actorDirectory: this.#actors,
             peers: this.#peers,
             gates: this.#gates,
             optionSync: this.#optionSync,
@@ -306,6 +334,18 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
             requestName: (fallback?: string) => {
                 const store = this.#requestContext.getStore();
                 return store !== undefined ? store.name : fallback;
+            },
+            requestPicture: (fallback?: string) => {
+                const store = this.#requestContext.getStore();
+                return store !== undefined ? store.picture : fallback;
+            },
+            requestLocale: (fallback?: string) => {
+                const store = this.#requestContext.getStore();
+                return store !== undefined ? store.locale : fallback;
+            },
+            requestZoneinfo: (fallback?: string) => {
+                const store = this.#requestContext.getStore();
+                return store !== undefined ? store.zoneinfo : fallback;
             },
             requestScopes: (fallback?: readonly string[]) => {
                 const store = this.#requestContext.getStore();
@@ -363,6 +403,132 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
         res.once("close", release);
     }
 
+    async #resolveHttpWorkspaceTarget(workspaceId: number): Promise<WorkspaceScopeTarget> {
+        try {
+            const attached = await this.#seam.attachWorkspace({ workspaceId });
+            return workspaceScopeTarget(attached.workspaceId, attached.workspaceName);
+        } catch {
+            const allWs = await this.#seam.listWorkspaces().catch(() => []);
+            const found = allWs.find((w) => w.id === workspaceId);
+            return workspaceScopeTarget(workspaceId, found?.name);
+        }
+    }
+
+    async #authorizeHttpSessionRead(
+        req: IncomingMessage,
+        res: ServerResponse,
+        targetWorkspaceId: number,
+        targetSessionId: number,
+        admission: {
+            readonly subject: string | null;
+            readonly handle?: string;
+            readonly name?: string;
+            readonly picture?: string;
+            readonly locale?: string;
+            readonly zoneinfo?: string;
+            readonly scopes?: readonly string[];
+            readonly canDelegateActor?: boolean;
+        },
+        evaluated: ReturnType<typeof evaluatePrincipalCapabilities>,
+        fullAuthority: boolean,
+    ): Promise<
+        | {
+              readonly ok: true;
+              readonly wsTarget: WorkspaceScopeTarget;
+              readonly isolatedActorId?: string;
+          }
+        | { readonly ok: false }
+    > {
+        const wsTarget = await this.#resolveHttpWorkspaceTarget(targetWorkspaceId);
+        const targetSession = await this.#seam
+            .readSession({
+                workspaceId: targetWorkspaceId,
+                identity: { id: targetSessionId },
+            })
+            .catch(() => null);
+
+        if (!fullAuthority) {
+            if (!evaluated.ok || !hasWorkspaceParticipantAccess(evaluated.capabilities, wsTarget)) {
+                const refusal = createInsufficientScopeRefusal({
+                    domain: "acp:http",
+                    codePrefix: "acp/http",
+                    resourceOrigin: this.#httpOrigin(req),
+                    requiredScopes: [
+                        `acp:${targetWorkspaceId}`,
+                        `session:${targetWorkspaceId}`,
+                        `actor:${targetWorkspaceId}`,
+                    ],
+                });
+                res.setHeader("www-authenticate", refusal.challenge);
+                writeHttpProblem(res, refusal.problem);
+                return { ok: false };
+            }
+            const actorOnly = isWorkspaceActorOnlyPrincipal(evaluated.capabilities, wsTarget);
+            if (!actorOnly) {
+                const derived = deriveWorkspaceSessionCapabilityScope(evaluated.capabilities, wsTarget);
+                if (
+                    !derived.allowed ||
+                    (targetSession !== null &&
+                        !isSessionCapabilitySubset(targetSession.capabilityScope ?? null, derived.scope))
+                ) {
+                    const refusal = createInsufficientScopeRefusal({
+                        domain: "acp:http",
+                        codePrefix: "acp/http",
+                        resourceOrigin: this.#httpOrigin(req),
+                        requiredScopes: [`acp:${targetWorkspaceId}`],
+                    });
+                    res.setHeader("www-authenticate", refusal.challenge);
+                    writeHttpProblem(res, refusal.problem);
+                    return { ok: false };
+                }
+            }
+        }
+
+        try {
+            const caller = resolveCallerIdentity(this.#seam, {
+                subject: admission.subject,
+                handle: admission.handle,
+                name: admission.name,
+                picture: admission.picture,
+                locale: admission.locale,
+                zoneinfo: admission.zoneinfo,
+                canDelegateActor: admission.canDelegateActor,
+                scopes: admission.scopes,
+            });
+            const isWsFullAuth =
+                fullAuthority ||
+                (evaluated.ok && isWorkspaceFullAuthority(evaluated.capabilities, wsTarget));
+            await this.#actors.assertActorRosterAdmitted({
+                workspaceId: targetWorkspaceId,
+                actorId: caller.principalId,
+                isFullWorkspaceAuthority: isWsFullAuth,
+                isDelegatedExteriorActor: caller.isDelegatedExteriorActor,
+            });
+            const isolatedActorId = evaluated.ok
+                ? computeIsolatedActorId(
+                      evaluated.capabilities,
+                      wsTarget,
+                      targetSession?.visibility,
+                      caller.principalId,
+                  )
+                : undefined;
+            return {
+                ok: true,
+                wsTarget,
+                ...(isolatedActorId !== undefined ? { isolatedActorId } : {}),
+            };
+        } catch (err) {
+            const problem =
+                Problems.fromError(err) ??
+                (isRecord(err) && isRecord(err.data) && isRecord(err.data.problem)
+                    ? // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- guarded ProblemDetails from RequestError.data
+                      (err.data.problem as unknown as ProblemDetails)
+                    : httpProblem("actor-not-authorized", 403, err instanceof Error ? err.message : "Forbidden."));
+            writeHttpProblem(res, problem);
+            return { ok: false };
+        }
+    }
+
     async #route(req: IncomingMessage, res: ServerResponse): Promise<void> {
         applyCorsHeaders(res, this.#opts.allowOrigin);
         if (req.method === "OPTIONS") {
@@ -415,31 +581,17 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
         if (isEntryRead && entryMatch !== null) {
             const targetWorkspaceId = Number(entryMatch[1]);
             const targetSessionId = Number(entryMatch[2]);
-            if (!fullAuthority) {
-                const derived = evaluated.ok
-                    ? deriveWorkspaceSessionCapabilityScope(evaluated.capabilities, targetWorkspaceId)
-                    : { allowed: false as const };
-                const targetSession = derived.allowed
-                    ? await this.#seam.readSession({
-                          workspaceId: targetWorkspaceId,
-                          identity: { id: targetSessionId },
-                      })
-                    : null;
-                if (
-                    !derived.allowed ||
-                    (targetSession !== null &&
-                        !isSessionCapabilitySubset(targetSession.capabilityScope ?? null, derived.scope))
-                ) {
-                    const refusal = createInsufficientScopeRefusal({
-                        domain: "acp:http",
-                        codePrefix: "acp/http",
-                        resourceOrigin: this.#httpOrigin(req),
-                        requiredScopes: [`acp:${targetWorkspaceId}`],
-                    });
-                    res.setHeader("www-authenticate", refusal.challenge);
-                    writeHttpProblem(res, refusal.problem);
-                    return;
-                }
+            const authz = await this.#authorizeHttpSessionRead(
+                req,
+                res,
+                targetWorkspaceId,
+                targetSessionId,
+                admission,
+                evaluated,
+                fullAuthority,
+            );
+            if (!authz.ok) {
+                return;
             }
             this.#trackHttpRequest(res);
             await handleEntryRoute(
@@ -449,6 +601,14 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                 targetSessionId,
                 url,
                 req.method === "HEAD" ? "HEAD" : "GET",
+                authz.isolatedActorId !== undefined && evaluated.ok
+                    ? {
+                          isolatedActorId: authz.isolatedActorId,
+                          capabilities: evaluated.capabilities,
+                          wsTarget: authz.wsTarget,
+                          resourceOrigin: this.#httpOrigin(req),
+                      }
+                    : undefined,
             );
             return;
         }
@@ -457,7 +617,8 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
             const workspaceId = Number(filesMatch[1]);
             if (!fullAuthority) {
                 const granted = await this.#seam.listWorkspaces({ scopes: admission.scopes });
-                if (!granted.some((w) => w.id === workspaceId)) {
+                const matchedWs = granted.find((w) => w.id === workspaceId);
+                if (matchedWs === undefined) {
                     writeHttpProblem(
                         res,
                         Problems.create(
@@ -471,8 +632,15 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                     return;
                 }
                 const requiredFileScope = isFileUpload ? `files:write:${workspaceId}` : `files:read:${workspaceId}`;
-                if (!evaluated.ok || !satisfiesCapabilityScope(evaluated.capabilities, requiredFileScope)) {
-                    if (isFileDownload && (!evaluated.ok || !hasWorkspaceSessionAccess(evaluated.capabilities, workspaceId))) {
+                if (!evaluated.ok || !satisfiesCapabilityScope(evaluated.capabilities, requiredFileScope, granted)) {
+                    if (
+                        isFileDownload &&
+                        (!evaluated.ok ||
+                            !hasWorkspaceSessionAccess(
+                                evaluated.capabilities,
+                                workspaceScopeTarget(matchedWs.id, matchedWs.name),
+                            ))
+                    ) {
                         writeHttpProblem(
                             res,
                             Problems.create(
@@ -524,31 +692,17 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
         if (messagesMatch !== null && req.method === "GET") {
             const targetWorkspaceId = Number(messagesMatch[1]);
             const targetSessionId = Number(messagesMatch[2]);
-            if (!fullAuthority) {
-                const derived = evaluated.ok
-                    ? deriveWorkspaceSessionCapabilityScope(evaluated.capabilities, targetWorkspaceId)
-                    : { allowed: false as const };
-                const targetSession = derived.allowed
-                    ? await this.#seam.readSession({
-                          workspaceId: targetWorkspaceId,
-                          identity: { id: targetSessionId },
-                      })
-                    : null;
-                if (
-                    !derived.allowed ||
-                    (targetSession !== null &&
-                        !isSessionCapabilitySubset(targetSession.capabilityScope ?? null, derived.scope))
-                ) {
-                    const refusal = createInsufficientScopeRefusal({
-                        domain: "acp:http",
-                        codePrefix: "acp/http",
-                        resourceOrigin: this.#httpOrigin(req),
-                        requiredScopes: [`acp:${targetWorkspaceId}`],
-                    });
-                    res.setHeader("www-authenticate", refusal.challenge);
-                    writeHttpProblem(res, refusal.problem);
-                    return;
-                }
+            const authz = await this.#authorizeHttpSessionRead(
+                req,
+                res,
+                targetWorkspaceId,
+                targetSessionId,
+                admission,
+                evaluated,
+                fullAuthority,
+            );
+            if (!authz.ok) {
+                return;
             }
             this.#trackHttpRequest(res);
             await handleMessagesRoute(
@@ -559,6 +713,7 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                 targetWorkspaceId,
                 targetSessionId,
                 url,
+                authz.isolatedActorId,
             );
             return;
         }
@@ -623,6 +778,9 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
             this.#requestContext.run(
                 {
                     ...projectAdmissionSubject(admission),
+                    ...(admission.picture !== undefined ? { picture: admission.picture } : {}),
+                    ...(admission.locale !== undefined ? { locale: admission.locale } : {}),
+                    ...(admission.zoneinfo !== undefined ? { zoneinfo: admission.zoneinfo } : {}),
                     canDelegateActor: admission.canDelegateActor === true,
                     ...(admission.identityAssertion !== undefined ? { identityAssertion: admission.identityAssertion } : {}),
                     ...(admission.expiresAt !== undefined ? { expiresAt: admission.expiresAt } : {}),
@@ -702,6 +860,9 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
         const wsTraceContext = extractW3cTraceContext(req.headers);
         const app = createConnectionAgent(this.#agentContext(wsOrigin), {
             ...projectAdmissionSubject(admission),
+            ...(admission.picture !== undefined ? { picture: admission.picture } : {}),
+            ...(admission.locale !== undefined ? { locale: admission.locale } : {}),
+            ...(admission.zoneinfo !== undefined ? { zoneinfo: admission.zoneinfo } : {}),
             canDelegateActor: admission.canDelegateActor === true,
             ...(admission.identityAssertion !== undefined ? { identityAssertion: admission.identityAssertion } : {}),
             ...(wsTraceContext !== undefined ? { traceContext: wsTraceContext } : {}),
@@ -719,6 +880,9 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                               return await this.#requestContext.run(
                                   {
                                       ...projectAdmissionSubject(admission),
+                                      ...(admission.picture !== undefined ? { picture: admission.picture } : {}),
+                                      ...(admission.locale !== undefined ? { locale: admission.locale } : {}),
+                                      ...(admission.zoneinfo !== undefined ? { zoneinfo: admission.zoneinfo } : {}),
                                       canDelegateActor: admission.canDelegateActor === true,
                                       ...(admission.identityAssertion !== undefined
                                           ? { identityAssertion: admission.identityAssertion }
@@ -863,7 +1027,7 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                 return;
             }
             const requiredScope = `files:write:${workspaceId}`;
-            if (!evaluated.ok || !satisfiesCapabilityScope(evaluated.capabilities, requiredScope)) {
+            if (!evaluated.ok || !satisfiesCapabilityScope(evaluated.capabilities, requiredScope, granted)) {
                 const refusal = createInsufficientScopeRefusal({
                     domain: "acp:http",
                     codePrefix: "acp/http",
@@ -1020,6 +1184,162 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
         }
     }
 
+    #filterIsolatedSessionUpdate(bound: BoundSession, update: SessionUpdate): SessionUpdate | null {
+        const isolatedId = bound.isolatedActorId;
+        if (isolatedId === undefined) return update;
+
+        switch (update.sessionUpdate) {
+            case "replay_complete":
+            case "session_info_update":
+                return update;
+
+            case "user_message_chunk":
+            case "agent_message_chunk": {
+                if (!updateMatchesActor(update, isolatedId, true)) {
+                    return null;
+                }
+                if (typeof update.messageId === "string" && update.messageId.length > 0) {
+                    bound.deliveredMessageIds ??= new Set();
+                    bound.deliveredMessageIds.add(update.messageId);
+                }
+                return update;
+            }
+
+            case "user_message":
+            case "agent_message": {
+                const msgId = typeof update.messageId === "string" ? update.messageId : "";
+                if (
+                    (msgId.length > 0 && bound.deliveredMessageIds?.has(msgId) === true) ||
+                    updateMatchesActor(update, isolatedId, true)
+                ) {
+                    if (msgId.length > 0) {
+                        bound.deliveredMessageIds ??= new Set();
+                        bound.deliveredMessageIds.add(msgId);
+                    }
+                    return update;
+                }
+                return null;
+            }
+
+            case "cursor_update": {
+                const anchor = isRecord(update.anchor) ? update.anchor : null;
+                if (
+                    anchor !== null &&
+                    (anchor.type === "user_message" || anchor.type === "agent_message") &&
+                    typeof anchor.messageId === "string" &&
+                    bound.deliveredMessageIds?.has(anchor.messageId) === true
+                ) {
+                    return update;
+                }
+                return null;
+            }
+
+            case "tool_call_update": {
+                if (
+                    typeof update.toolCallId === "string" &&
+                    update.toolCallId.startsWith("int:") &&
+                    isRecord(update._meta) &&
+                    isRecord(update._meta.plurnk) &&
+                    isRecord(update._meta.plurnk.interaction) &&
+                    isRecord(update._meta.plurnk.interaction.targetActor) &&
+                    update._meta.plurnk.interaction.targetActor.id === isolatedId
+                ) {
+                    return update;
+                }
+                return null;
+            }
+
+            case "state_update": {
+                const rawMeta = update._meta;
+                let sanitizedMeta: Record<string, unknown> | undefined;
+                if (isRecord(rawMeta) && isRecord(rawMeta.plurnk)) {
+                    const plurnkRec = rawMeta.plurnk;
+                    const profileId =
+                        isRecord(plurnkRec.actorProfile) && typeof plurnkRec.actorProfile.id === "string"
+                            ? plurnkRec.actorProfile.id
+                            : undefined;
+                    const matchesSelf =
+                        profileId !== undefined
+                            ? profileId === isolatedId
+                            : typeof plurnkRec.actor === "string"
+                              ? plurnkRec.actor === isolatedId
+                              : false;
+                    if (matchesSelf) {
+                        sanitizedMeta = {
+                            plurnk: {
+                                ...(typeof plurnkRec.actor === "string" ? { actor: plurnkRec.actor } : {}),
+                                ...(isRecord(plurnkRec.actorProfile)
+                                    ? { actorProfile: plurnkRec.actorProfile }
+                                    : {}),
+                                ...(isRecord(plurnkRec.terminal) ? { terminal: plurnkRec.terminal } : {}),
+                            },
+                        };
+                    }
+                }
+                if (update.state === "running") {
+                    return {
+                        sessionUpdate: "state_update",
+                        state: "running",
+                        background: [],
+                        ...(sanitizedMeta !== undefined ? { _meta: sanitizedMeta } : {}),
+                    };
+                }
+                if (update.state === "requires_action") {
+                    return {
+                        sessionUpdate: "state_update",
+                        state: "requires_action",
+                        background: [],
+                        ...(sanitizedMeta !== undefined ? { _meta: sanitizedMeta } : {}),
+                    };
+                }
+                if (update.state === "idle") {
+                    const { usage: _omittedUsage, _meta: _omittedMeta, ...idleBase } = update;
+                    return {
+                        ...idleBase,
+                        background: [],
+                        ...(sanitizedMeta !== undefined ? { _meta: sanitizedMeta } : {}),
+                    };
+                }
+                return null;
+            }
+
+            case "_plurnk_telemetry": {
+                if (!isRecord(update._meta) || !isRecord(update._meta.plurnk)) return null;
+                const statusRec = isRecord(update._meta.plurnk.status) ? update._meta.plurnk.status : null;
+                if (statusRec === null) return null;
+                const matchesItem = (item: unknown): boolean => {
+                    if (!isRecord(item)) return false;
+                    if (isRecord(item.actorProfile) && item.actorProfile.id === isolatedId) return true;
+                    if (typeof item.path === "string" && extractExteriorActorId(item.path) === isolatedId) return true;
+                    return false;
+                };
+                const filteredInbox = Array.isArray(statusRec.inbox)
+                    ? statusRec.inbox.filter(matchesItem)
+                    : undefined;
+                const filteredOpen = Array.isArray(statusRec.openMessages)
+                    ? statusRec.openMessages.filter(matchesItem)
+                    : undefined;
+                if (filteredInbox === undefined && filteredOpen === undefined) {
+                    return null;
+                }
+                return {
+                    sessionUpdate: "_plurnk_telemetry",
+                    _meta: {
+                        plurnk: {
+                            status: {
+                                ...(filteredInbox !== undefined ? { inbox: filteredInbox } : {}),
+                                ...(filteredOpen !== undefined ? { openMessages: filteredOpen } : {}),
+                            },
+                        },
+                    },
+                };
+            }
+
+            default:
+                return null;
+        }
+    }
+
     #notifyPeerSession = (peer: AcpPeer, sessionId: string, update: SessionUpdate): void => {
         if (peer.client === null) return;
         const bound = peer.sessions.get(sessionId);
@@ -1027,23 +1347,28 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
             bound.heldUpdates.push(update);
             return;
         }
-        let deliveredUpdate = update;
-        if (update.sessionUpdate === "state_update") {
+        const filtered = bound !== undefined ? this.#filterIsolatedSessionUpdate(bound, update) : update;
+        if (filtered === null) return;
+        let deliveredUpdate = filtered;
+        if (filtered.sessionUpdate === "state_update") {
             if (bound !== undefined) {
                 if (
-                    update.state === "idle" ||
-                    update.state === "running" ||
-                    update.state === "requires_action"
+                    filtered.state === "idle" ||
+                    filtered.state === "running" ||
+                    filtered.state === "requires_action"
                 ) {
-                    bound.foregroundState = update.state;
+                    bound.foregroundState = filtered.state;
                 }
-                if (update.background === undefined) {
-                    deliveredUpdate = { ...update, background: bound.background };
-                } else if (Array.isArray(update.background)) {
-                    bound.background = [...update.background];
+                if (bound.isolatedActorId !== undefined) {
+                    bound.background = [];
+                    deliveredUpdate = { ...filtered, background: [] };
+                } else if (filtered.background === undefined) {
+                    deliveredUpdate = { ...filtered, background: bound.background };
+                } else if (Array.isArray(filtered.background)) {
+                    bound.background = [...filtered.background];
                 }
-            } else if (update.background === undefined) {
-                deliveredUpdate = { ...update, background: [] };
+            } else if (filtered.background === undefined) {
+                deliveredUpdate = { ...filtered, background: [] };
             }
         }
         void peer.client
