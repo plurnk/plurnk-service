@@ -48,6 +48,9 @@ describe("OptionCoercion", () => {
         assert.equal(isCallerTargetAlias("  SESSION://OPERATOR "), true);
         assert.equal(isCallerTargetAlias("session://worker_1"), false);
         assert.equal(isConclusionCallerAlias("session://worker_1"), true);
+        assert.equal(isConclusionCallerAlias("done"), true);
+        assert.equal(isConclusionCallerAlias("  FAIL "), true);
+        assert.equal(isConclusionCallerAlias("reply"), true);
         assert.equal(isConclusionCallerAlias("message://main/1234"), false);
 
         assert.equal(isBareScriptFilename("js", "scripts/build.mts"), true);

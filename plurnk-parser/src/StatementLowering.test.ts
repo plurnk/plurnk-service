@@ -792,6 +792,46 @@ describe("StatementLowering and ExpressionSerializer", () => {
             }
         }
 
+        const doneTextAndData = PlurnkParser.lowerMcpCall({
+            name: "mcp",
+            arguments: {
+                server: "plurnk",
+                tool: "done",
+                aside: "answer 25!",
+                arguments: {
+                    target: "done",
+                    text: "25! = 15,511,210,043,330,985,984,000,000",
+                    data: 1551121004333098.5,
+                },
+            },
+        });
+        assert.equal(doneTextAndData.items[0]?.kind, "statement");
+        if (doneTextAndData.items[0]?.kind === "statement" && doneTextAndData.items[0].statement.op === "done") {
+            const stmt = doneTextAndData.items[0].statement;
+            assert.equal(stmt.target, null);
+            assert.deepEqual(stmt.body, {
+                raw: "25! = 15,511,210,043,330,985,984,000,000",
+                json: 1551121004333098.5,
+                structured: true,
+            });
+            assert.deepEqual(PlurnkParser.toMcpCall(stmt), {
+                server: "plurnk",
+                tool: "done",
+                aside: "answer 25!",
+                arguments: {
+                    text: "25! = 15,511,210,043,330,985,984,000,000",
+                    data: 1551121004333098.5,
+                },
+            });
+            const reparsed = PlurnkParser.parseStatements(stringifyStatement(stmt));
+            assert.equal(reparsed.items[0]?.kind, "statement");
+            if (reparsed.items[0]?.kind === "statement" && reparsed.items[0].statement.op === "done") {
+                assert.equal(reparsed.items[0].statement.body?.raw, "25! = 15,511,210,043,330,985,984,000,000");
+                assert.equal(reparsed.items[0].statement.body?.json, 1551121004333098.5);
+                assert.equal(reparsed.items[0].statement.body?.structured, true);
+            }
+        }
+
         const bareStructured = PlurnkParser.lowerMcpCall({
             name: "mcp",
             arguments: {

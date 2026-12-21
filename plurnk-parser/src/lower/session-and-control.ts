@@ -464,16 +464,20 @@ export const buildConclusion = (
         const aside = ctx.resolveAside(first);
         const attachments = toAttachments(first.attachments, pos);
         const rawText = first.text ?? first.content ?? first.body ?? first.message ?? first.reason ?? first.summary ?? first.note;
+        const explicitText = rawText === undefined || rawText === null || rawText === "" ? null : ctx.coerceBodyString(rawText);
         const hasStructuredData = op === "done" && first.data !== undefined;
         const body: SendBody | null = hasStructuredData
             ? {
-                  raw: JSON.stringify(first.data, null, 2),
+                  raw: explicitText !== null && explicitText.length > 0 ? explicitText : JSON.stringify(first.data, null, 2),
                   json: structuredClone(first.data),
                   structured: true,
               }
             : first.json !== undefined
-              ? { raw: JSON.stringify(first.json), json: first.json }
-              : (rawText === undefined || rawText === null || rawText === "" ? null : toSendBody(ctx.coerceBodyString(rawText)));
+              ? {
+                    raw: explicitText !== null && explicitText.length > 0 ? explicitText : JSON.stringify(first.json),
+                    json: first.json,
+                }
+              : (explicitText === null ? null : toSendBody(explicitText));
         if (targets.length === 0) {
             return ctx.emitStatement({ op, aside, target: null, lineMarker: null, attachments, body, position: pos });
         }

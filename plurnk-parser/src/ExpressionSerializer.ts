@@ -246,6 +246,10 @@ export const toMcpCall = (statement: PlurnkStatement): McpToolCallPayload => {
             if (statement.target !== null) args.target = spelledTarget(statement.target);
             if (statement.attachments !== null) args.attachments = statement.attachments;
             if (statement.op === "done" && statement.body?.structured === true) {
+                const defaultRaw = JSON.stringify(statement.body.json, null, 2);
+                if (statement.body.raw.length > 0 && statement.body.raw !== defaultRaw) {
+                    args.text = statement.body.raw;
+                }
                 args.data = structuredClone(statement.body.json);
             } else if (statement.body !== null && statement.body.raw.length > 0) {
                 args.text = statement.body.raw;
