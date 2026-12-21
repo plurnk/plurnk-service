@@ -15,21 +15,23 @@ import { formatListPageFooter, parseFamilyDiscoverArgs, parseFamilyListArgs } fr
 
 export type { ScheduleRunResult, ScheduleStatus, ScheduledStepReceipt, ScheduledToolCall };
 
-export const SCHEDULE_USAGE = `usage: /schedule [list|show|inspect|discover|add|replace|run|done|reopen|enable|disable|remove] [options]
+export const SCHEDULE_USAGE = `usage: /schedule [list|show|inspect|discover|add|replace|run|review|done|fail|reopen|enable|disable|remove] [options]
 
 subcommands:
   list [query] [--state <s>] [--origin <o>] [--offset <n>] [--limit <n>]
-                                           List or filter workspace schedules and macros (default).
-  show <alias> | inspect <alias>           Inspect one schedule or macro definition in full.
+                                           List or filter workspace schedules, obligations, and macros (default).
+  show <alias> | inspect <alias>           Inspect one schedule, obligation, or macro definition in full.
   discover [<rule>] [--cursor <c>] [--limit <n>]
                                            Show workspace clock or preview occurrences of <rule>.
-  add <alias> <session> <rule> <prompt...> Add a prompt schedule (cron, RRULE, +duration, ISO, manual, or once).
-  add <alias> [--manual|--once|--rule <r>] --target <session> [--persona <p>] [--catchup|--no-catchup] --prompt <text>
-  add <alias> [--manual|--once|--rule <r>] --step <server>.<tool> ['<json>'] [--aside <label>] [--step ...]
-  add <alias> [--manual|--once|--rule <r>] --run '<json-steps>'
-  replace ...                              Replace an existing schedule or macro using any add form.
+  add <alias> <session> <rule> <prompt...> Add a prompt schedule (cron, RRULE, VALUE=DATE, +duration, ISO, manual, or once).
+  add <alias> [--manual|--once|--rule <r>] [--on <uri|json>] --target <session> [--persona <p>] [--catchup|--no-catchup] --prompt <text>
+  add <alias> [--manual|--once|--rule <r>] [--on <uri|json>] --step <server>.<tool> ['<json>'] [--aside <label>] [--step ...]
+  add <alias> [--manual|--once|--rule <r>] [--on <uri|json>] --run '<json-steps>'
+  add <alias> [--manual|--once|--rule <r>] --title <text> [--description <text>] [--owner <uri>] [--assignee <uri>] [--sticky|--no-sticky] [--on <uri|json>]
+  replace ...                              Replace an existing schedule, obligation, or macro using any add form.
   run <alias>                              Execute a schedule or macro now and display step receipts.
-  done <alias> | reopen <alias>            Mark an obligation done or reopen it.
+  review <alias> | done <alias> | fail <alias> | reopen <alias>
+                                           Transition an obligation's status (review, done, fail, or open).
   enable <alias> | disable <alias>         Enable or disable a schedule.
   remove <alias>                           Remove a workspace schedule.
 `;
@@ -37,7 +39,14 @@ subcommands:
 export const SCHEDULE_ADD_FLAGS: readonly { readonly value: string; readonly description: string }[] = Object.freeze([
     { value: "--manual", description: "Reusable on-demand trigger (default)" },
     { value: "--once", description: "Single-shot unscheduled obligation" },
-    { value: "--rule", description: "Cron, RRULE, +duration, or ISO timestamp" },
+    { value: "--rule", description: "Cron, RRULE, VALUE=DATE, +duration, or ISO timestamp" },
+    { value: "--on", description: "Event trigger URI or JSON transition hook map" },
+    { value: "--title", description: "Declarative RFC 8984 obligation title" },
+    { value: "--description", description: "Declarative obligation description" },
+    { value: "--owner", description: "Obligation owner URI (acp://<id> or session://<name>)" },
+    { value: "--assignee", description: "Obligation assignee URI (acp://<id> or session://<name>)" },
+    { value: "--sticky", description: "Carry open obligations forward across occurrences" },
+    { value: "--no-sticky", description: "Do not carry open obligations across occurrences" },
     { value: "--step", description: "Add macro step: <server>.<tool> ['<json>']" },
     { value: "--run", description: "JSON array of macro tool-call steps" },
     { value: "--aside", description: "Short label for the preceding --step" },
@@ -131,8 +140,31 @@ export const tokenizeSlashArgs = (raw: string): string[] => {
     return tokens;
 };
 
-const normalizeTarget = (raw: string): string =>
-    raw.startsWith("session://") ? raw : `session://${raw}`;
+const normalizeActorOrSessionUri = (raw: string): string => {
+    const trimmed = raw.trim();
+    if (/^[a-z][a-z0-9+.-]*:\/\//iu.test(trimmed)) return trimmed;
+    return `acp://${trimmed}`;
+};
+
+const parseOnValue = (values: readonly string[]): unknown => {
+    if (values.length === 1) {
+        const single = values[0].trim();
+        if (single.startsWith("{") || single.startsWith("[")) {
+            let parsed: unknown;
+            try {
+                parsed = JSON.parse(single);
+            } catch (err) {
+                throw usageError(
+                    "Invalid --on JSON",
+                    `--on JSON could not be parsed: ${err instanceof Error ? err.message : String(err)}`,
+                );
+            }
+            return parsed;
+        }
+        return single;
+    }
+    return values.map((v) => v.trim()).filter((v) => v.length > 0);
+};
 
 const validateToolCall = (raw: unknown, index: number): ScheduledToolCall => {
     if (!isRecord(raw)) {
@@ -309,21 +341,31 @@ export const parseScheduleFamilyArgs = (
         };
     }
 
-    if (sub === "done" || sub === "reopen" || sub === "open") {
+    if (sub === "done" || sub === "review" || sub === "submit" || sub === "fail" || sub === "reopen" || sub === "open") {
         const alias = (rest[0] ?? "").trim();
         if (alias.length === 0) {
             throw usageError("Missing schedule alias", `usage: /schedule ${sub} <alias>`);
         }
+        const nextStatus: ScheduleStatus =
+            sub === "done"
+                ? "done"
+                : sub === "review" || sub === "submit"
+                  ? "review"
+                  : sub === "fail"
+                    ? "fail"
+                    : "open";
         return {
             scopePrefix: "workspace",
             sub: "status",
             rest,
             actionName: "workspace.schedule.status",
-            params: { alias, status: sub === "done" ? "done" : "open" },
+            params: { alias, status: nextStatus },
         };
     }
 
     if (sub === "add" || sub === "replace") {
+        const normalizeTarget = (raw: string): string =>
+            raw.startsWith("session://") ? raw : `session://${raw}`;
         let timingKind: "manual" | "once" | "rule" | undefined;
         let ruleFlag: string | undefined;
         let runFlag: string | undefined;
@@ -331,6 +373,12 @@ export const parseScheduleFamilyArgs = (
         let promptFlag: string | undefined;
         let personaFlag: string | undefined;
         let catchupFlag: boolean | undefined;
+        let titleFlag: string | undefined;
+        let descriptionFlag: string | undefined;
+        let ownerFlag: string | undefined;
+        let assigneeFlag: string | undefined;
+        let stickyFlag: boolean | undefined;
+        const onValues: string[] = [];
         const steps: Array<{ server: string; tool: string; arguments?: Record<string, unknown>; aside?: string }> = [];
         const posArgs: string[] = [];
 
@@ -419,6 +467,35 @@ export const parseScheduleFamilyArgs = (
                 catchupFlag = true;
             } else if (tok === "--no-catchup") {
                 catchupFlag = false;
+            } else if (tok === "--title") {
+                titleFlag = requireFlagValue("--title", rest[i + 1]);
+                i += 1;
+            } else if (tok.startsWith("--title=")) {
+                titleFlag = tok.slice("--title=".length);
+            } else if (tok === "--description") {
+                descriptionFlag = requireFlagValue("--description", rest[i + 1]);
+                i += 1;
+            } else if (tok.startsWith("--description=")) {
+                descriptionFlag = tok.slice("--description=".length);
+            } else if (tok === "--owner") {
+                ownerFlag = requireFlagValue("--owner", rest[i + 1]);
+                i += 1;
+            } else if (tok.startsWith("--owner=")) {
+                ownerFlag = tok.slice("--owner=".length);
+            } else if (tok === "--assignee") {
+                assigneeFlag = requireFlagValue("--assignee", rest[i + 1]);
+                i += 1;
+            } else if (tok.startsWith("--assignee=")) {
+                assigneeFlag = tok.slice("--assignee=".length);
+            } else if (tok === "--sticky") {
+                stickyFlag = true;
+            } else if (tok === "--no-sticky") {
+                stickyFlag = false;
+            } else if (tok === "--on") {
+                onValues.push(requireFlagValue("--on", rest[i + 1]));
+                i += 1;
+            } else if (tok.startsWith("--on=")) {
+                onValues.push(tok.slice("--on=".length));
             } else {
                 posArgs.push(tok);
             }
@@ -438,6 +515,15 @@ export const parseScheduleFamilyArgs = (
                 "Use either --run '<json-steps>' or repeatable --step flags, not both.",
             );
         }
+
+        const declarativeExtras: Record<string, unknown> = {
+            ...(titleFlag !== undefined && titleFlag.trim().length > 0 ? { title: titleFlag.trim() } : {}),
+            ...(descriptionFlag !== undefined && descriptionFlag.trim().length > 0 ? { description: descriptionFlag.trim() } : {}),
+            ...(ownerFlag !== undefined && ownerFlag.trim().length > 0 ? { owner: normalizeActorOrSessionUri(ownerFlag) } : {}),
+            ...(assigneeFlag !== undefined && assigneeFlag.trim().length > 0 ? { assignee: normalizeActorOrSessionUri(assigneeFlag) } : {}),
+            ...(stickyFlag !== undefined ? { sticky: stickyFlag } : {}),
+            ...(onValues.length > 0 ? { on: parseOnValue(onValues) } : {}),
+        };
 
         const isMacro = runFlag !== undefined || steps.length > 0;
         if (isMacro) {
@@ -462,6 +548,29 @@ export const parseScheduleFamilyArgs = (
                         ? { target: normalizeTarget(targetFlag) }
                         : {}),
                     ...(catchupFlag !== undefined ? { catchup: catchupFlag } : {}),
+                    ...declarativeExtras,
+                },
+            };
+        }
+
+        const hasDeclarativeTask =
+            Object.keys(declarativeExtras).some((k) => k !== "on")
+            && targetFlag === undefined
+            && promptFlag === undefined
+            && posArgs.length <= 2;
+
+        if (hasDeclarativeTask) {
+            const rawRule = ruleFlag ?? posArgs[1];
+            return {
+                scopePrefix,
+                sub,
+                rest,
+                actionName: `${scopePrefix}.schedule.${sub}`,
+                params: {
+                    alias,
+                    ...(rawRule !== undefined && rawRule.trim().length > 0 ? { rule: rawRule.trim() } : {}),
+                    ...(catchupFlag !== undefined ? { catchup: catchupFlag } : {}),
+                    ...declarativeExtras,
                 },
             };
         }
@@ -485,7 +594,7 @@ export const parseScheduleFamilyArgs = (
         if (!sessionArg || sessionArg.trim().length === 0 || !promptText || promptText.trim().length === 0) {
             throw usageError(
                 "Incomplete schedule definition",
-                `usage: /schedule ${sub} <alias> <session> <rule> <prompt...> (or --target <session> --prompt <text> or --step <server>.<tool>)`,
+                `usage: /schedule ${sub} <alias> <session> <rule> <prompt...> (or --target <session> --prompt <text>, --step <server>.<tool>, or --title <text>)`,
             );
         }
 
@@ -501,13 +610,14 @@ export const parseScheduleFamilyArgs = (
                 prompt: promptText.trim(),
                 ...(personaFlag !== undefined && personaFlag.length > 0 ? { persona: personaFlag } : {}),
                 ...(catchupFlag !== undefined ? { catchup: catchupFlag } : {}),
+                ...declarativeExtras,
             },
         };
     }
 
     throw usageError(
         "Unknown schedule subcommand",
-        `Unknown schedule subcommand '${sub}'. Use list, show, inspect, discover, add, replace, run, done, reopen, enable, disable, or remove.`,
+        `Unknown schedule subcommand '${sub}'. Use list, show, inspect, discover, add, replace, run, review, done, fail, reopen, enable, disable, or remove.`,
     );
 };
 
@@ -529,8 +639,18 @@ const summarizeScheduleAction = (def: Readonly<Record<string, unknown>>): string
     const target = typeof def.target === "string" ? def.target : "";
     const persona = typeof def.persona === "string" && def.persona.length > 0 ? ` (${def.persona})` : "";
     const prompt = typeof def.prompt === "string" ? def.prompt.trim().replace(/\s+/gu, " ") : "";
-    const clipped = prompt.length > 60 ? `${prompt.slice(0, 59)}…` : prompt;
-    return [target.length > 0 ? `${target}${persona}` : "", clipped].filter((p) => p.length > 0).join(" · ");
+    if (target.length > 0 || prompt.length > 0) {
+        const clipped = prompt.length > 60 ? `${prompt.slice(0, 59)}…` : prompt;
+        return [target.length > 0 ? `${target}${persona}` : "", clipped].filter((p) => p.length > 0).join(" · ");
+    }
+    const title = typeof def.title === "string" ? def.title.trim().replace(/\s+/gu, " ") : "";
+    const assignee = typeof def.assignee === "string" ? def.assignee : "";
+    const owner = typeof def.owner === "string" ? def.owner : "";
+    const actors = [assignee.length > 0 ? `assignee=${assignee}` : "", owner.length > 0 ? `owner=${owner}` : ""]
+        .filter((p) => p.length > 0)
+        .join(" ");
+    const clippedTitle = title.length > 60 ? `${title.slice(0, 59)}…` : title;
+    return [clippedTitle, actors].filter((p) => p.length > 0).join(" · ");
 };
 
 const compactRuleLabel = (
@@ -567,7 +687,8 @@ export const formatScheduleRows = (result: Readonly<Record<string, unknown>>): s
         const def = isRecord(rawItem.definition) ? rawItem.definition : {};
         const detail = isRecord(rawItem.detail) ? rawItem.detail : {};
         const isMacro = Array.isArray(def.run) || detail.kind === "run";
-        const kindLabel = isMacro ? "macro" : "prompt";
+        const isPrompt = typeof def.prompt === "string" || detail.kind === "prompt";
+        const kindLabel = isMacro ? "macro" : isPrompt ? "prompt" : "task";
         const statusLabel = typeof detail.status === "string"
             ? `status=${detail.status}`
             : state === "unavailable"
@@ -609,16 +730,44 @@ export const formatScheduleInspect = (entry: Readonly<Record<string, unknown>>):
     const detail = isRecord(entry.detail) ? entry.detail : {};
     const prov = isRecord(entry.provenance) ? entry.provenance : {};
     const isMacro = Array.isArray(def.run) || detail.kind === "run";
+    const isPrompt = typeof def.prompt === "string" || detail.kind === "prompt";
     const status = typeof detail.status === "string" ? detail.status : state === "unavailable" ? "fail" : "open";
     const rule = typeof detail.rule === "string" ? detail.rule : typeof def.rule === "string" ? def.rule : "manual";
     const ruleText = typeof detail.text === "string" && detail.text.length > 0 ? ` (${detail.text})` : "";
 
     const lines: string[] = [
         `alias:     ${alias}`,
-        `kind:      ${isMacro ? "macro (run)" : "prompt"}`,
+        `kind:      ${isMacro ? "macro (run)" : isPrompt ? "prompt" : "task"}`,
         `state:     ${state} (status=${status}, origin=${origin})`,
         `rule:      ${rule.replace(/\r?\n/gu, " / ")}${ruleText}`,
     ];
+    if (typeof def.title === "string" && def.title.length > 0) {
+        lines.push(`title:     ${def.title}`);
+    }
+    if (typeof def.description === "string" && def.description.length > 0) {
+        lines.push(`desc:      ${def.description}`);
+    }
+    if (typeof def.owner === "string" && def.owner.length > 0) {
+        lines.push(`owner:     ${def.owner}`);
+    }
+    if (typeof def.assignee === "string" && def.assignee.length > 0) {
+        lines.push(`assignee:  ${def.assignee}`);
+    }
+    if (typeof def.sticky === "boolean") {
+        lines.push(`sticky:    ${String(def.sticky)}`);
+    }
+    if (def.on !== undefined) {
+        lines.push(`on:        ${typeof def.on === "string" ? def.on : JSON.stringify(def.on)}`);
+    }
+    if (typeof detail.occurrence === "string" && detail.occurrence.length > 0) {
+        lines.push(`occur:     ${detail.occurrence}`);
+    }
+    if (typeof detail.streak === "number") {
+        lines.push(`streak:    ${String(detail.streak)}`);
+    }
+    if (typeof detail.reviewAt === "string" && detail.reviewAt.length > 0) {
+        lines.push(`reviewAt:  ${detail.reviewAt}`);
+    }
     if (typeof detail.next === "string" && detail.next.length > 0) {
         lines.push(`next:      ${detail.next}`);
     }
@@ -789,8 +938,23 @@ export const formatScheduleStatusResult = (
 ): string => {
     const alias = typeof result.alias === "string" && result.alias.length > 0 ? result.alias : fallbackAlias;
     const status = typeof result.status === "string" ? result.status : "open";
-    const doneNote = typeof result.doneAt === "string" && result.doneAt.length > 0 ? `  (done ${result.doneAt})` : "";
-    return `${alias}  ${status}${doneNote}`;
+    const notes: string[] = [];
+    if (typeof result.occurrence === "string" && result.occurrence.length > 0) {
+        notes.push(result.occurrence);
+    }
+    if (typeof result.streak === "number" && result.streak > 0) {
+        notes.push(`streak ${String(result.streak)}`);
+    }
+    if (typeof result.doneAt === "string" && result.doneAt.length > 0) {
+        notes.push(`done ${result.doneAt}`);
+    } else if (typeof result.reviewAt === "string" && result.reviewAt.length > 0) {
+        notes.push(`review ${result.reviewAt}`);
+    }
+    if (typeof result.loopId === "number") {
+        notes.push(`loop ${String(result.loopId)}`);
+    }
+    const suffix = notes.length > 0 ? `  (${notes.join(" · ")})` : "";
+    return `${alias}  ${status}${suffix}`;
 };
 
 /**

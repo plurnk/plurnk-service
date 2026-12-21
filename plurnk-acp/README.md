@@ -4,10 +4,10 @@ Standard ACPv2 (`@agentclientprotocol/sdk/experimental/v2/unstable`) server modu
 
 ## `/acp` Interface
 
-Mounts `/acp` on the shared HTTP/WebSocket listener (`Upgrade: websocket`, `POST`/`GET`/`DELETE /acp`), plus `GET`/`HEAD /acp/<workspaceId>/<sessionId>/entry`, `GET /acp/<workspaceId>/<sessionId>/messages`, and `GET`/`HEAD`/`PUT /acp/<workspaceId>/files`.
+Mounts `/acp` on the shared HTTP/WebSocket listener (`Upgrade: websocket`, `POST`/`GET`/`DELETE /acp`), plus `GET`/`HEAD`/`PUT`/`DELETE /acp/<workspaceSpecifier>/entries`, `GET`/`HEAD /acp/<workspaceId>/<sessionId>/entry`, `GET /acp/<workspaceId>/<sessionId>/messages`, and `GET`/`HEAD`/`PUT`/`DELETE /acp/<workspaceId>/files`.
 
 - **Methods:** `initialize`, `session/new`, `session/resume`, `session/fork`, `session/rewind`, `session/list`, `session/archive`, `session/unarchive`, `session/delete`, `session/options`, `session/status`, `session/set_title`, `session/close`, `session/set_config_option`, `session/prompt`, `session/cancel`, `tool_call/cancel`, `terminal/cancel`, `auth/status`, `auth/logout`, `providers/list`, `mcp/message`, and `_plurnk/action`.
-- **Capability-scope narrowing:** When OIDC capability scopes are configured, full-authority `acp` tokens access the entire `/acp` surface, whereas `files:read[:<workspaceId>]` and `files:write[:<workspaceId>]` tokens without `acp` admit only `initialize`, `workspace.list`, `workspace.files.*`, and `/acp/<workspaceId>/files` within granted workspaces (`403 insufficient-scope` elsewhere).
+- **3-role tenancy & capability-scope narrowing:** Supports symbolic `<workspaceName>` and numeric `<workspaceId>` scopes across workspace stewards (`acp[:<ws>]`), session drivers (`session[:<ws>]`), isolated actor participants (`actor[:<ws>]` with SCIM 2.0 `acp://<id>` rosters, uniform 4-face isolation, and `targetActor`-routed elicitations), and file/entry collaborators (`files:read[:<ws>]`, `files:write[:<ws>]`).
 
 ## Event Projection
 
@@ -30,7 +30,8 @@ The package root and `@plurnk/plurnk-acp/module` export the daemon server module
 
 | Export (`@plurnk/plurnk-acp/client`) | Purpose |
 | --- | --- |
-| `PlurnkAcpClient` | Streamable HTTP and WebSocket (`?passive=1`) client with cookie affinity, bearer `onUnauthorized` refresh, typed `action(kind, params, target?)`, `ensureSession`, and `_plurnk_cursor` reconnect delta replay. |
+| `PlurnkAcpClient`, `PlurnkClientHttpError` | Streamable HTTP and WebSocket (`?passive=1`) client with cookie affinity, bearer `onUnauthorized` refresh, typed `action(kind, params, target?)`, `readMessages`, `entryUrl`/`readEntry`/`writeEntry`/`deleteEntry`, `actors.*`, `schedule.*`, `ensureSession`, and `_plurnk_cursor` reconnect delta replay. |
+| `PlurnkActorSession`, `createActorSession`, `reduceActorThreadMessages` | Multiplexed per-actor thread controller (`history`, deduplicated `send` turn correlation, per-actor `subscribe` + `targetActor` elicitation routing, and zero-churn `service/hibernating` pause). |
 | `PermissionGateController`, `ElicitationGateController` | Deduplicated gate controllers for `session/request_permission` and `elicitation/create`, auto-settling on `$/cancel_request`, `elicitation/complete`, and disconnect. |
 | `MemoryAcpCookieStore`, `normalizeAcpUrl`, `toAcpWebSocketUrl`, `classifyPreFlightDisconnect` | Endpoint normalization, session-cookie affinity, and pre-flight disconnect / `401` classification. |
 | `PlurnkActionMap`, `PlurnkActionName`, `PlurnkActionParams`, `PlurnkActionResult` | Typed parameter and result contracts for `_plurnk/action` and `_meta.plurnk` projections. |

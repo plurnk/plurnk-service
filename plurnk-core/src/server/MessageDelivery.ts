@@ -47,8 +47,15 @@ export default class MessageDelivery {
     readonly #sessionCreated: ((workspaceId: number, sessionId: number) => Promise<void>) | undefined;
     readonly #assertStorageWrite: ((args: { readonly workspaceId: number; readonly operation: string }) => Promise<void>) | undefined;
     readonly #resolvePersona: ((workspaceId: number, personaName: string) => Promise<ApplicationPersonaProjection | null>) | undefined;
+    readonly #onSessionInjected: ((args: {
+        readonly workspaceId: number;
+        readonly sourceSessionId: number;
+        readonly sourceLoopId: number;
+        readonly targetSessionId: number;
+        readonly explicitActor?: ExteriorActorProfile;
+    }) => Promise<void>) | undefined;
 
-    constructor({ db, sessionModels, mimetypes, inject, sessionCreated, assertStorageWrite, resolvePersona }: {
+    constructor({ db, sessionModels, mimetypes, inject, sessionCreated, assertStorageWrite, resolvePersona, onSessionInjected }: {
         db: Db;
         sessionModels: SessionModels;
         mimetypes: Mimetypes;
@@ -56,6 +63,13 @@ export default class MessageDelivery {
         sessionCreated?: (workspaceId: number, sessionId: number) => Promise<void>;
         assertStorageWrite?: (args: { readonly workspaceId: number; readonly operation: string }) => Promise<void>;
         resolvePersona?: (workspaceId: number, personaName: string) => Promise<ApplicationPersonaProjection | null>;
+        onSessionInjected?: (args: {
+            readonly workspaceId: number;
+            readonly sourceSessionId: number;
+            readonly sourceLoopId: number;
+            readonly targetSessionId: number;
+            readonly explicitActor?: ExteriorActorProfile;
+        }) => Promise<void>;
     }) {
         this.#db = db;
         this.#sessionModels = sessionModels;
@@ -64,6 +78,7 @@ export default class MessageDelivery {
         this.#sessionCreated = sessionCreated;
         this.#assertStorageWrite = assertStorageWrite;
         this.#resolvePersona = resolvePersona;
+        this.#onSessionInjected = onSessionInjected;
     }
 
     // {§methods} — drive/steer a loop. The module supplies only workspace/session/prompt;
@@ -186,6 +201,13 @@ export default class MessageDelivery {
             throw new Error(`injectSession: source loop ${sourceLoopId} does not belong to workspace ${workspaceId}`);
         }
         const { source, actor: resolvedActor } = await this.#messageSource(workspaceId, sourceLoopId, sender.session_id, sessionId, actor);
+        await this.#onSessionInjected?.({
+            workspaceId,
+            sourceSessionId: sender.session_id,
+            sourceLoopId,
+            targetSessionId: sessionId,
+            ...(resolvedActor !== undefined ? { explicitActor: resolvedActor } : {}),
+        });
         const systemPrompt = await readInstructionsSystem(); // {§packet-inject}
         let providerSpec: ProviderSpec | undefined;
         let childProviderSpec: ProviderSpec | null = null;

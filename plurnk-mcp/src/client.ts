@@ -905,6 +905,7 @@ export default class ServerConnection {
     #openingTransport: WatchdogStdioTransport | StreamableHTTPClientTransport | undefined;
     #ownedWatchdog: StdioWatchdog | undefined;
     readonly #requests = new Set<Promise<void>>();
+    readonly #passiveRequests = new Set<Promise<void>>();
     readonly #abort = new AbortController();
     #closure: Promise<void> | undefined;
     #closed = false;
@@ -1029,18 +1030,24 @@ export default class ServerConnection {
         readonly secondarySubject?: string;
     }> {
         if (this.#isSubjectScopedOAuth()) {
+            const hasPrimaryOAuth =
+                (this.#definition.type === "streamable-http" && this.#definition.authorization?.type === "oauth") ||
+                (this.#resolved.type === "streamable-http" && this.#resolved.oauthProvider !== undefined);
             const callerSubject = currentMcpCaller()?.principalSubject;
             if (callerSubject === undefined) {
-                if (allowCatalogPrimary) {
+                if (allowCatalogPrimary || !hasPrimaryOAuth) {
                     return { opened: await this.#open() };
                 }
                 throw new AuthorizationRequiredError();
             }
-            if (callerSubject === this.#options.oauthGrantSubject) {
+            if (hasPrimaryOAuth && callerSubject === this.#options.oauthGrantSubject) {
                 return { opened: await this.#open() };
             }
             const grant = await this.#options.resolveSubjectOAuthGrant?.(callerSubject);
             if (grant === undefined || !grant.signedIn) {
+                if (!hasPrimaryOAuth) {
+                    return { opened: await this.#open() };
+                }
                 throw new AuthorizationRequiredError();
             }
             const existing = this.#oauthSubjectClients.get(callerSubject);
@@ -1272,10 +1279,11 @@ export default class ServerConnection {
     async #request<T>(
         run: (opened: OpenClient, signal: AbortSignal) => Promise<T>,
         owner?: AbortSignal,
-        requestOpts?: { readonly allowCatalogPrimary?: boolean },
+        requestOpts?: { readonly allowCatalogPrimary?: boolean; readonly passive?: boolean },
     ): Promise<T> {
         const settled = Promise.withResolvers<void>();
-        this.#requests.add(settled.promise);
+        const tracker = requestOpts?.passive === true ? this.#passiveRequests : this.#requests;
+        tracker.add(settled.promise);
         const signal = owner === undefined ? this.#abort.signal : AbortSignal.any([owner, this.#abort.signal]);
         try {
             signal.throwIfAborted();
@@ -1319,7 +1327,7 @@ export default class ServerConnection {
                 throw cause;
             }
         } finally {
-            this.#requests.delete(settled.promise);
+            tracker.delete(settled.promise);
             settled.resolve();
         }
     }
@@ -1513,12 +1521,14 @@ export default class ServerConnection {
         }, signal);
     }
 
+    // {§mcp-events} {§mcp-event-watch}
     async driveEvent(args: {
         readonly descriptor: EventTypeDescriptor;
         readonly arguments?: Readonly<Record<string, unknown>>;
         readonly cursor?: string | null;
         readonly maxAgeMs?: number;
         readonly signal?: AbortSignal;
+        readonly passive?: boolean;
         readonly onEvent: (event: EventOccurrence) => void | Promise<void>;
         readonly onError?: (error: StreamEventsErrorPayload) => void;
         readonly onTerminated?: (error: StreamEventsErrorPayload) => void;
@@ -1543,7 +1553,7 @@ export default class ServerConnection {
                 refreshDescriptor: async () =>
                     (await this.listEvents(requestSignal)).find((e) => e.name === args.descriptor.name),
             });
-        }, args.signal);
+        }, args.signal, args.passive === true ? { passive: true } : undefined);
     }
 
     async subscribeWebhook(
@@ -1599,6 +1609,16 @@ export default class ServerConnection {
         }, signal);
     }
 
+    #buildRequestMeta(meta?: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> | undefined {
+        const activeTrace = this.#shouldPropagateTrace() ? activeTraceContext() : undefined;
+        if (activeTrace === undefined) return meta;
+        return {
+            traceparent: activeTrace.traceparent,
+            ...(activeTrace.tracestate !== undefined ? { tracestate: activeTrace.tracestate } : {}),
+            ...meta,
+        };
+    }
+
     async callTool(
         name: string,
         args: Record<string, unknown>,
@@ -1609,15 +1629,7 @@ export default class ServerConnection {
         meta?: Readonly<Record<string, unknown>>,
     ): Promise<CallToolResult> {
         return this.#request(async ({ client, subscriptions, extensions }, requestSignal) => {
-            const activeTrace = this.#shouldPropagateTrace() ? activeTraceContext() : undefined;
-            const effectiveMeta =
-                activeTrace === undefined
-                    ? meta
-                    : {
-                          traceparent: activeTrace.traceparent,
-                          ...(activeTrace.tracestate !== undefined ? { tracestate: activeTrace.tracestate } : {}),
-                          ...meta,
-                      };
+            const effectiveMeta = this.#buildRequestMeta(meta);
             const timeout = requestTimeoutMs(this.#environ);
             // {§mcp-transports} — the definition is scanned before either leg; an invalid declaration
             // refuses the call here and nothing reaches the transport.
@@ -1680,6 +1692,7 @@ export default class ServerConnection {
         meta?: Readonly<Record<string, unknown>>,
     ): Promise<ReadResourceResult> {
         return this.#request(async ({ client, subscriptions }, requestSignal) => {
+            const effectiveMeta = this.#buildRequestMeta(meta);
             const releaseSelection = !subscriptions.hasResource(uri)
                 ? await subscriptions.selectResource(uri, requestSignal)
                 : undefined;
@@ -1689,12 +1702,12 @@ export default class ServerConnection {
                     operation: "resources/read",
                     originalParams: {
                         uri,
-                        ...(meta === undefined ? {} : { _meta: meta }),
+                        ...(effectiveMeta === undefined ? {} : { _meta: effectiveMeta }),
                     },
                     signal: requestSignal,
                     interact: interact ?? this.#options.interact,
                     sample: this.#options.sample,
-                    meta,
+                    meta: effectiveMeta,
                     timeout: requestTimeoutMs(this.#environ),
                     requestLeg: (params, options, retry) => client.readResource(
                         READ_RESOURCE_PARAMS.parse(params),
@@ -1720,24 +1733,27 @@ export default class ServerConnection {
         interact?: ClientInteractionHandler,
         meta?: Readonly<Record<string, unknown>>,
     ): Promise<GetPromptResult> {
-        return this.#request(async ({ client }, requestSignal) => runInputRequiredRequest<GetPromptResult>({
-            server: this.#alias,
-            operation: "prompts/get",
-            originalParams: {
-                name,
-                ...(args === undefined ? {} : { arguments: args }),
-                ...(meta === undefined ? {} : { _meta: meta }),
-            },
-            signal: requestSignal,
-            interact: interact ?? this.#options.interact,
-            sample: this.#options.sample,
-            meta,
-            timeout: requestTimeoutMs(this.#environ),
-            requestLeg: (params, options) => client.getPrompt(
-                GET_PROMPT_PARAMS.parse(params),
-                options,
-            ),
-        }), signal);
+        return this.#request(async ({ client }, requestSignal) => {
+            const effectiveMeta = this.#buildRequestMeta(meta);
+            return runInputRequiredRequest<GetPromptResult>({
+                server: this.#alias,
+                operation: "prompts/get",
+                originalParams: {
+                    name,
+                    ...(args === undefined ? {} : { arguments: args }),
+                    ...(effectiveMeta === undefined ? {} : { _meta: effectiveMeta }),
+                },
+                signal: requestSignal,
+                interact: interact ?? this.#options.interact,
+                sample: this.#options.sample,
+                meta: effectiveMeta,
+                timeout: requestTimeoutMs(this.#environ),
+                requestLeg: (params, options) => client.getPrompt(
+                    GET_PROMPT_PARAMS.parse(params),
+                    options,
+                ),
+            });
+        }, signal);
     }
 
     async complete(
@@ -1798,7 +1814,7 @@ export default class ServerConnection {
             closures.push(client.then(
                 async ({ client: connected, subscriptions }) => {
                     // {§mcp-setup} — active Task cleanup still needs the transport.
-                    await Promise.all([...this.#requests, subscriptions.retire()]);
+                    await Promise.all([...this.#requests, ...this.#passiveRequests, subscriptions.retire()]);
                     await connected.close();
                 },
                 () => undefined,
@@ -1809,7 +1825,7 @@ export default class ServerConnection {
         for (const subjectClient of wagClients) {
             closures.push(subjectClient.then(
                 async ({ client: connected, subscriptions }) => {
-                    await Promise.all([...this.#requests, subscriptions.retire()]);
+                    await Promise.all([...this.#requests, ...this.#passiveRequests, subscriptions.retire()]);
                     await connected.close();
                 },
                 () => undefined,
@@ -1820,7 +1836,7 @@ export default class ServerConnection {
         for (const subjectClient of emaClients) {
             closures.push(subjectClient.then(
                 async ({ client: connected, subscriptions }) => {
-                    await Promise.all([...this.#requests, subscriptions.retire()]);
+                    await Promise.all([...this.#requests, ...this.#passiveRequests, subscriptions.retire()]);
                     await connected.close();
                 },
                 () => undefined,
@@ -1831,7 +1847,7 @@ export default class ServerConnection {
         for (const entry of oauthClients) {
             closures.push(entry.client.then(
                 async ({ client: connected, subscriptions }) => {
-                    await Promise.all([...this.#requests, subscriptions.retire()]);
+                    await Promise.all([...this.#requests, ...this.#passiveRequests, subscriptions.retire()]);
                     await connected.close();
                 },
                 () => undefined,

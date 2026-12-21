@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test, type TestContext } from "node:test";
@@ -11,11 +11,13 @@ import {
     type ParsedPath,
 } from "@plurnk/plurnk-contracts";
 import { SkillResourceError } from "@plurnk/plurnk-agent-skills";
+import { ConfigurationError } from "@plurnk/plurnk-meta";
 import type { ResolvedEditStatement, ResourceTreeSource, SchemeCtx } from "@plurnk/plurnk-schemes";
 import createPersonasModule from "./daemon-module.ts";
 import * as PersonasBarrel from "./index.ts";
 import {
     Module,
+    PERSONA_DEFINITION_SCHEMA,
     PERSONAS_FAMILY,
     PERSONAS_OWNER,
     PersonaScheme,
@@ -25,6 +27,9 @@ import {
     inferPersonaNameFromPath,
     parsePersonaDefinitionObject,
     servicePersonas,
+    validatePersonaScopes,
+    validatePersonaVisibility,
+    type PersonaDefinition,
     type PersonaSourceSeam,
 } from "./index.ts";
 
@@ -64,15 +69,23 @@ describe("@plurnk/plurnk-personas", () => {
         await mkdir(homeAgents, { recursive: true });
 
         let moduleState: unknown = options.persistedState ?? null;
+        const serviceConfigurationRoots = [
+            { scope: "plurnk", directory: xdgPlurnk },
+            { scope: "xdg-global", directory: xdgAgents },
+            { scope: "global", directory: homeAgents },
+        ];
         const seam: PersonaSourceSeam = {
+            servicePaths: () => ({
+                home,
+                projectRoot: null,
+                configurationRoots: serviceConfigurationRoots,
+            }),
             workspacePaths: async () => ({
                 home,
                 projectRoot: options.headless === true ? null : project,
                 configurationRoots: [
                     ...(options.headless === true ? [] : [{ scope: "project", directory: join(project, ".agents") }]),
-                    { scope: "plurnk", directory: xdgPlurnk },
-                    { scope: "xdg-global", directory: xdgAgents },
-                    { scope: "global", directory: homeAgents },
+                    ...serviceConfigurationRoots,
                 ],
             }),
             readWorkspaceModuleState: async () => moduleState,
@@ -713,5 +726,487 @@ describe("@plurnk/plurnk-personas", () => {
         );
         assert.equal(badMdEdit.status, 400);
         assert.equal(badMdEdit.problem?.type.endsWith("/persona-invalid"), true);
+    });
+
+    test("{§persona-discovery} {§persona-scheme} validates, normalizes, overrides, round-trips, projects, and hotloads persona scopes and visibility while containing malformed siblings", async (t) => {
+        // 1. Direct validator & schema matrix
+        const schemaBranches = (PERSONA_DEFINITION_SCHEMA as { anyOf?: ReadonlyArray<{ properties?: Record<string, unknown> }> }).anyOf ?? [];
+        assert.equal(schemaBranches.length, 2);
+        for (const branch of schemaBranches) {
+            assert.deepEqual(branch.properties?.scopes, { type: "array", items: { type: "string", minLength: 1 } });
+            assert.deepEqual(branch.properties?.visibility, { type: "string", enum: ["workspace", "actor"] });
+        }
+
+        assert.deepEqual(validatePersonaScopes([], "Test"), []);
+        assert.deepEqual(validatePersonaScopes(["mcp:app", "files:read"], "Test"), ["files:read", "mcp:app"]);
+        assert.deepEqual(
+            validatePersonaScopes(["files:read", "files:write", "exec:sh", "exec"], "Test"),
+            ["exec", "files:write"],
+        );
+        assert.deepEqual(validatePersonaScopes(["acp"], "Test"), ["acp"]);
+        assert.deepEqual(validatePersonaScopes(["acp", "files:read"], "Test"), ["acp"]);
+        assert.equal(validatePersonaVisibility("workspace", "Test"), "workspace");
+        assert.equal(validatePersonaVisibility("actor", "Test"), "actor");
+
+        for (const badScopes of [
+            "bogus",
+            null,
+            [42],
+            [""],
+            ["   "],
+            ["files:read:1"],
+            ["files:read:acme"],
+            ["actor"],
+            ["actor:1"],
+            ["bogus"],
+        ]) {
+            assert.throws(
+                () => validatePersonaScopes(badScopes, "Test"),
+                (err: unknown) =>
+                    err instanceof PersonasActionError
+                    && err.problem.status === 400
+                    && err.problem.type.endsWith("/persona-invalid"),
+            );
+        }
+        for (const badVisibility of ["private", "", null, 123, {}]) {
+            assert.throws(
+                () => validatePersonaVisibility(badVisibility, "Test"),
+                (err: unknown) =>
+                    err instanceof PersonasActionError
+                    && err.problem.status === 400
+                    && err.problem.type.endsWith("/persona-invalid"),
+            );
+        }
+
+        // 2. Disk PERSONA.md / <name>.md frontmatter discovery & malformed sibling containment
+        const { root, project, xdgPlurnk, functionality, setModuleState } = await createFixture(t);
+        const personasDir = join(project, ".agents", "personas");
+        await mkdir(join(personasDir, "scoped-dir"), { recursive: true });
+        await mkdir(join(personasDir, "bad-vis-dir"), { recursive: true });
+
+        await writeFile(
+            join(personasDir, "hermetic.md"),
+            "---\nname: hermetic\ndescription: Hermetic agent\nscopes: []\nvisibility: actor\n---\nNo external I/O.\n",
+        );
+        await writeFile(
+            join(personasDir, "scoped-dir", "PERSONA.md"),
+            "---\nname: scoped-dir\ndescription: Scoped directory agent\nscopes:\n  - mcp:app\n  - files:read\nvisibility: workspace\n---\nRead files and call app.\n",
+        );
+        await writeFile(
+            join(personasDir, "unrestricted.md"),
+            "---\nname: unrestricted\ndescription: Unrestricted agent\nscopes: [\"acp\"]\n---\nFull workspace authority.\n",
+        );
+        await writeFile(
+            join(personasDir, "bad-scopes-ws.md"),
+            "---\nname: bad-scopes-ws\ndescription: Workspace suffix\nscopes: [\"files:read:1\"]\n---\nInvalid.\n",
+        );
+        await writeFile(
+            join(personasDir, "bad-scopes-str.md"),
+            "---\nname: bad-scopes-str\ndescription: Non-array scopes\nscopes: bogus\n---\nInvalid.\n",
+        );
+        await writeFile(
+            join(personasDir, "bad-vis-dir", "PERSONA.md"),
+            "---\nname: bad-vis-dir\ndescription: Bad visibility\nvisibility: private\n---\nInvalid.\n",
+        );
+
+        const projections = await functionality.read(1);
+        assert.deepEqual(
+            projections.map((p) => ({
+                name: p.name,
+                scopes: p.scopes,
+                visibility: p.visibility,
+            })),
+            [
+                { name: "hermetic", scopes: [], visibility: "actor" },
+                { name: "scoped-dir", scopes: ["files:read", "mcp:app"], visibility: "workspace" },
+                { name: "unrestricted", scopes: ["acp"], visibility: undefined },
+            ],
+        );
+        const diskWarnings = functionality.notices(1);
+        assert.equal(diskWarnings.length, 3);
+        assert.ok(diskWarnings.every((n) => n.kind === "configuration_invalid" && n.level === "warn"));
+
+        // Available & discover project scopes and visibility onto candidate/service definitions
+        await mkdir(join(xdgPlurnk, "personas"), { recursive: true });
+        await writeFile(
+            join(xdgPlurnk, "personas", "svc-hermetic.md"),
+            "---\nname: svc-hermetic\ndescription: Service hermetic\nscopes: []\nvisibility: actor\n---\nHermetic service.\n",
+        );
+        const svcAvailable = await functionality.available({ scope: "service" });
+        assert.deepEqual(svcAvailable.find((d) => d.alias === "svc-hermetic")?.definition, {
+            source: await realpath(join(xdgPlurnk, "personas", "svc-hermetic.md")),
+            scopes: [],
+            visibility: "actor",
+        });
+
+        const extPack = join(root, "ext-pack");
+        await mkdir(join(extPack, "pack-dir"), { recursive: true });
+        await writeFile(
+            join(extPack, "pack-dir", "PERSONA.md"),
+            "---\nname: pack-dir\ndescription: Pack dir\nscopes: [\"mcp:app\", \"files:read\"]\nvisibility: actor\n---\nDir body.\n",
+        );
+        await writeFile(
+            join(extPack, "pack-file.md"),
+            "---\nname: pack-file\ndescription: Pack file\nscopes: []\nvisibility: workspace\n---\nFile body.\n",
+        );
+        const discoveredPack = await functionality.discover({ source: extPack }, { workspaceId: 1 });
+        assert.deepEqual(
+            discoveredPack.map((c) => ({ alias: c.alias, definition: c.definition })),
+            [
+                {
+                    alias: "pack-dir",
+                    definition: {
+                        source: join(extPack, "pack-dir"),
+                        scopes: ["files:read", "mcp:app"],
+                        visibility: "actor",
+                    },
+                },
+                {
+                    alias: "pack-file",
+                    definition: {
+                        source: join(extPack, "pack-file.md"),
+                        scopes: [],
+                        visibility: "workspace",
+                    },
+                },
+            ],
+        );
+        const discoveredDirectDir = await functionality.discover({ source: join(extPack, "pack-dir") }, { workspaceId: 1 });
+        assert.deepEqual(discoveredDirectDir[0]?.definition, {
+            source: join(extPack, "pack-dir"),
+            scopes: ["files:read", "mcp:app"],
+            visibility: "actor",
+        });
+        const discoveredDirectFile = await functionality.discover({ source: join(extPack, "pack-file.md") }, { workspaceId: 1 });
+        assert.deepEqual(discoveredDirectFile[0]?.definition, {
+            source: join(extPack, "pack-file.md"),
+            scopes: [],
+            visibility: "workspace",
+        });
+
+        // 3. PLURNK_PERSONAS_<alias> env JSON parsing & contained error handling
+        const envDefs = servicePersonas({
+            PLURNK_PERSONAS_ENABLED: "1",
+            PLURNK_PERSONAS_inline_agent: JSON.stringify({
+                description: "Env inline",
+                body: "Operate within bounds.",
+                scopes: ["mcp:app", "files:read"],
+                visibility: "actor",
+            }),
+            PLURNK_PERSONAS_source_agent: JSON.stringify({
+                source: join(extPack, "pack-file.md"),
+                scopes: ["acp"],
+                visibility: "actor",
+            }),
+        });
+        assert.deepEqual(envDefs.map((d) => ({ alias: d.alias, definition: d.definition })), [
+            {
+                alias: "inline-agent",
+                definition: {
+                    description: "Env inline",
+                    body: "Operate within bounds.",
+                    scopes: ["files:read", "mcp:app"],
+                    visibility: "actor",
+                },
+            },
+            {
+                alias: "source-agent",
+                definition: {
+                    source: join(extPack, "pack-file.md"),
+                    scopes: ["acp"],
+                    visibility: "actor",
+                },
+            },
+        ]);
+
+        for (const badEnvValue of [
+            JSON.stringify({ description: "Bad", body: "B.", scopes: ["files:read:1"] }),
+            JSON.stringify({ description: "Bad", body: "B.", scopes: "bogus" }),
+            JSON.stringify({ description: "Bad", body: "B.", visibility: "private" }),
+        ]) {
+            assert.throws(
+                () => servicePersonas({ PLURNK_PERSONAS_ENABLED: "1", PLURNK_PERSONAS_bad: badEnvValue }),
+                ConfigurationError,
+            );
+            const mod = Module.init({ env: { PLURNK_PERSONAS_ENABLED: "1", PLURNK_PERSONAS_bad: badEnvValue } });
+            assert.equal(mod.contained.length, 1);
+            assert.equal(mod.contained[0]?.key, "PLURNK_PERSONAS_bad");
+        }
+
+        // Source-backed PLURNK_PERSONAS_<alias> pointing to malformed frontmatter isolates failure from healthy siblings
+        const badEnvSourceFile = join(root, "bad-env-source.md");
+        await writeFile(
+            badEnvSourceFile,
+            "---\nname: bad-src\ndescription: Broken scopes\nscopes: [\"bogus\"]\n---\nBroken.\n",
+        );
+        const mixedSourceEnv = await createFixture(t, {
+            headless: true,
+            env: {
+                PLURNK_PERSONAS_ENABLED: "1",
+                PLURNK_PERSONAS_bad_src: JSON.stringify({ source: badEnvSourceFile }),
+                PLURNK_PERSONAS_healthy: JSON.stringify({
+                    description: "Healthy sibling",
+                    body: "Healthy body.",
+                    scopes: [],
+                    visibility: "actor",
+                }),
+            },
+        });
+        const coldMixed = await mixedSourceEnv.functionality.read(10);
+        assert.deepEqual(coldMixed.map((p) => ({ name: p.name, scopes: p.scopes, visibility: p.visibility })), [
+            { name: "healthy", scopes: [], visibility: "actor" },
+        ]);
+        assert.ok(
+            mixedSourceEnv.functionality.notices(10).some((n) => n.kind === "configuration_invalid" && n.level === "warn"),
+        );
+
+        // 4. Definition overrides over source files (including pre-scanned .agents/personas directory & external single file),
+        //    list detail projection, persisted cold read, and hotload signatures
+        const overrideDirAdmitted = await functionality.admit(
+            {
+                alias: "scoped-dir",
+                source: join(personasDir, "scoped-dir"),
+                scopes: [],
+                visibility: "actor",
+            },
+            { workspaceId: 1 },
+        );
+        const overrideFileAdmitted = await functionality.admit(
+            {
+                alias: "pack-file",
+                source: join(extPack, "pack-file.md"),
+                scopes: ["acp"],
+                visibility: "actor",
+            },
+            { workspaceId: 1 },
+        );
+        const inlineAdmitted = await functionality.admit(
+            {
+                alias: "inline-capped",
+                description: "Inline capped",
+                body: "Capped instructions.",
+                scopes: ["mcp:app", "files:read"],
+                visibility: "actor",
+            },
+            { workspaceId: 1 },
+        );
+
+        // Admit and discover({ source }) refuse invalid scopes or visibility with 400 persona-invalid
+        for (const invalidPayload of [
+            { alias: "bad-a", description: "D", body: "B", scopes: ["files:read:1"] },
+            { alias: "bad-b", description: "D", body: "B", scopes: "bogus" },
+            { alias: "bad-c", description: "D", body: "B", visibility: "private" },
+            { alias: "bad-scopes-ws", source: join(personasDir, "bad-scopes-ws.md") },
+            { alias: "bad-vis-dir", source: join(personasDir, "bad-vis-dir") },
+        ]) {
+            await assert.rejects(
+                () => functionality.admit(invalidPayload, { workspaceId: 1 }),
+                (err: unknown) =>
+                    err instanceof PersonasActionError
+                    && err.problem.status === 400
+                    && err.problem.type.endsWith("/persona-invalid"),
+            );
+        }
+        for (const invalidSource of [
+            join(personasDir, "bad-scopes-ws.md"),
+            join(personasDir, "bad-vis-dir"),
+        ]) {
+            await assert.rejects(
+                () => functionality.discover({ source: invalidSource }, { workspaceId: 1 }),
+                (err: unknown) =>
+                    err instanceof PersonasActionError
+                    && err.problem.status === 400
+                    && err.problem.type.endsWith("/persona-invalid"),
+            );
+        }
+
+        let refreshes = 0;
+        functionality.attach({
+            invoke: async () => ({ status: 200, body: { family: "personas", definitions: [], offset: 0, total: 0 } }),
+            refresh: async (_id, opts) => {
+                if (opts?.ifChanged !== true) refreshes += 1;
+            },
+        });
+
+        const prep = await functionality.prepare({
+            workspaceId: 1,
+            enabled: new Map<string, { readonly definition: PersonaDefinition }>([
+                ["scoped-dir", { definition: overrideDirAdmitted.definition }],
+                ["pack-file", { definition: overrideFileAdmitted.definition }],
+                ["inline-capped", { definition: inlineAdmitted.definition }],
+                ["pack-dir", { definition: { source: join(extPack, "pack-dir") } }],
+            ]),
+            previous: null,
+            admissions: [],
+            failure: "reject",
+            signal: new AbortController().signal,
+            progress: () => {},
+            retain: () => () => {},
+        });
+
+        const detailOf = (alias: string) =>
+            (prep.outcomes.get(alias) as { state?: string; detail?: Record<string, unknown> } | undefined)?.detail;
+        assert.deepEqual(detailOf("scoped-dir"), {
+            description: "Scoped directory agent",
+            body: "Read files and call app.",
+            scopes: [],
+            visibility: "actor",
+        });
+        assert.deepEqual(detailOf("pack-file"), {
+            description: "Pack file",
+            body: "File body.",
+            scopes: ["acp"],
+            visibility: "actor",
+        });
+        assert.deepEqual(detailOf("inline-capped"), {
+            description: "Inline capped",
+            body: "Capped instructions.",
+            scopes: ["files:read", "mcp:app"],
+            visibility: "actor",
+        });
+        assert.deepEqual(detailOf("pack-dir"), {
+            description: "Pack dir",
+            body: "Dir body.",
+            scopes: ["files:read", "mcp:app"],
+            visibility: "actor",
+        });
+
+        prep.publish();
+        await prep.commit();
+
+        const warmProjections = await functionality.read(1);
+        assert.deepEqual(
+            warmProjections.map((p) => ({ name: p.name, scopes: p.scopes, visibility: p.visibility })),
+            [
+                { name: "inline-capped", scopes: ["files:read", "mcp:app"], visibility: "actor" },
+                { name: "pack-dir", scopes: ["files:read", "mcp:app"], visibility: "actor" },
+                { name: "pack-file", scopes: ["acp"], visibility: "actor" },
+                { name: "scoped-dir", scopes: [], visibility: "actor" },
+            ],
+        );
+
+        // Hotload detects scopes & visibility mutations in external { source } PERSONA.md without body edits
+        await functionality.refreshIfChanged({ workspaceId: 1 });
+        assert.equal(refreshes, 0);
+        await writeFile(
+            join(extPack, "pack-dir", "PERSONA.md"),
+            "---\nname: pack-dir\ndescription: Pack dir\nscopes: [\"files:read\"]\nvisibility: workspace\n---\nDir body.\n",
+        );
+        await functionality.refreshIfChanged({ workspaceId: 1 });
+        assert.equal(refreshes, 1);
+
+        // Cold workspace persisted state round-trips scopes and visibility onto listPersonas (read)
+        setModuleState({
+            version: 1,
+            definitions: {
+                "persisted-actor": {
+                    origin: "workspace",
+                    enabled: true,
+                    definition: {
+                        description: "Persisted actor persona",
+                        body: "Stay private to actor.",
+                        scopes: [],
+                        visibility: "actor",
+                    },
+                },
+            },
+        });
+        const coldPersisted = await functionality.read(2);
+        assert.deepEqual(
+            coldPersisted.find((p) => p.name === "persisted-actor"),
+            {
+                name: "persisted-actor",
+                description: "Persisted actor persona",
+                body: "Stay private to actor.",
+                source: formatPersonaMarkdown("persisted-actor", {
+                    description: "Persisted actor persona",
+                    body: "Stay private to actor.",
+                    scopes: [],
+                    visibility: "actor",
+                }),
+                scopes: [],
+                visibility: "actor",
+            },
+        );
+
+        // 5. persona:// EDIT round-tripping (Markdown & JSON) and 400 persona-invalid refusals
+        const treeContent = functionality.trees(1).get("inline-capped")?.document.source;
+        assert.equal(typeof treeContent, "string");
+        assert.match(treeContent!, /scopes: \["files:read","mcp:app"\]/u);
+        assert.match(treeContent!, /visibility: actor/u);
+        assert.deepEqual(PersonasFunctionality.parseEditBody("inline-capped", treeContent!), {
+            description: "Inline capped",
+            body: "Capped instructions.",
+            scopes: ["files:read", "mcp:app"],
+            visibility: "actor",
+        });
+
+        const schemeInvocations: Array<{ verb: string; params: unknown }> = [];
+        const scheme = new PersonaScheme(
+            functionality,
+            async (verb, params) => {
+                schemeInvocations.push({ verb, params });
+                return { status: 200 };
+            },
+        );
+        const ctx = {
+            workspaceId: 1,
+            sessionId: 2,
+            entries: { delete: async () => ({ status: 200 }) },
+        } as unknown as SchemeCtx;
+        const makeEdit = (name: string, body: string): ResolvedEditStatement => ({
+            op: "edit",
+            headers: null,
+            aside: null,
+            target: url(`persona://${name}/PERSONA.md`, name, "/PERSONA.md"),
+            lineMarker: null,
+            matcher: null,
+            body,
+            position: UNKNOWN_POSITION,
+        });
+
+        const mdRoundTrip = await scheme.editBatch(
+            [makeEdit("md-agent", "---\ndescription: Markdown agent\nscopes:\n  - mcp:app\n  - files:read\nvisibility: actor\n---\nAct safely.\n")],
+            ctx,
+        );
+        assert.equal(mdRoundTrip.status, 200);
+        assert.deepEqual(schemeInvocations.at(-1), {
+            verb: "replace",
+            params: {
+                alias: "md-agent",
+                description: "Markdown agent",
+                body: "Act safely.",
+                scopes: ["files:read", "mcp:app"],
+                visibility: "actor",
+            },
+        });
+
+        const jsonRoundTrip = await scheme.editBatch(
+            [makeEdit("json-agent", JSON.stringify({ description: "JSON agent", body: "Hermetic.", scopes: [], visibility: "actor" }))],
+            ctx,
+        );
+        assert.equal(jsonRoundTrip.status, 200);
+        assert.deepEqual(schemeInvocations.at(-1), {
+            verb: "replace",
+            params: {
+                alias: "json-agent",
+                description: "JSON agent",
+                body: "Hermetic.",
+                scopes: [],
+                visibility: "actor",
+            },
+        });
+
+        for (const badEditBody of [
+            "---\ndescription: Bad\nscopes: [\"files:read:1\"]\n---\nBody.\n",
+            "---\ndescription: Bad\nscopes: bogus\n---\nBody.\n",
+            "---\ndescription: Bad\nvisibility: private\n---\nBody.\n",
+            JSON.stringify({ description: "Bad", body: "Body.", scopes: ["bogus"] }),
+            JSON.stringify({ description: "Bad", body: "Body.", visibility: "private" }),
+        ]) {
+            const refused = await scheme.editBatch([makeEdit("bad-edit", badEditBody)], ctx);
+            assert.equal(refused.status, 400);
+            assert.equal(refused.problem?.type.endsWith("/persona-invalid"), true);
+        }
     });
 });

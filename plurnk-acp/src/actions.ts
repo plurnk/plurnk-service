@@ -6,18 +6,24 @@ import {
     Validator,
     createInsufficientScopeRefusal,
     evaluatePrincipalCapabilities,
+    hasAnyActorAccess,
     hasAnySessionAccess,
+    hasWorkspaceParticipantAccess,
     isAllowedFilesOnlyAcpAction,
     isRecord,
     isWorkspaceFullAuthority,
     parseExteriorActor,
+    type PrincipalCapabilities,
 } from "@plurnk/plurnk-contracts";
 import type { ApplicationPort } from "@plurnk/plurnk-contracts/port";
+import type { ActorDirectory } from "./actors.ts";
 import { buildAvailableCommands } from "./session-commands.ts";
 import {
     OWNER_ADDRESS,
     formatSessionId,
+    resolveCallerIdentity,
     toRequestError,
+    workspaceScopeTarget,
     type AcpPeer,
     type BoundSession,
 } from "./sessions.ts";
@@ -25,8 +31,29 @@ import { dispatchBuiltinAction, resolveActionTarget } from "./actions/builtin.ts
 import { BUILTIN_ACTIONS, TARGET_PROPS, formatParameterRejection } from "./actions/schemas.ts";
 import { runSlashCommand } from "./actions/slash.ts";
 
+export const isAllowedFilesPrincipalAction = (
+    kind: string,
+    capabilities: PrincipalCapabilities,
+): boolean =>
+    isAllowedFilesOnlyAcpAction(kind) ||
+    ((kind === "entry.write" || kind === "entry.delete") &&
+        (capabilities.filesAll !== "none" ||
+            capabilities.filesByWorkspace.size > 0 ||
+            capabilities.filesByWorkspaceName.size > 0));
+
+export const isAllowedActorParticipantAction = (kind: string): boolean =>
+    kind === "ping" ||
+    kind === "discover" ||
+    kind === "workspace.list" ||
+    kind === "workspace.actors.list" ||
+    kind === "workspace.mcp.oauth.begin" ||
+    kind === "workspace.mcp.oauth.complete" ||
+    kind.startsWith("workspace.schedule.");
+
 export interface PlurnkActionCallbacks {
     readonly excerptChars?: number;
+    readonly actorDirectory?: ActorDirectory;
+    readonly peers?: Iterable<AcpPeer>;
     readonly withQuiescenceProbe?: <T>(run: () => Promise<T>) => Promise<T>;
     readonly onWorkspaceRenamed?: (workspaceId: number, name: string) => void;
     readonly onAuthStatusChanged?: () => void;
@@ -48,6 +75,11 @@ export const handlePlurnkAction = async (
     name?: string,
     passive = false,
     scopes?: readonly string[],
+    extraClaims?: {
+        readonly picture?: string;
+        readonly locale?: string;
+        readonly zoneinfo?: string;
+    },
 ): Promise<unknown> => {
     if (!isRecord(rawParams) || typeof rawParams.kind !== "string") {
         const problem = Problems.create("acp", "invalid-params", 400, "_plurnk/action requires a string 'kind'.", {
@@ -58,6 +90,9 @@ export const handlePlurnkAction = async (
     const verifiedSubject = subject ?? peer?.subject ?? null;
     const verifiedHandle = handle ?? peer?.handle;
     const verifiedName = name ?? peer?.name;
+    const verifiedPicture = extraClaims?.picture ?? peer?.picture;
+    const verifiedLocale = extraClaims?.locale ?? peer?.locale;
+    const verifiedZoneinfo = extraClaims?.zoneinfo ?? peer?.zoneinfo;
     const verifiedScopes = scopes ?? peer?.scopes;
     const delegationEnabled = canDelegateActor || peer?.canDelegateActor === true;
     const callerActor =
@@ -82,14 +117,32 @@ export const handlePlurnkAction = async (
         !evaluatedCaps.capabilities.acp &&
         !evaluatedCaps.capabilities.fullAuthority
     ) {
-        if (!hasAnySessionAccess(evaluatedCaps.capabilities) && !isAllowedFilesOnlyAcpAction(kind)) {
-            throw toRequestError({
-                problem: createInsufficientScopeRefusal({
-                    domain: "acp",
-                    codePrefix: "acp",
-                    requiredScopes: ["acp"],
-                }).problem,
-            });
+        const hasSessionCap = hasAnySessionAccess(evaluatedCaps.capabilities);
+        const hasActorCap = hasAnyActorAccess(evaluatedCaps.capabilities);
+        if (!hasSessionCap) {
+            const allowedFilesAction = isAllowedFilesPrincipalAction(kind, evaluatedCaps.capabilities);
+            const allowedActorAction = hasActorCap && isAllowedActorParticipantAction(kind);
+            if (!allowedFilesAction && !allowedActorAction) {
+                throw toRequestError({
+                    problem: createInsufficientScopeRefusal({
+                        domain: "acp",
+                        codePrefix: "acp",
+                        requiredScopes: ["acp"],
+                    }).problem,
+                });
+            }
+            if (allowedActorAction && !allowedFilesAction) {
+                resolveCallerIdentity(seam, {
+                    subject: verifiedSubject,
+                    handle: verifiedHandle,
+                    name: verifiedName,
+                    picture: verifiedPicture,
+                    locale: verifiedLocale,
+                    zoneinfo: verifiedZoneinfo,
+                    canDelegateActor: delegationEnabled,
+                    scopes: verifiedScopes,
+                });
+            }
         }
         if (kind === "workspace.create" || kind.startsWith("service.")) {
             throw toRequestError({
@@ -135,8 +188,13 @@ export const handlePlurnkAction = async (
         verifiedSubject,
         verifiedHandle,
         verifiedName,
+        ...(verifiedPicture !== undefined ? { verifiedPicture } : {}),
+        ...(verifiedLocale !== undefined ? { verifiedLocale } : {}),
+        ...(verifiedZoneinfo !== undefined ? { verifiedZoneinfo } : {}),
         delegationEnabled,
         ...(verifiedScopes !== undefined ? { verifiedScopes } : {}),
+        ...(callbacks?.actorDirectory !== undefined ? { actorDirectory: callbacks.actorDirectory } : {}),
+        ...(callbacks?.peers !== undefined ? { peers: callbacks.peers } : {}),
     });
     if (builtinOutcome.handled) {
         return builtinOutcome.result;
@@ -212,9 +270,22 @@ export const handlePlurnkAction = async (
             typeof verifiedSubject === "string" && verifiedSubject.trim().length > 0
                 ? verifiedSubject.trim()
                 : undefined;
+        const callerIdentity = resolveCallerIdentity(seam, {
+            subject: verifiedSubject,
+            handle: verifiedHandle,
+            name: verifiedName,
+            picture: verifiedPicture,
+            locale: verifiedLocale,
+            zoneinfo: verifiedZoneinfo,
+            canDelegateActor: delegationEnabled,
+            scopes: verifiedScopes,
+        });
         const actionResult = await seam.invokeModuleAction(kind, actionParams, {
             scope: "daemon",
             ...(actionSubject !== undefined ? { subject: actionSubject } : {}),
+            ...(callerIdentity.actorProfile !== undefined ? { actor: callerIdentity.actorProfile } : {}),
+            ...(verifiedScopes !== undefined ? { scopes: verifiedScopes } : {}),
+            isAdmin: true,
         });
         if (peer !== undefined && peer.client !== null) {
             const elicitationSessionId = sessionHint ?? [...peer.sessions.values()][0]?.acpSessionId;
@@ -262,6 +333,18 @@ export const handlePlurnkAction = async (
     }
 
     const target = await resolveActionTarget(seam, rawParams, params, false);
+    const wsTarget = workspaceScopeTarget(target.workspaceId, target.workspaceName);
+    const isAdmin = isWorkspaceFullAuthority(evaluatedCaps.capabilities, wsTarget);
+    const callerIdentity = resolveCallerIdentity(seam, {
+        subject: verifiedSubject,
+        handle: verifiedHandle,
+        name: verifiedName,
+        picture: verifiedPicture,
+        locale: verifiedLocale,
+        zoneinfo: verifiedZoneinfo,
+        canDelegateActor: delegationEnabled,
+        scopes: verifiedScopes,
+    });
     const actionSubject =
         typeof verifiedSubject === "string" && verifiedSubject.trim().length > 0
             ? verifiedSubject.trim()
@@ -272,13 +355,15 @@ export const handlePlurnkAction = async (
         actionSubject !== undefined;
     const hasPersonalOAuthAccess =
         isPersonalOAuthAction &&
-        (evaluatedCaps.capabilities.sessionAll ||
-            evaluatedCaps.capabilities.sessionWorkspaces.has(target.workspaceId)) &&
+        hasWorkspaceParticipantAccess(evaluatedCaps.capabilities, wsTarget) &&
         (evaluatedCaps.capabilities.mcpAll ||
             (typeof actionParams.alias === "string" &&
                 (evaluatedCaps.capabilities.mcpServers.has(actionParams.alias) ||
                     evaluatedCaps.capabilities.mcpToolsByServer.has(actionParams.alias))));
-    if (!isWorkspaceFullAuthority(evaluatedCaps.capabilities, target.workspaceId) && !hasPersonalOAuthAccess) {
+    const hasScheduleParticipantAccess =
+        kind.startsWith("workspace.schedule.") &&
+        hasWorkspaceParticipantAccess(evaluatedCaps.capabilities, wsTarget);
+    if (!isAdmin && !hasPersonalOAuthAccess && !hasScheduleParticipantAccess) {
         throw toRequestError({
             problem: createInsufficientScopeRefusal({
                 domain: "acp",
@@ -286,6 +371,17 @@ export const handlePlurnkAction = async (
                 requiredScopes: [`acp:${target.workspaceId}`],
             }).problem,
         });
+    }
+    if (callbacks?.actorDirectory !== undefined) {
+        await callbacks.actorDirectory.assertActorRosterAdmitted({
+            workspaceId: target.workspaceId,
+            actorId: callerIdentity.principalId,
+            isFullWorkspaceAuthority: isAdmin,
+            isDelegatedExteriorActor: callerIdentity.isDelegatedExteriorActor,
+        });
+        if (callerIdentity.claims !== undefined) {
+            await callbacks.actorDirectory.autoUpsertActorClaims(target.workspaceId, callerIdentity.claims);
+        }
     }
     if (
         passive &&
@@ -328,11 +424,17 @@ export const handlePlurnkAction = async (
                   workspaceId: target.workspaceId,
                   sessionId: target.sessionId,
                   ...(actionSubject !== undefined ? { subject: actionSubject } : {}),
+                  ...(callerIdentity.actorProfile !== undefined ? { actor: callerIdentity.actorProfile } : {}),
+                  ...(verifiedScopes !== undefined ? { scopes: verifiedScopes } : {}),
+                  isAdmin,
               })
             : await seam.invokeModuleAction(kind, actionParams, {
                   scope: "workspace",
                   workspaceId: target.workspaceId,
                   ...(actionSubject !== undefined ? { subject: actionSubject } : {}),
+                  ...(callerIdentity.actorProfile !== undefined ? { actor: callerIdentity.actorProfile } : {}),
+                  ...(verifiedScopes !== undefined ? { scopes: verifiedScopes } : {}),
+                  isAdmin,
               });
     if (peer !== undefined && peer.client !== null) {
         if (

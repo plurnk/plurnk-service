@@ -43,7 +43,19 @@ const makeAuthority = (
         if (token === "bad-cap-jwt") {
             return {
                 subject: "collab|3",
-                scopes: ["openid", "files:read:workspace-alpha"],
+                scopes: ["openid", "files:read:0"],
+                expiresAt: 9_999_999_999_999,
+            };
+        }
+        if (token === "symbolic-ws-jwt") {
+            return {
+                subject: "collab|4",
+                handle: "carol",
+                name: "Carol Danvers",
+                picture: "https://example.com/carol.png",
+                locale: "en-US",
+                zoneinfo: "America/New_York",
+                scopes: ["openid", "files:read:workspace-alpha", "actor:workspace-alpha"],
                 expiresAt: 9_999_999_999_999,
             };
         }
@@ -164,6 +176,20 @@ test("{§credential-authority} {§http-host} admitBearerRequest admits unconfigu
     assert.deepEqual(
         await admitBearerRequest(active, { headers: { authorization: "Bearer files-ro-jwt" } }),
         { ok: true, subject: "collab|2", handle: "bob", scopes: ["openid", "files:read:12"], expiresAt: 9_999_999_999_999 },
+    );
+    assert.deepEqual(
+        await admitBearerRequest(active, { headers: { authorization: "Bearer symbolic-ws-jwt" } }),
+        {
+            ok: true,
+            subject: "collab|4",
+            handle: "carol",
+            name: "Carol Danvers",
+            picture: "https://example.com/carol.png",
+            locale: "en-US",
+            zoneinfo: "America/New_York",
+            scopes: ["openid", "files:read:workspace-alpha", "actor:workspace-alpha"],
+            expiresAt: 9_999_999_999_999,
+        },
     );
     const malformed = await admitBearerRequest(
         active,

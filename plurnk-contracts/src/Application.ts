@@ -95,9 +95,33 @@ export interface ApplicationCallerPrincipal {
 }
 
 export type ApplicationActionContext =
-    | { readonly scope: "daemon"; readonly subject?: string }
-    | { readonly scope: "workspace"; readonly workspaceId: number; readonly subject?: string }
-    | { readonly scope: "session"; readonly workspaceId: number; readonly sessionId: number; readonly subject?: string };
+    | {
+          readonly scope: "daemon";
+          readonly subject?: string;
+          readonly actor?: ExteriorActorProfile;
+          readonly scopes?: readonly string[];
+          readonly isAdmin?: boolean;
+      }
+    | {
+          readonly scope: "workspace";
+          readonly workspaceId: number;
+          readonly sessionId?: number;
+          readonly sessionName?: string;
+          readonly subject?: string;
+          readonly actor?: ExteriorActorProfile;
+          readonly scopes?: readonly string[];
+          readonly isAdmin?: boolean;
+      }
+    | {
+          readonly scope: "session";
+          readonly workspaceId: number;
+          readonly sessionId: number;
+          readonly sessionName?: string;
+          readonly subject?: string;
+          readonly actor?: ExteriorActorProfile;
+          readonly scopes?: readonly string[];
+          readonly isAdmin?: boolean;
+      };
 
 export interface ApplicationActionDescriptor {
     readonly name: string;
@@ -118,6 +142,12 @@ export interface ClientEnvelope {
 }
 
 export type ApplicationSessionOrigin = "model" | "_plurnk";
+
+/** {§application-session-observation} {§session-capability-scope} Workspace multi-actor session visibility. */
+export const SESSION_VISIBILITIES = Object.freeze(["workspace", "actor"] as const);
+export type SessionVisibility = (typeof SESSION_VISIBILITIES)[number];
+export const isSessionVisibility = (value: unknown): value is SessionVisibility =>
+    value === "workspace" || value === "actor";
 
 // {§application-session-observation} — `kind` is how the session was minted (a root session, a FORK
 // child with a forked log, a WORK child with a fresh log); `lifecycle` projects its representative loop
@@ -141,6 +171,8 @@ export interface ApplicationSessionProjection {
     readonly persona?: string | null;
     /** {§session-capability-scope} Canonical workspace capability ceiling (`null` when unattenuated). */
     readonly capabilityScope?: readonly string[] | null;
+    /** {§application-session-observation} Workspace-wide vs. causal-actor-only visibility for `actor[:<ws>]` participants. */
+    readonly visibility?: SessionVisibility;
     /** {§workload-identity} Immutable, never-reassigned workload subject (`agent/<provider_identity>`). */
     readonly workloadSubject?: string;
 }
@@ -177,6 +209,7 @@ export interface ApplicationOverviewSession {
     readonly reply: ApplicationSessionReply | null;
     readonly title?: string | null;
     readonly persona?: string | null;
+    readonly visibility?: SessionVisibility;
 }
 
 /** {§application-session-observation} A workspace the overview's places belong to. */
@@ -257,6 +290,7 @@ export type ApplicationSessionCreation = {
     readonly name?: string;
     readonly persona?: string | null;
     readonly capabilityScope?: readonly string[] | null;
+    readonly visibility?: SessionVisibility;
 } & (
     | { readonly parentSessionId: number; readonly owner?: never }
     | { readonly parentSessionId?: never; readonly owner?: string }
@@ -393,7 +427,7 @@ export interface ApplicationLogReadFilter {
     readonly sequence?: number;
 }
 
-export type ScheduleStatus = "open" | "done" | "fail";
+export type ScheduleStatus = "open" | "review" | "done" | "fail";
 
 export interface ScheduledToolCall {
     readonly server: string;
@@ -417,7 +451,12 @@ export interface ScheduleRunResult {
     readonly status: ScheduleStatus;
     readonly loopId?: number | null;
     readonly lastFiredAt?: string | null;
+    readonly reviewAt?: string | null;
     readonly doneAt?: string | null;
+    readonly occurrence?: string | null;
+    readonly streak?: number;
+    readonly owner?: string | null;
+    readonly assignee?: string | null;
     readonly results?: readonly ScheduledStepReceipt[];
 }
 
@@ -437,6 +476,9 @@ export interface VerifiedBearerClaims {
     readonly handle?: string;
     readonly name?: string;
     readonly email?: string;
+    readonly picture?: string;
+    readonly locale?: string;
+    readonly zoneinfo?: string;
     readonly scopes?: readonly string[];
     readonly expiresAt?: number;
     /** {§auth-oauth} True when the operator authorized this subject to attribute exterior speakers (`_meta.plurnk.actor`). */
@@ -512,4 +554,6 @@ export interface ApplicationPersonaProjection {
     readonly model?: string;
     readonly effort?: Effort;
     readonly outputSchema?: JsonSchema;
+    readonly scopes?: readonly string[];
+    readonly visibility?: SessionVisibility;
 }

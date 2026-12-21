@@ -13,11 +13,12 @@ import {
     effectiveWorkspaceFileAccess,
     evaluatePrincipalCapabilities,
     globalFilesAccessCeiling,
-    hasWorkspaceSessionAccess,
+    hasWorkspaceParticipantAccess,
     isApplicationRuntimeStreamEvent,
     isDefaultExteriorActor,
     isRecord,
     isRuntimeTelemetryNotice,
+    isSessionCapabilitySubset,
     listGrantedWorkspaceFileCapabilities,
     resolvePublicOrigin,
     toDaemonNotification,
@@ -46,8 +47,10 @@ import {
     type ProposalPolicy,
     type ProposalProjection,
     type ProposalResolution,
+    type SessionVisibility,
     type TerminatedNotification,
     type TraceContextCarrier,
+    type VerifiedBearerClaims,
 } from "@plurnk/plurnk-contracts";
 import type { ApplicationPort } from "@plurnk/plurnk-contracts/port";
 import Module, { type AcpSetupSeam } from "../src/Module.ts";
@@ -149,6 +152,15 @@ export interface Harness {
             params: unknown,
         ): void;
         setAuthMode(mode: "none" | "oauth"): void;
+        registerToken(token: string, claims: VerifiedBearerClaims): void;
+        readonly moduleEntryWrites: Array<{
+            readonly workspaceId: number;
+            readonly namespaceOwner: string;
+            readonly kind: string;
+            readonly key: string;
+            readonly value: unknown;
+        }>;
+        readonly workspaceEnvOverrides: Map<number, Record<string, string>>;
         readonly proposals: ProposalProjection[];
         readonly resolvedProposals: Array<{ logEntryId: number; resolution: ProposalResolution }>;
         readonly interactions: ClientInteractionProjection[];
@@ -176,10 +188,12 @@ export interface Harness {
         readonly entryContents: Map<string, string>;
         readonly entryMimetypes: Map<string, string>;
         readonly sessions: Array<
-            Omit<ApplicationSessionProjection, "archivedAt" | "title"> & {
+            Omit<ApplicationSessionProjection, "archivedAt" | "title" | "capabilityScope" | "visibility"> & {
                 workspaceId: number;
                 archivedAt: string | null;
                 title?: string | null;
+                capabilityScope?: readonly string[] | null;
+                visibility?: SessionVisibility;
             }
         >;
         readonly workspaces: Array<{
@@ -290,6 +304,10 @@ export const createHarness = async (options?: {
     const portNum = typeof address === "object" && address !== null ? address.port : 0;
 
     const verifyToken: CredentialFace["verify"] = async (token) => {
+        const custom = customTokens.get(token);
+        if (custom !== undefined) {
+            return custom;
+        }
         if (token === "valid-token") {
             return {
                 subject: "operator",
@@ -410,6 +428,10 @@ export const createHarness = async (options?: {
 
     const sessionRefs = new Map<string, { workspaceId: number; sessionId: number }>();
     const unboundRefs = new Set<string>();
+    const customTokens = new Map<string, VerifiedBearerClaims>();
+    const moduleEntries = new Map<string, { value: unknown; updatedAt: string }>();
+    const moduleEntryWrites: Harness["port"]["moduleEntryWrites"] = [];
+    const workspaceEnvOverrides = new Map<number, Record<string, string>>();
 
     const port: Harness["port"] = {
         workspaces,
@@ -426,6 +448,11 @@ export const createHarness = async (options?: {
         dispatchClientActionCalls,
         entryContents,
         entryMimetypes,
+        moduleEntryWrites,
+        workspaceEnvOverrides,
+        registerToken(token, claims) {
+            customTokens.set(token, claims);
+        },
         emitEvent(workspaceId, method, params) {
             if (isApplicationRuntimeStreamEvent(method)) {
                 if (workspaceId === null) return;
@@ -544,6 +571,12 @@ export const createHarness = async (options?: {
                 },
                 outputSchema: { type: "object" },
             },
+            {
+                name: "workspace.schedule.list",
+                scope: "workspace",
+                inputSchema: { type: "object", additionalProperties: true, properties: {} },
+                outputSchema: { type: "object" },
+            },
         ],
         invokeModuleAction: async (name, input, context) => {
             invokeModuleActionCalls.push({ name, input, context });
@@ -586,6 +619,9 @@ export const createHarness = async (options?: {
                     family: "members",
                     definitions: existing.map((alias) => ({ alias, origin: "workspace", state: "active" })),
                 };
+            }
+            if (name === "workspace.schedule.list") {
+                return { family: "schedule", definitions: [] };
             }
             throw new Error(`Unexpected module action ${name}`);
         },
@@ -1052,13 +1088,17 @@ export const createHarness = async (options?: {
             return base
                 .filter(
                     (w) =>
-                        hasWorkspaceSessionAccess(evaluated.capabilities, w.id) ||
+                        hasWorkspaceParticipantAccess(evaluated.capabilities, { id: w.id, name: w.name }) ||
                         (w.projectRoot !== null &&
-                            effectiveWorkspaceFileAccess(evaluated.capabilities, w.id) !== "none"),
+                            effectiveWorkspaceFileAccess(evaluated.capabilities, { id: w.id, name: w.name }) !==
+                                "none"),
                 )
                 .map((w) => ({
                     ...w,
-                    capabilities: listGrantedWorkspaceFileCapabilities(evaluated.capabilities, w.id),
+                    capabilities: listGrantedWorkspaceFileCapabilities(
+                        evaluated.capabilities,
+                        { id: w.id, name: w.name },
+                    ),
                 }));
         },
         listSessions: async (workspaceId, query) =>
@@ -1487,6 +1527,61 @@ export const createHarness = async (options?: {
                 effective: policy ?? currentPolicy ?? "review",
             };
         },
+        attenuateSessionCapabilityScope: async ({ workspaceId, sessionId, capabilityScope }) => {
+            const found = sessions.find((s) => s.workspaceId === workspaceId && s.id === sessionId);
+            if (!found) {
+                const err: ProblemError = new Error("Session not found");
+                err.problem = {
+                    type: "https://plurnk.xyz/problems/core/session-not-found",
+                    title: "Not Found",
+                    status: 404,
+                    code: "core/session-not-found",
+                    detail: "Session not found.",
+                };
+                throw err;
+            }
+            const currentScope = found.capabilityScope ?? null;
+            if (!isSessionCapabilitySubset(capabilityScope, currentScope)) {
+                const err: ProblemError = new Error("Cannot widen session capability scope.");
+                err.problem = {
+                    type: "https://plurnk.xyz/problems/acp/insufficient-scope",
+                    title: "Forbidden",
+                    status: 403,
+                    code: "acp/insufficient-scope",
+                    detail: "Cannot widen session capability scope.",
+                };
+                throw err;
+            }
+            found.capabilityScope = capabilityScope;
+            port.emitEvent(workspaceId, "session/policy", {
+                sessionId,
+                model: currentModel,
+                childModel: currentChildModel,
+                persona: found.persona ?? null,
+                visibility: found.visibility ?? "workspace",
+                capabilityScope,
+            });
+            return { capabilityScope };
+        },
+        readSessionVisibility: async ({ workspaceId, sessionId }) => {
+            const found = sessions.find((s) => s.workspaceId === workspaceId && s.id === sessionId);
+            return { visibility: found?.visibility ?? "workspace" };
+        },
+        setSessionVisibility: async ({ workspaceId, sessionId, visibility }) => {
+            const found = sessions.find((s) => s.workspaceId === workspaceId && s.id === sessionId);
+            if (found) {
+                found.visibility = visibility;
+                port.emitEvent(workspaceId, "session/policy", {
+                    sessionId,
+                    model: currentModel,
+                    childModel: currentChildModel,
+                    persona: found.persona ?? null,
+                    visibility,
+                    capabilityScope: found.capabilityScope ?? null,
+                });
+            }
+            return { visibility };
+        },
         updateService: async () => ({
             catalog: {
                 status: "updated",
@@ -1506,9 +1601,66 @@ export const createHarness = async (options?: {
     };
 
     const acpModule = Module.create({ env: options?.env });
+    const entryKey = (wsId: number, ns: string, kind: string, key: string): string =>
+        `${wsId}\0${ns}\0${kind}\0${key}`;
     const setupSeam: AcpSetupSeam = {
         registerScheme: async () => {},
         httpAddress: () => ({ host: "127.0.0.1", port: portNum }),
+        operatorEnvironment: () => ({ ...process.env, ...options?.env }),
+        readWorkspaceEnvironment: async (workspaceId) => (ambient) => ({
+            ...ambient,
+            ...options?.env,
+            ...workspaceEnvOverrides.get(workspaceId),
+        }),
+        readWorkspaceModuleEntry: async (workspaceId, namespaceOwner, kind, key) => {
+            const stored = moduleEntries.get(entryKey(workspaceId, namespaceOwner, kind, key));
+            if (stored === undefined) return null;
+            return {
+                workspaceId,
+                namespaceOwner,
+                kind,
+                key,
+                value: structuredClone(stored.value),
+                updatedAt: stored.updatedAt,
+            };
+        },
+        listWorkspaceModuleEntries: async (workspaceId, namespaceOwner, kind) => {
+            const prefix = `${workspaceId}\0${namespaceOwner}\0${kind ?? ""}`;
+            const out = [];
+            for (const [fullKey, stored] of moduleEntries.entries()) {
+                if (!fullKey.startsWith(prefix)) continue;
+                const parts = fullKey.split("\0");
+                if (kind !== undefined && parts[2] !== kind) continue;
+                out.push({
+                    workspaceId,
+                    namespaceOwner,
+                    kind: parts[2] ?? "",
+                    key: parts[3] ?? "",
+                    value: structuredClone(stored.value),
+                    updatedAt: stored.updatedAt,
+                });
+            }
+            return out;
+        },
+        writeWorkspaceModuleEntry: async (workspaceId, namespaceOwner, kind, key, value) => {
+            const updatedAt = new Date().toISOString();
+            const storedValue = structuredClone(value);
+            moduleEntryWrites.push({ workspaceId, namespaceOwner, kind, key, value: storedValue });
+            moduleEntries.set(entryKey(workspaceId, namespaceOwner, kind, key), {
+                value: storedValue,
+                updatedAt,
+            });
+            return {
+                workspaceId,
+                namespaceOwner,
+                kind,
+                key,
+                value: structuredClone(storedValue),
+                updatedAt,
+            };
+        },
+        deleteWorkspaceModuleEntry: async (workspaceId, namespaceOwner, kind, key) =>
+            moduleEntries.delete(entryKey(workspaceId, namespaceOwner, kind, key)),
     };
     await acpModule.setup(setupSeam);
     await acpModule.start(port);

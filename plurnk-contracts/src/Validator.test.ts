@@ -1761,4 +1761,118 @@ test("{§diagnostic-observation} {§op-shapes} validateOutputSchemaDefinition an
     assert.equal(issues.some((issue) => issue.path === "#/extra" || issue.keyword === "additionalProperties"), true);
     assert.equal(issues.some((issue) => issue.keyword === "properties"), false);
 });
+
+test("{§contract-representations} {§provider-request-accounting} {§application-session-observation} Validator validates ScimUser, ClientInteractionProjection targetActor, and multi-actor notification payloads", () => {
+    assert.notEqual(Validator.schemaByRef("https://schemas.plurnk.xyz/v0/ScimUser.json"), null);
+    const scimUser = {
+        schemas: ["urn:ietf:params:scim:schemas:core:2.0:User", "https://plurnk.xyz/scim/ext"] as [string, ...string[]],
+        id: "auth0|507f1f77",
+        userName: "alice",
+        displayName: "Alice Smith",
+        active: true,
+        timezone: "UTC",
+        photos: [{ value: "https://example.com/alice.png", type: "photo", primary: true }],
+        meta: {
+            resourceType: "User" as const,
+            created: "2026-12-21T00:00:00.000Z",
+            lastModified: "2026-12-21T00:00:00.000Z",
+        },
+        "https://plurnk.xyz/scim/ext": { role: "reviewer" },
+    };
+    assert.equal(Validator.validateScimUser(scimUser).valid, true);
+    assert.equal(Validator.assertScimUser(scimUser), scimUser);
+
+    assert.equal(Validator.validateScimUser({ ...scimUser, unknownKey: 1 }).valid, false);
+    assert.equal(
+        Validator.validateScimUser({
+            ...scimUser,
+            photos: [{ value: "javascript:alert(1)", primary: true }],
+        }).valid,
+        false,
+    );
+    assert.throws(() => Validator.assertScimUser({ ...scimUser, id: "operator" }), TypeError);
+    assert.throws(() => Validator.assertScimUser({ ...scimUser, timezone: "Not/A_Zone" }), TypeError);
+
+    const interaction = {
+        interactionId: 1,
+        sessionId: 2,
+        loopId: 3,
+        turnId: 4,
+        recipient: "acp://auth0%7C507f1f77",
+        originMessageId: "msg-1",
+        targetActor: { id: "auth0|507f1f77", handle: "alice", name: "Alice Smith" },
+        request: {
+            toolName: "question",
+            mode: "form" as const,
+            message: "Approve deployment?",
+            requestedSchema: { type: "object" },
+        },
+    };
+    assert.equal(Validator.assertClientInteractionProjection(interaction), interaction);
+    assert.throws(
+        () =>
+            Validator.assertClientInteractionProjection({
+                ...interaction,
+                targetActor: { id: "auth0|507f1f77" },
+            }),
+        TypeError,
+    );
+
+    const sessionCreated = {
+        id: 10,
+        event: "session/created" as const,
+        timestamp: 1733000000000,
+        workspaceId: 1,
+        sessionId: 42,
+        data: {
+            id: 42,
+            workspaceId: 1,
+            workspaceName: "gookie",
+            projectRoot: null,
+            projectLabel: null,
+            name: "room",
+            parentSessionId: null,
+            origin: "model" as const,
+            kind: "root" as const,
+            lifecycle: "idle" as const,
+            persona: "triage",
+            visibility: "actor" as const,
+            capabilityScope: ["files:read", "net:read"],
+        },
+    };
+    assert.equal(Validator.validateDaemonNotification(sessionCreated).valid, true);
+
+    const sessionPolicy = {
+        id: 11,
+        event: "session/policy" as const,
+        timestamp: 1733000000001,
+        workspaceId: 1,
+        sessionId: 42,
+        data: {
+            sessionId: 42,
+            model: null,
+            childModel: null,
+            persona: null,
+            visibility: "workspace" as const,
+            capabilityScope: null,
+        },
+    };
+    assert.equal(Validator.validateDaemonNotification(sessionPolicy).valid, true);
+
+    const loopStarted = {
+        id: 12,
+        event: "loop/started" as const,
+        timestamp: 1733000000002,
+        workspaceId: 1,
+        sessionId: 42,
+        data: {
+            sessionId: 42,
+            loopId: 7,
+            loopSeq: 1,
+            actor: { id: "auth0|507f1f77", handle: "alice", name: "Alice Smith" },
+            actors: [{ id: "auth0|507f1f77", handle: "alice", name: "Alice Smith" }],
+        },
+    };
+    assert.equal(Validator.validateDaemonNotification(loopStarted).valid, true);
+});
 });

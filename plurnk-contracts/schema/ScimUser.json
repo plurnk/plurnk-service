@@ -1,0 +1,214 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.plurnk.xyz/v0/ScimUser.json",
+    "title": "ScimUser",
+    "description": "RFC 7643 SCIM 2.0 Core User workspace actor record with URI-namespaced extension objects.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["schemas", "id", "userName"],
+    "properties": {
+        "schemas": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "prefixItems": [
+                { "const": "urn:ietf:params:scim:schemas:core:2.0:User" }
+            ],
+            "items": {
+                "type": "string",
+                "minLength": 3,
+                "pattern": "^(?!urn:ietf:params:scim:schemas:core:2\\.0:)[A-Za-z][A-Za-z0-9+.-]*:[^\\s\\u0000-\\u001f\\u007f]+$"
+            }
+        },
+        "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "pattern": "^[^\\s?#\\\\\\u0000-\\u001f\\u007f]+$"
+        },
+        "externalId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+        },
+        "userName": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "pattern": "^[^\\s/?#\\\\\\u0000-\\u001f\\u007f]+$"
+        },
+        "name": { "$ref": "#/$defs/ScimName" },
+        "displayName": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+        },
+        "nickName": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+        },
+        "profileUrl": {
+            "type": "string",
+            "minLength": 2,
+            "maxLength": 2048,
+            "pattern": "^[^\\s\\\\\\u0000-\\u001f\\u007f]+$"
+        },
+        "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+        },
+        "userType": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+        },
+        "preferredLanguage": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+        },
+        "locale": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+        },
+        "timezone": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^[^\\s\\u0000-\\u001f\\u007f]+$"
+        },
+        "active": { "type": "boolean" },
+        "emails": {
+            "type": "array",
+            "items": { "$ref": "#/$defs/ScimMultiValuedAttribute" }
+        },
+        "phoneNumbers": {
+            "type": "array",
+            "items": { "$ref": "#/$defs/ScimMultiValuedAttribute" }
+        },
+        "ims": {
+            "type": "array",
+            "items": { "$ref": "#/$defs/ScimMultiValuedAttribute" }
+        },
+        "photos": {
+            "type": "array",
+            "items": { "$ref": "#/$defs/ScimPhoto" }
+        },
+        "addresses": {
+            "type": "array",
+            "items": { "$ref": "#/$defs/ScimAddress" }
+        },
+        "groups": {
+            "type": "array",
+            "items": { "$ref": "#/$defs/ScimGroupRef" }
+        },
+        "entitlements": {
+            "type": "array",
+            "items": { "$ref": "#/$defs/ScimMultiValuedAttribute" }
+        },
+        "roles": {
+            "type": "array",
+            "items": { "$ref": "#/$defs/ScimMultiValuedAttribute" }
+        },
+        "x509Certificates": {
+            "type": "array",
+            "items": { "$ref": "#/$defs/ScimMultiValuedAttribute" }
+        },
+        "meta": { "$ref": "#/$defs/ScimMeta" }
+    },
+    "patternProperties": {
+        "^(?!urn:ietf:params:scim:schemas:core:2\\.0:)[A-Za-z][A-Za-z0-9+.-]*:[^\\s\\u0000-\\u001f\\u007f]+$": {
+            "type": "object",
+            "additionalProperties": true
+        }
+    },
+    "$defs": {
+        "ScimName": {
+            "title": "ScimName",
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "formatted": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[^\\u0000-\\u001f\\u007f]+$" },
+                "familyName": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[^\\u0000-\\u001f\\u007f]+$" },
+                "givenName": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[^\\u0000-\\u001f\\u007f]+$" },
+                "middleName": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[^\\u0000-\\u001f\\u007f]+$" },
+                "honorificPrefix": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[^\\u0000-\\u001f\\u007f]+$" },
+                "honorificSuffix": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[^\\u0000-\\u001f\\u007f]+$" }
+            }
+        },
+        "ScimPhoto": {
+            "title": "ScimPhoto",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["value"],
+            "properties": {
+                "value": { "type": "string", "minLength": 2, "maxLength": 2048, "pattern": "^[^\\s\\\\\\u0000-\\u001f\\u007f]+$" },
+                "display": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[^\\u0000-\\u001f\\u007f]+$" },
+                "type": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[^\\u0000-\\u001f\\u007f]+$" },
+                "primary": { "type": "boolean" }
+            }
+        },
+        "ScimMultiValuedAttribute": {
+            "title": "ScimMultiValuedAttribute",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["value"],
+            "properties": {
+                "value": { "type": "string", "minLength": 1, "maxLength": 512, "pattern": "^[^\\u0000-\\u001f\\u007f]+$" },
+                "display": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[^\\u0000-\\u001f\\u007f]+$" },
+                "type": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[^\\u0000-\\u001f\\u007f]+$" },
+                "primary": { "type": "boolean" }
+            }
+        },
+        "ScimGroupRef": {
+            "title": "ScimGroupRef",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["value"],
+            "properties": {
+                "value": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[^\\u0000-\\u001f\\u007f]+$" },
+                "$ref": { "type": "string", "minLength": 1, "maxLength": 2048, "pattern": "^[^\\s\\u0000-\\u001f\\u007f]+$" },
+                "display": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[^\\u0000-\\u001f\\u007f]+$" },
+                "type": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[^\\u0000-\\u001f\\u007f]+$" }
+            }
+        },
+        "ScimAddress": {
+            "title": "ScimAddress",
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "formatted": { "type": "string", "minLength": 1, "maxLength": 512, "pattern": "^[^\\u0000-\\u001f\\u007f]+$" },
+                "streetAddress": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[^\\u0000-\\u001f\\u007f]+$" },
+                "locality": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[^\\u0000-\\u001f\\u007f]+$" },
+                "region": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[^\\u0000-\\u001f\\u007f]+$" },
+                "postalCode": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[^\\u0000-\\u001f\\u007f]+$" },
+                "country": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[^\\u0000-\\u001f\\u007f]+$" },
+                "type": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[^\\u0000-\\u001f\\u007f]+$" },
+                "primary": { "type": "boolean" }
+            }
+        },
+        "ScimMeta": {
+            "title": "ScimMeta",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["resourceType"],
+            "properties": {
+                "resourceType": { "const": "User" },
+                "created": { "type": "string", "minLength": 1, "maxLength": 64 },
+                "lastModified": { "type": "string", "minLength": 1, "maxLength": 64 },
+                "location": { "type": "string", "minLength": 1, "maxLength": 2048 },
+                "version": { "type": "string", "minLength": 1, "maxLength": 128 }
+            }
+        }
+    }
+}

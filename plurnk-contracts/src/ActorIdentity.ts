@@ -1,4 +1,27 @@
-// {§contract-representations} {§client-session-status} Runtime-neutral exterior actor parsing, normalization, and attribution extraction.
+// {§contract-representations} {§client-session-status} Runtime-neutral exterior actor parsing, normalization, attribution extraction, and SCIM 2.0 Core User actor records.
+
+import { isLoopbackHost } from "./guards.ts";
+import type {
+    ScimAddress,
+    ScimGroupRef,
+    ScimMeta,
+    ScimMultiValuedAttribute,
+    ScimName,
+    ScimPhoto,
+    ScimUser,
+} from "./types.generated.ts";
+
+export type {
+    ScimAddress,
+    ScimGroupRef,
+    ScimMeta,
+    ScimMultiValuedAttribute,
+    ScimName,
+    ScimPhoto,
+    ScimUser,
+};
+
+export const SCIM_CORE_USER_SCHEMA = "urn:ietf:params:scim:schemas:core:2.0:User" as const;
 
 export type ExteriorActorScheme = "acp" | "mcp";
 
@@ -424,4 +447,899 @@ export const normalizeExteriorActorProfiles = (raw: unknown): ExteriorActorProfi
         });
     }
     return profiles;
+};
+
+const SCIM_CORE_SCHEMA_PREFIX = "urn:ietf:params:scim:schemas:core:2.0:";
+const SCIM_URI_EXTENSION_PATTERN = /^[A-Za-z][A-Za-z0-9+.-]*:\S+$/u;
+
+const SCIM_CORE_USER_KEYS: ReadonlySet<string> = new Set([
+    "schemas",
+    "id",
+    "externalId",
+    "userName",
+    "name",
+    "displayName",
+    "nickName",
+    "profileUrl",
+    "title",
+    "userType",
+    "preferredLanguage",
+    "locale",
+    "timezone",
+    "active",
+    "emails",
+    "phoneNumbers",
+    "ims",
+    "photos",
+    "addresses",
+    "groups",
+    "entitlements",
+    "roles",
+    "x509Certificates",
+    "meta",
+]);
+
+const SCIM_ERGONOMIC_SHORTHAND_KEYS: ReadonlySet<string> = new Set([
+    "handle",
+    "picture",
+    "avatarUrl",
+    "zoneinfo",
+]);
+
+const SCIM_NAME_KEYS: ReadonlySet<string> = new Set([
+    "formatted",
+    "familyName",
+    "givenName",
+    "middleName",
+    "honorificPrefix",
+    "honorificSuffix",
+]);
+
+const SCIM_MULTI_VALUED_KEYS: ReadonlySet<string> = new Set([
+    "value",
+    "display",
+    "type",
+    "primary",
+]);
+
+const SCIM_GROUP_REF_KEYS: ReadonlySet<string> = new Set([
+    "value",
+    "$ref",
+    "display",
+    "type",
+]);
+
+const SCIM_ADDRESS_KEYS: ReadonlySet<string> = new Set([
+    "formatted",
+    "streetAddress",
+    "locality",
+    "region",
+    "postalCode",
+    "country",
+    "type",
+    "primary",
+]);
+
+const SCIM_META_KEYS: ReadonlySet<string> = new Set([
+    "resourceType",
+    "created",
+    "lastModified",
+    "location",
+    "version",
+]);
+
+const isPlainJsonObject = (value: unknown): value is Record<string, unknown> => {
+    if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+    const proto: unknown = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+};
+
+const validatePureJsonTree = (value: unknown, path: string, active: Set<object>): string | null => {
+    if (value === null || typeof value === "boolean") return null;
+    if (typeof value === "string") {
+        return value.isWellFormed() ? null : `${path} is not well-formed Unicode.`;
+    }
+    if (typeof value === "number") {
+        return Number.isFinite(value) ? null : `${path} contains a non-finite number.`;
+    }
+    if (Array.isArray(value)) {
+        if (active.has(value)) return `${path} contains a circular reference.`;
+        active.add(value);
+        for (let i = 0; i < value.length; i += 1) {
+            const err = validatePureJsonTree(value[i], `${path}/${i}`, active);
+            if (err !== null) {
+                active.delete(value);
+                return err;
+            }
+        }
+        active.delete(value);
+        return null;
+    }
+    if (!isPlainJsonObject(value)) {
+        return `${path} must be a plain JSON value.`;
+    }
+    if (active.has(value)) return `${path} contains a circular reference.`;
+    active.add(value);
+    for (const [key, child] of Object.entries(value)) {
+        if (!key.isWellFormed()) {
+            active.delete(value);
+            return `${path} contains an ill-formed Unicode property key.`;
+        }
+        const err = validatePureJsonTree(child, `${path}/${key}`, active);
+        if (err !== null) {
+            active.delete(value);
+            return err;
+        }
+    }
+    active.delete(value);
+    return null;
+};
+
+export const hasAsciiControl = (value: string): boolean => {
+    for (let i = 0; i < value.length; i += 1) {
+        const code = value.charCodeAt(i);
+        if (code < 0x20 || code === 0x7f) return true;
+    }
+    return false;
+};
+
+const isCleanBoundedString = (value: unknown, maxLength: number): value is string =>
+    typeof value === "string" &&
+    value.length >= 1 &&
+    value.length <= maxLength &&
+    value.isWellFormed() &&
+    !hasAsciiControl(value);
+
+const isScimCoreSchemaUri = (key: string): boolean => {
+    const lower = key.toLowerCase();
+    return lower === SCIM_CORE_USER_SCHEMA.toLowerCase() || lower.startsWith(SCIM_CORE_SCHEMA_PREFIX);
+};
+
+const isScimExtensionUri = (key: string): boolean =>
+    key.length >= 3 &&
+    key.length <= 512 &&
+    key.isWellFormed() &&
+    !hasAsciiControl(key) &&
+    SCIM_URI_EXTENSION_PATTERN.test(key) &&
+    !isScimCoreSchemaUri(key);
+
+const isValidIanaTimeZone = (value: string): boolean => {
+    if (value.length === 0 || value.length > 128 || !value.isWellFormed()) {
+        return false;
+    }
+    for (let i = 0; i < value.length; i += 1) {
+        const code = value.charCodeAt(i);
+        if (code <= 0x20 || code === 0x7f) return false;
+    }
+    try {
+        new Intl.DateTimeFormat(undefined, { timeZone: value });
+        return true;
+    } catch {
+        return false;
+    }
+};
+
+/**
+ * {§contract-representations} Validates an actor avatar or profile URL:
+ * `<= 2048` well-formed chars with zero whitespace, ASCII controls, or backslashes, admitting only
+ * `https://<host>...`, loopback `http://127.0.0.1...` / `http://localhost...` / `http://[::1]...`,
+ * or single-slash root-relative `/<non-slash>...` (rejecting `//...`, `javascript:`, `data:`, `vbscript:`).
+ */
+export const isValidActorPhotoUrl = (value: unknown): value is string => {
+    if (typeof value !== "string" || value.length < 2 || value.length > 2048 || !value.isWellFormed()) {
+        return false;
+    }
+    for (let i = 0; i < value.length; i += 1) {
+        const code = value.charCodeAt(i);
+        if (code <= 0x20 || code === 0x7f || code === 0x5c) return false;
+    }
+    if (value.startsWith("/")) {
+        return value[1] !== "/";
+    }
+    try {
+        const parsed = new URL(value);
+        if (parsed.username !== "" || parsed.password !== "" || parsed.hostname.length === 0) {
+            return false;
+        }
+        if (parsed.protocol === "https:") return true;
+        if (parsed.protocol === "http:") return isLoopbackHost(parsed.hostname);
+        return false;
+    } catch {
+        return false;
+    }
+};
+
+export const scimUserToActorProfile = (user: ScimUser): ExteriorActorProfile => {
+    const displayName = sanitizeActorDisplayName(user.displayName);
+    return {
+        id: user.id,
+        handle: user.userName,
+        ...(displayName !== undefined ? { name: displayName } : {}),
+    };
+};
+
+export const primaryScimPhotoUrl = (user: ScimUser): string | undefined => {
+    if (!Array.isArray(user.photos) || user.photos.length === 0) return undefined;
+    const primary = user.photos.find((item) => item.primary === true && isValidActorPhotoUrl(item.value));
+    if (primary !== undefined) return primary.value;
+    const first = user.photos.find((item) => isValidActorPhotoUrl(item.value));
+    return first?.value;
+};
+
+export interface ScimSemanticValidationIssue {
+    readonly path: string;
+    readonly message: string;
+}
+
+export const validateScimUserSemantics = (user: ScimUser): ScimSemanticValidationIssue | null => {
+    if (!isValidActorId(user.id) || isDefaultExteriorActor(user.id)) {
+        return { path: "#/id", message: "SCIM User id must be a valid non-default exterior actor identifier." };
+    }
+    if (!isValidActorHandle(user.userName) || isDefaultExteriorActor(user.userName)) {
+        return { path: "#/userName", message: "SCIM User userName must be a valid non-default exterior actor handle." };
+    }
+    if (user.profileUrl !== undefined && !isValidActorPhotoUrl(user.profileUrl)) {
+        return {
+            path: "#/profileUrl",
+            message: "SCIM User profileUrl must be an https://, loopback http://, or single-slash root-relative URL.",
+        };
+    }
+    if (user.photos !== undefined) {
+        let primaryCount = 0;
+        for (let i = 0; i < user.photos.length; i += 1) {
+            const photo = user.photos[i];
+            if (photo === undefined || !isValidActorPhotoUrl(photo.value)) {
+                return {
+                    path: `#/photos/${i}/value`,
+                    message: "SCIM photo value must be an https://, loopback http://, or single-slash root-relative URL.",
+                };
+            }
+            if (photo.primary === true) primaryCount += 1;
+        }
+        if (primaryCount > 1) {
+            return { path: "#/photos", message: "SCIM photos must not mark more than one item as primary." };
+        }
+    }
+    for (const field of [
+        "emails",
+        "phoneNumbers",
+        "ims",
+        "addresses",
+        "entitlements",
+        "roles",
+        "x509Certificates",
+    ] as const) {
+        const list = user[field];
+        if (!Array.isArray(list)) continue;
+        let primaryCount = 0;
+        for (const item of list) {
+            if (isPlainRecord(item) && item.primary === true) primaryCount += 1;
+        }
+        if (primaryCount > 1) {
+            return { path: `#/${field}`, message: `SCIM ${field} must not mark more than one item as primary.` };
+        }
+    }
+    if (user.timezone !== undefined && !isValidIanaTimeZone(user.timezone)) {
+        return { path: "#/timezone", message: `SCIM User timezone '${user.timezone}' is not a valid IANA time zone.` };
+    }
+    if (user.meta !== undefined) {
+        if (user.meta.created !== undefined && Number.isNaN(Date.parse(user.meta.created))) {
+            return { path: "#/meta/created", message: "SCIM meta.created must be a valid RFC 3339 timestamp." };
+        }
+        if (user.meta.lastModified !== undefined && Number.isNaN(Date.parse(user.meta.lastModified))) {
+            return { path: "#/meta/lastModified", message: "SCIM meta.lastModified must be a valid RFC 3339 timestamp." };
+        }
+    }
+    if (user.schemas[0] !== SCIM_CORE_USER_SCHEMA) {
+        return { path: "#/schemas/0", message: `SCIM User schemas[0] must equal '${SCIM_CORE_USER_SCHEMA}'.` };
+    }
+    const declaredExtensions = new Set<string>();
+    for (let i = 1; i < user.schemas.length; i += 1) {
+        const uri = user.schemas[i];
+        if (uri === undefined || !isScimExtensionUri(uri)) {
+            return {
+                path: `#/schemas/${i}`,
+                message: "SCIM User extension schema URI must be a non-core URI.",
+            };
+        }
+        declaredExtensions.add(uri);
+    }
+    for (const key of Object.keys(user)) {
+        if (SCIM_CORE_USER_KEYS.has(key)) continue;
+        if (!isScimExtensionUri(key)) {
+            return { path: `#/${key}`, message: `Unknown unnamespaced SCIM User property '${key}'.` };
+        }
+        if (!isPlainJsonObject(user[key])) {
+            return { path: `#/${key}`, message: `SCIM extension '${key}' must be a plain JSON object.` };
+        }
+        if (!declaredExtensions.has(key)) {
+            return {
+                path: "#/schemas",
+                message: `SCIM User schemas must list present extension namespace '${key}'.`,
+            };
+        }
+    }
+    return null;
+};
+
+export interface NormalizeScimUserOptions {
+    readonly existing?: ScimUser;
+    readonly now?: string;
+    readonly mode?: "replace" | "upsertClaims";
+}
+
+export type ScimUserNormalizationResult =
+    | { readonly ok: true; readonly user: ScimUser }
+    | { readonly ok: false; readonly detail: string };
+
+const normalizeOptionalCleanString = (
+    raw: unknown,
+    field: string,
+    maxLength: number,
+): { readonly ok: true; readonly value: string | undefined } | { readonly ok: false; readonly detail: string } => {
+    if (raw === undefined || raw === null) return { ok: true, value: undefined };
+    if (typeof raw !== "string") {
+        return { ok: false, detail: `SCIM User '${field}' must be a string.` };
+    }
+    if (hasAsciiControl(raw) || !raw.isWellFormed()) {
+        return { ok: false, detail: `SCIM User '${field}' must be well-formed Unicode without ASCII control characters.` };
+    }
+    const trimmed = raw.trim();
+    if (trimmed.length === 0) return { ok: true, value: undefined };
+    if (trimmed.length > maxLength) {
+        return { ok: false, detail: `SCIM User '${field}' exceeds maximum length of ${maxLength} characters.` };
+    }
+    return { ok: true, value: trimmed };
+};
+
+const normalizeMultiValuedList = (
+    raw: unknown,
+    field: string,
+    options?: { readonly photoUrl?: boolean },
+):
+    | { readonly ok: true; readonly value: ScimMultiValuedAttribute[] | undefined }
+    | { readonly ok: false; readonly detail: string } => {
+    if (raw === undefined || raw === null) return { ok: true, value: undefined };
+    if (!Array.isArray(raw)) {
+        return { ok: false, detail: `SCIM User '${field}' must be an array.` };
+    }
+    const out: ScimMultiValuedAttribute[] = [];
+    let primaryCount = 0;
+    for (let i = 0; i < raw.length; i += 1) {
+        const item = raw[i];
+        if (!isPlainJsonObject(item)) {
+            return { ok: false, detail: `SCIM User '${field}[${i}]' must be an object.` };
+        }
+        for (const key of Object.keys(item)) {
+            if (!SCIM_MULTI_VALUED_KEYS.has(key)) {
+                return { ok: false, detail: `SCIM User '${field}[${i}]' contains unknown property '${key}'.` };
+            }
+        }
+        if (typeof item.value !== "string") {
+            return { ok: false, detail: `SCIM User '${field}[${i}].value' must be a non-empty string.` };
+        }
+        const val = item.value.trim();
+        if (options?.photoUrl === true) {
+            if (!isValidActorPhotoUrl(val)) {
+                return {
+                    ok: false,
+                    detail: `SCIM User '${field}[${i}].value' must be an https://, loopback http://, or single-slash root-relative URL.`,
+                };
+            }
+        } else if (!isCleanBoundedString(val, 512)) {
+            return { ok: false, detail: `SCIM User '${field}[${i}].value' is invalid.` };
+        }
+        const display = normalizeOptionalCleanString(item.display, `${field}[${i}].display`, 256);
+        if (!display.ok) return display;
+        const type = normalizeOptionalCleanString(item.type, `${field}[${i}].type`, 64);
+        if (!type.ok) return type;
+        if (item.primary !== undefined && typeof item.primary !== "boolean") {
+            return { ok: false, detail: `SCIM User '${field}[${i}].primary' must be a boolean.` };
+        }
+        if (item.primary === true) primaryCount += 1;
+        out.push({
+            value: val,
+            ...(display.value !== undefined ? { display: display.value } : {}),
+            ...(type.value !== undefined ? { type: type.value } : {}),
+            ...(item.primary !== undefined ? { primary: item.primary } : {}),
+        });
+    }
+    if (primaryCount > 1) {
+        return { ok: false, detail: `SCIM User '${field}' must not mark more than one item as primary.` };
+    }
+    return { ok: true, value: out };
+};
+
+const normalizeGroupsList = (
+    raw: unknown,
+): { readonly ok: true; readonly value: ScimGroupRef[] | undefined } | { readonly ok: false; readonly detail: string } => {
+    if (raw === undefined || raw === null) return { ok: true, value: undefined };
+    if (!Array.isArray(raw)) {
+        return { ok: false, detail: "SCIM User 'groups' must be an array." };
+    }
+    const out: ScimGroupRef[] = [];
+    for (let i = 0; i < raw.length; i += 1) {
+        const item = raw[i];
+        if (!isPlainJsonObject(item)) {
+            return { ok: false, detail: `SCIM User 'groups[${i}]' must be an object.` };
+        }
+        for (const key of Object.keys(item)) {
+            if (!SCIM_GROUP_REF_KEYS.has(key)) {
+                return { ok: false, detail: `SCIM User 'groups[${i}]' contains unknown property '${key}'.` };
+            }
+        }
+        const val = normalizeOptionalCleanString(item.value, `groups[${i}].value`, 256);
+        if (!val.ok || val.value === undefined) {
+            return { ok: false, detail: !val.ok ? val.detail : `SCIM User 'groups[${i}].value' must be non-empty.` };
+        }
+        const ref = normalizeOptionalCleanString(item.$ref, `groups[${i}].$ref`, 2048);
+        if (!ref.ok) return ref;
+        if (ref.value !== undefined && /\s/u.test(ref.value)) {
+            return { ok: false, detail: `SCIM User 'groups[${i}].$ref' must not contain whitespace.` };
+        }
+        const display = normalizeOptionalCleanString(item.display, `groups[${i}].display`, 256);
+        if (!display.ok) return display;
+        const type = normalizeOptionalCleanString(item.type, `groups[${i}].type`, 64);
+        if (!type.ok) return type;
+        out.push({
+            value: val.value,
+            ...(ref.value !== undefined ? { $ref: ref.value } : {}),
+            ...(display.value !== undefined ? { display: display.value } : {}),
+            ...(type.value !== undefined ? { type: type.value } : {}),
+        });
+    }
+    return { ok: true, value: out };
+};
+
+const normalizeAddressesList = (
+    raw: unknown,
+): { readonly ok: true; readonly value: ScimAddress[] | undefined } | { readonly ok: false; readonly detail: string } => {
+    if (raw === undefined || raw === null) return { ok: true, value: undefined };
+    if (!Array.isArray(raw)) {
+        return { ok: false, detail: "SCIM User 'addresses' must be an array." };
+    }
+    const out: ScimAddress[] = [];
+    let primaryCount = 0;
+    for (let i = 0; i < raw.length; i += 1) {
+        const item = raw[i];
+        if (!isPlainJsonObject(item)) {
+            return { ok: false, detail: `SCIM User 'addresses[${i}]' must be an object.` };
+        }
+        for (const key of Object.keys(item)) {
+            if (!SCIM_ADDRESS_KEYS.has(key)) {
+                return { ok: false, detail: `SCIM User 'addresses[${i}]' contains unknown property '${key}'.` };
+            }
+        }
+        const formatted = normalizeOptionalCleanString(item.formatted, `addresses[${i}].formatted`, 512);
+        if (!formatted.ok) return formatted;
+        const streetAddress = normalizeOptionalCleanString(item.streetAddress, `addresses[${i}].streetAddress`, 256);
+        if (!streetAddress.ok) return streetAddress;
+        const locality = normalizeOptionalCleanString(item.locality, `addresses[${i}].locality`, 128);
+        if (!locality.ok) return locality;
+        const region = normalizeOptionalCleanString(item.region, `addresses[${i}].region`, 128);
+        if (!region.ok) return region;
+        const postalCode = normalizeOptionalCleanString(item.postalCode, `addresses[${i}].postalCode`, 64);
+        if (!postalCode.ok) return postalCode;
+        const country = normalizeOptionalCleanString(item.country, `addresses[${i}].country`, 64);
+        if (!country.ok) return country;
+        const type = normalizeOptionalCleanString(item.type, `addresses[${i}].type`, 64);
+        if (!type.ok) return type;
+        if (item.primary !== undefined && typeof item.primary !== "boolean") {
+            return { ok: false, detail: `SCIM User 'addresses[${i}].primary' must be a boolean.` };
+        }
+        if (item.primary === true) primaryCount += 1;
+        out.push({
+            ...(formatted.value !== undefined ? { formatted: formatted.value } : {}),
+            ...(streetAddress.value !== undefined ? { streetAddress: streetAddress.value } : {}),
+            ...(locality.value !== undefined ? { locality: locality.value } : {}),
+            ...(region.value !== undefined ? { region: region.value } : {}),
+            ...(postalCode.value !== undefined ? { postalCode: postalCode.value } : {}),
+            ...(country.value !== undefined ? { country: country.value } : {}),
+            ...(type.value !== undefined ? { type: type.value } : {}),
+            ...(item.primary !== undefined ? { primary: item.primary } : {}),
+        });
+    }
+    if (primaryCount > 1) {
+        return { ok: false, detail: "SCIM User 'addresses' must not mark more than one item as primary." };
+    }
+    return { ok: true, value: out };
+};
+
+const normalizeScimNameObject = (
+    raw: Record<string, unknown>,
+): { readonly ok: true; readonly value: ScimName | undefined } | { readonly ok: false; readonly detail: string } => {
+    for (const key of Object.keys(raw)) {
+        if (!SCIM_NAME_KEYS.has(key)) {
+            return { ok: false, detail: `SCIM User 'name' contains unknown property '${key}'.` };
+        }
+    }
+    const formatted = normalizeOptionalCleanString(raw.formatted, "name.formatted", 256);
+    if (!formatted.ok) return formatted;
+    const familyName = normalizeOptionalCleanString(raw.familyName, "name.familyName", 256);
+    if (!familyName.ok) return familyName;
+    const givenName = normalizeOptionalCleanString(raw.givenName, "name.givenName", 256);
+    if (!givenName.ok) return givenName;
+    const middleName = normalizeOptionalCleanString(raw.middleName, "name.middleName", 256);
+    if (!middleName.ok) return middleName;
+    const honorificPrefix = normalizeOptionalCleanString(raw.honorificPrefix, "name.honorificPrefix", 256);
+    if (!honorificPrefix.ok) return honorificPrefix;
+    const honorificSuffix = normalizeOptionalCleanString(raw.honorificSuffix, "name.honorificSuffix", 256);
+    if (!honorificSuffix.ok) return honorificSuffix;
+
+    const out: ScimName = {
+        ...(formatted.value !== undefined ? { formatted: formatted.value } : {}),
+        ...(familyName.value !== undefined ? { familyName: familyName.value } : {}),
+        ...(givenName.value !== undefined ? { givenName: givenName.value } : {}),
+        ...(middleName.value !== undefined ? { middleName: middleName.value } : {}),
+        ...(honorificPrefix.value !== undefined ? { honorificPrefix: honorificPrefix.value } : {}),
+        ...(honorificSuffix.value !== undefined ? { honorificSuffix: honorificSuffix.value } : {}),
+    };
+    return { ok: true, value: Object.keys(out).length > 0 ? out : undefined };
+};
+
+/**
+ * {§contract-representations} Validates and normalizes an inbound SCIM 2.0 Core `User` payload (or
+ * ergonomic actor/claims input) into a canonical `ScimUser` record.
+ */
+export const normalizeScimUserInput = (
+    raw: unknown,
+    options?: NormalizeScimUserOptions,
+): ScimUserNormalizationResult => {
+    if (!isPlainJsonObject(raw)) {
+        return { ok: false, detail: "SCIM User input must be a plain JSON object." };
+    }
+    const jsonTreeError = validatePureJsonTree(raw, "#", new Set());
+    if (jsonTreeError !== null) {
+        return { ok: false, detail: jsonTreeError };
+    }
+
+    const mode = options?.mode ?? "replace";
+    const existing = options?.existing;
+    const now = options?.now ?? new Date().toISOString();
+    if (Number.isNaN(Date.parse(now))) {
+        return { ok: false, detail: "SCIM User timestamp 'now' must be a valid RFC 3339 string." };
+    }
+
+    const incomingExtensions: Record<string, Record<string, unknown>> = {};
+    for (const key of Object.keys(raw)) {
+        if (SCIM_CORE_USER_KEYS.has(key) || SCIM_ERGONOMIC_SHORTHAND_KEYS.has(key)) {
+            continue;
+        }
+        if (isScimCoreSchemaUri(key)) {
+            return {
+                ok: false,
+                detail: `SCIM core schema URI '${key}' cannot be used as an extension property namespace.`,
+            };
+        }
+        if (!isScimExtensionUri(key)) {
+            return {
+                ok: false,
+                detail: `Unknown unnamespaced SCIM User property '${key}'; custom attributes must use a URI-namespaced extension object.`,
+            };
+        }
+        const extVal = raw[key];
+        if (!isPlainJsonObject(extVal)) {
+            return { ok: false, detail: `SCIM extension '${key}' must be a plain JSON object.` };
+        }
+        incomingExtensions[key] = structuredClone(extVal);
+    }
+
+    if (raw.schemas !== undefined) {
+        if (!Array.isArray(raw.schemas) || raw.schemas.length === 0) {
+            return { ok: false, detail: "SCIM User 'schemas' must be a non-empty array of schema URIs." };
+        }
+        for (let i = 0; i < raw.schemas.length; i += 1) {
+            const uri = raw.schemas[i];
+            if (typeof uri !== "string" || (uri !== SCIM_CORE_USER_SCHEMA && !isScimExtensionUri(uri))) {
+                return {
+                    ok: false,
+                    detail: `SCIM User 'schemas[${i}]' must be '${SCIM_CORE_USER_SCHEMA}' or a valid non-core extension URI.`,
+                };
+            }
+        }
+    }
+
+    if (typeof raw.id !== "string") {
+        return { ok: false, detail: "SCIM User 'id' must be a non-empty exterior actor identifier." };
+    }
+    const id = raw.id.trim();
+    if (!isValidActorId(id) || isDefaultExteriorActor(id)) {
+        return { ok: false, detail: "SCIM User 'id' must be a valid non-default exterior actor identifier." };
+    }
+    if (existing !== undefined && existing.id !== id) {
+        return { ok: false, detail: "SCIM User 'id' cannot differ from existing actor record id." };
+    }
+
+    let userName: string | undefined;
+    if (raw.userName !== undefined && raw.userName !== null) {
+        if (typeof raw.userName !== "string") {
+            return { ok: false, detail: "SCIM User 'userName' must be a string." };
+        }
+        const trimmed = raw.userName.trim();
+        if (!isValidActorHandle(trimmed) || isDefaultExteriorActor(trimmed)) {
+            return { ok: false, detail: "SCIM User 'userName' must be a valid non-default exterior actor handle." };
+        }
+        userName = trimmed;
+    } else if (raw.handle !== undefined && raw.handle !== null) {
+        if (typeof raw.handle !== "string") {
+            return { ok: false, detail: "SCIM User 'handle' must be a string." };
+        }
+        const trimmed = raw.handle.trim();
+        if (mode === "upsertClaims") {
+            userName = sanitizeActorHandle(raw.handle) ?? existing?.userName ?? sanitizeActorHandle(id);
+        } else if (isValidActorHandle(trimmed) && !isDefaultExteriorActor(trimmed)) {
+            userName = trimmed;
+        } else {
+            return { ok: false, detail: "SCIM User 'handle' must be a valid non-default exterior actor handle." };
+        }
+    } else {
+        userName = existing?.userName ?? sanitizeActorHandle(id);
+    }
+
+    if (userName === undefined || !isValidActorHandle(userName) || isDefaultExteriorActor(userName)) {
+        return { ok: false, detail: "SCIM User 'userName' could not be resolved to a valid non-default actor handle." };
+    }
+
+    let scimName: ScimName | undefined;
+    let shorthandNameDisplay: string | undefined;
+    if (raw.name !== undefined && raw.name !== null) {
+        if (typeof raw.name === "string") {
+            shorthandNameDisplay = raw.name;
+        } else if (isPlainJsonObject(raw.name)) {
+            const parsedName = normalizeScimNameObject(raw.name);
+            if (!parsedName.ok) return parsedName;
+            scimName = parsedName.value;
+        } else {
+            return { ok: false, detail: "SCIM User 'name' must be a SCIM Name object or display-name string." };
+        }
+    }
+    if (scimName === undefined && mode === "upsertClaims" && existing?.name !== undefined) {
+        scimName = structuredClone(existing.name);
+    }
+
+    let displayName: string | undefined;
+    const rawDisplayCandidate =
+        raw.displayName !== undefined && raw.displayName !== null ? raw.displayName : shorthandNameDisplay;
+    if (rawDisplayCandidate !== undefined) {
+        if (typeof rawDisplayCandidate !== "string") {
+            return { ok: false, detail: "SCIM User 'displayName' must be a string." };
+        }
+        if (hasAsciiControl(rawDisplayCandidate) || !rawDisplayCandidate.isWellFormed()) {
+            return {
+                ok: false,
+                detail: "SCIM User 'displayName' must be well-formed Unicode without ASCII control characters.",
+            };
+        }
+        displayName = sanitizeActorDisplayName(rawDisplayCandidate);
+    } else if (mode === "upsertClaims") {
+        displayName = existing?.displayName;
+    }
+
+    if (raw.active !== undefined && typeof raw.active !== "boolean") {
+        return { ok: false, detail: "SCIM User 'active' must be a boolean." };
+    }
+    const active =
+        mode === "upsertClaims" && existing?.active === false
+            ? false
+            : (raw.active ?? existing?.active ?? true);
+
+    let photos: ScimPhoto[] | undefined;
+    if (raw.photos !== undefined && raw.photos !== null) {
+        const parsedPhotos = normalizeMultiValuedList(raw.photos, "photos", { photoUrl: true });
+        if (!parsedPhotos.ok) return parsedPhotos;
+        photos = parsedPhotos.value;
+    } else if (raw.picture !== undefined && raw.picture !== null) {
+        if (typeof raw.picture !== "string" || !isValidActorPhotoUrl(raw.picture.trim())) {
+            return {
+                ok: false,
+                detail: "SCIM User 'picture' must be an https://, loopback http://, or single-slash root-relative URL.",
+            };
+        }
+        photos = [{ value: raw.picture.trim(), type: "photo", primary: true }];
+    } else if (raw.avatarUrl !== undefined && raw.avatarUrl !== null) {
+        if (typeof raw.avatarUrl !== "string" || !isValidActorPhotoUrl(raw.avatarUrl.trim())) {
+            return {
+                ok: false,
+                detail: "SCIM User 'avatarUrl' must be an https://, loopback http://, or single-slash root-relative URL.",
+            };
+        }
+        photos = [{ value: raw.avatarUrl.trim(), type: "photo", primary: true }];
+    } else if (mode === "upsertClaims" && existing?.photos !== undefined) {
+        photos = structuredClone(existing.photos);
+    }
+
+    let profileUrl: string | undefined;
+    if (raw.profileUrl !== undefined && raw.profileUrl !== null) {
+        if (typeof raw.profileUrl !== "string" || !isValidActorPhotoUrl(raw.profileUrl.trim())) {
+            return {
+                ok: false,
+                detail: "SCIM User 'profileUrl' must be an https://, loopback http://, or single-slash root-relative URL.",
+            };
+        }
+        profileUrl = raw.profileUrl.trim();
+    } else if (mode === "upsertClaims") {
+        profileUrl = existing?.profileUrl;
+    }
+
+    let timezone: string | undefined;
+    const rawTimezone = raw.timezone !== undefined && raw.timezone !== null ? raw.timezone : raw.zoneinfo;
+    if (rawTimezone !== undefined && rawTimezone !== null) {
+        if (typeof rawTimezone !== "string") {
+            return { ok: false, detail: "SCIM User 'timezone' must be a valid IANA time zone string." };
+        }
+        const trimmedTz = rawTimezone.trim();
+        if (trimmedTz.length > 0) {
+            if (!isValidIanaTimeZone(trimmedTz)) {
+                return { ok: false, detail: `SCIM User timezone '${trimmedTz}' is not a valid IANA time zone.` };
+            }
+            timezone = trimmedTz;
+        }
+    } else if (mode === "upsertClaims") {
+        timezone = existing?.timezone;
+    }
+
+    const externalId = normalizeOptionalCleanString(raw.externalId, "externalId", 256);
+    if (!externalId.ok) return externalId;
+    const nickName = normalizeOptionalCleanString(raw.nickName, "nickName", 256);
+    if (!nickName.ok) return nickName;
+    const title = normalizeOptionalCleanString(raw.title, "title", 256);
+    if (!title.ok) return title;
+    const userType = normalizeOptionalCleanString(raw.userType, "userType", 256);
+    if (!userType.ok) return userType;
+    const preferredLanguage = normalizeOptionalCleanString(raw.preferredLanguage, "preferredLanguage", 64);
+    if (!preferredLanguage.ok) return preferredLanguage;
+    const locale = normalizeOptionalCleanString(raw.locale, "locale", 64);
+    if (!locale.ok) return locale;
+
+    const emails = normalizeMultiValuedList(raw.emails, "emails");
+    if (!emails.ok) return emails;
+    const phoneNumbers = normalizeMultiValuedList(raw.phoneNumbers, "phoneNumbers");
+    if (!phoneNumbers.ok) return phoneNumbers;
+    const ims = normalizeMultiValuedList(raw.ims, "ims");
+    if (!ims.ok) return ims;
+    const entitlements = normalizeMultiValuedList(raw.entitlements, "entitlements");
+    if (!entitlements.ok) return entitlements;
+    const roles = normalizeMultiValuedList(raw.roles, "roles");
+    if (!roles.ok) return roles;
+    const x509Certificates = normalizeMultiValuedList(raw.x509Certificates, "x509Certificates");
+    if (!x509Certificates.ok) return x509Certificates;
+    const groups = normalizeGroupsList(raw.groups);
+    if (!groups.ok) return groups;
+    const addresses = normalizeAddressesList(raw.addresses);
+    if (!addresses.ok) return addresses;
+
+    let rawMeta: Record<string, unknown> | undefined;
+    if (raw.meta !== undefined && raw.meta !== null) {
+        if (!isPlainJsonObject(raw.meta)) {
+            return { ok: false, detail: "SCIM User 'meta' must be a SCIM Meta object." };
+        }
+        for (const key of Object.keys(raw.meta)) {
+            if (!SCIM_META_KEYS.has(key)) {
+                return { ok: false, detail: `SCIM User 'meta' contains unknown property '${key}'.` };
+            }
+        }
+        if (raw.meta.resourceType !== undefined && raw.meta.resourceType !== "User") {
+            return { ok: false, detail: "SCIM User 'meta.resourceType' must equal 'User'." };
+        }
+        if (raw.meta.created !== undefined) {
+            if (typeof raw.meta.created !== "string" || Number.isNaN(Date.parse(raw.meta.created))) {
+                return { ok: false, detail: "SCIM User 'meta.created' must be a valid RFC 3339 timestamp." };
+            }
+        }
+        if (raw.meta.lastModified !== undefined) {
+            if (typeof raw.meta.lastModified !== "string" || Number.isNaN(Date.parse(raw.meta.lastModified))) {
+                return { ok: false, detail: "SCIM User 'meta.lastModified' must be a valid RFC 3339 timestamp." };
+            }
+        }
+        if (raw.meta.location !== undefined && !isCleanBoundedString(raw.meta.location, 2048)) {
+            return { ok: false, detail: "SCIM User 'meta.location' must be a non-empty string." };
+        }
+        if (raw.meta.version !== undefined && !isCleanBoundedString(raw.meta.version, 128)) {
+            return { ok: false, detail: "SCIM User 'meta.version' must be a non-empty string." };
+        }
+        rawMeta = raw.meta;
+    }
+
+    const mergedExtensions: Record<string, Record<string, unknown>> = {};
+    if (mode === "upsertClaims" && existing !== undefined) {
+        for (const key of Object.keys(existing)) {
+            if (!SCIM_CORE_USER_KEYS.has(key) && isScimExtensionUri(key) && isPlainJsonObject(existing[key])) {
+                mergedExtensions[key] = structuredClone(existing[key]);
+            }
+        }
+    }
+    for (const [extUri, extObj] of Object.entries(incomingExtensions)) {
+        const prev = mergedExtensions[extUri];
+        mergedExtensions[extUri] = prev !== undefined ? { ...extObj, ...prev } : extObj;
+    }
+
+    const extensionUris = Object.keys(mergedExtensions).toSorted();
+    const created =
+        existing?.meta?.created ??
+        (typeof rawMeta?.created === "string" ? rawMeta.created : now);
+    const metaLocation =
+        typeof rawMeta?.location === "string"
+            ? rawMeta.location
+            : mode === "upsertClaims"
+              ? existing?.meta?.location
+              : undefined;
+    const metaVersion =
+        typeof rawMeta?.version === "string"
+            ? rawMeta.version
+            : existing?.meta?.version;
+
+    const resolvedExternalId = externalId.value ?? (mode === "upsertClaims" ? existing?.externalId : undefined);
+    const resolvedNickName = nickName.value ?? (mode === "upsertClaims" ? existing?.nickName : undefined);
+    const resolvedTitle = title.value ?? (mode === "upsertClaims" ? existing?.title : undefined);
+    const resolvedUserType = userType.value ?? (mode === "upsertClaims" ? existing?.userType : undefined);
+    const resolvedPreferredLanguage =
+        preferredLanguage.value ?? (mode === "upsertClaims" ? existing?.preferredLanguage : undefined);
+    const resolvedLocale = locale.value ?? (mode === "upsertClaims" ? existing?.locale : undefined);
+    const resolvedEmails =
+        emails.value ?? (mode === "upsertClaims" && existing?.emails !== undefined ? structuredClone(existing.emails) : undefined);
+    const resolvedPhoneNumbers =
+        phoneNumbers.value ??
+        (mode === "upsertClaims" && existing?.phoneNumbers !== undefined
+            ? structuredClone(existing.phoneNumbers)
+            : undefined);
+    const resolvedIms =
+        ims.value ?? (mode === "upsertClaims" && existing?.ims !== undefined ? structuredClone(existing.ims) : undefined);
+    const resolvedAddresses =
+        addresses.value ??
+        (mode === "upsertClaims" && existing?.addresses !== undefined ? structuredClone(existing.addresses) : undefined);
+    const resolvedGroups =
+        groups.value ?? (mode === "upsertClaims" && existing?.groups !== undefined ? structuredClone(existing.groups) : undefined);
+    const resolvedRoles =
+        mode === "upsertClaims"
+            ? (existing?.roles !== undefined ? structuredClone(existing.roles) : roles.value)
+            : roles.value;
+    const resolvedEntitlements =
+        mode === "upsertClaims"
+            ? (existing?.entitlements !== undefined ? structuredClone(existing.entitlements) : entitlements.value)
+            : entitlements.value;
+    const resolvedCerts =
+        x509Certificates.value ??
+        (mode === "upsertClaims" && existing?.x509Certificates !== undefined
+            ? structuredClone(existing.x509Certificates)
+            : undefined);
+
+    const user: ScimUser = {
+        schemas: [SCIM_CORE_USER_SCHEMA, ...extensionUris],
+        id,
+        ...(resolvedExternalId !== undefined ? { externalId: resolvedExternalId } : {}),
+        userName,
+        ...(scimName !== undefined ? { name: scimName } : {}),
+        ...(displayName !== undefined ? { displayName } : {}),
+        ...(resolvedNickName !== undefined ? { nickName: resolvedNickName } : {}),
+        ...(profileUrl !== undefined ? { profileUrl } : {}),
+        ...(resolvedTitle !== undefined ? { title: resolvedTitle } : {}),
+        ...(resolvedUserType !== undefined ? { userType: resolvedUserType } : {}),
+        ...(resolvedPreferredLanguage !== undefined ? { preferredLanguage: resolvedPreferredLanguage } : {}),
+        ...(resolvedLocale !== undefined ? { locale: resolvedLocale } : {}),
+        ...(timezone !== undefined ? { timezone } : {}),
+        active,
+        ...(resolvedEmails !== undefined ? { emails: resolvedEmails } : {}),
+        ...(resolvedPhoneNumbers !== undefined ? { phoneNumbers: resolvedPhoneNumbers } : {}),
+        ...(resolvedIms !== undefined ? { ims: resolvedIms } : {}),
+        ...(photos !== undefined ? { photos } : {}),
+        ...(resolvedAddresses !== undefined ? { addresses: resolvedAddresses } : {}),
+        ...(resolvedGroups !== undefined ? { groups: resolvedGroups } : {}),
+        ...(resolvedEntitlements !== undefined ? { entitlements: resolvedEntitlements } : {}),
+        ...(resolvedRoles !== undefined ? { roles: resolvedRoles } : {}),
+        ...(resolvedCerts !== undefined ? { x509Certificates: resolvedCerts } : {}),
+        meta: {
+            resourceType: "User",
+            created,
+            lastModified: now,
+            ...(metaLocation !== undefined ? { location: metaLocation } : {}),
+            ...(metaVersion !== undefined ? { version: metaVersion } : {}),
+        },
+        ...Object.fromEntries(extensionUris.map((uri) => [uri, mergedExtensions[uri]])),
+    };
+
+    const semanticIssue = validateScimUserSemantics(user);
+    if (semanticIssue !== null) {
+        return { ok: false, detail: `${semanticIssue.path}: ${semanticIssue.message}` };
+    }
+    return { ok: true, user };
 };

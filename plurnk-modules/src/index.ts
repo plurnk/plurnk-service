@@ -133,6 +133,21 @@ export interface FunctionalityAdapter<Runtime = never, SchemeFacet = never, Defi
         current: { readonly origin: FunctionalityOrigin; readonly definition: Definition; readonly enabled: boolean } | undefined,
         identity: FunctionalityIdentity,
     ): Promise<void> | void;
+    // {§functionality-adapter} Guard client-originated (`caller === "action"`) lifecycle mutations
+    // for non-admin exterior actor participants (`identity.isAdmin === false`).
+    assertActionAllowed?(
+        verb: "add" | "replace" | "enable" | "disable" | "remove",
+        alias: string,
+        current: { readonly origin: FunctionalityOrigin; readonly definition: Definition; readonly enabled: boolean } | undefined,
+        identity: FunctionalityIdentity,
+        nextDefinition?: Definition,
+    ): Promise<void> | void;
+    // {§functionality-adapter} Optional per-principal visibility filter applied to `list` projections.
+    canViewDefinition?(
+        alias: string,
+        definition: Definition,
+        identity: FunctionalityIdentity,
+    ): boolean;
     prepare(preparation: FunctionalityPreparation<Definition, Snapshot>): Promise<FunctionalityPrepared<Runtime, Snapshot>>;
     // {§functionality-adapter} Persist attempt-local `admission.preparation` sidecar state for a committed
     // `service`-scope `add` or `replace` before warm workspaces refresh.
@@ -168,6 +183,20 @@ export interface ClientToolCallInput {
     readonly aside?: string;
 }
 
+// {§module-seam-slices} — one keyed JSON entry stored in `workspace_module_entries`.
+export interface WorkspaceModuleEntryRecord {
+    readonly key: string;
+    readonly value: unknown;
+    readonly updatedAt: string;
+}
+
+// {§module-seam-slices} — deterministic keyset cursoring and prefix filtering over `workspace_module_entries`.
+export interface WorkspaceModuleEntryListQuery {
+    readonly prefix?: string;
+    readonly afterKey?: string;
+    readonly limit?: number;
+}
+
 export interface ModuleSetupSeam {
     // {§credential-authority} — the daemon's credential authority, offered at setup so modules can
     // register confidential OAuth 2.1 clients or publish the issuing face before start().
@@ -198,6 +227,36 @@ export interface ModuleSetupSeam {
     readServiceModuleState?(namespaceOwner: string): Promise<unknown>;
     readWorkspaceModuleState?(workspaceId: number, namespaceOwner: string): Promise<unknown>;
     writeWorkspaceModuleState?(workspaceId: number, namespaceOwner: string, state: unknown): Promise<void>;
+    readWorkspaceModuleEntry?(
+        workspaceId: number,
+        namespaceOwner: string,
+        kind: string,
+        key: string,
+    ): Promise<WorkspaceModuleEntryRecord | null>;
+    listWorkspaceModuleEntries?(
+        workspaceId: number,
+        namespaceOwner: string,
+        kind: string,
+        query?: WorkspaceModuleEntryListQuery,
+    ): Promise<readonly WorkspaceModuleEntryRecord[]>;
+    writeWorkspaceModuleEntry?(
+        workspaceId: number,
+        namespaceOwner: string,
+        kind: string,
+        key: string,
+        value: unknown,
+    ): Promise<WorkspaceModuleEntryRecord>;
+    deleteWorkspaceModuleEntry?(
+        workspaceId: number,
+        namespaceOwner: string,
+        kind: string,
+        key: string,
+    ): Promise<boolean>;
+    clearWorkspaceModuleEntries?(
+        workspaceId: number,
+        namespaceOwner: string,
+        kind: string,
+    ): Promise<number>;
     lowerClientCalls?(calls: readonly ClientToolCallInput[], workspaceId?: number): Promise<readonly PlurnkStatement[]>;
     registerModuleAction(registration: ModuleActionRegistration): void;
     invokeModuleAction?(

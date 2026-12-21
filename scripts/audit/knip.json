@@ -14,7 +14,7 @@
         "plurnk-acp": {
             "entry": ["src/**/*.test.ts", "test/**/*.ts", "scripts/**/*.{mjs,ts}"],
             "project": ["src/**/*.ts", "test/**/*.ts", "scripts/**/*.{mjs,ts}"],
-            "ignoreDependencies": ["@plurnk/plurnk-providers", "@plurnk/plurnk-modules", "@plurnk/plurnk-schemes"]
+            "ignoreDependencies": ["@plurnk/plurnk-providers", "@plurnk/plurnk-modules", "@plurnk/plurnk-schemes", "@modelcontextprotocol/server", "zod"]
         },
         "plurnk-core": {
             "entry": ["src/sql/content_weight.ts", "src/sql/sha256.ts", "src/server/share-worker.ts", "src/**/*.test.ts", "test/**/*.ts", "scripts/**/*.{mjs,ts}"],

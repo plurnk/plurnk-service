@@ -345,17 +345,21 @@ export interface BearerAdmissionOptions {
     readonly requiredScopes?: readonly string[];
 }
 
+export interface AdmittedBearerIdentity {
+    readonly subject: string | null;
+    readonly handle?: string;
+    readonly name?: string;
+    readonly picture?: string;
+    readonly locale?: string;
+    readonly zoneinfo?: string;
+    readonly scopes?: readonly string[];
+    readonly canDelegateActor?: boolean;
+    readonly expiresAt?: number;
+    readonly identityAssertion?: string;
+}
+
 export type BearerAdmission =
-    | {
-          readonly ok: true;
-          readonly subject: string | null;
-          readonly handle?: string;
-          readonly name?: string;
-          readonly scopes?: readonly string[];
-          readonly canDelegateActor?: boolean;
-          readonly expiresAt?: number;
-          readonly identityAssertion?: string;
-      }
+    | ({ readonly ok: true } & AdmittedBearerIdentity)
     | { readonly ok: false; readonly problem: ProblemDetails; readonly challenge: string };
 
 export interface InsufficientScopeOptions {
@@ -554,6 +558,9 @@ export const admitBearerRequest = async (
         subject: claims.subject,
         ...(claims.handle !== undefined ? { handle: claims.handle } : {}),
         ...(claims.name !== undefined ? { name: claims.name } : {}),
+        ...(claims.picture !== undefined ? { picture: claims.picture } : {}),
+        ...(claims.locale !== undefined ? { locale: claims.locale } : {}),
+        ...(claims.zoneinfo !== undefined ? { zoneinfo: claims.zoneinfo } : {}),
         ...(claims.scopes !== undefined ? { scopes: claims.scopes } : {}),
         ...(claims.canDelegateActor === true ? { canDelegateActor: true } : {}),
         ...(typeof claims.expiresAt === "number" && Number.isFinite(claims.expiresAt)

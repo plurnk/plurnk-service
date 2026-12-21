@@ -89,14 +89,14 @@ const assertValidSessionSegment = (
     return { kind: "name", name: sessionSegment };
 };
 
-const canAccessExistingWorkspace = (
+const canAccessWorkspaceTarget = (
     capabilities: PrincipalCapabilities | null,
-    workspaceId: number,
+    target: { readonly id?: number | null; readonly name?: string | null },
 ): boolean => {
     if (capabilities === null) return true;
     return (
-        hasWorkspaceSessionAccess(capabilities, workspaceId) ||
-        effectiveWorkspaceFileAccess(capabilities, workspaceId) !== "none"
+        hasWorkspaceSessionAccess(capabilities, target) ||
+        effectiveWorkspaceFileAccess(capabilities, target) !== "none"
     );
 };
 
@@ -133,8 +133,14 @@ export const resolveMcpRouteTarget = async (
             } catch (cause) {
                 const problem = Problems.fromError(cause);
                 if (problem !== null && problem.status === 404) {
-                    if (!hasGlobalCreateAuthority) {
-                        throw buildInsufficientScopeError(options, ["acp"]);
+                    const pendingTarget = { id: null, name: workspaceSegment };
+                    if (!hasGlobalCreateAuthority && !canAccessWorkspaceTarget(capabilities, pendingTarget)) {
+                        throw buildInsufficientScopeError(options, [
+                            "acp",
+                            `acp:${workspaceSegment}`,
+                            `session:${workspaceSegment}`,
+                            `files:read:${workspaceSegment}`,
+                        ]);
                     }
                     workspaceId = null;
                     workspaceName = workspaceSegment;
@@ -147,7 +153,7 @@ export const resolveMcpRouteTarget = async (
     } else {
         try {
             const attached = await seam.attachWorkspace({ name: "default" });
-            if (canAccessExistingWorkspace(capabilities, attached.workspaceId)) {
+            if (canAccessWorkspaceTarget(capabilities, { id: attached.workspaceId, name: attached.workspaceName })) {
                 workspaceId = attached.workspaceId;
                 workspaceName = attached.workspaceName;
             }
@@ -162,12 +168,17 @@ export const resolveMcpRouteTarget = async (
             const matching =
                 capabilities === null
                     ? existing[0]
-                    : existing.find((ws) => hasWorkspaceSessionAccess(capabilities, ws.id)) ??
-                      existing.find((ws) => effectiveWorkspaceFileAccess(capabilities, ws.id) !== "none");
+                    : existing.find((ws) => hasWorkspaceSessionAccess(capabilities, { id: ws.id, name: ws.name })) ??
+                      existing.find(
+                          (ws) => effectiveWorkspaceFileAccess(capabilities, { id: ws.id, name: ws.name }) !== "none",
+                      );
             if (matching !== undefined) {
                 workspaceId = matching.id;
                 workspaceName = matching.name;
-            } else if (existing.length === 0 && hasGlobalCreateAuthority) {
+            } else if (
+                hasGlobalCreateAuthority ||
+                canAccessWorkspaceTarget(capabilities, { id: null, name: "default" })
+            ) {
                 workspaceId = null;
                 workspaceName = "default";
                 pendingWorkspaceName = "default";
@@ -177,10 +188,46 @@ export const resolveMcpRouteTarget = async (
         }
     }
 
+    const wsTarget = {
+        id: workspaceId,
+        name: pendingWorkspaceName ?? workspaceName,
+    };
+    const scopeQualifier = workspaceId !== null ? String(workspaceId) : (pendingWorkspaceName ?? workspaceName);
+    const hasSessionAccess =
+        capabilities === null ? true : hasWorkspaceSessionAccess(capabilities, wsTarget);
+    const fileLevel =
+        capabilities === null ? "write" : effectiveWorkspaceFileAccess(capabilities, wsTarget);
+    const hasFilesReadAccess = fileLevel === "read" || fileLevel === "write";
+    const fullWorkspaceAuthority =
+        capabilities === null ? true : isWorkspaceFullAuthority(capabilities, wsTarget);
+
+    if (!hasSessionAccess && !hasFilesReadAccess) {
+        throw buildInsufficientScopeError(options, [
+            `acp:${scopeQualifier}`,
+            `session:${scopeQualifier}`,
+            `files:read:${scopeQualifier}`,
+        ]);
+    }
+
+    let capabilityScope: SessionCapabilityScope;
+    if (capabilities === null) {
+        capabilityScope = null;
+    } else if (hasSessionAccess) {
+        const derived = deriveWorkspaceSessionCapabilityScope(capabilities, wsTarget);
+        capabilityScope = derived.allowed ? derived.scope : [];
+    } else {
+        capabilityScope = fileLevel === "write" ? ["files:write"] : ["files:read"];
+    }
+
     if (workspaceId === null) {
-        // Pending named workspace (`hasGlobalCreateAuthority === true` verified above):
-        // validate any pinned session segment without creating either workspace or session on discovery/list.
         if (sessionSegment !== undefined) {
+            if (!hasSessionAccess) {
+                throw buildInsufficientScopeError(
+                    options,
+                    [`acp:${scopeQualifier}`, `session:${scopeQualifier}`],
+                    "Pinning a session route (/mcp/<workspace>/<session>) requires session capability scope.",
+                );
+            }
             const parsedSession = assertValidSessionSegment(sessionSegment, null);
             if (parsedSession.kind === "id") {
                 throw buildRouteProblemError(
@@ -197,11 +244,11 @@ export const resolveMcpRouteTarget = async (
                 sessionId: null,
                 pinnedSessionName: parsedSession.name,
                 isPinnedSession: true,
-                hasSessionAccess: true,
-                hasFilesReadAccess: true,
-                isFullWorkspaceAuthority: true,
+                hasSessionAccess,
+                hasFilesReadAccess,
+                isFullWorkspaceAuthority: fullWorkspaceAuthority,
                 hasGlobalCreateAuthority,
-                capabilityScope: null,
+                capabilityScope,
             };
         }
         return {
@@ -210,38 +257,12 @@ export const resolveMcpRouteTarget = async (
             ...(pendingWorkspaceName !== undefined ? { pendingWorkspaceName } : {}),
             sessionId: null,
             isPinnedSession: false,
-            hasSessionAccess: true,
-            hasFilesReadAccess: true,
-            isFullWorkspaceAuthority: true,
+            hasSessionAccess,
+            hasFilesReadAccess,
+            isFullWorkspaceAuthority: fullWorkspaceAuthority,
             hasGlobalCreateAuthority,
-            capabilityScope: null,
+            capabilityScope,
         };
-    }
-
-    const hasSessionAccess =
-        capabilities === null ? true : hasWorkspaceSessionAccess(capabilities, workspaceId);
-    const fileLevel =
-        capabilities === null ? "write" : effectiveWorkspaceFileAccess(capabilities, workspaceId);
-    const hasFilesReadAccess = fileLevel === "read" || fileLevel === "write";
-    const fullWorkspaceAuthority =
-        capabilities === null ? true : isWorkspaceFullAuthority(capabilities, workspaceId);
-
-    if (!hasSessionAccess && !hasFilesReadAccess) {
-        throw buildInsufficientScopeError(options, [
-            `acp:${workspaceId}`,
-            `session:${workspaceId}`,
-            `files:read:${workspaceId}`,
-        ]);
-    }
-
-    let capabilityScope: SessionCapabilityScope;
-    if (capabilities === null) {
-        capabilityScope = null;
-    } else if (hasSessionAccess) {
-        const derived = deriveWorkspaceSessionCapabilityScope(capabilities, workspaceId);
-        capabilityScope = derived.allowed ? derived.scope : [];
-    } else {
-        capabilityScope = fileLevel === "write" ? ["files:write"] : ["files:read"];
     }
 
     await seam.activateWorkspace({ workspaceId });

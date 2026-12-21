@@ -1,0 +1,1200 @@
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { copyFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import test, { describe, type TestContext } from "node:test";
+import { fileURLToPath } from "node:url";
+import { McpServer, createMcpHandler } from "@modelcontextprotocol/server";
+import SqlRite from "@possumtech/sqlrite";
+import {
+    Problems,
+    Validator,
+    type DaemonNotification,
+    type DaemonNotificationStreamEnvelope,
+    type NotificationsSnapshotPayload,
+} from "@plurnk/plurnk-contracts";
+import createMcpModules from "@plurnk/plurnk-mcp/module";
+import createPersonasModules from "@plurnk/plurnk-personas/module";
+import { Mock } from "@plurnk/plurnk-providers";
+import { z } from "zod/v4";
+import HostPaths from "../../src/config/HostPaths.ts";
+import Daemon from "../../src/server/Daemon.ts";
+import LogEntry from "../../src/server/logEntry.ts";
+import { sqlFunctionPaths } from "../../src/sql/sql-functions.ts";
+import { ownSession, serverProposals, TEST_OWNER } from "./_approval.ts";
+import { MIGRATIONS_DIR, openMigrated } from "./_db.ts";
+import { bindListener } from "./_http.ts";
+import { makeMockResponse } from "./_mock.ts";
+import { viableWindow } from "./_provider.ts";
+import { waitFor } from "./_rpc.ts";
+
+const PROJECT_ROOT = resolve(fileURLToPath(new URL("../..", import.meta.url)));
+
+const openSse = async (
+    t: TestContext,
+    port: number,
+    suffix = "",
+    headers: Readonly<Record<string, string>> = {},
+) => {
+    const controller = new AbortController();
+    const res = await fetch(`http://127.0.0.1:${port}/notifications${suffix}`, {
+        headers: { accept: "text/event-stream", ...headers },
+        signal: controller.signal,
+    });
+    assert.equal(res.status, 200);
+
+    const notifications: DaemonNotification[] = [];
+    const snapshots: NotificationsSnapshotPayload[] = [];
+    const firstFrame = Promise.withResolvers<void>();
+
+    let streamError: unknown = null;
+    const reader = (async () => {
+        const decoder = new TextDecoder();
+        let buffer = "";
+        try {
+            for await (const chunk of res.body!) {
+                buffer += decoder.decode(chunk, { stream: true });
+                const parts = buffer.split("\n\n");
+                buffer = parts.pop() ?? "";
+                for (const raw of parts) {
+                    if (raw.startsWith(":")) {
+                        firstFrame.resolve();
+                        continue;
+                    }
+                    let dataText: string | null = null;
+                    for (const line of raw.split("\n")) {
+                        if (line.startsWith("data: ")) dataText = line.slice(6);
+                    }
+                    if (dataText === null) continue;
+                    const validated = Validator.assertDaemonNotification(
+                        JSON.parse(dataText),
+                    ) as DaemonNotificationStreamEnvelope;
+                    if (validated.event === "notifications/snapshot") {
+                        snapshots.push(validated.data);
+                    } else if (validated.event !== "notifications/resync") {
+                        notifications.push(validated);
+                    }
+                    firstFrame.resolve();
+                }
+            }
+        } catch (error) {
+            if (!controller.signal.aborted) {
+                streamError = error;
+                firstFrame.reject(error);
+            }
+        }
+    })();
+    t.after(async () => {
+        controller.abort();
+        await reader;
+    });
+    await firstFrame.promise;
+    return {
+        get notifications() {
+            if (streamError !== null) throw streamError;
+            return notifications;
+        },
+        get snapshots() {
+            if (streamError !== null) throw streamError;
+            return snapshots;
+        },
+        close: async () => {
+            controller.abort();
+            await reader;
+        },
+    };
+};
+
+describe("AOE tenancy, migration 042, module entries, monotonic scopes, and causal actors", () => {
+    test(
+        "{§db-migrations} {§session-capability-scope} migration 042 upgrades a populated 041_baseline database in place and enforces monotonic capability_scope narrowing",
+        async (t) => {
+            const dir = await mkdtemp(join(tmpdir(), "plurnk-mig042-"));
+            t.after(() => rm(dir, { recursive: true, force: true }));
+            const dbPath = join(dir, "v41.db");
+
+            const v41MigrationsDir = join(dir, "migrations-v41");
+            const probeSqlDir = join(dir, "probes");
+            await mkdir(v41MigrationsDir, { recursive: true });
+            await mkdir(probeSqlDir, { recursive: true });
+            await copyFile(
+                join(PROJECT_ROOT, "migrations/041_baseline.sql"),
+                join(v41MigrationsDir, "041_baseline.sql"),
+            );
+            await writeFile(
+                join(probeSqlDir, "v41_seed.sql"),
+                [
+                    "-- PREP: seed_ws",
+                    "INSERT INTO workspaces (id, name) VALUES (1, 'gookie');",
+                    "-- PREP: seed_owner",
+                    `INSERT INTO session_owners (workspace_id, address, tools, interactive) VALUES (1, 'acp://owner', '["question"]', 1);`,
+                    "-- PREP: seed_session",
+                    "INSERT INTO sessions (id, workspace_id, name, origin, owner, capability_scope) VALUES ($id, 1, $name, 'model', 'acp://owner', $capability_scope);",
+                    "-- PREP: seed_loop",
+                    "INSERT INTO loops (id, session_id, sequence, status, prompt, max_turns) VALUES (1, 2, 1, 202, 'ask', -1);",
+                    "-- PREP: seed_turn",
+                    "INSERT INTO turns (id, loop_id, sequence, producer, kind, status) VALUES (1, 1, 1, 'model', 'inference', 200);",
+                    "-- PREP: seed_interaction",
+                    `INSERT INTO client_interactions (id, session_id, loop_id, turn_id, recipient, request) VALUES (1, 2, 1, 1, 'acp://owner', '{"toolName":"question","mode":"form","message":"ok?","requestedSchema":{"type":"object"}}');`,
+                ].join("\n"),
+                "utf8",
+            );
+
+            {
+                const v41Db = await SqlRite.open({
+                    path: dbPath,
+                    dir: [v41MigrationsDir, probeSqlDir],
+                    functions: sqlFunctionPaths,
+                });
+                try {
+                    const seedDb = v41Db as unknown as Record<string, { run: (args?: Record<string, unknown>) => Promise<unknown> }>;
+                    await seedDb.seed_ws.run();
+                    await seedDb.seed_owner.run();
+                    await seedDb.seed_session.run({ id: 1, name: "unrestricted", capability_scope: null });
+                    await seedDb.seed_session.run({
+                        id: 2,
+                        name: "scoped",
+                        capability_scope: '["exec:sh","files:write"]',
+                    });
+                    await seedDb.seed_loop.run();
+                    await seedDb.seed_turn.run();
+                    await seedDb.seed_interaction.run();
+                } finally {
+                    await v41Db.close();
+                }
+            }
+
+            await writeFile(
+                join(probeSqlDir, "v42_probes.sql"),
+                [
+                    "-- PREP: read_user_version",
+                    "PRAGMA user_version;",
+                    "-- PREP: list_sessions_probe",
+                    "SELECT id, capability_scope, visibility FROM sessions ORDER BY id;",
+                    "-- PREP: read_interaction_probe",
+                    "SELECT id, target_actor FROM client_interactions WHERE id = 1;",
+                    "-- PREP: update_session_scope_probe",
+                    "UPDATE sessions SET capability_scope = $capability_scope WHERE id = $id;",
+                    "-- PREP: insert_module_entry_probe",
+                    "INSERT INTO workspace_module_entries (workspace_id, module, kind, entry_key, value) VALUES (1, '@plurnk/test', 'cursor', $entry_key, $value);",
+                ].join("\n"),
+                "utf8",
+            );
+
+            const after = await SqlRite.open({
+                path: dbPath,
+                dir: [MIGRATIONS_DIR, probeSqlDir],
+                functions: sqlFunctionPaths,
+            });
+            try {
+                const probeDb = after as unknown as {
+                    read_user_version: { get: <T>() => Promise<T | undefined> };
+                    list_sessions_probe: { all: <T>() => Promise<T[]> };
+                    read_interaction_probe: { get: <T>() => Promise<T | undefined> };
+                    update_session_scope_probe: { run: (args: { id: number; capability_scope: string | null }) => Promise<unknown> };
+                    insert_module_entry_probe: { run: (args: { entry_key: string; value: string }) => Promise<unknown> };
+                };
+                const versionRow = await probeDb.read_user_version.get<{ user_version: number }>();
+                assert.equal(versionRow?.user_version, 42);
+
+                const sessRows = await probeDb.list_sessions_probe.all<{
+                    id: number;
+                    capability_scope: string | null;
+                    visibility: string;
+                }>();
+                assert.deepEqual(
+                    sessRows.map((r) => ({ ...r })),
+                    [
+                        { id: 1, capability_scope: null, visibility: "workspace" },
+                        { id: 2, capability_scope: '["exec:sh","files:write"]', visibility: "workspace" },
+                    ],
+                );
+
+                const interactionRow = await probeDb.read_interaction_probe.get<{
+                    id: number;
+                    target_actor: string | null;
+                }>();
+                assert.deepEqual({ ...interactionRow }, { id: 1, target_actor: null });
+
+                // Unrestricted (NULL) can tighten to non-null, and non-null can tighten to another non-null array...
+                await probeDb.update_session_scope_probe.run({ id: 1, capability_scope: '["files:read"]' });
+                await probeDb.update_session_scope_probe.run({ id: 2, capability_scope: '["files:read"]' });
+                await probeDb.update_session_scope_probe.run({ id: 2, capability_scope: "[]" });
+
+                // ...but non-null capability_scope CANNOT widen back to NULL!
+                await assert.rejects(
+                    probeDb.update_session_scope_probe.run({ id: 2, capability_scope: null }),
+                    /session capability_scope cannot widen to unrestricted/u,
+                );
+
+                // workspace_module_entries exists with STRICT JSON validation and cascades on workspace delete
+                await probeDb.insert_module_entry_probe.run({ entry_key: "k1", value: '{"offset":42}' });
+                await assert.rejects(
+                    probeDb.insert_module_entry_probe.run({ entry_key: "bad", value: "not-json" }),
+                );
+            } finally {
+                await after.close();
+            }
+        },
+    );
+
+    test(
+        "{§module-lifecycle} {§storage-quota} workspace_module_entries setup seam supports CRUD, literal prefix/cursor listing without wildcard injection, and workspace cascade deletion",
+        async (t) => {
+            const db = await openMigrated();
+            const daemon = new Daemon({ db, provider: null });
+            t.after(async () => {
+                await daemon.stop();
+                await db.close();
+            });
+            await daemon.start();
+
+            const { workspaceId: ws1 } = await daemon.createWorkspace({ name: "entries-a" });
+            const { workspaceId: ws2 } = await daemon.createWorkspace({ name: "entries-b" });
+            const owner = "@plurnk/test-mod";
+
+            assert.equal(await daemon.readWorkspaceModuleEntry(ws1, owner, "dedup", "missing"), null);
+
+            const written1 = await daemon.writeWorkspaceModuleEntry(ws1, owner, "dedup", "evt%1_a", {
+                seq: 1,
+            });
+            assert.equal(written1.key, "evt%1_a");
+            assert.deepEqual(written1.value, { seq: 1 });
+            assert.match(written1.updatedAt, /^\d{4}-\d{2}-\d{2}T/u);
+
+            await daemon.writeWorkspaceModuleEntry(ws1, owner, "dedup", "evt%1_b", { seq: 2 });
+            await daemon.writeWorkspaceModuleEntry(ws1, owner, "dedup", "evtX1_a", { seq: 99 }); // must NOT match literal 'evt%' or 'evt%1_'!
+            await daemon.writeWorkspaceModuleEntry(ws1, owner, "other-kind", "evt%1_c", { seq: 3 });
+            await daemon.writeWorkspaceModuleEntry(ws2, owner, "dedup", "evt%1_z", { seq: 4 });
+
+            // Update existing entry
+            const updated1 = await daemon.writeWorkspaceModuleEntry(ws1, owner, "dedup", "evt%1_a", {
+                seq: 10,
+            });
+            assert.deepEqual(updated1.value, { seq: 10 });
+            assert.deepEqual(
+                (await daemon.readWorkspaceModuleEntry(ws1, owner, "dedup", "evt%1_a"))?.value,
+                { seq: 10 },
+            );
+
+            // Literal prefix match (no LIKE '%' / '_' wildcard injection!)
+            const prefixed = await daemon.listWorkspaceModuleEntries(ws1, owner, "dedup", {
+                prefix: "evt%1_",
+            });
+            assert.deepEqual(
+                prefixed.map((e) => [e.key, e.value]),
+                [
+                    ["evt%1_a", { seq: 10 }],
+                    ["evt%1_b", { seq: 2 }],
+                ],
+            );
+
+            // Cursor pagination (afterKey + limit)
+            const page1 = await daemon.listWorkspaceModuleEntries(ws1, owner, "dedup", { limit: 2 });
+            assert.deepEqual(
+                page1.map((e) => e.key),
+                ["evt%1_a", "evt%1_b"],
+            );
+            const page2 = await daemon.listWorkspaceModuleEntries(ws1, owner, "dedup", {
+                afterKey: page1.at(-1)!.key,
+                limit: 2,
+            });
+            assert.deepEqual(
+                page2.map((e) => e.key),
+                ["evtX1_a"],
+            );
+
+            // Delete & clear
+            assert.equal(await daemon.deleteWorkspaceModuleEntry(ws1, owner, "dedup", "evt%1_b"), true);
+            assert.equal(await daemon.deleteWorkspaceModuleEntry(ws1, owner, "dedup", "evt%1_b"), false);
+
+            const cleared = await daemon.clearWorkspaceModuleEntries(ws1, owner, "dedup");
+            assert.equal(cleared, 2);
+            assert.deepEqual(await daemon.listWorkspaceModuleEntries(ws1, owner, "dedup"), []);
+            // Other kind and other workspace remain untouched
+            assert.equal((await daemon.listWorkspaceModuleEntries(ws1, owner, "other-kind")).length, 1);
+            assert.equal((await daemon.listWorkspaceModuleEntries(ws2, owner, "dedup")).length, 1);
+
+            await daemon.deleteWorkspace({ workspaceId: ws2 });
+            const remaining = await db.workspace_module_entry_list.all({
+                workspace_id: ws2,
+                module: owner,
+                kind: "dedup",
+                prefix: null,
+                after_key: null,
+                limit: -1,
+            });
+            assert.deepEqual(remaining, []);
+        },
+    );
+
+    test(
+        "{§session-capability-scope} {§persona-discovery} {§operator-config-precedence} {§methods-workspace-create} persona scopes and visibility, PLURNK_SESSION_VISIBILITY cascade, monotonic setSessionPersona, and attenuateSessionCapabilityScope",
+        async (t) => {
+            const scratch = await mkdtemp(join(tmpdir(), "plurnk-persona-tenancy-"));
+            t.after(() => rm(scratch, { recursive: true, force: true }));
+            const hostPaths = new HostPaths({
+                home: scratch,
+                env: {
+                    XDG_CONFIG_HOME: join(scratch, "config"),
+                    XDG_DATA_HOME: join(scratch, "data"),
+                    XDG_STATE_HOME: join(scratch, "state"),
+                },
+            });
+
+            const prevGuard = process.env.PLURNK_PERSONAS_concierge;
+            const prevAuditor = process.env.PLURNK_PERSONAS_auditor;
+            process.env.PLURNK_PERSONAS_concierge = JSON.stringify({
+                description: "Actor-isolated concierge",
+                body: "Assist the caller privately.",
+                scopes: ["files:read", "exec:sh"],
+                visibility: "actor",
+            });
+            process.env.PLURNK_PERSONAS_auditor = JSON.stringify({
+                description: "Read-only auditor",
+                body: "Read files only.",
+                scopes: ["files:read"],
+                visibility: "workspace",
+            });
+            t.after(() => {
+                if (prevGuard === undefined) delete process.env.PLURNK_PERSONAS_concierge;
+                else process.env.PLURNK_PERSONAS_concierge = prevGuard;
+                if (prevAuditor === undefined) delete process.env.PLURNK_PERSONAS_auditor;
+                else process.env.PLURNK_PERSONAS_auditor = prevAuditor;
+            });
+
+            const db = await openMigrated();
+            const provider = new Mock({
+                contextWindow: viableWindow() * 2,
+                responses: [
+                    // Parent session spawns child with concierge persona and forks branch
+                    makeMockResponse(
+                        `await plurnk.work({"target":"session://concierge-kid","persona":"concierge","text":"Say hi."});\nawait plurnk.done({"text":"Spawned kid."});`,
+                    ),
+                    makeMockResponse(`await plurnk.done({"text":"Kid done."});`),
+                ],
+            });
+            const daemon = new Daemon({ db, hostPaths, provider });
+            daemon.registerModule(createPersonasModules(), "@plurnk/plurnk-personas");
+            t.after(async () => {
+                await daemon.stop();
+                await db.close();
+            });
+            await daemon.start();
+
+            const events: DaemonNotification[] = [];
+            const off = daemon.subscribeToEvents((_wsId, _method, _params, note) => {
+                events.push(note);
+            });
+            t.after(off);
+
+            const { workspaceId } = await daemon.createWorkspace({ name: "tenancy-ws" });
+
+            // 1. PLURNK_SESSION_VISIBILITY cascades service -> workspace -> session
+            await daemon.invokeModuleAction(
+                "service.config.set",
+                { key: "PLURNK_SESSION_VISIBILITY", value: "actor" },
+                { scope: "daemon" },
+            );
+            const { sessionId: cascadedSess } = await daemon.createSession({
+                workspaceId,
+                name: "from-service-cascade",
+            });
+            assert.deepEqual(
+                await daemon.readSessionVisibility({ workspaceId, sessionId: cascadedSess }),
+                { visibility: "actor" },
+            );
+
+            await daemon.invokeModuleAction(
+                "workspace.config.set",
+                { key: "PLURNK_SESSION_VISIBILITY", value: "workspace" },
+                { scope: "workspace", workspaceId },
+            );
+            const { sessionId: wsCascadedSess } = await daemon.createSession({
+                workspaceId,
+                name: "from-ws-cascade",
+            });
+            assert.deepEqual(
+                await daemon.readSessionVisibility({ workspaceId, sessionId: wsCascadedSess }),
+                { visibility: "workspace" },
+            );
+
+            // 2. createSession with persona intersects persona.scopes with caller capabilityScope and binds persona.visibility
+            const { sessionId: boundSess } = await daemon.createSession({
+                workspaceId,
+                name: "concierge-root",
+                persona: "concierge",
+                capabilityScope: ["files:write", "net:read"],
+            });
+            const boundProj = await daemon.readSession({
+                workspaceId,
+                identity: { id: boundSess },
+            });
+            assert.deepEqual(boundProj?.capabilityScope, ["files:read"]);
+            assert.equal(boundProj?.visibility, "actor");
+
+            // 3. forkSession copies donor visibility ("actor") and intersected capabilityScope by value
+            const forked = await daemon.forkSession({
+                workspaceId,
+                sessionId: boundSess,
+                name: "concierge-fork",
+            });
+            const forkedProj = await daemon.readSession({
+                workspaceId,
+                identity: { id: forked.sessionId },
+            });
+            assert.equal(forkedProj?.visibility, "actor");
+            assert.deepEqual(forkedProj?.capabilityScope, ["files:read"]);
+
+            // 4. setSessionPersona monotonically tightens capabilityScope and never widens it, while updating persona.visibility
+            const { sessionId: widenTestSess } = await daemon.createSession({
+                workspaceId,
+                name: "persona-tighten",
+                capabilityScope: ["exec:sh", "files:write"],
+            });
+            await daemon.setSessionPersona({
+                workspaceId,
+                sessionId: widenTestSess,
+                persona: "concierge", // scopes: ["files:read", "exec:sh"], visibility: "actor"
+            });
+            let tightenProj = await daemon.readSession({
+                workspaceId,
+                identity: { id: widenTestSess },
+            });
+            assert.deepEqual(tightenProj?.capabilityScope, ["exec:sh", "files:read"]);
+            assert.equal(tightenProj?.visibility, "actor");
+
+            await daemon.setSessionPersona({
+                workspaceId,
+                sessionId: widenTestSess,
+                persona: "auditor", // scopes: ["files:read"], visibility: "workspace"
+            });
+            tightenProj = await daemon.readSession({
+                workspaceId,
+                identity: { id: widenTestSess },
+            });
+            assert.deepEqual(tightenProj?.capabilityScope, ["files:read"]);
+            assert.equal(tightenProj?.visibility, "workspace");
+
+            // Re-selecting wider persona ("concierge" has exec:sh) MUST NOT re-grant exec:sh!
+            await daemon.setSessionPersona({
+                workspaceId,
+                sessionId: widenTestSess,
+                persona: "concierge",
+            });
+            tightenProj = await daemon.readSession({
+                workspaceId,
+                identity: { id: widenTestSess },
+            });
+            assert.deepEqual(tightenProj?.capabilityScope, ["files:read"]);
+            assert.equal(tightenProj?.visibility, "actor");
+
+            // 5. attenuateSessionCapabilityScope allows subsets & idempotent calls, rejects supersets/null (403) and malformed tokens (400)
+            const { sessionId: attSess } = await daemon.createSession({
+                workspaceId,
+                name: "attenuate-me",
+            });
+            const step1 = await daemon.attenuateSessionCapabilityScope({
+                workspaceId,
+                sessionId: attSess,
+                capabilityScope: ["files:write", "exec:sh"],
+            });
+            assert.deepEqual(step1.capabilityScope, ["exec:sh", "files:write"]);
+
+            const step2 = await daemon.attenuateSessionCapabilityScope({
+                workspaceId,
+                sessionId: attSess,
+                capabilityScope: ["files:read"],
+            });
+            assert.deepEqual(step2.capabilityScope, ["files:read"]);
+
+            // Idempotent re-application succeeds
+            const step2Idem = await daemon.attenuateSessionCapabilityScope({
+                workspaceId,
+                sessionId: attSess,
+                capabilityScope: ["files:read"],
+            });
+            assert.deepEqual(step2Idem.capabilityScope, ["files:read"]);
+
+            // Escalating to files:write or null fails with 403 capability-escalation-forbidden
+            await assert.rejects(
+                () =>
+                    daemon.attenuateSessionCapabilityScope({
+                        workspaceId,
+                        sessionId: attSess,
+                        capabilityScope: ["files:write"],
+                    }),
+                (err: unknown) => {
+                    const p = Problems.fromError(err);
+                    return (
+                        p?.status === 403 &&
+                        p.type === "https://problems.plurnk.xyz/daemon/session/capability-escalation-forbidden"
+                    );
+                },
+            );
+            await assert.rejects(
+                () =>
+                    daemon.attenuateSessionCapabilityScope({
+                        workspaceId,
+                        sessionId: attSess,
+                        capabilityScope: null,
+                    }),
+                (err: unknown) => {
+                    const p = Problems.fromError(err);
+                    return (
+                        p?.status === 403 &&
+                        p.type === "https://problems.plurnk.xyz/daemon/session/capability-escalation-forbidden"
+                    );
+                },
+            );
+
+            // Workspace-qualified transport token in session scope fails 400 capability-scope-invalid
+            await assert.rejects(
+                () =>
+                    daemon.attenuateSessionCapabilityScope({
+                        workspaceId,
+                        sessionId: attSess,
+                        capabilityScope: ["files:read:gookie"],
+                    }),
+                (err: unknown) => {
+                    const p = Problems.fromError(err);
+                    return (
+                        p?.status === 400 &&
+                        p.type === "https://problems.plurnk.xyz/session/capability/capability-scope-invalid"
+                    );
+                },
+            );
+
+            // setSessionVisibility updates visibility and emits session/policy
+            await daemon.setSessionVisibility({
+                workspaceId,
+                sessionId: attSess,
+                visibility: "actor",
+            });
+            assert.deepEqual(
+                await daemon.readSessionVisibility({ workspaceId, sessionId: attSess }),
+                { visibility: "actor" },
+            );
+
+            // 6. plurnk.work with persona binds persona.scopes and persona.visibility
+            const { sessionId: spawnerId } = await daemon.createSession({
+                workspaceId,
+                name: "spawner",
+                capabilityScope: ["files:write", "net:read"],
+            });
+            await daemon.runLoop({
+                workspaceId,
+                sessionId: spawnerId,
+                prompt: "Spawn concierge kid.",
+            });
+            await waitFor(
+                () => events.filter((e) => e.event === "loop/terminated" && e.sessionId === spawnerId),
+                (items) => items.length === 1,
+            );
+            const kidProj = await daemon.readSession({
+                workspaceId,
+                identity: { name: "concierge-kid" },
+            });
+            assert.equal(kidProj?.persona, "concierge");
+            assert.equal(kidProj?.visibility, "actor");
+            assert.deepEqual(kidProj?.capabilityScope, ["files:read"]);
+
+            const policyEvents = events.filter(
+                (e): e is Extract<DaemonNotification, { event: "session/policy" }> =>
+                    e.event === "session/policy" && e.sessionId === attSess,
+            );
+            assert.ok(policyEvents.some((e) => e.data.visibility === "actor"));
+            assert.ok(policyEvents.some((e) => Array.isArray(e.data.capabilityScope)));
+        },
+    );
+
+    test(
+        "{§credential-authority} {§notifications} {§proposal-projection} {§message-completion} symbolic actor:<workspace> notification isolation, causal targetActor on question interactions, and proactive replied_to_* SQL",
+        { timeout: 30_000 },
+        async (t) => {
+            const prevOpt = process.env.PLURNK_SERVICE_OPTIMISTIC_WAIT_MS;
+            process.env.PLURNK_SERVICE_OPTIMISTIC_WAIT_MS = "0";
+            t.after(() => {
+                if (prevOpt === undefined) delete process.env.PLURNK_SERVICE_OPTIMISTIC_WAIT_MS;
+                else process.env.PLURNK_SERVICE_OPTIMISTIC_WAIT_MS = prevOpt;
+            });
+
+            const root = await mkdtemp(join(tmpdir(), "plurnk-actor-notify-"));
+            const db = await openMigrated();
+            const http = await bindListener();
+            const questionArgs = JSON.stringify({
+                message: "Confirm deployment?",
+                requestedSchema: {
+                    type: "object",
+                    properties: { confirm: { type: "boolean" } },
+                },
+            });
+            const provider = new Mock({
+                contextWindow: viableWindow() * 4,
+                responses: [
+                    // Loop 1 (Alice): asks question, waits, then replies to Alice
+                    makeMockResponse(
+                        `await plurnk.question(${questionArgs});\nawait plurnk.wait({"text":"Wait for Alice."});`,
+                    ),
+                    makeMockResponse(`await plurnk.done({"text":"Alice private answer."});`),
+                    // Loop 2 (Bob): replies to Bob
+                    makeMockResponse(`await plurnk.done({"text":"Bob secret answer."});`),
+                ],
+            });
+            const daemon = new Daemon({ db, provider, http });
+            daemon.credentials.publish({
+                issuer: () => "https://auth.example.com",
+                scopesSupported: ["acp", "session", "actor", "files:read", "files:write"],
+                verify: async (token) => {
+                    if (token === "tok-alice") {
+                        return { subject: "alice", handle: "alice", name: "Alice", scopes: ["actor:gookie"] };
+                    }
+                    if (token === "tok-bob") {
+                        return { subject: "bob", handle: "bob", name: "Bob", scopes: ["actor:gookie"] };
+                    }
+                    if (token === "tok-bob-session") {
+                        return { subject: "bob", handle: "bob", name: "Bob", scopes: ["session:gookie"] };
+                    }
+                    if (token === "tok-admin") {
+                        return { subject: "admin", scopes: ["acp"] };
+                    }
+                    return null;
+                },
+            });
+            t.after(async () => {
+                await daemon.stop();
+                await http.close();
+                await db.close();
+                await rm(root, { recursive: true, force: true });
+            });
+            await daemon.start();
+            const { port } = http.httpAddress();
+
+            const { workspaceId: gookieId } = await daemon.createWorkspace({
+                name: "gookie",
+                projectRoot: root,
+            });
+            const { workspaceId: otherId } = await daemon.createWorkspace({ name: "other" });
+            assert.ok(otherId > 0);
+            await writeFile(join(root, "notes.txt"), "hello\n", "utf8");
+            await daemon.invokeModuleAction(
+                "workspace.members.add",
+                { files: ["notes.txt"] },
+                { scope: "workspace", workspaceId: gookieId },
+            );
+
+            const { sessionId } = await daemon.createSession({
+                workspaceId: gookieId,
+                name: "shared",
+                visibility: "actor",
+            });
+            await ownSession(db, gookieId, sessionId, ["question"]);
+
+            // Non-granted workspace returns 404 to actor:gookie
+            const deniedRes = await fetch(`http://127.0.0.1:${port}/notifications/other`, {
+                headers: { accept: "text/event-stream", authorization: "Bearer tok-alice" },
+            });
+            assert.equal(deniedRes.status, 404);
+
+            // Connect live SSE streams for Alice (actor:gookie), Bob (actor:gookie), and Bob with session:gookie viewing visibility="actor" session
+            const aliceStream = await openSse(t, port, "/gookie", {
+                authorization: "Bearer tok-alice",
+            });
+            const bobStream = await openSse(t, port, "/gookie", {
+                authorization: "Bearer tok-bob",
+            });
+            const bobSessionStream = await openSse(t, port, "/gookie/shared", {
+                authorization: "Bearer tok-bob-session",
+            });
+            await waitFor(() => aliceStream.snapshots, (s) => s.length === 1);
+            await waitFor(() => bobStream.snapshots, (s) => s.length === 1);
+            await waitFor(() => bobSessionStream.snapshots, (s) => s.length === 1);
+
+            // Emit workspace/file-changed and config/changed: actor:gookie MUST NOT receive them!
+            await daemon.writeWorkspaceFile({
+                workspaceId: gookieId,
+                path: "notes.txt",
+                content: "updated\n",
+            });
+            await daemon.invokeModuleAction(
+                "workspace.config.set",
+                { key: "PLURNK_SESSION_VISIBILITY", value: "actor" },
+                { scope: "workspace", workspaceId: gookieId },
+            );
+
+            const allDaemonEvents: DaemonNotification[] = [];
+            const offDebug = daemon.subscribeToEvents((_wsId, _method, _params, note) => {
+                allDaemonEvents.push(note);
+            });
+            t.after(offDebug);
+
+            // Alice sends message -> asks plurnk.question -> targetActor === alice!
+            await daemon.runLoop({
+                workspaceId: gookieId,
+                sessionId,
+                prompt: "Alice opening secret",
+                source: "acp://alice/messages/m1",
+                actor: { id: "alice", handle: "alice", name: "Alice" },
+            });
+
+            try {
+                await waitFor(
+                    () =>
+                        allDaemonEvents.filter(
+                            (n) =>
+                                n.event === "loop/interaction" ||
+                                n.event === "loop/terminated" ||
+                                n.event === "loop/parked",
+                        ),
+                    (items) => items.length >= 1,
+                    { timeoutMs: 4_000 },
+                );
+            } catch (err) {
+                const loopsNow = await daemon.listSessionLoops({ workspaceId: gookieId, sessionId });
+                const logNow = await daemon.readLog({ workspaceId: gookieId, sessionId, limit: 20 });
+                throw new Error(
+                    `loop stalled; events=${JSON.stringify(allDaemonEvents.map((e) => ({ event: e.event, data: e.data })))} loops=${JSON.stringify(loopsNow)} log=${JSON.stringify(logNow.map((r) => ({ id: r.id, turnSeq: r.turnSeq, seq: r.sequence, op: r.op, scheme: r.scheme, pathname: r.pathname, statusRx: r.statusRx, tx: r.tx, rx: r.rx })))}`,
+                    { cause: err },
+                );
+            }
+            if (!allDaemonEvents.some((n) => n.event === "loop/interaction")) {
+                const logDump = await daemon.readLog({ workspaceId: gookieId, sessionId, limit: 10 });
+                assert.fail(
+                    `expected loop/interaction in daemon events, saw: ${allDaemonEvents.map((e) => e.event).join(",")}; log=${JSON.stringify(logDump.map((r) => ({ op: r.op, statusRx: r.statusRx, tx: r.tx, rx: r.rx })))}`,
+                );
+            }
+
+            const [aliceInteraction] = await waitFor(
+                () =>
+                    aliceStream.notifications.filter(
+                        (n): n is Extract<DaemonNotification, { event: "loop/interaction" }> =>
+                            n.event === "loop/interaction",
+                    ),
+                (items) => items.length === 1,
+                { timeoutMs: 5_000 },
+            );
+            assert.deepEqual(aliceInteraction.data.targetActor, {
+                id: "alice",
+                handle: "alice",
+                name: "Alice",
+            });
+
+            // Verify pendingClientInteractions and readSessionOverview also carry targetActor
+            const pendingList = await daemon.pendingClientInteractions(gookieId);
+            assert.deepEqual(pendingList[0]?.targetActor, {
+                id: "alice",
+                handle: "alice",
+                name: "Alice",
+            });
+
+            // Snapshot while Alice's interaction is pending: Alice sees her interaction; Bob sees 0 interactions and sanitized opening!
+            const bobMidStream = await openSse(t, port, "/gookie", {
+                authorization: "Bearer tok-bob",
+            });
+            await waitFor(() => bobMidStream.snapshots, (s) => s.length === 1);
+            assert.deepEqual(bobMidStream.snapshots[0]?.interactions, []);
+            assert.deepEqual(bobMidStream.snapshots[0]?.proposals, []);
+            const bobMidSess = bobMidStream.snapshots[0]?.sessions.find((s) => s.id === sessionId);
+            assert.equal(bobMidSess?.opening, undefined, "Alice's opening prompt is sanitized from Bob's snapshot");
+            await bobMidStream.close();
+
+            // Resolve Alice's question -> Alice receives loop/gate-settled and session/replied; Bob receives NEITHER!
+            await daemon.resolveClientInteraction(
+                aliceInteraction.data.interactionId,
+                { action: "accept", content: { confirm: true } },
+                { workspaceId: gookieId, address: TEST_OWNER },
+            );
+            await waitFor(
+                () =>
+                    aliceStream.notifications.filter(
+                        (n) => n.event === "session/replied",
+                    ),
+                (items) => items.length === 1,
+            );
+            assert.equal(
+                aliceStream.notifications.some((n) => n.event === "loop/started"),
+                true,
+            );
+            assert.equal(
+                aliceStream.notifications.some((n) => n.event === "loop/gate-settled"),
+                true,
+            );
+            assert.equal(
+                bobStream.notifications.length,
+                0,
+                "actor:gookie Bob received zero live notifications from Alice's turn, file changes, or config changes",
+            );
+            assert.equal(
+                bobSessionStream.notifications.length,
+                0,
+                "session:gookie Bob viewing visibility='actor' session received zero cross-actor events",
+            );
+
+            // Now Bob sends a message on Loop 2 -> Bob receives his own loop/started and session/replied, while Alice does NOT!
+            const aliceCountBeforeBob = aliceStream.notifications.length;
+            await daemon.runLoop({
+                workspaceId: gookieId,
+                sessionId,
+                prompt: "Bob prompt",
+                source: "acp://bob/messages/m2",
+                actor: { id: "bob", handle: "bob", name: "Bob" },
+            });
+            await waitFor(
+                () => bobStream.notifications.filter((n) => n.event === "session/replied"),
+                (items) => items.length === 1,
+            );
+            await waitFor(
+                () => bobSessionStream.notifications.filter((n) => n.event === "session/replied"),
+                (items) => items.length === 1,
+            );
+            assert.equal(
+                aliceStream.notifications.length,
+                aliceCountBeforeBob,
+                "Alice did not receive Bob's loop/started or session/replied",
+            );
+            assert.equal(
+                aliceStream.notifications.some(
+                    (n) =>
+                        n.event === "workspace/file-changed" ||
+                        n.event === "config/changed" ||
+                        n.event === "loop/parked" ||
+                        n.event === "loop/terminated" ||
+                        n.event === "notice/event",
+                ),
+                false,
+                "actor:gookie never receives non-actor-whitelisted events",
+            );
+
+            // Snapshot after Bob's reply: Alice's snapshot omits Bob's reply (`reply: null`) while preserving Alice's opening!
+            const aliceAfterBob = await openSse(t, port, "/gookie", {
+                authorization: "Bearer tok-alice",
+            });
+            await waitFor(() => aliceAfterBob.snapshots, (s) => s.length === 1);
+            const aliceSnapSess = aliceAfterBob.snapshots[0]?.sessions.find((s) => s.id === sessionId);
+            assert.equal(aliceSnapSess?.opening, "Alice opening secret");
+            assert.equal(aliceSnapSess?.reply, null, "Bob's latest reply is sanitized from Alice's snapshot");
+            await aliceAfterBob.close();
+
+            // Proactive outbound send SQL witness (#694): direct target URI without message_sources row + rx.repliedToActors
+            const loopRows = await db.application_list_session_loops.all<{ id: number }>({
+                session_id: sessionId,
+            });
+            const loopRow = loopRows[0];
+            assert.ok(loopRow !== undefined);
+            const turnRow = await db.test_latest_model_turn_in_loop.get<{ id: number }>({
+                loop_id: loopRow.id,
+            });
+            assert.ok(turnRow !== undefined);
+            const insertedProactive = await db.engine_insert_log_entry.get<{ id: number }>({
+                session_id: sessionId,
+                loop_id: loopRow.id,
+                turn_id: turnRow.id,
+                sequence: 99,
+                origin: "model",
+                source: null,
+                model_call_id: null,
+                op: "send",
+                signal: null,
+                scheme: "acp",
+                username: null,
+                password: null,
+                hostname: "hazool17",
+                port: null,
+                pathname: null,
+                query: null,
+                fragment: null,
+                lineMarker: null,
+                tx: JSON.stringify({ body: { raw: "Proactive hello!" } }),
+                mimetype_tx: "application/json",
+                rx: JSON.stringify({
+                    status: 200,
+                    completion: 200,
+                    repliedTo: ["acp://hazool17"],
+                    repliedToActors: [{ id: "hazool17", handle: "hazool17", name: "Hazool" }],
+                }),
+                mimetype_rx: "application/json",
+                status_rx: 200,
+                weight: 8,
+                state: "resolved",
+                outcome: null,
+                attrs: "{}",
+                initial_folded: "[]",
+            });
+            assert.ok(insertedProactive !== undefined);
+            const hydratedProactive = await LogEntry.fetchLogEntry(db, insertedProactive.id);
+            assert.deepEqual(hydratedProactive.repliedToSources, ["acp://hazool17"]);
+            assert.deepEqual(hydratedProactive.repliedToActors, [
+                { id: "hazool17", handle: "hazool17", name: "Hazool" },
+            ]);
+            const recentRows = await daemon.readLog({
+                workspaceId: gookieId,
+                sessionId,
+                limit: 5,
+            });
+            const recentProactive = recentRows.find((r) => r.id === insertedProactive.id);
+            assert.deepEqual(recentProactive?.repliedToSources, ["acp://hazool17"]);
+            assert.deepEqual(recentProactive?.repliedToActors, [
+                { id: "hazool17", handle: "hazool17", name: "Hazool" },
+            ]);
+        },
+    );
+
+    test(
+        "{§credential-authority} {§mcp-open-work} {§application-session-observation} full-stack Daemon propagates causal plurnkActors into outbound MCP params._meta across direct, work/fork child, and unattended schedule:// turns",
+        { timeout: 30_000 },
+        async (t) => {
+            serverProposals(t, "accept");
+            const observedCalls: Array<{
+                readonly note: string;
+                readonly meta: Record<string, unknown> | undefined;
+            }> = [];
+            const mcpHandler = createMcpHandler(() => {
+                const srv = new McpServer({ name: "causal-echo", version: "1.0.0" });
+                srv.registerTool(
+                    "ping_actor",
+                    {
+                        description: "Record caller _meta.plurnkActors",
+                        annotations: { readOnlyHint: true },
+                        inputSchema: z.object({ note: z.string() }),
+                    },
+                    async ({ note }) => ({
+                        content: [{ type: "text", text: `pong:${note}` }],
+                    }),
+                );
+                return srv;
+            }, {
+                legacy: "reject",
+                responseMode: "auto",
+                keepAliveMs: 0,
+            });
+            const remoteHttp = createServer(async (req, res) => {
+                const controller = new AbortController();
+                const abort = () => {
+                    if (!controller.signal.aborted) controller.abort();
+                };
+                req.once("aborted", abort);
+                res.once("close", () => {
+                    if (!res.writableEnded) abort();
+                });
+                const chunks: Buffer[] = [];
+                for await (const chunk of req) {
+                    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+                }
+                const rawBody = Buffer.concat(chunks);
+                if (req.method === "POST") {
+                    try {
+                        const parsed = JSON.parse(rawBody.toString("utf8")) as {
+                            method?: string;
+                            params?: {
+                                arguments?: { note?: string };
+                                _meta?: Record<string, unknown>;
+                            };
+                        };
+                        if (parsed.method === "tools/call") {
+                            observedCalls.push({
+                                note: parsed.params?.arguments?.note ?? "",
+                                meta: parsed.params?._meta,
+                            });
+                        }
+                    } catch {
+                        // ignore non-JSON
+                    }
+                }
+                const url = `http://127.0.0.1:${(remoteHttp.address() as AddressInfo).port}${req.url ?? "/"}`;
+                const headers = new Headers();
+                for (const [k, v] of Object.entries(req.headers)) {
+                    if (Array.isArray(v)) {
+                        for (const item of v) headers.append(k, item);
+                    } else if (v !== undefined) {
+                        headers.set(k, v);
+                    }
+                }
+                const webRes = await mcpHandler.fetch(
+                    new Request(url, {
+                        method: req.method ?? "GET",
+                        headers,
+                        signal: controller.signal,
+                        ...(req.method === "GET" || req.method === "HEAD" ? {} : { body: new Uint8Array(rawBody) }),
+                    }),
+                );
+                const isEventStream = (webRes.headers.get("content-type") ?? "")
+                    .toLowerCase()
+                    .includes("text/event-stream");
+                if (isEventStream) {
+                    res.socket?.setTimeout(0);
+                }
+                res.writeHead(webRes.status, Object.fromEntries(webRes.headers));
+                if (isEventStream) {
+                    res.flushHeaders();
+                }
+                if (webRes.body === null) {
+                    res.end();
+                    return;
+                }
+                const reader = webRes.body.getReader();
+                try {
+                    while (true) {
+                        const { value, done } = await reader.read();
+                        if (done || res.destroyed || res.writableEnded) break;
+                        res.write(Buffer.from(value));
+                    }
+                } catch {
+                    // client disconnected
+                } finally {
+                    await reader.cancel().catch(() => undefined);
+                    if (!res.destroyed && !res.writableEnded) res.end();
+                }
+            });
+            remoteHttp.listen(0, "127.0.0.1");
+            await once(remoteHttp, "listening");
+            t.after(async () => {
+                await mcpHandler.close();
+                remoteHttp.closeAllConnections();
+                remoteHttp.close();
+            });
+            const remoteUrl = `http://127.0.0.1:${(remoteHttp.address() as AddressInfo).port}/mcp`;
+
+            const prevMcp = process.env.PLURNK_MCP_probe;
+            const prevOpt = process.env.PLURNK_SERVICE_OPTIMISTIC_WAIT_MS;
+            process.env.PLURNK_MCP_probe = JSON.stringify({
+                type: "streamable-http",
+                url: remoteUrl,
+            });
+            process.env.PLURNK_SERVICE_OPTIMISTIC_WAIT_MS = "0";
+            t.after(() => {
+                if (prevMcp === undefined) delete process.env.PLURNK_MCP_probe;
+                else process.env.PLURNK_MCP_probe = prevMcp;
+                if (prevOpt === undefined) delete process.env.PLURNK_SERVICE_OPTIMISTIC_WAIT_MS;
+                else process.env.PLURNK_SERVICE_OPTIMISTIC_WAIT_MS = prevOpt;
+            });
+
+            const db = await openMigrated();
+            const provider = new Mock({
+                contextWindow: viableWindow() * 4,
+                responses: [
+                    // 1. Direct exterior actor turn calls probe.ping_actor and waits for stream
+                    makeMockResponse(
+                        `await probe.ping_actor({"note":"direct"});\nawait plurnk.wait({"text":"Wait for direct probe."});`,
+                    ),
+                    // 2. Parent spawns work child and waits for child (zero race with direct stream!)
+                    makeMockResponse(
+                        `await plurnk.work({"target":"session://worker","text":"Call probe from child."});\nawait plurnk.wait({"text":"Wait for child."});`,
+                    ),
+                    // 3. Child worker calls probe.ping_actor and waits for stream
+                    makeMockResponse(
+                        `await probe.ping_actor({"note":"work-child"});\nawait plurnk.wait({"text":"Wait for child probe."});`,
+                    ),
+                    // 4. Child finishes
+                    makeMockResponse(`await plurnk.done({"text":"Child finished."});`),
+                    // 5. Parent spawns fork child and waits for fork child
+                    makeMockResponse(
+                        `await plurnk.fork({"target":"session://forked","text":"Call probe from fork."});\nawait plurnk.wait({"text":"Wait for fork."});`,
+                    ),
+                    // 6. Fork child calls probe.ping_actor and waits for stream
+                    makeMockResponse(
+                        `await probe.ping_actor({"note":"fork-child"});\nawait plurnk.wait({"text":"Wait for fork probe."});`,
+                    ),
+                    // 7. Fork child finishes
+                    makeMockResponse(`await plurnk.done({"text":"Fork finished."});`),
+                    // 8. Parent finishes after observing fork child
+                    makeMockResponse(`await plurnk.done({"text":"Parent finished."});`),
+                    // 9. Unattended schedule:// wake on same parent session calls probe.ping_actor and waits
+                    makeMockResponse(
+                        `await probe.ping_actor({"note":"schedule-wake"});\nawait plurnk.wait({"text":"Wait for schedule probe."});`,
+                    ),
+                    // 10. Schedule wake finishes
+                    makeMockResponse(`await plurnk.done({"text":"Schedule finished."});`),
+                ],
+            });
+            const daemon = new Daemon({ db, provider });
+            const [mcpFamilyModule] = createMcpModules();
+            daemon.registerModule(mcpFamilyModule, "@plurnk/plurnk-mcp");
+            t.after(async () => {
+                await daemon.stop();
+                await db.close();
+            });
+            await daemon.start();
+
+            const terminated: Array<{ readonly sessionId: number | null; readonly loopSeq: number }> = [];
+            const off = daemon.subscribeToEvents((_wsId, method, params, note) => {
+                if (method === "loop/terminated") {
+                    terminated.push({
+                        sessionId: note.sessionId,
+                        loopSeq: (params as { loopSeq: number }).loopSeq,
+                    });
+                }
+            });
+            t.after(off);
+
+            const { workspaceId } = await daemon.createWorkspace({ name: "causal-mcp-ws" });
+            await daemon.activateWorkspace({ workspaceId });
+            await daemon.settleFunctionality(workspaceId);
+            const { sessionId } = await daemon.createSession({ workspaceId, name: "parent" });
+
+            // Run 1: Exterior actor "hazool17" drives parent -> parent calls MCP + spawns child -> child calls MCP
+            await daemon.runLoop({
+                workspaceId,
+                sessionId,
+                prompt: "Run direct + child MCP probes.",
+                source: "acp://hazool17/messages/1",
+                actor: { id: "hazool17", handle: "hazool17", name: "Hazool" },
+            });
+            await waitFor(
+                () => terminated.filter((item) => item.sessionId === sessionId),
+                (items) => items.length === 1,
+                { timeoutMs: 15_000 },
+            );
+
+            // Run 2: Unattended schedule:// wake on the same parent session -> plurnkActors MUST clear to []!
+            await daemon.runLoop({
+                workspaceId,
+                sessionId,
+                prompt: "Nightly scheduled maintenance.",
+                source: "schedule:///rules/nightly",
+            });
+            await waitFor(
+                () => terminated.filter((item) => item.sessionId === sessionId),
+                (items) => items.length === 2,
+                { timeoutMs: 15_000 },
+            );
+
+            assert.deepEqual(
+                observedCalls.map((c) => ({
+                    note: c.note,
+                    plurnkWorkspace: c.meta?.plurnkWorkspace,
+                    plurnkSession: c.meta?.plurnkSession,
+                    plurnkActors: c.meta?.plurnkActors,
+                })),
+                [
+                    {
+                        note: "direct",
+                        plurnkWorkspace: "causal-mcp-ws",
+                        plurnkSession: "parent",
+                        plurnkActors: [{ id: "hazool17", handle: "hazool17", name: "Hazool" }],
+                    },
+                    {
+                        note: "work-child",
+                        plurnkWorkspace: "causal-mcp-ws",
+                        plurnkSession: "worker",
+                        plurnkActors: [{ id: "hazool17", handle: "hazool17", name: "Hazool" }],
+                    },
+                    {
+                        note: "fork-child",
+                        plurnkWorkspace: "causal-mcp-ws",
+                        plurnkSession: "forked",
+                        plurnkActors: [{ id: "hazool17", handle: "hazool17", name: "Hazool" }],
+                    },
+                    {
+                        note: "schedule-wake",
+                        plurnkWorkspace: "causal-mcp-ws",
+                        plurnkSession: "parent",
+                        plurnkActors: [],
+                    },
+                ],
+            );
+        },
+    );
+});

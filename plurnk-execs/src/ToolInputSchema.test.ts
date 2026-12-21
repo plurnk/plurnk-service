@@ -120,14 +120,14 @@ test("{§executor-discovery} surfaces optional properties, nested object/array s
             },
             $defs: { selector: { oneOf: [{ type: "string" }, { type: "integer" }] } },
         }),
-        '(mode: "list"|"add"; alias?: string, definition?: {type: "stdio", command: string, args?: string[], env?: object, cwd?: string, plurnkWorkspace?: string|string[], … +1 opt}|{type: "streamable-http", url: string, headers?: object, authorization?: object, plurnkWorkspace?: string|string[], plurnkSession?: string}, selector?: string|integer)',
+        '(mode: "list"|"add"; alias?: string, definition?: {type: "stdio", command: string, args?: string[], env?: object, cwd?: string, plurnkWorkspace?: string|string[], … +2 opt}|{type: "streamable-http", url: string, headers?: object, authorization?: object, plurnkWorkspace?: string|string[], plurnkSession?: string, … +1 opt}, selector?: string|integer)',
     );
 
     const topLevelUnion = Validator.schemaByRef("https://schemas.plurnk.xyz/v0/McpServerDefinition.json") as JsonSchema;
     assert.equal(ToolInputSchema.preview(topLevelUnion), '{"type": "stdio", "command": ""}');
     assert.equal(
         ToolInputSchema.asideNote(topLevelUnion),
-        '({type: "stdio", command: string, args?: string[], env?: object, cwd?: string, plurnkWorkspace?: string|string[], … +1 opt}|{type: "streamable-http", url: string, headers?: object, authorization?: object, plurnkWorkspace?: string|string[], plurnkSession?: string})',
+        '({type: "stdio", command: string, args?: string[], env?: object, cwd?: string, plurnkWorkspace?: string|string[], … +2 opt}|{type: "streamable-http", url: string, headers?: object, authorization?: object, plurnkWorkspace?: string|string[], plurnkSession?: string, … +1 opt})',
     );
 });
 
@@ -144,6 +144,7 @@ test("{§executor-discovery} targetSegment encodes reserved URI characters and r
     };
     assert.deepEqual(ToolInputSchema.references(schema), [
         Validator.schemaByRef(ref),
+        Validator.schemaByRef("https://schemas.plurnk.xyz/v0/SkillDefinition.json"),
         Validator.schemaByRef("https://schemas.plurnk.xyz/v0/McpOAuth.json"),
     ]);
 });

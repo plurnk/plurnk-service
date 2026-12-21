@@ -2,7 +2,7 @@
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "$id": "https://schemas.plurnk.xyz/v0/DaemonNotificationEnvelope.json",
     "title": "DaemonNotificationEnvelope",
-    "description": "Canonical Watch envelope streamed over GET /notifications (notifications/snapshot, notifications/resync, and the 22 discrete DaemonNotification transitions).",
+    "description": "Canonical Watch envelope streamed over GET /notifications (notifications/snapshot, notifications/resync, and the 25 discrete DaemonNotification transitions).",
     "oneOf": [
         {
             "type": "object",
@@ -93,6 +93,32 @@
                 "workspaceId": { "type": ["integer", "null"], "minimum": 1 },
                 "sessionId": { "type": "null" },
                 "data": { "$ref": "#/$defs/WorkspaceFileChanged" }
+            }
+        },
+        {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "event", "timestamp", "workspaceId", "sessionId", "data"],
+            "properties": {
+                "id": { "type": "integer", "minimum": 1 },
+                "event": { "const": "workspace/entry-changed" },
+                "timestamp": { "type": "number" },
+                "workspaceId": { "type": ["integer", "null"], "minimum": 1 },
+                "sessionId": { "type": "null" },
+                "data": { "$ref": "#/$defs/WorkspaceEntryChanged" }
+            }
+        },
+        {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "event", "timestamp", "workspaceId", "sessionId", "data"],
+            "properties": {
+                "id": { "type": "integer", "minimum": 1 },
+                "event": { "const": "schedule/changed" },
+                "timestamp": { "type": "number" },
+                "workspaceId": { "type": ["integer", "null"], "minimum": 1 },
+                "sessionId": { "type": "null" },
+                "data": { "$ref": "#/$defs/ScheduleChanged" }
             }
         },
         {
@@ -400,7 +426,8 @@
                     ]
                 },
                 "title": { "type": ["string", "null"], "minLength": 1 },
-                "persona": { "type": ["string", "null"], "minLength": 1 }
+                "persona": { "type": ["string", "null"], "minLength": 1 },
+                "visibility": { "enum": ["workspace", "actor"] }
             }
         },
         "WorkspaceCreated": {
@@ -448,6 +475,36 @@
                 },
                 "source": { "type": "string", "enum": ["model", "client", "external"] },
                 "event": { "type": "string", "enum": ["write", "move", "delete"] },
+                "actor": { "type": "string", "minLength": 1, "maxLength": 256 }
+            }
+        },
+        "WorkspaceEntryChanged": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["workspaceId", "target", "source", "event", "revision"],
+            "properties": {
+                "workspaceId": { "type": "integer", "minimum": 1 },
+                "target": { "type": "string", "minLength": 1 },
+                "channel": { "type": "string", "minLength": 1 },
+                "source": { "type": "string", "enum": ["model", "client", "_plurnk"] },
+                "event": { "type": "string", "enum": ["create", "write", "move", "delete"] },
+                "revision": { "type": ["string", "null"], "minLength": 1 },
+                "actor": { "type": "string", "minLength": 1, "maxLength": 256 }
+            }
+        },
+        "ScheduleChanged": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["workspaceId", "alias", "event", "status"],
+            "properties": {
+                "workspaceId": { "type": "integer", "minimum": 1 },
+                "alias": { "type": "string", "minLength": 1 },
+                "event": { "type": "string", "enum": ["created", "updated", "triggered", "status", "removed"] },
+                "status": { "type": "string", "enum": ["open", "review", "done", "fail"] },
+                "owner": { "type": ["string", "null"], "minLength": 1 },
+                "assignee": { "type": ["string", "null"], "minLength": 1 },
+                "occurrence": { "type": ["string", "null"], "minLength": 1 },
+                "streak": { "type": "integer", "minimum": 0 },
                 "actor": { "type": "string", "minLength": 1, "maxLength": 256 }
             }
         },
@@ -519,7 +576,17 @@
                 "origin": { "enum": ["model", "_plurnk"] },
                 "kind": { "enum": ["root", "fork", "work"] },
                 "lifecycle": { "enum": ["idle", "queued", "running", "parked", "completed", "cancelled", "failed"] },
-                "persona": { "type": ["string", "null"], "minLength": 1 }
+                "persona": { "type": ["string", "null"], "minLength": 1 },
+                "visibility": { "enum": ["workspace", "actor"] },
+                "capabilityScope": {
+                    "oneOf": [
+                        {
+                            "type": "array",
+                            "items": { "type": "string", "minLength": 1 }
+                        },
+                        { "type": "null" }
+                    ]
+                }
             }
         },
         "SessionArchived": {
@@ -575,7 +642,17 @@
                         { "type": "null" }
                     ]
                 },
-                "persona": { "type": ["string", "null"], "minLength": 1 }
+                "persona": { "type": ["string", "null"], "minLength": 1 },
+                "visibility": { "enum": ["workspace", "actor"] },
+                "capabilityScope": {
+                    "oneOf": [
+                        {
+                            "type": "array",
+                            "items": { "type": "string", "minLength": 1 }
+                        },
+                        { "type": "null" }
+                    ]
+                }
             }
         },
         "SessionReplied": {
@@ -612,7 +689,12 @@
                 "loopId": { "type": "integer", "minimum": 1 },
                 "loopSeq": { "type": "integer", "minimum": 1 },
                 "opening": { "type": "string", "minLength": 1 },
-                "session": { "$ref": "#/$defs/OverviewSession" }
+                "session": { "$ref": "#/$defs/OverviewSession" },
+                "actor": { "$ref": "#/$defs/ExteriorActorProfile" },
+                "actors": {
+                    "type": "array",
+                    "items": { "$ref": "#/$defs/ExteriorActorProfile" }
+                }
             }
         },
         "LoopParked": {

@@ -1,5 +1,5 @@
 import { RuntimeInvocation, RuntimeTag } from "@plurnk/plurnk-execs";
-import type { ClientInteractionProjection, ClientInteractionResolution, FindStatement, PlurnkStatement, ParsedPath, MessageEvidence, ProposalResolution, Notice, ProposalProjection, ApplicationOwnerIdentity, ApplicationGauge, LoopGateSettledNotification, ServiceStorageStatus } from "@plurnk/plurnk-contracts";
+import type { ClientInteractionProjection, ClientInteractionResolution, ExteriorActorProfile, FindStatement, PlurnkStatement, ParsedPath, MessageEvidence, ProposalResolution, Notice, ProposalProjection, ApplicationOwnerIdentity, ApplicationGauge, LoopGateSettledNotification, ServiceStorageStatus } from "@plurnk/plurnk-contracts";
 import type SchemeRegistry from "../schemes/SchemeRegistry.ts";
 import { Mimetypes, emptyRegistry } from "@plurnk/plurnk-mimetypes/runtime";
 import Meta from "@plurnk/plurnk-meta";
@@ -155,7 +155,7 @@ export default class Engine {
     readonly #loopDriver: LoopDriver;
 
     // The daemon's callbacks arrive flat and travel as one bundle ({§session-loop-lifecycle}).
-    constructor({ db, lifecycle, schemes, mimetypes, withWorkspaceTurn, workspaceTurnStarting, weigh, hostPaths, storageStatus, storageInvalidateFs, checkStorageAdmission, noteStorageDeletion, isStoragePressured, beforeWorkspaceOperation, afterWorkspaceExec, hostResourceCache, ...notify }: {
+    constructor({ db, lifecycle, schemes, mimetypes, withWorkspaceTurn, workspaceTurnStarting, weigh, hostPaths, storageStatus, storageInvalidateFs, checkStorageAdmission, noteStorageDeletion, isStoragePressured, beforeWorkspaceOperation, afterWorkspaceExec, hostResourceCache, resolveCausalActors, ...notify }: {
         db: Db;
         lifecycle?: LoopLifecycle;
         schemes: SchemeRegistry;
@@ -172,6 +172,7 @@ export default class Engine {
         beforeWorkspaceOperation?: (workspaceId: number) => Promise<(() => void) | void>;
         afterWorkspaceExec?: (workspaceId: number) => Promise<void>;
         hostResourceCache?: (scheme: string, authority: string, tree: unknown) => HostResourceCache | null;
+        resolveCausalActors?: (args: { readonly workspaceId: number; readonly sessionId: number; readonly loopId: number }) => Promise<readonly ExteriorActorProfile[]>;
     } & EngineNotifications) {
         this.#db = db;
         this.#lifecycle = lifecycle ?? new LoopLifecycle(db);
@@ -202,7 +203,10 @@ export default class Engine {
             ...(hostPaths === undefined ? {} : { hostPaths }),
             ...(notify.resolvePersona === undefined ? {} : { resolvePersona: notify.resolvePersona }),
             ...(storageStatus === undefined ? {} : { storageStatus: (workspaceId, callerSessionId) => storageStatus({ workspaceId, ...(callerSessionId === undefined ? {} : { callerSessionId }) }) }) });
-        this.#interactions = new ClientInteractions(db);
+        this.#interactions = new ClientInteractions(
+            db,
+            resolveCausalActors === undefined ? undefined : { resolveCausalActors },
+        );
         const entryAddresses = new EntryAddressBinding();
         this.#proposals = new ProposalLifecycle({
             db, schemes, notices: this.#notices, notify,
@@ -611,6 +615,18 @@ export default class Engine {
                 }
             },
         );
+    }
+
+    recordClientLogEntry(args: {
+        readonly statement: PlurnkStatement;
+        readonly result: DispatchResult;
+        readonly workspaceId: number;
+        readonly sessionId: number;
+        readonly loopId: number;
+        readonly turnId: number;
+        readonly sequence?: number;
+    }): Promise<number> {
+        return this.#dispatcher.recordClientLogEntry(args);
     }
 
     // {§methods} The channel an address without a fragment selects: its scheme's default there.

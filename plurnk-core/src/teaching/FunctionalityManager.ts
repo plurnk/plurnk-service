@@ -355,12 +355,20 @@ export default class FunctionalityManager extends BaseExecutor {
         schema: JsonSchema | undefined,
         properties: Record<string, JsonSchema>,
         defs: Record<string, JsonSchema>,
+        patternProperties?: Record<string, JsonSchema>,
     ): void {
         if (!isRecord(schema)) return;
         if (isRecord(schema.$defs)) {
             for (const [defKey, defSchema] of Object.entries(schema.$defs)) {
                 if (isRecord(defSchema) && !Object.hasOwn(defs, defKey)) {
                     defs[defKey] = defSchema;
+                }
+            }
+        }
+        if (patternProperties !== undefined && isRecord(schema.patternProperties)) {
+            for (const [pattern, patternSchema] of Object.entries(schema.patternProperties)) {
+                if (isRecord(patternSchema) && !Object.hasOwn(patternProperties, pattern)) {
+                    patternProperties[pattern] = patternSchema;
                 }
             }
         }
@@ -376,7 +384,7 @@ export default class FunctionalityManager extends BaseExecutor {
             if (Array.isArray(branches)) {
                 for (const branch of branches) {
                     if (isRecord(branch)) {
-                        FunctionalityManager.#collectSchemaProperties(branch, properties, defs);
+                        FunctionalityManager.#collectSchemaProperties(branch, properties, defs, patternProperties);
                     }
                 }
             }
@@ -386,9 +394,10 @@ export default class FunctionalityManager extends BaseExecutor {
     static #familyInputSchema(entry: FunctionalityFamilyEntry, verbs: readonly FunctionalityVerb[]): JsonSchema {
         const rawProperties: Record<string, JsonSchema> = {};
         const defs: Record<string, JsonSchema> = {};
+        const patternProperties: Record<string, JsonSchema> = {};
         for (const verb of ["add", "replace", "enable", "disable", "remove"] as const) {
             if (verbs.includes(verb)) {
-                FunctionalityManager.#collectSchemaProperties(entry.inputSchemas[verb], rawProperties, defs);
+                FunctionalityManager.#collectSchemaProperties(entry.inputSchemas[verb], rawProperties, defs, patternProperties);
             }
         }
         const properties: Record<string, JsonSchema> = {};
@@ -437,8 +446,8 @@ export default class FunctionalityManager extends BaseExecutor {
             };
             properties.status = {
                 type: "string",
-                enum: ["open", "done", "fail"],
-                description: "Set an obligation's lifecycle status (open, done, or fail).",
+                enum: ["open", "review", "done", "fail"],
+                description: "Set an obligation's lifecycle status (open, review, done, or fail).",
             };
         }
         if (verbs.includes("discover") && isRecord(entry.inputSchemas.discover)) {
@@ -473,6 +482,7 @@ export default class FunctionalityManager extends BaseExecutor {
         return {
             type: "object",
             additionalProperties: false,
+            ...(Object.keys(patternProperties).length === 0 ? {} : { patternProperties }),
             properties,
             ...(Object.keys(defs).length === 0 ? {} : { $defs: defs }),
         };
@@ -681,6 +691,8 @@ export default class FunctionalityManager extends BaseExecutor {
             } else if (entry.family === "schedule") {
                 keyMap.text = "prompt";
                 keyMap.message = "prompt";
+                keyMap.note = "description";
+                keyMap.summary = "title";
             } else if (entry.family === "skills") {
                 keyMap.path = "source";
                 keyMap.file = "source";
@@ -703,6 +715,10 @@ export default class FunctionalityManager extends BaseExecutor {
             }
             if (entry.family === "schedule" && k === "run" && isRecord(v)) {
                 out.run = [v];
+                continue;
+            }
+            if (entry.family === "schedule" && k === "status" && v === "submitted") {
+                out.status = "review";
                 continue;
             }
             const mapped = keyMap[k];
@@ -950,7 +966,11 @@ export default class FunctionalityManager extends BaseExecutor {
                     result = await this.#coordinator.invokeAction(
                         actionName,
                         actionParams,
-                        { scope: "workspace", workspaceId: this.#workspaceId },
+                        {
+                            scope: "workspace",
+                            workspaceId: this.#workspaceId,
+                            ...(this.#sessionId === undefined ? {} : { sessionId: this.#sessionId }),
+                        },
                     );
                 } catch (cause) {
                     const problem = Problems.fromError(cause);

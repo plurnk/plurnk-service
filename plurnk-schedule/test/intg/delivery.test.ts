@@ -435,3 +435,314 @@ test("{§schedule-delivery} {§schedule-rule} {§functionality-model-projection}
         await rm(root, { recursive: true, force: true });
     }
 });
+
+test("{§schedule-family} {§schedule-ledger} {§schedule-principals} {§schedule-triggers} end-to-end RFC 8984 Task obligations, bilateral participant review waking session://<owner>, passive stream & workspace triggers, and schedule/changed Watch events", { timeout: 60_000 }, async () => {
+    await import(join(SERVICE, "test/setup.ts"));
+    const [{ default: Daemon }, { makeMockResponse }, { openMigrated, insertWorkspace, rootWorkspace }] = await Promise.all([
+        import(join(SERVICE, "src/server/Daemon.ts")),
+        import(join(SERVICE, "test/intg/_mock.ts")),
+        import(join(SERVICE, "test/intg/_db.ts")),
+    ]);
+    const provider = new Mock({
+        contextWindow: 32768,
+        responses: [
+            makeMockResponse(
+                [
+                    'await plurnk.note({"text":"Approving math-hw submission."});',
+                    'await plurnk.schedule({"alias":"math-hw","status":"done"});',
+                ].join("\n"),
+                15,
+            ),
+            makeMockResponse('await plurnk.done({"text":"Worksheet verified and approved."});', 12),
+            makeMockResponse('await plurnk.done({"text":"Processed main branch push."});', 12),
+        ],
+    });
+    const db = await openMigrated(join(await testArtifactDirectory("schedule"), `db-${crypto.randomUUID()}.db`));
+    const root = await mkdtemp(join(tmpdir(), "plurnk-schedule-aoe-"));
+    const workspaceId = await insertWorkspace(db, "aoe-obligations");
+    await rootWorkspace(db, workspaceId, root);
+
+    const now = Date.UTC(2026, 11, 21, 9, 0, 0);
+    const armed = new Map<number, () => void>();
+    let nextTimer = 1;
+    const timers: SchedulerTimers = {
+        set: (callback) => {
+            const id = nextTimer++;
+            armed.set(id, callback);
+            return id;
+        },
+        clear: (id) => {
+            armed.delete(id as number);
+        },
+    };
+    const module = Module.init({ env: { ...process.env, TZ: "UTC", PLURNK_SCHEDULE_ENABLED: "1" }, clock: () => now, timers });
+    let port: ApplicationPort | null = null;
+    const daemon = new Daemon({ db, provider, nodeModulesPath: join(SERVICE, "node_modules") });
+    daemon.registerModule({
+        setup: (seam: Parameters<Module["setup"]>[0]) => {
+            module.setup(seam);
+        },
+        start: async (seam: ApplicationPort) => {
+            port = seam;
+            await module.start(seam);
+        },
+        stop: () => module.stop(),
+    }, "@plurnk/plurnk-schedule");
+    await daemon.start();
+    try {
+        const application = port as unknown as ApplicationPort;
+        await application.setWorkspaceProposalPolicy({ workspaceId, policy: "accept" });
+        const watchEvents: Array<{ alias: string; event: string; status: string; streak?: number; actor?: string }> = [];
+        const unsubWatch = application.subscribeToEvents((_ws, method, params) => {
+            if (method === "schedule/changed") {
+                watchEvents.push(params as { alias: string; event: string; status: string; streak?: number; actor?: string });
+            }
+        }, { workspaceId, events: ["schedule/changed"] });
+
+        try {
+            // 1. Bare unnamespaced unknown property is rejected (`400 arguments-invalid` / `definition-invalid`), while RFC 8984 vendor extension `"funishments:points"` succeeds!
+            await assert.rejects(
+                () =>
+                    application.invokeModuleAction(
+                        "workspace.schedule.add",
+                        { alias: "bad-vendor", title: "Bad", points: 15 },
+                        { scope: "workspace", workspaceId },
+                    ),
+                (err: unknown) => {
+                    const p = (err as { result?: { status?: number }; problem?: { status?: number } });
+                    return (p.result?.status ?? p.problem?.status) === 400;
+                },
+            );
+
+            await application.invokeModuleAction(
+                "workspace.schedule.add",
+                {
+                    alias: "math-hw",
+                    rule: "DTSTART;VALUE=DATE:20261221\nRRULE:FREQ=DAILY",
+                    title: "Math Chapter 4",
+                    description: "Complete problems 1-10",
+                    owner: "session://coach",
+                    assignee: "acp://kid1",
+                    sticky: true,
+                    "funishments:points": 15,
+                },
+                { scope: "workspace", workspaceId },
+            );
+
+            const kid1Context = {
+                scope: "workspace" as const,
+                workspaceId,
+                isAdmin: false,
+                actor: { id: "kid1", handle: "kid1", name: "Kid One" },
+            };
+            const otherContext = {
+                scope: "workspace" as const,
+                workspaceId,
+                isAdmin: false,
+                actor: { id: "stranger", handle: "stranger" },
+            };
+
+            // 2. Non-admin visibility scoping via `canViewDefinition`: `kid1` sees `math-hw`; `stranger` sees 0 definitions!
+            const kidList = (await application.invokeModuleAction("workspace.schedule.list", {}, kid1Context)) as {
+                definitions: Array<{ alias: string; definition?: Record<string, unknown>; detail?: Record<string, unknown> }>;
+            };
+            assert.equal(kidList.definitions.length, 1);
+            assert.equal(kidList.definitions[0]?.alias, "math-hw");
+            assert.equal(kidList.definitions[0]?.definition?.["funishments:points"], 15);
+            assert.equal(kidList.definitions[0]?.detail?.occurrence, "2026-12-21");
+
+            const strangerList = (await application.invokeModuleAction("workspace.schedule.list", {}, otherContext)) as {
+                definitions: unknown[];
+            };
+            assert.equal(strangerList.definitions.length, 0);
+
+            // 3. Assignee `kid1` cannot settle `done` (`403 schedule-transition-forbidden`), but transitions `open -> review`, automatically waking `session://coach` who approves `status: "done"` (`streak: 1`)!
+            await assert.rejects(
+                () => application.invokeModuleAction("workspace.schedule.status", { alias: "math-hw", status: "done" }, kid1Context),
+                (err: unknown) => (err as { problem?: { status?: number } })?.problem?.status === 403,
+            );
+
+            const coachTerminated = new Promise<void>((resolveTerminated) => {
+                const unsub = application.subscribeToEvents((_ws, method) => {
+                    if (method === "loop/terminated") {
+                        unsub();
+                        resolveTerminated();
+                    }
+                }, { workspaceId });
+            });
+
+            const submitted = (await application.invokeModuleAction(
+                "workspace.schedule.status",
+                { alias: "math-hw", status: "review" },
+                kid1Context,
+            )) as { status: string; loopId: number | null };
+            assert.equal(submitted.status, "review");
+            assert.equal(typeof submitted.loopId, "number");
+
+            await coachTerminated;
+
+            let approvedStatus: string | undefined;
+            let approvedStreak: number | undefined;
+            const deadline = Date.now() + 10_000;
+            while (Date.now() < deadline) {
+                const listing = (await application.invokeModuleAction(
+                    "workspace.schedule.list",
+                    {},
+                    { scope: "workspace", workspaceId },
+                )) as { definitions: Array<{ alias: string; detail?: { status?: string; streak?: number } }> };
+                const mathEntry = listing.definitions.find((d) => d.alias === "math-hw");
+                approvedStatus = mathEntry?.detail?.status;
+                approvedStreak = mathEntry?.detail?.streak;
+                if (approvedStatus === "done") break;
+                await sleep(25);
+            }
+            assert.equal(approvedStatus, "done", "owning session://coach settled obligation to done");
+            assert.equal(approvedStreak, 1);
+
+            // Editing `title` and `"funishments:points"` preserves `status: "done"` and `streak: 1`!
+            await application.invokeModuleAction(
+                "workspace.schedule.replace",
+                {
+                    alias: "math-hw",
+                    rule: "DTSTART;VALUE=DATE:20261221\nRRULE:FREQ=DAILY",
+                    title: "Math Chapter 4 (Bonus)",
+                    owner: "session://coach",
+                    assignee: "acp://kid1",
+                    sticky: true,
+                    "funishments:points": 20,
+                },
+                { scope: "workspace", workspaceId },
+            );
+            const afterEditList = (await application.invokeModuleAction(
+                "workspace.schedule.list",
+                {},
+                { scope: "workspace", workspaceId },
+            )) as { definitions: Array<{ alias: string; detail?: { status?: string; streak?: number } }> };
+            const editedMath = afterEditList.definitions.find((d) => d.alias === "math-hw");
+            assert.equal(editedMath?.detail?.status, "done");
+            assert.equal(editedMath?.detail?.streak, 1);
+
+            // 4. Durable passive-stream MCP event trigger (`github:///events/push?branch=main`) & `workspace:///` trigger in real Daemon!
+            await application.invokeModuleAction(
+                "workspace.schedule.add",
+                {
+                    alias: "push-watcher",
+                    on: "github:///events/push?branch=main",
+                    target: "session://ci_bot",
+                    prompt: "Handle main push.",
+                },
+                { scope: "workspace", workspaceId },
+            );
+            await application.invokeModuleAction(
+                "workspace.schedule.add",
+                {
+                    alias: "entry-mirror",
+                    on: "workspace:///inbox/**",
+                    run: [
+                        {
+                            server: "plurnk",
+                            tool: "edit",
+                            arguments: { path: "workspace:///mirrored.txt", content: "inbox-triggered" },
+                        },
+                    ],
+                },
+                { scope: "workspace", workspaceId },
+            );
+
+            await application.invokeModuleAction(
+                "workspace.schedule.add",
+                {
+                    alias: "file-mirror",
+                    on: "src/**/*.ts",
+                    run: [
+                        {
+                            server: "plurnk",
+                            tool: "edit",
+                            arguments: { path: "workspace:///file-mirrored.txt", content: "ts-file-triggered" },
+                        },
+                    ],
+                },
+                { scope: "workspace", workspaceId },
+            );
+
+            const pushTerminated = new Promise<void>((resolvePush) => {
+                const unsub = application.subscribeToEvents((_ws, method) => {
+                    if (method === "loop/terminated") {
+                        unsub();
+                        resolvePush();
+                    }
+                }, { workspaceId });
+            });
+
+            await application.appendPassiveStream!({
+                workspaceId,
+                target: "github:///events/push",
+                content: `${JSON.stringify({ branch: "dev", sha: "skip" })}\n`,
+                mimetype: "application/x-ndjson",
+            });
+            await sleep(50);
+            assert.equal(provider.received.length, 2, "non-matching branch did not wake ci_bot");
+
+            await application.appendPassiveStream!({
+                workspaceId,
+                target: "github:///events/push",
+                content: `${JSON.stringify({ branch: "main", sha: "abc999" })}\n`,
+                mimetype: "application/x-ndjson",
+            });
+            await pushTerminated;
+            assert.equal(provider.received.length, 3, "matching passive stream NDJSON event woke ci_bot");
+
+            application.emitNotification!(workspaceId, "workspace/entry-changed", {
+                workspaceId,
+                target: "workspace:///inbox/drop.txt",
+                source: "client",
+                event: "create",
+                revision: "rev-1",
+            });
+            await application.writeWorkspaceFile!({
+                workspaceId,
+                path: "src/feature.ts",
+                content: "export const ready = true;\n",
+            });
+
+            const runtimeId = await application.ensureRuntimeSession(workspaceId);
+            let mirroredContent: string | undefined;
+            let fileMirroredContent: string | undefined;
+            const mirrorDeadline = Date.now() + 10_000;
+            while (Date.now() < mirrorDeadline) {
+                const readMirrored = await application.readEntry({
+                    workspaceId,
+                    sessionId: runtimeId,
+                    target: "workspace:///mirrored.txt",
+                });
+                const readFileMirrored = await application.readEntry({
+                    workspaceId,
+                    sessionId: runtimeId,
+                    target: "workspace:///file-mirrored.txt",
+                });
+                if (readMirrored.status === 200 && readMirrored.entry !== null) {
+                    mirroredContent = readMirrored.entry.channels.body?.content;
+                }
+                if (readFileMirrored.status === 200 && readFileMirrored.entry !== null) {
+                    fileMirroredContent = readFileMirrored.entry.channels.body?.content;
+                }
+                if (mirroredContent === "inbox-triggered" && fileMirroredContent === "ts-file-triggered") break;
+                await sleep(25);
+            }
+            assert.equal(mirroredContent, "inbox-triggered");
+            assert.equal(fileMirroredContent, "ts-file-triggered");
+
+            assert.ok(watchEvents.some((e) => e.alias === "math-hw" && e.event === "created"));
+            assert.ok(watchEvents.some((e) => e.alias === "math-hw" && e.event === "status" && e.status === "review" && e.actor === "kid1"));
+            assert.ok(watchEvents.some((e) => e.alias === "math-hw" && e.event === "status" && e.status === "done" && e.streak === 1));
+            assert.ok(watchEvents.some((e) => e.alias === "math-hw" && e.event === "updated"));
+            assert.ok(watchEvents.some((e) => e.alias === "push-watcher" && e.event === "triggered"));
+        } finally {
+            unsubWatch();
+        }
+    } finally {
+        await daemon.stop();
+        await db.close();
+        await rm(root, { recursive: true, force: true });
+    }
+});

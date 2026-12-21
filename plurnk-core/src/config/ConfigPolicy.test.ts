@@ -379,4 +379,16 @@ test("{§operator-config-workspace-settings} composeCeiling strictly narrows cei
     assert.equal(ConfigPolicy.composeCeiling("PLURNK_MODEL", "openai/gpt-4o", "anthropic/claude"), "anthropic/claude");
     assert.equal(ConfigPolicy.composeCeiling("PLURNK_SERVICE_FILES_ITEMS", "0", "25"), "25");
     assert.equal(ConfigPolicy.composeCeiling("PLURNK_SERVICE_PROPOSALS", "review", "accept"), "accept");
+    assert.equal(ConfigPolicy.composeCeiling("PLURNK_SESSION_VISIBILITY", "workspace", "actor"), "actor");
+
+    const envWithVis: NodeJS.ProcessEnv = { PLURNK_SERVICE_CLIENT_CONFIG: "PLURNK_SESSION_VISIBILITY" };
+    for (const scope of ["service", "workspace", "session"] as const) {
+        assert.equal(ConfigPolicy.checkEditable("PLURNK_SESSION_VISIBILITY", scope, envWithVis).ok, true, scope);
+    }
+    assert.equal(ConfigPolicy.validateValue("PLURNK_SESSION_VISIBILITY", "workspace"), "workspace");
+    assert.equal(ConfigPolicy.validateValue("PLURNK_SESSION_VISIBILITY", "actor"), "actor");
+    assert.throws(
+        () => ConfigPolicy.validateValue("PLURNK_SESSION_VISIBILITY", "private"),
+        (err: unknown) => err instanceof OperationFailureError && err.result.status === 400,
+    );
 });

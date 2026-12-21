@@ -11,6 +11,7 @@ import type {
     ApplicationWorkspaceArchiving,
     ApplicationWorkspaceDeletion,
     ClientEnvelope,
+    ClientEntryDeleteResult,
     ClientEntryFindItem,
     ClientEntryFindResult,
     ClientEntryWriteResult,
@@ -43,6 +44,7 @@ import type {
     ScheduleRunResult,
     ScheduleStatus,
     ScheduledToolCall,
+    ScimUser,
     ServiceQuiescence,
     ServiceStorageReclaimResult,
     ServiceStorageStatus,
@@ -56,10 +58,18 @@ import type {
 } from "@plurnk/plurnk-contracts";
 
 export type {
+    ClientEntryDeleteResult,
     ClientEntryFindItem,
     ClientEntryFindResult,
     ClientEntryWriteResult,
 };
+
+export interface AcpAttachmentMetadata {
+    readonly uri: string;
+    readonly url: string;
+    readonly name?: string;
+    readonly mimeType?: string;
+}
 
 export interface AcpInitializeMetadata {
     readonly policy?: ApplicationDaemonPolicy;
@@ -108,6 +118,7 @@ export interface AcpOperationMetadata {
     readonly receipt?: Readonly<Record<string, unknown>>;
     readonly reasoning?: { readonly url: string; readonly mimeType: string };
     readonly body?: { readonly url: string; readonly mimeType?: string };
+    readonly attachments?: readonly AcpAttachmentMetadata[];
 }
 
 export interface AcpOverviewReply extends ApplicationSessionReply {
@@ -258,22 +269,54 @@ export interface AcpSessionLoopItem {
     readonly terminatedAt: string | null;
 }
 
-export type ScheduleActionInput =
+export type ScheduleHookActionInput =
     | {
-          readonly alias: string;
-          readonly rule?: string;
           readonly target: string;
           readonly prompt: string;
           readonly persona?: string;
-          readonly catchup?: boolean;
       }
     | {
-          readonly alias: string;
-          readonly rule?: string;
+          readonly run: readonly ScheduledToolCall[];
+      };
+
+export type ScheduleTriggerInput =
+    | string
+    | readonly string[]
+    | {
+          readonly events?: string | readonly string[];
+          readonly review?: ScheduleHookActionInput;
+          readonly done?: ScheduleHookActionInput;
+          readonly fail?: ScheduleHookActionInput;
+          readonly due?: ScheduleHookActionInput;
+      };
+
+export interface ScheduleTaskCommonInput {
+    readonly alias: string;
+    readonly rule?: string;
+    readonly title?: string;
+    readonly description?: string;
+    readonly owner?: string;
+    readonly assignee?: string;
+    readonly sticky?: boolean;
+    readonly on?: ScheduleTriggerInput;
+    readonly catchup?: boolean;
+    readonly [extension: `${string}:${string}`]: unknown;
+}
+
+export type ScheduleActionInput =
+    | (ScheduleTaskCommonInput & {
+          readonly target: string;
+          readonly prompt: string;
+          readonly persona?: string;
+          readonly outputSchema?: Readonly<Record<string, unknown>>;
+      })
+    | (ScheduleTaskCommonInput & {
           readonly run: readonly ScheduledToolCall[];
           readonly target?: string;
-          readonly catchup?: boolean;
-      };
+      })
+    | (ScheduleTaskCommonInput & {
+          readonly persona?: string;
+      });
 
 export type McpServerActionInput =
     | {
@@ -283,6 +326,7 @@ export type McpServerActionInput =
           readonly headers?: Readonly<Record<string, string>>;
           readonly authorization?: Readonly<Record<string, unknown>>;
           readonly secrets?: Readonly<Record<string, string>>;
+          readonly skills?: Readonly<Record<string, { readonly source: string; readonly sha256?: string }>>;
       }
     | {
           readonly alias: string;
@@ -292,6 +336,7 @@ export type McpServerActionInput =
           readonly cwd?: string;
           readonly env?: Readonly<Record<string, string>>;
           readonly secrets?: Readonly<Record<string, string>>;
+          readonly skills?: Readonly<Record<string, { readonly source: string; readonly sha256?: string }>>;
       };
 
 export interface PersonaActionInput {
@@ -301,6 +346,8 @@ export interface PersonaActionInput {
     readonly body?: string;
     readonly model?: string;
     readonly effort?: Effort;
+    readonly capabilityScope?: readonly string[];
+    readonly visibility?: "workspace" | "private";
 }
 
 export interface SkillActionInput {
@@ -471,6 +518,37 @@ export interface PlurnkActionMap {
         };
         readonly result: { readonly prompts: readonly string[] };
     };
+    readonly "workspace.actors.list": {
+        readonly params: AcpActionTargetParams & {
+            readonly includeInactive?: boolean;
+        };
+        readonly result: {
+            readonly policy: "open" | "closed";
+            readonly actors: readonly ScimUser[];
+        };
+    };
+    readonly "workspace.actors.set": {
+        readonly params: AcpActionTargetParams & {
+            readonly actor: Readonly<Record<string, unknown>>;
+        };
+        readonly result: { readonly actor: ScimUser };
+    };
+    readonly "workspace.actors.remove": {
+        readonly params: AcpActionTargetParams & {
+            readonly id: string;
+        };
+        readonly result: { readonly id: string; readonly removed: boolean };
+    };
+    readonly "session.capability.attenuate": {
+        readonly params: AcpActionTargetParams & {
+            readonly scopes: readonly string[];
+        };
+        readonly result: {
+            readonly workspaceId: number;
+            readonly sessionId: number;
+            readonly capabilityScope: readonly string[] | null;
+        };
+    };
     readonly "session.loops": {
         readonly params: AcpActionTargetParams & {
             readonly loopSeq?: number;
@@ -496,9 +574,21 @@ export interface PlurnkActionMap {
         readonly params: AcpActionTargetParams & {
             readonly target: string;
             readonly content: string;
+            readonly mimetype?: string;
+            readonly encoding?: "utf8" | "base64";
             readonly mode?: "replace" | "append";
+            readonly expectedRevision?: string | null;
+            readonly createOnly?: boolean;
         };
         readonly result: ClientEntryWriteResult;
+    };
+    readonly "entry.delete": {
+        readonly params: AcpActionTargetParams & {
+            readonly target: string;
+            readonly channel?: string;
+            readonly expectedRevision?: string | null;
+        };
+        readonly result: ClientEntryDeleteResult;
     };
     readonly "entry.find": {
         readonly params: AcpActionTargetParams & {
@@ -589,6 +679,35 @@ export interface PlurnkActionMap {
     readonly "workspace.mcp.remove": { readonly params: AcpActionTargetParams & { readonly alias: string }; readonly result: Readonly<Record<string, unknown>> };
     readonly "workspace.mcp.complete": { readonly params: AcpActionTargetParams & Readonly<Record<string, unknown>>; readonly result: Readonly<Record<string, unknown>> };
     readonly "workspace.mcp.skills": { readonly params: AcpActionTargetParams & Readonly<Record<string, unknown>>; readonly result: Readonly<Record<string, unknown>> };
+    readonly "workspace.mcp.declaredSkills": {
+        readonly params: AcpActionTargetParams;
+        readonly result: {
+            readonly skills: ReadonlyArray<{
+                readonly alias: string;
+                readonly server: string;
+                readonly source: string;
+                readonly sha256?: string;
+                readonly origin: "host" | "service" | "workspace" | "session";
+                readonly provenance: {
+                    readonly kind: string;
+                    readonly source: string;
+                    readonly reference?: string;
+                };
+            }>;
+        };
+    };
+    readonly "workspace.mcp.events.watch": {
+        readonly params: AcpActionTargetParams & {
+            readonly server: string;
+            readonly event: string;
+            readonly query?: Readonly<Record<string, unknown>>;
+            readonly unwatch?: boolean;
+        };
+        readonly result: {
+            readonly watching: boolean;
+            readonly target: string;
+        };
+    };
     readonly "workspace.mcp.oauth.begin": { readonly params: AcpActionTargetParams & { readonly alias: string; readonly redirectUrl?: string }; readonly result: McpOAuthBeginResult };
     readonly "workspace.mcp.oauth.complete": { readonly params: AcpActionTargetParams & { readonly alias: string; readonly callbackUrl: string }; readonly result: McpOAuthCompletionResult };
     readonly "workspace.mcp.secrets.list": {
@@ -703,13 +822,39 @@ export {
 } from "./client-gates.ts";
 export {
     PlurnkAcpClient,
+    PlurnkClientHttpError,
     classifyPreFlightDisconnect,
     normalizeAcpUrl,
     toAcpWebSocketUrl,
     type AcpClientStream,
     type AcpTransportPreference,
+    type DeleteEntryOptions,
     type EnsureSessionOptions,
     type EnsureSessionResponse,
+    type EntryUrlOptions,
     type PlurnkAcpClientOptions,
+    type PlurnkActorsClient,
+    type PlurnkScheduleClient,
+    type ReadEntryOptions,
+    type ReadEntryResponse,
+    type ReadMessagesOptions,
+    type ReadMessagesResult,
     type ReconnectReplayMode,
+    type WriteEntryOptions,
 } from "./PlurnkAcpClient.ts";
+export {
+    PlurnkActorSession,
+    createActorSession,
+    reduceActorThreadMessages,
+    type ActorHistoryPage,
+    type ActorHistoryPageOptions,
+    type ActorLifecycleState,
+    type ActorMessageAttachment,
+    type ActorSendOptions,
+    type ActorSendResult,
+    type ActorStopReason,
+    type ActorSubscriptionHandlers,
+    type ActorThreadMessage,
+    type ActorThreadState,
+    type PlurnkActorSessionOptions,
+} from "./PlurnkActorSession.ts";

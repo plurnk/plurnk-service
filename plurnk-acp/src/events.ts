@@ -3,6 +3,7 @@
 
 import type { SessionConfigOption, SessionUpdate } from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import {
+    evaluatePrincipalCapabilities,
     isRecord,
     isSafeInteger,
     type ApplicationLoopPacket,
@@ -33,10 +34,13 @@ import { buildConfigOptions, type SessionPolicyHint } from "./session-options.ts
 import {
     buildBackgroundWork,
     buildSessionDescendants,
+    computeIsolatedActorId,
     formatSessionId,
     isDescendantSession,
+    resolveCallerIdentity,
     selectBoundSessionForTarget,
     tryListProviders,
+    workspaceScopeTarget,
     type AcpPeer,
     type BoundSession,
 } from "./sessions.ts";
@@ -64,7 +68,7 @@ const isFunctionalityChanged = (v: unknown): v is FunctionalityChangedNotificati
 const isSessionPolicy = (v: unknown): v is SessionPolicyNotification =>
     isRecord(v) &&
     typeof v.sessionId === "number" &&
-    ("model" in v || "childModel" in v || "persona" in v);
+    ("model" in v || "childModel" in v || "persona" in v || "visibility" in v || "capabilityScope" in v);
 const isLoopGateSettled = (v: unknown): v is LoopGateSettledNotification => {
     if (!isRecord(v) || typeof v.sessionId !== "number") return false;
     if (v.kind === "proposal") {
@@ -448,6 +452,10 @@ const syncSessionBackground = async (
     const nextJson = JSON.stringify(nextBackground);
     for (const { peer, session } of boundTargets) {
         if (!peers.has(peer)) continue;
+        if (session.isolatedActorId !== undefined) {
+            session.background = [];
+            continue;
+        }
         const prevJson = JSON.stringify(session.background);
         if (prevJson === nextJson) continue;
         const prevSubagents = new Set<string>();
@@ -790,15 +798,19 @@ export const dispatchDaemonEvent = (
             const proposal = params;
             if (proposal.disposition.decision !== "review") break;
             const gate = gates.openOrGet(workspaceId, proposal.sessionId, "proposal", proposal);
-            broadcastSessionUpdate(workspaceId, proposal.sessionId, (s) => [
-                {
-                    sessionId: s.acpSessionId,
-                    update: {
-                        sessionUpdate: "state_update",
-                        state: "requires_action",
-                    },
-                },
-            ]);
+            broadcastSessionUpdate(workspaceId, proposal.sessionId, (s) =>
+                s.isolatedActorId !== undefined
+                    ? []
+                    : [
+                          {
+                              sessionId: s.acpSessionId,
+                              update: {
+                                  sessionUpdate: "state_update",
+                                  state: "requires_action",
+                              },
+                          },
+                      ],
+            );
             const remainingPeers: AcpPeer[] = [];
             for (const peer of peers) {
                 const directSession = selectBoundSessionForTarget(peer, workspaceId, proposal.sessionId);
@@ -854,15 +866,19 @@ export const dispatchDaemonEvent = (
             if (!isClientInteractionProjection(params)) break;
             const interaction = params;
             const gate = gates.openOrGet(workspaceId, interaction.sessionId, "interaction", undefined, interaction);
-            broadcastSessionUpdate(workspaceId, interaction.sessionId, (s) => [
-                {
-                    sessionId: s.acpSessionId,
-                    update: {
-                        sessionUpdate: "state_update",
-                        state: "requires_action",
-                    },
-                },
-            ]);
+            broadcastSessionUpdate(workspaceId, interaction.sessionId, (s) =>
+                s.isolatedActorId !== undefined && s.isolatedActorId !== interaction.targetActor?.id
+                    ? []
+                    : [
+                          {
+                              sessionId: s.acpSessionId,
+                              update: {
+                                  sessionUpdate: "state_update",
+                                  state: "requires_action",
+                              },
+                          },
+                      ],
+            );
             const remainingPeers: AcpPeer[] = [];
             for (const peer of peers) {
                 const directSession = selectBoundSessionForTarget(peer, workspaceId, interaction.sessionId);
@@ -960,6 +976,41 @@ export const dispatchDaemonEvent = (
         }
         case "session/policy": {
             if (!isSessionPolicy(params)) break;
+            for (const peer of peers) {
+                const visited = new Set<BoundSession>();
+                for (const session of peer.sessions.values()) {
+                    if (visited.has(session)) continue;
+                    visited.add(session);
+                    if (session.workspaceId !== workspaceId || session.sessionId !== params.sessionId) continue;
+                    if (params.capabilityScope !== undefined) {
+                        session.capabilityScope =
+                            params.capabilityScope === null ? null : [...params.capabilityScope];
+                    }
+                    if (params.visibility === "workspace" || params.visibility === "actor") {
+                        session.visibility = params.visibility;
+                        const peerEval = evaluatePrincipalCapabilities(peer.scopes, {
+                            scopesSupported: seam.credentials.face()?.scopesSupported,
+                        });
+                        if (peerEval.ok) {
+                            try {
+                                const caller = resolveCallerIdentity(seam, peer);
+                                const nextIsolated = computeIsolatedActorId(
+                                    peerEval.capabilities,
+                                    workspaceScopeTarget(session.workspaceId, session.workspaceName),
+                                    session.visibility,
+                                    caller.principalId,
+                                );
+                                session.isolatedActorId = nextIsolated;
+                                if (nextIsolated !== undefined) {
+                                    session.background = [];
+                                }
+                            } catch {
+                                // Keep existing isolation if peer identity cannot satisfy newly tightened visibility.
+                            }
+                        }
+                    }
+                }
+            }
             const policyHint: SessionPolicyHint = {
                 model: params.model,
                 childModel: params.childModel,

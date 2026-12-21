@@ -1,11 +1,15 @@
-// {§mcp-module} {§mcp-configuration} {§mcp-skills} {§client-collection-browsing}
+// {§mcp-module} {§mcp-configuration} {§mcp-skills} {§mcp-declarative-skills} {§client-collection-browsing}
 // Registry candidate discovery, workspace definition confinement policy, resident startup, and SEP-2640 skills.
-import type {
-    FunctionalityCandidate,
-    FunctionalityDiscoverPage,
-    FunctionalityDiscoverQuery,
-    McpServerDefinition,
-    WorkloadIdentityFace,
+import {
+    isRecord,
+    parseFunctionalityProvenance,
+    type FunctionalityCandidate,
+    type FunctionalityDiscoverPage,
+    type FunctionalityDiscoverQuery,
+    type FunctionalityOrigin,
+    type FunctionalityProvenance,
+    type McpServerDefinition,
+    type WorkloadIdentityFace,
 } from "@plurnk/plurnk-contracts";
 import type { ModuleSetupSeam } from "@plurnk/plurnk-modules";
 import { ConfigurationError, isPublicUrl, matchesHostPatterns } from "@plurnk/plurnk-meta";
@@ -19,12 +23,15 @@ import {
     maxResponseBytes,
     mcpHosts,
     mcpPolicy,
+    resolveDeclaredMcpSkills,
+    serverSettings,
     serviceDefinitions,
     workspaceTransports,
     type RegistryAuthorization,
 } from "./config.ts";
 import { readDefinition } from "./definition.ts";
 import {
+    matchesWorkspaceBinding,
     rawSessionBinding,
     rawWorkspaceBinding,
     type OpenWorkCoordinator,
@@ -37,7 +44,7 @@ import {
     type RegistryAuthContext,
     type RegistrySearchPage,
 } from "./registry.ts";
-import { actionError, isDeterministicMcpFailure, requiredString } from "./attachment.ts";
+import { actionError, assertActionKeys, isDeterministicMcpFailure, requiredString } from "./attachment.ts";
 import type { WagAuthProvider } from "./wag.ts";
 
 export interface Registry {
@@ -420,4 +427,93 @@ export const executeSkillsAction = async ({
             throw cause;
         }
     });
+};
+
+export interface DeclaredMcpSkillProjection {
+    readonly alias: string;
+    readonly server: string;
+    readonly source: string;
+    readonly sha256?: string;
+    readonly origin: FunctionalityOrigin;
+    readonly provenance: FunctionalityProvenance;
+}
+
+// {§mcp-event-watch} Canonical JSON serialization with recursively sorted object keys, free of SDK imports.
+export const canonicalQueryJson = (value: unknown): string => {
+    if (value === null || typeof value !== "object") {
+        return JSON.stringify(value);
+    }
+    if (Array.isArray(value)) {
+        return `[${value.map((item) => canonicalQueryJson(item)).join(",")}]`;
+    }
+    if (!isRecord(value)) {
+        return JSON.stringify(value);
+    }
+    const entries = Object.entries(value)
+        .filter(([, v]) => v !== undefined)
+        .toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalQueryJson(v)}`).join(",")}}`;
+};
+
+// {§mcp-declarative-skills} Resolve configured/persisted workspace MCP skill declarations without network connections.
+export const executeDeclaredSkillsAction = async ({
+    workspaceId,
+    params,
+    env,
+    workspacePaths,
+    invokeList,
+}: {
+    readonly workspaceId: number;
+    readonly params: Readonly<Record<string, unknown>>;
+    readonly env: NodeJS.ProcessEnv;
+    readonly workspacePaths: ModuleSetupSeam["workspacePaths"];
+    readonly invokeList: (identity: { readonly workspaceId: number }) => Promise<{ readonly status: number; readonly body: unknown }>;
+}): Promise<{ readonly skills: readonly DeclaredMcpSkillProjection[] }> => {
+    assertActionKeys(params, []);
+    const [{ workspaceName }, listing] = await Promise.all([
+        workspacePaths(workspaceId),
+        invokeList({ workspaceId }),
+    ]);
+    const rawItems = isRecord(listing.body) && Array.isArray(listing.body.definitions)
+        ? listing.body.definitions
+        : [];
+    const enabledItems = rawItems
+        .filter((item): item is Record<string, unknown> & { readonly alias: string } =>
+            isRecord(item) && typeof item.alias === "string" && item.alias.length > 0 && item.state !== "disabled",
+        )
+        .toSorted((left, right) => left.alias.localeCompare(right.alias));
+    const skills: DeclaredMcpSkillProjection[] = [];
+    for (const item of enabledItems) {
+        const serverAlias = item.alias;
+        let definition: McpServerDefinition;
+        try {
+            definition = readDefinition(item.definition, serverAlias);
+        } catch {
+            continue;
+        }
+        if (!matchesWorkspaceBinding(serverAlias, definition, env, workspaceName)) {
+            continue;
+        }
+        const settings = serverSettings(serverAlias, env);
+        const declared = resolveDeclaredMcpSkills(serverAlias, definition, env);
+        const itemOrigin: FunctionalityOrigin =
+            settings.skills !== undefined
+                ? "host"
+                : item.origin === "host" || item.origin === "service" || item.origin === "workspace" || item.origin === "session"
+                    ? item.origin
+                    : "workspace";
+        const itemProvenance = parseFunctionalityProvenance(item.provenance);
+        for (const [skillName, pin] of Object.entries(declared).toSorted(([a], [b]) => a.localeCompare(b))) {
+            const source = `${serverAlias}:///skills/${skillName}`;
+            skills.push({
+                alias: skillName,
+                server: serverAlias,
+                source,
+                ...(pin.sha256 !== undefined ? { sha256: pin.sha256 } : {}),
+                origin: itemOrigin,
+                provenance: itemProvenance ?? { kind: "source", source },
+            });
+        }
+    }
+    return { skills };
 };

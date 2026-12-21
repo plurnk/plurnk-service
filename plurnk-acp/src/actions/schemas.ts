@@ -430,6 +430,95 @@ export const BUILTIN_ACTIONS: Readonly<
             },
         },
     },
+    "workspace.actors.list": {
+        scope: "workspace",
+        inputSchema: {
+            type: "object",
+            additionalProperties: false,
+            properties: {
+                ...TARGET_PROPS,
+                includeInactive: { type: "boolean" },
+            },
+        },
+        outputSchema: {
+            type: "object",
+            required: ["policy", "actors"],
+            additionalProperties: false,
+            properties: {
+                policy: { enum: ["open", "closed"] },
+                actors: { type: "array", items: { type: "object" } },
+            },
+        },
+    },
+    "workspace.actors.set": {
+        scope: "workspace",
+        inputSchema: {
+            type: "object",
+            required: ["actor"],
+            additionalProperties: false,
+            properties: {
+                ...TARGET_PROPS,
+                actor: { type: "object" },
+            },
+        },
+        outputSchema: {
+            type: "object",
+            required: ["actor"],
+            additionalProperties: false,
+            properties: {
+                actor: { type: "object" },
+            },
+        },
+    },
+    "workspace.actors.remove": {
+        scope: "workspace",
+        inputSchema: {
+            type: "object",
+            required: ["id"],
+            additionalProperties: false,
+            properties: {
+                ...TARGET_PROPS,
+                id: { type: "string", minLength: 1 },
+            },
+        },
+        outputSchema: {
+            type: "object",
+            required: ["id", "removed"],
+            additionalProperties: false,
+            properties: {
+                id: { type: "string", minLength: 1 },
+                removed: { type: "boolean" },
+            },
+        },
+    },
+    "session.capability.attenuate": {
+        scope: "session",
+        inputSchema: {
+            type: "object",
+            required: ["scopes"],
+            additionalProperties: false,
+            properties: {
+                ...TARGET_PROPS,
+                scopes: {
+                    type: "array",
+                    items: { type: "string" },
+                },
+            },
+        },
+        outputSchema: {
+            type: "object",
+            required: ["workspaceId", "sessionId", "capabilityScope"],
+            additionalProperties: false,
+            properties: {
+                workspaceId: { type: "integer", minimum: 1 },
+                sessionId: { type: "integer", minimum: 1 },
+                capabilityScope: {
+                    type: ["array", "null"],
+                    items: { type: "string" },
+                },
+            },
+        },
+    },
     "session.loops": {
         scope: "workspace",
         inputSchema: {
@@ -512,22 +601,32 @@ export const BUILTIN_ACTIONS: Readonly<
                 ...TARGET_PROPS,
                 target: { type: "string", minLength: 1 },
                 content: { type: "string" },
+                mimetype: { type: "string", minLength: 1 },
+                encoding: { type: "string", enum: ["utf8", "base64"] },
                 mode: { type: "string", enum: ["replace", "append"] },
+                expectedRevision: { type: ["string", "null"], minLength: 1 },
+                createOnly: { type: "boolean" },
             },
         },
         outputSchema: {
+            $ref: "https://schemas.plurnk.xyz/v0/ClientEntryWriteResult.json",
+        },
+    },
+    "entry.delete": {
+        scope: "workspace",
+        inputSchema: {
             type: "object",
-            required: ["entryId", "target", "channel", "mimetype", "created", "changed", "bytes"],
+            required: ["target"],
             additionalProperties: false,
             properties: {
-                entryId: { type: ["integer", "null"], minimum: 1 },
+                ...TARGET_PROPS,
                 target: { type: "string", minLength: 1 },
                 channel: { type: "string", minLength: 1 },
-                mimetype: { type: "string", minLength: 1 },
-                created: { type: "boolean" },
-                changed: { type: "boolean" },
-                bytes: { type: "integer", minimum: 0 },
+                expectedRevision: { type: ["string", "null"], minLength: 1 },
             },
+        },
+        outputSchema: {
+            $ref: "https://schemas.plurnk.xyz/v0/ClientEntryDeleteResult.json",
         },
     },
     "entry.find": {

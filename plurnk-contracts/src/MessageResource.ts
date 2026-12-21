@@ -89,3 +89,23 @@ export const extractMessageId = (source: string | null | undefined, sessionId?: 
         return null;
     }
 };
+
+/**
+ * {§message-source-scheme} Construct the canonical `plurnk:///messages/<session>/<loopId>/<replyId>/<index>/<name>`
+ * attachment URI for an outbound reply attachment.
+ */
+export const buildMessageAttachmentResourceUri = (
+    sessionName: string,
+    loopId: number,
+    replyId: number,
+    index: number,
+    name: string,
+): string => {
+    const cleanName = name.trim().length > 0 ? name.trim() : `attachment-${index}`;
+    const encodedName = cleanName
+        .split("/")
+        .filter((part) => part.length > 0 && part !== "." && part !== "..")
+        .map((part) => encodeURIComponent(part))
+        .join("/");
+    return `plurnk:///messages/${encodeURIComponent(sessionName)}/${loopId}/${replyId}/${index}/${encodedName || `attachment-${index}`}`;
+};

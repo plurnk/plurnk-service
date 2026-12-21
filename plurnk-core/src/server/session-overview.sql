@@ -8,7 +8,7 @@
 -- computes `omitted` across the full in-scope set.
 SELECT w.id, w.workspace_id AS workspaceId, w.name, w.parent_session_id AS parentSessionId,
        parent.name AS parentName, parent.origin AS parentOrigin,
-       w.title, w.persona,
+       w.title, w.persona, w.visibility,
        CASE WHEN w.fork_event_boundary IS NOT NULL THEN 'fork'
             WHEN w.parent_session_id IS NOT NULL THEN 'work'
             ELSE 'root' END AS kind,
@@ -48,10 +48,10 @@ LEFT JOIN log_entries reply ON reply.id = (
           OR EXISTS (
               SELECT 1
               FROM json_each(le.rx, '$.repliedTo') addr
-              JOIN message_sources m ON m.workspace_id = w.workspace_id AND m.key_path = addr.value
-              WHERE m.source IS NULL
-                 OR m.source NOT LIKE 'session://%'
-                 OR (parent.name IS NOT NULL AND m.source = 'session://' || parent.name)
+              LEFT JOIN message_sources m ON m.workspace_id = w.workspace_id AND m.key_path = addr.value
+              WHERE COALESCE(m.source, CASE WHEN typeof(addr.value) = 'text' THEN addr.value END) IS NULL
+                 OR COALESCE(m.source, CASE WHEN typeof(addr.value) = 'text' THEN addr.value END) NOT LIKE 'session://%'
+                 OR (parent.name IS NOT NULL AND COALESCE(m.source, CASE WHEN typeof(addr.value) = 'text' THEN addr.value END) = 'session://' || parent.name)
           )
       )
     ORDER BY le.id DESC
@@ -122,9 +122,9 @@ WHERE le.id = $entry_id
       OR EXISTS (
           SELECT 1
           FROM json_each(le.rx, '$.repliedTo') addr
-          JOIN message_sources m ON m.workspace_id = s.workspace_id AND m.key_path = addr.value
-          WHERE m.source IS NULL
-             OR m.source NOT LIKE 'session://%'
-             OR (parent.name IS NOT NULL AND m.source = 'session://' || parent.name)
+          LEFT JOIN message_sources m ON m.workspace_id = s.workspace_id AND m.key_path = addr.value
+          WHERE COALESCE(m.source, CASE WHEN typeof(addr.value) = 'text' THEN addr.value END) IS NULL
+             OR COALESCE(m.source, CASE WHEN typeof(addr.value) = 'text' THEN addr.value END) NOT LIKE 'session://%'
+             OR (parent.name IS NOT NULL AND COALESCE(m.source, CASE WHEN typeof(addr.value) = 'text' THEN addr.value END) = 'session://' || parent.name)
       )
   );

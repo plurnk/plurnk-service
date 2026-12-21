@@ -572,7 +572,7 @@ test("{§db-migrations}: opening a database newer than the build names both vers
         new SqlRiteSync({ path: dbPath, dir: newer }).close();
     });
     assert.equal(result.code, 1, `the launcher fails closed (stderr: ${result.stderr})`);
-    assert.match(result.stderr, /database schema \(version 99\) is newer than this build \(schema version 41\)/, "both schema versions read are named");
+    assert.match(result.stderr, /database schema \(version 99\) is newer than this build \(schema version 42\)/, "both schema versions read are named");
 });
 
 test("{§db-migrations}: opening a pre-floor database names both versions read and non-destructive remediation", async () => {
@@ -710,8 +710,8 @@ const baselineTriggers = async (): Promise<Array<{ name: string; when: string; w
     const chapters = (await readdir(dir)).filter((name) => name.endsWith(".sql")).toSorted();
     assert.deepEqual(
         chapters,
-        ["041_baseline.sql"],
-        "the 13.0.0 baseline is one squashed chapter",
+        ["041_baseline.sql", "042_aoe_tenancy_and_module_entries.sql"],
+        "migrations start at the 13.0.0 baseline (041) followed by consecutive chapters",
     );
     // {§db-migrations}: a chapter that rebuilds a table redeclares that table's guards, so the
     // latest chapter naming a trigger is its current declaration, and one it drops without

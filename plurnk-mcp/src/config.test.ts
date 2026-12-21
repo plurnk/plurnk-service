@@ -14,6 +14,7 @@ import {
     connectTimeoutMs,
     requestTimeoutMs,
     registrySettings,
+    resolveDeclaredMcpSkills,
     retryDelayMs,
     retryPacing,
     serverSettings,
@@ -468,6 +469,141 @@ test("{§mcp-configuration} {§mcp-module} PLURNK_MCP_REGISTRY_AUTH parses wag a
             () => registrySettings({ ...base, PLURNK_MCP_REGISTRY_AUTH: invalid }),
             ConfigurationError,
             `expected ConfigurationError for PLURNK_MCP_REGISTRY_AUTH=${invalid}`,
+        );
+    }
+});
+
+test("{§mcp-configuration} {§mcp-declarative-skills} {§mcp-server-definition} PLURNK_MCP_<alias>_SKILLS and plurnkSkills parse arrays and sha256 pin maps, reject '*', and layer env overrides including empty '[]'", () => {
+    const hashA = "a".repeat(64);
+    const hashB = "0123456789abcdef".repeat(4);
+    const defWithSkills = readDefinition(
+        {
+            type: "stdio",
+            command: "node",
+            plurnkSkills: ["sql-helper", "triage"],
+        },
+        "docs",
+    );
+    assert.deepEqual(defWithSkills.plurnkSkills, ["sql-helper", "triage"]);
+
+    const defWithPinnedMap = readDefinition(
+        {
+            type: "streamable-http",
+            url: "https://example.com/mcp",
+            plurnkSkills: {
+                "sql-helper": { sha256: hashA },
+                triage: {},
+            },
+        },
+        "docs",
+    );
+    assert.deepEqual(defWithPinnedMap.plurnkSkills, {
+        "sql-helper": { sha256: hashA },
+        triage: {},
+    });
+
+    // readDefinition rejects duplicate array items and wildcard '*'
+    assert.throws(
+        () => readDefinition({ type: "stdio", command: "node", plurnkSkills: ["triage", "triage"] }, "docs"),
+        (err: unknown) => err instanceof TypeError && /duplicate skill 'triage'/u.test(err.message),
+    );
+    assert.throws(
+        () => readDefinition({ type: "stdio", command: "node", plurnkSkills: ["*"] }, "docs"),
+        TypeError,
+    );
+    assert.throws(
+        () => readDefinition({ type: "stdio", command: "node", plurnkSkills: { "*": {} } }, "docs"),
+        TypeError,
+    );
+
+    // Unset and empty string "" defer to definition.plurnkSkills
+    assert.deepEqual(serverSettings("docs", floor), { tools: null });
+    assert.deepEqual(serverSettings("docs", { ...floor, PLURNK_MCP_docs_SKILLS: "" }), { tools: null });
+    assert.deepEqual(resolveDeclaredMcpSkills("docs", defWithSkills, floor), {
+        "sql-helper": {},
+        triage: {},
+    });
+    assert.deepEqual(
+        resolveDeclaredMcpSkills("docs", defWithPinnedMap, { ...floor, PLURNK_MCP_docs_SKILLS: "" }),
+        {
+            "sql-helper": { sha256: hashA },
+            triage: {},
+        },
+    );
+
+    // Non-empty array and { sha256 } object override definition.plurnkSkills
+    const arrayOverrideEnv = { ...floor, PLURNK_MCP_docs_SKILLS: JSON.stringify(["custom-skill"]) };
+    assert.deepEqual(serverSettings("docs", arrayOverrideEnv), {
+        tools: null,
+        skills: { "custom-skill": {} },
+    });
+    assert.deepEqual(resolveDeclaredMcpSkills("docs", defWithPinnedMap, arrayOverrideEnv), {
+        "custom-skill": {},
+    });
+
+    const mapOverrideEnv = {
+        ...floor,
+        PLURNK_MCP_code_search_SKILLS: JSON.stringify({
+            "sql-helper": { sha256: hashB },
+            "plain-skill": {},
+        }),
+    };
+    assert.deepEqual(serverSettings("code-search", mapOverrideEnv), {
+        tools: null,
+        skills: {
+            "sql-helper": { sha256: hashB },
+            "plain-skill": {},
+        },
+    });
+    assert.deepEqual(resolveDeclaredMcpSkills("code-search", defWithSkills, mapOverrideEnv), {
+        "sql-helper": { sha256: hashB },
+        "plain-skill": {},
+    });
+
+    // '[]' and '{}' explicitly override definition.plurnkSkills to an empty map (no skills)
+    for (const emptyJson of ["[]", "{}"]) {
+        const emptyEnv = { ...floor, PLURNK_MCP_docs_SKILLS: emptyJson };
+        assert.deepEqual(serverSettings("docs", emptyEnv), { tools: null, skills: {} });
+        assert.deepEqual(resolveDeclaredMcpSkills("docs", defWithSkills, emptyEnv), {});
+    }
+
+    // Wildcard '*' rejects with explicit ConfigurationError
+    for (const wildcard of ['"*"', '["*"]', '["triage","*"]', '{"*":{}}']) {
+        assert.throws(
+            () => validateConfiguration({ ...floor, PLURNK_MCP_docs_SKILLS: wildcard }),
+            (err: unknown) =>
+                err instanceof ConfigurationError
+                && err.key === "PLURNK_MCP_docs_SKILLS"
+                && /wildcard '\*' is forbidden; declare explicit skill names/u.test(err.message),
+            `expected wildcard ConfigurationError for ${wildcard}`,
+        );
+    }
+
+    // Invalid JSON, non-strings, invalid SKILL_NAME, duplicates, unknown properties, and bad sha256 reject
+    for (const invalid of [
+        "   ",
+        "not-json",
+        "123",
+        "true",
+        "null",
+        "[123]",
+        '[""]',
+        '["Bad_Skill_Name"]',
+        '["triage","triage"]',
+        '{"Bad_Skill_Name":{}}',
+        '{"triage":"not-an-object"}',
+        '{"triage":null}',
+        '{"triage":[]}',
+        JSON.stringify({ triage: { extra: true } }),
+        JSON.stringify({ triage: { sha256: "short" } }),
+        JSON.stringify({ triage: { sha256: "A".repeat(64) } }),
+        JSON.stringify({ triage: { sha256: "g".repeat(64) } }),
+        JSON.stringify({ triage: { sha256: 123 } }),
+    ]) {
+        assert.throws(
+            () => validateConfiguration({ ...floor, PLURNK_MCP_docs_SKILLS: invalid }),
+            (err: unknown) => err instanceof ConfigurationError && err.key === "PLURNK_MCP_docs_SKILLS",
+            `expected ConfigurationError for PLURNK_MCP_docs_SKILLS=${invalid}`,
         );
     }
 });

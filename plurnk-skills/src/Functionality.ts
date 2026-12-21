@@ -1,4 +1,4 @@
-// {§skills-module} — standard Agent Skills as one workspace Functionality
+// {§skills-module} {§mcp-declarative-skills} — standard Agent Skills as one workspace Functionality
 // family. Configuration roots are inputs; live references and fetched sources
 // belong to workspace definitions, never to an installation scope.
 import { createHash } from "node:crypto";
@@ -17,6 +17,8 @@ import {
     type FunctionalityCandidate,
     type FunctionalityDiscoverQuery,
     type FunctionalityIdentity,
+    type FunctionalityOrigin,
+    type FunctionalityProvenance,
     type JsonSchema,
     type SkillDefinition,
     type SkillWorkspaceSource,
@@ -28,6 +30,7 @@ import {
     type FunctionalityServiceDefinition,
     type WorkspaceCapabilityIdentity,
     isRecord,
+    parseFunctionalityProvenance,
 } from "@plurnk/plurnk-contracts";
 import {
     ConfigurationError,
@@ -59,6 +62,17 @@ interface Installed {
     readonly dir: string;
     readonly file: string;
 }
+
+interface DeclaredMcpSkill {
+    readonly alias: string;
+    readonly server: string;
+    readonly source: string;
+    readonly sha256?: string;
+    readonly origin: FunctionalityOrigin;
+    readonly provenance: FunctionalityProvenance;
+}
+
+const SHA256_HEX = /^[0-9a-f]{64}$/u;
 
 interface Snapshot {
     readonly signature: string;
@@ -145,6 +159,8 @@ export default class SkillsFunctionality implements FunctionalityAdapter<never, 
     readonly #source: SkillSource;
     readonly #snapshots = new Map<number, Snapshot>();
     readonly #exemptDefinitions = new Map<number, ReadonlyMap<string, SkillDefinition>>();
+    readonly #declaredPins = new Map<number, ReadonlyMap<string, string>>();
+    readonly #declaredPinSources = new Map<number, ReadonlyMap<string, string>>();
     #handle: FunctionalityFamilyHandle | null = null;
 
     constructor(seam: SourceSeam, options: { readonly env?: NodeJS.ProcessEnv } = {}) {
@@ -178,8 +194,53 @@ export default class SkillsFunctionality implements FunctionalityAdapter<never, 
         return resolveFunctionalityPaths(this.#seam, identity, this.#effectiveEnv().HOME ?? "");
     }
 
+    // {§mcp-declarative-skills} Query workspace-declared SEP-2640 MCP skills when the MCP module is mounted.
+    async #readDeclaredMcpSkills(workspaceId: number): Promise<readonly DeclaredMcpSkill[]> {
+        if (typeof this.#seam.invokeModuleAction !== "function") return [];
+        let raw: unknown;
+        try {
+            raw = await this.#seam.invokeModuleAction(
+                "workspace.mcp.declaredSkills",
+                {},
+                { scope: "workspace", workspaceId },
+            );
+        } catch {
+            return [];
+        }
+        if (!isRecord(raw) || !Array.isArray(raw.skills)) return [];
+        const out: DeclaredMcpSkill[] = [];
+        for (const item of raw.skills) {
+            if (!isRecord(item)) continue;
+            const alias = typeof item.alias === "string" ? item.alias : "";
+            const server = typeof item.server === "string" ? item.server : "";
+            const source = typeof item.source === "string" ? item.source : "";
+            if (alias.length === 0 || !SKILL_NAME.test(alias) || server.length === 0 || source.length === 0) continue;
+            const sha256 = typeof item.sha256 === "string" && SHA256_HEX.test(item.sha256)
+                ? item.sha256
+                : undefined;
+            const origin: FunctionalityOrigin =
+                item.origin === "host" || item.origin === "service" || item.origin === "workspace" || item.origin === "session"
+                    ? item.origin
+                    : "workspace";
+            const provenance: FunctionalityProvenance =
+                parseFunctionalityProvenance(item.provenance) ?? { kind: "source", source };
+            out.push({
+                alias,
+                server,
+                source,
+                ...(sha256 === undefined ? {} : { sha256 }),
+                origin,
+                provenance,
+            });
+        }
+        return out;
+    }
+
     #isExemptEntry(workspaceId: number, alias: string, entry: FunctionalityPreparedDefinition<SkillDefinition>): boolean {
-        if (entry.origin !== undefined) return entry.origin === "host";
+        if (entry.origin !== undefined) {
+            if (entry.origin !== "host") return false;
+            if (!this.#exemptDefinitions.has(workspaceId)) return true;
+        }
         return this.#isExemptDefinition(workspaceId, alias, entry.definition);
     }
 
@@ -345,6 +406,8 @@ export default class SkillsFunctionality implements FunctionalityAdapter<never, 
         }
         const settings = environment(env);
         hash.update(JSON.stringify([...serviceSkills(env)]));
+        hash.update(JSON.stringify(await this.#readDeclaredMcpSkills(workspaceId)));
+        hash.update(JSON.stringify([...(this.#declaredPins.get(workspaceId) ?? [])]));
         hash.update(JSON.stringify({ projectRootConfinement: paths.projectRootConfinement ?? "unrestricted" }));
         for (const [alias, definition] of definitions) {
             hash.update(JSON.stringify([alias, definition, settings.enabled(alias)]));
@@ -357,7 +420,11 @@ export default class SkillsFunctionality implements FunctionalityAdapter<never, 
                 const located = await SkillSource.locate(definition.source, paths);
                 if (!exempt) this.#assertConfinedLocalLocated(located, paths);
                 if (located.kind === "mcp") {
-                    const res = await this.#invokeMcpSkills(workspaceId, { server: located.server, skill: alias }, definition.source);
+                    const res = await this.#invokeMcpSkills(
+                        workspaceId,
+                        { server: located.server, skill: alias, verify: true },
+                        definition.source,
+                    );
                     hash.update(JSON.stringify(res));
                     continue;
                 }
@@ -399,26 +466,52 @@ export default class SkillsFunctionality implements FunctionalityAdapter<never, 
         const installedSkills = await this.#scan(await this.#pathsFor(identity));
         const settings = environment(env);
         const definitions = new Map<string, FunctionalityServiceDefinition<SkillDefinition>>();
+        const exempt = new Map<string, SkillDefinition>();
         for (const name of (await this.#seam.readProvidedSkills()).keys()) {
-            definitions.set(name, { alias: name, definition: {}, enabled: settings.enabled(name) });
+            const def: SkillDefinition = {};
+            definitions.set(name, { alias: name, definition: def, enabled: settings.enabled(name) });
+            exempt.set(name, structuredClone(def));
         }
         for (const { name, dir, file } of installedSkills.values()) {
+            const def: SkillDefinition = { source: dir };
             definitions.set(name, {
-                alias: name, definition: { source: dir }, enabled: settings.enabled(name),
+                alias: name, definition: def, enabled: settings.enabled(name),
                 provenance: { kind: "file", source: file },
             });
+            exempt.set(name, structuredClone(def));
         }
         for (const [name, definition] of serviceSkills(env)) {
             definitions.set(name, {
                 alias: name, definition, enabled: settings.enabled(name),
                 provenance: { kind: "environment", source: settings.definitions.get(name)!.key },
             });
+            exempt.set(name, structuredClone(definition));
         }
         if (identity.scope !== "service") {
-            this.#exemptDefinitions.set(
-                identity.workspaceId,
-                new Map([...definitions].map(([alias, entry]) => [alias, structuredClone(entry.definition)])),
-            );
+            const pins = new Map<string, string>();
+            const pinSources = new Map<string, string>();
+            for (const item of await this.#readDeclaredMcpSkills(identity.workspaceId)) {
+                if (definitions.has(item.alias)) continue;
+                const def: SkillDefinition = { source: item.source };
+                definitions.set(item.alias, {
+                    alias: item.alias,
+                    origin: item.origin,
+                    definition: def,
+                    enabled: settings.enabled(item.alias),
+                    provenance: item.provenance,
+                    ...(item.sha256 === undefined ? {} : { context: { sha256: item.sha256 } }),
+                });
+                if (item.origin === "host") {
+                    exempt.set(item.alias, structuredClone(def));
+                }
+                if (item.sha256 !== undefined) {
+                    pins.set(item.alias, item.sha256);
+                    pinSources.set(item.alias, item.source);
+                }
+            }
+            this.#declaredPins.set(identity.workspaceId, pins);
+            this.#declaredPinSources.set(identity.workspaceId, pinSources);
+            this.#exemptDefinitions.set(identity.workspaceId, exempt);
         }
         return [...definitions.values()];
     }
@@ -452,7 +545,7 @@ export default class SkillsFunctionality implements FunctionalityAdapter<never, 
             const problem = Problems.fromError(cause);
             if (problem !== null) {
                 if (problem.type.endsWith("/skill-verification-failed")) {
-                    throw actionError("skill-invalid", 422, problem.detail, {
+                    throw actionError("skill-verification-failed", 502, problem.detail, {
                         source,
                         server: params.server,
                         ...(params.skill === undefined ? {} : { name: params.skill }),
@@ -611,7 +704,11 @@ export default class SkillsFunctionality implements FunctionalityAdapter<never, 
                     alias, name: located.skillName, retryable: false,
                 });
             }
-            const res = await this.#invokeMcpSkills(identity.workspaceId, { server: located.server, skill: alias }, definition.source);
+            const res = await this.#invokeMcpSkills(
+                identity.workspaceId,
+                { server: located.server, skill: alias, verify: true },
+                definition.source,
+            );
             if (res.found !== true || !isRecord(res.skill) || typeof res.skill.commit !== "string") {
                 throw actionError("skill-not-found", 404, `'${definition.source}' carries no Agent Skill named '${alias}'.`, {
                     name: alias, source: definition.source, retryable: false,
@@ -647,40 +744,104 @@ export default class SkillsFunctionality implements FunctionalityAdapter<never, 
         if (!exempt) {
             enforcePublicOnly = (await this.#assertWorkspaceSourcePolicy(definition.source!, paths)).publicOnly;
         }
-        const key = createHash("sha256").update(JSON.stringify([
-            alias, definition.source, definition.ref ?? null, definition.commit ?? null,
-        ])).digest("hex");
-        const root = join(await this.#seam.workspaceStateDirectory(workspaceId, SKILLS_OWNER), key);
-        const cached = join(root, alias);
-        const hasCached = await isFile(join(cached, "SKILL.md"));
+        const stateBase = await this.#seam.workspaceStateDirectory(workspaceId, SKILLS_OWNER);
+        const cacheRootFor = (commit: string | null): string =>
+            join(
+                stateBase,
+                createHash("sha256")
+                    .update(JSON.stringify([alias, definition.source, definition.ref ?? null, commit]))
+                    .digest("hex"),
+            );
         const mcp = SkillSource.mcp(definition.source!);
         if (mcp !== null) {
-            const res = await this.#invokeMcpSkills(
-                workspaceId,
-                { server: mcp.server, skill: alias, includeFiles: !hasCached },
-                definition.source!,
-            );
-            signal.throwIfAborted();
-            if (res.found !== true || !isRecord(res.skill) || typeof res.skill.commit !== "string") {
-                throw actionError("skill-not-found", 404, `'${definition.source}' carries no Agent Skill named '${alias}'.`, {
-                    name: alias, source: definition.source, retryable: false,
-                });
+            const pinSource = this.#declaredPinSources.get(workspaceId)?.get(alias);
+            const expectedSha256 =
+                definition.commit === undefined && (pinSource === undefined || pinSource === definition.source)
+                    ? this.#declaredPins.get(workspaceId)?.get(alias)
+                    : undefined;
+            const knownCommit = definition.commit ?? expectedSha256;
+            let root: string;
+            let resolvedCommit: string;
+            let rawFiles: readonly unknown[];
+            if (knownCommit !== undefined) {
+                root = cacheRootFor(knownCommit);
+                const cached = join(root, alias);
+                const hasCached = await isFile(join(cached, "SKILL.md"));
+                const res = await this.#invokeMcpSkills(
+                    workspaceId,
+                    { server: mcp.server, skill: alias, includeFiles: !hasCached, verify: true },
+                    definition.source!,
+                );
+                signal.throwIfAborted();
+                if (res.found !== true || !isRecord(res.skill) || typeof res.skill.commit !== "string") {
+                    throw actionError("skill-not-found", 404, `'${definition.source}' carries no Agent Skill named '${alias}'.`, {
+                        name: alias, source: definition.source, retryable: false,
+                    });
+                }
+                if (expectedSha256 !== undefined && res.skill.commit !== expectedSha256) {
+                    const actual = res.skill.commit;
+                    throw actionError(
+                        "skill-verification-failed",
+                        502,
+                        `Skill '${alias}' from MCP server '${mcp.server}' digest '${actual}' did not match pinned sha256 '${expectedSha256}'.`,
+                        {
+                            source: definition.source!,
+                            server: mcp.server,
+                            name: alias,
+                            expectedSha256,
+                            actualSha256: actual,
+                            retryable: false,
+                        },
+                    );
+                }
+                if (definition.commit !== undefined && res.skill.commit !== definition.commit) {
+                    throw actionError("source-moved", 409, `'${definition.source}' now names ${res.skill.commit}; this skill was added at ${definition.commit}.`, {
+                        source: definition.source,
+                        commit: definition.commit,
+                        current: res.skill.commit,
+                        recovery: "Pass the complete source definition to `skills` to take the current commit.",
+                        retryable: false,
+                    });
+                }
+                if (hasCached) return this.#loadDirectory(alias, cached);
+                resolvedCommit = res.skill.commit;
+                rawFiles = Array.isArray(res.skill.files) ? res.skill.files : [];
+            } else {
+                const probe = await this.#invokeMcpSkills(
+                    workspaceId,
+                    { server: mcp.server, skill: alias, verify: true },
+                    definition.source!,
+                );
+                signal.throwIfAborted();
+                if (probe.found !== true || !isRecord(probe.skill) || typeof probe.skill.commit !== "string") {
+                    throw actionError("skill-not-found", 404, `'${definition.source}' carries no Agent Skill named '${alias}'.`, {
+                        name: alias, source: definition.source, retryable: false,
+                    });
+                }
+                root = cacheRootFor(probe.skill.commit);
+                const cached = join(root, alias);
+                if (await isFile(join(cached, "SKILL.md"))) return this.#loadDirectory(alias, cached);
+                const res = await this.#invokeMcpSkills(
+                    workspaceId,
+                    { server: mcp.server, skill: alias, includeFiles: true, verify: true },
+                    definition.source!,
+                );
+                signal.throwIfAborted();
+                if (res.found !== true || !isRecord(res.skill) || typeof res.skill.commit !== "string") {
+                    throw actionError("skill-not-found", 404, `'${definition.source}' carries no Agent Skill named '${alias}'.`, {
+                        name: alias, source: definition.source, retryable: false,
+                    });
+                }
+                root = cacheRootFor(res.skill.commit);
+                const racedCached = join(root, alias);
+                if (await isFile(join(racedCached, "SKILL.md"))) return this.#loadDirectory(alias, racedCached);
+                resolvedCommit = res.skill.commit;
+                rawFiles = Array.isArray(res.skill.files) ? res.skill.files : [];
             }
-            if (definition.commit !== undefined && res.skill.commit !== definition.commit) {
-                throw actionError("source-moved", 409, `'${definition.source}' now names ${res.skill.commit}; this skill was added at ${definition.commit}.`, {
-                    source: definition.source,
-                    commit: definition.commit,
-                    current: res.skill.commit,
-                    recovery: "Pass the complete source definition to `skills` to take the current commit.",
-                    retryable: false,
-                });
-            }
-            if (hasCached) return this.#loadDirectory(alias, cached);
-            const rawFiles = Array.isArray(res.skill.files) ? res.skill.files : [];
             const files = rawFiles.filter((f): f is { readonly path: string; readonly base64: string } =>
                 isRecord(f) && typeof f.path === "string" && typeof f.base64 === "string"
             );
-            const opened = await SkillSource.openMcpFiles(alias, files, res.skill.commit, signal);
+            const opened = await SkillSource.openMcpFiles(alias, files, resolvedCommit, signal);
             await using cleanup = new AsyncDisposableStack();
             cleanup.defer(() => opened.close());
             signal.throwIfAborted();
@@ -707,6 +868,9 @@ export default class SkillsFunctionality implements FunctionalityAdapter<never, 
             }
             return await this.#loadDirectory(alias, dir);
         }
+        const root = cacheRootFor(definition.commit ?? null);
+        const cached = join(root, alias);
+        const hasCached = await isFile(join(cached, "SKILL.md"));
         if (hasCached) return this.#loadDirectory(alias, cached);
         const located = await SkillSource.locate(definition.source!, paths);
         if (!exempt) this.#assertConfinedLocalLocated(located, paths);
@@ -841,5 +1005,7 @@ export default class SkillsFunctionality implements FunctionalityAdapter<never, 
     async teardown(_snapshot: Snapshot, identity: WorkspaceCapabilityIdentity): Promise<void> {
         this.#snapshots.delete(identity.workspaceId);
         this.#exemptDefinitions.delete(identity.workspaceId);
+        this.#declaredPins.delete(identity.workspaceId);
+        this.#declaredPinSources.delete(identity.workspaceId);
     }
 }

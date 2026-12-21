@@ -3,6 +3,7 @@
 import {
     excerptOf,
     isActiveLoopLifecycle,
+    isSessionVisibility,
     type ApplicationOverviewSession,
     type ApplicationSessionOrigin,
     type ApplicationSessionOverview,
@@ -59,6 +60,7 @@ export default class SessionOverview {
             parentOrigin: ApplicationSessionOrigin | null;
             title: string | null;
             persona: string | null;
+            visibility: string;
             kind: ApplicationOverviewSession["kind"];
             loopObservations: string;
             replyId: number | null;
@@ -86,10 +88,11 @@ export default class SessionOverview {
                 gates.set(interaction.sessionId, (gates.get(interaction.sessionId) ?? 0) + 1);
             }
         }
-        const projected = rows.map(({ loopObservations, title, persona, ...row }) => ({
+        const projected = rows.map(({ loopObservations, title, persona, visibility, ...row }) => ({
             ...row,
             ...(typeof title === "string" ? { title } : {}),
             ...(typeof persona === "string" ? { persona } : {}),
+            visibility: isSessionVisibility(visibility) ? visibility : "workspace",
             lifecycle: sessionLifecycle(loopObservations),
         }));
         const { held, omitted } = SessionOverview.hold(projected, gates, scope.limit);
@@ -130,6 +133,7 @@ export default class SessionOverview {
                     ...(opening.length > 0 ? { opening } : {}),
                     ...(typeof place.title === "string" && place.title.length > 0 ? { title: place.title } : {}),
                     ...(typeof place.persona === "string" && place.persona.length > 0 ? { persona: place.persona } : {}),
+                    ...(place.visibility === "actor" ? { visibility: place.visibility } : {}),
                     reply: place.replyId === null || place.replyAt === null || place.replyCompletion === null || place.replyCoordinate === null ? null : {
                         id: place.replyId,
                         coordinate: place.replyCoordinate,

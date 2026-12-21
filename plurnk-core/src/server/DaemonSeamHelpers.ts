@@ -11,6 +11,7 @@ import {
     isRecord,
     type ApplicationDaemonPolicy,
     type Notice,
+    type SessionVisibility,
 } from "@plurnk/plurnk-contracts";
 import type { ShareExportDownload, ShareExportFormat } from "@plurnk/plurnk-contracts/port";
 import { RuntimeDeclaration, type RuntimeRegistration } from "@plurnk/plurnk-execs";
@@ -18,6 +19,8 @@ import { ConfigurationError } from "@plurnk/plurnk-meta";
 import type {
     ProviderMetadataContext,
     ProviderMetadataContributor,
+    WorkspaceModuleEntryListQuery,
+    WorkspaceModuleEntryRecord,
     WorkspacePaths,
 } from "@plurnk/plurnk-modules";
 import { MODULE_METADATA_MAX_KEYS, isValidModuleMetadataKey } from "@plurnk/plurnk-providers";
@@ -40,6 +43,7 @@ import NotificationsEndpoint from "./NotificationsEndpoint.ts";
 import type SessionModels from "./SessionModels.ts";
 import type StorageAccounting from "../schemes/StorageAccounting.ts";
 import type WorkspacePlaces from "./WorkspacePlaces.ts";
+import type WorkspaceResidency from "./WorkspaceResidency.ts";
 
 export const emitCommittedLogEntry = async (
     db: Db,
@@ -411,13 +415,19 @@ export const openDaemonShareExport = async (
     }
 };
 
+export interface SessionPolicyAnnounceOverride {
+    readonly persona?: string | null;
+    readonly visibility?: SessionVisibility;
+    readonly capabilityScope?: readonly string[] | null;
+}
+
 export const announceSessionPolicy = async (
     db: Db,
     sessionModels: SessionModels,
     places: WorkspacePlaces,
     notifications: NotificationHub,
     sessionId: number,
-    override?: { readonly persona: string | null },
+    override?: SessionPolicyAnnounceOverride,
 ): Promise<void> => {
     const workspaceId = (
         await db.drain_get_session_workspace.get<{ workspace_id: number }>({ session_id: sessionId })
@@ -427,12 +437,21 @@ export const announceSessionPolicy = async (
         sessionModels.readSessionModel({ workspaceId, sessionId }),
         places.readSession({ workspaceId, identity: { id: sessionId } }),
     ]);
-    const persona = override !== undefined ? override.persona : session?.persona;
+    const hasPersonaOverride = override !== undefined && Object.hasOwn(override, "persona");
+    const persona = hasPersonaOverride ? override.persona : session?.persona;
+    const hasVisibilityOverride = override !== undefined && Object.hasOwn(override, "visibility");
+    const visibility = hasVisibilityOverride ? override.visibility : session?.visibility;
+    const hasScopeOverride = override !== undefined && Object.hasOwn(override, "capabilityScope");
+    const capabilityScope = hasScopeOverride ? override.capabilityScope : session?.capabilityScope;
     notifications.broadcast({ workspaceId }, "session/policy", {
         sessionId,
         model,
         childModel,
-        ...(override !== undefined || persona != null ? { persona: persona ?? null } : {}),
+        ...(hasPersonaOverride || persona != null ? { persona: persona ?? null } : {}),
+        ...(hasScopeOverride || capabilityScope != null ? { capabilityScope: capabilityScope ?? null } : {}),
+        ...(hasVisibilityOverride || (visibility !== undefined && visibility !== "workspace")
+            ? { visibility }
+            : {}),
     });
 };
 
@@ -500,4 +519,193 @@ export const writeDaemonWorkspaceModuleState = async (
     } else {
         await db.workspace_module_state_put.run({ ...key, state: JSON.stringify(state) });
     }
+};
+
+const assertModuleEntryScope = (namespaceOwner: string, kind: string, key?: string): void => {
+    if (typeof namespaceOwner !== "string" || namespaceOwner.trim().length === 0) {
+        throw new Error("workspace module entry requires a non-empty namespace owner");
+    }
+    if (typeof kind !== "string" || kind.length === 0) {
+        throw new Error("workspace module entry requires a non-empty kind");
+    }
+    if (key !== undefined && (typeof key !== "string" || key.length === 0)) {
+        throw new Error("workspace module entry requires a non-empty key");
+    }
+};
+
+export const readDaemonWorkspaceModuleEntry = async (
+    db: Db,
+    residency: WorkspaceResidency,
+    workspaceId: number,
+    namespaceOwner: string,
+    kind: string,
+    key: string,
+): Promise<WorkspaceModuleEntryRecord | null> => {
+    const identity = await residency.identity(workspaceId);
+    assertModuleEntryScope(namespaceOwner, kind, key);
+    const row = await db.workspace_module_entry_get.get<{
+        entry_key: string;
+        value: string;
+        updated_at: string;
+    }>({
+        workspace_id: identity.workspaceId,
+        module: namespaceOwner,
+        kind,
+        entry_key: key,
+    });
+    if (row === undefined) return null;
+    return {
+        key: row.entry_key,
+        value: JSON.parse(row.value) as unknown,
+        updatedAt: row.updated_at,
+    };
+};
+
+export const listDaemonWorkspaceModuleEntries = async (
+    db: Db,
+    residency: WorkspaceResidency,
+    workspaceId: number,
+    namespaceOwner: string,
+    kind: string,
+    query?: WorkspaceModuleEntryListQuery,
+): Promise<readonly WorkspaceModuleEntryRecord[]> => {
+    const identity = await residency.identity(workspaceId);
+    assertModuleEntryScope(namespaceOwner, kind);
+    if (query?.prefix !== undefined && typeof query.prefix !== "string") {
+        throw new TypeError("workspace module entry list prefix must be a string");
+    }
+    if (query?.afterKey !== undefined && typeof query.afterKey !== "string") {
+        throw new TypeError("workspace module entry list afterKey must be a string");
+    }
+    if (query?.limit !== undefined) {
+        if (!Number.isSafeInteger(query.limit) || query.limit < 0) {
+            throw new Error("workspace module entry list limit must be a non-negative safe integer");
+        }
+        if (query.limit === 0) return [];
+    }
+    const prefix = query?.prefix !== undefined && query.prefix.length > 0 ? query.prefix : null;
+    const afterKey = query?.afterKey !== undefined ? query.afterKey : null;
+    const limit = query?.limit ?? -1;
+    const rows = await db.workspace_module_entry_list.all<{
+        entry_key: string;
+        value: string;
+        updated_at: string;
+    }>({
+        workspace_id: identity.workspaceId,
+        module: namespaceOwner,
+        kind,
+        prefix,
+        after_key: afterKey,
+        limit,
+    });
+    return rows.map((row) => ({
+        key: row.entry_key,
+        value: JSON.parse(row.value) as unknown,
+        updatedAt: row.updated_at,
+    }));
+};
+
+export const writeDaemonWorkspaceModuleEntry = async (
+    db: Db,
+    residency: WorkspaceResidency,
+    storageAccounting: StorageAccounting,
+    workspaceId: number,
+    namespaceOwner: string,
+    kind: string,
+    key: string,
+    value: unknown,
+): Promise<WorkspaceModuleEntryRecord> => {
+    const identity = await residency.identity(workspaceId);
+    assertModuleEntryScope(namespaceOwner, kind, key);
+    const encoded = JSON.stringify(value);
+    if (encoded === undefined) {
+        throw new OperationFailureError(
+            Results.failure(
+                "daemon:workspace-functionality",
+                "state-not-json",
+                400,
+                "Workspace module entry value is not JSON-serializable.",
+                {},
+                { namespaceOwner, kind, key, retryable: false },
+            ),
+        );
+    }
+    const existing = await db.workspace_module_entry_get.get<{ value: string }>({
+        workspace_id: identity.workspaceId,
+        module: namespaceOwner,
+        kind,
+        entry_key: key,
+    });
+    const encodedBytes = Buffer.byteLength(encoded, "utf8");
+    const estimatedDeltaBytes =
+        existing === undefined
+            ? Buffer.byteLength(namespaceOwner, "utf8")
+              + Buffer.byteLength(kind, "utf8")
+              + Buffer.byteLength(key, "utf8")
+              + encodedBytes
+            : Math.max(0, encodedBytes - Buffer.byteLength(existing.value, "utf8"));
+    if (estimatedDeltaBytes > 0) {
+        await storageAccounting.assertWriteAdmitted({
+            workspaceId: identity.workspaceId,
+            estimatedDeltaBytes,
+            operation: "workspace.module.entry",
+        });
+    }
+    const updatedAt = new Date().toISOString();
+    await db.workspace_module_entry_put.run({
+        workspace_id: identity.workspaceId,
+        module: namespaceOwner,
+        kind,
+        entry_key: key,
+        value: encoded,
+        updated_at: updatedAt,
+    });
+    return {
+        key,
+        value: JSON.parse(encoded) as unknown,
+        updatedAt,
+    };
+};
+
+export const deleteDaemonWorkspaceModuleEntry = async (
+    db: Db,
+    residency: WorkspaceResidency,
+    storageAccounting: StorageAccounting,
+    workspaceId: number,
+    namespaceOwner: string,
+    kind: string,
+    key: string,
+): Promise<boolean> => {
+    const identity = await residency.identity(workspaceId);
+    assertModuleEntryScope(namespaceOwner, kind, key);
+    const deleted = await db.workspace_module_entry_delete.get<{ entry_key: string }>({
+        workspace_id: identity.workspaceId,
+        module: namespaceOwner,
+        kind,
+        entry_key: key,
+    });
+    if (deleted === undefined) return false;
+    await storageAccounting.noteContentDeletion({ workspaceId: identity.workspaceId });
+    return true;
+};
+
+export const clearDaemonWorkspaceModuleEntries = async (
+    db: Db,
+    residency: WorkspaceResidency,
+    storageAccounting: StorageAccounting,
+    workspaceId: number,
+    namespaceOwner: string,
+    kind: string,
+): Promise<number> => {
+    const identity = await residency.identity(workspaceId);
+    assertModuleEntryScope(namespaceOwner, kind);
+    const result = await db.workspace_module_entry_clear.run({
+        workspace_id: identity.workspaceId,
+        module: namespaceOwner,
+        kind,
+    });
+    if (result.changes > 0) {
+        await storageAccounting.noteContentDeletion({ workspaceId: identity.workspaceId });
+    }
+    return result.changes;
 };

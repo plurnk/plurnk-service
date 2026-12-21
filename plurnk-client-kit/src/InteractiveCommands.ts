@@ -138,7 +138,9 @@ export const FAMILY_SUBCOMMANDS_BY_FAMILY: Readonly<Record<string, readonly Fami
         { value: "add", description: "Add a prompt schedule or macro" },
         { value: "replace", description: "Replace an existing schedule or macro" },
         { value: "run", description: "Trigger a schedule or macro now" },
+        { value: "review", description: "Submit an obligation for review" },
         { value: "done", description: "Mark an obligation done" },
+        { value: "fail", description: "Mark an obligation failed" },
         { value: "reopen", description: "Reopen a completed obligation" },
         { value: "enable", description: "Enable a schedule" },
         { value: "disable", description: "Disable a schedule" },
@@ -386,7 +388,13 @@ export const completeInteractiveCommand = (
             SCHEDULE_ADD_FLAGS.map((f) => f.value),
             scheduleFlagMatch[1],
             (v) => descByFlag.get(v) ?? "schedule option",
-            (v) => v !== "--manual" && v !== "--once" && v !== "--catchup" && v !== "--no-catchup",
+            (v) =>
+                v !== "--manual"
+                && v !== "--once"
+                && v !== "--catchup"
+                && v !== "--no-catchup"
+                && v !== "--sticky"
+                && v !== "--no-sticky",
         );
     }
 

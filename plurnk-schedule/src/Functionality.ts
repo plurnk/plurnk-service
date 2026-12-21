@@ -1,4 +1,5 @@
-// {§schedule-family} — scheduled obligations and actions as one workspace Functionality family named `schedule`.
+// {§schedule-family} {§schedule-ledger} {§schedule-principals} — scheduled obligations and actions
+// as one workspace Functionality family named `schedule`.
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import {
@@ -30,7 +31,11 @@ import {
 import {
     DEFINITION_SCHEMA,
     DefinitionError,
+    extractHookToolCalls,
+    isDeclarativeDefinition,
+    isPromptDefinition,
     isScriptDefinition,
+    isTriggerMap,
     isUntimedRule,
     readDefinition,
     type ScheduleDefinition,
@@ -49,7 +54,6 @@ import {
     type ParsedRule,
 } from "./rules.ts";
 import Scheduler, {
-    hashDefinition,
     type ScheduleStatus,
     type ScheduledRule,
     type SchedulerOptions,
@@ -61,11 +65,24 @@ import type { RuntimeSchemeFacet } from "@plurnk/plurnk-schemes";
 
 export const SCHEDULE_FAMILY = "schedule";
 export const SCHEDULE_OWNER = "@plurnk/plurnk-schedule";
+export const SCHEDULE_OCCURRENCE_KIND = "occurrence";
 const SCHEDULE_LEDGER_OWNER = "@plurnk/plurnk-schedule/ledger";
 
-// {§module-seam-slices} — the environment, call-lowering, and state slices this family resolves under.
+// {§module-seam-slices} — the environment, call-lowering, action, and entry-persistence slices this family resolves under.
 export type EnvironmentSeam = Pick<ModuleSetupSeam, "readWorkspaceEnvironment" | "readSessionEnvironment">
-    & Partial<Pick<ModuleSetupSeam, "lowerClientCalls" | "readWorkspaceModuleState" | "writeWorkspaceModuleState" | "registerModuleAction">>;
+    & Partial<Pick<
+        ModuleSetupSeam,
+        | "lowerClientCalls"
+        | "readWorkspaceModuleState"
+        | "writeWorkspaceModuleState"
+        | "readWorkspaceModuleEntry"
+        | "listWorkspaceModuleEntries"
+        | "writeWorkspaceModuleEntry"
+        | "deleteWorkspaceModuleEntry"
+        | "clearWorkspaceModuleEntries"
+        | "registerModuleAction"
+        | "invokeModuleAction"
+    >>;
 
 interface Snapshot {
     readonly rules: ReadonlyMap<string, ScheduledRule>;
@@ -103,6 +120,57 @@ const failure = (
 ): ScheduleFunctionalityError => new ScheduleFunctionalityError(problem(code, status, detail, extensions), cause);
 
 const messageOf = (cause: unknown): string => cause instanceof Error ? cause.message : String(cause);
+
+export const resolveParticipantPrincipalUri = (identity: {
+    readonly actor?: { readonly id?: string };
+    readonly sessionName?: string;
+}): string | undefined => {
+    const actorId = identity.actor?.id;
+    if (typeof actorId === "string" && actorId.length > 0) {
+        return `acp://${actorId}`;
+    }
+    const sessionName = identity.sessionName;
+    if (typeof sessionName === "string" && sessionName.length > 0) {
+        return `session://${sessionName}`;
+    }
+    return undefined;
+};
+
+const requireParticipantPrincipalUri = (alias: string, identity: FunctionalityIdentity): string => {
+    const uri = resolveParticipantPrincipalUri(identity);
+    if (uri === undefined) {
+        throw failure(
+            "schedule-forbidden",
+            403,
+            "Participant actors require an authenticated actor identity.",
+            { alias, retryable: false },
+        );
+    }
+    return uri;
+};
+
+const assertParticipantDefinitionAllowed = (
+    alias: string,
+    definition: ScheduleDefinition,
+    principalUri: string,
+): void => {
+    if (isPromptDefinition(definition) || isScriptDefinition(definition) || definition.on !== undefined) {
+        throw failure(
+            "schedule-execution-forbidden",
+            403,
+            "Participant actors may only author declarative obligations without prompt, run, or event-trigger payloads.",
+            { alias, retryable: false },
+        );
+    }
+    if (definition.owner !== undefined && definition.owner !== principalUri) {
+        throw failure(
+            "schedule-owner-forbidden",
+            403,
+            `Participant actors may only author obligations owned by their own ${principalUri.startsWith("session://") ? "session://<name>" : "acp://<id>"} identity.`,
+            { alias, retryable: false },
+        );
+    }
+};
 
 export default class ScheduleFunctionality implements FunctionalityAdapter<never, RuntimeSchemeFacet, ScheduleDefinition, Snapshot> {
     readonly scheme: ScheduleResources;
@@ -209,6 +277,9 @@ export default class ScheduleFunctionality implements FunctionalityAdapter<never
         this.#environment = environment;
         const hasStore = environment.readWorkspaceModuleState !== undefined
             && environment.writeWorkspaceModuleState !== undefined;
+        const hasEntries = environment.listWorkspaceModuleEntries !== undefined
+            && environment.writeWorkspaceModuleEntry !== undefined
+            && environment.deleteWorkspaceModuleEntry !== undefined;
         this.#scheduler.bindHost({
             ...(hasStore
                 ? {
@@ -218,14 +289,83 @@ export default class ScheduleFunctionality implements FunctionalityAdapter<never
                     },
                 }
                 : {}),
+            ...(hasEntries
+                ? {
+                    entries: {
+                        list: (workspaceId) =>
+                            environment.listWorkspaceModuleEntries!(workspaceId, SCHEDULE_OWNER, SCHEDULE_OCCURRENCE_KIND),
+                        ...(environment.readWorkspaceModuleEntry === undefined
+                            ? {}
+                            : {
+                                read: (workspaceId, alias) =>
+                                    environment.readWorkspaceModuleEntry!(workspaceId, SCHEDULE_OWNER, SCHEDULE_OCCURRENCE_KIND, alias),
+                            }),
+                        write: (workspaceId, alias, value) =>
+                            environment.writeWorkspaceModuleEntry!(workspaceId, SCHEDULE_OWNER, SCHEDULE_OCCURRENCE_KIND, alias, value),
+                        delete: (workspaceId, alias) =>
+                            environment.deleteWorkspaceModuleEntry!(workspaceId, SCHEDULE_OWNER, SCHEDULE_OCCURRENCE_KIND, alias),
+                        ...(environment.clearWorkspaceModuleEntries === undefined
+                            ? {}
+                            : {
+                                clear: (workspaceId) =>
+                                    environment.clearWorkspaceModuleEntries!(workspaceId, SCHEDULE_OWNER, SCHEDULE_OCCURRENCE_KIND),
+                            }),
+                    },
+                }
+                : {}),
             ...(environment.lowerClientCalls === undefined
                 ? {}
                 : { lowerCalls: (calls, workspaceId) => environment.lowerClientCalls!(calls, workspaceId) }),
+            ...(environment.invokeModuleAction === undefined
+                ? {}
+                : { invokeAction: (name, params, context) => environment.invokeModuleAction!(name, params, context) }),
         });
     }
 
     get scheduler(): Scheduler {
         return this.#scheduler;
+    }
+
+    // {§schedule-principals} — non-admin participant actors and attenuated sessions only view obligations they own or are assigned to.
+    canViewDefinition(_alias: string, definition: ScheduleDefinition, identity: FunctionalityIdentity): boolean {
+        if (identity.isAdmin !== false) return true;
+        const principalUri = resolveParticipantPrincipalUri(identity);
+        if (principalUri === undefined) return false;
+        return definition.owner === principalUri || definition.assignee === principalUri;
+    }
+
+    // {§schedule-principals} — confine non-admin participant actors and attenuated sessions to declarative obligations owned by their own URI.
+    assertActionAllowed(
+        verb: "add" | "replace" | "enable" | "disable" | "remove",
+        alias: string,
+        current: { readonly origin: FunctionalityOrigin; readonly definition: ScheduleDefinition; readonly enabled: boolean } | undefined,
+        identity: FunctionalityIdentity,
+        nextDefinition?: ScheduleDefinition,
+    ): void {
+        if (identity.isAdmin !== false) return;
+        const principalUri = requireParticipantPrincipalUri(alias, identity);
+        if (verb === "add" || verb === "replace") {
+            if (nextDefinition !== undefined) {
+                assertParticipantDefinitionAllowed(alias, nextDefinition, principalUri);
+            }
+            if (current !== undefined && current.definition.owner !== principalUri) {
+                throw failure(
+                    "schedule-owner-forbidden",
+                    403,
+                    `Participant actors may only author obligations owned by their own ${principalUri.startsWith("session://") ? "session://<name>" : "acp://<id>"} identity.`,
+                    { alias, retryable: false },
+                );
+            }
+            return;
+        }
+        if (current === undefined || current.definition.owner !== principalUri) {
+            throw failure(
+                "schedule-owner-forbidden",
+                403,
+                `Participant actors may only modify obligations owned by their own ${principalUri.startsWith("session://") ? "session://<name>" : "acp://<id>"} identity.`,
+                { alias, retryable: false },
+            );
+        }
     }
 
     async available(): Promise<readonly FunctionalityServiceDefinition<ScheduleDefinition>[]> {
@@ -285,11 +425,20 @@ export default class ScheduleFunctionality implements FunctionalityAdapter<never
                 cause,
             );
         }
-        if (isScriptDefinition(definition) && this.#environment?.lowerClientCalls !== undefined) {
-            await this.#environment.lowerClientCalls(
-                definition.run,
-                identity.workspaceId,
-            );
+        if (identity.isAdmin === false) {
+            const principalUri = requireParticipantPrincipalUri(alias, identity);
+            assertParticipantDefinitionAllowed(alias, definition, principalUri);
+            if (definition.owner === undefined) {
+                definition = { ...definition, owner: principalUri };
+            }
+        }
+        if (this.#environment?.lowerClientCalls !== undefined) {
+            if (isScriptDefinition(definition)) {
+                await this.#environment.lowerClientCalls(definition.run, identity.workspaceId);
+            }
+            for (const hookCalls of extractHookToolCalls(definition.on)) {
+                await this.#environment.lowerClientCalls(hookCalls, identity.workspaceId);
+            }
         }
         const now = this.#scheduler.now();
         const zone = await this.#zone(identity);
@@ -365,10 +514,8 @@ export default class ScheduleFunctionality implements FunctionalityAdapter<never
                         continue;
                     }
                 }
-                const rawLedger = this.#scheduler.ledgerEntry(workspaceId, alias);
-                const status: ScheduleStatus = rawLedger !== undefined && rawLedger.definitionHash === hashDefinition(read)
-                    ? rawLedger.status
-                    : "open";
+                const projected = this.#scheduler.projectedLedgerEntry(workspaceId, alias, { definition: read, parsed }, now);
+                const status: ScheduleStatus = projected?.status ?? "open";
                 if (status === "open" && activePolicy !== null && (activePolicy.maxPerWorkspace > 0 || activePolicy.maxTotal > 0)) {
                     const exceedsWorkspace = activePolicy.maxPerWorkspace > 0 && workspaceOpenTimed + 1 > activePolicy.maxPerWorkspace;
                     const exceedsTotal = !exceedsWorkspace && activePolicy.maxTotal > 0 && otherTotal + workspaceOpenTimed + 1 > activePolicy.maxTotal;
@@ -441,11 +588,9 @@ export default class ScheduleFunctionality implements FunctionalityAdapter<never
                 : (origin ?? "workspace");
             const catchup = definition.catchup ?? defaultCatchup(parsed);
 
-            const defHash = hashDefinition(definition);
-            const rawLedger = this.#scheduler.ledgerEntry(workspaceId, alias);
-            const ledger = rawLedger !== undefined && rawLedger.definitionHash === defHash && preparation.force !== alias
-                ? rawLedger
-                : undefined;
+            const ledger = preparation.force === alias
+                ? undefined
+                : this.#scheduler.projectedLedgerEntry(workspaceId, alias, { definition, parsed }, now);
 
             if (ledger?.status === "fail" && ledger.problem !== undefined) {
                 rules.set(alias, { alias, definition, parsed, catchup, origin: effectiveOrigin });
@@ -489,34 +634,56 @@ export default class ScheduleFunctionality implements FunctionalityAdapter<never
 
             rules.set(alias, { alias, definition, parsed, catchup, origin: effectiveOrigin });
             const zone = parsed?.zone ?? defaultZone;
-            const cursor = admission?.alias === alias
+            const pureDeclarative = isDeclarativeDefinition(definition) && !(isTriggerMap(definition.on) && definition.on.due !== undefined);
+            const cursor = admission?.alias === alias && ledger === undefined
                 ? admission.at
-                : catchup && ledger !== undefined
+                : !pureDeclarative && catchup && ledger !== undefined
                     ? (ledger.lastFiredAt ?? ledger.createdAt)
                     : now;
-            const next = parsed === null || status === "done" ? null : nextOccurrence(parsed, cursor);
+            const terminalDone = status === "done" && (parsed === null || isOneShotRule(parsed));
+            const next = parsed === null || terminalDone
+                ? null
+                : nextOccurrence(parsed, status === "done" ? Math.max(cursor, now) : cursor);
             const exhausted = parsed !== null && next === null;
             const text = parsed === null
                 ? (definition.rule === "manual" ? "manual trigger" : "unscheduled single-shot obligation")
                 : `${describeRule(parsed)}${next === null ? "; no future occurrences" : ""}`;
+            const occurrence = ledger !== undefined
+                ? ledger.occurrence
+                : this.#scheduler.initialOccurrence({ definition, parsed }, now);
+            const streak = ledger?.streak ?? 0;
+            const kind = isScriptDefinition(definition)
+                ? "run"
+                : isPromptDefinition(definition)
+                    ? "prompt"
+                    : "task";
+            const target = "target" in definition ? definition.target : undefined;
 
             stagedOutcomes.set(alias, {
                 state: "active",
                 detail: {
                     path: `schedule:///rules/${encodeURIComponent(alias)}`,
-                    kind: isScriptDefinition(definition) ? "run" : "prompt",
+                    kind,
                     status,
+                    occurrence,
+                    streak,
                     rule: parsed === null ? definition.rule : parsed.text,
                     zone,
                     text,
                     next: next === null ? null : isoString(next),
                     exhausted,
                     catchup,
+                    sticky: Boolean(definition.sticky),
                     lastFiredAt: ledger?.lastFiredAt != null ? isoString(zoned(ledger.lastFiredAt, zone)) : null,
+                    reviewAt: ledger?.reviewAt != null ? isoString(zoned(ledger.reviewAt, zone)) : null,
                     doneAt: ledger?.doneAt != null ? isoString(zoned(ledger.doneAt, zone)) : null,
                     lastDoneAt: ledger?.lastDoneAt != null ? isoString(zoned(ledger.lastDoneAt, zone)) : null,
                     loopId: ledger?.loopId ?? null,
-                    ...(definition.target === undefined ? {} : { target: definition.target }),
+                    ...(definition.title === undefined ? {} : { title: definition.title }),
+                    ...(definition.description === undefined ? {} : { description: definition.description }),
+                    ...(definition.owner === undefined ? {} : { owner: definition.owner }),
+                    ...(definition.assignee === undefined ? {} : { assignee: definition.assignee }),
+                    ...(target === undefined ? {} : { target }),
                     ...(!isScriptDefinition(definition) && definition.persona !== undefined ? { persona: definition.persona } : {}),
                 },
             });

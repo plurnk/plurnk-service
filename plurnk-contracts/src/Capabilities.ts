@@ -1,6 +1,8 @@
 // {§credential-authority} {§http-admission} {§session-capability-scope}
 // Runtime-neutral principal and session capability semilattice shared by auth admission and VM dispatch.
 
+import { isValidWorkspaceName } from "./WorkspaceName.ts";
+
 export const NEUTRAL_IDENTITY_SCOPES = ["openid", "profile", "email", "offline_access"] as const;
 export const HOST_EXEC_RUNTIMES = ["sh", "js", "python3"] as const;
 
@@ -9,6 +11,9 @@ export type FileAccessLevel = "none" | "read" | "write";
 export type NetAccessLevel = "none" | "read" | "write";
 export type WorkspaceFileAccessLevel = "read" | "write";
 export type GrantedFileCapability = "files:read" | "files:write";
+export type WorkspaceScopeTarget =
+    | number
+    | { readonly id?: number | null; readonly name?: string | null };
 
 /**
  * Canonical workspace-local session capability envelope:
@@ -21,14 +26,25 @@ export type SessionCapabilityScope = readonly string[] | null;
 export type ParsedCapabilityScope =
     | { readonly kind: "acp"; readonly raw: string }
     | { readonly kind: "acp-workspace"; readonly raw: string; readonly workspaceId: number }
+    | { readonly kind: "acp-workspace-name"; readonly raw: string; readonly workspaceName: string }
     | { readonly kind: "session-all"; readonly raw: string }
     | { readonly kind: "session-workspace"; readonly raw: string; readonly workspaceId: number }
+    | { readonly kind: "session-workspace-name"; readonly raw: string; readonly workspaceName: string }
+    | { readonly kind: "actor-all"; readonly raw: string }
+    | { readonly kind: "actor-workspace"; readonly raw: string; readonly workspaceId: number }
+    | { readonly kind: "actor-workspace-name"; readonly raw: string; readonly workspaceName: string }
     | { readonly kind: "files-all"; readonly raw: string; readonly access: WorkspaceFileAccessLevel }
     | {
           readonly kind: "files-workspace";
           readonly raw: string;
           readonly access: WorkspaceFileAccessLevel;
           readonly workspaceId: number;
+      }
+    | {
+          readonly kind: "files-workspace-name";
+          readonly raw: string;
+          readonly access: WorkspaceFileAccessLevel;
+          readonly workspaceName: string;
       }
     | { readonly kind: "exec-all"; readonly raw: string }
     | { readonly kind: "exec-runtime"; readonly raw: string; readonly runtime: HostExecRuntime }
@@ -43,10 +59,16 @@ export interface PrincipalCapabilities {
     readonly fullAuthority: boolean;
     readonly acp: boolean;
     readonly acpWorkspaces: ReadonlySet<number>;
+    readonly acpWorkspaceNames: ReadonlySet<string>;
     readonly sessionAll: boolean;
     readonly sessionWorkspaces: ReadonlySet<number>;
+    readonly sessionWorkspaceNames: ReadonlySet<string>;
+    readonly actorAll: boolean;
+    readonly actorWorkspaces: ReadonlySet<number>;
+    readonly actorWorkspaceNames: ReadonlySet<string>;
     readonly filesAll: FileAccessLevel;
     readonly filesByWorkspace: ReadonlyMap<number, WorkspaceFileAccessLevel>;
+    readonly filesByWorkspaceName: ReadonlyMap<string, WorkspaceFileAccessLevel>;
     readonly execAll: boolean;
     readonly execRuntimes: ReadonlySet<HostExecRuntime>;
     readonly mcpAll: boolean;
@@ -78,6 +100,7 @@ export type SessionCapabilityNormalizationResult =
 const CAPABILITY_NAMESPACES: ReadonlySet<string> = new Set([
     "acp",
     "session",
+    "actor",
     "files",
     "exec",
     "mcp",
@@ -85,9 +108,11 @@ const CAPABILITY_NAMESPACES: ReadonlySet<string> = new Set([
 ]);
 const HOST_EXEC_RUNTIME_SET: ReadonlySet<string> = new Set(HOST_EXEC_RUNTIMES);
 const POSITIVE_WORKSPACE_ID = /^[1-9]\d*$/u;
+const NUMERIC_OR_SIGNED_DIGITS = /^[+-]?\d+$/u;
 const MCP_SERVER_TOKEN = /^[a-z][a-z0-9_-]*$/u;
-// RFC 6749 nqchar without `:` (`0x3a`) so `mcp:<server>:<tool>` splits unambiguously while allowing `/`, `.`, `-`, `_`.
+// RFC 6749 nqchar without `:` (`0x3a`) so `mcp:<server>:<tool>` and `<ns>:<workspaceName>` split unambiguously while allowing `/`, `.`, `-`, `_`.
 const MCP_TOOL_TOKEN = /^[\x21\x23-\x39\x3b-\x5b\x5d-\x7e]{1,128}$/u;
+const WORKSPACE_SCOPE_NAME_TOKEN = /^[\x21\x23-\x39\x3b-\x5b\x5d-\x7e]{1,128}$/u;
 
 const maxAccess = (a: FileAccessLevel, b: FileAccessLevel): FileAccessLevel => {
     if (a === "write" || b === "write") return "write";
@@ -112,6 +137,33 @@ const parsePositiveWorkspaceId = (segment: string | undefined): number | null =>
     return Number.isSafeInteger(id) && id >= 1 ? id : null;
 };
 
+const parseWorkspaceQualifier = (
+    segment: string | undefined,
+):
+    | { readonly kind: "id"; readonly workspaceId: number }
+    | { readonly kind: "name"; readonly workspaceName: string }
+    | null => {
+    if (segment === undefined || segment.length === 0) return null;
+    const workspaceId = parsePositiveWorkspaceId(segment);
+    if (workspaceId !== null) {
+        return { kind: "id", workspaceId };
+    }
+    if (NUMERIC_OR_SIGNED_DIGITS.test(segment)) {
+        return null;
+    }
+    if (
+        segment.trim() !== segment ||
+        !WORKSPACE_SCOPE_NAME_TOKEN.test(segment) ||
+        segment.startsWith("/") ||
+        segment.endsWith("/") ||
+        segment.includes("//") ||
+        !isValidWorkspaceName(segment)
+    ) {
+        return null;
+    }
+    return { kind: "name", workspaceName: segment };
+};
+
 const isHostExecRuntime = (value: string | undefined): value is HostExecRuntime =>
     value !== undefined && HOST_EXEC_RUNTIME_SET.has(value);
 
@@ -134,16 +186,27 @@ export const parseCapabilityScope = (raw: string): ParsedCapabilityScope => {
     if (head === "acp") {
         if (segments.length === 1) return { kind: "acp", raw };
         if (segments.length === 2) {
-            const workspaceId = parsePositiveWorkspaceId(segments[1]);
-            if (workspaceId !== null) return { kind: "acp-workspace", raw, workspaceId };
+            const ws = parseWorkspaceQualifier(segments[1]);
+            if (ws?.kind === "id") return { kind: "acp-workspace", raw, workspaceId: ws.workspaceId };
+            if (ws?.kind === "name") return { kind: "acp-workspace-name", raw, workspaceName: ws.workspaceName };
         }
         return { kind: "malformed", raw };
     }
     if (head === "session") {
         if (segments.length === 1) return { kind: "session-all", raw };
         if (segments.length === 2) {
-            const workspaceId = parsePositiveWorkspaceId(segments[1]);
-            if (workspaceId !== null) return { kind: "session-workspace", raw, workspaceId };
+            const ws = parseWorkspaceQualifier(segments[1]);
+            if (ws?.kind === "id") return { kind: "session-workspace", raw, workspaceId: ws.workspaceId };
+            if (ws?.kind === "name") return { kind: "session-workspace-name", raw, workspaceName: ws.workspaceName };
+        }
+        return { kind: "malformed", raw };
+    }
+    if (head === "actor") {
+        if (segments.length === 1) return { kind: "actor-all", raw };
+        if (segments.length === 2) {
+            const ws = parseWorkspaceQualifier(segments[1]);
+            if (ws?.kind === "id") return { kind: "actor-workspace", raw, workspaceId: ws.workspaceId };
+            if (ws?.kind === "name") return { kind: "actor-workspace-name", raw, workspaceName: ws.workspaceName };
         }
         return { kind: "malformed", raw };
     }
@@ -156,9 +219,12 @@ export const parseCapabilityScope = (raw: string): ParsedCapabilityScope => {
             return { kind: "files-all", raw, access };
         }
         if (segments.length === 3) {
-            const workspaceId = parsePositiveWorkspaceId(segments[2]);
-            if (workspaceId !== null) {
-                return { kind: "files-workspace", raw, access, workspaceId };
+            const ws = parseWorkspaceQualifier(segments[2]);
+            if (ws?.kind === "id") {
+                return { kind: "files-workspace", raw, access, workspaceId: ws.workspaceId };
+            }
+            if (ws?.kind === "name") {
+                return { kind: "files-workspace-name", raw, access, workspaceName: ws.workspaceName };
             }
         }
         return { kind: "malformed", raw };
@@ -229,10 +295,16 @@ export const evaluatePrincipalCapabilities = (
     let hasRecognizedCapability = false;
     let hasAcp = false;
     const acpWorkspaces = new Set<number>();
+    const acpWorkspaceNames = new Set<string>();
     let sessionAll = false;
     const sessionWorkspaces = new Set<number>();
+    const sessionWorkspaceNames = new Set<string>();
+    let actorAll = false;
+    const actorWorkspaces = new Set<number>();
+    const actorWorkspaceNames = new Set<string>();
     let filesAll: FileAccessLevel = "none";
     const filesByWorkspace = new Map<number, WorkspaceFileAccessLevel>();
+    const filesByWorkspaceName = new Map<string, WorkspaceFileAccessLevel>();
     let execAll = false;
     const execRuntimes = new Set<HostExecRuntime>();
     let mcpAll = false;
@@ -255,6 +327,10 @@ export const evaluatePrincipalCapabilities = (
                     hasRecognizedCapability = true;
                     acpWorkspaces.add(parsed.workspaceId);
                     break;
+                case "acp-workspace-name":
+                    hasRecognizedCapability = true;
+                    acpWorkspaceNames.add(parsed.workspaceName);
+                    break;
                 case "session-all":
                     hasRecognizedCapability = true;
                     sessionAll = true;
@@ -262,6 +338,22 @@ export const evaluatePrincipalCapabilities = (
                 case "session-workspace":
                     hasRecognizedCapability = true;
                     sessionWorkspaces.add(parsed.workspaceId);
+                    break;
+                case "session-workspace-name":
+                    hasRecognizedCapability = true;
+                    sessionWorkspaceNames.add(parsed.workspaceName);
+                    break;
+                case "actor-all":
+                    hasRecognizedCapability = true;
+                    actorAll = true;
+                    break;
+                case "actor-workspace":
+                    hasRecognizedCapability = true;
+                    actorWorkspaces.add(parsed.workspaceId);
+                    break;
+                case "actor-workspace-name":
+                    hasRecognizedCapability = true;
+                    actorWorkspaceNames.add(parsed.workspaceName);
                     break;
                 case "files-all":
                     hasRecognizedCapability = true;
@@ -272,6 +364,13 @@ export const evaluatePrincipalCapabilities = (
                     filesByWorkspace.set(
                         parsed.workspaceId,
                         maxWorkspaceAccess(filesByWorkspace.get(parsed.workspaceId), parsed.access),
+                    );
+                    break;
+                case "files-workspace-name":
+                    hasRecognizedCapability = true;
+                    filesByWorkspaceName.set(
+                        parsed.workspaceName,
+                        maxWorkspaceAccess(filesByWorkspaceName.get(parsed.workspaceName), parsed.access),
                     );
                     break;
                 case "exec-all":
@@ -333,10 +432,16 @@ export const evaluatePrincipalCapabilities = (
                 fullAuthority: true,
                 acp: true,
                 acpWorkspaces: new Set(),
+                acpWorkspaceNames: new Set(),
                 sessionAll: true,
                 sessionWorkspaces: new Set(),
+                sessionWorkspaceNames: new Set(),
+                actorAll: false,
+                actorWorkspaces: new Set(),
+                actorWorkspaceNames: new Set(),
                 filesAll: "write",
                 filesByWorkspace: new Map(),
+                filesByWorkspaceName: new Map(),
                 execAll: true,
                 execRuntimes: new Set(),
                 mcpAll: true,
@@ -363,10 +468,16 @@ export const evaluatePrincipalCapabilities = (
                 fullAuthority: true,
                 acp: true,
                 acpWorkspaces,
+                acpWorkspaceNames,
                 sessionAll: true,
                 sessionWorkspaces,
+                sessionWorkspaceNames,
+                actorAll,
+                actorWorkspaces,
+                actorWorkspaceNames,
                 filesAll: "write",
                 filesByWorkspace,
+                filesByWorkspaceName,
                 execAll: true,
                 execRuntimes,
                 mcpAll: true,
@@ -385,10 +496,16 @@ export const evaluatePrincipalCapabilities = (
             fullAuthority: false,
             acp: false,
             acpWorkspaces,
+            acpWorkspaceNames,
             sessionAll,
             sessionWorkspaces,
+            sessionWorkspaceNames,
+            actorAll,
+            actorWorkspaces,
+            actorWorkspaceNames,
             filesAll,
             filesByWorkspace,
+            filesByWorkspaceName,
             execAll,
             execRuntimes,
             mcpAll,
@@ -401,93 +518,244 @@ export const evaluatePrincipalCapabilities = (
     };
 };
 
+interface NormalizedWorkspaceTarget {
+    readonly id: number | null;
+    readonly name: string | null;
+}
+
+const normalizeWorkspaceTarget = (
+    workspace: WorkspaceScopeTarget,
+    workspaceName?: string | null,
+): NormalizedWorkspaceTarget => {
+    if (typeof workspace === "number") {
+        return {
+            id: Number.isSafeInteger(workspace) && workspace >= 1 ? workspace : null,
+            name: typeof workspaceName === "string" && workspaceName.length > 0 ? workspaceName : null,
+        };
+    }
+    const rawId = workspace.id;
+    const rawName = workspaceName ?? workspace.name;
+    return {
+        id: typeof rawId === "number" && Number.isSafeInteger(rawId) && rawId >= 1 ? rawId : null,
+        name: typeof rawName === "string" && rawName.length > 0 ? rawName : null,
+    };
+};
+
+export const resolvePrincipalWorkspaceNames = (
+    capabilities: PrincipalCapabilities,
+    workspaces: ReadonlyArray<{ readonly id: number; readonly name: string }>,
+): PrincipalCapabilities => {
+    if (
+        workspaces.length === 0 ||
+        (capabilities.acpWorkspaceNames.size === 0 &&
+            capabilities.sessionWorkspaceNames.size === 0 &&
+            capabilities.actorWorkspaceNames.size === 0 &&
+            capabilities.filesByWorkspaceName.size === 0)
+    ) {
+        return capabilities;
+    }
+
+    const acpWorkspaces = new Set<number>(capabilities.acpWorkspaces);
+    const sessionWorkspaces = new Set<number>(capabilities.sessionWorkspaces);
+    const actorWorkspaces = new Set<number>(capabilities.actorWorkspaces);
+    const filesByWorkspace = new Map<number, WorkspaceFileAccessLevel>(capabilities.filesByWorkspace);
+
+    for (const ws of workspaces) {
+        if (!Number.isSafeInteger(ws.id) || ws.id < 1 || typeof ws.name !== "string" || ws.name.length === 0) {
+            continue;
+        }
+        if (capabilities.acpWorkspaceNames.has(ws.name)) {
+            acpWorkspaces.add(ws.id);
+        }
+        if (capabilities.sessionWorkspaceNames.has(ws.name)) {
+            sessionWorkspaces.add(ws.id);
+        }
+        if (capabilities.actorWorkspaceNames.has(ws.name)) {
+            actorWorkspaces.add(ws.id);
+        }
+        const namedAccess = capabilities.filesByWorkspaceName.get(ws.name);
+        if (namedAccess !== undefined) {
+            filesByWorkspace.set(ws.id, maxWorkspaceAccess(filesByWorkspace.get(ws.id), namedAccess));
+        }
+    }
+
+    return {
+        ...capabilities,
+        acpWorkspaces,
+        sessionWorkspaces,
+        actorWorkspaces,
+        filesByWorkspace,
+    };
+};
+
 export const isWorkspaceFullAuthority = (
     capabilities: PrincipalCapabilities,
-    workspaceId: number,
-): boolean =>
-    capabilities.acp ||
-    capabilities.fullAuthority ||
-    capabilities.acpWorkspaces.has(workspaceId);
+    workspace: WorkspaceScopeTarget,
+    workspaceName?: string | null,
+): boolean => {
+    if (capabilities.acp || capabilities.fullAuthority) return true;
+    const target = normalizeWorkspaceTarget(workspace, workspaceName);
+    if (target.id !== null && capabilities.acpWorkspaces.has(target.id)) return true;
+    if (target.name !== null && capabilities.acpWorkspaceNames.has(target.name)) return true;
+    return false;
+};
 
 export const hasAnySessionAccess = (capabilities: PrincipalCapabilities): boolean =>
     capabilities.acp ||
     capabilities.fullAuthority ||
     capabilities.acpWorkspaces.size > 0 ||
+    capabilities.acpWorkspaceNames.size > 0 ||
     capabilities.sessionAll ||
-    capabilities.sessionWorkspaces.size > 0;
+    capabilities.sessionWorkspaces.size > 0 ||
+    capabilities.sessionWorkspaceNames.size > 0;
 
 export const hasWorkspaceSessionAccess = (
     capabilities: PrincipalCapabilities,
-    workspaceId: number,
+    workspace: WorkspaceScopeTarget,
+    workspaceName?: string | null,
+): boolean => {
+    if (isWorkspaceFullAuthority(capabilities, workspace, workspaceName) || capabilities.sessionAll) {
+        return true;
+    }
+    const target = normalizeWorkspaceTarget(workspace, workspaceName);
+    if (target.id !== null && capabilities.sessionWorkspaces.has(target.id)) return true;
+    if (target.name !== null && capabilities.sessionWorkspaceNames.has(target.name)) return true;
+    return false;
+};
+
+export const hasAnyActorAccess = (capabilities: PrincipalCapabilities): boolean =>
+    capabilities.actorAll ||
+    capabilities.actorWorkspaces.size > 0 ||
+    capabilities.actorWorkspaceNames.size > 0;
+
+const matchesDirectWorkspaceActorGrant = (
+    capabilities: PrincipalCapabilities,
+    target: NormalizedWorkspaceTarget,
 ): boolean =>
-    isWorkspaceFullAuthority(capabilities, workspaceId) ||
-    capabilities.sessionAll ||
-    capabilities.sessionWorkspaces.has(workspaceId);
+    capabilities.actorAll ||
+    (target.id !== null && capabilities.actorWorkspaces.has(target.id)) ||
+    (target.name !== null && capabilities.actorWorkspaceNames.has(target.name));
+
+export const hasWorkspaceParticipantAccess = (
+    capabilities: PrincipalCapabilities,
+    workspace: WorkspaceScopeTarget,
+    workspaceName?: string | null,
+): boolean => {
+    if (hasWorkspaceSessionAccess(capabilities, workspace, workspaceName)) return true;
+    const target = normalizeWorkspaceTarget(workspace, workspaceName);
+    return matchesDirectWorkspaceActorGrant(capabilities, target);
+};
+
+export const isWorkspaceActorOnlyPrincipal = (
+    capabilities: PrincipalCapabilities,
+    workspace: WorkspaceScopeTarget,
+    workspaceName?: string | null,
+): boolean => {
+    if (isWorkspaceFullAuthority(capabilities, workspace, workspaceName)) return false;
+    if (hasWorkspaceSessionAccess(capabilities, workspace, workspaceName)) return false;
+    const target = normalizeWorkspaceTarget(workspace, workspaceName);
+    return matchesDirectWorkspaceActorGrant(capabilities, target);
+};
 
 export const effectiveWorkspaceFileAccess = (
     capabilities: PrincipalCapabilities,
-    workspaceId: number,
+    workspace: WorkspaceScopeTarget,
+    workspaceName?: string | null,
 ): FileAccessLevel => {
-    if (isWorkspaceFullAuthority(capabilities, workspaceId)) return "write";
-    return maxAccess(capabilities.filesAll, capabilities.filesByWorkspace.get(workspaceId) ?? "none");
+    if (isWorkspaceFullAuthority(capabilities, workspace, workspaceName)) return "write";
+    const target = normalizeWorkspaceTarget(workspace, workspaceName);
+    let level: FileAccessLevel = capabilities.filesAll;
+    if (target.id !== null) {
+        level = maxAccess(level, capabilities.filesByWorkspace.get(target.id) ?? "none");
+    }
+    if (target.name !== null) {
+        level = maxAccess(level, capabilities.filesByWorkspaceName.get(target.name) ?? "none");
+    }
+    return level;
 };
 
 export const satisfiesCapabilityScope = (
     capabilities: PrincipalCapabilities,
     requiredScope: string,
+    workspaces?: ReadonlyArray<{ readonly id: number; readonly name: string }>,
 ): boolean => {
+    const resolved = workspaces !== undefined ? resolvePrincipalWorkspaceNames(capabilities, workspaces) : capabilities;
+    const targetById = (workspaceId: number): WorkspaceScopeTarget => {
+        const matched = workspaces?.find((w) => w.id === workspaceId);
+        return matched !== undefined ? { id: workspaceId, name: matched.name } : workspaceId;
+    };
+    const targetByName = (workspaceName: string): WorkspaceScopeTarget => {
+        const matched = workspaces?.find((w) => w.name === workspaceName);
+        return matched !== undefined ? { id: matched.id, name: workspaceName } : { name: workspaceName };
+    };
     const parsed = parseCapabilityScope(requiredScope);
     switch (parsed.kind) {
         case "acp":
-            return capabilities.acp || capabilities.fullAuthority;
+            return resolved.acp || resolved.fullAuthority;
         case "acp-workspace":
-            return isWorkspaceFullAuthority(capabilities, parsed.workspaceId);
+            return isWorkspaceFullAuthority(resolved, targetById(parsed.workspaceId));
+        case "acp-workspace-name":
+            return isWorkspaceFullAuthority(resolved, targetByName(parsed.workspaceName));
         case "session-all":
-            return capabilities.acp || capabilities.fullAuthority || capabilities.sessionAll;
+            return resolved.acp || resolved.fullAuthority || resolved.sessionAll;
         case "session-workspace":
-            return hasWorkspaceSessionAccess(capabilities, parsed.workspaceId);
+            return hasWorkspaceSessionAccess(resolved, targetById(parsed.workspaceId));
+        case "session-workspace-name":
+            return hasWorkspaceSessionAccess(resolved, targetByName(parsed.workspaceName));
+        case "actor-all":
+            return resolved.acp || resolved.fullAuthority || resolved.sessionAll || resolved.actorAll;
+        case "actor-workspace":
+            return hasWorkspaceParticipantAccess(resolved, targetById(parsed.workspaceId));
+        case "actor-workspace-name":
+            return hasWorkspaceParticipantAccess(resolved, targetByName(parsed.workspaceName));
         case "files-all":
-            if (capabilities.acp || capabilities.fullAuthority) return true;
+            if (resolved.acp || resolved.fullAuthority) return true;
             return parsed.access === "read"
-                ? capabilities.filesAll === "read" || capabilities.filesAll === "write"
-                : capabilities.filesAll === "write";
+                ? resolved.filesAll === "read" || resolved.filesAll === "write"
+                : resolved.filesAll === "write";
         case "files-workspace": {
-            const level = effectiveWorkspaceFileAccess(capabilities, parsed.workspaceId);
+            const level = effectiveWorkspaceFileAccess(resolved, targetById(parsed.workspaceId));
+            return parsed.access === "read"
+                ? level === "read" || level === "write"
+                : level === "write";
+        }
+        case "files-workspace-name": {
+            const level = effectiveWorkspaceFileAccess(resolved, targetByName(parsed.workspaceName));
             return parsed.access === "read"
                 ? level === "read" || level === "write"
                 : level === "write";
         }
         case "exec-all":
-            return capabilities.acp || capabilities.fullAuthority || capabilities.execAll;
+            return resolved.acp || resolved.fullAuthority || resolved.execAll;
         case "exec-runtime":
             return (
-                capabilities.acp ||
-                capabilities.fullAuthority ||
-                capabilities.execAll ||
-                capabilities.execRuntimes.has(parsed.runtime)
+                resolved.acp ||
+                resolved.fullAuthority ||
+                resolved.execAll ||
+                resolved.execRuntimes.has(parsed.runtime)
             );
         case "mcp-all":
-            return capabilities.acp || capabilities.fullAuthority || capabilities.mcpAll;
+            return resolved.acp || resolved.fullAuthority || resolved.mcpAll;
         case "mcp-server":
             return (
-                capabilities.acp ||
-                capabilities.fullAuthority ||
-                capabilities.mcpAll ||
-                capabilities.mcpServers.has(parsed.server)
+                resolved.acp ||
+                resolved.fullAuthority ||
+                resolved.mcpAll ||
+                resolved.mcpServers.has(parsed.server)
             );
         case "mcp-tool":
             return (
-                capabilities.acp ||
-                capabilities.fullAuthority ||
-                capabilities.mcpAll ||
-                capabilities.mcpServers.has(parsed.server) ||
-                capabilities.mcpToolsByServer.get(parsed.server)?.has(parsed.tool) === true
+                resolved.acp ||
+                resolved.fullAuthority ||
+                resolved.mcpAll ||
+                resolved.mcpServers.has(parsed.server) ||
+                resolved.mcpToolsByServer.get(parsed.server)?.has(parsed.tool) === true
             );
         case "net":
-            if (capabilities.acp || capabilities.fullAuthority) return true;
+            if (resolved.acp || resolved.fullAuthority) return true;
             return parsed.access === "read"
-                ? capabilities.netAccess === "read" || capabilities.netAccess === "write"
-                : capabilities.netAccess === "write";
+                ? resolved.netAccess === "read" || resolved.netAccess === "write"
+                : resolved.netAccess === "write";
         case "neutral":
         case "malformed":
             return false;
@@ -497,13 +765,15 @@ export const satisfiesCapabilityScope = (
 export const satisfiesAnyCapabilityScope = (
     capabilities: PrincipalCapabilities,
     requiredScopes: readonly string[],
-): boolean => requiredScopes.some((scope) => satisfiesCapabilityScope(capabilities, scope));
+    workspaces?: ReadonlyArray<{ readonly id: number; readonly name: string }>,
+): boolean => requiredScopes.some((scope) => satisfiesCapabilityScope(capabilities, scope, workspaces));
 
 export const listGrantedWorkspaceFileCapabilities = (
     capabilities: PrincipalCapabilities,
-    workspaceId: number,
+    workspace: WorkspaceScopeTarget,
+    workspaceName?: string | null,
 ): readonly GrantedFileCapability[] => {
-    const level = effectiveWorkspaceFileAccess(capabilities, workspaceId);
+    const level = effectiveWorkspaceFileAccess(capabilities, workspace, workspaceName);
     if (level === "write") return ["files:read", "files:write"];
     if (level === "read") return ["files:read"];
     return [];
@@ -623,8 +893,14 @@ export const normalizeSessionCapabilityScope = (
                 grants.net = maxAccess(grants.net, parsed.access);
                 break;
             case "acp-workspace":
+            case "acp-workspace-name":
             case "session-workspace":
+            case "session-workspace-name":
+            case "actor-all":
+            case "actor-workspace":
+            case "actor-workspace-name":
             case "files-workspace":
+            case "files-workspace-name":
             case "neutral":
             case "malformed":
                 malformedScopes.push(raw);
@@ -801,16 +1077,17 @@ export const isSessionCapabilitySubset = (
  */
 export const deriveWorkspaceSessionCapabilityScope = (
     capabilities: PrincipalCapabilities,
-    workspaceId: number,
+    workspace: WorkspaceScopeTarget,
+    workspaceName?: string | null,
 ): { readonly allowed: true; readonly scope: SessionCapabilityScope } | { readonly allowed: false } => {
-    if (!hasWorkspaceSessionAccess(capabilities, workspaceId)) {
+    if (!hasWorkspaceSessionAccess(capabilities, workspace, workspaceName)) {
         return { allowed: false };
     }
-    if (isWorkspaceFullAuthority(capabilities, workspaceId)) {
+    if (isWorkspaceFullAuthority(capabilities, workspace, workspaceName)) {
         return { allowed: true, scope: null };
     }
     const grants = emptyStructuredGrants();
-    grants.files = effectiveWorkspaceFileAccess(capabilities, workspaceId);
+    grants.files = effectiveWorkspaceFileAccess(capabilities, workspace, workspaceName);
     grants.execAll = capabilities.execAll;
     for (const rt of capabilities.execRuntimes) grants.execRuntimes.add(rt);
     grants.mcpAll = capabilities.mcpAll;
@@ -925,9 +1202,19 @@ export const globalFilesAccessCeiling = (
     projectRootConfinement: "unrestricted" | "confined" | "none",
 ): FileAccessLevel => {
     if (projectRootConfinement === "none") return "none";
-    if (capabilities.acp || capabilities.fullAuthority || capabilities.acpWorkspaces.size > 0) return "write";
+    if (
+        capabilities.acp ||
+        capabilities.fullAuthority ||
+        capabilities.acpWorkspaces.size > 0 ||
+        capabilities.acpWorkspaceNames.size > 0
+    ) {
+        return "write";
+    }
     let ceiling = capabilities.filesAll;
     for (const access of capabilities.filesByWorkspace.values()) {
+        ceiling = maxAccess(ceiling, access);
+    }
+    for (const access of capabilities.filesByWorkspaceName.values()) {
         ceiling = maxAccess(ceiling, access);
     }
     return ceiling;
@@ -935,15 +1222,13 @@ export const globalFilesAccessCeiling = (
 
 export const hasAnyWorkspaceFileGrant = (
     capabilities: PrincipalCapabilities,
-    workspaceIds: readonly number[],
+    workspaces: ReadonlyArray<number | { readonly id: number; readonly name?: string | null }>,
 ): boolean => {
     if (capabilities.acp || capabilities.fullAuthority) return true;
     if (capabilities.filesAll !== "none") return true;
-    return workspaceIds.some(
-        (id) =>
-            capabilities.acpWorkspaces.has(id) ||
-            capabilities.sessionAll ||
-            capabilities.sessionWorkspaces.has(id) ||
-            (capabilities.filesByWorkspace.get(id) ?? "none") !== "none",
+    return workspaces.some(
+        (ws) =>
+            hasWorkspaceSessionAccess(capabilities, ws) ||
+            effectiveWorkspaceFileAccess(capabilities, ws) !== "none",
     );
 };

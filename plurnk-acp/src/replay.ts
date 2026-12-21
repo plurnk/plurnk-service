@@ -44,11 +44,46 @@ const rowMatchesCursor = (row: LogEntryWire, cursor: ReplayCursor): boolean => {
     return cursor.position === "before" ? cmp >= 0 : cmp > 0;
 };
 
-const updateMatchesActor = (update: SessionUpdate, targetActor: string): boolean => {
+export const updateMatchesActor = (
+    update: SessionUpdate,
+    targetActor: string,
+    strictActorId = false,
+): boolean => {
     const meta = isRecord(update._meta) && isRecord(update._meta.plurnk)
         ? update._meta.plurnk
         : undefined;
     if (meta === undefined) return false;
+    if (strictActorId) {
+        if (isRecord(meta.actorProfile) && typeof meta.actorProfile.id === "string") {
+            if (meta.actorProfile.id === targetActor) return true;
+        }
+        if (Array.isArray(meta.actorProfiles) && meta.actorProfiles.length > 0) {
+            if (meta.actorProfiles.some((p) => isRecord(p) && p.id === targetActor)) return true;
+        }
+        if (typeof meta.source === "string" && extractExteriorActorId(meta.source) === targetActor) {
+            return true;
+        }
+        if (
+            isRecord(meta.receipt) &&
+            Array.isArray(meta.receipt.repliedToSources) &&
+            meta.receipt.repliedToSources.some(
+                (src) => typeof src === "string" && extractExteriorActorId(src) === targetActor,
+            )
+        ) {
+            return true;
+        }
+        if (typeof meta.address === "string" && extractExteriorActorId(meta.address) === targetActor) {
+            return true;
+        }
+        const hasStructuredActor =
+            isRecord(meta.actorProfile) ||
+            (Array.isArray(meta.actorProfiles) && meta.actorProfiles.length > 0) ||
+            typeof meta.source === "string";
+        if (!hasStructuredActor && typeof meta.actor === "string" && meta.actor === targetActor) {
+            return true;
+        }
+        return false;
+    }
     if (typeof meta.actor === "string" && meta.actor === targetActor) return true;
     if (Array.isArray(meta.actors) && meta.actors.includes(targetActor)) return true;
     if (
@@ -99,6 +134,7 @@ export const replaySessionHistory = (
         readonly fromCursor?: ReplayCursor;
         readonly projection?: ReplayProjectionMode;
         readonly actor?: string;
+        readonly strictActorId?: boolean;
         readonly limitParam?: number;
         readonly hasOlderHint?: boolean;
         readonly hasNewerHint?: boolean;
@@ -164,7 +200,7 @@ export const replaySessionHistory = (
             ) {
                 continue;
             }
-            if (targetActor !== undefined && !updateMatchesActor(item.update, targetActor)) {
+            if (targetActor !== undefined && !updateMatchesActor(item.update, targetActor, options.strictActorId === true)) {
                 continue;
             }
             bucket.push(item);
@@ -362,10 +398,14 @@ export const replaySessionHistory = (
             const inboxActor = extractActor(msg.source ?? msg.path, msg.actor);
             if (targetActor !== undefined) {
                 const matchesInboxActor =
-                    inboxActor === targetActor ||
-                    msg.actor?.id === targetActor ||
-                    msg.actor?.handle === targetActor ||
-                    extractExteriorActorId(msg.source ?? msg.path) === targetActor;
+                    options.strictActorId === true
+                        ? msg.actor?.id === targetActor ||
+                          extractExteriorActorId(msg.source ?? msg.path) === targetActor ||
+                          (msg.actor === undefined && msg.source === undefined && inboxActor === targetActor)
+                        : inboxActor === targetActor ||
+                          msg.actor?.id === targetActor ||
+                          msg.actor?.handle === targetActor ||
+                          extractExteriorActorId(msg.source ?? msg.path) === targetActor;
                 if (!matchesInboxActor) continue;
             }
             updates.push({

@@ -40,6 +40,35 @@
             "type": "string",
             "minLength": 1
         },
+        "plurnkSkills": {
+            "description": "Explicit SEP-2640 remote Agent Skills reconciled into skill://<name>/ on workspace activation ('*' wildcard forbidden).",
+            "oneOf": [
+                {
+                    "type": "array",
+                    "uniqueItems": true,
+                    "items": {
+                        "$ref": "https://schemas.plurnk.xyz/v0/SkillDefinition.json#/$defs/name"
+                    }
+                },
+                {
+                    "type": "object",
+                    "propertyNames": {
+                        "$ref": "https://schemas.plurnk.xyz/v0/SkillDefinition.json#/$defs/name"
+                    },
+                    "additionalProperties": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                            "sha256": {
+                                "description": "Optional lowercase 64-hex SHA-256 commit digest enforced at skill materialization.",
+                                "type": "string",
+                                "pattern": "^[0-9a-f]{64}$"
+                            }
+                        }
+                    }
+                }
+            ]
+        },
         "stdio": {
             "title": "McpStdioServerDefinition",
             "type": "object",
@@ -82,6 +111,9 @@
                 },
                 "plurnkSession": {
                     "$ref": "#/$defs/plurnkSession"
+                },
+                "plurnkSkills": {
+                    "$ref": "#/$defs/plurnkSkills"
                 }
             }
         },
@@ -140,6 +172,9 @@
                 },
                 "plurnkSession": {
                     "$ref": "#/$defs/plurnkSession"
+                },
+                "plurnkSkills": {
+                    "$ref": "#/$defs/plurnkSkills"
                 }
             }
         }

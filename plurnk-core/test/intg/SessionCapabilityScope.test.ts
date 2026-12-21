@@ -698,7 +698,7 @@ test("{§workload-identity} {§auth-wag} {§mcp-wag} {§session-capability-scope
     );
 });
 
-test("{§db-migrations} {§session-capability-scope} 13.0.0 baseline v41 defaults capability_scope to unattenuated null and enforces SQLite immutability", async (t) => {
+test("{§db-migrations} {§session-capability-scope} 13.0.0 baseline v41 + v42 migration defaults capability_scope to unattenuated null, permits monotonic narrowing, and forbids widening back to null", async (t) => {
     const sandbox = await mkdtemp(join(tmpdir(), "plurnk-mig041-"));
     t.after(() => rm(sandbox, { recursive: true, force: true }));
     const seedSqlDir = join(sandbox, "seed-sql");
@@ -743,13 +743,22 @@ test("{§db-migrations} {§session-capability-scope} 13.0.0 baseline v41 default
         assert.ok(legacy !== null);
         assert.equal(legacy.capabilityScope, null);
         assert.match(legacy.workloadSubject ?? "", /^agent\//u);
+        await reopenedDb.test_mutate_session_capability_scope.run({
+            id: legacy.id,
+            capability_scope: "[]",
+        });
+        const narrowed = await daemon.readSession({
+            workspaceId: 1,
+            identity: { name: "legacy-user" },
+        });
+        assert.deepEqual(narrowed?.capabilityScope, []);
         await assert.rejects(
             () =>
                 reopenedDb.test_mutate_session_capability_scope.run({
                     id: legacy.id,
-                    capability_scope: "[]",
+                    capability_scope: null,
                 }),
-            /session capability_scope is immutable/u,
+            /session capability_scope cannot widen to unrestricted/u,
         );
     } finally {
         await daemon.stop();

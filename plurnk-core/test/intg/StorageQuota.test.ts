@@ -1051,6 +1051,7 @@ test("{§storage-quota} model delete_session and largest confine session cleanup
             persona: null,
             has_capability_scope: 0,
             capability_scope: null,
+            visibility: null,
         });
         assert.ok(childFork !== undefined);
         // 2. Sibling-owned fork that copied history from donor `main` (parent = sibling, donor = main) — must NOT be deletable by `main`.
@@ -1065,6 +1066,7 @@ test("{§storage-quota} model delete_session and largest confine session cleanup
             persona: null,
             has_capability_scope: 0,
             capability_scope: null,
+            visibility: null,
         });
         assert.ok(detachedFork !== undefined);
         await seedHistory(detachedFork.id, "detached-fork-history", true, 2);

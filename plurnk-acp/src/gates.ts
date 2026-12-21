@@ -1,4 +1,4 @@
-// {§acp-proposal-resolve} {§acp-session-owner} Permission and elicitation gate translation and first-responder-wins peer arbitration.
+// {§acp-proposal-resolve} {§acp-session-owner} {§acp-actor-isolation} Permission and elicitation gate translation and first-responder-wins peer arbitration.
 
 import {
     methods,
@@ -10,9 +10,12 @@ import {
 } from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import {
     Problems,
+    deriveWorkspaceSessionCapabilityScope,
     evaluatePrincipalCapabilities,
     isDefaultExteriorActor,
     isRecord,
+    isSessionCapabilitySubset,
+    isWorkspaceActorOnlyPrincipal,
     isWorkspaceFullAuthority,
     parseExteriorActor,
     sanitizeActorHandle,
@@ -22,11 +25,12 @@ import {
     type ProblemDetails,
     type ProposalProjection,
     type ProposalResolution,
+    type WorkspaceScopeTarget,
 } from "@plurnk/plurnk-contracts";
 import type { ApplicationPort } from "@plurnk/plurnk-contracts/port";
 import { buildDiffChanges, buildUnifiedDiff } from "./diff.ts";
 import { extractStartLine } from "./log-entry-projection.ts";
-import { OWNER_ADDRESS, type AcpPeer, type BoundSession } from "./sessions.ts";
+import { OWNER_ADDRESS, workspaceScopeTarget, type AcpPeer, type BoundSession } from "./sessions.ts";
 import SessionTranslator, { terminalIdForEntry } from "./SessionTranslator.ts";
 
 interface Resolution extends ProposalResolution {
@@ -67,12 +71,70 @@ const peerResolvedByProfile = (seam: ApplicationPort, peer: AcpPeer): ExteriorAc
     };
 };
 
-const peerCanWriteStandingRules = (seam: ApplicationPort, peer: AcpPeer, workspaceId: number): boolean => {
+const peerVerifiedActorId = (peer: AcpPeer): string | undefined => {
+    const rawSubject = typeof peer.subject === "string" ? peer.subject.trim() : "";
+    if (rawSubject.length === 0) return undefined;
+    const parsed = parseExteriorActor(rawSubject, "acp");
+    const fallbackId = rawSubject.replace(/^acp:\/\//u, "").trim();
+    const id = parsed?.id ?? (fallbackId.length > 0 ? fallbackId : "");
+    return id.length > 0 && !isDefaultExteriorActor(id) ? id : undefined;
+};
+
+const peerCanReceiveProposal = (
+    seam: ApplicationPort,
+    peer: AcpPeer,
+    session: BoundSession,
+    wsTarget: WorkspaceScopeTarget,
+): boolean => {
+    if (session.isolatedActorId !== undefined) return false;
     if (seam.credentials.face() === null) return true;
     const evaluated = evaluatePrincipalCapabilities(peer.scopes, {
         scopesSupported: seam.credentials.face()?.scopesSupported,
     });
-    return evaluated.ok && isWorkspaceFullAuthority(evaluated.capabilities, workspaceId);
+    if (!evaluated.ok) return false;
+    if (isWorkspaceActorOnlyPrincipal(evaluated.capabilities, wsTarget)) return false;
+    if (isWorkspaceFullAuthority(evaluated.capabilities, wsTarget)) return true;
+    const derived = deriveWorkspaceSessionCapabilityScope(evaluated.capabilities, wsTarget);
+    return derived.allowed && isSessionCapabilitySubset(session.capabilityScope, derived.scope);
+};
+
+const peerCanReceiveInteraction = (
+    seam: ApplicationPort,
+    peer: AcpPeer,
+    session: BoundSession,
+    wsTarget: WorkspaceScopeTarget,
+    interaction: ClientInteractionProjection,
+): boolean => {
+    const targetActor = interaction.targetActor;
+    if (targetActor === undefined) {
+        return session.isolatedActorId === undefined;
+    }
+    if (session.isolatedActorId !== undefined) {
+        return session.isolatedActorId === targetActor.id;
+    }
+    if (seam.credentials.face() === null || peer.canDelegateActor === true) {
+        return true;
+    }
+    const evaluated = evaluatePrincipalCapabilities(peer.scopes, {
+        scopesSupported: seam.credentials.face()?.scopesSupported,
+    });
+    if (!evaluated.ok) return false;
+    if (isWorkspaceFullAuthority(evaluated.capabilities, wsTarget)) {
+        return true;
+    }
+    return peerVerifiedActorId(peer) === targetActor.id;
+};
+
+const peerCanWriteStandingRules = (
+    seam: ApplicationPort,
+    peer: AcpPeer,
+    wsTarget: WorkspaceScopeTarget,
+): boolean => {
+    if (seam.credentials.face() === null) return true;
+    const evaluated = evaluatePrincipalCapabilities(peer.scopes, {
+        scopesSupported: seam.credentials.face()?.scopesSupported,
+    });
+    return evaluated.ok && isWorkspaceFullAuthority(evaluated.capabilities, wsTarget);
 };
 
 const proposalToolCall = (
@@ -284,6 +346,16 @@ const resolutionFromPermissionResponse = (
     return null;
 };
 
+const interactionMetaPlurnk = (interaction: ClientInteractionProjection): Record<string, unknown> => ({
+    interaction,
+    ...(interaction.targetActor !== undefined
+        ? {
+              actor: interaction.targetActor.handle,
+              actorProfile: interaction.targetActor,
+          }
+        : {}),
+});
+
 const interactionToolCall = (interaction: ClientInteractionProjection): SessionUpdate => ({
     sessionUpdate: "tool_call_update",
     toolCallId: interactionToolCallId(interaction.interactionId),
@@ -294,15 +366,14 @@ const interactionToolCall = (interaction: ClientInteractionProjection): SessionU
     capabilities: { cancel: {} },
     rawInput: interaction.request,
     _meta: {
-        plurnk: {
-            interaction,
-        },
+        plurnk: interactionMetaPlurnk(interaction),
     },
 });
 
 const interactionToolCallResult = (
     interactionId: number,
     resolution: ClientInteractionResolution,
+    interaction?: ClientInteractionProjection,
 ): SessionUpdate => ({
     sessionUpdate: "tool_call_update",
     toolCallId: interactionToolCallId(interactionId),
@@ -310,6 +381,13 @@ const interactionToolCallResult = (
     capabilities: { cancel: null },
     rawOutput: resolution,
     content: [{ type: "content", content: { type: "text", text: JSON.stringify(resolution) } }],
+    ...(interaction !== undefined
+        ? {
+              _meta: {
+                  plurnk: interactionMetaPlurnk(interaction),
+              },
+          }
+        : {}),
 });
 
 const interactionElicitationRequest = (
@@ -317,6 +395,7 @@ const interactionElicitationRequest = (
     interaction: ClientInteractionProjection,
 ): CreateElicitationRequest => {
     const { request } = interaction;
+    const plurnkMeta = interactionMetaPlurnk(interaction);
     if (request.mode === "url") {
         return {
             scope: "session",
@@ -327,9 +406,7 @@ const interactionElicitationRequest = (
             elicitationId: request.elicitationId,
             url: request.url,
             _meta: {
-                plurnk: {
-                    interaction,
-                },
+                plurnk: plurnkMeta,
             },
         };
     }
@@ -351,9 +428,7 @@ const interactionElicitationRequest = (
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- form schema normalized to object root above
         requestedSchema: schema as unknown as ElicitationSchema,
         _meta: {
-            plurnk: {
-                interaction,
-            },
+            plurnk: plurnkMeta,
         },
     };
 };
@@ -450,6 +525,7 @@ export class GateTracker {
         if (existingGate === undefined || existingGate.settled || existingGate.settling) {
             return;
         }
+        const dispatchedPeers = [...existingGate.peerControllers.keys()];
         existingGate.settled = true;
         this.#activeGates.delete(gateKey);
         for (const ctrl of existingGate.peerControllers.values()) {
@@ -480,19 +556,31 @@ export class GateTracker {
             existingGate.interaction?.request.mode === "url"
                 ? existingGate.interaction.request.elicitationId
                 : String(interactionId);
-        for (const p of peers) {
-            if (p.client !== null) {
-                void p.client
-                    .notify(methods.client.elicitation.complete, { elicitationId })
-                    .catch(() => undefined);
+        const notifyPeers = dispatchedPeers.length > 0 ? dispatchedPeers : [...peers];
+        for (const p of notifyPeers) {
+            if (!peers.has(p) || p.client === null) continue;
+            if (existingGate.interaction !== undefined) {
+                const matchingBound = [...p.sessions.values()].find(
+                    (s) => s.workspaceId === workspaceId && s.sessionId === existingGate.sessionId,
+                );
+                if (
+                    matchingBound !== undefined &&
+                    matchingBound.isolatedActorId !== undefined &&
+                    matchingBound.isolatedActorId !== existingGate.interaction.targetActor?.id
+                ) {
+                    continue;
+                }
             }
+            void p.client
+                .notify(methods.client.elicitation.complete, { elicitationId })
+                .catch(() => undefined);
         }
 
         const resolution: ClientInteractionResolution = { action };
         broadcastSessionUpdate(workspaceId, existingGate.sessionId, (s) => [
             {
                 sessionId: s.acpSessionId,
-                update: interactionToolCallResult(interactionId, resolution),
+                update: interactionToolCallResult(interactionId, resolution, existingGate.interaction),
             },
         ]);
     }
@@ -566,12 +654,23 @@ export class GateTracker {
         if (session.heldUpdates !== undefined) return;
         if (gate.peerControllers.has(peer)) return;
 
+        const wsTarget = workspaceScopeTarget(gate.workspaceId, session.workspaceName);
+        if (gate.kind === "proposal" && gate.proposal !== undefined) {
+            if (!peerCanReceiveProposal(seam, peer, session, wsTarget)) {
+                return;
+            }
+        } else if (gate.kind === "interaction" && gate.interaction !== undefined) {
+            if (!peerCanReceiveInteraction(seam, peer, session, wsTarget, gate.interaction)) {
+                return;
+            }
+        }
+
         const controller = new AbortController();
         gate.peerControllers.set(peer, controller);
 
         if (gate.kind === "proposal" && gate.proposal !== undefined) {
             const proposal = gate.proposal;
-            const allowStandingRules = peerCanWriteStandingRules(seam, peer, gate.workspaceId);
+            const allowStandingRules = peerCanWriteStandingRules(seam, peer, wsTarget);
             if (proposal.sessionId === session.sessionId) {
                 notifyPeerSession(peer, session.acpSessionId, proposalToolCall(proposal));
             }
@@ -583,6 +682,7 @@ export class GateTracker {
                 })
                 .then(async (response) => {
                     if (gate.settled || controller.signal.aborted) return;
+                    if (!peerCanReceiveProposal(seam, peer, session, wsTarget)) return;
                     const resolution = resolutionFromPermissionResponse(
                         proposal.logEntryId,
                         response,
@@ -625,8 +725,10 @@ export class GateTracker {
                 })
                 .then(async (response) => {
                     if (gate.settled || controller.signal.aborted) return;
+                    if (!peerCanReceiveInteraction(seam, peer, session, wsTarget, interaction)) return;
                     const resolved = interactionResolutionFromResponse(interaction.interactionId, response);
                     if (resolved === null) return;
+                    const dispatchedPeers = [...gate.peerControllers.keys()];
                     await this.#settle(
                         gate,
                         peer,
@@ -637,22 +739,32 @@ export class GateTracker {
                                 resolved.resolution,
                                 { workspaceId: gate.workspaceId, address: OWNER_ADDRESS },
                             );
-                            for (const p of peers) {
-                                if (p.client !== null) {
-                                    void p.client
-                                        .notify(methods.client.elicitation.complete, {
-                                            elicitationId:
-                                                interaction.request.mode === "url"
-                                                    ? interaction.request.elicitationId
-                                                    : String(interaction.interactionId),
-                                        })
-                                        .catch(() => undefined);
+                            const notifyPeers = dispatchedPeers.length > 0 ? dispatchedPeers : [...peers];
+                            for (const p of notifyPeers) {
+                                if (!peers.has(p) || p.client === null) continue;
+                                const matchingBound = [...p.sessions.values()].find(
+                                    (s) => s.workspaceId === gate.workspaceId && s.sessionId === gate.sessionId,
+                                );
+                                if (
+                                    matchingBound !== undefined &&
+                                    matchingBound.isolatedActorId !== undefined &&
+                                    matchingBound.isolatedActorId !== interaction.targetActor?.id
+                                ) {
+                                    continue;
                                 }
+                                void p.client
+                                    .notify(methods.client.elicitation.complete, {
+                                        elicitationId:
+                                            interaction.request.mode === "url"
+                                                ? interaction.request.elicitationId
+                                                : String(interaction.interactionId),
+                                    })
+                                    .catch(() => undefined);
                             }
                             broadcastSessionUpdate(gate.workspaceId, gate.sessionId, (s) => [
                                 {
                                     sessionId: s.acpSessionId,
-                                    update: interactionToolCallResult(resolved.interactionId, resolved.resolution),
+                                    update: interactionToolCallResult(resolved.interactionId, resolved.resolution, interaction),
                                 },
                             ]);
                         },

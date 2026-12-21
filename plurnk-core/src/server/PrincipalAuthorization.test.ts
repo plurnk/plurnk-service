@@ -194,3 +194,118 @@ test("{§credential-authority} {§notifications} {§workspace-files} isPrincipal
     assert.equal(normalizeFileChangeActor("   "), undefined);
     assert.equal(normalizeFileChangeActor("Alice\nSmith"), "Alice Smith");
 });
+
+test("{§credential-authority} {§notifications} {§workspace-files} symbolic workspace names and actor[:<ws>] scopes authorize workspace listing, file access, and notification visibility", async (t) => {
+    const base = await mkdtemp(join(tmpdir(), "plurnk-authz-symbolic-"));
+    t.after(() => rm(base, { recursive: true, force: true }));
+    const gookieRoot = join(base, "gookie");
+    const otherRoot = join(base, "other");
+    await mkdir(gookieRoot, { recursive: true });
+    await mkdir(otherRoot, { recursive: true });
+
+    const env = { ...process.env, PLURNK_SERVICE_PROJECT_ROOT_BASE: base };
+    const wsGookie = {
+        id: 7,
+        name: "gookie",
+        projectRoot: gookieRoot,
+        projectLabel: "gookie",
+        createdAt: "2026-12-20T00:00:00Z",
+        archivedAt: null,
+    };
+    const wsHeadlessGookie = {
+        id: 8,
+        name: "headless-gookie",
+        projectRoot: null,
+        projectLabel: null,
+        createdAt: "2026-12-20T00:00:00Z",
+        archivedAt: null,
+    };
+    const wsOther = {
+        id: 9,
+        name: "other",
+        projectRoot: otherRoot,
+        projectLabel: "other",
+        createdAt: "2026-12-20T00:00:00Z",
+        archivedAt: null,
+    };
+
+    const symbolicFilesCaps = evaluatePrincipalFromCredentials(["files:read:gookie"], makeCredentials());
+    assert.deepEqual(await authorizeWorkspaceFileAccess(symbolicFilesCaps, wsGookie, "read", { env }), {
+        ok: true,
+        access: "read",
+    });
+    assert.deepEqual(await authorizeWorkspaceFileAccess(symbolicFilesCaps, wsGookie, "write", { env }), {
+        ok: false,
+        reason: "insufficient-scope",
+        requiredScope: "files:write:7",
+    });
+    assert.deepEqual(await authorizeWorkspaceFileAccess(symbolicFilesCaps, wsOther, "read", { env }), {
+        ok: false,
+        reason: "not-found",
+    });
+
+    const actorCaps = evaluatePrincipalFromCredentials(
+        ["actor:gookie", "actor:headless-gookie"],
+        makeCredentials(),
+    );
+    const filteredActor = await filterWorkspacesForPrincipal(
+        [wsGookie, wsHeadlessGookie, wsOther],
+        actorCaps,
+        { env },
+    );
+    assert.deepEqual(
+        filteredActor.map((w) => ({ id: w.id, name: w.name, capabilities: w.capabilities })),
+        [
+            { id: 7, name: "gookie", capabilities: [] },
+            { id: 8, name: "headless-gookie", capabilities: [] },
+        ],
+    );
+
+    const sessionSymbolicCaps = evaluatePrincipalFromCredentials(["session:gookie"], makeCredentials());
+    const filteredSession = await filterWorkspacesForPrincipal(
+        [wsGookie, wsHeadlessGookie, wsOther],
+        sessionSymbolicCaps,
+        { env },
+    );
+    assert.deepEqual(
+        filteredSession.map((w) => ({ id: w.id, name: w.name, capabilities: w.capabilities })),
+        [{ id: 7, name: "gookie", capabilities: [] }],
+    );
+
+    const acpSymbolicCaps = evaluatePrincipalFromCredentials(["acp:gookie"], makeCredentials());
+    const filteredAcp = await filterWorkspacesForPrincipal([wsGookie, wsOther], acpSymbolicCaps, { env });
+    assert.deepEqual(
+        filteredAcp.map((w) => ({ id: w.id, capabilities: w.capabilities })),
+        [{ id: 7, capabilities: ["files:read", "files:write"] }],
+    );
+
+    const grantedIds = new Set([7]);
+    const grantedNames = new Map([[7, "gookie"]]);
+    const replied7 = toDaemonNotification(
+        10,
+        7,
+        "session/replied",
+        {
+            workspaceId: 7,
+            sessionId: 1,
+            workspaceName: "gookie",
+            sessionName: "s1",
+            loopId: 1,
+            loopSeq: 1,
+            op: "done",
+            uri: "log:///1/1/1/done",
+            reply: {
+                id: 1,
+                coordinate: "1/1/1",
+                completion: 200,
+                at: 1_700_000_000_000,
+                excerpt: "hi",
+                continued: false,
+            },
+        },
+        1_700_000_000_000,
+    );
+    assert.equal(isPrincipalNotificationVisible(actorCaps, replied7, grantedIds, grantedNames), true);
+    assert.equal(isPrincipalNotificationVisible(sessionSymbolicCaps, replied7, grantedIds, grantedNames), true);
+    assert.equal(isPrincipalNotificationVisible(symbolicFilesCaps, replied7, grantedIds, grantedNames), false);
+});

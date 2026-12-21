@@ -1218,4 +1218,49 @@ describe("PlurnkParser MCP IR and statements", () => {
         const strictStmt = singleStatement(PlurnkParser.parseStatements('plurnk.read({ path: "file://greet.sh" })'));
         assert.equal(PlurnkParser.toMcpCall(strictStmt).arguments.path, "file://greet.sh");
     });
+
+    test("{§reno} {§parser-lowering}: normalizes model-tier plurnk.schedule RFC 8984 Task aliases (note -> description, summary -> title, submitted -> review) (#693)", () => {
+        const obligation = singleStatement(PlurnkParser.lowerMcpCall({
+            name: "mcp",
+            arguments: {
+                server: "plurnk",
+                tool: "schedule",
+                arguments: {
+                    alias: "daily-math",
+                    rule: "2026-12-21",
+                    summary: "Math Chapter 4",
+                    note: "Complete problems 1-10",
+                    owner: "session://coach",
+                    assignee: "acp://kid1",
+                },
+            },
+        }));
+        assert.deepEqual(PlurnkParser.toMcpCall(obligation).arguments, {
+            name: "daily-math",
+            rule: "2026-12-21",
+            title: "Math Chapter 4",
+            description: "Complete problems 1-10",
+            owner: "session://coach",
+            assignee: "acp://kid1",
+        });
+
+        const submitted = singleStatement(PlurnkParser.lowerMcpCall({
+            name: "mcp",
+            arguments: {
+                server: "plurnk",
+                tool: "schedule",
+                arguments: {
+                    alias: "daily-math",
+                    status: "submitted",
+                },
+            },
+        }));
+        assert.deepEqual(PlurnkParser.toMcpCall(submitted).arguments, {
+            name: "daily-math",
+            status: "review",
+        });
+
+        const strictStmt = singleStatement(PlurnkParser.parseStatements('plurnk.schedule({ alias: "daily-math", status: "submitted" })'));
+        assert.equal(PlurnkParser.toMcpCall(strictStmt).arguments.status, "submitted");
+    });
 });

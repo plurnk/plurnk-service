@@ -6,13 +6,16 @@ import {
     deriveWorkspaceSessionCapabilityScope,
     effectiveWorkspaceFileAccess,
     evaluatePrincipalCapabilities,
+    hasAnyActorAccess,
     hasAnySessionAccess,
     hasConfiguredCapabilityScopes,
+    hasWorkspaceParticipantAccess,
     hasWorkspaceSessionAccess,
     intersectSessionCapabilityScopes,
     isCapabilityNamespaceScope,
     isMalformedCapabilityScope,
     isSessionCapabilitySubset,
+    isWorkspaceActorOnlyPrincipal,
     isWorkspaceFullAuthority,
     globalFilesAccessCeiling,
     hasAnyWorkspaceFileGrant,
@@ -22,6 +25,7 @@ import {
     parseCapabilityScope,
     parseStoredSessionCapabilityScope,
     requiredWorkspaceCapabilityForFileAction,
+    resolvePrincipalWorkspaceNames,
     satisfiesAnyCapabilityScope,
     satisfiesCapabilityScope,
     serializeSessionCapabilityScope,
@@ -36,8 +40,30 @@ import {
 test("{§credential-authority} {§http-admission} parseCapabilityScope classifies valid capability, neutral identity, and malformed namespace scopes", () => {
     assert.deepEqual(parseCapabilityScope("acp"), { kind: "acp", raw: "acp" });
     assert.deepEqual(parseCapabilityScope("acp:1"), { kind: "acp-workspace", raw: "acp:1", workspaceId: 1 });
+    assert.deepEqual(parseCapabilityScope("acp:gookie"), {
+        kind: "acp-workspace-name",
+        raw: "acp:gookie",
+        workspaceName: "gookie",
+    });
+    assert.deepEqual(parseCapabilityScope("acp:team/alpha"), {
+        kind: "acp-workspace-name",
+        raw: "acp:team/alpha",
+        workspaceName: "team/alpha",
+    });
     assert.deepEqual(parseCapabilityScope("session"), { kind: "session-all", raw: "session" });
     assert.deepEqual(parseCapabilityScope("session:7"), { kind: "session-workspace", raw: "session:7", workspaceId: 7 });
+    assert.deepEqual(parseCapabilityScope("session:gookie"), {
+        kind: "session-workspace-name",
+        raw: "session:gookie",
+        workspaceName: "gookie",
+    });
+    assert.deepEqual(parseCapabilityScope("actor"), { kind: "actor-all", raw: "actor" });
+    assert.deepEqual(parseCapabilityScope("actor:12"), { kind: "actor-workspace", raw: "actor:12", workspaceId: 12 });
+    assert.deepEqual(parseCapabilityScope("actor:gookie"), {
+        kind: "actor-workspace-name",
+        raw: "actor:gookie",
+        workspaceName: "gookie",
+    });
     assert.deepEqual(parseCapabilityScope("exec"), { kind: "exec-all", raw: "exec" });
     assert.deepEqual(parseCapabilityScope("exec:sh"), { kind: "exec-runtime", raw: "exec:sh", runtime: "sh" });
     assert.deepEqual(parseCapabilityScope("exec:python3"), { kind: "exec-runtime", raw: "exec:python3", runtime: "python3" });
@@ -65,6 +91,18 @@ test("{§credential-authority} {§http-admission} parseCapabilityScope classifie
         access: "write",
         workspaceId: 99,
     });
+    assert.deepEqual(parseCapabilityScope("files:read:workspace-alpha"), {
+        kind: "files-workspace-name",
+        raw: "files:read:workspace-alpha",
+        access: "read",
+        workspaceName: "workspace-alpha",
+    });
+    assert.deepEqual(parseCapabilityScope("files:write:team/alpha"), {
+        kind: "files-workspace-name",
+        raw: "files:write:team/alpha",
+        access: "write",
+        workspaceName: "team/alpha",
+    });
 
     for (const neutral of [...NEUTRAL_IDENTITY_SCOPES, "custom:read", "read:files", ""]) {
         assert.deepEqual(parseCapabilityScope(neutral), { kind: "neutral", raw: neutral });
@@ -73,13 +111,45 @@ test("{§credential-authority} {§http-admission} parseCapabilityScope classifie
     }
 
     const malformed = [
-        "acp:read",
+        "acp:",
         "acp:0",
+        "acp:01",
+        "acp:-1",
+        "acp:+1",
+        "acp:9007199254740992",
+        "acp:.",
+        "acp:..",
+        "acp:/alpha",
+        "acp:alpha/",
+        "acp:team//alpha",
+        "acp:team/../alpha",
+        'acp:alpha"beta',
+        "acp:alpha\\beta",
         "acp:1:extra",
         "acp ",
+        "session:",
         "session:0",
-        "session:read",
+        "session:01",
+        "session:-1",
+        "session:+1",
+        "session:.",
+        "session:..",
+        "session:/alpha",
         "session:1:extra",
+        "actor:",
+        "actor:0",
+        "actor:01",
+        "actor:-1",
+        "actor:+1",
+        "actor:9007199254740992",
+        "actor:.",
+        "actor:..",
+        "actor:/gookie",
+        "actor:gookie/",
+        "actor:team//gookie",
+        "actor:gookie:extra",
+        "ACTOR",
+        "ACTOR:gookie",
         "exec:",
         "exec:bash",
         "exec:sh:extra",
@@ -98,7 +168,12 @@ test("{§credential-authority} {§http-admission} parseCapabilityScope classifie
         "files:read:0",
         "files:read:01",
         "files:read:-1",
-        "files:read:workspace-alpha",
+        "files:read:+1",
+        "files:read:.",
+        "files:read:..",
+        "files:read:/workspace-alpha",
+        "files:read:workspace-alpha/",
+        "files:read:team//alpha",
         "files:write:12:extra",
         "files:read:12 extra",
     ];
@@ -145,11 +220,11 @@ test("{§credential-authority} {§http-admission} evaluatePrincipalCapabilities 
 
     // Malformed capability-namespace scope always fails regardless of knob state.
     for (const scopesSupported of [["openid"], ["openid", "acp", "files:read"]]) {
-        const badResult = evaluatePrincipalCapabilities(["openid", "files:read:workspace-alpha"], { scopesSupported });
+        const badResult = evaluatePrincipalCapabilities(["openid", "files:read:0"], { scopesSupported });
         assert.equal(badResult.ok, false);
         if (!badResult.ok) {
             assert.equal(badResult.reason, "malformed-capability-scope");
-            assert.deepEqual(badResult.malformedScopes, ["files:read:workspace-alpha"]);
+            assert.deepEqual(badResult.malformedScopes, ["files:read:0"]);
         }
     }
 
@@ -256,7 +331,7 @@ test("{§credential-authority} {§workspace-files} allowlist, global ceiling, an
         // satisfiesCapabilityScope must fail closed for neutral or malformed required scopes (#1719)
         assert.equal(satisfiesCapabilityScope(acpRes.capabilities, "openid"), false);
         assert.equal(satisfiesCapabilityScope(acpRes.capabilities, "file:read"), false);
-        assert.equal(satisfiesCapabilityScope(roWs.capabilities, "files:read:bad"), false);
+        assert.equal(satisfiesCapabilityScope(roWs.capabilities, "files:read:0"), false);
     }
 
     // Uppercase namespace typos and whitespace-embedded capability tokens refuse as malformed rather than widening (#1719)
@@ -360,4 +435,119 @@ test("{§session-capability-scope} {§credential-authority} session capability s
     assert.equal(isWorkspaceFullAuthority(wsAdmin.capabilities, 2), false);
     assert.deepEqual(deriveWorkspaceSessionCapabilityScope(wsAdmin.capabilities, 1), { allowed: true, scope: null });
     assert.deepEqual(deriveWorkspaceSessionCapabilityScope(wsAdmin.capabilities, 2), { allowed: false });
+});
+
+test("{§session-capability-scope} {§credential-authority} symbolic workspace names (#689) and 3-role Steward/Driver/Participant tenancy (#695) compose across targets and resolution", () => {
+    const workspaces = [
+        { id: 12, name: "gookie" },
+        { id: 15, name: "team/alpha" },
+        { id: 99, name: "other" },
+    ] as const;
+
+    const stewardNamed = evaluatePrincipalCapabilities(["acp:gookie"]);
+    const driverNamed = evaluatePrincipalCapabilities(["session:gookie", "files:read:gookie", "mcp:github"]);
+    const actorNamed = evaluatePrincipalCapabilities(["actor:gookie"]);
+    const actorGlobal = evaluatePrincipalCapabilities(["actor"]);
+    const mixedFiles = evaluatePrincipalCapabilities(["files:read:12", "files:write:gookie", "files:read:team/alpha"]);
+    assert.ok(stewardNamed.ok && driverNamed.ok && actorNamed.ok && actorGlobal.ok && mixedFiles.ok);
+
+    // Steward (`acp:gookie`)
+    assert.equal(hasAnySessionAccess(stewardNamed.capabilities), true);
+    assert.equal(hasAnyActorAccess(stewardNamed.capabilities), false);
+    assert.equal(isWorkspaceFullAuthority(stewardNamed.capabilities, 12), false);
+    assert.equal(isWorkspaceFullAuthority(stewardNamed.capabilities, 12, "gookie"), true);
+    assert.equal(isWorkspaceFullAuthority(stewardNamed.capabilities, { id: 12, name: "gookie" }), true);
+    assert.equal(isWorkspaceFullAuthority(stewardNamed.capabilities, { name: "gookie" }), true);
+    assert.equal(hasWorkspaceSessionAccess(stewardNamed.capabilities, { id: 12, name: "gookie" }), true);
+    assert.equal(hasWorkspaceParticipantAccess(stewardNamed.capabilities, { id: 12, name: "gookie" }), true);
+    assert.equal(isWorkspaceActorOnlyPrincipal(stewardNamed.capabilities, { id: 12, name: "gookie" }), false);
+    assert.equal(globalFilesAccessCeiling(stewardNamed.capabilities, "confined"), "write");
+    assert.deepEqual(deriveWorkspaceSessionCapabilityScope(stewardNamed.capabilities, { id: 12, name: "gookie" }), {
+        allowed: true,
+        scope: null,
+    });
+    assert.equal(satisfiesCapabilityScope(stewardNamed.capabilities, "acp:gookie"), true);
+    assert.equal(satisfiesCapabilityScope(stewardNamed.capabilities, "session:gookie"), true);
+    assert.equal(satisfiesCapabilityScope(stewardNamed.capabilities, "actor:gookie"), true);
+    assert.equal(satisfiesCapabilityScope(stewardNamed.capabilities, "files:write:gookie"), true);
+    assert.equal(satisfiesCapabilityScope(stewardNamed.capabilities, "acp:12"), false);
+    assert.equal(satisfiesCapabilityScope(stewardNamed.capabilities, "acp:12", workspaces), true);
+
+    // Driver (`session:gookie`)
+    assert.equal(hasAnySessionAccess(driverNamed.capabilities), true);
+    assert.equal(hasAnyActorAccess(driverNamed.capabilities), false);
+    assert.equal(isWorkspaceFullAuthority(driverNamed.capabilities, { id: 12, name: "gookie" }), false);
+    assert.equal(hasWorkspaceSessionAccess(driverNamed.capabilities, { id: 12, name: "gookie" }), true);
+    assert.equal(hasWorkspaceParticipantAccess(driverNamed.capabilities, { id: 12, name: "gookie" }), true);
+    assert.equal(isWorkspaceActorOnlyPrincipal(driverNamed.capabilities, { id: 12, name: "gookie" }), false);
+    assert.deepEqual(deriveWorkspaceSessionCapabilityScope(driverNamed.capabilities, 12, "gookie"), {
+        allowed: true,
+        scope: ["files:read", "mcp:github"],
+    });
+    assert.equal(satisfiesCapabilityScope(driverNamed.capabilities, "session:12", workspaces), true);
+    assert.equal(satisfiesCapabilityScope(driverNamed.capabilities, "actor:12", workspaces), true);
+    assert.equal(satisfiesCapabilityScope(driverNamed.capabilities, "acp:gookie", workspaces), false);
+
+    // Participant (`actor:gookie` and global `actor`)
+    assert.equal(hasAnySessionAccess(actorNamed.capabilities), false);
+    assert.equal(hasAnyActorAccess(actorNamed.capabilities), true);
+    assert.equal(isWorkspaceFullAuthority(actorNamed.capabilities, { id: 12, name: "gookie" }), false);
+    assert.equal(hasWorkspaceSessionAccess(actorNamed.capabilities, { id: 12, name: "gookie" }), false);
+    assert.equal(hasWorkspaceParticipantAccess(actorNamed.capabilities, { id: 12, name: "gookie" }), true);
+    assert.equal(hasWorkspaceParticipantAccess(actorNamed.capabilities, { id: 15, name: "team/alpha" }), false);
+    assert.equal(isWorkspaceActorOnlyPrincipal(actorNamed.capabilities, { id: 12, name: "gookie" }), true);
+    assert.equal(isWorkspaceActorOnlyPrincipal(actorNamed.capabilities, { id: 15, name: "team/alpha" }), false);
+    assert.deepEqual(deriveWorkspaceSessionCapabilityScope(actorNamed.capabilities, { id: 12, name: "gookie" }), {
+        allowed: false,
+    });
+    assert.equal(satisfiesCapabilityScope(actorNamed.capabilities, "actor:gookie"), true);
+    assert.equal(satisfiesCapabilityScope(actorNamed.capabilities, "actor:12", workspaces), true);
+    assert.equal(satisfiesCapabilityScope(actorNamed.capabilities, "session:gookie", workspaces), false);
+    assert.equal(satisfiesCapabilityScope(actorNamed.capabilities, "actor"), false);
+
+    assert.equal(hasAnyActorAccess(actorGlobal.capabilities), true);
+    assert.equal(hasAnySessionAccess(actorGlobal.capabilities), false);
+    assert.equal(hasWorkspaceParticipantAccess(actorGlobal.capabilities, 99), true);
+    assert.equal(isWorkspaceActorOnlyPrincipal(actorGlobal.capabilities, 99), true);
+    assert.equal(satisfiesCapabilityScope(actorGlobal.capabilities, "actor"), true);
+    assert.equal(satisfiesCapabilityScope(actorGlobal.capabilities, "actor:99"), true);
+
+    // Union file grants & resolvePrincipalWorkspaceNames projection
+    assert.equal(effectiveWorkspaceFileAccess(mixedFiles.capabilities, 12), "read");
+    assert.equal(effectiveWorkspaceFileAccess(mixedFiles.capabilities, 12, "gookie"), "write");
+    assert.equal(globalFilesAccessCeiling(mixedFiles.capabilities, "confined"), "write");
+    assert.equal(hasAnyWorkspaceFileGrant(mixedFiles.capabilities, [{ id: 15, name: "team/alpha" }]), true);
+    assert.equal(hasAnyWorkspaceFileGrant(mixedFiles.capabilities, [{ id: 99, name: "other" }]), false);
+
+    const resolvedSteward = resolvePrincipalWorkspaceNames(stewardNamed.capabilities, workspaces);
+    const resolvedActor = resolvePrincipalWorkspaceNames(actorNamed.capabilities, workspaces);
+    const resolvedFiles = resolvePrincipalWorkspaceNames(mixedFiles.capabilities, workspaces);
+    assert.equal(isWorkspaceFullAuthority(resolvedSteward, 12), true);
+    assert.equal(isWorkspaceActorOnlyPrincipal(resolvedActor, 12), true);
+    assert.equal(effectiveWorkspaceFileAccess(resolvedFiles, 12), "write");
+    assert.deepEqual(listGrantedWorkspaceFileCapabilities(resolvedFiles, 12), ["files:read", "files:write"]);
+    assert.deepEqual(listGrantedWorkspaceFileCapabilities(resolvedFiles, 15), ["files:read"]);
+
+    // Session capability ceilings reject actor* and *-workspace-name tokens
+    assert.deepEqual(
+        normalizeSessionCapabilityScope([
+            "acp:gookie",
+            "session:gookie",
+            "actor",
+            "actor:12",
+            "actor:gookie",
+            "files:read:gookie",
+        ]),
+        {
+            ok: false,
+            malformedScopes: [
+                "acp:gookie",
+                "session:gookie",
+                "actor",
+                "actor:12",
+                "actor:gookie",
+                "files:read:gookie",
+            ],
+        },
+    );
 });

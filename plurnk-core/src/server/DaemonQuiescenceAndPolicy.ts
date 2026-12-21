@@ -2,6 +2,7 @@
 // Daemon configuration validation, policy projection, display capabilities, and quiescence snapshot.
 import {
     MCP_WORKSPACE_TRANSPORTS,
+    SESSION_VISIBILITIES,
     SKILL_WORKSPACE_SOURCES,
     Validator,
     isRecord,
@@ -12,6 +13,7 @@ import {
     type ClientDisplayCapabilities,
     type McpWorkspaceTransport,
     type ServiceQuiescence,
+    type SessionVisibility,
     type SkillWorkspaceSource,
 } from "@plurnk/plurnk-contracts";
 import { ConfigurationError, Knob } from "@plurnk/plurnk-meta";
@@ -76,12 +78,16 @@ const validateProviderCredentials = (env: NodeJS.ProcessEnv = process.env): void
     }
 };
 
+const sessionVisibilityDefault = (): SessionVisibility =>
+    Knob.choice("PLURNK_SESSION_VISIBILITY", SESSION_VISIBILITIES);
+
 export const validateDaemonConfiguration = (): void => {
     ConfigPolicy.validateAllowlist(process.env);
     ProjectRootPolicy.parse();
     FileCreationPolicy.serviceScope();
     EffectPolicy.validateConfiguration();
     ProposalPolicies.read();
+    sessionVisibilityDefault();
     HostEffectBurstBreaker.validateConfiguration();
     TurnDispositionHandler.configuredWaitSeconds();
     retentionPolicy();
@@ -112,6 +118,7 @@ export const captureReloadableConfiguration = (
     configuration.captureSync("file-creation", () => FileCreationPolicy.serviceScope());
     configuration.captureSync("effect-policy", () => EffectPolicy.validateConfiguration());
     configuration.captureSync("proposal-policy", () => ProposalPolicies.read());
+    configuration.captureSync("session-visibility", () => sessionVisibilityDefault());
     configuration.captureSync("host-effect-burst", () => HostEffectBurstBreaker.validateConfiguration());
     configuration.captureSync("wait", () => TurnDispositionHandler.configuredWaitSeconds());
     configuration.captureSync("retention", () => retentionPolicy());

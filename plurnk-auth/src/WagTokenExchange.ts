@@ -13,6 +13,11 @@ import {
     type RemoteJWKSet,
 } from "jose";
 import type { TrustedWagIssuer } from "./config.ts";
+import {
+    extractActorClaimLocale,
+    extractActorClaimPicture,
+    extractActorClaimZoneinfo,
+} from "./OidcVerifier.ts";
 import type WagIdentity from "./WagIdentity.ts";
 
 export type WagTokenExchangeOutcome =
@@ -88,6 +93,7 @@ export default class WagTokenExchange {
     readonly #trustedByIssuer: ReadonlyMap<string, TrustedWagIssuer>;
     readonly #identity: WagIdentity;
     readonly #ttlSeconds: number;
+    readonly #allowLocalOperator: boolean;
     readonly #fetch: typeof globalThis.fetch;
     readonly #jwksByIssuer = new Map<string, Promise<RemoteJWKSet>>();
     readonly #redeemedJti = new Map<string, number>();
@@ -96,6 +102,7 @@ export default class WagTokenExchange {
         readonly trustedIssuers: readonly TrustedWagIssuer[];
         readonly identity: WagIdentity;
         readonly ttlSeconds: number;
+        readonly allowLocalOperator?: boolean;
         readonly fetch?: typeof globalThis.fetch;
     }) {
         this.#trustedByIssuer = new Map(
@@ -103,6 +110,7 @@ export default class WagTokenExchange {
         );
         this.#identity = options.identity;
         this.#ttlSeconds = options.ttlSeconds;
+        this.#allowLocalOperator = options.allowLocalOperator === true;
         this.#fetch = options.fetch ?? globalThis.fetch;
     }
 
@@ -185,10 +193,119 @@ export default class WagTokenExchange {
         }
     }
 
+    async #exchangeLocalOperator(
+        assertion: string,
+        params: URLSearchParams,
+        cleanOrigin: string,
+        cleanWorkloadIssuer: string,
+    ): Promise<WagTokenExchangeOutcome> {
+        const allowedIssuers = [
+            cleanOrigin,
+            `${cleanOrigin}/`,
+            ...(cleanWorkloadIssuer.length > 0 && cleanWorkloadIssuer !== cleanOrigin
+                ? [cleanWorkloadIssuer, `${cleanWorkloadIssuer}/`]
+                : []),
+        ];
+        const allowedAudiences = [cleanOrigin, `${cleanOrigin}/`, `${cleanOrigin}/auth/token`];
+        const verified = await this.#identity.verifyLocalOperatorGrant(assertion, {
+            allowedIssuers,
+            allowedAudiences,
+            maxTokenAgeSeconds: this.#ttlSeconds,
+        });
+        if (verified === null) {
+            return {
+                status: 400,
+                body: { error: "invalid_grant", error_description: "Assertion verification failed." },
+            };
+        }
+
+        const nowMs = Date.now();
+        this.#evictExpiredReplayEntries(nowMs);
+        const replayKey = `${verified.issuer}\0${verified.jti}`;
+        if (this.#redeemedJti.has(replayKey)) {
+            return {
+                status: 400,
+                body: { error: "invalid_grant", error_description: "Workload assertion jti has already been redeemed." },
+            };
+        }
+
+        const formScope = params.get("scope")?.trim() ?? "";
+        const assertionScope = verified.scope ?? "";
+        const assertionTokens =
+            assertionScope.length > 0
+                ? [...new Set(assertionScope.split(/\s+/u).filter((s) => s.length > 0))]
+                : [];
+        const assertionEval =
+            assertionTokens.length > 0
+                ? evaluatePrincipalCapabilities(assertionTokens, { scopesSupported: ["acp"] })
+                : undefined;
+        if (assertionEval !== undefined && !assertionEval.ok) {
+            return {
+                status: 400,
+                body: { error: "invalid_scope", error_description: "Requested scope is malformed or lacks a recognized capability." },
+            };
+        }
+
+        let grantedScopes: readonly string[];
+        if (formScope.length === 0 && assertionTokens.length === 0) {
+            grantedScopes = ["acp"];
+        } else if (formScope.length === 0) {
+            grantedScopes = assertionTokens;
+        } else {
+            const requestedTokens = [...new Set(formScope.split(/\s+/u).filter((s) => s.length > 0))];
+            const reqEval = evaluatePrincipalCapabilities(requestedTokens, { scopesSupported: ["acp"] });
+            if (!reqEval.ok) {
+                return {
+                    status: 400,
+                    body: { error: "invalid_scope", error_description: "Requested scope is malformed or lacks a recognized capability." },
+                };
+            }
+            if (assertionEval !== undefined && assertionEval.ok) {
+                const withinAssertion = requestedTokens.every(
+                    (token) =>
+                        assertionTokens.includes(token) ||
+                        satisfiesCapabilityScope(assertionEval.capabilities, token),
+                );
+                if (!withinAssertion) {
+                    return {
+                        status: 400,
+                        body: { error: "invalid_scope", error_description: "Requested scope exceeds the signed assertion scope." },
+                    };
+                }
+            }
+            grantedScopes = requestedTokens;
+        }
+
+        this.#redeemedJti.set(replayKey, Math.max(nowMs + 60_000, verified.exp * 1000 + 60_000));
+
+        const minted = await this.#identity.mintAccessToken({
+            issuer: cleanOrigin,
+            subject: "operator",
+            scopes: grantedScopes,
+            ...(verified.nickname !== undefined ? { nickname: verified.nickname } : {}),
+            ...(verified.name !== undefined ? { name: verified.name } : {}),
+            ...(verified.picture !== undefined ? { picture: verified.picture } : {}),
+            ...(verified.locale !== undefined ? { locale: verified.locale } : {}),
+            ...(verified.zoneinfo !== undefined ? { zoneinfo: verified.zoneinfo } : {}),
+            ttlSeconds: this.#ttlSeconds,
+        });
+
+        return {
+            status: 200,
+            body: {
+                access_token: minted.accessToken,
+                token_type: "Bearer",
+                expires_in: minted.expiresIn,
+                scope: grantedScopes.join(" "),
+            },
+        };
+    }
+
     async exchange(
         formBody: string,
         resourceOrigin: string,
         authorizationHeader?: string,
+        localWorkloadIssuer?: string,
     ): Promise<WagTokenExchangeOutcome> {
         const cleanOrigin = stripTrailingSlashes(resourceOrigin);
         const params = new URLSearchParams(formBody);
@@ -266,8 +383,11 @@ export default class WagTokenExchange {
         }
 
         let unverifiedIssuer: string;
+        let unverifiedSub: string;
+        let headerTyp: string | undefined;
         try {
             const header = decodeProtectedHeader(assertion);
+            headerTyp = header.typ;
             if (!isWagTyp(header.typ) && !isIdJagTyp(header.typ)) {
                 return {
                     status: 400,
@@ -279,11 +399,22 @@ export default class WagTokenExchange {
             }
             const unverifiedPayload = decodeJwt(assertion);
             unverifiedIssuer = typeof unverifiedPayload.iss === "string" ? stripTrailingSlashes(unverifiedPayload.iss.trim()) : "";
+            unverifiedSub = typeof unverifiedPayload.sub === "string" ? unverifiedPayload.sub.trim() : "";
         } catch {
             return {
                 status: 400,
                 body: { error: "invalid_grant", error_description: "Malformed assertion JWT." },
             };
+        }
+
+        const cleanWorkloadIssuer =
+            localWorkloadIssuer !== undefined ? stripTrailingSlashes(localWorkloadIssuer.trim()) : "";
+        const isLocalOperatorIssuer =
+            unverifiedIssuer.length > 0 &&
+            (unverifiedIssuer === cleanOrigin ||
+                (cleanWorkloadIssuer.length > 0 && unverifiedIssuer === cleanWorkloadIssuer));
+        if (this.#allowLocalOperator && isWagTyp(headerTyp) && unverifiedSub === "operator" && isLocalOperatorIssuer) {
+            return await this.#exchangeLocalOperator(assertion, params, cleanOrigin, cleanWorkloadIssuer);
         }
 
         const trusted = this.#trustedByIssuer.get(unverifiedIssuer);
@@ -417,12 +548,18 @@ export default class WagTokenExchange {
         const name = typeof payload.name === "string" && payload.name.trim().length > 0
             ? payload.name.trim()
             : undefined;
+        const picture = extractActorClaimPicture(payload.picture);
+        const locale = extractActorClaimLocale(payload.locale);
+        const zoneinfo = extractActorClaimZoneinfo(payload.zoneinfo);
         const minted = await this.#identity.mintAccessToken({
             issuer: cleanOrigin,
             subject: sub,
             scopes: grantedScopes,
             ...(nickname === undefined ? {} : { nickname }),
             ...(name === undefined ? {} : { name }),
+            ...(picture === undefined ? {} : { picture }),
+            ...(locale === undefined ? {} : { locale }),
+            ...(zoneinfo === undefined ? {} : { zoneinfo }),
             ttlSeconds: this.#ttlSeconds,
         });
 

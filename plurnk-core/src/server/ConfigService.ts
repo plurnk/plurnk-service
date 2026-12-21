@@ -14,6 +14,7 @@ import {
     type ConfigMutationResult,
     type JsonSchema,
     type ProposalPolicy,
+    type SessionVisibility,
 } from "@plurnk/plurnk-contracts";
 import type { ModuleActionRegistration } from "@plurnk/plurnk-modules";
 import ConfigPolicy, { type SessionConfigKey } from "../config/ConfigPolicy.ts";
@@ -82,6 +83,7 @@ export interface SessionConfigSnapshot {
     readonly persona: string | null;
     readonly explicitEffort: string | null;
     readonly proposalPolicy: ProposalPolicy | null;
+    readonly visibility: SessionVisibility | null;
 }
 
 export interface SessionConfigDelegate {
@@ -96,6 +98,8 @@ export interface SessionConfigDelegate {
     readonly unsetEffort: (workspaceId: number, sessionId: number) => Promise<boolean>;
     readonly setProposalPolicy: (workspaceId: number, sessionId: number, policy: ProposalPolicy) => Promise<void>;
     readonly unsetProposalPolicy: (workspaceId: number, sessionId: number) => Promise<boolean>;
+    readonly setVisibility: (workspaceId: number, sessionId: number, visibility: SessionVisibility) => Promise<void>;
+    readonly unsetVisibility: (workspaceId: number, sessionId: number) => Promise<boolean>;
 }
 
 export default class ConfigService {
@@ -585,6 +589,8 @@ export default class ConfigService {
                 return sessionState.explicitEffort;
             case "PLURNK_SERVICE_PROPOSALS":
                 return sessionState.proposalPolicy;
+            case "PLURNK_SESSION_VISIBILITY":
+                return sessionState.visibility;
         }
     }
 
@@ -684,6 +690,9 @@ export default class ConfigService {
             case "PLURNK_SERVICE_PROPOSALS":
                 await delegate.setProposalPolicy(checkedWsId, checkedSessId, ConfigPolicy.validateProposalPolicy(value));
                 break;
+            case "PLURNK_SESSION_VISIBILITY":
+                await delegate.setVisibility(checkedWsId, checkedSessId, ConfigPolicy.validateSessionVisibility(value));
+                break;
         }
 
         const [sessionState, workspaceRaw, serviceEntries] = await Promise.all([
@@ -724,6 +733,9 @@ export default class ConfigService {
                 break;
             case "PLURNK_SERVICE_PROPOSALS":
                 removed = await delegate.unsetProposalPolicy(checkedWsId, checkedSessId);
+                break;
+            case "PLURNK_SESSION_VISIBILITY":
+                removed = await delegate.unsetVisibility(checkedWsId, checkedSessId);
                 break;
         }
 

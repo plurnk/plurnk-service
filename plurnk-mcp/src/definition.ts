@@ -5,8 +5,18 @@ export const readDefinition = (input: unknown, alias?: string): McpServerDefinit
     const candidate = isRecord(input) && !Object.hasOwn(input, "type") && (Object.hasOwn(input, "command") || Object.hasOwn(input, "url"))
         ? { ...input, type: Object.hasOwn(input, "command") ? "stdio" : "streamable-http" }
         : input;
-    const definition = structuredClone(Validator.assertMcpServerDefinition(candidate));
     const label = alias === undefined ? "MCP server" : `MCP server '${alias}'`;
+    if (isRecord(candidate) && Array.isArray(candidate.plurnkSkills)) {
+        const seen = new Set<string>();
+        for (const skill of candidate.plurnkSkills) {
+            if (typeof skill !== "string") continue;
+            if (seen.has(skill)) {
+                throw new TypeError(`${label} plurnkSkills contains duplicate skill '${skill}'.`);
+            }
+            seen.add(skill);
+        }
+    }
+    const definition = structuredClone(Validator.assertMcpServerDefinition(candidate));
     if (Array.isArray(definition.plurnkWorkspace)) {
         const seen = new Set<string>();
         for (const ws of definition.plurnkWorkspace) {

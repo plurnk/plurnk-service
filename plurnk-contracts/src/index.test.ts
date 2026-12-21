@@ -32,7 +32,9 @@ test("{§whitespace-contract} the package root exposes exactly the supported run
         "PlurnkParseError",
         "Problems",
         "RUNTIME_TAG",
+        "SCIM_CORE_USER_SCHEMA",
         "SESSION_NAME",
+        "SESSION_VISIBILITIES",
         "SKILL_NAME",
         "SKILL_WORKSPACE_SOURCES",
         "TurnDisposition",
@@ -46,6 +48,7 @@ test("{§whitespace-contract} the package root exposes exactly the supported run
         "assertWorkspaceName",
         "buildCorsHeaders",
         "buildMcpResourceUri",
+        "buildMessageAttachmentResourceUri",
         "classifyMimetype",
         "classifyWithHandler",
         "configuredCapabilityScopes",
@@ -65,9 +68,12 @@ test("{§whitespace-contract} the package root exposes exactly the supported run
         "formatJsonDocument",
         "formatProblemSummary",
         "globalFilesAccessCeiling",
+        "hasAnyActorAccess",
         "hasAnySessionAccess",
         "hasAnyWorkspaceFileGrant",
+        "hasAsciiControl",
         "hasConfiguredCapabilityScopes",
+        "hasWorkspaceParticipantAccess",
         "hasWorkspaceSessionAccess",
         "intersectSessionCapabilityScopes",
         "isActiveLoopLifecycle",
@@ -88,25 +94,32 @@ test("{§whitespace-contract} the package root exposes exactly the supported run
         "isRuntimeTelemetryNotice",
         "isSafeInteger",
         "isSessionCapabilitySubset",
+        "isSessionVisibility",
+        "isValidActorPhotoUrl",
         "isValidWorkspaceName",
+        "isWorkspaceActorOnlyPrincipal",
         "isWorkspaceFullAuthority",
         "lifecycleOfLoopStatus",
         "listGrantedWorkspaceFileCapabilities",
         "matchesNotificationFilter",
         "mimetypeForExtension",
         "normalizeExteriorActorProfiles",
+        "normalizeScimUserInput",
         "normalizeSessionCapabilityScope",
         "parseCapabilityScope",
         "parseExteriorActor",
+        "parseFunctionalityProvenance",
         "parseHttpRequestTarget",
         "parseScopedRoute",
         "parseStoredSessionCapabilityScope",
         "parseW3cTraceparent",
+        "primaryScimPhotoUrl",
         "projectAdmissionSubject",
         "projectExteriorActorProfile",
         "renderJsonResult",
         "requestOrigin",
         "requiredWorkspaceCapabilityForFileAction",
+        "resolvePrincipalWorkspaceNames",
         "resolvePublicOrigin",
         "resourcePath",
         "sanitizeActorDisplayName",
@@ -114,6 +127,7 @@ test("{§whitespace-contract} the package root exposes exactly the supported run
         "sanitizeW3cTracestate",
         "satisfiesAnyCapabilityScope",
         "satisfiesCapabilityScope",
+        "scimUserToActorProfile",
         "selectSessionLoop",
         "serializeSessionCapabilityScope",
         "sessionAllowsAnyMcpToolOnServer",
@@ -200,11 +214,13 @@ test("{§op-shapes} {§acp-plurnk-metadata} toolKindOf and TurnDisposition class
 });
 
 test("{§application-session-observation} toDaemonNotification and matchesNotificationFilter project and filter the closed notification union", () => {
-    assert.equal(Contracts.DAEMON_NOTIFICATION_EVENTS.length, 23);
-    assert.equal(Contracts.DAEMON_NOTIFICATION_STREAM_EVENTS.length, 25);
+    assert.equal(Contracts.DAEMON_NOTIFICATION_EVENTS.length, 25);
+    assert.equal(Contracts.DAEMON_NOTIFICATION_STREAM_EVENTS.length, 27);
     assert.equal(Contracts.APPLICATION_RUNTIME_STREAM_EVENTS.length, 6);
     assert.equal(Contracts.isDaemonNotificationEvent("workspace/deleted"), true);
     assert.equal(Contracts.isDaemonNotificationEvent("workspace/file-changed"), true);
+    assert.equal(Contracts.isDaemonNotificationEvent("workspace/entry-changed"), true);
+    assert.equal(Contracts.isDaemonNotificationEvent("schedule/changed"), true);
     assert.equal(Contracts.isDaemonNotificationEvent("storage/changed"), true);
     assert.equal(Contracts.isDaemonNotificationEvent("service/hibernating"), true);
     assert.equal(Contracts.isDaemonNotificationEvent("session/created"), true);
@@ -320,6 +336,74 @@ test("{§application-session-observation} toDaemonNotification and matchesNotifi
     );
     assert.equal(loopParked.sessionId, 42);
     assert.equal(Contracts.matchesNotificationFilter(loopParked, { events: ["loop/parked"], sessionId: 42 }), true);
+
+    assert.deepEqual(Contracts.SESSION_VISIBILITIES, ["workspace", "actor"]);
+    assert.equal(Object.isFrozen(Contracts.SESSION_VISIBILITIES), true);
+    assert.equal(Contracts.isSessionVisibility("workspace"), true);
+    assert.equal(Contracts.isSessionVisibility("actor"), true);
+    assert.equal(Contracts.isSessionVisibility("private"), false);
+    assert.equal(Contracts.isSessionVisibility(null), false);
+
+    const entryChanged = Contracts.toDaemonNotification(
+        6,
+        null,
+        "workspace/entry-changed",
+        {
+            workspaceId: 10,
+            target: "workspace:///notes/todo.md",
+            source: "client",
+            event: "write",
+            revision: "f".repeat(64),
+        },
+        1700000000005,
+    );
+    assert.equal(entryChanged.workspaceId, 10);
+    Contracts.Validator.assertDaemonNotification(entryChanged);
+
+    const scheduleChanged = Contracts.toDaemonNotification(
+        7,
+        null,
+        "schedule/changed",
+        {
+            workspaceId: 10,
+            alias: "daily-math",
+            event: "status",
+            status: "review",
+            owner: "session://coach",
+            assignee: "acp://kid1",
+        },
+        1700000000006,
+    );
+    assert.equal(scheduleChanged.workspaceId, 10);
+    Contracts.Validator.assertDaemonNotification(scheduleChanged);
+
+    Contracts.Validator.assertMcpServerDefinition({
+        type: "stdio",
+        command: "npx",
+        plurnkSkills: ["homework-coach", "family-planner"],
+    });
+    Contracts.Validator.assertMcpServerDefinition({
+        type: "streamable-http",
+        url: "https://mcp.example/v1",
+        plurnkSkills: {
+            "homework-coach": { sha256: "a".repeat(64) },
+        },
+    });
+    assert.throws(() =>
+        Contracts.Validator.assertMcpServerDefinition({
+            type: "stdio",
+            command: "npx",
+            plurnkSkills: ["*"],
+        }),
+    );
+
+    const deleted = Contracts.Validator.assertClientEntryDeleteResult({
+        deleted: true,
+        target: "workspace:///notes/todo.md",
+        channel: "body",
+        previousRevision: "a".repeat(64),
+    });
+    assert.equal(deleted.deleted, true);
 });
 
 test("{§application-session-observation} admitBearerRequest enforces async Bearer and query-token admission", async () => {
@@ -366,4 +450,15 @@ test("{§contract-representations} mimetypeForExtension and extensionForMimetype
     assert.equal(Contracts.mimetypeForExtension("reports/codeql.sarif.json"), "application/sarif+json");
     assert.equal(Contracts.mimetypeForExtension("reports/package.json"), "application/json");
     assert.deepEqual(Contracts.classifyMimetype("application/sarif+json"), { binary: false, source: "heuristic" });
+    assert.equal(
+        Contracts.buildMessageAttachmentResourceUri("coach", 4, 33, 0, "proofs/leo-math.png"),
+        "plurnk:///messages/coach/4/33/0/proofs/leo-math.png",
+    );
+    assert.equal(Contracts.hasAsciiControl("clean-text"), false);
+    assert.equal(Contracts.hasAsciiControl("bad\u0000text"), true);
+    assert.deepEqual(
+        Contracts.parseFunctionalityProvenance({ kind: "source", source: "rewards:///skills/rubric", reference: "v1" }),
+        { kind: "source", source: "rewards:///skills/rubric", reference: "v1" },
+    );
+    assert.equal(Contracts.parseFunctionalityProvenance({ kind: 42 }), undefined);
 });

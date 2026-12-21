@@ -13,20 +13,31 @@ import {
     admitBrowserOrigin,
     buildCorsHeaders,
     createInsufficientScopeRefusal,
+    effectiveWorkspaceFileAccess,
+    hasAnyActorAccess,
     hasAnySessionAccess,
+    hasWorkspaceParticipantAccess,
     isDaemonNotificationEvent,
     isRecord,
     isSafeInteger,
+    isWorkspaceActorOnlyPrincipal,
+    isWorkspaceFullAuthority,
     matchesNotificationFilter,
+    parseExteriorActor,
     parseHttpRequestTarget,
     parseScopedRoute,
     toDaemonControlEnvelope,
+    toDaemonNotification,
+    type ApplicationOverviewSession,
+    type ClientInteractionProjection,
     type DaemonNotification,
     type DaemonNotificationEvent,
     type DaemonNotificationStreamEnvelope,
     type NotificationFilter,
     type NotificationsSnapshotPayload,
     type ProblemDetails,
+    type ProposalProjection,
+    type SessionVisibility,
 } from "@plurnk/plurnk-contracts";
 import { attachSseKeepAlive, writeHttpProblem, type ApplicationPort } from "@plurnk/plurnk-contracts/port";
 import { Knob } from "@plurnk/plurnk-meta";
@@ -215,7 +226,12 @@ export default class NotificationsEndpoint implements DaemonModule {
 
         const capabilities = evaluatePrincipalFromCredentials(admitted.scopes, this.#seam.credentials);
         const fullAuthority = isPrincipalFullAuthority(capabilities);
-        if (!fullAuthority && !hasAnySessionAccess(capabilities) && parsedRoute.sessionSegment !== undefined) {
+        if (
+            !fullAuthority &&
+            !hasAnySessionAccess(capabilities) &&
+            !hasAnyActorAccess(capabilities) &&
+            parsedRoute.sessionSegment !== undefined
+        ) {
             const refusal = createInsufficientScopeRefusal({
                 domain: "daemon:notifications",
                 codePrefix: "daemon/notifications",
@@ -231,17 +247,118 @@ export default class NotificationsEndpoint implements DaemonModule {
             ? null
             : await this.#seam.listWorkspaces({ scopes: admitted.scopes });
         const grantedWorkspaceIds = new Set(grantedWorkspaces?.map((w) => w.id) ?? []);
+        const grantedWorkspaceNames = new Map<number, string>(
+            grantedWorkspaces?.map((w) => [w.id, w.name]) ?? [],
+        );
+        const entryGrantedWorkspaces: ListedWorkspaceSummary[] | null = fullAuthority
+            ? null
+            : [...(grantedWorkspaces ?? [])];
+        if (entryGrantedWorkspaces !== null) {
+            const allWorkspaces = await this.#seam.listWorkspaces();
+            for (const ws of allWorkspaces) {
+                if (grantedWorkspaceIds.has(ws.id)) continue;
+                if (
+                    ws.projectRoot === null &&
+                    effectiveWorkspaceFileAccess(capabilities, { id: ws.id, name: ws.name }) !== "none"
+                ) {
+                    entryGrantedWorkspaces.push(ws);
+                }
+            }
+        }
+        const entryGrantedWorkspaceIds = new Set(entryGrantedWorkspaces?.map((w) => w.id) ?? []);
+        const entryGrantedWorkspaceNames = new Map<number, string>(
+            entryGrantedWorkspaces?.map((w) => [w.id, w.name]) ?? [],
+        );
 
         const parsedFilter = await this.#parseFilter(
             parsedRoute.workspaceSegment,
             parsedRoute.sessionSegment,
             url.searchParams,
-            grantedWorkspaces,
+            entryGrantedWorkspaces,
         );
         if (!parsedFilter.ok) {
             writeProblem(res, parsedFilter.problem);
             return;
         }
+
+        if (
+            !fullAuthority &&
+            parsedRoute.sessionSegment !== undefined &&
+            parsedFilter.workspaceId !== undefined &&
+            !hasWorkspaceParticipantAccess(capabilities, {
+                id: parsedFilter.workspaceId,
+                ...(parsedFilter.workspaceName !== undefined ? { name: parsedFilter.workspaceName } : {}),
+            })
+        ) {
+            const refusal = createInsufficientScopeRefusal({
+                domain: "daemon:notifications",
+                codePrefix: "daemon/notifications",
+                requiredScopes: ["acp"],
+                resourceOrigin: this.#seam.credentials.face()?.issuer(req),
+                detail: "Session-scoped notification streams require the 'acp' capability scope.",
+            });
+            writeProblem(res, refusal.problem, { "www-authenticate": refusal.challenge });
+            return;
+        }
+
+        const rawSubject =
+            typeof admitted.subject === "string" && admitted.subject.trim().length > 0
+                ? admitted.subject.trim()
+                : null;
+        const callerActorId =
+            rawSubject === null ? null : (parseExteriorActor(rawSubject)?.id ?? rawSubject);
+        const matchesCallerActor = (actor: { readonly id: string } | null | undefined): boolean =>
+            callerActorId !== null && actor !== null && actor !== undefined && actor.id === callerActorId;
+
+        const sessionVisibilityById = new Map<number, SessionVisibility>();
+        const allowedInteractionIds = new Set<number>();
+        const trustedSessionOpenings = new Set<number>();
+        const trustedSessionReplies = new Map<number, NonNullable<ApplicationOverviewSession["reply"]>>();
+
+        if (!fullAuthority && parsedFilter.workspaceId !== undefined && parsedFilter.sessionId !== undefined) {
+            const pinned = await this.#seam
+                .readSession({
+                    workspaceId: parsedFilter.workspaceId,
+                    identity: { id: parsedFilter.sessionId },
+                })
+                .catch(() => null);
+            if (pinned !== null) {
+                sessionVisibilityById.set(pinned.id, pinned.visibility ?? "workspace");
+            }
+        }
+
+        const wsScopeTarget = (workspaceId: number) => {
+            const knownName =
+                grantedWorkspaceNames.get(workspaceId) ?? entryGrantedWorkspaceNames.get(workspaceId);
+            return {
+                id: workspaceId,
+                ...(knownName !== undefined ? { name: knownName } : {}),
+            };
+        };
+
+        const isActorIsolatedForSession = (
+            workspaceId: number,
+            visibility: SessionVisibility | undefined,
+        ): boolean => {
+            if (fullAuthority) return false;
+            const target = wsScopeTarget(workspaceId);
+            if (isWorkspaceFullAuthority(capabilities, target)) return false;
+            if (isWorkspaceActorOnlyPrincipal(capabilities, target)) return true;
+            return visibility === "actor";
+        };
+
+        const sanitizeOverviewSessionForCaller = (
+            session: ApplicationOverviewSession,
+            openingOwned: boolean,
+            replyOwned: boolean,
+        ): ApplicationOverviewSession => {
+            const { opening, ...rest } = session;
+            return {
+                ...rest,
+                ...(openingOwned && opening !== undefined ? { opening } : {}),
+                reply: replyOwned ? session.reply : null,
+            };
+        };
 
         res.writeHead(200, {
             "content-type": "text/event-stream; charset=utf-8",
@@ -281,43 +398,200 @@ export default class NotificationsEndpoint implements DaemonModule {
         const buffered: DaemonNotification[] = [];
         const hydrationSourceFilter: NotificationFilter | undefined =
             parsedFilter.workspaceId === undefined ? undefined : { workspaceId: parsedFilter.workspaceId };
-        const isNotificationAllowed = (notification: DaemonNotification): boolean => {
-            if (fullAuthority) return true;
+        const projectNotificationForSubscriber = (
+            notification: DaemonNotification,
+        ): DaemonNotification | null => {
+            if (fullAuthority) return notification;
             if (
                 notification.event === "workspace/created" &&
-                capabilities.filesAll !== "none" &&
                 notification.workspaceId !== null &&
-                isRecord(notification.data) &&
-                typeof notification.data.projectRoot === "string"
+                isRecord(notification.data)
             ) {
-                let rootPolicyMode: "unrestricted" | "confined" | "none" = "none";
-                try {
-                    rootPolicyMode = ProjectRootPolicy.mode(process.env);
-                } catch {
-                    rootPolicyMode = "none";
-                }
-                if (rootPolicyMode !== "none") {
+                const createdName =
+                    typeof notification.data.name === "string" ? notification.data.name : undefined;
+                const candidateTarget = {
+                    id: notification.workspaceId,
+                    ...(createdName !== undefined ? { name: createdName } : {}),
+                };
+                if (hasWorkspaceParticipantAccess(capabilities, candidateTarget)) {
                     grantedWorkspaceIds.add(notification.workspaceId);
+                    entryGrantedWorkspaceIds.add(notification.workspaceId);
+                    if (createdName !== undefined) {
+                        grantedWorkspaceNames.set(notification.workspaceId, createdName);
+                        entryGrantedWorkspaceNames.set(notification.workspaceId, createdName);
+                    }
+                } else if (
+                    effectiveWorkspaceFileAccess(capabilities, candidateTarget) !== "none"
+                ) {
+                    if (notification.data.projectRoot === null) {
+                        entryGrantedWorkspaceIds.add(notification.workspaceId);
+                        if (createdName !== undefined) {
+                            entryGrantedWorkspaceNames.set(notification.workspaceId, createdName);
+                        }
+                    } else if (typeof notification.data.projectRoot === "string") {
+                        let rootPolicyMode: "unrestricted" | "confined" | "none" = "none";
+                        try {
+                            rootPolicyMode = ProjectRootPolicy.mode(process.env);
+                        } catch {
+                            rootPolicyMode = "none";
+                        }
+                        if (rootPolicyMode !== "none") {
+                            grantedWorkspaceIds.add(notification.workspaceId);
+                            entryGrantedWorkspaceIds.add(notification.workspaceId);
+                            if (createdName !== undefined) {
+                                grantedWorkspaceNames.set(notification.workspaceId, createdName);
+                                entryGrantedWorkspaceNames.set(notification.workspaceId, createdName);
+                            }
+                        }
+                    }
                 }
             }
-            const visible = isPrincipalNotificationVisible(capabilities, notification, grantedWorkspaceIds);
+            if (
+                notification.event === "workspace/renamed" &&
+                notification.workspaceId !== null &&
+                (grantedWorkspaceIds.has(notification.workspaceId) ||
+                    entryGrantedWorkspaceIds.has(notification.workspaceId)) &&
+                isRecord(notification.data) &&
+                typeof notification.data.name === "string"
+            ) {
+                if (grantedWorkspaceIds.has(notification.workspaceId)) {
+                    grantedWorkspaceNames.set(notification.workspaceId, notification.data.name);
+                }
+                if (entryGrantedWorkspaceIds.has(notification.workspaceId)) {
+                    entryGrantedWorkspaceNames.set(notification.workspaceId, notification.data.name);
+                }
+            }
+
+            const visible = isPrincipalNotificationVisible(
+                capabilities,
+                notification,
+                notification.event === "workspace/entry-changed"
+                    ? entryGrantedWorkspaceIds
+                    : grantedWorkspaceIds,
+                notification.event === "workspace/entry-changed"
+                    ? entryGrantedWorkspaceNames
+                    : grantedWorkspaceNames,
+            );
             if (notification.event === "workspace/deleted" && notification.workspaceId !== null) {
                 grantedWorkspaceIds.delete(notification.workspaceId);
+                grantedWorkspaceNames.delete(notification.workspaceId);
+                entryGrantedWorkspaceIds.delete(notification.workspaceId);
+                entryGrantedWorkspaceNames.delete(notification.workspaceId);
             }
-            return visible;
+            if (!visible || notification.workspaceId === null) {
+                return null;
+            }
+
+            const wsTarget = wsScopeTarget(notification.workspaceId);
+            if (isWorkspaceFullAuthority(capabilities, wsTarget)) {
+                return notification;
+            }
+            if (!hasWorkspaceParticipantAccess(capabilities, wsTarget)) {
+                return notification;
+            }
+
+            if (
+                (notification.event === "session/created" || notification.event === "session/policy") &&
+                notification.sessionId !== null &&
+                (notification.data.visibility === "workspace" || notification.data.visibility === "actor")
+            ) {
+                sessionVisibilityById.set(notification.sessionId, notification.data.visibility);
+            }
+
+            const actorOnly = isWorkspaceActorOnlyPrincipal(capabilities, wsTarget);
+            const targetVis =
+                notification.sessionId !== null
+                    ? sessionVisibilityById.get(notification.sessionId)
+                    : undefined;
+
+            if (actorOnly || targetVis === "actor") {
+                if (notification.event === "workspace/entry-changed") {
+                    return effectiveWorkspaceFileAccess(capabilities, wsTarget) !== "none"
+                        ? notification
+                        : null;
+                }
+                if (callerActorId === null) return null;
+                switch (notification.event) {
+                    case "schedule/changed": {
+                        const callerActorUri = `acp://${callerActorId}`;
+                        return notification.data.owner === callerActorUri ||
+                            notification.data.assignee === callerActorUri
+                            ? notification
+                            : null;
+                    }
+                    case "session/replied": {
+                        const allowed =
+                            Array.isArray(notification.data.repliedToActors) &&
+                            notification.data.repliedToActors.some((actor) => matchesCallerActor(actor));
+                        if (!allowed) return null;
+                        if (notification.sessionId !== null) {
+                            trustedSessionReplies.set(notification.sessionId, notification.data.reply);
+                        }
+                        return notification;
+                    }
+                    case "loop/started": {
+                        const matchesDirect = matchesCallerActor(notification.data.actor);
+                        const matchesList =
+                            Array.isArray(notification.data.actors) &&
+                            notification.data.actors.some((actor) => matchesCallerActor(actor));
+                        if (!matchesDirect && !matchesList) return null;
+                        if (notification.sessionId !== null && notification.data.loopSeq === 1) {
+                            trustedSessionOpenings.add(notification.sessionId);
+                        }
+                        if (notification.data.session === undefined) {
+                            return notification;
+                        }
+                        const s = notification.data.session;
+                        const sanitizedSession = sanitizeOverviewSessionForCaller(
+                            s,
+                            trustedSessionOpenings.has(s.id),
+                            trustedSessionReplies.has(s.id),
+                        );
+                        return toDaemonNotification(
+                            notification.id,
+                            notification.workspaceId,
+                            "loop/started",
+                            {
+                                ...notification.data,
+                                session: {
+                                    ...sanitizedSession,
+                                    reply: trustedSessionReplies.get(s.id) ?? null,
+                                },
+                            },
+                            notification.timestamp,
+                        );
+                    }
+                    case "loop/interaction": {
+                        if (!matchesCallerActor(notification.data.targetActor)) return null;
+                        allowedInteractionIds.add(notification.data.interactionId);
+                        return notification;
+                    }
+                    case "loop/gate-settled": {
+                        if (notification.data.kind !== "interaction") return null;
+                        if (!allowedInteractionIds.has(notification.data.interactionId)) return null;
+                        allowedInteractionIds.delete(notification.data.interactionId);
+                        return notification;
+                    }
+                    default:
+                        return null;
+                }
+            }
+
+            return notification;
         };
 
         const unsubscribe = this.#seam.subscribeToEvents((_workspaceId, _method, _params, notification) => {
             if (closed || res.writableEnded || res.destroyed) return;
-            if (!isNotificationAllowed(notification)) return;
             if (!streaming) {
                 buffered.push(notification);
                 return;
             }
             if (notification.id <= liveWatermark) return;
-            if (!matchesNotificationFilter(notification, parsedFilter.filter)) return;
-            liveWatermark = notification.id;
-            writeEnvelope(notification);
+            const projected = projectNotificationForSubscriber(notification);
+            if (projected === null) return;
+            if (!matchesNotificationFilter(projected, parsedFilter.filter)) return;
+            liveWatermark = projected.id;
+            writeEnvelope(projected);
         }, hydrationSourceFilter);
 
         let stopKeepAlive = (): void => {};
@@ -347,10 +621,11 @@ export default class NotificationsEndpoint implements DaemonModule {
             for (const item of buffered) {
                 if (closed || res.writableEnded || res.destroyed) break;
                 if (item.id <= liveWatermark) continue;
-                if (!isNotificationAllowed(item)) continue;
-                if (!matchesNotificationFilter(item, parsedFilter.filter)) continue;
-                liveWatermark = item.id;
-                writeEnvelope(item);
+                const projected = projectNotificationForSubscriber(item);
+                if (projected === null) continue;
+                if (!matchesNotificationFilter(projected, parsedFilter.filter)) continue;
+                liveWatermark = projected.id;
+                writeEnvelope(projected);
             }
             buffered.length = 0;
             streaming = true;
@@ -373,8 +648,9 @@ export default class NotificationsEndpoint implements DaemonModule {
             });
             if (replay.status === "ok") {
                 for (const notification of replay.events) {
-                    if (!isNotificationAllowed(notification)) continue;
-                    writeEnvelope(notification);
+                    const projected = projectNotificationForSubscriber(notification);
+                    if (projected === null) continue;
+                    writeEnvelope(projected);
                 }
                 flushLiveFrom(replay.latestId);
                 return;
@@ -412,14 +688,113 @@ export default class NotificationsEndpoint implements DaemonModule {
                     limit: sessionsLimit,
                     excerptChars,
                 });
+                for (const s of overview.sessions) {
+                    if (s.visibility === "actor") {
+                        sessionVisibilityById.set(s.id, "actor");
+                    }
+                }
             } catch (error) {
                 if (!closed) conn.close();
                 throw error;
             }
         } else {
             const activeGranted = (grantedWorkspaces ?? []).filter(
-                (ws) => ws.archivedAt === null && (parsedFilter.workspaceId === undefined || ws.id === parsedFilter.workspaceId),
+                (ws) =>
+                    ws.archivedAt === null &&
+                    (parsedFilter.workspaceId === undefined || ws.id === parsedFilter.workspaceId),
             );
+            const sessions: ApplicationOverviewSession[] = [];
+            const proposals: ProposalProjection[] = [];
+            const interactions: ClientInteractionProjection[] = [];
+            let omitted = 0;
+
+            for (const ws of activeGranted) {
+                const wsTarget = { id: ws.id, name: ws.name };
+                if (!hasWorkspaceParticipantAccess(capabilities, wsTarget)) {
+                    continue;
+                }
+                let wsOverview;
+                try {
+                    wsOverview = await this.#seam.readSessionOverview({
+                        workspaceId: ws.id,
+                        ...(parsedFilter.sessionId === undefined ? {} : { sessionId: parsedFilter.sessionId }),
+                        limit: sessionsLimit,
+                        excerptChars,
+                    });
+                } catch (error) {
+                    if (!closed) conn.close();
+                    throw error;
+                }
+                omitted += wsOverview.omitted;
+                const actorOnly = isWorkspaceActorOnlyPrincipal(capabilities, wsTarget);
+
+                for (const s of wsOverview.sessions) {
+                    const vis = s.visibility ?? "workspace";
+                    sessionVisibilityById.set(s.id, vis);
+                    if (!isActorIsolatedForSession(ws.id, vis)) {
+                        sessions.push(s);
+                        continue;
+                    }
+                    let openingOwned = false;
+                    let replyOwned = false;
+                    if (callerActorId !== null && s.opening !== undefined) {
+                        const msgs = await this.#seam
+                            .readMessages({ workspaceId: ws.id, sessionId: s.id })
+                            .catch(() => []);
+                        const firstInbound = msgs.find((m) => m.direction === "inbound");
+                        openingOwned =
+                            firstInbound !== undefined &&
+                            (matchesCallerActor(firstInbound.actor) ||
+                                (typeof firstInbound.source === "string" &&
+                                    parseExteriorActor(firstInbound.source)?.id === callerActorId));
+                    }
+                    if (callerActorId !== null && s.reply !== null && typeof this.#seam.readLog === "function") {
+                        const logEntries = await this.#seam
+                            .readLog({
+                                workspaceId: ws.id,
+                                sessionId: s.id,
+                                sinceId: Math.max(0, s.reply.id - 1),
+                                beforeId: s.reply.id + 1,
+                                limit: 1,
+                            })
+                            .catch(() => []);
+                        const replyRow = logEntries.find((entry) => entry.id === s.reply?.id);
+                        replyOwned =
+                            replyRow !== undefined &&
+                            Array.isArray(replyRow.repliedToActors) &&
+                            replyRow.repliedToActors.some((actor) => matchesCallerActor(actor));
+                    }
+                    if (openingOwned) {
+                        trustedSessionOpenings.add(s.id);
+                    }
+                    if (replyOwned && s.reply !== null) {
+                        trustedSessionReplies.set(s.id, s.reply);
+                    }
+                    sessions.push(sanitizeOverviewSessionForCaller(s, openingOwned, replyOwned));
+                }
+
+                if (!actorOnly) {
+                    for (const p of wsOverview.proposals) {
+                        const vis = sessionVisibilityById.get(p.sessionId);
+                        if (!isActorIsolatedForSession(ws.id, vis)) {
+                            proposals.push(p);
+                        }
+                    }
+                }
+
+                for (const interaction of wsOverview.interactions) {
+                    const vis = sessionVisibilityById.get(interaction.sessionId);
+                    if (isActorIsolatedForSession(ws.id, vis)) {
+                        if (matchesCallerActor(interaction.targetActor)) {
+                            allowedInteractionIds.add(interaction.interactionId);
+                            interactions.push(interaction);
+                        }
+                    } else {
+                        interactions.push(interaction);
+                    }
+                }
+            }
+
             overview = {
                 workspaces: activeGranted.map((ws) => ({
                     id: ws.id,
@@ -427,10 +802,10 @@ export default class NotificationsEndpoint implements DaemonModule {
                     projectRoot: ws.projectRoot,
                     projectLabel: ws.projectLabel,
                 })),
-                sessions: [],
-                proposals: [],
-                interactions: [],
-                omitted: 0,
+                sessions,
+                proposals,
+                interactions,
+                omitted,
             };
         }
 
@@ -451,17 +826,21 @@ export default class NotificationsEndpoint implements DaemonModule {
         );
         for (const item of buffered) {
             if (item.id > postSeq) continue;
-            if (!isNotificationAllowed(item)) continue;
+            const projected = projectNotificationForSubscriber(item);
+            if (projected === null) continue;
             if (
                 parsedFilter.sessionId !== undefined &&
-                item.sessionId !== null &&
-                !matchesNotificationFilter(item, { sessionId: parsedFilter.sessionId })
+                projected.sessionId !== null &&
+                !matchesNotificationFilter(projected, { sessionId: parsedFilter.sessionId })
             ) {
                 continue;
             }
-            watchState = reduceWatchNotification(watchState, item).state;
+            watchState = reduceWatchNotification(watchState, projected).state;
         }
         const projected = projectWatchOverview(watchState, { limit: sessionsLimit });
+        const snapshotSessions = projected.sessions.map((s) =>
+            sessionVisibilityById.get(s.id) === "actor" ? { ...s, visibility: "actor" as const } : s,
+        );
         writeEnvelope(
             toDaemonControlEnvelope(
                 postSeq,
@@ -473,7 +852,7 @@ export default class NotificationsEndpoint implements DaemonModule {
                     epoch,
                     latestId: postSeq,
                     workspaces: projected.workspaces,
-                    sessions: projected.sessions,
+                    sessions: snapshotSessions,
                     proposals: projected.proposals,
                     interactions: projected.interactions,
                     omitted: projected.omitted,
@@ -493,6 +872,7 @@ export default class NotificationsEndpoint implements DaemonModule {
               readonly ok: true;
               readonly filter: NotificationFilter | undefined;
               readonly workspaceId: number | undefined;
+              readonly workspaceName: string | undefined;
               readonly sessionId: number | undefined;
               readonly sinceNow: boolean;
               readonly passive: boolean;
@@ -581,6 +961,7 @@ export default class NotificationsEndpoint implements DaemonModule {
         }
 
         let workspaceId: number | undefined;
+        let workspaceName: string | undefined;
         if (workspaceSegment !== undefined) {
             const rawWorkspace = workspaceSegment.trim();
             const isNumeric = /^[1-9]\d*$/u.test(rawWorkspace) && isSafeInteger(Number(rawWorkspace));
@@ -606,12 +987,14 @@ export default class NotificationsEndpoint implements DaemonModule {
                     };
                 }
                 workspaceId = matched.id;
+                workspaceName = matched.name;
             } else {
                 try {
                     const env = isNumeric
                         ? await this.#seam.attachWorkspace({ workspaceId: Number(rawWorkspace) })
                         : await this.#seam.attachWorkspace({ name: rawWorkspace });
                     workspaceId = env.workspaceId;
+                    workspaceName = env.workspaceName;
                 } catch (error) {
                     if (error instanceof OperationFailureError) {
                         return { ok: false, problem: error.result.problem };
@@ -670,6 +1053,7 @@ export default class NotificationsEndpoint implements DaemonModule {
             ok: true,
             filter,
             workspaceId,
+            workspaceName,
             sessionId,
             sinceNow,
             passive,

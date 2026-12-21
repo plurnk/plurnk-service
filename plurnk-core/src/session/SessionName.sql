@@ -6,7 +6,7 @@
 INSERT INTO sessions (
     id, workspace_id, name, parent_session_id, fork_source_session_id, fork_through_log_entry_id,
     origin, owner, ambient_event_cursor, fork_event_boundary,
-    model_route_id, child_model_route_id, effort, persona, proposal_policy, capability_scope
+    model_route_id, child_model_route_id, effort, persona, proposal_policy, capability_scope, visibility
 )
 SELECT MAX(COALESCE((SELECT MAX(id) FROM sessions), 0), COALESCE((SELECT seq FROM entity_sequences WHERE name = 'sessions'), 0)) + 1,
        $workspace_id, $name, $parent_session_id,
@@ -33,7 +33,10 @@ SELECT MAX(COALESCE((SELECT MAX(id) FROM sessions), 0), COALESCE((SELECT seq FRO
        CASE WHEN $fork_snapshot = 1 THEN (SELECT proposal_policy FROM sessions WHERE id = COALESCE($fork_source_session_id, $parent_session_id)) END,
        CASE WHEN $has_capability_scope = 1 THEN $capability_scope
             WHEN $parent_session_id IS NOT NULL THEN (SELECT capability_scope FROM sessions WHERE id = $parent_session_id)
-            ELSE NULL END
+            ELSE NULL END,
+       CASE WHEN $visibility IS NOT NULL THEN $visibility
+            WHEN $fork_snapshot = 1 THEN (SELECT visibility FROM sessions WHERE id = COALESCE($fork_source_session_id, $parent_session_id))
+            ELSE 'workspace' END
 WHERE NOT EXISTS (
     SELECT 1
     FROM sessions

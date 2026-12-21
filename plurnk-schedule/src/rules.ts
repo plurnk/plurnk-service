@@ -1,19 +1,37 @@
-// {§schedule-rule} — a rule is RFC 5545 text or a 5-field cron expression: an optional DTSTART line
-// and one RRULE or 5-field cron line (bare `FREQ=…` parts are the RRULE line), with EXDATE/RDATE
-// lines admitted. The recurrence library owns the grammar and the expansion; this module normalizes
-// 5-field cron to RRULE and refuses what the library is lenient about — unknown RRULE parts, extra
-// lines, and a DTSTART the effective zone must stamp ({§schedule-rule}).
-import { RRuleTemporal, type TemporalZonedDateTime } from "rrule-temporal";
+// {§schedule-rule} — a rule is RFC 5545 text, a 5-field cron expression, or a one-shot duration /
+// ISO-8601 timestamp or calendar date: an optional DTSTART line (wall-clock `THHMMSS` or calendar-date
+// `VALUE=DATE:YYYYMMDD`) and one RRULE or 5-field cron line (bare `FREQ=…` parts are the RRULE line),
+// with EXDATE/RDATE lines admitted. The recurrence library owns the grammar and the expansion; this
+// module normalizes shorthands and 5-field cron to RRULE and refuses what the library is lenient about —
+// unknown RRULE parts, extra lines, sub-daily `VALUE=DATE` combinations, and a DTSTART the effective
+// zone must stamp ({§schedule-rule}).
+import { RRuleTemporal, type TemporalPlainDate, type TemporalZonedDateTime } from "rrule-temporal";
 import { toText } from "rrule-temporal/totext";
-import { formatIcalLocal, parseDurationTarget, parseInstantTarget, zoned } from "./temporal.ts";
+import {
+    formatIcalDate,
+    formatIcalLocal,
+    formatIsoDate,
+    isoString,
+    parseDurationTarget,
+    parseInstantTarget,
+    parsePlainDate,
+    zoned,
+} from "./temporal.ts";
+
+export { isoString, zoned, type TemporalZonedDateTime };
 
 const RRULE_PARTS = new Set([
     "FREQ", "UNTIL", "COUNT", "INTERVAL", "BYSECOND", "BYMINUTE", "BYHOUR", "BYDAY",
     "BYMONTHDAY", "BYYEARDAY", "BYWEEKNO", "BYMONTH", "BYSETPOS", "WKST",
 ]);
-const DTSTART = /^DTSTART(?:;TZID=([^:]+))?:(\d{8}T\d{6})(Z?)$/u;
+const SUB_DAILY_FREQS = new Set(["SECONDLY", "MINUTELY", "HOURLY"]);
+const DTSTART_LINE = /^DTSTART((?:;[^:]*)?):(.*)$/u;
+const DATE_LIST_LINE = /^(EXDATE|RDATE)((?:;[^:]*)?):(.*)$/u;
 const RRULE = /^(?:RRULE:)?([A-Z]+=[^;=]+(?:;[A-Z]+=[^;=]+)*)$/u;
-const DATE_LIST = /^(?:EXDATE|RDATE)(?:;[^:]+)?:.+$/u;
+const ISO_DATE_SHORTHAND = /^(\d{4}-\d{2}-\d{2})(?:\[([^\]]+)\])?$/u;
+const ICAL_DATE_DIGITS = /^\d{8}$/u;
+const ICAL_DATETIME_VALUE = /^(\d{8})T(\d{6})(Z?)$/u;
+const FIXED_OFFSET_ONLY = /^(\d{4}-\d{2}-\d{2})[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?[+-]\d{2}:?\d{2}$/u;
 
 const MONTH_NAMES: Readonly<Record<string, number>> = {
     JAN: 1, FEB: 2, MAR: 3, APR: 4, MAY: 5, JUN: 6,
@@ -38,14 +56,24 @@ export class ScheduleRuleError extends Error {
 }
 
 export interface ParsedRule {
-    // The canonical text as stored: `DTSTART;TZID=<zone>:<local>`, `RRULE:<parts>`, any date lists.
+    // The canonical text as stored: `DTSTART;TZID=<zone>:<local>` or `DTSTART[;TZID=<zone>];VALUE=DATE:<ymd>`, `RRULE:<parts>`, any date lists.
     readonly text: string;
     readonly zone: string;
+    readonly allDay: boolean;
     readonly rule: RRuleTemporal;
 }
 
+type DtstartSpec =
+    | { readonly kind: "date"; readonly tzid: string | undefined; readonly date: string }
+    | { readonly kind: "date-time"; readonly tzid: string | undefined; readonly local: string; readonly utc: boolean };
+
+interface PropertyParameters {
+    readonly tzid: string | undefined;
+    readonly valueType: "DATE" | "DATE-TIME" | undefined;
+}
+
 interface RuleLines {
-    readonly dtstart: RegExpExecArray | null;
+    readonly dtstart: DtstartSpec | null;
     readonly rrule: string;
     readonly dateLists: readonly string[];
 }
@@ -54,6 +82,104 @@ const messageOf = (cause: unknown): string => cause instanceof Error ? cause.mes
 
 const invalid = (detail: string, cause?: unknown): ScheduleRuleError =>
     new ScheduleRuleError("rule-invalid", `The rule is not a readable RFC 5545 recurrence: ${detail}.`, cause);
+
+export const assertZone = (zone: string): void => {
+    try {
+        zoned(0, zone);
+    } catch (cause) {
+        throw new ScheduleRuleError("zone-unknown", `'${zone}' is not a time zone the runtime knows; use an IANA name.`, cause);
+    }
+};
+
+const assertValidCalendarDate = (raw: string): TemporalPlainDate => {
+    try {
+        return parsePlainDate(raw);
+    } catch (cause) {
+        throw invalid(messageOf(cause), cause);
+    }
+};
+
+const parsePropertyParameters = (property: string, rawParams: string): PropertyParameters => {
+    let tzid: string | undefined;
+    let valueType: "DATE" | "DATE-TIME" | undefined;
+    if (rawParams.length === 0) return { tzid, valueType };
+    for (const token of rawParams.slice(1).split(";")) {
+        const eq = token.indexOf("=");
+        if (eq <= 0 || eq === token.length - 1) {
+            throw invalid(`malformed ${property} parameter '${token}'`);
+        }
+        const key = token.slice(0, eq);
+        const val = token.slice(eq + 1);
+        if (key === "TZID") {
+            if (tzid !== undefined) throw invalid(`${property} carries duplicate TZID parameters`);
+            assertZone(val);
+            tzid = val;
+        } else if (key === "VALUE") {
+            if (valueType !== undefined) throw invalid(`${property} carries duplicate VALUE parameters`);
+            if (val !== "DATE" && val !== "DATE-TIME") {
+                throw invalid(`${property} has unsupported VALUE '${val}'`);
+            }
+            valueType = val;
+        } else {
+            throw invalid(`${property} has unsupported parameter '${key}'`);
+        }
+    }
+    return { tzid, valueType };
+};
+
+const parseDtstartLine = (paramsPart: string, body: string): DtstartSpec => {
+    const { tzid, valueType } = parsePropertyParameters("DTSTART", paramsPart);
+    if (valueType === "DATE") {
+        if (!ICAL_DATE_DIGITS.test(body)) {
+            throw invalid(`DTSTART;VALUE=DATE requires YYYYMMDD, got '${body}'`);
+        }
+        assertValidCalendarDate(body);
+        return { kind: "date", tzid, date: body };
+    }
+    const dtMatch = ICAL_DATETIME_VALUE.exec(body);
+    if (dtMatch === null) {
+        throw invalid(`DTSTART requires YYYYMMDDTHHMMSS[Z], got '${body}'`);
+    }
+    const [, dateDigits, timeDigits, utcFlag] = dtMatch;
+    if (tzid !== undefined && utcFlag === "Z") {
+        throw invalid("DTSTART cannot combine TZID with UTC 'Z'");
+    }
+    assertValidCalendarDate(dateDigits);
+    return {
+        kind: "date-time",
+        tzid,
+        local: `${dateDigits}T${timeDigits}`,
+        utc: utcFlag === "Z",
+    };
+};
+
+const validateDateListLine = (line: string, property: string, paramsPart: string, body: string): string => {
+    const { tzid, valueType } = parsePropertyParameters(property, paramsPart);
+    if (body.length === 0) throw invalid(`${property} has no values`);
+    for (const item of body.split(",")) {
+        if (valueType === "DATE") {
+            if (!ICAL_DATE_DIGITS.test(item)) {
+                throw invalid(`${property};VALUE=DATE requires YYYYMMDD values, got '${item}'`);
+            }
+            assertValidCalendarDate(item);
+            continue;
+        }
+        const dtMatch = ICAL_DATETIME_VALUE.exec(item);
+        if (dtMatch !== null) {
+            if (tzid !== undefined && dtMatch[3] === "Z") {
+                throw invalid(`${property} cannot combine TZID with UTC 'Z'`);
+            }
+            assertValidCalendarDate(dtMatch[1]);
+            continue;
+        }
+        if (valueType === undefined && ICAL_DATE_DIGITS.test(item)) {
+            assertValidCalendarDate(item);
+            continue;
+        }
+        throw invalid(`malformed ${property} value '${item}'`);
+    }
+    return line;
+};
 
 const parseCronAtom = (
     raw: string,
@@ -160,18 +286,19 @@ const cronToRrule = (line: string): string | null => {
 // The rule's lines, checked by name: the library drops unknown RRULE parts and extra RRULE lines
 // silently, and the DTSTART form decides how the zone applies.
 const readLines = (text: string): RuleLines => {
-    let dtstart: RegExpExecArray | null = null;
+    let dtstart: DtstartSpec | null = null;
     let rrule: string | null = null;
     const dateLists: string[] = [];
     for (const line of text.split(/\r?\n/u).map((raw) => raw.trim()).filter((raw) => raw.length > 0)) {
-        const start = DTSTART.exec(line);
+        const start = DTSTART_LINE.exec(line);
         if (start !== null) {
             if (dtstart !== null) throw invalid("it carries more than one DTSTART");
-            dtstart = start;
+            dtstart = parseDtstartLine(start[1], start[2]);
             continue;
         }
-        if (DATE_LIST.test(line)) {
-            dateLists.push(line);
+        const dateList = DATE_LIST_LINE.exec(line);
+        if (dateList !== null) {
+            dateLists.push(validateDateListLine(line, dateList[1], dateList[2], dateList[3]));
             continue;
         }
         const match = RRULE.exec(line);
@@ -193,35 +320,75 @@ const readLines = (text: string): RuleLines => {
     return { dtstart, rrule, dateLists };
 };
 
-export const assertZone = (zone: string): void => {
-    try {
-        zoned(0, zone);
-    } catch (cause) {
-        throw new ScheduleRuleError("zone-unknown", `'${zone}' is not a time zone the runtime knows; use an IANA name.`, cause);
+const formatDtstartLine = (dtstart: DtstartSpec, fallbackZone: string): string => {
+    if (dtstart.kind === "date") {
+        const resolvedZone = dtstart.tzid ?? fallbackZone;
+        return resolvedZone === "UTC"
+            ? `DTSTART;VALUE=DATE:${dtstart.date}`
+            : `DTSTART;TZID=${resolvedZone};VALUE=DATE:${dtstart.date}`;
+    }
+    if (dtstart.utc) return `DTSTART:${dtstart.local}Z`;
+    const resolvedZone = dtstart.tzid ?? fallbackZone;
+    return `DTSTART;TZID=${resolvedZone}:${dtstart.local}`;
+};
+
+const assertValidAllDayRule = (rule: RRuleTemporal): void => {
+    const options = rule.options();
+    if (!options.allDay) return;
+    if (SUB_DAILY_FREQS.has(options.freq)) {
+        throw invalid(`VALUE=DATE DTSTART cannot recur at sub-daily frequency '${options.freq}'`);
+    }
+    if (
+        (options.byHour !== undefined && options.byHour.length > 0)
+        || (options.byMinute !== undefined && options.byMinute.length > 0)
+        || (options.bySecond !== undefined && options.bySecond.length > 0)
+    ) {
+        throw invalid("VALUE=DATE DTSTART cannot specify BYHOUR, BYMINUTE or BYSECOND");
     }
 };
 
 const fromRule = (rule: RRuleTemporal): ParsedRule => {
+    assertValidAllDayRule(rule);
     const options = rule.options();
     if (options.tzid === undefined) throw new Error("the recurrence library resolved a rule without a zone");
+    const allDay = Boolean(options.allDay);
+    const raw = rule.toString();
+    let text = raw;
+    if (allDay && options.tzid !== "UTC") {
+        if (!raw.startsWith("DTSTART;VALUE=DATE:")) {
+            throw new Error("the recurrence library did not emit DTSTART;VALUE=DATE for an all-day rule");
+        }
+        text = raw.replace(/^DTSTART;VALUE=DATE:/u, `DTSTART;TZID=${options.tzid};VALUE=DATE:`);
+    }
     return {
-        text: rule.toString(),
+        text,
         zone: options.tzid,
+        allDay,
         rule,
     };
 };
 
-// Canonical text back into a rule; the text is the family's own, so a failure is a defect.
-export const parseRule = (text: string): ParsedRule => {
+// Canonical text back into a rule; an un-zoned `DTSTART;VALUE=DATE:YYYYMMDD` (or floating `DTSTART`)
+// resolves in `defaultZone` (defaulting to `"UTC"`).
+export const parseRule = (text: string, defaultZone = "UTC"): ParsedRule => {
+    assertZone(defaultZone);
+    const { dtstart, rrule, dateLists } = readLines(text);
+    if (dtstart === null) throw invalid("it has no DTSTART line");
+    const dtstartLine = formatDtstartLine(dtstart, defaultZone);
     try {
-        return fromRule(new RRuleTemporal({ rruleString: text, strict: true }));
+        return fromRule(new RRuleTemporal({
+            rruleString: [dtstartLine, `RRULE:${rrule}`, ...dateLists].join("\n"),
+            strict: true,
+        }));
     } catch (cause) {
+        if (cause instanceof ScheduleRuleError) throw cause;
         throw invalid(messageOf(cause), cause);
     }
 };
 
 // Authored text into a canonical rule. Supports ergonomic one-shot durations (`+15m`, `PT15M`),
-// one-shot ISO-8601 / RFC 9557 timestamps, 5-field cron expressions, and RFC 5545 RRULE text.
+// one-shot ISO-8601 / RFC 9557 timestamps, single-day ISO calendar dates (`YYYY-MM-DD`),
+// 5-field cron expressions, and RFC 5545 RRULE text (including `DTSTART;VALUE=DATE:YYYYMMDD`).
 export const normalizeRule = (text: string, zone: string, nowMs: number): ParsedRule => {
     assertZone(zone);
     const trimmed = text.trim();
@@ -235,6 +402,17 @@ export const normalizeRule = (text: string, zone: string, nowMs: number): Parsed
             }
         } catch (cause) {
             throw invalid(messageOf(cause), cause);
+        }
+        const dateShorthand = ISO_DATE_SHORTHAND.exec(trimmed);
+        if (dateShorthand !== null) {
+            if (dateShorthand[2] !== undefined) assertZone(dateShorthand[2]);
+            const targetZone = dateShorthand[2] ?? zone;
+            const plainDate = assertValidCalendarDate(dateShorthand[1]);
+            const ymd = formatIcalDate(plainDate);
+            const dtstartLine = targetZone === "UTC"
+                ? `DTSTART;VALUE=DATE:${ymd}`
+                : `DTSTART;TZID=${targetZone};VALUE=DATE:${ymd}`;
+            return parseRule(`${dtstartLine}\nRRULE:FREQ=DAILY;COUNT=1`);
         }
         const bracketMatch = /\[([^\]]+)\]$/u.exec(trimmed);
         if (bracketMatch !== null && /^\d{4}-\d{2}-\d{2}[T ]/u.test(trimmed)) {
@@ -252,24 +430,27 @@ export const normalizeRule = (text: string, zone: string, nowMs: number): Parsed
     }
 
     const { dtstart, rrule, dateLists } = readLines(text);
-    if (dtstart?.[1] !== undefined) assertZone(dtstart[1]);
-    let rule: RRuleTemporal;
+    let initial: ParsedRule;
     try {
         if (dtstart === null) {
             const start = zoned(nowMs, zone).round({ smallestUnit: "second", roundingMode: "floor" }).add({ seconds: 1 });
-            rule = new RRuleTemporal({ rruleString: [`RRULE:${rrule}`, ...dateLists].join("\n"), dtstart: start, strict: true });
-        } else {
-            const floating = dtstart[1] === undefined && dtstart[3] === "";
-            rule = new RRuleTemporal({
-                rruleString: [dtstart[0], `RRULE:${rrule}`, ...dateLists].join("\n"),
-                ...(floating ? { tzid: zone } : {}),
+            initial = fromRule(new RRuleTemporal({
+                rruleString: [`RRULE:${rrule}`, ...dateLists].join("\n"),
+                dtstart: start,
                 strict: true,
-            });
+            }));
+        } else {
+            const dtstartLine = formatDtstartLine(dtstart, zone);
+            initial = fromRule(new RRuleTemporal({
+                rruleString: [dtstartLine, `RRULE:${rrule}`, ...dateLists].join("\n"),
+                strict: true,
+            }));
         }
     } catch (cause) {
+        if (cause instanceof ScheduleRuleError) throw cause;
         throw invalid(messageOf(cause), cause);
     }
-    return parseRule(rule.toString());
+    return parseRule(initial.text);
 };
 
 export const isOneShotRule = (parsed: ParsedRule): boolean =>
@@ -281,6 +462,80 @@ export const defaultCatchup = (parsed: ParsedRule | null): boolean =>
 // The first occurrence strictly after an instant; null once the rule is exhausted.
 export const nextOccurrence = (parsed: ParsedRule, afterMs: number): TemporalZonedDateTime | null =>
     parsed.rule.next(zoned(afterMs, parsed.zone)) ?? null;
+
+// The most recent occurrence at or before an instant (`epochMilliseconds <= atMs`), or null before the first.
+export const latestOnOrBefore = (parsed: ParsedRule, atMs: number): TemporalZonedDateTime | null =>
+    parsed.rule.previous(zoned(atMs, parsed.zone), true) ?? null;
+
+// The most recent occurrence strictly before an instant (`epochMilliseconds < beforeMs`), or null if none exists.
+export const previousBefore = (parsed: ParsedRule, beforeMs: number): TemporalZonedDateTime | null =>
+    parsed.rule.previous(zoned(beforeMs, parsed.zone), false) ?? null;
+
+// Canonical `"YYYY-MM-DD"` calendar date in `zone` (or the moment's own zone when omitted).
+export const formatCalendarDate = (
+    momentOrDate: TemporalZonedDateTime | string,
+    zone?: string,
+): string => {
+    if (zone !== undefined) assertZone(zone);
+    if (typeof momentOrDate !== "string") {
+        const aligned = zone === undefined || zone === momentOrDate.timeZoneId
+            ? momentOrDate
+            : zoned(momentOrDate.epochMilliseconds, zone);
+        return formatIsoDate(aligned);
+    }
+    const trimmed = momentOrDate.trim();
+    if (/^(?:\d{4}-\d{2}-\d{2}|\d{8})$/u.test(trimmed)) {
+        return formatIsoDate(assertValidCalendarDate(trimmed));
+    }
+    const bracketMatch = /\[([^\]]+)\]$/u.exec(trimmed);
+    if (bracketMatch !== null && /^\d{4}-\d{2}-\d{2}[T ]/u.test(trimmed)) {
+        assertZone(bracketMatch[1]);
+    }
+    if (zone === undefined) {
+        const fixedOffset = FIXED_OFFSET_ONLY.exec(trimmed);
+        if (fixedOffset !== null) {
+            try {
+                const parsed = parseInstantTarget(trimmed, "UTC");
+                if (parsed.kind === "matched") {
+                    return formatIsoDate(assertValidCalendarDate(fixedOffset[1]));
+                }
+            } catch (cause) {
+                throw invalid(messageOf(cause), cause);
+            }
+        }
+    }
+    try {
+        const target = parseInstantTarget(trimmed, zone ?? "UTC");
+        if (target.kind === "matched") {
+            const aligned = zone === undefined || zone === target.moment.timeZoneId
+                ? target.moment
+                : zoned(target.moment.epochMilliseconds, zone);
+            return formatIsoDate(aligned);
+        }
+    } catch (cause) {
+        throw invalid(messageOf(cause), cause);
+    }
+    throw invalid(`'${momentOrDate}' is not a valid calendar date or timestamp`);
+};
+
+// True iff `parsed` has at least one occurrence falling on calendar date `date` (`YYYY-MM-DD` or `YYYYMMDD`) in `zone ?? parsed.zone`.
+export const occursOnDate = (parsed: ParsedRule, date: string, zone?: string): boolean => {
+    const targetZone = zone ?? parsed.zone;
+    assertZone(targetZone);
+    const plainDate = assertValidCalendarDate(date);
+    const dayStart = plainDate.toZonedDateTime(targetZone);
+    const nextDayStart = plainDate.add({ days: 1 }).toZonedDateTime(targetZone);
+    const candidate = parsed.rule.next(zoned(dayStart.epochMilliseconds, parsed.zone), true);
+    return candidate !== null && candidate !== undefined && candidate.epochMilliseconds < nextDayStart.epochMilliseconds;
+};
+
+// Canonical ledger occurrence key: `"YYYY-MM-DD"` in `parsed.zone` for `allDay` rules, `isoString` in `parsed.zone` for timed rules.
+export const occurrenceKey = (parsed: ParsedRule, occurrence: TemporalZonedDateTime): string => {
+    const aligned = occurrence.timeZoneId === parsed.zone
+        ? occurrence
+        : zoned(occurrence.epochMilliseconds, parsed.zone);
+    return parsed.allDay ? formatIsoDate(aligned) : isoString(aligned);
+};
 
 export const upcoming = (parsed: ParsedRule, afterMs: number, limit: number): TemporalZonedDateTime[] => {
     const occurrences: TemporalZonedDateTime[] = [];

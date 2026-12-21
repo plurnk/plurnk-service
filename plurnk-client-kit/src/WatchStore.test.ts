@@ -252,6 +252,35 @@ test("{§application-session-observation} {§notifications} WatchStore homomorph
     assert.equal(state.sessions.size, 0);
 
     // ?since=now tail resync frame sets resyncRequired without wiping existing store
+    const entryChanged = toDaemonNotification(18, null, "workspace/entry-changed", {
+        workspaceId: 1,
+        target: "workspace:///media/photo.png",
+        source: "client",
+        event: "create",
+        revision: "a".repeat(64),
+    });
+    Validator.assertDaemonNotification(entryChanged);
+    assert.equal(entryChanged.workspaceId, 1);
+    const entryOutcome = reduceWatchNotification(state, entryChanged);
+    assert.equal(entryOutcome.changed, false);
+    assert.equal(entryOutcome.state.lastEventId, 18);
+
+    const scheduleChanged = toDaemonNotification(19, null, "schedule/changed", {
+        workspaceId: 1,
+        alias: "daily-math",
+        event: "status",
+        status: "review",
+        owner: "session://coach",
+        assignee: "acp://kid1",
+        occurrence: "2026-12-21",
+        streak: 3,
+    });
+    Validator.assertDaemonNotification(scheduleChanged);
+    assert.equal(scheduleChanged.workspaceId, 1);
+    const scheduleOutcome = reduceWatchNotification(entryOutcome.state, scheduleChanged);
+    assert.equal(scheduleOutcome.changed, false);
+    assert.equal(scheduleOutcome.state.lastEventId, 19);
+
     const resync = toDaemonControlEnvelope(20, null, null, "notifications/resync", {
         reason: "evicted",
         epoch: "a1b2c3d4e5f6",

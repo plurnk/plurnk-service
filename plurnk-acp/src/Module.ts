@@ -1,4 +1,4 @@
-// {§acp-event-translation} {§acp-session-owner} {§acp-body-reference} {§acp-proposal-resolve} {§acp-topology-scope}
+// {§acp-event-translation} {§acp-session-owner} {§acp-body-reference} {§acp-workspace-entries} {§acp-proposal-resolve} {§acp-topology-scope} {§acp-actor-directory} {§acp-actor-isolation}
 // Pure ACP v2 server module on `/acp`.
 // Exposes Streamable HTTP (`http://<host>:<port>/acp`) and WebSocket (`ws://<host>:<port>/acp`)
 // backed by `@agentclientprotocol/sdk`, translating between standard ACP v2 methods/notifications
@@ -16,16 +16,27 @@ import {
     Problems,
     createInsufficientScopeRefusal,
     deriveWorkspaceSessionCapabilityScope,
+    effectiveWorkspaceFileAccess,
     evaluatePrincipalCapabilities,
+    extractExteriorActorId,
     extractW3cTraceContext,
+    hasWorkspaceParticipantAccess,
     hasWorkspaceSessionAccess,
     isRecord,
+    isSafeInteger,
     isSessionCapabilitySubset,
+    isWorkspaceActorOnlyPrincipal,
+    isWorkspaceFullAuthority,
     projectAdmissionSubject,
     resolvePublicOrigin,
     satisfiesCapabilityScope,
+    sessionAllowsFiles,
+    type AdmittedBearerIdentity,
+    type ApplicationSessionProjection,
+    type BearerAdmission,
     type ProblemDetails,
     type TraceContextCarrier,
+    type WorkspaceScopeTarget,
 } from "@plurnk/plurnk-contracts";
 import {
     InFlightTracker,
@@ -34,8 +45,10 @@ import {
     type ApplicationPort,
     type WorkspaceFileLiveSession,
 } from "@plurnk/plurnk-contracts/port";
-import { MessageScheme, type SchemeRegistrationSeam } from "@plurnk/plurnk-schemes";
+import type { SchemeRegistrationSeam } from "@plurnk/plurnk-schemes";
 import type { DaemonModule, ModuleQuiescence, ModuleSetupSeam } from "@plurnk/plurnk-modules";
+import AcpActorScheme from "./AcpActorScheme.ts";
+import { ActorDirectory, type ActorPersistenceSeam } from "./actors.ts";
 import { createConnectionAgent } from "./agent.ts";
 import type { PromptIdempotencyEntry } from "./agent/context.ts";
 import { resolveModuleOptions, type ModuleOptions, type ResolvedModuleOptions } from "./config.ts";
@@ -46,14 +59,25 @@ import {
     dispatchRuntimeStreamEvent,
 } from "./events.ts";
 import { GateTracker } from "./gates.ts";
-import { type AcpPeer, type BoundSession } from "./sessions.ts";
+import { updateMatchesActor } from "./replay.ts";
+import {
+    computeIsolatedActorId,
+    parseSessionId,
+    resolveCallerIdentity,
+    workspaceScopeTarget,
+    type AcpPeer,
+    type BoundSession,
+} from "./sessions.ts";
 import {
     HEADER_CONNECTION_ID,
     admitAcpBrowserOrigin,
     admitRequest,
     applyCorsHeaders,
+    assertIsolatedEntryAccess,
     handleEntryRoute,
     handleMessagesRoute,
+    handleWorkspaceEntriesDownloadRoute,
+    handleWorkspaceEntriesMutationRoute,
     handleWorkspaceFileDownloadRoute,
     handleWorkspaceFileUploadRoute,
     httpProblem,
@@ -64,16 +88,12 @@ import {
 
 export type { ModuleOptions } from "./config.ts";
 
-export type AcpSetupSeam = SchemeRegistrationSeam & Pick<ModuleSetupSeam, "httpAddress">;
+export type AcpSetupSeam = SchemeRegistrationSeam &
+    Pick<ModuleSetupSeam, "httpAddress"> &
+    ActorPersistenceSeam;
 
-interface RequestConnectionContext {
-    readonly subject: string | null;
-    readonly handle?: string;
-    readonly name?: string;
-    readonly scopes?: readonly string[];
+interface RequestConnectionContext extends Omit<AdmittedBearerIdentity, "canDelegateActor"> {
     readonly canDelegateActor: boolean;
-    readonly identityAssertion?: string;
-    readonly expiresAt?: number;
     readonly traceContext?: TraceContextCarrier;
     readonly origin: string;
     readonly passive?: boolean;
@@ -128,6 +148,8 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
     readonly mounts: readonly string[] = Object.freeze(["/acp"]);
     #seam!: ApplicationPort;
     readonly #opts: ResolvedModuleOptions;
+    readonly #actors: ActorDirectory;
+    readonly #rawEnv: NodeJS.ProcessEnv | undefined;
     #wss!: WebSocketServer;
     #acpServer!: AcpServer;
     #nodeHttpHandler!: (req: IncomingMessage, res: ServerResponse) => void;
@@ -152,6 +174,8 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
 
     private constructor(opts: ModuleOptions) {
         this.#opts = resolveModuleOptions(opts);
+        this.#rawEnv = opts.env;
+        this.#actors = new ActorDirectory(this.#rawEnv);
     }
 
     static create(opts: ModuleOptions = {}): Module {
@@ -159,7 +183,8 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
     }
 
     async setup(seam: AcpSetupSeam): Promise<void> {
-        await seam.registerScheme?.("acp", new MessageScheme("acp"));
+        this.#actors.bindSetupSeam(seam);
+        await seam.registerScheme?.("acp", new AcpActorScheme(this.#actors));
     }
 
     async start(seam: ApplicationPort): Promise<void> {
@@ -181,6 +206,9 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                     subject: ctx?.subject ?? null,
                     ...(ctx?.handle !== undefined ? { handle: ctx.handle } : {}),
                     ...(ctx?.name !== undefined ? { name: ctx.name } : {}),
+                    ...(ctx?.picture !== undefined ? { picture: ctx.picture } : {}),
+                    ...(ctx?.locale !== undefined ? { locale: ctx.locale } : {}),
+                    ...(ctx?.zoneinfo !== undefined ? { zoneinfo: ctx.zoneinfo } : {}),
                     ...(ctx?.scopes !== undefined ? { scopes: ctx.scopes } : {}),
                     canDelegateActor: ctx?.canDelegateActor === true,
                     ...(ctx?.identityAssertion !== undefined ? { identityAssertion: ctx.identityAssertion } : {}),
@@ -290,6 +318,7 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
         return {
             seam: this.#seam,
             opts: this.#opts,
+            actorDirectory: this.#actors,
             peers: this.#peers,
             gates: this.#gates,
             optionSync: this.#optionSync,
@@ -306,6 +335,18 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
             requestName: (fallback?: string) => {
                 const store = this.#requestContext.getStore();
                 return store !== undefined ? store.name : fallback;
+            },
+            requestPicture: (fallback?: string) => {
+                const store = this.#requestContext.getStore();
+                return store !== undefined ? store.picture : fallback;
+            },
+            requestLocale: (fallback?: string) => {
+                const store = this.#requestContext.getStore();
+                return store !== undefined ? store.locale : fallback;
+            },
+            requestZoneinfo: (fallback?: string) => {
+                const store = this.#requestContext.getStore();
+                return store !== undefined ? store.zoneinfo : fallback;
             },
             requestScopes: (fallback?: readonly string[]) => {
                 const store = this.#requestContext.getStore();
@@ -363,6 +404,862 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
         res.once("close", release);
     }
 
+    async #resolveWorkspaceSpecifier(
+        req: IncomingMessage,
+        res: ServerResponse,
+        rawSegment: string,
+        admission: Extract<BearerAdmission, { readonly ok: true }>,
+        evaluated: ReturnType<typeof evaluatePrincipalCapabilities>,
+        fullAuthority: boolean,
+    ): Promise<
+        | {
+              readonly ok: true;
+              readonly workspaceId: number;
+              readonly workspaceName: string;
+              readonly projectRoot: string | null;
+              readonly wsTarget: WorkspaceScopeTarget;
+              readonly granted: Awaited<ReturnType<ApplicationPort["listWorkspaces"]>> | null;
+          }
+        | { readonly ok: false }
+    > {
+        let decoded: string;
+        try {
+            decoded = decodeURIComponent(rawSegment).trim();
+        } catch {
+            writeHttpProblem(
+                res,
+                httpProblem("route-encoding-invalid", 400, "Workspace specifier contains malformed percent-encoding.", {
+                    stage: "routing",
+                    retryable: false,
+                }),
+            );
+            return { ok: false };
+        }
+        if (decoded.length === 0 || decoded === "." || decoded === "..") {
+            writeHttpProblem(
+                res,
+                httpProblem("route-not-found", 404, "The requested HTTP route does not exist.", {
+                    stage: "routing",
+                    retryable: false,
+                }),
+            );
+            return { ok: false };
+        }
+        const isNumeric = /^[1-9]\d*$/u.test(decoded) && isSafeInteger(Number(decoded));
+        if (fullAuthority) {
+            try {
+                const attached = isNumeric
+                    ? await this.#seam.attachWorkspace({ workspaceId: Number(decoded) })
+                    : await this.#seam.attachWorkspace({ name: decoded });
+                return {
+                    ok: true,
+                    workspaceId: attached.workspaceId,
+                    workspaceName: attached.workspaceName,
+                    projectRoot: attached.projectRoot,
+                    wsTarget: workspaceScopeTarget(attached.workspaceId, attached.workspaceName),
+                    granted: null,
+                };
+            } catch (cause) {
+                const problem =
+                    Problems.fromError(cause) ??
+                    Problems.create(
+                        "core",
+                        "workspace-not-found",
+                        404,
+                        isNumeric
+                            ? `Workspace ${Number(decoded)} does not exist.`
+                            : `Workspace ${JSON.stringify(decoded)} does not exist.`,
+                        { code: "core/workspace-not-found" },
+                    );
+                writeHttpProblem(res, problem);
+                return { ok: false };
+            }
+        }
+
+        if (!evaluated.ok) {
+            const refusal = createInsufficientScopeRefusal({
+                domain: "acp:http",
+                codePrefix: "acp/http",
+                resourceOrigin: this.#httpOrigin(req),
+                requiredScopes: evaluated.requiredScopes,
+            });
+            res.setHeader("www-authenticate", refusal.challenge);
+            writeHttpProblem(res, refusal.problem);
+            return { ok: false };
+        }
+
+        const granted = await this.#seam.listWorkspaces({ scopes: admission.scopes });
+        const grantedIds = new Set(granted.map((w) => w.id));
+        const allWorkspaces = await this.#seam.listWorkspaces();
+        const candidates = [...granted];
+        for (const ws of allWorkspaces) {
+            if (grantedIds.has(ws.id)) continue;
+            const wsScope = workspaceScopeTarget(ws.id, ws.name);
+            if (
+                hasWorkspaceParticipantAccess(evaluated.capabilities, wsScope) ||
+                (ws.projectRoot === null &&
+                    effectiveWorkspaceFileAccess(evaluated.capabilities, wsScope) !== "none")
+            ) {
+                candidates.push(ws);
+            }
+        }
+        const matched = isNumeric
+            ? candidates.find((w) => w.id === Number(decoded))
+            : candidates.find((w) => w.name === decoded);
+        if (matched === undefined) {
+            writeHttpProblem(
+                res,
+                Problems.create(
+                    "core",
+                    "workspace-not-found",
+                    404,
+                    isNumeric
+                        ? `Workspace ${Number(decoded)} does not exist.`
+                        : `Workspace ${JSON.stringify(decoded)} does not exist.`,
+                    { code: "core/workspace-not-found" },
+                ),
+            );
+            return { ok: false };
+        }
+        return {
+            ok: true,
+            workspaceId: matched.id,
+            workspaceName: matched.name,
+            projectRoot: matched.projectRoot,
+            wsTarget: workspaceScopeTarget(matched.id, matched.name),
+            granted,
+        };
+    }
+
+    async #resolveOptionalEntriesSession(
+        res: ServerResponse,
+        workspaceId: number,
+        workspaceName: string,
+        rawSession: string | null,
+    ): Promise<
+        | { readonly ok: true; readonly session: ApplicationSessionProjection | null }
+        | { readonly ok: false }
+    > {
+        if (rawSession === null) {
+            return { ok: true, session: null };
+        }
+        const trimmed = rawSession.trim();
+        if (trimmed.length === 0) {
+            writeHttpProblem(
+                res,
+                httpProblem("entries-query-invalid", 400, "Query parameter 'session' must not be empty.", {
+                    stage: "validation",
+                    retryable: false,
+                }),
+            );
+            return { ok: false };
+        }
+        const parsed = parseSessionId(trimmed);
+        if (
+            parsed !== null &&
+            ((parsed.workspaceId !== undefined && parsed.workspaceId !== workspaceId) ||
+                (parsed.workspaceName !== undefined && parsed.workspaceName !== workspaceName))
+        ) {
+            writeHttpProblem(
+                res,
+                httpProblem(
+                    "session-not-found",
+                    404,
+                    `Session '${trimmed}' does not exist in workspace ${workspaceId}.`,
+                    { workspaceId, session: trimmed, stage: "routing", retryable: false },
+                ),
+            );
+            return { ok: false };
+        }
+        let session: ApplicationSessionProjection | null = null;
+        if (parsed !== null) {
+            session = await this.#seam
+                .readSession({ workspaceId, identity: { name: parsed.sessionName } })
+                .catch(() => null);
+        } else if (/^[1-9]\d*$/u.test(trimmed) && isSafeInteger(Number(trimmed))) {
+            session = await this.#seam
+                .readSession({ workspaceId, identity: { id: Number(trimmed) } })
+                .catch(() => null);
+        } else {
+            session = await this.#seam
+                .readSession({ workspaceId, identity: { name: trimmed } })
+                .catch(() => null);
+            if (session === null) {
+                const ref = await this.#seam
+                    .readSessionReference({ namespace: "acp", reference: trimmed })
+                    .catch(() => null);
+                if (ref !== null && ref.workspaceId === workspaceId) {
+                    session = await this.#seam
+                        .readSession({ workspaceId, identity: { id: ref.sessionId } })
+                        .catch(() => null);
+                }
+            }
+        }
+        if (session === null) {
+            writeHttpProblem(
+                res,
+                httpProblem(
+                    "session-not-found",
+                    404,
+                    `Session '${trimmed}' does not exist in workspace ${workspaceId}.`,
+                    { workspaceId, session: trimmed, stage: "routing", retryable: false },
+                ),
+            );
+            return { ok: false };
+        }
+        return { ok: true, session };
+    }
+
+    async #handleEntriesHttpRoute(
+        req: IncomingMessage,
+        res: ServerResponse,
+        url: URL,
+        rawWorkspaceSegment: string,
+        admission: Extract<BearerAdmission, { readonly ok: true }>,
+        evaluated: ReturnType<typeof evaluatePrincipalCapabilities>,
+        fullAuthority: boolean,
+    ): Promise<void> {
+        const method = req.method ?? "GET";
+        if (method !== "GET" && method !== "HEAD" && method !== "PUT" && method !== "DELETE") {
+            writeHttpProblem(
+                res,
+                httpProblem(
+                    "method-not-allowed",
+                    405,
+                    "The /acp/<workspace>/entries endpoint supports GET, HEAD, PUT, DELETE, and OPTIONS.",
+                    { method, stage: "routing", retryable: false },
+                ),
+                { allow: "GET, HEAD, PUT, DELETE, OPTIONS" },
+            );
+            return;
+        }
+        const isRead = method === "GET" || method === "HEAD";
+        for (const key of url.searchParams.keys()) {
+            const allowed = isRead
+                ? key === "target" ||
+                  key === "channel" ||
+                  key === "session" ||
+                  key === "download" ||
+                  key === "access_token"
+                : key === "target" || key === "channel" || key === "session";
+            if (!allowed) {
+                writeHttpProblem(
+                    res,
+                    httpProblem("entries-query-invalid", 400, `Unsupported query parameter '${key}'.`, {
+                        parameter: key,
+                        stage: "validation",
+                        retryable: false,
+                    }),
+                );
+                return;
+            }
+        }
+        const target = url.searchParams.get("target");
+        if (target === null || target.trim().length === 0) {
+            writeHttpProblem(
+                res,
+                httpProblem("entry-target-required", 400, "Query parameter 'target' is required.", {
+                    stage: "validation",
+                    retryable: false,
+                }),
+            );
+            return;
+        }
+        const channelParam = url.searchParams.get("channel");
+        if (channelParam !== null && channelParam.trim().length === 0) {
+            writeHttpProblem(
+                res,
+                httpProblem("entries-query-invalid", 400, "Query parameter 'channel' must not be empty.", {
+                    stage: "validation",
+                    retryable: false,
+                }),
+            );
+            return;
+        }
+
+        const resolvedWs = await this.#resolveWorkspaceSpecifier(
+            req,
+            res,
+            rawWorkspaceSegment,
+            admission,
+            evaluated,
+            fullAuthority,
+        );
+        if (!resolvedWs.ok) return;
+        const { workspaceId, workspaceName, projectRoot, wsTarget, granted } = resolvedWs;
+
+        const resolvedSessionOutcome = await this.#resolveOptionalEntriesSession(
+            res,
+            workspaceId,
+            workspaceName,
+            url.searchParams.get("session"),
+        );
+        if (!resolvedSessionOutcome.ok) return;
+        const resolvedSession = resolvedSessionOutcome.session;
+
+        const strippedTarget = target.split("#", 1)[0]?.trim() ?? "";
+        const schemeMatch = /^([a-z][a-z0-9+.-]*):/iu.exec(strippedTarget);
+        const scheme = schemeMatch?.[1]?.toLowerCase() ?? null;
+        if (scheme === null || scheme === "file") {
+            writeHttpProblem(
+                res,
+                httpProblem(
+                    "entry-target-invalid",
+                    400,
+                    `Target '${target}' is not a virtual entry URI.`,
+                    {
+                        target,
+                        stage: "validation",
+                        recovery: "Use a virtual scheme://path URI, or /acp/<workspace>/files for project files.",
+                        retryable: false,
+                    },
+                ),
+            );
+            return;
+        }
+
+        const resourceOrigin = this.#httpOrigin(req);
+        const rejectInsufficientScope = (requiredScopes: readonly string[]): void => {
+            const refusal = createInsufficientScopeRefusal({
+                domain: "acp:http",
+                codePrefix: "acp/http",
+                resourceOrigin,
+                requiredScopes: [...requiredScopes],
+            });
+            res.setHeader("www-authenticate", refusal.challenge);
+            writeHttpProblem(res, refusal.problem);
+        };
+        const isWsFullAuth =
+            fullAuthority || (evaluated.ok && isWorkspaceFullAuthority(evaluated.capabilities, wsTarget));
+
+        const verifyActorRoster = async () => {
+            try {
+                const caller = resolveCallerIdentity(this.#seam, {
+                    subject: admission.subject,
+                    handle: admission.handle,
+                    name: admission.name,
+                    picture: admission.picture,
+                    locale: admission.locale,
+                    zoneinfo: admission.zoneinfo,
+                    canDelegateActor: admission.canDelegateActor,
+                    scopes: admission.scopes,
+                });
+                await this.#actors.assertActorRosterAdmitted({
+                    workspaceId,
+                    actorId: caller.principalId,
+                    isFullWorkspaceAuthority: isWsFullAuth,
+                    isDelegatedExteriorActor: caller.isDelegatedExteriorActor,
+                });
+                return { ok: true as const, caller };
+            } catch (err) {
+                const problem =
+                    Problems.fromError(err) ??
+                    (isRecord(err) && isRecord(err.data) && isRecord(err.data.problem)
+                        ? // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- guarded ProblemDetails from RequestError.data
+                          (err.data.problem as unknown as ProblemDetails)
+                        : httpProblem("actor-not-authorized", 403, err instanceof Error ? err.message : "Forbidden."));
+                writeHttpProblem(res, problem);
+                return { ok: false as const };
+            }
+        };
+
+        if (isRead) {
+            if (!isWsFullAuth) {
+                if (!evaluated.ok) {
+                    rejectInsufficientScope([`acp:${workspaceId}`]);
+                    return;
+                }
+                const caps = evaluated.capabilities;
+                const hasFilesRead =
+                    projectRoot === null
+                        ? effectiveWorkspaceFileAccess(caps, wsTarget) !== "none"
+                        : granted !== null &&
+                          satisfiesCapabilityScope(caps, `files:read:${workspaceId}`, granted);
+                const hasSession = hasWorkspaceSessionAccess(caps, wsTarget);
+                const hasParticipant = hasWorkspaceParticipantAccess(caps, wsTarget);
+
+                if (scheme === "workspace") {
+                    if (!hasSession && !hasFilesRead) {
+                        rejectInsufficientScope([`files:read:${workspaceId}`]);
+                        return;
+                    }
+                    if (hasSession && !hasFilesRead && resolvedSession !== null) {
+                        const derived = deriveWorkspaceSessionCapabilityScope(caps, wsTarget);
+                        if (
+                            !derived.allowed ||
+                            !isSessionCapabilitySubset(resolvedSession.capabilityScope ?? null, derived.scope) ||
+                            !sessionAllowsFiles(resolvedSession.capabilityScope ?? null, "read")
+                        ) {
+                            rejectInsufficientScope([`files:read:${workspaceId}`]);
+                            return;
+                        }
+                    }
+                } else if (scheme === "skill") {
+                    if (!hasParticipant && !hasFilesRead) {
+                        rejectInsufficientScope([`files:read:${workspaceId}`]);
+                        return;
+                    }
+                    if (hasParticipant && !hasFilesRead && isWorkspaceActorOnlyPrincipal(caps, wsTarget)) {
+                        const verified = await verifyActorRoster();
+                        if (!verified.ok) return;
+                    }
+                } else if (scheme === "persona") {
+                    if (!hasSession) {
+                        rejectInsufficientScope([`acp:${workspaceId}`, `session:${workspaceId}`]);
+                        return;
+                    }
+                } else if (scheme === "acp") {
+                    if (!hasParticipant) {
+                        rejectInsufficientScope([
+                            `acp:${workspaceId}`,
+                            `session:${workspaceId}`,
+                            `actor:${workspaceId}`,
+                        ]);
+                        return;
+                    }
+                    const verified = await verifyActorRoster();
+                    if (!verified.ok) return;
+                    const isolatedActorId = computeIsolatedActorId(
+                        caps,
+                        wsTarget,
+                        resolvedSession?.visibility,
+                        verified.caller.principalId,
+                    );
+                    if (isolatedActorId !== undefined) {
+                        const permitted = await assertIsolatedEntryAccess({
+                            seam: this.#seam,
+                            res,
+                            resourceOrigin,
+                            workspaceId,
+                            wsTarget,
+                            ...(resolvedSession !== null ? { sessionId: resolvedSession.id } : {}),
+                            target,
+                            channelParam,
+                            isolatedActorId,
+                            capabilities: caps,
+                        });
+                        if (!permitted) return;
+                    }
+                } else if (scheme === "session") {
+                    if (!hasSession) {
+                        rejectInsufficientScope([`acp:${workspaceId}`, `session:${workspaceId}`]);
+                        return;
+                    }
+                    if (resolvedSession === null) {
+                        writeHttpProblem(
+                            res,
+                            httpProblem(
+                                "session-required",
+                                400,
+                                "Reading a session:// entry requires query parameter 'session'.",
+                                { target, scheme: "session", stage: "validation", retryable: false },
+                            ),
+                        );
+                        return;
+                    }
+                    const verified = await verifyActorRoster();
+                    if (!verified.ok) return;
+                    const derived = deriveWorkspaceSessionCapabilityScope(caps, wsTarget);
+                    if (
+                        !derived.allowed ||
+                        !isSessionCapabilitySubset(resolvedSession.capabilityScope ?? null, derived.scope)
+                    ) {
+                        rejectInsufficientScope([`acp:${workspaceId}`]);
+                        return;
+                    }
+                    const isolatedActorId = computeIsolatedActorId(
+                        caps,
+                        wsTarget,
+                        resolvedSession.visibility,
+                        verified.caller.principalId,
+                    );
+                    if (isolatedActorId !== undefined) {
+                        const permitted = await assertIsolatedEntryAccess({
+                            seam: this.#seam,
+                            res,
+                            resourceOrigin,
+                            workspaceId,
+                            wsTarget,
+                            sessionId: resolvedSession.id,
+                            target,
+                            channelParam,
+                            isolatedActorId,
+                            capabilities: caps,
+                        });
+                        if (!permitted) return;
+                    }
+                } else if (scheme === "plurnk" || scheme === "message" || scheme === "log") {
+                    if (!hasParticipant) {
+                        rejectInsufficientScope([
+                            `acp:${workspaceId}`,
+                            `session:${workspaceId}`,
+                            `actor:${workspaceId}`,
+                        ]);
+                        return;
+                    }
+                    if (scheme === "log" && resolvedSession === null) {
+                        writeHttpProblem(
+                            res,
+                            httpProblem(
+                                "session-required",
+                                400,
+                                "Reading a log:/// entry requires query parameter 'session'.",
+                                { target, scheme: "log", stage: "validation", retryable: false },
+                            ),
+                        );
+                        return;
+                    }
+                    const verified = await verifyActorRoster();
+                    if (!verified.ok) return;
+
+                    let targetSession = resolvedSession;
+                    if (targetSession === null) {
+                        const attachmentMatch =
+                            /^plurnk:\/\/\/messages\/([^/]+)\/\d+\/\d+\/\d+\/.+$/u.exec(strippedTarget);
+                        const messageMatch = /^message:\/\/([^/?#]+)\//u.exec(strippedTarget);
+                        const rawSessionName = attachmentMatch?.[1] ?? messageMatch?.[1];
+                        if (rawSessionName !== undefined) {
+                            try {
+                                const decodedName = decodeURIComponent(rawSessionName).trim();
+                                if (decodedName.length > 0) {
+                                    targetSession = await this.#seam
+                                        .readSession({ workspaceId, identity: { name: decodedName } })
+                                        .catch(() => null);
+                                }
+                            } catch {
+                                targetSession = null;
+                            }
+                        }
+                    }
+
+                    const isolatedActorId = computeIsolatedActorId(
+                        caps,
+                        wsTarget,
+                        targetSession?.visibility,
+                        verified.caller.principalId,
+                    );
+                    if (isolatedActorId === undefined) {
+                        const derived = deriveWorkspaceSessionCapabilityScope(caps, wsTarget);
+                        if (
+                            !derived.allowed ||
+                            (targetSession !== null &&
+                                !isSessionCapabilitySubset(
+                                    targetSession.capabilityScope ?? null,
+                                    derived.scope,
+                                ))
+                        ) {
+                            rejectInsufficientScope([`acp:${workspaceId}`]);
+                            return;
+                        }
+                    } else {
+                        const permitted = await assertIsolatedEntryAccess({
+                            seam: this.#seam,
+                            res,
+                            resourceOrigin,
+                            workspaceId,
+                            wsTarget,
+                            ...(targetSession !== null ? { sessionId: targetSession.id } : {}),
+                            target,
+                            channelParam,
+                            isolatedActorId,
+                            capabilities: caps,
+                        });
+                        if (!permitted) return;
+                    }
+                } else {
+                    if (!hasSession) {
+                        rejectInsufficientScope([`acp:${workspaceId}`, `session:${workspaceId}`]);
+                        return;
+                    }
+                    const verified = await verifyActorRoster();
+                    if (!verified.ok) return;
+                    const isolatedActorId = computeIsolatedActorId(
+                        caps,
+                        wsTarget,
+                        resolvedSession?.visibility,
+                        verified.caller.principalId,
+                    );
+                    if (isolatedActorId !== undefined) {
+                        const permitted = await assertIsolatedEntryAccess({
+                            seam: this.#seam,
+                            res,
+                            resourceOrigin,
+                            workspaceId,
+                            wsTarget,
+                            ...(resolvedSession !== null ? { sessionId: resolvedSession.id } : {}),
+                            target,
+                            channelParam,
+                            isolatedActorId,
+                            capabilities: caps,
+                        });
+                        if (!permitted) return;
+                    }
+                }
+            } else if ((scheme === "session" || scheme === "log") && resolvedSession === null) {
+                writeHttpProblem(
+                    res,
+                    httpProblem(
+                        "session-required",
+                        400,
+                        `Reading a ${scheme}:// entry requires query parameter 'session'.`,
+                        { target, scheme, stage: "validation", retryable: false },
+                    ),
+                );
+                return;
+            }
+
+            this.#trackHttpRequest(res);
+            await handleWorkspaceEntriesDownloadRoute({
+                seam: this.#seam,
+                req,
+                res,
+                workspaceId,
+                ...(resolvedSession !== null ? { sessionId: resolvedSession.id } : {}),
+                target,
+                channelParam,
+                forceDownload: url.searchParams.get("download") === "1",
+                method: method === "HEAD" ? "HEAD" : "GET",
+            });
+            return;
+        }
+
+        // PUT / DELETE mutations: confined to workspace:///* and session://*
+        if (scheme !== "workspace" && scheme !== "session") {
+            writeHttpProblem(
+                res,
+                httpProblem(
+                    "scheme-not-writable",
+                    403,
+                    `Scheme '${scheme}:' does not support ${method} on /acp/<workspace>/entries.`,
+                    {
+                        target,
+                        scheme,
+                        method,
+                        stage: "authorization",
+                        recovery: "Only workspace:///<path> and session://<name>/<path> entries are mutable.",
+                        retryable: false,
+                    },
+                ),
+            );
+            return;
+        }
+
+        if (!isWsFullAuth) {
+            if (!evaluated.ok) {
+                rejectInsufficientScope([
+                    scheme === "workspace" ? `files:write:${workspaceId}` : `acp:${workspaceId}`,
+                ]);
+                return;
+            }
+            const caps = evaluated.capabilities;
+            const hasFilesWrite =
+                projectRoot === null
+                    ? effectiveWorkspaceFileAccess(caps, wsTarget) === "write"
+                    : granted !== null &&
+                      satisfiesCapabilityScope(caps, `files:write:${workspaceId}`, granted);
+            const hasSession = hasWorkspaceSessionAccess(caps, wsTarget);
+
+            if (scheme === "workspace") {
+                if (hasSession && !hasFilesWrite) {
+                    const derived = deriveWorkspaceSessionCapabilityScope(caps, wsTarget);
+                    const allowedBySession =
+                        derived.allowed &&
+                        (resolvedSession !== null
+                            ? isSessionCapabilitySubset(
+                                  resolvedSession.capabilityScope ?? null,
+                                  derived.scope,
+                              ) && sessionAllowsFiles(resolvedSession.capabilityScope ?? null, "write")
+                            : sessionAllowsFiles(derived.scope, "write"));
+                    if (!allowedBySession) {
+                        rejectInsufficientScope([`files:write:${workspaceId}`]);
+                        return;
+                    }
+                } else if (!hasFilesWrite) {
+                    rejectInsufficientScope([`files:write:${workspaceId}`]);
+                    return;
+                }
+            } else {
+                if (!hasSession) {
+                    rejectInsufficientScope([`acp:${workspaceId}`, `session:${workspaceId}`]);
+                    return;
+                }
+            }
+        }
+
+        if (scheme === "session" && resolvedSession === null) {
+            writeHttpProblem(
+                res,
+                httpProblem(
+                    "session-required",
+                    400,
+                    `${method} on a session:// entry requires query parameter 'session'.`,
+                    { target, scheme: "session", method, stage: "validation", retryable: false },
+                ),
+            );
+            return;
+        }
+        if (scheme === "session" && !isWsFullAuth && resolvedSession !== null && evaluated.ok) {
+            const verified = await verifyActorRoster();
+            if (!verified.ok) return;
+            const derived = deriveWorkspaceSessionCapabilityScope(evaluated.capabilities, wsTarget);
+            if (
+                !derived.allowed ||
+                !isSessionCapabilitySubset(resolvedSession.capabilityScope ?? null, derived.scope)
+            ) {
+                rejectInsufficientScope([`acp:${workspaceId}`]);
+                return;
+            }
+            const isolatedActorId = computeIsolatedActorId(
+                evaluated.capabilities,
+                wsTarget,
+                resolvedSession.visibility,
+                verified.caller.principalId,
+            );
+            if (isolatedActorId !== undefined) {
+                writeHttpProblem(
+                    res,
+                    httpProblem(
+                        "actor-not-authorized",
+                        403,
+                        `Actor '${isolatedActorId}' is not authorized to mutate session resource '${target}'.`,
+                        { actor: isolatedActorId, target, stage: "authorization", retryable: false },
+                    ),
+                );
+                return;
+            }
+        }
+
+        this.#trackHttpRequest(res);
+        const entryActor = admission.handle ?? admission.name ?? (admission.subject ?? undefined);
+        await handleWorkspaceEntriesMutationRoute({
+            seam: this.#seam,
+            req,
+            res,
+            workspaceId,
+            ...(resolvedSession !== null ? { sessionId: resolvedSession.id } : {}),
+            target,
+            channelParam,
+            method: method === "DELETE" ? "DELETE" : "PUT",
+            ...(entryActor !== undefined ? { actor: entryActor } : {}),
+        });
+    }
+    async #resolveHttpWorkspaceTarget(workspaceId: number): Promise<WorkspaceScopeTarget> {
+        try {
+            const attached = await this.#seam.attachWorkspace({ workspaceId });
+            return workspaceScopeTarget(attached.workspaceId, attached.workspaceName);
+        } catch {
+            const allWs = await this.#seam.listWorkspaces().catch(() => []);
+            const found = allWs.find((w) => w.id === workspaceId);
+            return workspaceScopeTarget(workspaceId, found?.name);
+        }
+    }
+
+    async #authorizeHttpSessionRead(
+        req: IncomingMessage,
+        res: ServerResponse,
+        targetWorkspaceId: number,
+        targetSessionId: number,
+        admission: AdmittedBearerIdentity,
+        evaluated: ReturnType<typeof evaluatePrincipalCapabilities>,
+        fullAuthority: boolean,
+    ): Promise<
+        | {
+              readonly ok: true;
+              readonly wsTarget: WorkspaceScopeTarget;
+              readonly isolatedActorId?: string;
+          }
+        | { readonly ok: false }
+    > {
+        const wsTarget = await this.#resolveHttpWorkspaceTarget(targetWorkspaceId);
+        const targetSession = await this.#seam
+            .readSession({
+                workspaceId: targetWorkspaceId,
+                identity: { id: targetSessionId },
+            })
+            .catch(() => null);
+
+        if (!fullAuthority) {
+            if (!evaluated.ok || !hasWorkspaceParticipantAccess(evaluated.capabilities, wsTarget)) {
+                const refusal = createInsufficientScopeRefusal({
+                    domain: "acp:http",
+                    codePrefix: "acp/http",
+                    resourceOrigin: this.#httpOrigin(req),
+                    requiredScopes: [
+                        `acp:${targetWorkspaceId}`,
+                        `session:${targetWorkspaceId}`,
+                        `actor:${targetWorkspaceId}`,
+                    ],
+                });
+                res.setHeader("www-authenticate", refusal.challenge);
+                writeHttpProblem(res, refusal.problem);
+                return { ok: false };
+            }
+            const actorOnly = isWorkspaceActorOnlyPrincipal(evaluated.capabilities, wsTarget);
+            if (!actorOnly) {
+                const derived = deriveWorkspaceSessionCapabilityScope(evaluated.capabilities, wsTarget);
+                if (
+                    !derived.allowed ||
+                    (targetSession !== null &&
+                        !isSessionCapabilitySubset(targetSession.capabilityScope ?? null, derived.scope))
+                ) {
+                    const refusal = createInsufficientScopeRefusal({
+                        domain: "acp:http",
+                        codePrefix: "acp/http",
+                        resourceOrigin: this.#httpOrigin(req),
+                        requiredScopes: [`acp:${targetWorkspaceId}`],
+                    });
+                    res.setHeader("www-authenticate", refusal.challenge);
+                    writeHttpProblem(res, refusal.problem);
+                    return { ok: false };
+                }
+            }
+        }
+
+        try {
+            const caller = resolveCallerIdentity(this.#seam, {
+                subject: admission.subject,
+                handle: admission.handle,
+                name: admission.name,
+                picture: admission.picture,
+                locale: admission.locale,
+                zoneinfo: admission.zoneinfo,
+                canDelegateActor: admission.canDelegateActor,
+                scopes: admission.scopes,
+            });
+            const isWsFullAuth =
+                fullAuthority ||
+                (evaluated.ok && isWorkspaceFullAuthority(evaluated.capabilities, wsTarget));
+            await this.#actors.assertActorRosterAdmitted({
+                workspaceId: targetWorkspaceId,
+                actorId: caller.principalId,
+                isFullWorkspaceAuthority: isWsFullAuth,
+                isDelegatedExteriorActor: caller.isDelegatedExteriorActor,
+            });
+            const isolatedActorId = evaluated.ok
+                ? computeIsolatedActorId(
+                      evaluated.capabilities,
+                      wsTarget,
+                      targetSession?.visibility,
+                      caller.principalId,
+                  )
+                : undefined;
+            return {
+                ok: true,
+                wsTarget,
+                ...(isolatedActorId !== undefined ? { isolatedActorId } : {}),
+            };
+        } catch (err) {
+            const problem =
+                Problems.fromError(err) ??
+                (isRecord(err) && isRecord(err.data) && isRecord(err.data.problem)
+                    ? // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- guarded ProblemDetails from RequestError.data
+                      (err.data.problem as unknown as ProblemDetails)
+                    : httpProblem("actor-not-authorized", 403, err instanceof Error ? err.message : "Forbidden."));
+            writeHttpProblem(res, problem);
+            return { ok: false };
+        }
+    }
+
     async #route(req: IncomingMessage, res: ServerResponse): Promise<void> {
         applyCorsHeaders(res, this.#opts.allowOrigin);
         if (req.method === "OPTIONS") {
@@ -397,10 +1294,35 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
         }
         const entryMatch = /^\/acp\/([1-9]\d*)\/([1-9]\d*)\/entry$/.exec(url.pathname);
         const isEntryRead = entryMatch !== null && (req.method === "GET" || req.method === "HEAD");
+        const entriesMatch = /^\/acp\/([^/]+)\/entries$/u.exec(url.pathname);
+        const isEntriesRead = entriesMatch !== null && (req.method === "GET" || req.method === "HEAD");
+        if (
+            entriesMatch !== null &&
+            req.method !== "GET" &&
+            req.method !== "HEAD" &&
+            req.method !== "PUT" &&
+            req.method !== "DELETE"
+        ) {
+            writeHttpProblem(
+                res,
+                httpProblem(
+                    "method-not-allowed",
+                    405,
+                    "The /acp/<workspace>/entries endpoint supports GET, HEAD, PUT, DELETE, and OPTIONS.",
+                    { method: req.method ?? null, stage: "routing", retryable: false },
+                ),
+                { allow: "GET, HEAD, PUT, DELETE, OPTIONS" },
+            );
+            return;
+        }
         const filesMatch = /^\/acp\/([1-9]\d*)\/files$/.exec(url.pathname);
         const isFileDownload = filesMatch !== null && (req.method === "GET" || req.method === "HEAD");
         const isFileUpload = filesMatch !== null && req.method === "PUT";
-        const admission = await admitRequest(this.#seam.credentials, req, isEntryRead || isFileDownload);
+        const admission = await admitRequest(
+            this.#seam.credentials,
+            req,
+            isEntryRead || isFileDownload || isEntriesRead,
+        );
         if (!admission.ok) {
             res.setHeader("www-authenticate", admission.challenge);
             writeHttpProblem(res, admission.problem);
@@ -412,34 +1334,33 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
         });
         const fullAuthority = evaluated.ok && (evaluated.capabilities.acp || evaluated.capabilities.fullAuthority);
 
+        if (entriesMatch !== null) {
+            await this.#handleEntriesHttpRoute(
+                req,
+                res,
+                url,
+                entriesMatch[1] ?? "",
+                admission,
+                evaluated,
+                fullAuthority,
+            );
+            return;
+        }
+
         if (isEntryRead && entryMatch !== null) {
             const targetWorkspaceId = Number(entryMatch[1]);
             const targetSessionId = Number(entryMatch[2]);
-            if (!fullAuthority) {
-                const derived = evaluated.ok
-                    ? deriveWorkspaceSessionCapabilityScope(evaluated.capabilities, targetWorkspaceId)
-                    : { allowed: false as const };
-                const targetSession = derived.allowed
-                    ? await this.#seam.readSession({
-                          workspaceId: targetWorkspaceId,
-                          identity: { id: targetSessionId },
-                      })
-                    : null;
-                if (
-                    !derived.allowed ||
-                    (targetSession !== null &&
-                        !isSessionCapabilitySubset(targetSession.capabilityScope ?? null, derived.scope))
-                ) {
-                    const refusal = createInsufficientScopeRefusal({
-                        domain: "acp:http",
-                        codePrefix: "acp/http",
-                        resourceOrigin: this.#httpOrigin(req),
-                        requiredScopes: [`acp:${targetWorkspaceId}`],
-                    });
-                    res.setHeader("www-authenticate", refusal.challenge);
-                    writeHttpProblem(res, refusal.problem);
-                    return;
-                }
+            const authz = await this.#authorizeHttpSessionRead(
+                req,
+                res,
+                targetWorkspaceId,
+                targetSessionId,
+                admission,
+                evaluated,
+                fullAuthority,
+            );
+            if (!authz.ok) {
+                return;
             }
             this.#trackHttpRequest(res);
             await handleEntryRoute(
@@ -449,6 +1370,15 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                 targetSessionId,
                 url,
                 req.method === "HEAD" ? "HEAD" : "GET",
+                authz.isolatedActorId !== undefined && evaluated.ok
+                    ? {
+                          isolatedActorId: authz.isolatedActorId,
+                          capabilities: evaluated.capabilities,
+                          wsTarget: authz.wsTarget,
+                          resourceOrigin: this.#httpOrigin(req),
+                      }
+                    : undefined,
+                req,
             );
             return;
         }
@@ -457,7 +1387,8 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
             const workspaceId = Number(filesMatch[1]);
             if (!fullAuthority) {
                 const granted = await this.#seam.listWorkspaces({ scopes: admission.scopes });
-                if (!granted.some((w) => w.id === workspaceId)) {
+                const matchedWs = granted.find((w) => w.id === workspaceId);
+                if (matchedWs === undefined) {
                     writeHttpProblem(
                         res,
                         Problems.create(
@@ -471,8 +1402,15 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                     return;
                 }
                 const requiredFileScope = isFileUpload ? `files:write:${workspaceId}` : `files:read:${workspaceId}`;
-                if (!evaluated.ok || !satisfiesCapabilityScope(evaluated.capabilities, requiredFileScope)) {
-                    if (isFileDownload && (!evaluated.ok || !hasWorkspaceSessionAccess(evaluated.capabilities, workspaceId))) {
+                if (!evaluated.ok || !satisfiesCapabilityScope(evaluated.capabilities, requiredFileScope, granted)) {
+                    if (
+                        isFileDownload &&
+                        (!evaluated.ok ||
+                            !hasWorkspaceSessionAccess(
+                                evaluated.capabilities,
+                                workspaceScopeTarget(matchedWs.id, matchedWs.name),
+                            ))
+                    ) {
                         writeHttpProblem(
                             res,
                             Problems.create(
@@ -520,35 +1458,100 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
             return;
         }
 
-        const messagesMatch = /^\/acp\/([1-9]\d*)\/([1-9]\d*)\/messages$/.exec(url.pathname);
+        const messagesMatch = /^\/acp\/([^/]+)\/([^/]+)\/messages$/u.exec(url.pathname);
         if (messagesMatch !== null && req.method === "GET") {
-            const targetWorkspaceId = Number(messagesMatch[1]);
-            const targetSessionId = Number(messagesMatch[2]);
-            if (!fullAuthority) {
-                const derived = evaluated.ok
-                    ? deriveWorkspaceSessionCapabilityScope(evaluated.capabilities, targetWorkspaceId)
-                    : { allowed: false as const };
-                const targetSession = derived.allowed
-                    ? await this.#seam.readSession({
-                          workspaceId: targetWorkspaceId,
-                          identity: { id: targetSessionId },
-                      })
-                    : null;
-                if (
-                    !derived.allowed ||
-                    (targetSession !== null &&
-                        !isSessionCapabilitySubset(targetSession.capabilityScope ?? null, derived.scope))
-                ) {
-                    const refusal = createInsufficientScopeRefusal({
-                        domain: "acp:http",
-                        codePrefix: "acp/http",
-                        resourceOrigin: this.#httpOrigin(req),
-                        requiredScopes: [`acp:${targetWorkspaceId}`],
-                    });
-                    res.setHeader("www-authenticate", refusal.challenge);
-                    writeHttpProblem(res, refusal.problem);
+            let rawWs = "";
+            let rawSess = "";
+            try {
+                rawWs = decodeURIComponent(messagesMatch[1] ?? "").trim();
+                rawSess = decodeURIComponent(messagesMatch[2] ?? "").trim();
+            } catch {
+                writeHttpProblem(
+                    res,
+                    httpProblem("route-not-found", 404, "The requested HTTP route does not exist.", {
+                        method: req.method ?? null,
+                        path: req.url ?? null,
+                        stage: "routing",
+                        retryable: false,
+                    }),
+                );
+                return;
+            }
+            if (rawWs.length === 0 || rawSess.length === 0) {
+                writeHttpProblem(
+                    res,
+                    httpProblem("route-not-found", 404, "The requested HTTP route does not exist.", {
+                        method: req.method ?? null,
+                        path: req.url ?? null,
+                        stage: "routing",
+                        retryable: false,
+                    }),
+                );
+                return;
+            }
+            let targetWorkspaceId: number;
+            if (/^[1-9]\d*$/u.test(rawWs) && isSafeInteger(Number(rawWs))) {
+                targetWorkspaceId = Number(rawWs);
+            } else {
+                const allWs = await this.#seam.listWorkspaces().catch(() => []);
+                const foundWs = allWs.find((w) => w.name === rawWs);
+                if (foundWs === undefined) {
+                    writeHttpProblem(
+                        res,
+                        Problems.create(
+                            "core",
+                            "workspace-not-found",
+                            404,
+                            `Workspace ${JSON.stringify(rawWs)} does not exist.`,
+                            { code: "core/workspace-not-found" },
+                        ),
+                    );
                     return;
                 }
+                targetWorkspaceId = foundWs.id;
+            }
+            let targetSessionId: number | null = null;
+            const numericSession = /^[1-9]\d*$/u.test(rawSess) && isSafeInteger(Number(rawSess));
+            if (numericSession) {
+                targetSessionId = Number(rawSess);
+            } else {
+                const byName = await this.#seam
+                    .readSession({ workspaceId: targetWorkspaceId, identity: { name: rawSess } })
+                    .catch(() => null);
+                if (byName !== null) {
+                    targetSessionId = byName.id;
+                } else {
+                    const ref = await this.#seam
+                        .readSessionReference({ namespace: "acp", reference: rawSess })
+                        .catch(() => null);
+                    if (ref !== null && ref.workspaceId === targetWorkspaceId) {
+                        targetSessionId = ref.sessionId;
+                    }
+                }
+            }
+            const authz = await this.#authorizeHttpSessionRead(
+                req,
+                res,
+                targetWorkspaceId,
+                targetSessionId ?? 0,
+                admission,
+                evaluated,
+                fullAuthority,
+            );
+            if (!authz.ok) {
+                return;
+            }
+            if (targetSessionId === null) {
+                writeHttpProblem(
+                    res,
+                    httpProblem(
+                        "session-not-found",
+                        404,
+                        `Session '${rawSess}' does not exist in workspace ${targetWorkspaceId}.`,
+                        { workspaceId: targetWorkspaceId, session: rawSess, stage: "routing", retryable: false },
+                    ),
+                );
+                return;
             }
             this.#trackHttpRequest(res);
             await handleMessagesRoute(
@@ -559,6 +1562,7 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                 targetWorkspaceId,
                 targetSessionId,
                 url,
+                authz.isolatedActorId,
             );
             return;
         }
@@ -623,6 +1627,9 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
             this.#requestContext.run(
                 {
                     ...projectAdmissionSubject(admission),
+                    ...(admission.picture !== undefined ? { picture: admission.picture } : {}),
+                    ...(admission.locale !== undefined ? { locale: admission.locale } : {}),
+                    ...(admission.zoneinfo !== undefined ? { zoneinfo: admission.zoneinfo } : {}),
                     canDelegateActor: admission.canDelegateActor === true,
                     ...(admission.identityAssertion !== undefined ? { identityAssertion: admission.identityAssertion } : {}),
                     ...(admission.expiresAt !== undefined ? { expiresAt: admission.expiresAt } : {}),
@@ -702,6 +1709,9 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
         const wsTraceContext = extractW3cTraceContext(req.headers);
         const app = createConnectionAgent(this.#agentContext(wsOrigin), {
             ...projectAdmissionSubject(admission),
+            ...(admission.picture !== undefined ? { picture: admission.picture } : {}),
+            ...(admission.locale !== undefined ? { locale: admission.locale } : {}),
+            ...(admission.zoneinfo !== undefined ? { zoneinfo: admission.zoneinfo } : {}),
             canDelegateActor: admission.canDelegateActor === true,
             ...(admission.identityAssertion !== undefined ? { identityAssertion: admission.identityAssertion } : {}),
             ...(wsTraceContext !== undefined ? { traceContext: wsTraceContext } : {}),
@@ -719,6 +1729,9 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                               return await this.#requestContext.run(
                                   {
                                       ...projectAdmissionSubject(admission),
+                                      ...(admission.picture !== undefined ? { picture: admission.picture } : {}),
+                                      ...(admission.locale !== undefined ? { locale: admission.locale } : {}),
+                                      ...(admission.zoneinfo !== undefined ? { zoneinfo: admission.zoneinfo } : {}),
                                       canDelegateActor: admission.canDelegateActor === true,
                                       ...(admission.identityAssertion !== undefined
                                           ? { identityAssertion: admission.identityAssertion }
@@ -863,7 +1876,7 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                 return;
             }
             const requiredScope = `files:write:${workspaceId}`;
-            if (!evaluated.ok || !satisfiesCapabilityScope(evaluated.capabilities, requiredScope)) {
+            if (!evaluated.ok || !satisfiesCapabilityScope(evaluated.capabilities, requiredScope, granted)) {
                 const refusal = createInsufficientScopeRefusal({
                     domain: "acp:http",
                     codePrefix: "acp/http",
@@ -1020,6 +2033,162 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
         }
     }
 
+    #filterIsolatedSessionUpdate(bound: BoundSession, update: SessionUpdate): SessionUpdate | null {
+        const isolatedId = bound.isolatedActorId;
+        if (isolatedId === undefined) return update;
+
+        switch (update.sessionUpdate) {
+            case "replay_complete":
+            case "session_info_update":
+                return update;
+
+            case "user_message_chunk":
+            case "agent_message_chunk": {
+                if (!updateMatchesActor(update, isolatedId, true)) {
+                    return null;
+                }
+                if (typeof update.messageId === "string" && update.messageId.length > 0) {
+                    bound.deliveredMessageIds ??= new Set();
+                    bound.deliveredMessageIds.add(update.messageId);
+                }
+                return update;
+            }
+
+            case "user_message":
+            case "agent_message": {
+                const msgId = typeof update.messageId === "string" ? update.messageId : "";
+                if (
+                    (msgId.length > 0 && bound.deliveredMessageIds?.has(msgId) === true) ||
+                    updateMatchesActor(update, isolatedId, true)
+                ) {
+                    if (msgId.length > 0) {
+                        bound.deliveredMessageIds ??= new Set();
+                        bound.deliveredMessageIds.add(msgId);
+                    }
+                    return update;
+                }
+                return null;
+            }
+
+            case "cursor_update": {
+                const anchor = isRecord(update.anchor) ? update.anchor : null;
+                if (
+                    anchor !== null &&
+                    (anchor.type === "user_message" || anchor.type === "agent_message") &&
+                    typeof anchor.messageId === "string" &&
+                    bound.deliveredMessageIds?.has(anchor.messageId) === true
+                ) {
+                    return update;
+                }
+                return null;
+            }
+
+            case "tool_call_update": {
+                if (
+                    typeof update.toolCallId === "string" &&
+                    update.toolCallId.startsWith("int:") &&
+                    isRecord(update._meta) &&
+                    isRecord(update._meta.plurnk) &&
+                    isRecord(update._meta.plurnk.interaction) &&
+                    isRecord(update._meta.plurnk.interaction.targetActor) &&
+                    update._meta.plurnk.interaction.targetActor.id === isolatedId
+                ) {
+                    return update;
+                }
+                return null;
+            }
+
+            case "state_update": {
+                const rawMeta = update._meta;
+                let sanitizedMeta: Record<string, unknown> | undefined;
+                if (isRecord(rawMeta) && isRecord(rawMeta.plurnk)) {
+                    const plurnkRec = rawMeta.plurnk;
+                    const profileId =
+                        isRecord(plurnkRec.actorProfile) && typeof plurnkRec.actorProfile.id === "string"
+                            ? plurnkRec.actorProfile.id
+                            : undefined;
+                    const matchesSelf =
+                        profileId !== undefined
+                            ? profileId === isolatedId
+                            : typeof plurnkRec.actor === "string"
+                              ? plurnkRec.actor === isolatedId
+                              : false;
+                    if (matchesSelf) {
+                        sanitizedMeta = {
+                            plurnk: {
+                                ...(typeof plurnkRec.actor === "string" ? { actor: plurnkRec.actor } : {}),
+                                ...(isRecord(plurnkRec.actorProfile)
+                                    ? { actorProfile: plurnkRec.actorProfile }
+                                    : {}),
+                                ...(isRecord(plurnkRec.terminal) ? { terminal: plurnkRec.terminal } : {}),
+                            },
+                        };
+                    }
+                }
+                if (update.state === "running") {
+                    return {
+                        sessionUpdate: "state_update",
+                        state: "running",
+                        background: [],
+                        ...(sanitizedMeta !== undefined ? { _meta: sanitizedMeta } : {}),
+                    };
+                }
+                if (update.state === "requires_action") {
+                    return {
+                        sessionUpdate: "state_update",
+                        state: "requires_action",
+                        background: [],
+                        ...(sanitizedMeta !== undefined ? { _meta: sanitizedMeta } : {}),
+                    };
+                }
+                if (update.state === "idle") {
+                    const { usage: _omittedUsage, _meta: _omittedMeta, ...idleBase } = update;
+                    return {
+                        ...idleBase,
+                        background: [],
+                        ...(sanitizedMeta !== undefined ? { _meta: sanitizedMeta } : {}),
+                    };
+                }
+                return null;
+            }
+
+            case "_plurnk_telemetry": {
+                if (!isRecord(update._meta) || !isRecord(update._meta.plurnk)) return null;
+                const statusRec = isRecord(update._meta.plurnk.status) ? update._meta.plurnk.status : null;
+                if (statusRec === null) return null;
+                const matchesItem = (item: unknown): boolean => {
+                    if (!isRecord(item)) return false;
+                    if (isRecord(item.actorProfile) && item.actorProfile.id === isolatedId) return true;
+                    if (typeof item.path === "string" && extractExteriorActorId(item.path) === isolatedId) return true;
+                    return false;
+                };
+                const filteredInbox = Array.isArray(statusRec.inbox)
+                    ? statusRec.inbox.filter(matchesItem)
+                    : undefined;
+                const filteredOpen = Array.isArray(statusRec.openMessages)
+                    ? statusRec.openMessages.filter(matchesItem)
+                    : undefined;
+                if (filteredInbox === undefined && filteredOpen === undefined) {
+                    return null;
+                }
+                return {
+                    sessionUpdate: "_plurnk_telemetry",
+                    _meta: {
+                        plurnk: {
+                            status: {
+                                ...(filteredInbox !== undefined ? { inbox: filteredInbox } : {}),
+                                ...(filteredOpen !== undefined ? { openMessages: filteredOpen } : {}),
+                            },
+                        },
+                    },
+                };
+            }
+
+            default:
+                return null;
+        }
+    }
+
     #notifyPeerSession = (peer: AcpPeer, sessionId: string, update: SessionUpdate): void => {
         if (peer.client === null) return;
         const bound = peer.sessions.get(sessionId);
@@ -1027,23 +2196,28 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
             bound.heldUpdates.push(update);
             return;
         }
-        let deliveredUpdate = update;
-        if (update.sessionUpdate === "state_update") {
+        const filtered = bound !== undefined ? this.#filterIsolatedSessionUpdate(bound, update) : update;
+        if (filtered === null) return;
+        let deliveredUpdate = filtered;
+        if (filtered.sessionUpdate === "state_update") {
             if (bound !== undefined) {
                 if (
-                    update.state === "idle" ||
-                    update.state === "running" ||
-                    update.state === "requires_action"
+                    filtered.state === "idle" ||
+                    filtered.state === "running" ||
+                    filtered.state === "requires_action"
                 ) {
-                    bound.foregroundState = update.state;
+                    bound.foregroundState = filtered.state;
                 }
-                if (update.background === undefined) {
-                    deliveredUpdate = { ...update, background: bound.background };
-                } else if (Array.isArray(update.background)) {
-                    bound.background = [...update.background];
+                if (bound.isolatedActorId !== undefined) {
+                    bound.background = [];
+                    deliveredUpdate = { ...filtered, background: [] };
+                } else if (filtered.background === undefined) {
+                    deliveredUpdate = { ...filtered, background: bound.background };
+                } else if (Array.isArray(filtered.background)) {
+                    bound.background = [...filtered.background];
                 }
-            } else if (update.background === undefined) {
-                deliveredUpdate = { ...update, background: [] };
+            } else if (filtered.background === undefined) {
+                deliveredUpdate = { ...filtered, background: [] };
             }
         }
         void peer.client

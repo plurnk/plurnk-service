@@ -1,5 +1,7 @@
 import {
+    hasAsciiControl,
     isRecord,
+    isValidActorPhotoUrl,
     sanitizeActorDisplayName,
     sanitizeActorHandle,
     type VerifiedBearerClaims,
@@ -40,6 +42,33 @@ const isAccessTokenJwtTyp = (typ: string | undefined): boolean => {
     if (typ === undefined) return false;
     const lower = typ.trim().toLowerCase();
     return lower === "at+jwt" || lower === "application/at+jwt";
+};
+
+export const extractActorClaimPicture = (raw: unknown): string | undefined =>
+    isValidActorPhotoUrl(raw) ? raw : undefined;
+
+export const extractActorClaimLocale = (raw: unknown): string | undefined => {
+    if (typeof raw !== "string" || hasAsciiControl(raw) || !raw.isWellFormed()) return undefined;
+    const trimmed = raw.trim();
+    if (trimmed.length === 0 || trimmed.length > 64) return undefined;
+    try {
+        Intl.getCanonicalLocales(trimmed.replaceAll("_", "-"));
+        return trimmed;
+    } catch {
+        return undefined;
+    }
+};
+
+export const extractActorClaimZoneinfo = (raw: unknown): string | undefined => {
+    if (typeof raw !== "string" || hasAsciiControl(raw) || !raw.isWellFormed()) return undefined;
+    const trimmed = raw.trim();
+    if (trimmed.length === 0 || trimmed.length > 128 || /\s/u.test(trimmed)) return undefined;
+    try {
+        new Intl.DateTimeFormat(undefined, { timeZone: trimmed });
+        return trimmed;
+    } catch {
+        return undefined;
+    }
 };
 
 const discoveryUrls = (issuer: string): readonly string[] => {
@@ -200,11 +229,18 @@ export default class OidcVerifier {
             (emailLocalPart !== undefined ? sanitizeActorHandle(emailLocalPart, { lowercase: true }) : undefined) ??
             (sub.includes("/") ? sanitizeActorHandle(sub) : undefined);
 
+        const picture = extractActorClaimPicture(payload.picture);
+        const locale = extractActorClaimLocale(payload.locale);
+        const zoneinfo = extractActorClaimZoneinfo(payload.zoneinfo);
+
         return {
             subject: sub,
             ...(handle !== undefined ? { handle } : {}),
             ...(name !== undefined ? { name } : {}),
             ...(email !== undefined ? { email } : {}),
+            ...(picture !== undefined ? { picture } : {}),
+            ...(locale !== undefined ? { locale } : {}),
+            ...(zoneinfo !== undefined ? { zoneinfo } : {}),
             ...(scopes !== undefined ? { scopes } : {}),
             ...(typeof payload.exp === "number" ? { expiresAt: payload.exp * 1000 } : {}),
             ...(this.#delegates.has(sub) ? { canDelegateActor: true } : {}),

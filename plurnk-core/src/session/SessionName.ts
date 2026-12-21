@@ -1,4 +1,9 @@
-import { SESSION_NAME, serializeSessionCapabilityScope, type SessionCapabilityScope } from "@plurnk/plurnk-contracts";
+import {
+    SESSION_NAME,
+    serializeSessionCapabilityScope,
+    type SessionCapabilityScope,
+    type SessionVisibility,
+} from "@plurnk/plurnk-contracts";
 import { randomBytes } from "node:crypto";
 import type { Db } from "../sql/Db.ts";
 
@@ -16,6 +21,7 @@ interface AutoSessionOptions {
     forkSnapshot?: boolean;
     persona?: string | null;
     capabilityScope?: SessionCapabilityScope;
+    visibility?: SessionVisibility | null;
 }
 
 export class SessionNameConflictError extends Error {
@@ -82,6 +88,7 @@ export default class SessionName {
                 persona: options.persona ?? null,
                 has_capability_scope: hasCapabilityScope,
                 capability_scope: serializedScope,
+                visibility: options.visibility ?? null,
             });
             if (claimed !== undefined) return claimed;
         }
@@ -103,6 +110,7 @@ export default class SessionName {
             persona: options.persona ?? null,
             has_capability_scope: hasCapabilityScope,
             capability_scope: serializedScope,
+            visibility: options.visibility ?? null,
         });
         if (claimed === undefined) throw new SessionNameConflictError(name);
         return claimed;

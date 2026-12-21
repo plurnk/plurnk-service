@@ -1,7 +1,7 @@
 import type { StreamEventNotify, WakeSessionNotify, InjectSessionNotify, CancelSessionNotify, NoticeNotify, SpawnGenerationOverride } from "../schemes/ChannelWrite.ts";
 import type { ReasoningEventNotify } from "../loop/ReasoningEvent.ts";
 import type { LoopPacketNotify } from "../loop/LoopPacket.ts";
-import type { ApplicationPersonaProjection, WorkspaceFileChangedNotification } from "@plurnk/plurnk-contracts";
+import type { ApplicationPersonaProjection, WorkspaceEntryChangedNotification, WorkspaceFileChangedNotification } from "@plurnk/plurnk-contracts";
 import type { ProviderMetadataContext } from "@plurnk/plurnk-modules";
 
 type OperationSettledNotify = (workspaceId: number, logEntryId: number) => Promise<void>;
@@ -32,4 +32,5 @@ export interface EngineNotifications {
     readonly operationSettledNotify?: OperationSettledNotify;
     readonly noticeNotify?: NoticeNotify;
     readonly fileChangedNotify?: (payload: WorkspaceFileChangedNotification) => void;
+    readonly entryChangedNotify?: (payload: WorkspaceEntryChangedNotification) => void;
 }

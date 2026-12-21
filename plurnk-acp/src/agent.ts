@@ -13,12 +13,14 @@ import {
     Problems,
     createInsufficientScopeRefusal,
     evaluatePrincipalCapabilities,
+    hasAnyActorAccess,
     hasAnySessionAccess,
-    isAllowedFilesOnlyAcpAction,
     isRecord,
+    type AdmittedBearerIdentity,
     type ProblemDetails,
     type TraceContextCarrier,
 } from "@plurnk/plurnk-contracts";
+import { isAllowedActorParticipantAction, isAllowedFilesPrincipalAction } from "./actions.ts";
 import { registerConfigAndCancelHandlers } from "./agent/config-and-cancel.ts";
 import type { AgentPeerRuntime, ConnectionAgentContext } from "./agent/context.ts";
 import { registerSessionPromptHandler } from "./agent/prompt.ts";
@@ -28,17 +30,21 @@ import { buildAuthStatus, toRequestError, type AcpPeer } from "./sessions.ts";
 
 export type { ConnectionAgentContext };
 
+const ACTOR_PARTICIPANT_RPC_METHODS: ReadonlySet<string> = new Set([
+    methods.agent.auth.status,
+    methods.agent.auth.logout,
+    methods.agent.session.list,
+    methods.agent.session.resume,
+    methods.agent.session.prompt,
+    methods.agent.session.status,
+    methods.agent.session.close,
+    methods.agent.toolCall.cancel,
+]);
+
 export const createConnectionAgent = (
     host: ConnectionAgentContext,
-    connInfo: {
-        readonly subject?: string | null;
-        readonly handle?: string;
-        readonly name?: string;
-        readonly scopes?: readonly string[];
-        readonly canDelegateActor?: boolean;
-        readonly identityAssertion?: string;
+    connInfo: Partial<AdmittedBearerIdentity> & {
         readonly traceContext?: TraceContextCarrier;
-        readonly expiresAt?: number;
         readonly closeTransport?: (code?: number, reason?: string) => void;
         readonly onRpcRequest?: <T>(method: string, params: unknown, run: () => Promise<T>) => Promise<T>;
     },
@@ -52,7 +58,10 @@ export const createConnectionAgent = (
         for (const p of peers) {
             if (p.client === null || p.lastAuthStatusJson === json) continue;
             const peerEval = evaluatePrincipalCapabilities(p.scopes, { scopesSupported });
-            if (!peerEval.ok || !hasAnySessionAccess(peerEval.capabilities)) {
+            if (
+                !peerEval.ok ||
+                (!hasAnySessionAccess(peerEval.capabilities) && !hasAnyActorAccess(peerEval.capabilities))
+            ) {
                 continue;
             }
             p.lastAuthStatusJson = json;
@@ -66,6 +75,8 @@ export const createConnectionAgent = (
 
     const actionCallbacks = {
         excerptChars: opts.excerptChars,
+        ...(host.actorDirectory !== undefined ? { actorDirectory: host.actorDirectory } : {}),
+        peers,
         ...(host.withQuiescenceProbe !== undefined ? { withQuiescenceProbe: host.withQuiescenceProbe } : {}),
         onWorkspaceRenamed: (workspaceId: number, name: string) =>
             applyWorkspaceRenamed(peers, notifyPeerSession, workspaceId, name),
@@ -100,6 +111,9 @@ export const createConnectionAgent = (
         subject: connInfo.subject ?? null,
         ...(connInfo.handle !== undefined ? { handle: connInfo.handle } : {}),
         ...(connInfo.name !== undefined ? { name: connInfo.name } : {}),
+        ...(connInfo.picture !== undefined ? { picture: connInfo.picture } : {}),
+        ...(connInfo.locale !== undefined ? { locale: connInfo.locale } : {}),
+        ...(connInfo.zoneinfo !== undefined ? { zoneinfo: connInfo.zoneinfo } : {}),
         ...(connInfo.scopes !== undefined ? { scopes: connInfo.scopes } : {}),
         canDelegateActor: connInfo.canDelegateActor === true,
         ...(connInfo.identityAssertion !== undefined ? { identityAssertion: connInfo.identityAssertion } : {}),
@@ -192,9 +206,13 @@ export const createConnectionAgent = (
                         });
                     }
                     if (!hasAnySessionAccess(evaluated.capabilities)) {
+                        const actorAccess = hasAnyActorAccess(evaluated.capabilities);
                         if (method === "_plurnk/action") {
                             const kind = isRecord(params) && typeof params.kind === "string" ? params.kind : "";
-                            if (!isAllowedFilesOnlyAcpAction(kind)) {
+                            const allowed =
+                                isAllowedFilesPrincipalAction(kind, evaluated.capabilities) ||
+                                (actorAccess && isAllowedActorParticipantAction(kind));
+                            if (!allowed) {
                                 throw toRequestError({
                                     problem: createInsufficientScopeRefusal({
                                         domain: "acp",
@@ -203,7 +221,7 @@ export const createConnectionAgent = (
                                     }).problem,
                                 });
                             }
-                        } else {
+                        } else if (!(actorAccess && ACTOR_PARTICIPANT_RPC_METHODS.has(method))) {
                             throw toRequestError({
                                 problem: createInsufficientScopeRefusal({
                                     domain: "acp",
@@ -235,7 +253,8 @@ export const createConnectionAgent = (
             !evaluated.ok ||
             (!evaluated.capabilities.acp &&
                 !evaluated.capabilities.fullAuthority &&
-                evaluated.capabilities.acpWorkspaces.size === 0)
+                evaluated.capabilities.acpWorkspaces.size === 0 &&
+                evaluated.capabilities.acpWorkspaceNames.size === 0)
         ) {
             return;
         }

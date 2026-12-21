@@ -13,6 +13,7 @@ import {
     type DaemonNotificationEvent,
     type DaemonNotificationPayloadMap,
     type Effort,
+    type ExteriorActorProfile,
     type MessageEvidence,
     type ProposalPolicy,
     type TraceContextCarrier,
@@ -193,6 +194,11 @@ export default class SessionProcess {
         workspaceId: number,
         sessionId: number,
     ) => Promise<ApplicationOverviewSession | null>;
+    readonly #readLoopActors?: (
+        workspaceId: number,
+        sessionId: number,
+        loopId: number,
+    ) => Promise<readonly ExteriorActorProfile[]>;
     readonly #emit: EmitEvent;
     readonly #isAcceptingWork: () => boolean;
     readonly #isStopping: () => boolean;
@@ -231,6 +237,11 @@ export default class SessionProcess {
             workspaceId: number,
             sessionId: number,
         ) => Promise<ApplicationOverviewSession | null>;
+        readonly readLoopActors?: (
+            workspaceId: number,
+            sessionId: number,
+            loopId: number,
+        ) => Promise<readonly ExteriorActorProfile[]>;
         readonly emit: EmitEvent;
         readonly isAcceptingWork: () => boolean;
         readonly isStopping: () => boolean;
@@ -250,6 +261,7 @@ export default class SessionProcess {
         this.#resolvePassiveProvider = args.resolvePassiveProvider;
         this.#emitLogEntry = args.emitLogEntry;
         this.#readSessionSummary = args.readSessionSummary;
+        this.#readLoopActors = args.readLoopActors;
         this.#emit = args.emit;
         this.#isAcceptingWork = args.isAcceptingWork;
         this.#isStopping = args.isStopping;
@@ -1342,11 +1354,14 @@ export default class SessionProcess {
     }
 
     async #emitLoopStatus(workspaceId: number, loopId: number, status: 100 | 102): Promise<void> {
-        const [{ loopSeq, prompt, claimedAt, packetCount }, session] = await Promise.all([
+        const [{ loopSeq, prompt, claimedAt, packetCount }, session, actors] = await Promise.all([
             this.#lifecycle.observation(loopId),
             status === 102 && this.#readSessionSummary !== undefined
                 ? this.#readSessionSummary(workspaceId, this.sessionId)
                 : Promise.resolve(null),
+            status === 102 && this.#readLoopActors !== undefined
+                ? this.#readLoopActors(workspaceId, this.sessionId, loopId)
+                : Promise.resolve([]),
         ]);
         if (status === 102) {
             const { excerpt: opening } = excerptOf(prompt, NotificationsEndpoint.excerptChars());
@@ -1356,6 +1371,8 @@ export default class SessionProcess {
                 loopSeq,
                 ...(opening.length > 0 ? { opening } : {}),
                 ...(session !== null ? { session } : {}),
+                ...(actors[0] !== undefined ? { actor: actors[0] } : {}),
+                ...(actors.length > 0 ? { actors: [...actors] } : {}),
             });
         }
         this.#emit(workspaceId, "notice/event", {

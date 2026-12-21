@@ -1,7 +1,7 @@
-import EntryCrud from "./_entry-crud.ts";
+import EntryCrud, { entryChannelRevision, normalizeEntryChangeActor } from "./_entry-crud.ts";
 import EntryReadable from "./_entry-readable.ts";
 import type { LineMarker, RangeExtent, ReadStatement, TextRegion } from "@plurnk/plurnk-contracts";
-import { entryCoordinateOf, missDetail, missExtensions } from "../sql/plurnk-uri.ts";
+import { entryCoordinateOf, missDetail, missExtensions, renderAddress } from "../sql/plurnk-uri.ts";
 import type { PlurnkSchemeContext, SchemeManifest } from "./scheme-types.ts";
 import ByteView, { type ByteSource } from "../content/byte-view.ts";
 import EntryManifest from "./_entry-manifest.ts";
@@ -362,6 +362,18 @@ export default class EntryOps {
         // and its derived `readable` sibling follows a source write ({§channel-selection}).
         // Search derivation is not a write concern; SearchIndex attaches before the next model execution.
         await EntryReadable.sync(ctx, entryId, targetChannel, defaultChannel, newContent, effectiveMimetype);
+        if (scheme === "workspace" && ctx.entryChangedNotify !== undefined) {
+            const actor = ctx.writer === "client" ? normalizeEntryChangeActor(ctx.client?.actor) : undefined;
+            ctx.entryChangedNotify({
+                workspaceId,
+                target: renderAddress({ scheme, authority, pathname }),
+                channel: targetChannel,
+                source: ctx.writer,
+                event: ctx.entryEventOverride ?? (createdNow || !channelExists ? "create" : "write"),
+                revision: await entryChannelRevision(newContent, effectiveMimetype, ctx.mimetypes),
+                ...(actor === undefined ? {} : { actor }),
+            });
+        }
 
         // {§edit-result-receipt-projection} — the same identity the READ projector hashes with.
         const receiptIdentity = EntryManifest.channelPath({ scheme, authority, pathname }, targetChannel ?? "", defaultChannel);
@@ -424,9 +436,35 @@ export default class EntryOps {
                     { target: EntryManifest.toPath(manifest.name, authority, pathname), channel: fragment },
                 );
             }
+            if (!EntryReadable.isDerived(fragment) && fragment === manifest.defaultChannel) {
+                await db.crud_delete_readable_channel.run({ entry_id: existing.id });
+            }
+            if (manifest.name === "workspace" && ctx.entryChangedNotify !== undefined) {
+                const actor = ctx.writer === "client" ? normalizeEntryChangeActor(ctx.client?.actor) : undefined;
+                ctx.entryChangedNotify({
+                    workspaceId,
+                    target: renderAddress({ scheme: manifest.name, authority, pathname }),
+                    channel: fragment,
+                    source: ctx.writer,
+                    event: ctx.entryEventOverride ?? "delete",
+                    revision: null,
+                    ...(actor === undefined ? {} : { actor }),
+                });
+            }
             return { status: 200 };
         }
         await db.crud_delete_entry.run({ entry_id: existing.id });
+        if (manifest.name === "workspace" && ctx.entryChangedNotify !== undefined) {
+            const actor = ctx.writer === "client" ? normalizeEntryChangeActor(ctx.client?.actor) : undefined;
+            ctx.entryChangedNotify({
+                workspaceId,
+                target: renderAddress({ scheme: manifest.name, authority, pathname }),
+                source: ctx.writer,
+                event: ctx.entryEventOverride ?? "delete",
+                revision: null,
+                ...(actor === undefined ? {} : { actor }),
+            });
+        }
         return { status: 200 };
     }
 

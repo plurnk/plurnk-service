@@ -79,9 +79,14 @@ SELECT le.*, w.name AS session_name, l.sequence AS loop_seq, l.prompt_source AS 
        CASE
            WHEN le.op IN ('send', 'done', 'fail') AND json_valid(le.rx) AND json_type(le.rx, '$.repliedTo') = 'array'
            THEN (
-               SELECT json_group_array(COALESCE(ms.source, ms.path))
-               FROM json_each(le.rx, '$.repliedTo') reply
-               JOIN message_sources ms ON ms.key_path = reply.value AND ms.workspace_id = w.workspace_id
+               SELECT json_group_array(open_src.src)
+               FROM (
+                   SELECT COALESCE(ms.source, ms.path, CASE WHEN typeof(reply.value) = 'text' THEN reply.value END) AS src
+                   FROM json_each(le.rx, '$.repliedTo') reply
+                   LEFT JOIN message_sources ms ON ms.key_path = reply.value AND ms.workspace_id = w.workspace_id
+                   WHERE COALESCE(ms.source, ms.path, CASE WHEN typeof(reply.value) = 'text' THEN reply.value END) IS NOT NULL
+                   ORDER BY reply.key ASC
+               ) open_src
            )
            WHEN le.origin = 'model' AND le.op = 'wait'
             AND (
@@ -107,15 +112,23 @@ SELECT le.*, w.name AS session_name, l.sequence AS loop_seq, l.prompt_source AS 
            )
        END AS replied_to_sources,
        CASE
-           WHEN le.op IN ('send', 'done', 'fail') AND json_valid(le.rx) AND json_type(le.rx, '$.repliedTo') = 'array'
+           WHEN le.op IN ('send', 'done', 'fail') AND json_valid(le.rx)
+            AND (json_type(le.rx, '$.repliedTo') = 'array' OR json_type(le.rx, '$.repliedToActors') = 'array')
            THEN (
                SELECT json_group_array(json(open_actor.actor_json))
                FROM (
-                   SELECT json_extract(ms.evidence, '$.actor') AS actor_json
-                   FROM json_each(le.rx, '$.repliedTo') reply
-                   JOIN message_sources ms ON ms.key_path = reply.value AND ms.workspace_id = w.workspace_id
-                   WHERE json_valid(ms.evidence) AND json_type(ms.evidence, '$.actor') = 'object'
-                   ORDER BY reply.key ASC
+                   SELECT actor_json
+                   FROM (
+                       SELECT 0 AS bucket, reply.key AS ord, json_extract(ms.evidence, '$.actor') AS actor_json
+                       FROM json_each(CASE WHEN json_type(le.rx, '$.repliedTo') = 'array' THEN json_extract(le.rx, '$.repliedTo') ELSE '[]' END) reply
+                       JOIN message_sources ms ON ms.key_path = reply.value AND ms.workspace_id = w.workspace_id
+                       WHERE json_valid(ms.evidence) AND json_type(ms.evidence, '$.actor') = 'object'
+                       UNION ALL
+                       SELECT 1 AS bucket, direct_actor.key AS ord, direct_actor.value AS actor_json
+                       FROM json_each(CASE WHEN json_type(le.rx, '$.repliedToActors') = 'array' THEN json_extract(le.rx, '$.repliedToActors') ELSE '[]' END) direct_actor
+                       WHERE json_valid(direct_actor.value) AND json_type(direct_actor.value) = 'object'
+                   )
+                   ORDER BY bucket ASC, ord ASC
                ) open_actor
            )
            WHEN le.origin = 'model' AND le.op = 'wait'
@@ -238,9 +251,14 @@ SELECT le.*, w.name AS session_name, l.sequence AS loop_seq, l.prompt_source AS 
        CASE
            WHEN le.op IN ('send', 'done', 'fail') AND json_valid(le.rx) AND json_type(le.rx, '$.repliedTo') = 'array'
            THEN (
-               SELECT json_group_array(COALESCE(ms.source, ms.path))
-               FROM json_each(le.rx, '$.repliedTo') reply
-               JOIN message_sources ms ON ms.key_path = reply.value AND ms.workspace_id = w.workspace_id
+               SELECT json_group_array(open_src.src)
+               FROM (
+                   SELECT COALESCE(ms.source, ms.path, CASE WHEN typeof(reply.value) = 'text' THEN reply.value END) AS src
+                   FROM json_each(le.rx, '$.repliedTo') reply
+                   LEFT JOIN message_sources ms ON ms.key_path = reply.value AND ms.workspace_id = w.workspace_id
+                   WHERE COALESCE(ms.source, ms.path, CASE WHEN typeof(reply.value) = 'text' THEN reply.value END) IS NOT NULL
+                   ORDER BY reply.key ASC
+               ) open_src
            )
            WHEN le.origin = 'model' AND le.op = 'wait'
             AND (
@@ -266,15 +284,23 @@ SELECT le.*, w.name AS session_name, l.sequence AS loop_seq, l.prompt_source AS 
            )
        END AS replied_to_sources,
        CASE
-           WHEN le.op IN ('send', 'done', 'fail') AND json_valid(le.rx) AND json_type(le.rx, '$.repliedTo') = 'array'
+           WHEN le.op IN ('send', 'done', 'fail') AND json_valid(le.rx)
+            AND (json_type(le.rx, '$.repliedTo') = 'array' OR json_type(le.rx, '$.repliedToActors') = 'array')
            THEN (
                SELECT json_group_array(json(open_actor.actor_json))
                FROM (
-                   SELECT json_extract(ms.evidence, '$.actor') AS actor_json
-                   FROM json_each(le.rx, '$.repliedTo') reply
-                   JOIN message_sources ms ON ms.key_path = reply.value AND ms.workspace_id = w.workspace_id
-                   WHERE json_valid(ms.evidence) AND json_type(ms.evidence, '$.actor') = 'object'
-                   ORDER BY reply.key ASC
+                   SELECT actor_json
+                   FROM (
+                       SELECT 0 AS bucket, reply.key AS ord, json_extract(ms.evidence, '$.actor') AS actor_json
+                       FROM json_each(CASE WHEN json_type(le.rx, '$.repliedTo') = 'array' THEN json_extract(le.rx, '$.repliedTo') ELSE '[]' END) reply
+                       JOIN message_sources ms ON ms.key_path = reply.value AND ms.workspace_id = w.workspace_id
+                       WHERE json_valid(ms.evidence) AND json_type(ms.evidence, '$.actor') = 'object'
+                       UNION ALL
+                       SELECT 1 AS bucket, direct_actor.key AS ord, direct_actor.value AS actor_json
+                       FROM json_each(CASE WHEN json_type(le.rx, '$.repliedToActors') = 'array' THEN json_extract(le.rx, '$.repliedToActors') ELSE '[]' END) direct_actor
+                       WHERE json_valid(direct_actor.value) AND json_type(direct_actor.value) = 'object'
+                   )
+                   ORDER BY bucket ASC, ord ASC
                ) open_actor
            )
            WHEN le.origin = 'model' AND le.op = 'wait'

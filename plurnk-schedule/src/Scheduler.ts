@@ -1,32 +1,53 @@
-// {§schedule-delivery} — armed timers, durable obligation ledger (`open` | `done` | `fail`),
-// `catchup` across daemon restarts, session auto-creation for `prompt` schedules, and deterministic
-// `_plurnk` tool-call execution (`dispatchClientAction`) with per-step receipts for scripted `run` schedules.
+// {§schedule-delivery} {§schedule-ledger} {§schedule-principals} {§schedule-triggers} — armed timers,
+// `(canonicalRule, sticky)` keyed occurrence ledger (`open` | `review` | `done` | `fail`), calendar
+// window rollover, streaks, bilateral `session://<owner>` review wakeups, durable `on` URI event
+// triggers, `schedule/changed` Watch notifications, and deterministic `_plurnk` step execution.
 import {
     MAX_TIMER_MS,
     Problems,
     isExecution,
     isRecord,
+    type ApplicationActionContext,
     type ApplicationSchedulePolicy,
+    type DaemonNotificationEvent,
+    type DaemonNotificationPayloadMap,
     type EntryReadResult,
+    type ExteriorActorProfile,
     type FunctionalityOrigin,
     type LogEntryWire,
     type PlurnkStatement,
     type ProblemDetails,
+    type ScheduleChangeEvent,
+    type ScheduleChangedNotification,
     type ScheduleStatus,
     type ScheduledStepReceipt,
 } from "@plurnk/plurnk-contracts";
 import { ConfigurationError } from "@plurnk/plurnk-meta";
 import { createHash } from "node:crypto";
+import { posix as posixPath } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { SchemeResult } from "@plurnk/plurnk-schemes";
 import { intervalForbiddenProblem, scheduleLimitProblem } from "./config.ts";
 import {
+    extractTriggerEvents,
+    isDeclarativeDefinition,
+    isHookScriptAction,
+    isPromptDefinition,
     isScriptDefinition,
+    isTriggerMap,
     targetSessionName,
     type ScheduleDefinition,
+    type ScheduleHookAction,
     type ScheduledToolCall,
 } from "./definition.ts";
-import { isOneShotRule, minimumRecurrenceSpacingMs, nextOccurrence, type ParsedRule } from "./rules.ts";
+import {
+    isOneShotRule,
+    latestOnOrBefore,
+    minimumRecurrenceSpacingMs,
+    nextOccurrence,
+    occurrenceKey,
+    type ParsedRule,
+} from "./rules.ts";
 
 export type { ScheduleStatus, ScheduledStepReceipt };
 
@@ -40,9 +61,14 @@ export interface ScheduledRule {
 
 export interface ScheduleLedgerEntry {
     readonly definitionHash: string;
+    readonly executionHash?: string;
     readonly createdAt: number;
     readonly status: ScheduleStatus;
+    readonly occurrence: string | null;
+    readonly streak: number;
+    readonly settledOccurrence: string | null;
     readonly lastFiredAt: number | null;
+    readonly reviewAt: number | null;
     readonly doneAt: number | null;
     readonly lastDoneAt: number | null;
     readonly loopId: number | null;
@@ -54,10 +80,29 @@ export interface ScheduleStateStore {
     write(workspaceId: number, state: unknown): Promise<void>;
 }
 
+export interface ScheduleEntryStore {
+    list(workspaceId: number): Promise<readonly { readonly key: string; readonly value: unknown }[]>;
+    read?(workspaceId: number, alias: string): Promise<{ readonly key: string; readonly value: unknown } | null>;
+    write(workspaceId: number, alias: string, value: unknown): Promise<unknown>;
+    delete(workspaceId: number, alias: string): Promise<boolean>;
+    clear?(workspaceId: number): Promise<number>;
+}
+
+export type ModuleActionInvoker = (
+    name: string,
+    params: Readonly<Record<string, unknown>>,
+    context: ApplicationActionContext,
+) => Promise<unknown>;
+
 export type ClientCallLowerer = (
     calls: readonly ScheduledToolCall[],
     workspaceId?: number,
 ) => Promise<readonly PlurnkStatement[]>;
+
+export interface ScheduleCallerContext {
+    readonly actor?: ExteriorActorProfile;
+    readonly isAdmin?: boolean;
+}
 
 export interface DeliveryPort {
     listSessions(
@@ -74,6 +119,7 @@ export interface DeliveryPort {
         readonly sessionId: number;
         readonly prompt: string;
         readonly source: string;
+        readonly actor?: ExteriorActorProfile;
         readonly outputSchema?: Readonly<Record<string, unknown>>;
     }): Promise<unknown>;
     dispatchClientAction?(args: {
@@ -90,13 +136,21 @@ export interface DeliveryPort {
     }): Promise<readonly LogEntryWire[]>;
     readEntry?(args: {
         readonly workspaceId: number;
-        readonly sessionId: number;
+        readonly sessionId?: number;
         readonly target: string;
+        readonly channel?: string;
+        readonly offset?: number;
     }): Promise<EntryReadResult>;
     readStreams?(args: {
         readonly workspaceId: number;
         readonly sessionId: number;
     }): Promise<readonly { readonly target: string; readonly channels: readonly { readonly state: string }[] }[]>;
+    emitNotification?<E extends DaemonNotificationEvent>(
+        workspaceId: number | null,
+        event: E,
+        data: DaemonNotificationPayloadMap[E],
+    ): void;
+    invokeModuleAction?: ModuleActionInvoker;
 }
 
 export interface SchedulerTimers {
@@ -110,7 +164,7 @@ export interface SchedulerOptions {
     readonly report?: (message: string, cause: unknown) => void;
     // Called after every delivery attempt or status transition settles, so the family can republish its outcomes.
     readonly settled?: (workspaceId: number, alias: string) => void;
-    // Optional confinement policy reader enforced when reopening timed non-host schedules.
+    // Optional confinement policy reader enforced when reopening timed non-host schedules and pacing event triggers.
     readonly policy?: () => ApplicationSchedulePolicy;
 }
 
@@ -134,6 +188,60 @@ interface DeliveryOutcome {
     readonly results?: readonly ScheduledStepReceipt[];
 }
 
+interface TriggerEventContext {
+    readonly triggerUri: string;
+    readonly summary: string;
+    readonly causalChain: ReadonlySet<string>;
+}
+
+interface CoalescedTrigger {
+    readonly workspaceId: number;
+    readonly alias: string;
+    readonly dueMs: number;
+    handle: unknown;
+    context: TriggerEventContext;
+}
+
+interface InFlightLoopRecord {
+    readonly alias: string;
+    readonly settleStatus: boolean;
+    readonly causalChain?: ReadonlySet<string>;
+}
+
+interface McpEventWatchSpec {
+    readonly server: string;
+    readonly event: string;
+    readonly query: Readonly<Record<string, string>>;
+    readonly canonicalTarget: string;
+}
+
+type ParsedEventTrigger =
+    | {
+        readonly kind: "mcp-event";
+        readonly raw: string;
+        readonly server: string;
+        readonly event: string;
+        readonly canonicalTarget: string;
+        readonly rawTarget: string;
+        readonly query: Readonly<Record<string, string>>;
+    }
+    | {
+        readonly kind: "workspace-entry";
+        readonly raw: string;
+        readonly glob: string;
+    }
+    | {
+        readonly kind: "schedule-status";
+        readonly raw: string;
+        readonly aliasGlob: string;
+        readonly state: ScheduleStatus;
+    }
+    | {
+        readonly kind: "file";
+        readonly raw: string;
+        readonly glob: string;
+    };
+
 interface StreamConcludedWaiter {
     readonly workspaceId: number;
     readonly sessionId: number;
@@ -155,6 +263,21 @@ const DIAGNOSTIC_LIMIT = 512;
 const PREVIEW_LIMIT = 512;
 const RECENT_CONCLUDED_LIMIT = 256;
 const LEDGER_VERSION = 1;
+const RESERVED_INTERNAL_SCHEMES = new Set([
+    "workspace",
+    "schedule",
+    "file",
+    "session",
+    "message",
+    "log",
+    "exec",
+    "ops",
+    "plurnk",
+    "skill",
+    "persona",
+    "acp",
+]);
+
 const key = (workspaceId: number, alias: string): string => `${workspaceId}:${alias}`;
 const streamKey = (workspaceId: number, sessionId: number, target: string): string => `${workspaceId}:${sessionId}:${target}`;
 
@@ -187,6 +310,213 @@ const logUriOf = (row: LogEntryWire | undefined): string | undefined => {
 export const hashDefinition = (definition: ScheduleDefinition): string =>
     createHash("sha256").update(JSON.stringify(definition)).digest("hex");
 
+// {§schedule-ledger} — continuity identity keyed strictly by `(canonicalRule, sticky)`.
+export const temporalContinuityHash = (canonicalRule: string, sticky = false): string =>
+    createHash("sha256").update(JSON.stringify([canonicalRule, sticky])).digest("hex");
+
+export const executionPayloadHash = (definition: ScheduleDefinition): string =>
+    createHash("sha256")
+        .update(JSON.stringify(
+            isScriptDefinition(definition)
+                ? ["run", definition.run, definition.target ?? null]
+                : isPromptDefinition(definition)
+                    ? ["prompt", definition.target, definition.prompt, definition.persona ?? null, definition.outputSchema ?? null]
+                    : ["task", isTriggerMap(definition.on) ? definition.on.due ?? null : null],
+        ))
+        .digest("hex");
+
+const canonicalRuleText = (rule: { readonly definition: ScheduleDefinition; readonly parsed: ParsedRule | null }): string =>
+    rule.parsed === null ? rule.definition.rule : rule.parsed.text;
+
+const continuityHashOfRule = (rule: { readonly definition: ScheduleDefinition; readonly parsed: ParsedRule | null }): string =>
+    temporalContinuityHash(canonicalRuleText(rule), Boolean(rule.definition.sticky));
+
+export const matchesContinuity = (
+    entry: ScheduleLedgerEntry,
+    rule: { readonly definition: ScheduleDefinition; readonly parsed: ParsedRule | null },
+): boolean => {
+    const expected = continuityHashOfRule(rule);
+    return entry.definitionHash === expected || entry.definitionHash === hashDefinition(rule.definition);
+};
+
+export const currentWindowOccurrence = (
+    rule: { readonly definition: ScheduleDefinition; readonly parsed: ParsedRule | null },
+    nowMs: number,
+): { readonly key: string | null; readonly windowMs: number | null } => {
+    if (rule.parsed === null) {
+        return {
+            key: rule.definition.rule === "once" ? "once" : "manual",
+            windowMs: null,
+        };
+    }
+    const latest = latestOnOrBefore(rule.parsed, nowMs);
+    if (latest === null) return { key: null, windowMs: null };
+    return {
+        key: occurrenceKey(rule.parsed, latest),
+        windowMs: latest.epochMilliseconds,
+    };
+};
+
+// {§schedule-ledger} — advance a recurring obligation's active window at `nowMs` according to `sticky` and `streak`.
+export const advanceWindowEntry = (
+    entry: ScheduleLedgerEntry,
+    rule: { readonly definition: ScheduleDefinition; readonly parsed: ParsedRule | null },
+    nowMs: number,
+): { readonly entry: ScheduleLedgerEntry; readonly changed: boolean } => {
+    const { key: currentKey, windowMs } = currentWindowOccurrence(rule, nowMs);
+    if (rule.parsed === null || isOneShotRule(rule.parsed)) {
+        if (entry.occurrence === null && currentKey !== null) {
+            return { entry: { ...entry, occurrence: currentKey }, changed: true };
+        }
+        return { entry, changed: false };
+    }
+    if (currentKey === null) return { entry, changed: false };
+    if (entry.occurrence === null) {
+        return { entry: { ...entry, occurrence: currentKey }, changed: true };
+    }
+    if (currentKey === entry.occurrence) return { entry, changed: false };
+    if (entry.status === "fail") return { entry, changed: false };
+
+    if (entry.status === "done") {
+        if (entry.doneAt !== null && windowMs !== null && windowMs <= entry.doneAt) {
+            return { entry, changed: false };
+        }
+        return {
+            entry: {
+                ...entry,
+                status: "open",
+                occurrence: currentKey,
+                reviewAt: null,
+                doneAt: null,
+                problem: undefined,
+            },
+            changed: true,
+        };
+    }
+
+    // `entry.status` is `"open"` or `"review"` across a window boundary.
+    if (rule.definition.sticky === true) {
+        return { entry, changed: false };
+    }
+    return {
+        entry: {
+            ...entry,
+            status: "open",
+            occurrence: currentKey,
+            streak: 0,
+            settledOccurrence: null,
+            reviewAt: null,
+            doneAt: null,
+            problem: undefined,
+        },
+        changed: true,
+    };
+};
+
+const isScheduleStatus = (value: string): value is ScheduleStatus =>
+    value === "open" || value === "review" || value === "done" || value === "fail";
+
+const parseEventTrigger = (raw: string): ParsedEventTrigger | null => {
+    const trimmed = raw.trim();
+    if (trimmed.length === 0) return null;
+    if (!trimmed.includes("://")) {
+        return {
+            kind: "file",
+            raw: trimmed,
+            glob: trimmed.replace(/^\.\/+/u, ""),
+        };
+    }
+    const wsMatch = /^workspace:\/\/\/([^?#]+)$/u.exec(trimmed);
+    if (wsMatch !== null) {
+        return {
+            kind: "workspace-entry",
+            raw: trimmed,
+            glob: wsMatch[1],
+        };
+    }
+    const schedMatch = /^schedule:\/\/\/(?:rules\/)?([^?#]+)#(open|review|done|fail)$/u.exec(trimmed);
+    if (schedMatch !== null && isScheduleStatus(schedMatch[2])) {
+        let aliasGlob = schedMatch[1];
+        try {
+            aliasGlob = decodeURIComponent(aliasGlob);
+        } catch {
+            // Retain raw glob if percent sequence is literal.
+        }
+        return {
+            kind: "schedule-status",
+            raw: trimmed,
+            aliasGlob,
+            state: schedMatch[2],
+        };
+    }
+    const mcpMatch = /^([a-z][a-z0-9-]*):\/\/\/events\/([^?#]+)(?:\?([^#]*))?$/u.exec(trimmed);
+    if (mcpMatch !== null && !RESERVED_INTERNAL_SCHEMES.has(mcpMatch[1])) {
+        const server = mcpMatch[1];
+        const rawTopic = mcpMatch[2];
+        let eventName = rawTopic;
+        try {
+            eventName = decodeURIComponent(rawTopic);
+        } catch {
+            // Retain raw topic on malformed escape.
+        }
+        const query: Record<string, string> = {};
+        if (mcpMatch[3] !== undefined && mcpMatch[3].length > 0) {
+            for (const [k, v] of new URLSearchParams(mcpMatch[3])) {
+                query[k] = v;
+            }
+        }
+        return {
+            kind: "mcp-event",
+            raw: trimmed,
+            server,
+            event: eventName,
+            canonicalTarget: `${server}:///events/${encodeURIComponent(eventName)}`,
+            rawTarget: `${server}:///events/${rawTopic}`,
+            query,
+        };
+    }
+    return null;
+};
+
+const matchesGlobSafe = (candidate: string, pattern: string): boolean => {
+    try {
+        return posixPath.matchesGlob(candidate, pattern);
+    } catch {
+        return candidate === pattern;
+    }
+};
+
+const parseStoredLedgerEntry = (item: unknown): ScheduleLedgerEntry | null => {
+    if (!isRecord(item) || typeof item.definitionHash !== "string" || typeof item.createdAt !== "number") {
+        return null;
+    }
+    const status: ScheduleStatus =
+        item.status === "review" || item.status === "done" || item.status === "fail"
+            ? item.status
+            : "open";
+    const itemProblem = Problems.fromError({ problem: item.problem });
+    return {
+        definitionHash: item.definitionHash,
+        ...(typeof item.executionHash === "string" ? { executionHash: item.executionHash } : {}),
+        createdAt: item.createdAt,
+        status,
+        occurrence: typeof item.occurrence === "string" ? item.occurrence : null,
+        streak: typeof item.streak === "number" && Number.isSafeInteger(item.streak) && item.streak >= 0 ? item.streak : 0,
+        settledOccurrence: typeof item.settledOccurrence === "string" ? item.settledOccurrence : null,
+        lastFiredAt: typeof item.lastFiredAt === "number" ? item.lastFiredAt : null,
+        reviewAt: typeof item.reviewAt === "number" ? item.reviewAt : null,
+        doneAt: typeof item.doneAt === "number" ? item.doneAt : null,
+        lastDoneAt: typeof item.lastDoneAt === "number" ? item.lastDoneAt : null,
+        loopId: typeof item.loopId === "number" ? item.loopId : null,
+        ...(itemProblem === null ? {} : { problem: itemProblem }),
+    };
+};
+
+const hasExecutionPayload = (definition: ScheduleDefinition): boolean =>
+    isPromptDefinition(definition)
+    || isScriptDefinition(definition)
+    || (isTriggerMap(definition.on) && definition.on.due !== undefined);
+
 const isTimeout = (handle: unknown): handle is NodeJS.Timeout =>
     typeof handle === "object" && handle !== null && "refresh" in handle;
 
@@ -205,6 +535,12 @@ const problem = (
 
 const isRetryableStatus = (status: number): boolean =>
     status === 408 || status === 425 || status === 429 || (status >= 500 && status !== 501 && status !== 505 && status !== 510 && status !== 511);
+
+const isShutdownCancellation = (cause: unknown, closing: boolean): boolean => {
+    if (closing) return true;
+    const extracted = Problems.fromError(cause);
+    return extracted !== null && extracted.status === 499 && extracted.reason === "daemon_stopping";
+};
 
 const problemOf = (alias: string, cause: unknown): ProblemDetails => {
     const existing = Problems.fromError(cause);
@@ -230,6 +566,18 @@ const isTerminalObligation = (rule: ScheduledRule, nowMs: number): boolean => {
     return nextOccurrence(rule.parsed, nowMs) === null;
 };
 
+const nextStreakOnDone = (
+    prev: ScheduleLedgerEntry | undefined,
+    occurrence: string | null,
+): { readonly streak: number; readonly settledOccurrence: string } => {
+    const settlementKey = occurrence ?? "__unwindowed__";
+    const priorStreak = prev?.streak ?? 0;
+    if (prev?.settledOccurrence === settlementKey) {
+        return { streak: priorStreak, settledOccurrence: settlementKey };
+    }
+    return { streak: priorStreak + 1, settledOccurrence: settlementKey };
+};
+
 export default class Scheduler {
     readonly #clock: () => number;
     readonly #timers: SchedulerTimers;
@@ -237,17 +585,25 @@ export default class Scheduler {
     readonly #settled: (workspaceId: number, alias: string) => void;
     readonly #policy: (() => ApplicationSchedulePolicy) | null;
     readonly #armed = new Map<string, Armed>();
+    readonly #coalescedTriggers = new Map<string, CoalescedTrigger>();
     readonly #rules = new Map<number, Map<string, ScheduledRule>>();
+    readonly #knownRules = new Map<number, Map<string, ScheduledRule>>();
     readonly #ledgers = new Map<number, Map<string, ScheduleLedgerEntry>>();
     readonly #loadedWorkspaces = new Set<number>();
-    readonly #inFlightLoops = new Map<string, string>();
+    readonly #inFlightLoops = new Map<string, InFlightLoopRecord>();
     readonly #runningAliases = new Set<string>();
+    readonly #activeCausalChains = new Map<string, ReadonlySet<string>>();
+    readonly #mcpWatches = new Map<number, Map<string, McpEventWatchSpec>>();
+    readonly #streamOffsets = new Map<string, number>();
     readonly #pending = new Set<Promise<void>>();
     readonly #recentConcluded = new Map<string, Readonly<Record<string, unknown>> | null>();
     readonly #streamWaiters = new Set<StreamConcludedWaiter>();
     #store: ScheduleStateStore | null = null;
+    #entries: ScheduleEntryStore | null = null;
     #lowerCalls: ClientCallLowerer | null = null;
+    #invokeAction: ModuleActionInvoker | null = null;
     #port: DeliveryPort | null = null;
+    #emittingScheduleNotification = false;
     #serial: Promise<void> = Promise.resolve();
     #closing = false;
     readonly #settlementErrors: unknown[] = [];
@@ -264,15 +620,66 @@ export default class Scheduler {
         return this.#clock();
     }
 
-    bindHost(options: { readonly store?: ScheduleStateStore; readonly lowerCalls?: ClientCallLowerer }): void {
+    bindHost(options: {
+        readonly store?: ScheduleStateStore;
+        readonly entries?: ScheduleEntryStore;
+        readonly lowerCalls?: ClientCallLowerer;
+        readonly invokeAction?: ModuleActionInvoker;
+    }): void {
         if (options.store !== undefined) this.#store = options.store;
+        if (options.entries !== undefined) this.#entries = options.entries;
         if (options.lowerCalls !== undefined) this.#lowerCalls = options.lowerCalls;
+        if (options.invokeAction !== undefined) this.#invokeAction = options.invokeAction;
     }
 
     start(port: DeliveryPort): void {
         if (this.#port !== null) throw new Error("schedule Scheduler already started");
         this.#port = port;
+        if (port.invokeModuleAction !== undefined && this.#invokeAction === null) {
+            this.#invokeAction = (name, params, ctx) => port.invokeModuleAction!(name, params, ctx);
+        }
         this.#closing = false;
+        if (this.#mcpWatches.size > 0) {
+            this.rearmMcpWatches(null);
+        }
+    }
+
+    rule(workspaceId: number, alias: string): ScheduledRule | undefined {
+        return this.#rules.get(workspaceId)?.get(alias);
+    }
+
+    initialOccurrence(
+        rule: { readonly definition: ScheduleDefinition; readonly parsed: ParsedRule | null },
+        nowMs = this.#clock(),
+    ): string | null {
+        return currentWindowOccurrence(rule, nowMs).key;
+    }
+
+    projectedLedgerEntry(
+        workspaceId: number,
+        alias: string,
+        rule: { readonly definition: ScheduleDefinition; readonly parsed: ParsedRule | null },
+        nowMs = this.#clock(),
+    ): ScheduleLedgerEntry | undefined {
+        const raw = this.ledgerEntry(workspaceId, alias);
+        if (raw === undefined || !matchesContinuity(raw, rule)) return undefined;
+        const execHash = executionPayloadHash(rule.definition);
+        if (
+            raw.status === "fail"
+            && raw.problem !== undefined
+            && raw.executionHash !== undefined
+            && raw.executionHash !== execHash
+        ) {
+            const recovered: ScheduleLedgerEntry = {
+                ...raw,
+                executionHash: execHash,
+                status: "open",
+                doneAt: null,
+                problem: undefined,
+            };
+            return advanceWindowEntry(recovered, rule, nowMs).entry;
+        }
+        return advanceWindowEntry(raw, rule, nowMs).entry;
     }
 
     onStreamConcluded(
@@ -310,12 +717,39 @@ export default class Scheduler {
         await this.#serial;
         for (const { handle } of this.#armed.values()) if (handle !== null) this.#timers.clear(handle);
         this.#armed.clear();
+        for (const { handle } of this.#coalescedTriggers.values()) if (handle !== null) this.#timers.clear(handle);
+        this.#coalescedTriggers.clear();
+
+        if (this.#invokeAction !== null && this.#mcpWatches.size > 0) {
+            const unwatches: Promise<unknown>[] = [];
+            for (const [workspaceId, watches] of this.#mcpWatches) {
+                for (const spec of watches.values()) {
+                    unwatches.push(
+                        this.#invokeAction(
+                            "workspace.mcp.events.watch",
+                            {
+                                server: spec.server,
+                                event: spec.event,
+                                ...(Object.keys(spec.query).length > 0 ? { query: spec.query } : {}),
+                                unwatch: true,
+                            },
+                            { scope: "workspace", workspaceId },
+                        ).catch(() => undefined),
+                    );
+                }
+            }
+            await Promise.allSettled(unwatches);
+        }
+        this.#mcpWatches.clear();
+        this.#streamOffsets.clear();
         this.#rules.clear();
+        this.#knownRules.clear();
         this.#ledgers.clear();
         this.#loadedWorkspaces.clear();
         this.#recentConcluded.clear();
         this.#inFlightLoops.clear();
         this.#runningAliases.clear();
+        this.#activeCausalChains.clear();
         await Promise.all(this.#pending);
         this.#port = null;
         if (this.#settlementErrors.length > 0) {
@@ -328,24 +762,29 @@ export default class Scheduler {
             return this.#ledgers.get(workspaceId) ?? new Map();
         }
         const map = new Map<string, ScheduleLedgerEntry>();
+        if (this.#entries !== null) {
+            const rows = await this.#entries.list(workspaceId);
+            for (const row of rows) {
+                const parsed = parseStoredLedgerEntry(row.value);
+                if (parsed !== null) map.set(row.key, parsed);
+            }
+        }
         if (this.#store !== null) {
             const raw = await this.#store.read(workspaceId);
             if (isRecord(raw) && raw.version === LEDGER_VERSION && isRecord(raw.entries)) {
+                let migratedAny = false;
                 for (const [alias, item] of Object.entries(raw.entries)) {
-                    if (!isRecord(item) || typeof item.definitionHash !== "string" || typeof item.createdAt !== "number") continue;
-                    const status: ScheduleStatus =
-                        item.status === "done" || item.status === "fail" ? item.status : "open";
-                    const itemProblem = Problems.fromError({ problem: item.problem });
-                    map.set(alias, {
-                        definitionHash: item.definitionHash,
-                        createdAt: item.createdAt,
-                        status,
-                        lastFiredAt: typeof item.lastFiredAt === "number" ? item.lastFiredAt : null,
-                        doneAt: typeof item.doneAt === "number" ? item.doneAt : null,
-                        lastDoneAt: typeof item.lastDoneAt === "number" ? item.lastDoneAt : null,
-                        loopId: typeof item.loopId === "number" ? item.loopId : null,
-                        ...(itemProblem === null ? {} : { problem: itemProblem }),
-                    });
+                    if (map.has(alias)) continue;
+                    const parsed = parseStoredLedgerEntry(item);
+                    if (parsed === null) continue;
+                    map.set(alias, parsed);
+                    if (this.#entries !== null) {
+                        await this.#entries.write(workspaceId, alias, parsed);
+                        migratedAny = true;
+                    }
+                }
+                if (this.#entries !== null && (migratedAny || Object.keys(raw.entries).length > 0)) {
+                    await this.#store.write(workspaceId, null);
                 }
             }
         }
@@ -354,7 +793,23 @@ export default class Scheduler {
         return map;
     }
 
-    async #persistLedger(workspaceId: number): Promise<void> {
+    async #persistEntry(workspaceId: number, alias: string, entry: ScheduleLedgerEntry): Promise<void> {
+        if (this.#entries !== null) {
+            await this.#entries.write(workspaceId, alias, entry);
+            return;
+        }
+        await this.#persistLegacyLedger(workspaceId);
+    }
+
+    async #deletePersistedEntry(workspaceId: number, alias: string): Promise<void> {
+        if (this.#entries !== null) {
+            await this.#entries.delete(workspaceId, alias);
+            return;
+        }
+        await this.#persistLegacyLedger(workspaceId);
+    }
+
+    async #persistLegacyLedger(workspaceId: number): Promise<void> {
         if (this.#store === null) return;
         const map = this.#ledgers.get(workspaceId);
         if (map === undefined || map.size === 0) {
@@ -393,17 +848,14 @@ export default class Scheduler {
     ): { readonly workspace: number; readonly total: number } {
         let workspace = 0;
         let total = 0;
+        const now = this.#clock();
         for (const [wsId, wsRules] of this.#rules) {
             if (options.excludeWorkspace === true && wsId === workspaceId) continue;
-            const wsLedger = this.#ledgers.get(wsId);
             for (const [alias, rule] of wsRules) {
                 if (wsId === workspaceId && alias === options.excludeAlias) continue;
                 if (rule.origin === "host" || rule.parsed === null) continue;
-                const entry = wsLedger?.get(alias);
-                const status: ScheduleStatus =
-                    entry !== undefined && entry.definitionHash === hashDefinition(rule.definition)
-                        ? entry.status
-                        : "open";
+                const projected = this.projectedLedgerEntry(wsId, alias, rule, now);
+                const status: ScheduleStatus = projected?.status ?? "open";
                 if (status !== "open") continue;
                 total += 1;
                 if (wsId === workspaceId) workspace += 1;
@@ -426,14 +878,546 @@ export default class Scheduler {
                 earliestDueMs = armed.dueMs;
             }
         }
+        for (const coalesced of this.#coalescedTriggers.values()) {
+            if (earliestDueMs === null || coalesced.dueMs < earliestDueMs) {
+                earliestDueMs = coalesced.dueMs;
+            }
+        }
         return {
             blockers: delivering ? ["schedule:delivering"] : [],
             nextWakeAt: earliestDueMs === null ? null : new Date(earliestDueMs).toISOString(),
         };
     }
 
-    // {§schedule-residency} — reconcile published workspace rules, durable ledger entries, and armed timers.
-    // Pass `preserveLedger: true` when temporarily disarming an archived workspace without forgetting its ledger.
+    #emitScheduleChanged(
+        workspaceId: number,
+        alias: string,
+        event: ScheduleChangeEvent,
+        entry: Pick<ScheduleLedgerEntry, "status" | "occurrence" | "streak"> | undefined,
+        definition: ScheduleDefinition | undefined,
+        actorId?: string,
+        parentChain?: ReadonlySet<string>,
+    ): void {
+        const payload: ScheduleChangedNotification = {
+            workspaceId,
+            alias,
+            event,
+            status: entry?.status ?? "open",
+            ...(definition?.owner !== undefined ? { owner: definition.owner } : {}),
+            ...(definition?.assignee !== undefined ? { assignee: definition.assignee } : {}),
+            ...(entry?.occurrence !== undefined && entry.occurrence !== null ? { occurrence: entry.occurrence } : {}),
+            ...(entry?.streak !== undefined ? { streak: entry.streak } : {}),
+            ...(actorId !== undefined && actorId.length > 0 ? { actor: actorId } : {}),
+        };
+        if (this.#port?.emitNotification !== undefined) {
+            this.#emittingScheduleNotification = true;
+            try {
+                this.#port.emitNotification(workspaceId, "schedule/changed", payload);
+            } finally {
+                this.#emittingScheduleNotification = false;
+            }
+        }
+        if (event === "status") {
+            const chain = parentChain ?? this.#activeCausalChains.get(key(workspaceId, alias)) ?? new Set<string>();
+            this.#matchScheduleStatusTriggers(workspaceId, payload, chain);
+        }
+    }
+
+    // {§schedule-triggers} — forward external `schedule/changed` events not emitted by this instance.
+    onExternalScheduleChanged(
+        workspaceId: number,
+        payload: { readonly alias: string; readonly event: string; readonly status: string; readonly occurrence?: string },
+    ): void {
+        if (this.#closing || this.#emittingScheduleNotification) return;
+        if (payload.event !== "status") return;
+        if (
+            payload.status !== "open"
+            && payload.status !== "review"
+            && payload.status !== "done"
+            && payload.status !== "fail"
+        ) {
+            return;
+        }
+        this.#matchScheduleStatusTriggers(
+            workspaceId,
+            {
+                alias: payload.alias,
+                event: "status",
+                status: payload.status,
+                ...(payload.occurrence !== undefined ? { occurrence: payload.occurrence } : {}),
+            },
+            new Set<string>(),
+        );
+    }
+
+    // {§schedule-triggers} — re-arm MCP event watches when `functionality/changed` fires for `family === "mcp"`.
+    rearmMcpWatches(workspaceId: number | null): void {
+        if (this.#closing || this.#invokeAction === null) return;
+        const invoker = this.#invokeAction;
+        const work = (async () => {
+            for (const [wsId, watches] of this.#mcpWatches) {
+                if (workspaceId !== null && wsId !== workspaceId) continue;
+                for (const spec of watches.values()) {
+                    await invoker(
+                        "workspace.mcp.events.watch",
+                        {
+                            server: spec.server,
+                            event: spec.event,
+                            ...(Object.keys(spec.query).length > 0 ? { query: spec.query } : {}),
+                        },
+                        { scope: "workspace", workspaceId: wsId },
+                    ).catch(() => undefined);
+                }
+            }
+        })().finally(() => {
+            this.#pending.delete(work);
+        });
+        this.#pending.add(work);
+    }
+
+    #reconcileMcpWatches(workspaceId: number, rules: ReadonlyMap<string, ScheduledRule>): void {
+        const desired = new Map<string, McpEventWatchSpec>();
+        for (const rule of rules.values()) {
+            for (const raw of extractTriggerEvents(rule.definition.on)) {
+                const parsed = parseEventTrigger(raw);
+                if (parsed?.kind !== "mcp-event") continue;
+                const sortedQuery = Object.fromEntries(
+                    Object.entries(parsed.query).toSorted(([a], [b]) => a.localeCompare(b)),
+                );
+                const watchKey = JSON.stringify([parsed.server, parsed.event, sortedQuery]);
+                if (!desired.has(watchKey)) {
+                    desired.set(watchKey, {
+                        server: parsed.server,
+                        event: parsed.event,
+                        query: sortedQuery,
+                        canonicalTarget: parsed.canonicalTarget,
+                    });
+                }
+            }
+        }
+        const previous = this.#mcpWatches.get(workspaceId) ?? new Map<string, McpEventWatchSpec>();
+        if (desired.size === 0) {
+            this.#mcpWatches.delete(workspaceId);
+        } else {
+            this.#mcpWatches.set(workspaceId, desired);
+        }
+        if (this.#invokeAction === null) return;
+        const toUnwatch: McpEventWatchSpec[] = [];
+        for (const [watchKey, spec] of previous) {
+            if (!desired.has(watchKey)) toUnwatch.push(spec);
+        }
+        const toWatch: McpEventWatchSpec[] = [];
+        for (const [watchKey, spec] of desired) {
+            if (!previous.has(watchKey)) toWatch.push(spec);
+        }
+        if (toUnwatch.length === 0 && toWatch.length === 0) return;
+
+        // Run outside `sync()` so `invokeModuleAction` never contends with the coordinator's exclusive workspace gate.
+        const work = (async () => {
+            await Promise.resolve();
+            if (this.#closing) return;
+            const invoker = this.#invokeAction;
+            if (invoker === null) return;
+            for (const spec of toUnwatch) {
+                await invoker(
+                    "workspace.mcp.events.watch",
+                    {
+                        server: spec.server,
+                        event: spec.event,
+                        ...(Object.keys(spec.query).length > 0 ? { query: spec.query } : {}),
+                        unwatch: true,
+                    },
+                    { scope: "workspace", workspaceId },
+                ).catch(() => undefined);
+            }
+            for (const spec of toWatch) {
+                if (this.#closing) return;
+                await invoker(
+                    "workspace.mcp.events.watch",
+                    {
+                        server: spec.server,
+                        event: spec.event,
+                        ...(Object.keys(spec.query).length > 0 ? { query: spec.query } : {}),
+                    },
+                    { scope: "workspace", workspaceId },
+                ).catch(() => undefined);
+            }
+        })().finally(() => {
+            this.#pending.delete(work);
+        });
+        this.#pending.add(work);
+    }
+
+    // {§schedule-triggers} — match `workspace/file-changed` against relative file glob triggers.
+    onWorkspaceFileChanged(workspaceId: number, paths: readonly string[], changeEvent = "write"): void {
+        if (this.#closing || paths.length === 0) return;
+        const wsRules = this.#rules.get(workspaceId);
+        if (wsRules === undefined || wsRules.size === 0) return;
+        const normalizedPaths = paths.map((p) => p.replace(/^\.\/+/u, ""));
+        for (const [alias, rule] of wsRules) {
+            if (!hasExecutionPayload(rule.definition)) continue;
+            for (const raw of extractTriggerEvents(rule.definition.on)) {
+                const parsed = parseEventTrigger(raw);
+                if (parsed?.kind !== "file") continue;
+                const matchedPath = normalizedPaths.find((candidate) => matchesGlobSafe(candidate, parsed.glob));
+                if (matchedPath !== undefined) {
+                    this.#scheduleEventTrigger(workspaceId, alias, {
+                        triggerUri: parsed.raw,
+                        summary: `file=${matchedPath} event=${changeEvent}`,
+                        causalChain: new Set([alias]),
+                    });
+                    break;
+                }
+            }
+        }
+    }
+
+    // {§schedule-triggers} — match `workspace/entry-changed` against `workspace:///<glob>` triggers.
+    onWorkspaceEntryChanged(workspaceId: number, target: string, changeEvent = "write"): void {
+        if (this.#closing || !target.startsWith("workspace:///")) return;
+        const wsRules = this.#rules.get(workspaceId);
+        if (wsRules === undefined || wsRules.size === 0) return;
+        const entryPath = target.slice("workspace:///".length).split(/[?#]/u, 1)[0] ?? "";
+        if (entryPath.length === 0) return;
+        for (const [alias, rule] of wsRules) {
+            if (!hasExecutionPayload(rule.definition)) continue;
+            for (const raw of extractTriggerEvents(rule.definition.on)) {
+                const parsed = parseEventTrigger(raw);
+                if (parsed?.kind !== "workspace-entry") continue;
+                if (matchesGlobSafe(entryPath, parsed.glob)) {
+                    this.#scheduleEventTrigger(workspaceId, alias, {
+                        triggerUri: parsed.raw,
+                        summary: `target=${target} event=${changeEvent}`,
+                        causalChain: new Set([alias]),
+                    });
+                    break;
+                }
+            }
+        }
+    }
+
+    // {§schedule-triggers} — match `schedule/changed` (`event === "status"`) against `schedule:///rules/<glob>#<state>`.
+    #matchScheduleStatusTriggers(
+        workspaceId: number,
+        payload: Pick<ScheduleChangedNotification, "alias" | "event" | "status" | "occurrence">,
+        parentChain: ReadonlySet<string>,
+    ): void {
+        if (this.#closing || payload.event !== "status") return;
+        const wsRules = this.#rules.get(workspaceId);
+        if (wsRules === undefined || wsRules.size === 0) return;
+        for (const [alias, rule] of wsRules) {
+            if (alias === payload.alias) continue;
+            if (parentChain.has(alias)) continue;
+            if (!hasExecutionPayload(rule.definition)) continue;
+            for (const raw of extractTriggerEvents(rule.definition.on)) {
+                const parsed = parseEventTrigger(raw);
+                if (parsed?.kind !== "schedule-status") continue;
+                if (parsed.state !== payload.status) continue;
+                if (matchesGlobSafe(payload.alias, parsed.aliasGlob)) {
+                    const nextChain = new Set(parentChain);
+                    nextChain.add(payload.alias);
+                    nextChain.add(alias);
+                    this.#scheduleEventTrigger(workspaceId, alias, {
+                        triggerUri: parsed.raw,
+                        summary: `schedule=${payload.alias} status=${payload.status}${payload.occurrence ? ` occurrence=${payload.occurrence}` : ""}`,
+                        causalChain: nextChain,
+                    });
+                    break;
+                }
+            }
+        }
+    }
+
+    // {§schedule-triggers} — match `<server>:///events/<topic>[?k=v]` passive NDJSON appends on `stream/event`.
+    onRuntimeStreamEvent(
+        workspaceId: number,
+        params: {
+            readonly target: string;
+            readonly channel: string;
+            readonly sessionId?: number;
+            readonly contentLength?: number;
+            readonly content?: string;
+        },
+    ): void {
+        if (this.#closing) return;
+        const wsRules = this.#rules.get(workspaceId);
+        if (wsRules === undefined || wsRules.size === 0) return;
+
+        // Fast pre-check: only read the passive stream when at least one schedule watches `params.target`.
+        const matchingCandidates: Array<{
+            readonly alias: string;
+            readonly trigger: Extract<ParsedEventTrigger, { readonly kind: "mcp-event" }>;
+        }> = [];
+        for (const [alias, rule] of wsRules) {
+            if (!hasExecutionPayload(rule.definition)) continue;
+            for (const raw of extractTriggerEvents(rule.definition.on)) {
+                const parsed = parseEventTrigger(raw);
+                if (parsed?.kind !== "mcp-event") continue;
+                if (params.target === parsed.canonicalTarget || params.target === parsed.rawTarget) {
+                    matchingCandidates.push({ alias, trigger: parsed });
+                }
+            }
+        }
+        if (matchingCandidates.length === 0) return;
+
+        const work = (async () => {
+            const offsetKey = `${workspaceId}:${params.target}:${params.channel}`;
+            let chunk = "";
+            if (this.#port?.readEntry !== undefined) {
+                let prevOffset = this.#streamOffsets.get(offsetKey) ?? 0;
+                if (params.contentLength !== undefined && params.contentLength < prevOffset) {
+                    prevOffset = 0;
+                }
+                const res = await this.#port.readEntry({
+                    workspaceId,
+                    ...(params.sessionId !== undefined ? { sessionId: params.sessionId } : {}),
+                    target: params.target,
+                    channel: params.channel,
+                    offset: prevOffset,
+                });
+                if (res.status === 200 && res.entry !== null) {
+                    const ch = res.entry.channels[params.channel] ?? Object.values(res.entry.channels)[0];
+                    if (ch !== undefined) {
+                        if (ch.contentOffset === prevOffset) {
+                            chunk = ch.content;
+                        } else if ((ch.contentOffset ?? 0) < prevOffset) {
+                            chunk = Array.from(ch.content).slice(prevOffset - (ch.contentOffset ?? 0)).join("");
+                        } else {
+                            chunk = ch.content;
+                        }
+                        this.#streamOffsets.set(offsetKey, ch.contentLength);
+                    }
+                }
+            } else if (params.content !== undefined) {
+                chunk = params.content;
+            }
+
+            if (chunk.trim().length === 0) return;
+            const payloads: Record<string, unknown>[] = [];
+            for (const rawLine of chunk.split(/\r?\n/u)) {
+                const trimmed = rawLine.trim();
+                if (trimmed.length === 0) continue;
+                try {
+                    const parsedLine: unknown = JSON.parse(trimmed);
+                    if (isRecord(parsedLine)) payloads.push(parsedLine);
+                } catch {
+                    // Ignore malformed non-JSON line on stream.
+                }
+            }
+            if (payloads.length === 0) return;
+
+            const triggeredAliases = new Set<string>();
+            for (const { alias, trigger } of matchingCandidates) {
+                if (triggeredAliases.has(alias)) continue;
+                const queryEntries = Object.entries(trigger.query);
+                const matchedPayload = payloads.findLast((payload) =>
+                    queryEntries.every(([k, expectedVal]) => {
+                        const direct = payload[k];
+                        const nested = isRecord(payload.data) ? payload.data[k] : undefined;
+                        const actual = direct !== undefined ? direct : nested;
+                        return (typeof actual === "string" || typeof actual === "number" || typeof actual === "boolean")
+                            && String(actual) === expectedVal;
+                    }),
+                );
+                if (matchedPayload !== undefined) {
+                    triggeredAliases.add(alias);
+                    const preview = boundedPreview(JSON.stringify(matchedPayload)) ?? "{}";
+                    this.#scheduleEventTrigger(workspaceId, alias, {
+                        triggerUri: trigger.raw,
+                        summary: `target=${params.target} payload=${preview}`,
+                        causalChain: new Set([alias]),
+                    });
+                }
+            }
+        })()
+            .catch((cause: unknown) => {
+                this.#report(`MCP event trigger read failed for '${params.target}' in workspace ${workspaceId}`, cause);
+            })
+            .finally(() => {
+                this.#pending.delete(work);
+            });
+        this.#pending.add(work);
+    }
+
+    #minIntervalMs(): number {
+        if (this.#policy === null) return 0;
+        try {
+            return Math.max(0, this.#policy().minIntervalSeconds * 1000);
+        } catch {
+            return 0;
+        }
+    }
+
+    #isAliasInFlight(workspaceId: number, alias: string): boolean {
+        const entryKey = key(workspaceId, alias);
+        if (this.#runningAliases.has(entryKey)) return true;
+        const prefix = `${workspaceId}:`;
+        for (const [loopKey, info] of this.#inFlightLoops) {
+            if (loopKey.startsWith(prefix) && info.alias === alias && info.settleStatus) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    #scheduleEventTrigger(workspaceId: number, alias: string, context: TriggerEventContext): void {
+        if (this.#closing) return;
+        const entryKey = key(workspaceId, alias);
+        const now = this.#clock();
+        const minIntervalMs = this.#minIntervalMs();
+        const lastFiredAt = this.#ledgers.get(workspaceId)?.get(alias)?.lastFiredAt ?? null;
+        const nextAllowedAt = minIntervalMs > 0 && lastFiredAt !== null ? lastFiredAt + minIntervalMs : now;
+        const inFlight = this.#isAliasInFlight(workspaceId, alias);
+
+        if (now < nextAllowedAt || (inFlight && minIntervalMs > 0)) {
+            const existing = this.#coalescedTriggers.get(entryKey);
+            if (existing !== undefined) {
+                existing.context = context;
+                return;
+            }
+            const dueMs = Math.max(nextAllowedAt, now + (inFlight ? minIntervalMs : 0));
+            const coalesced: CoalescedTrigger = {
+                workspaceId,
+                alias,
+                dueMs,
+                handle: null,
+                context,
+            };
+            this.#coalescedTriggers.set(entryKey, coalesced);
+            coalesced.handle = this.#timers.set(
+                () => {
+                    const current = this.#coalescedTriggers.get(entryKey);
+                    if (current !== coalesced) return;
+                    this.#coalescedTriggers.delete(entryKey);
+                    this.#fireEventTrigger(workspaceId, alias, coalesced.context);
+                },
+                Math.max(0, Math.min(dueMs - now, MAX_TIMER_MS)),
+            );
+            return;
+        }
+
+        if (inFlight) {
+            // 409 already-running recursion/concurrency rail: coalesce/skip overlapping event delivery.
+            return;
+        }
+        this.#fireEventTrigger(workspaceId, alias, context);
+    }
+
+    #fireEventTrigger(workspaceId: number, alias: string, context: TriggerEventContext): void {
+        const entryKey = key(workspaceId, alias);
+        const delivery = (async () => {
+            const rule = await this.#exclusive(async () => {
+                if (this.#closing) return null;
+                await this.ensureLedger(workspaceId);
+                const candidate = this.#rules.get(workspaceId)?.get(alias);
+                if (candidate === undefined || !hasExecutionPayload(candidate.definition)) return null;
+                if (this.#isAliasInFlight(workspaceId, alias)) return null;
+                const existing = this.#ledgers.get(workspaceId)?.get(alias);
+                if (candidate.definition.rule === "once" && existing?.status === "done") return null;
+                const minIntervalMs = this.#minIntervalMs();
+                const now = this.#clock();
+                if (minIntervalMs > 0 && existing?.lastFiredAt !== null && existing?.lastFiredAt !== undefined && now < existing.lastFiredAt + minIntervalMs) {
+                    this.#scheduleEventTrigger(workspaceId, alias, context);
+                    return null;
+                }
+                this.#runningAliases.add(entryKey);
+                this.#activeCausalChains.set(entryKey, context.causalChain);
+                return candidate;
+            });
+            if (rule === null) return;
+
+            const firedAt = this.#clock();
+            let outcome: DeliveryOutcome | null = null;
+            let deliveryProblem: ProblemDetails | undefined;
+            try {
+                let cancelledByShutdown = false;
+                try {
+                    outcome = await this.#deliver(workspaceId, rule, context);
+                } catch (cause) {
+                    if (isShutdownCancellation(cause, this.#closing)) {
+                        cancelledByShutdown = true;
+                    } else {
+                        deliveryProblem = problemOf(alias, cause);
+                        this.#report(`event-triggered schedule '${alias}' failed in workspace ${workspaceId}`, cause);
+                    }
+                }
+                if (cancelledByShutdown) return;
+
+                await this.#exclusive(async () => {
+                    try {
+                        const ledger = this.#ledgers.get(workspaceId);
+                        if (ledger === undefined) return;
+                        const prev = ledger.get(alias);
+                        const hash = continuityHashOfRule(rule);
+                        const execHash = executionPayloadHash(rule.definition);
+                        const createdAt = prev?.createdAt ?? firedAt;
+                        const occ = prev?.occurrence ?? currentWindowOccurrence(rule, firedAt).key;
+                        let nextEntry: ScheduleLedgerEntry;
+                        if (deliveryProblem !== undefined) {
+                            nextEntry = {
+                                definitionHash: hash,
+                                executionHash: execHash,
+                                createdAt,
+                                status: "fail",
+                                occurrence: occ,
+                                streak: 0,
+                                settledOccurrence: null,
+                                lastFiredAt: firedAt,
+                                reviewAt: prev?.reviewAt ?? null,
+                                doneAt: null,
+                                lastDoneAt: prev?.lastDoneAt ?? null,
+                                loopId: null,
+                                problem: deliveryProblem,
+                            };
+                        } else {
+                            const terminalDone = outcome!.settled && isTerminalObligation(rule, firedAt);
+                            const streakInfo = outcome!.settled
+                                ? nextStreakOnDone(prev, occ)
+                                : { streak: prev?.streak ?? 0, settledOccurrence: prev?.settledOccurrence ?? null };
+                            nextEntry = {
+                                definitionHash: hash,
+                                executionHash: execHash,
+                                createdAt,
+                                status: terminalDone ? "done" : (prev?.status === "review" ? "review" : "open"),
+                                occurrence: occ,
+                                streak: streakInfo.streak,
+                                settledOccurrence: streakInfo.settledOccurrence,
+                                lastFiredAt: firedAt,
+                                reviewAt: prev?.reviewAt ?? null,
+                                doneAt: terminalDone ? firedAt : (prev?.doneAt ?? null),
+                                lastDoneAt: outcome!.settled ? firedAt : (prev?.lastDoneAt ?? null),
+                                loopId: outcome!.loopId,
+                            };
+                        }
+                        ledger.set(alias, nextEntry);
+                        await this.#persistEntry(workspaceId, alias, nextEntry);
+                        this.#emitScheduleChanged(workspaceId, alias, "triggered", nextEntry, rule.definition, undefined, context.causalChain);
+                        if (prev?.status !== nextEntry.status) {
+                            this.#emitScheduleChanged(workspaceId, alias, "status", nextEntry, rule.definition, undefined, context.causalChain);
+                        }
+                    } finally {
+                        this.#runningAliases.delete(entryKey);
+                        this.#activeCausalChains.delete(entryKey);
+                    }
+                });
+            } finally {
+                this.#runningAliases.delete(entryKey);
+                this.#activeCausalChains.delete(entryKey);
+            }
+        })()
+            .catch((cause: unknown) => {
+                this.#settlementErrors.push(cause);
+                this.#report(`event-triggered schedule '${alias}' could not settle in workspace ${workspaceId}`, cause);
+            })
+            .finally(() => {
+                this.#pending.delete(delivery);
+                this.#settled(workspaceId, alias);
+            });
+        this.#pending.add(delivery);
+    }
+
+    // {§schedule-residency} {§schedule-ledger} — reconcile published workspace rules, durable ledger entries,
+    // MCP event watches, Watch notifications, and armed timers.
     sync(
         workspaceId: number,
         rules: ReadonlyMap<string, ScheduledRule>,
@@ -441,60 +1425,186 @@ export default class Scheduler {
             readonly admission?: { readonly alias: string; readonly at: number };
             readonly force?: string;
             readonly preserveLedger?: boolean;
+            readonly silentSync?: boolean;
         } = {},
     ): Promise<void> {
         return this.#exclusive(async () => {
             await this.ensureLedger(workspaceId);
             const ledger = this.#ledgers.get(workspaceId)!;
+            const prevKnown = this.#knownRules.get(workspaceId);
             this.#rules.set(workspaceId, new Map(rules));
+            if (options.preserveLedger === true) {
+                this.#knownRules.delete(workspaceId);
+            } else {
+                this.#knownRules.set(workspaceId, new Map(rules));
+            }
 
-            let dirty = false;
+            const pendingNotifications: Array<{
+                readonly alias: string;
+                readonly event: ScheduleChangeEvent;
+                readonly entry: ScheduleLedgerEntry | undefined;
+                readonly definition: ScheduleDefinition | undefined;
+            }> = [];
+
+            let dirtyLegacy = false;
             if (options.preserveLedger !== true) {
                 for (const alias of [...ledger.keys()]) {
                     if (!rules.has(alias)) {
+                        const removedEntry = ledger.get(alias);
+                        const removedDef = prevKnown?.get(alias)?.definition;
                         ledger.delete(alias);
-                        dirty = true;
+                        await this.#deletePersistedEntry(workspaceId, alias);
+                        dirtyLegacy = true;
+                        const coalesced = this.#coalescedTriggers.get(key(workspaceId, alias));
+                        if (coalesced !== undefined) {
+                            if (coalesced.handle !== null) this.#timers.clear(coalesced.handle);
+                            this.#coalescedTriggers.delete(key(workspaceId, alias));
+                        }
+                        if (options.silentSync !== true) {
+                            pendingNotifications.push({
+                                alias,
+                                event: "removed",
+                                entry: removedEntry,
+                                definition: removedDef,
+                            });
+                        }
+                    }
+                }
+            } else {
+                for (const [cKey, coalesced] of [...this.#coalescedTriggers]) {
+                    if (coalesced.workspaceId === workspaceId) {
+                        if (coalesced.handle !== null) this.#timers.clear(coalesced.handle);
+                        this.#coalescedTriggers.delete(cKey);
                     }
                 }
             }
 
             const now = this.#clock();
+            const newlyResetAliases = new Set<string>();
             for (const [alias, rule] of rules) {
-                const hash = hashDefinition(rule.definition);
+                const hash = continuityHashOfRule(rule);
+                const execHash = executionPayloadHash(rule.definition);
                 const existing = ledger.get(alias);
-                if (existing === undefined || existing.definitionHash !== hash) {
+                const hadPriorKnown = prevKnown?.has(alias) === true;
+                const priorDef = prevKnown?.get(alias)?.definition;
+
+                if (existing === undefined || !matchesContinuity(existing, rule)) {
+                    newlyResetAliases.add(alias);
                     const createdAt = options.admission?.alias === alias ? options.admission.at : now;
-                    ledger.set(alias, {
+                    const freshEntry: ScheduleLedgerEntry = {
                         definitionHash: hash,
+                        executionHash: execHash,
                         createdAt,
                         status: "open",
+                        occurrence: currentWindowOccurrence(rule, now).key,
+                        streak: 0,
+                        settledOccurrence: null,
                         lastFiredAt: null,
+                        reviewAt: null,
                         doneAt: null,
                         lastDoneAt: null,
                         loopId: null,
-                    });
-                    dirty = true;
-                } else if (options.force === alias && existing.status !== "open") {
-                    ledger.set(alias, {
-                        ...existing,
-                        status: "open",
-                        doneAt: null,
-                        problem: undefined,
-                    });
-                    dirty = true;
+                    };
+                    ledger.set(alias, freshEntry);
+                    await this.#persistEntry(workspaceId, alias, freshEntry);
+                    dirtyLegacy = true;
+                    if (options.silentSync !== true) {
+                        pendingNotifications.push({
+                            alias,
+                            event: existing === undefined && !hadPriorKnown ? "created" : "updated",
+                            entry: freshEntry,
+                            definition: rule.definition,
+                        });
+                    }
+                } else {
+                    let current: ScheduleLedgerEntry = existing;
+                    let mutated = false;
+                    if (current.definitionHash !== hash || current.executionHash !== execHash) {
+                        const recoverDeliveryFailure =
+                            current.status === "fail"
+                            && current.problem !== undefined
+                            && current.executionHash !== undefined
+                            && current.executionHash !== execHash;
+                        current = {
+                            ...current,
+                            definitionHash: hash,
+                            executionHash: execHash,
+                            ...(recoverDeliveryFailure
+                                ? { status: "open", doneAt: null, problem: undefined }
+                                : {}),
+                        };
+                        mutated = true;
+                    }
+                    if (options.force === alias && current.status !== "open") {
+                        current = {
+                            ...current,
+                            status: "open",
+                            reviewAt: null,
+                            doneAt: null,
+                            problem: undefined,
+                        };
+                        mutated = true;
+                    }
+                    const rolled = advanceWindowEntry(current, rule, now);
+                    if (rolled.changed) {
+                        current = rolled.entry;
+                        mutated = true;
+                    }
+                    if (mutated) {
+                        ledger.set(alias, current);
+                        await this.#persistEntry(workspaceId, alias, current);
+                        dirtyLegacy = true;
+                    }
+                    if (options.silentSync !== true) {
+                        if (!hadPriorKnown && prevKnown !== undefined) {
+                            pendingNotifications.push({
+                                alias,
+                                event: "created",
+                                entry: current,
+                                definition: rule.definition,
+                            });
+                        } else if (priorDef !== undefined && !isDeepStrictEqual(priorDef, rule.definition)) {
+                            pendingNotifications.push({
+                                alias,
+                                event: "updated",
+                                entry: current,
+                                definition: rule.definition,
+                            });
+                        } else if (rolled.changed) {
+                            pendingNotifications.push({
+                                alias,
+                                event: "status",
+                                entry: current,
+                                definition: rule.definition,
+                            });
+                        }
+                    } else if (rolled.changed) {
+                        pendingNotifications.push({
+                            alias,
+                            event: "status",
+                            entry: current,
+                            definition: rule.definition,
+                        });
+                    }
                 }
             }
-            if (dirty) await this.#persistLedger(workspaceId);
+            if (dirtyLegacy && this.#entries === null) {
+                await this.#persistLegacyLedger(workspaceId);
+            }
+
+            this.#reconcileMcpWatches(workspaceId, rules);
 
             for (const [entryKey, armed] of this.#armed) {
                 if (armed.workspaceId !== workspaceId) continue;
                 const replacement = rules.get(armed.rule.alias);
                 const state = ledger.get(armed.rule.alias);
-                if (
+                const keepArmed =
                     replacement !== undefined
-                    && state?.status === "open"
-                    && isDeepStrictEqual(replacement.definition, armed.rule.definition)
-                ) {
+                    && state !== undefined
+                    && state.status !== "fail"
+                    && !(state.status === "done" && isTerminalObligation(replacement, now))
+                    && isDeepStrictEqual(replacement.definition, armed.rule.definition);
+                if (keepArmed) {
                     continue;
                 }
                 if (armed.handle !== null) this.#timers.clear(armed.handle);
@@ -504,13 +1614,17 @@ export default class Scheduler {
             for (const rule of rules.values()) {
                 const entryKey = key(workspaceId, rule.alias);
                 const state = ledger.get(rule.alias);
-                if (state?.status !== "open") continue;
+                if (state === undefined || state.status === "fail") continue;
+                if (state.status === "done" && isTerminalObligation(rule, now)) continue;
                 if (this.#armed.has(entryKey)) continue;
-                const cursor = options.admission?.alias === rule.alias
+                const pureDeclarative = isDeclarativeDefinition(rule.definition) && !hasExecutionPayload(rule.definition);
+                const cursor = options.admission?.alias === rule.alias && newlyResetAliases.has(rule.alias)
                     ? options.admission.at
-                    : rule.catchup
+                    : !pureDeclarative && rule.catchup
                         ? (state.lastFiredAt ?? state.createdAt)
-                        : now;
+                        : state.lastFiredAt !== null
+                            ? Math.max(now, state.lastFiredAt)
+                            : now;
                 this.#arm(workspaceId, rule, cursor);
             }
 
@@ -520,6 +1634,10 @@ export default class Scheduler {
                 this.#ledgers.delete(workspaceId);
                 this.#loadedWorkspaces.delete(workspaceId);
             }
+
+            for (const item of pendingNotifications) {
+                this.#emitScheduleChanged(workspaceId, item.alias, item.event, item.entry, item.definition);
+            }
         });
     }
 
@@ -527,9 +1645,13 @@ export default class Scheduler {
     async runNow(workspaceId: number, alias: string): Promise<{
         readonly alias: string;
         readonly status: ScheduleStatus;
+        readonly occurrence: string | null;
+        readonly streak: number;
         readonly loopId: number | null;
         readonly lastFiredAt: number;
+        readonly reviewAt: number | null;
         readonly doneAt: number | null;
+        readonly definition: ScheduleDefinition;
         readonly results?: readonly ScheduledStepReceipt[];
         readonly problem?: ProblemDetails;
     }> {
@@ -586,8 +1708,10 @@ export default class Scheduler {
                 try {
                     const ledger = this.#ledgers.get(workspaceId)!;
                     const prev = ledger.get(alias);
-                    const hash = hashDefinition(rule.definition);
+                    const hash = continuityHashOfRule(rule);
+                    const execHash = executionPayloadHash(rule.definition);
                     const createdAt = prev?.createdAt ?? firedAt;
+                    const occ = prev?.occurrence ?? currentWindowOccurrence(rule, firedAt).key;
                     let nextEntry: ScheduleLedgerEntry;
                     if (deliveryProblem !== undefined) {
                         const armed = this.#armed.get(entryKey);
@@ -597,9 +1721,14 @@ export default class Scheduler {
                         }
                         nextEntry = {
                             definitionHash: hash,
+                            executionHash: execHash,
                             createdAt,
                             status: "fail",
+                            occurrence: occ,
+                            streak: 0,
+                            settledOccurrence: null,
                             lastFiredAt: firedAt,
+                            reviewAt: prev?.reviewAt ?? null,
                             doneAt: null,
                             lastDoneAt: prev?.lastDoneAt ?? null,
                             loopId: null,
@@ -607,11 +1736,19 @@ export default class Scheduler {
                         };
                     } else {
                         const terminalDone = outcome!.settled && isTerminalObligation(rule, firedAt);
+                        const streakInfo = outcome!.settled && (!isDeclarativeDefinition(rule.definition) || hasExecutionPayload(rule.definition) || terminalDone)
+                            ? nextStreakOnDone(prev, occ)
+                            : { streak: prev?.streak ?? 0, settledOccurrence: prev?.settledOccurrence ?? null };
                         nextEntry = {
                             definitionHash: hash,
+                            executionHash: execHash,
                             createdAt,
                             status: terminalDone ? "done" : "open",
+                            occurrence: occ,
+                            streak: streakInfo.streak,
+                            settledOccurrence: streakInfo.settledOccurrence,
                             lastFiredAt: firedAt,
+                            reviewAt: terminalDone ? (prev?.reviewAt ?? null) : null,
                             doneAt: terminalDone ? firedAt : null,
                             lastDoneAt: outcome!.settled ? firedAt : (prev?.lastDoneAt ?? null),
                             loopId: outcome!.loopId,
@@ -627,7 +1764,11 @@ export default class Scheduler {
                         }
                     }
                     ledger.set(alias, nextEntry);
-                    await this.#persistLedger(workspaceId);
+                    await this.#persistEntry(workspaceId, alias, nextEntry);
+                    this.#emitScheduleChanged(workspaceId, alias, "triggered", nextEntry, rule.definition);
+                    if (prev?.status !== nextEntry.status) {
+                        this.#emitScheduleChanged(workspaceId, alias, "status", nextEntry, rule.definition);
+                    }
                     return nextEntry;
                 } finally {
                     this.#runningAliases.delete(entryKey);
@@ -644,23 +1785,29 @@ export default class Scheduler {
         return {
             alias,
             status: updated.status,
+            occurrence: updated.occurrence,
+            streak: updated.streak,
             loopId: updated.loopId,
             lastFiredAt: firedAt,
+            reviewAt: updated.reviewAt,
             doneAt: updated.doneAt,
+            definition: rule.definition,
             ...(outcome?.results === undefined ? {} : { results: outcome.results }),
         };
     }
 
-    // Explicitly transition an obligation's status (`open` | `done` | `fail`).
+    // {§schedule-principals} {§schedule-ledger} — explicitly transition an obligation's status
+    // (`open` | `review` | `done` | `fail`) with silence-by-default or `session://<owner>` review wakeup.
     async setStatus(
         workspaceId: number,
         alias: string,
         status: ScheduleStatus,
-    ): Promise<ScheduleLedgerEntry> {
-        const entry = await this.#exclusive(async () => {
+        callerContext?: ScheduleCallerContext,
+    ): Promise<ScheduleLedgerEntry & { readonly definition: ScheduleDefinition }> {
+        const { rule, prevStatus, nextEntry } = await this.#exclusive(async () => {
             await this.ensureLedger(workspaceId);
-            const rule = this.#rules.get(workspaceId)?.get(alias);
-            if (rule === undefined) {
+            const candidate = this.#rules.get(workspaceId)?.get(alias);
+            if (candidate === undefined) {
                 throw new ScheduleDeliveryError(problem(
                     "not-found",
                     404,
@@ -670,7 +1817,7 @@ export default class Scheduler {
             }
             const ledger = this.#ledgers.get(workspaceId)!;
             const now = this.#clock();
-            if (status === "open" && rule.origin !== "host" && rule.parsed !== null && this.#policy !== null) {
+            if (status === "open" && candidate.origin !== "host" && candidate.parsed !== null && this.#policy !== null) {
                 let activePolicy: ApplicationSchedulePolicy;
                 try {
                     activePolicy = this.#policy();
@@ -684,7 +1831,7 @@ export default class Scheduler {
                     ), cause);
                 }
                 if (activePolicy.minIntervalSeconds > 0) {
-                    const spacingMs = minimumRecurrenceSpacingMs(rule.parsed, now);
+                    const spacingMs = minimumRecurrenceSpacingMs(candidate.parsed, now);
                     if (spacingMs !== null && spacingMs < activePolicy.minIntervalSeconds * 1000) {
                         throw new ScheduleDeliveryError(intervalForbiddenProblem(alias, spacingMs, activePolicy.minIntervalSeconds));
                     }
@@ -699,19 +1846,54 @@ export default class Scheduler {
                     }
                 }
             }
-            const prev = ledger.get(alias);
-            const hash = hashDefinition(rule.definition);
+            const rawPrev = ledger.get(alias);
+            const prev = rawPrev !== undefined ? advanceWindowEntry(rawPrev, candidate, now).entry : undefined;
+            const priorStatus: ScheduleStatus = prev?.status ?? "open";
+            const hash = continuityHashOfRule(candidate);
+            const execHash = executionPayloadHash(candidate.definition);
             const entryKey = key(workspaceId, alias);
             const armed = this.#armed.get(entryKey);
-            if (status !== "open" && armed !== undefined) {
+
+            const shouldDisarm =
+                status === "fail"
+                || (status === "done" && isTerminalObligation(candidate, now));
+            if (shouldDisarm && armed !== undefined) {
                 if (armed.handle !== null) this.#timers.clear(armed.handle);
                 this.#armed.delete(entryKey);
             }
-            const nextEntry: ScheduleLedgerEntry = {
+
+            const currentKey = currentWindowOccurrence(candidate, now).key;
+            const occurrence = status === "open"
+                ? (currentKey ?? prev?.occurrence ?? null)
+                : (prev?.occurrence ?? currentKey ?? null);
+
+            let streak = prev?.streak ?? 0;
+            let settledOccurrence = prev?.settledOccurrence ?? null;
+            if (status === "done" && priorStatus !== "done") {
+                const updatedStreak = nextStreakOnDone(prev, occurrence);
+                streak = updatedStreak.streak;
+                settledOccurrence = updatedStreak.settledOccurrence;
+            } else if (status === "fail") {
+                streak = 0;
+                settledOccurrence = null;
+            }
+
+            const reviewAt = status === "review"
+                ? now
+                : status === "open"
+                    ? null
+                    : (prev?.reviewAt ?? null);
+
+            const committed: ScheduleLedgerEntry = {
                 definitionHash: hash,
+                executionHash: execHash,
                 createdAt: prev?.createdAt ?? now,
                 status,
+                occurrence,
+                streak,
+                settledOccurrence,
                 lastFiredAt: prev?.lastFiredAt ?? null,
+                reviewAt,
                 doneAt: status === "done" ? now : null,
                 lastDoneAt: status === "done" ? now : (prev?.lastDoneAt ?? null),
                 loopId: prev?.loopId ?? null,
@@ -726,15 +1908,148 @@ export default class Scheduler {
                     }
                     : {}),
             };
-            ledger.set(alias, nextEntry);
-            if (status === "open" && !this.#armed.has(entryKey)) {
-                this.#arm(workspaceId, rule, now);
+            ledger.set(alias, committed);
+            if (!shouldDisarm && !this.#armed.has(entryKey)) {
+                this.#arm(workspaceId, candidate, now);
             }
-            await this.#persistLedger(workspaceId);
-            return nextEntry;
+            await this.#persistEntry(workspaceId, alias, committed);
+            return { rule: candidate, prevStatus: priorStatus, nextEntry: committed };
         });
+
+        let finalEntry = nextEntry;
+        if (prevStatus !== status && this.#port !== null && !this.#closing) {
+            const hookLoopId = await this.#runTransitionHookOrReviewWakeup(
+                workspaceId,
+                rule,
+                finalEntry,
+                status,
+                callerContext,
+            );
+            if (hookLoopId !== null) {
+                finalEntry = await this.#exclusive(async () => {
+                    const ledger = this.#ledgers.get(workspaceId);
+                    const cur = ledger?.get(alias);
+                    if (ledger === undefined || cur === undefined) return { ...finalEntry, loopId: hookLoopId };
+                    const withLoop: ScheduleLedgerEntry = { ...cur, loopId: hookLoopId };
+                    ledger.set(alias, withLoop);
+                    await this.#persistEntry(workspaceId, alias, withLoop);
+                    return withLoop;
+                });
+            }
+        }
+
+        this.#emitScheduleChanged(
+            workspaceId,
+            alias,
+            "status",
+            finalEntry,
+            rule.definition,
+            callerContext?.actor?.id,
+        );
         this.#settled(workspaceId, alias);
-        return entry;
+        return { ...finalEntry, definition: rule.definition };
+    }
+
+    async #runTransitionHookOrReviewWakeup(
+        workspaceId: number,
+        rule: ScheduledRule,
+        entry: ScheduleLedgerEntry,
+        enteredStatus: ScheduleStatus,
+        callerContext?: ScheduleCallerContext,
+    ): Promise<number | null> {
+        const port = this.#port;
+        if (port === null) return null;
+        const { alias, definition } = rule;
+        const explicitHook: ScheduleHookAction | undefined =
+            isTriggerMap(definition.on)
+            && (enteredStatus === "review" || enteredStatus === "done" || enteredStatus === "fail")
+                ? definition.on[enteredStatus]
+                : undefined;
+
+        const source = callerContext?.actor !== undefined
+            ? `acp://${callerContext.actor.id}`
+            : `schedule:///rules/${encodeURIComponent(alias)}#${enteredStatus}`;
+
+        if (explicitHook !== undefined) {
+            try {
+                if (isHookScriptAction(explicitHook)) {
+                    const outcome = await this.#deliverScriptSteps(
+                        workspaceId,
+                        alias,
+                        explicitHook.run,
+                        `schedule://${encodeURIComponent(alias)}`,
+                    );
+                    return outcome.loopId;
+                }
+                const sessionId = await this.#resolveOrCreateSession(
+                    port,
+                    workspaceId,
+                    alias,
+                    explicitHook.target,
+                    explicitHook.persona,
+                );
+                const loopResponse = await port.runLoop({
+                    workspaceId,
+                    sessionId,
+                    prompt: explicitHook.prompt,
+                    source,
+                    ...(callerContext?.actor !== undefined ? { actor: callerContext.actor } : {}),
+                });
+                const loopId = isRecord(loopResponse) && typeof loopResponse.loopId === "number"
+                    ? loopResponse.loopId
+                    : null;
+                if (loopId !== null) {
+                    this.#inFlightLoops.set(`${workspaceId}:${loopId}`, { alias, settleStatus: false });
+                }
+                return loopId;
+            } catch (cause) {
+                this.#report(`transition hook '${enteredStatus}' for '${alias}' failed in workspace ${workspaceId}`, cause);
+                return null;
+            }
+        }
+
+        if (enteredStatus === "review" && definition.owner !== undefined && definition.owner.startsWith("session://")) {
+            try {
+                const persona = !isScriptDefinition(definition) ? definition.persona : undefined;
+                const sessionId = await this.#resolveOrCreateSession(
+                    port,
+                    workspaceId,
+                    alias,
+                    definition.owner,
+                    persona,
+                );
+                const lines: string[] = [
+                    `Schedule obligation '${alias}' entered status 'review'.`,
+                    ...(entry.occurrence !== null ? [`occurrence: ${entry.occurrence}`] : []),
+                    ...(definition.title !== undefined ? [`title: ${definition.title}`] : []),
+                    ...(definition.description !== undefined ? [`description: ${definition.description}`] : []),
+                    ...(definition.assignee !== undefined ? [`assignee: ${definition.assignee}`] : []),
+                    ...(callerContext?.actor !== undefined
+                        ? [`submittedBy: acp://${callerContext.actor.id} (${callerContext.actor.handle})`]
+                        : []),
+                    `Settle via plurnk.schedule with {"alias": ${JSON.stringify(alias)}, "status": "done"} or {"alias": ${JSON.stringify(alias)}, "status": "open"}.`,
+                ];
+                const loopResponse = await port.runLoop({
+                    workspaceId,
+                    sessionId,
+                    prompt: lines.join("\n"),
+                    source,
+                    ...(callerContext?.actor !== undefined ? { actor: callerContext.actor } : {}),
+                });
+                const loopId = isRecord(loopResponse) && typeof loopResponse.loopId === "number"
+                    ? loopResponse.loopId
+                    : null;
+                if (loopId !== null) {
+                    this.#inFlightLoops.set(`${workspaceId}:${loopId}`, { alias, settleStatus: false });
+                }
+                return loopId;
+            } catch (cause) {
+                this.#report(`review wakeup for '${alias}' failed in workspace ${workspaceId}`, cause);
+                return null;
+            }
+        }
+
+        return null;
     }
 
     // Settle tracked agentic loops when `loop/terminated` fires.
@@ -745,9 +2060,11 @@ export default class Scheduler {
     ): void {
         if (this.#closing) return;
         const loopKey = `${workspaceId}:${loopId}`;
-        const alias = this.#inFlightLoops.get(loopKey);
-        if (alias === undefined) return;
+        const record = this.#inFlightLoops.get(loopKey);
+        if (record === undefined) return;
         this.#inFlightLoops.delete(loopKey);
+        if (!record.settleStatus) return;
+        const { alias, causalChain } = record;
         const work = this.#exclusive(async () => {
             await this.ensureLedger(workspaceId);
             const ledger = this.#ledgers.get(workspaceId);
@@ -756,6 +2073,7 @@ export default class Scheduler {
             if (ledger === undefined || rule === undefined || prev === undefined) return;
             const now = this.#clock();
             const entryKey = key(workspaceId, alias);
+            let nextEntry: ScheduleLedgerEntry;
             if (result.status >= 400) {
                 const armed = this.#armed.get(entryKey);
                 if (armed !== undefined) {
@@ -768,12 +2086,14 @@ export default class Scheduler {
                     `Scheduled session loop ${loopId} for '${alias}' failed with status ${result.status}.`,
                     { alias, loopId, retryable: isRetryableStatus(result.status) },
                 );
-                ledger.set(alias, {
+                nextEntry = {
                     ...prev,
                     status: "fail",
+                    streak: 0,
+                    settledOccurrence: null,
                     loopId,
                     problem: failureProblem,
-                });
+                };
             } else {
                 const terminalDone = isTerminalObligation(rule, now);
                 if (terminalDone) {
@@ -783,16 +2103,25 @@ export default class Scheduler {
                         this.#armed.delete(entryKey);
                     }
                 }
-                ledger.set(alias, {
+                const occ = prev.occurrence ?? currentWindowOccurrence(rule, now).key;
+                const streakInfo = nextStreakOnDone(prev, occ);
+                nextEntry = {
                     ...prev,
                     status: terminalDone ? "done" : "open",
+                    occurrence: occ,
+                    streak: streakInfo.streak,
+                    settledOccurrence: streakInfo.settledOccurrence,
                     doneAt: terminalDone ? now : prev.doneAt,
                     lastDoneAt: now,
                     loopId,
                     problem: undefined,
-                });
+                };
             }
-            await this.#persistLedger(workspaceId);
+            ledger.set(alias, nextEntry);
+            await this.#persistEntry(workspaceId, alias, nextEntry);
+            if (prev.status !== nextEntry.status) {
+                this.#emitScheduleChanged(workspaceId, alias, "status", nextEntry, rule.definition, undefined, causalChain);
+            }
         })
             .catch((cause: unknown) => {
                 this.#report(`scheduled loop settlement failed for '${alias}' in workspace ${workspaceId}`, cause);
@@ -815,7 +2144,7 @@ export default class Scheduler {
         const due = nextOccurrence(rule.parsed, after);
         if (due === null) return;
         const dueMs = due.epochMilliseconds;
-        const fingerprint = hashDefinition(rule.definition);
+        const fingerprint = continuityHashOfRule(rule);
         const armed: Armed = {
             workspaceId,
             rule,
@@ -839,37 +2168,98 @@ export default class Scheduler {
         const { workspaceId, rule } = armed;
         const entryKey = key(workspaceId, rule.alias);
         const delivery = (async () => {
-            const admitted = await this.#exclusive(async () => {
-                if (this.#closing || this.#armed.get(entryKey) !== armed || armed.delivering) return false;
+            const admission = await this.#exclusive(async () => {
+                if (this.#closing || this.#armed.get(entryKey) !== armed || armed.delivering) {
+                    return { proceed: false as const };
+                }
                 if (this.#clock() < armed.dueMs) {
                     this.#setTimer(armed);
-                    return false;
+                    return { proceed: false as const };
                 }
                 if (this.#runningAliases.has(entryKey)) {
                     armed.handle = null;
                     this.#armed.delete(entryKey);
                     this.#arm(workspaceId, rule, this.#clock());
-                    return false;
+                    return { proceed: false as const };
                 }
+
+                // Pure declarative obligations advance their window at 0 model tokens without failing delivery!
+                const firedNow = this.#clock();
+                await this.ensureLedger(workspaceId);
+                const ledger = this.#ledgers.get(workspaceId)!;
+                const prev = ledger.get(rule.alias);
+                if (isDeclarativeDefinition(rule.definition) && !hasExecutionPayload(rule.definition)) {
+                    armed.handle = null;
+                    this.#armed.delete(entryKey);
+                    const base: ScheduleLedgerEntry = prev ?? {
+                        definitionHash: continuityHashOfRule(rule),
+                        executionHash: executionPayloadHash(rule.definition),
+                        createdAt: firedNow,
+                        status: "open",
+                        occurrence: currentWindowOccurrence(rule, firedNow).key,
+                        streak: 0,
+                        settledOccurrence: null,
+                        lastFiredAt: null,
+                        reviewAt: null,
+                        doneAt: null,
+                        lastDoneAt: null,
+                        loopId: null,
+                    };
+                    const rolled = advanceWindowEntry(base, rule, firedNow);
+                    const nextEntry = rolled.entry;
+                    if (prev === undefined || rolled.changed) {
+                        ledger.set(rule.alias, nextEntry);
+                        await this.#persistEntry(workspaceId, rule.alias, nextEntry);
+                        this.#emitScheduleChanged(workspaceId, rule.alias, "status", nextEntry, rule.definition);
+                    }
+                    if (!isTerminalObligation(rule, firedNow)) {
+                        this.#arm(workspaceId, rule, firedNow);
+                    }
+                    return { proceed: false as const, declarativeRolled: true };
+                }
+
+                // For recurring obligations with an `on.due` hook or execution payload, roll the window first;
+                // if `sticky` holds an overdue `"review"` state, skip firing a duplicate due hook and arm the next window.
+                if (prev !== undefined) {
+                    const rolled = advanceWindowEntry(prev, rule, firedNow);
+                    if (rolled.changed) {
+                        ledger.set(rule.alias, rolled.entry);
+                        await this.#persistEntry(workspaceId, rule.alias, rolled.entry);
+                        this.#emitScheduleChanged(workspaceId, rule.alias, "status", rolled.entry, rule.definition);
+                    } else if (rule.definition.sticky === true && prev.status === "review") {
+                        armed.handle = null;
+                        this.#armed.delete(entryKey);
+                        this.#arm(workspaceId, rule, firedNow);
+                        return { proceed: false as const };
+                    }
+                }
+
                 armed.handle = null;
                 armed.delivering = true;
                 this.#runningAliases.add(entryKey);
-                return true;
+                return { proceed: true as const };
             });
-            if (!admitted) return;
+            if (!admission.proceed) return;
 
             try {
                 const firedAt = this.#clock();
                 let outcome: DeliveryOutcome | null = null;
                 let result: SchemeResult;
+                let cancelledByShutdown = false;
                 try {
                     outcome = await this.#deliver(workspaceId, rule);
                     result = { status: 200 };
                 } catch (cause) {
-                    const failed = problemOf(rule.alias, cause);
-                    result = { status: failed.status, problem: failed };
-                    this.#report(`scheduled message '${rule.alias}' was not delivered in workspace ${workspaceId}`, cause);
+                    if (isShutdownCancellation(cause, this.#closing)) {
+                        cancelledByShutdown = true;
+                        result = { status: 499 };
+                    } else {
+                        const failed = problemOf(rule.alias, cause);
+                        result = { status: failed.status, problem: failed };
+                        this.#report(`scheduled message '${rule.alias}' was not delivered in workspace ${workspaceId}`, cause);
+                    }
                 }
+                if (cancelledByShutdown) return;
 
                 await this.#exclusive(async () => {
                     try {
@@ -878,36 +2268,57 @@ export default class Scheduler {
                         await this.ensureLedger(workspaceId);
                         const ledger = this.#ledgers.get(workspaceId)!;
                         const prev = ledger.get(rule.alias);
-                        const hash = hashDefinition(rule.definition);
+                        const hash = continuityHashOfRule(rule);
+                        const execHash = executionPayloadHash(rule.definition);
                         const createdAt = prev?.createdAt ?? firedAt;
+                        const occ = currentWindowOccurrence(rule, firedAt).key ?? prev?.occurrence ?? null;
+                        let nextEntry: ScheduleLedgerEntry;
                         if (result.status >= 400) {
-                            ledger.set(rule.alias, {
+                            nextEntry = {
                                 definitionHash: hash,
+                                executionHash: execHash,
                                 createdAt,
                                 status: "fail",
+                                occurrence: occ,
+                                streak: 0,
+                                settledOccurrence: null,
                                 lastFiredAt: firedAt,
+                                reviewAt: prev?.reviewAt ?? null,
                                 doneAt: null,
                                 lastDoneAt: prev?.lastDoneAt ?? null,
                                 loopId: null,
                                 problem: result.problem!,
-                            });
+                            };
                         } else {
                             const nowAfter = this.#clock();
                             const terminalDone = outcome!.settled && isTerminalObligation(rule, nowAfter);
-                            ledger.set(rule.alias, {
+                            const streakInfo = outcome!.settled
+                                ? nextStreakOnDone(prev, occ)
+                                : { streak: prev?.streak ?? 0, settledOccurrence: prev?.settledOccurrence ?? null };
+                            nextEntry = {
                                 definitionHash: hash,
+                                executionHash: execHash,
                                 createdAt,
                                 status: terminalDone ? "done" : "open",
+                                occurrence: occ,
+                                streak: streakInfo.streak,
+                                settledOccurrence: streakInfo.settledOccurrence,
                                 lastFiredAt: firedAt,
+                                reviewAt: null,
                                 doneAt: terminalDone ? nowAfter : null,
                                 lastDoneAt: outcome!.settled ? nowAfter : (prev?.lastDoneAt ?? null),
                                 loopId: outcome!.loopId,
-                            });
+                            };
                             if (!terminalDone) {
                                 this.#arm(workspaceId, rule, nowAfter);
                             }
                         }
-                        await this.#persistLedger(workspaceId);
+                        ledger.set(rule.alias, nextEntry);
+                        await this.#persistEntry(workspaceId, rule.alias, nextEntry);
+                        this.#emitScheduleChanged(workspaceId, rule.alias, "triggered", nextEntry, rule.definition);
+                        if (prev?.status !== nextEntry.status) {
+                            this.#emitScheduleChanged(workspaceId, rule.alias, "status", nextEntry, rule.definition);
+                        }
                     } finally {
                         this.#runningAliases.delete(entryKey);
                     }
@@ -941,7 +2352,6 @@ export default class Scheduler {
         }
         if (port.readStreams === undefined || this.#closing) return null;
 
-        // Attach before querying `readStreams` so a `stream/concluded` event arriving in flight cannot be missed.
         let settled = false;
         const pending = Promise.withResolvers<Readonly<Record<string, unknown>> | null>();
         const finish = (res: Readonly<Record<string, unknown>> | null): void => {
@@ -972,131 +2382,14 @@ export default class Scheduler {
         return await pending.promise;
     }
 
-    async #deliver(workspaceId: number, rule: ScheduledRule): Promise<DeliveryOutcome> {
-        const port = this.#port;
-        if (port === null) throw new Error("schedule Scheduler is not started");
-        const source = `schedule://${encodeURIComponent(rule.alias)}`;
-
-        if (isScriptDefinition(rule.definition)) {
-            if (this.#lowerCalls === null || port.dispatchClientAction === undefined) {
-                throw new ScheduleDeliveryError(problem(
-                    "run-unsupported",
-                    501,
-                    "Scripted schedule execution is unavailable on this port.",
-                    { alias: rule.alias, retryable: false },
-                ));
-            }
-            const statements = await this.#lowerCalls(rule.definition.run, workspaceId);
-            const results: ScheduledStepReceipt[] = [];
-            let lastLoopId: number | null = null;
-            for (let index = 0; index < statements.length; index += 1) {
-                const statement = statements[index];
-                const step = rule.definition.run[index] ?? rule.definition.run[rule.definition.run.length - 1];
-                let capturedLoop: { readonly sessionId: number; readonly loopId: number } | null = null;
-                const dispatched = await port.dispatchClientAction({
-                    workspaceId,
-                    actor: source,
-                    statements: [statement],
-                    onLoop: (loop) => { capturedLoop = loop; },
-                });
-                const opResult = dispatched[0] ?? { status: 500 };
-                const stepLoopId = capturedLoop !== null
-                    ? (capturedLoop as { readonly sessionId: number; readonly loopId: number }).loopId
-                    : (typeof opResult.loopId === "number" ? opResult.loopId : null);
-                if (stepLoopId !== null) lastLoopId = stepLoopId;
-
-                let logRow: LogEntryWire | undefined;
-                const activeLoop = capturedLoop as { readonly sessionId: number; readonly loopId: number } | null;
-                if (activeLoop !== null && port.readLog !== undefined) {
-                    const rows = await port.readLog({
-                        workspaceId,
-                        sessionId: activeLoop.sessionId,
-                        loopId: activeLoop.loopId,
-                        limit: 1,
-                    });
-                    logRow = rows[0];
-                }
-                const attrs: Record<string, unknown> = {
-                    ...(isRecord(opResult.attrs) ? opResult.attrs : {}),
-                    ...(logRow !== undefined && isRecord(logRow.attrs) ? logRow.attrs : {}),
-                };
-                const rawPathname = typeof attrs.pathname === "string" ? attrs.pathname : null;
-                const streamTarget = typeof attrs.stream === "string"
-                    ? attrs.stream
-                    : rawPathname !== null && isExecution(statement)
-                        ? `exec:///${statement.runtime}${rawPathname.startsWith("/") ? rawPathname : `/${rawPathname}`}`
-                        : null;
-
-                let stepStatus = opResult.status;
-                let stepProblem = opResult.problem;
-                let uri: string | undefined = typeof opResult.resource === "string"
-                    ? opResult.resource
-                    : logUriOf(logRow);
-                let preview: string | undefined = previewOfResult(opResult);
-
-                if (streamTarget !== null && activeLoop !== null) {
-                    uri = streamTarget;
-                    const concluded = stepStatus < 400
-                        ? await this.#waitForStreamConclusion(port, workspaceId, activeLoop.sessionId, streamTarget)
-                        : null;
-                    if (concluded !== null) {
-                        if (typeof concluded.status === "number") stepStatus = concluded.status;
-                        const concludedProblem = Problems.fromError({ problem: concluded.problem });
-                        if (concludedProblem !== null) stepProblem = concludedProblem;
-                    }
-                    if (port.readEntry !== undefined) {
-                        const entryRead = await port.readEntry({
-                            workspaceId,
-                            sessionId: activeLoop.sessionId,
-                            target: streamTarget,
-                        });
-                        const channels = entryRead.entry?.channels ?? {};
-                        const resultChannel = channels.results ?? channels.result;
-                        if (resultChannel !== undefined) {
-                            if (resultChannel.state === "errored" && stepStatus < 400) stepStatus = 500;
-                            preview = boundedPreview(resultChannel.content) ?? preview;
-                        } else {
-                            const parts: string[] = [];
-                            for (const ch of Object.values(channels)) {
-                                if (ch.content.length > 0) parts.push(ch.content);
-                                if (ch.state === "errored" && stepStatus < 400) stepStatus = 500;
-                            }
-                            if (parts.length > 0) preview = boundedPreview(parts.join("\n"));
-                        }
-                    }
-                }
-
-                const receipt: ScheduledStepReceipt = {
-                    index,
-                    server: step.server,
-                    tool: step.tool,
-                    status: stepStatus,
-                    ...(uri === undefined ? {} : { uri }),
-                    ...(preview === undefined ? {} : { preview }),
-                    ...(stepProblem === undefined ? {} : { problem: stepProblem }),
-                };
-                results.push(receipt);
-
-                if (stepStatus >= 400) {
-                    const failedProblem: ProblemDetails = stepProblem !== undefined
-                        ? { ...stepProblem, alias: rule.alias, step: index, results }
-                        : problem(
-                            "run-failed",
-                            stepStatus,
-                            `Scheduled script '${rule.alias}' step ${index} (${step.server}.${step.tool}) failed with status ${stepStatus}.`,
-                            { alias: rule.alias, step: index, results, retryable: false },
-                        );
-                    throw new ScheduleDeliveryError(failedProblem);
-                }
-            }
-            return {
-                settled: true,
-                loopId: lastLoopId,
-                results,
-            };
-        }
-
-        const name = targetSessionName(rule.definition.target);
+    async #resolveOrCreateSession(
+        port: DeliveryPort,
+        workspaceId: number,
+        alias: string,
+        targetUri: string,
+        persona?: string,
+    ): Promise<number> {
+        const name = targetSessionName(targetUri);
         const sessions = await port.listSessions(workspaceId);
         const existing = sessions.find((candidate) => candidate.name === name);
         if (existing !== undefined && existing.archivedAt !== undefined && existing.archivedAt !== null) {
@@ -1104,33 +2397,217 @@ export default class Scheduler {
                 "target-archived",
                 409,
                 `Session '${name}' is archived.`,
-                { alias: rule.alias, target: rule.definition.target, retryable: false },
+                { alias, target: targetUri, retryable: false },
             ));
         }
-
-        let sessionId: number;
-        if (existing !== undefined) {
-            sessionId = existing.id;
-        } else if (port.createSession !== undefined) {
+        if (existing !== undefined) return existing.id;
+        if (port.createSession !== undefined) {
             const created = await port.createSession({
                 workspaceId,
                 name,
-                ...(rule.definition.persona === undefined ? {} : { persona: rule.definition.persona }),
+                ...(persona === undefined ? {} : { persona }),
             });
-            sessionId = created.sessionId;
-        } else {
+            return created.sessionId;
+        }
+        throw new ScheduleDeliveryError(problem(
+            "target-missing",
+            404,
+            `No session named '${name}' exists in this workspace.`,
+            { alias, target: targetUri, retryable: false },
+        ));
+    }
+
+    async #deliverScriptSteps(
+        workspaceId: number,
+        alias: string,
+        calls: readonly ScheduledToolCall[],
+        source: string,
+    ): Promise<DeliveryOutcome> {
+        const port = this.#port;
+        if (port === null) throw new Error("schedule Scheduler is not started");
+        if (this.#lowerCalls === null || port.dispatchClientAction === undefined) {
             throw new ScheduleDeliveryError(problem(
-                "target-missing",
-                404,
-                `No session named '${name}' exists in this workspace.`,
-                { alias: rule.alias, target: rule.definition.target, retryable: false },
+                "run-unsupported",
+                501,
+                "Scripted schedule execution is unavailable on this port.",
+                { alias, retryable: false },
             ));
         }
+        const statements = await this.#lowerCalls(calls, workspaceId);
+        const results: ScheduledStepReceipt[] = [];
+        let lastLoopId: number | null = null;
+        for (let index = 0; index < statements.length; index += 1) {
+            const statement = statements[index];
+            const step = calls[index] ?? calls[calls.length - 1];
+            let capturedLoop: { readonly sessionId: number; readonly loopId: number } | null = null;
+            const dispatched = await port.dispatchClientAction({
+                workspaceId,
+                actor: source,
+                statements: [statement],
+                onLoop: (loop) => { capturedLoop = loop; },
+            });
+            const opResult = dispatched[0] ?? { status: 500 };
+            const stepLoopId = capturedLoop !== null
+                ? (capturedLoop as { readonly sessionId: number; readonly loopId: number }).loopId
+                : (typeof opResult.loopId === "number" ? opResult.loopId : null);
+            if (stepLoopId !== null) lastLoopId = stepLoopId;
+
+            let logRow: LogEntryWire | undefined;
+            const activeLoop = capturedLoop as { readonly sessionId: number; readonly loopId: number } | null;
+            if (activeLoop !== null && port.readLog !== undefined) {
+                const rows = await port.readLog({
+                    workspaceId,
+                    sessionId: activeLoop.sessionId,
+                    loopId: activeLoop.loopId,
+                    limit: 1,
+                });
+                logRow = rows[0];
+            }
+            const attrs: Record<string, unknown> = {
+                ...(isRecord(opResult.attrs) ? opResult.attrs : {}),
+                ...(logRow !== undefined && isRecord(logRow.attrs) ? logRow.attrs : {}),
+            };
+            const rawPathname = typeof attrs.pathname === "string" ? attrs.pathname : null;
+            const streamTarget = typeof attrs.stream === "string"
+                ? attrs.stream
+                : rawPathname !== null && isExecution(statement)
+                    ? `exec:///${statement.runtime}${rawPathname.startsWith("/") ? rawPathname : `/${rawPathname}`}`
+                    : null;
+
+            let stepStatus = opResult.status;
+            let stepProblem = opResult.problem;
+            let uri: string | undefined = typeof opResult.resource === "string"
+                ? opResult.resource
+                : logUriOf(logRow);
+            let preview: string | undefined = previewOfResult(opResult);
+
+            if (streamTarget !== null && activeLoop !== null) {
+                uri = streamTarget;
+                const concluded = stepStatus < 400
+                    ? await this.#waitForStreamConclusion(port, workspaceId, activeLoop.sessionId, streamTarget)
+                    : null;
+                if (concluded !== null) {
+                    if (typeof concluded.status === "number") stepStatus = concluded.status;
+                    const concludedProblem = Problems.fromError({ problem: concluded.problem });
+                    if (concludedProblem !== null) stepProblem = concludedProblem;
+                }
+                if (port.readEntry !== undefined) {
+                    const entryRead = await port.readEntry({
+                        workspaceId,
+                        sessionId: activeLoop.sessionId,
+                        target: streamTarget,
+                    });
+                    const channels = entryRead.entry?.channels ?? {};
+                    const resultChannel = channels.results ?? channels.result;
+                    if (resultChannel !== undefined) {
+                        if (resultChannel.state === "errored" && stepStatus < 400) stepStatus = 500;
+                        preview = boundedPreview(resultChannel.content) ?? preview;
+                    } else {
+                        const parts: string[] = [];
+                        for (const ch of Object.values(channels)) {
+                            if (ch.content.length > 0) parts.push(ch.content);
+                            if (ch.state === "errored" && stepStatus < 400) stepStatus = 500;
+                        }
+                        if (parts.length > 0) preview = boundedPreview(parts.join("\n"));
+                    }
+                }
+            }
+
+            const receipt: ScheduledStepReceipt = {
+                index,
+                server: step.server,
+                tool: step.tool,
+                status: stepStatus,
+                ...(uri === undefined ? {} : { uri }),
+                ...(preview === undefined ? {} : { preview }),
+                ...(stepProblem === undefined ? {} : { problem: stepProblem }),
+            };
+            results.push(receipt);
+
+            if (stepStatus >= 400) {
+                const failedProblem: ProblemDetails = stepProblem !== undefined
+                    ? { ...stepProblem, alias, step: index, results }
+                    : problem(
+                        "run-failed",
+                        stepStatus,
+                        `Scheduled script '${alias}' step ${index} (${step.server}.${step.tool}) failed with status ${stepStatus}.`,
+                        { alias, step: index, results, retryable: false },
+                    );
+                throw new ScheduleDeliveryError(failedProblem);
+            }
+        }
+        return {
+            settled: true,
+            loopId: lastLoopId,
+            results,
+        };
+    }
+
+    async #deliver(
+        workspaceId: number,
+        rule: ScheduledRule,
+        triggerContext?: TriggerEventContext,
+    ): Promise<DeliveryOutcome> {
+        const port = this.#port;
+        if (port === null) throw new Error("schedule Scheduler is not started");
+        const source = `schedule://${encodeURIComponent(rule.alias)}`;
+
+        if (isScriptDefinition(rule.definition)) {
+            return this.#deliverScriptSteps(workspaceId, rule.alias, rule.definition.run, source);
+        }
+
+        if (isDeclarativeDefinition(rule.definition)) {
+            const dueHook = isTriggerMap(rule.definition.on) ? rule.definition.on.due : undefined;
+            if (dueHook === undefined) {
+                return { settled: false, loopId: null };
+            }
+            if (isHookScriptAction(dueHook)) {
+                return this.#deliverScriptSteps(workspaceId, rule.alias, dueHook.run, source);
+            }
+            const sessionId = await this.#resolveOrCreateSession(
+                port,
+                workspaceId,
+                rule.alias,
+                dueHook.target,
+                dueHook.persona,
+            );
+            const prompt = triggerContext === undefined
+                ? dueHook.prompt
+                : `${dueHook.prompt}\n\nTrigger: ${triggerContext.triggerUri}\nEvent: ${triggerContext.summary}`;
+            const loopResponse = await port.runLoop({
+                workspaceId,
+                sessionId,
+                prompt,
+                source,
+            });
+            const loopId = isRecord(loopResponse) && typeof loopResponse.loopId === "number"
+                ? loopResponse.loopId
+                : null;
+            if (loopId !== null) {
+                this.#inFlightLoops.set(`${workspaceId}:${loopId}`, {
+                    alias: rule.alias,
+                    settleStatus: true,
+                    ...(triggerContext === undefined ? {} : { causalChain: triggerContext.causalChain }),
+                });
+            }
+            return { settled: false, loopId };
+        }
+
+        const sessionId = await this.#resolveOrCreateSession(
+            port,
+            workspaceId,
+            rule.alias,
+            rule.definition.target,
+            rule.definition.persona,
+        );
+        const prompt = triggerContext === undefined
+            ? rule.definition.prompt
+            : `${rule.definition.prompt}\n\nTrigger: ${triggerContext.triggerUri}\nEvent: ${triggerContext.summary}`;
 
         const loopResponse = await port.runLoop({
             workspaceId,
             sessionId,
-            prompt: rule.definition.prompt,
+            prompt,
             source,
             ...(rule.definition.outputSchema === undefined ? {} : { outputSchema: rule.definition.outputSchema }),
         });
@@ -1138,7 +2615,11 @@ export default class Scheduler {
             ? loopResponse.loopId
             : null;
         if (loopId !== null) {
-            this.#inFlightLoops.set(`${workspaceId}:${loopId}`, rule.alias);
+            this.#inFlightLoops.set(`${workspaceId}:${loopId}`, {
+                alias: rule.alias,
+                settleStatus: true,
+                ...(triggerContext === undefined ? {} : { causalChain: triggerContext.causalChain }),
+            });
         }
         return { settled: false, loopId };
     }

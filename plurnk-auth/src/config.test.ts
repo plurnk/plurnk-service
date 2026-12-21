@@ -149,23 +149,28 @@ test("[{§auth-configuration}] explicit ModuleOptions override environment value
         /PLURNK_AUTH_DELEGATES must be a comma-separated string or string array/u,
     );
     assert.throws(
-        () => resolveModuleOptions({ env: { ...FLOOR, PLURNK_AUTH_SCOPES: "openid files:read:workspace-alpha" } }),
-        /PLURNK_AUTH_SCOPES contains malformed capability scope\(s\): files:read:workspace-alpha/u,
+        () => resolveModuleOptions({ env: { ...FLOOR, PLURNK_AUTH_SCOPES: "openid files:read:0" } }),
+        /PLURNK_AUTH_SCOPES contains malformed capability scope\(s\): files:read:0/u,
     );
     assert.throws(
-        () => resolveModuleOptions({ env: FLOOR, scopes: ["acp:read", "files:bad"] }),
-        /PLURNK_AUTH_SCOPES contains malformed capability scope\(s\): acp:read, files:bad/u,
+        () => resolveModuleOptions({ env: FLOOR, scopes: ["acp:0", "actor:0", "files:bad"] }),
+        /PLURNK_AUTH_SCOPES contains malformed capability scope\(s\): acp:0, actor:0, files:bad/u,
     );
     assert.deepEqual(
-        resolveModuleOptions({ env: { ...FLOOR, PLURNK_AUTH_SCOPES: "openid acp files:read files:write:12" } }).scopes,
-        ["openid", "acp", "files:read", "files:write:12"],
+        resolveModuleOptions({
+            env: {
+                ...FLOOR,
+                PLURNK_AUTH_SCOPES: "openid acp acp:gookie session:gookie actor:gookie files:read:workspace-alpha files:write:12",
+            },
+        }).scopes,
+        ["openid", "acp", "acp:gookie", "session:gookie", "actor:gookie", "files:read:workspace-alpha", "files:write:12"],
     );
     const wagCfg = resolveModuleOptions({
         env: {
             ...FLOOR,
             PLURNK_AUTH_WAG_ISSUER: "https://plurnk-a.example.com/",
             PLURNK_AUTH_WAG_TTL_SECONDS: "180",
-            PLURNK_AUTH_WAG_ISSUERS: "https://agents.example.com=session:1 files:read:1 mcp:github:list_issues, https://peer.example.com=acp",
+            PLURNK_AUTH_WAG_ISSUERS: "https://agents.example.com=session:gookie actor:gookie files:read:gookie mcp:github:list_issues, https://peer.example.com=acp:gookie",
         },
     });
     assert.equal(wagCfg.authenticates, true);
@@ -174,8 +179,8 @@ test("[{§auth-configuration}] explicit ModuleOptions override environment value
     assert.equal(wagCfg.wagIssuer, "https://plurnk-a.example.com");
     assert.equal(wagCfg.wagTtlSeconds, 180);
     assert.deepEqual(wagCfg.wagIssuers, [
-        { issuer: "https://agents.example.com", scopes: ["session:1", "files:read:1", "mcp:github:list_issues"] },
-        { issuer: "https://peer.example.com", scopes: ["acp"] },
+        { issuer: "https://agents.example.com", scopes: ["session:gookie", "actor:gookie", "files:read:gookie", "mcp:github:list_issues"] },
+        { issuer: "https://peer.example.com", scopes: ["acp:gookie"] },
     ]);
     assert.throws(
         () => resolveModuleOptions({ env: { ...FLOOR, PLURNK_AUTH_WAG_ISSUERS: "https://agents.example.com=files:bad" } }),

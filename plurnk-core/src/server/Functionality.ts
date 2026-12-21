@@ -68,6 +68,10 @@ export interface FunctionalityHost {
         params: Readonly<Record<string, unknown>>,
         context: ModuleActionContext,
     ): Promise<unknown>;
+    resolveSessionAuthority?(
+        workspaceId: number,
+        sessionId: number,
+    ): Promise<{ readonly sessionName: string; readonly isAdmin: boolean } | null>;
     registerWorkspaceCapabilityProvider(namespaceOwner: string, provider: WorkspaceCapabilityProvider): void;
     readWorkspaceModuleState(workspaceId: number, namespaceOwner: string): Promise<unknown>;
     replaceWorkspaceCapabilities(
@@ -180,7 +184,7 @@ const definitionHaystack = (item: FunctionalityDefinitionState): string => {
         parts.push(item.problem.title, item.problem.detail);
     }
     if (isRecord(item.definition)) {
-        for (const key of ["type", "command", "url", "source", "ref", "description", "model", "effort", "rule", "target", "prompt", "persona", "glob", "value"] as const) {
+        for (const key of ["type", "command", "url", "source", "ref", "description", "title", "owner", "assignee", "model", "effort", "rule", "target", "prompt", "persona", "glob", "value"] as const) {
             const val = item.definition[key];
             if (typeof val === "string" && val.length > 0) parts.push(val);
         }
@@ -271,6 +275,7 @@ const flatDefinitionInput = (
                 ...(typeof target.title === "string" ? { title: target.title } : {}),
                 type: "object",
                 additionalProperties: target.additionalProperties ?? false,
+                ...(isRecord(target.patternProperties) ? { patternProperties: target.patternProperties } : {}),
                 required: ["alias", ...branchRequired],
                 properties: {
                     ...scopeProperties,
@@ -293,6 +298,7 @@ const flatDefinitionInput = (
     return Object.freeze({
         type: "object",
         additionalProperties: resolved.additionalProperties ?? !hasProps,
+        ...(isRecord(resolved.patternProperties) ? { patternProperties: resolved.patternProperties } : {}),
         required: ["alias", ...defRequired],
         properties: {
             ...scopeProperties,
@@ -476,9 +482,15 @@ export default class Functionality {
                     outputSchema: verb === "list" ? LIST_RESULT : verb === "discover" ? DISCOVER_RESULT : MUTATION_RESULT,
                     handler: async (params, context) => {
                         if (context.scope === "daemon" || context.scope !== scope) throw new Error(`${scope}.${family}.${verb} requires a ${scope}-scoped context.`);
+                        const principal = {
+                            ...(context.subject === undefined ? {} : { subject: context.subject }),
+                            ...(context.actor === undefined ? {} : { actor: context.actor }),
+                            ...(context.scopes === undefined ? {} : { scopes: context.scopes }),
+                            ...(context.isAdmin === undefined ? {} : { isAdmin: context.isAdmin }),
+                        };
                         const identity: FunctionalityIdentity = context.scope === "session"
-                            ? { workspaceId: context.workspaceId, sessionId: context.sessionId, scope }
-                            : { workspaceId: context.workspaceId, scope };
+                            ? { workspaceId: context.workspaceId, sessionId: context.sessionId, scope, ...principal }
+                            : { workspaceId: context.workspaceId, scope, ...principal };
                         return (await this.invoke(family, verb, params, identity, "action")).body;
                     },
                 });
@@ -682,7 +694,23 @@ export default class Functionality {
         if (this.#host.invokeModuleAction === undefined) {
             throw new Error(`Module action '${name}' is unavailable in this coordinator host.`);
         }
-        const body = await this.#host.invokeModuleAction(name, params, context);
+        let resolvedContext = context;
+        if (
+            context.scope !== "daemon"
+            && context.sessionId !== undefined
+            && context.isAdmin === undefined
+            && this.#host.resolveSessionAuthority !== undefined
+        ) {
+            const authority = await this.#host.resolveSessionAuthority(context.workspaceId, context.sessionId);
+            if (authority !== null && !authority.isAdmin) {
+                resolvedContext = {
+                    ...context,
+                    sessionName: authority.sessionName,
+                    isAdmin: false,
+                };
+            }
+        }
+        const body = await this.#host.invokeModuleAction(name, params, resolvedContext);
         const status = isRecord(body) && typeof body.status === "number" ? body.status : 200;
         return { status, body };
     }
@@ -820,7 +848,22 @@ export default class Functionality {
         if (scope === undefined || (identity.scope !== undefined && identity.scope !== scope)) {
             throw failure(family, "scope-mismatch", 400, `The ${family} operation's scope does not match its bound context.`, { retryable: false });
         }
-        const boundIdentity: WorkspaceScopedIdentity = { ...identity, scope };
+        let boundIdentity: WorkspaceScopedIdentity = { ...identity, scope };
+        if (
+            caller === "operation"
+            && boundIdentity.sessionId !== undefined
+            && boundIdentity.isAdmin === undefined
+            && this.#host.resolveSessionAuthority !== undefined
+        ) {
+            const authority = await this.#host.resolveSessionAuthority(boundIdentity.workspaceId, boundIdentity.sessionId);
+            if (authority !== null && !authority.isAdmin) {
+                boundIdentity = {
+                    ...boundIdentity,
+                    sessionName: authority.sessionName,
+                    isAdmin: false,
+                };
+            }
+        }
         if (verb === "discover") {
             const { scope: _scope, ...query } = input;
             return { status: 200, body: await this.#trackAdmission(boundIdentity.workspaceId, this.#discover(adapter, query, boundIdentity, caller)) };
@@ -934,7 +977,7 @@ export default class Functionality {
 
     async #list(
         adapter: HostFunctionalityAdapter,
-        identity: WorkspaceCapabilityIdentity,
+        identity: WorkspaceScopedIdentity,
         query: FunctionalityListQuery = {},
     ): Promise<FunctionalityListResult> {
         const family = this.#families.get(this.#key(identity.workspaceId, adapter.family));
@@ -945,12 +988,16 @@ export default class Functionality {
         const outcomes = family?.prepared?.outcomes;
         // {§functionality-inspection} — an enabled definition no resident publication has prepared, whether
         // the family is cold or the definition arrived out of band since, is dormant.
-        const projections = [...effective.values()].map((definition) => {
-            const outcome = isDeepStrictEqual(family?.enabled.get(definition.alias), FunctionalityState.binding(definition))
-                ? outcomes?.get(definition.alias)
-                : undefined;
-            return FunctionalityState.projection(definition, outcome ?? { state: "dormant" });
-        });
+        const projections = [...effective.values()]
+            .filter((definition) =>
+                adapter.canViewDefinition === undefined
+                || adapter.canViewDefinition(definition.alias, definition.definition, identity))
+            .map((definition) => {
+                const outcome = isDeepStrictEqual(family?.enabled.get(definition.alias), FunctionalityState.binding(definition))
+                    ? outcomes?.get(definition.alias)
+                    : undefined;
+                return FunctionalityState.projection(definition, outcome ?? { state: "dormant" });
+            });
         return filterAndPageList(adapter.family, projections, query);
     }
 
@@ -1311,6 +1358,12 @@ export default class Functionality {
             previousSlot.configurationFailure.error.message === configurationFailure.error.message;
         if (previousSlot !== undefined && !unchangedFailure) {
             this.#host.functionalityChanged?.(identity.workspaceId, null, adapter.family);
+            if (
+                adapter.family === "mcp"
+                && this.#families.has(this.#key(identity.workspaceId, "skills"))
+            ) {
+                await this.refresh("skills", identity, { gate: "none", ifChanged: true });
+            }
         }
         return { outcomes };
     }

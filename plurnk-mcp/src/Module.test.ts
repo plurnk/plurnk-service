@@ -16,7 +16,9 @@ import { fileURLToPath } from "node:url";
 import {
     McpServer,
     createMcpHandler,
+    fromJsonSchema,
 } from "@modelcontextprotocol/server";
+import { EventsExtension } from "@modelcontextprotocol/server/ext/events";
 import {
     DIRECTORY_MIME_TYPE,
     SkillsExtension,
@@ -24,6 +26,7 @@ import {
     type Skill,
     type SkillSource,
 } from "@modelcontextprotocol/server/ext/skills";
+import { plurnkJsonSchemaValidator } from "./server/ToolCatalog.ts";
 import type { McpServerDefinition, ProblemDetails } from "@plurnk/plurnk-contracts";
 import { z } from "zod/v4";
 import { SdkError, SdkErrorCode } from "@modelcontextprotocol/client";
@@ -198,6 +201,8 @@ test("{§mcp-configuration} configured servers are inspectable without installat
             "service.mcp.secrets.set",
             "service.mcp.secrets.unset",
             "workspace.mcp.complete",
+            "workspace.mcp.declaredSkills",
+            "workspace.mcp.events.watch",
             "workspace.mcp.oauth.begin",
             "workspace.mcp.oauth.complete",
             "workspace.mcp.secrets.list",
@@ -1459,6 +1464,279 @@ test("{§mcp-transports} {§mcp-setup}: warm workspaces multiplex stdio MCP serv
         await h.teardown(1).catch(() => undefined);
         await h.teardown(2).catch(() => undefined);
         await h.teardown(3).catch(() => undefined);
+        await h.module.stop();
+    }
+});
+
+test("{§mcp-declarative-skills} {§mcp-module} workspace.mcp.declaredSkills resolves cold and warm MCP skill declarations in lexical server order with env overrides and workspace-binding filtering", async () => {
+    const pinA = "a".repeat(64);
+    const pinB = "b".repeat(64);
+    const zetaDef: McpServerDefinition = {
+        ...httpServer("zeta", "https://zeta.example.test/mcp"),
+        plurnkSkills: ["z-skill", "a-skill"],
+    };
+    const alphaDef: McpServerDefinition = {
+        ...httpServer("alpha", "https://alpha.example.test/mcp"),
+        plurnkSkills: {
+            overridden: { sha256: pinA },
+        },
+    };
+    const suppressedDef: McpServerDefinition = {
+        ...httpServer("suppressed", "https://suppressed.example.test/mcp"),
+        plurnkSkills: ["hidden-by-empty-env"],
+    };
+    const disabledDef: McpServerDefinition = {
+        ...httpServer("disabled-srv", "https://disabled.example.test/mcp"),
+        plurnkSkills: ["never-emitted"],
+    };
+    const otherWorkspaceDef: McpServerDefinition = {
+        ...httpServer("other-ws", "https://other.example.test/mcp"),
+        plurnkWorkspace: "workspace-99",
+        plurnkSkills: ["wrong-workspace"],
+    };
+
+    const h = harness({
+        PLURNK_MCP_zeta: JSON.stringify(zetaDef),
+        PLURNK_MCP_alpha: JSON.stringify(alphaDef),
+        PLURNK_MCP_alpha_SKILLS: JSON.stringify({ pinned: { sha256: pinB } }),
+        PLURNK_MCP_suppressed: JSON.stringify(suppressedDef),
+        PLURNK_MCP_suppressed_SKILLS: "[]",
+        PLURNK_MCP_disabled_srv: JSON.stringify(disabledDef),
+        PLURNK_MCP_disabled_srv_ENABLED: "0",
+        PLURNK_MCP_other_ws: JSON.stringify(otherWorkspaceDef),
+    });
+    await h.setup();
+    try {
+        // 1. Cold invocation requires zero network connections (endpoints are unreachable .example.test URLs)
+        const cold = (await h.action(1, "workspace.mcp.declaredSkills", {})) as {
+            skills: Array<{
+                alias: string;
+                server: string;
+                source: string;
+                sha256?: string;
+                origin: string;
+                provenance: { kind: string; source: string };
+            }>;
+        };
+        assert.equal(h.snapshots.size, 0, "declaredSkills must not open network connections");
+        assert.deepEqual(cold, {
+            skills: [
+                {
+                    alias: "pinned",
+                    server: "alpha",
+                    source: "alpha:///skills/pinned",
+                    sha256: pinB,
+                    origin: "host",
+                    provenance: { kind: "environment", source: "PLURNK_MCP_alpha" },
+                },
+                {
+                    alias: "a-skill",
+                    server: "zeta",
+                    source: "zeta:///skills/a-skill",
+                    origin: "host",
+                    provenance: { kind: "environment", source: "PLURNK_MCP_zeta" },
+                },
+                {
+                    alias: "z-skill",
+                    server: "zeta",
+                    source: "zeta:///skills/z-skill",
+                    origin: "host",
+                    provenance: { kind: "environment", source: "PLURNK_MCP_zeta" },
+                },
+            ],
+        });
+
+        // 2. Warm workspace with a workspace-added MCP server preserves workspace origin and default source provenance
+        const wsDef: McpServerDefinition = {
+            ...stdio("ws-srv", [fixture]),
+            plurnkSkills: ["ws-skill"],
+        };
+        await h.lane(
+            1,
+            new Map<string, McpServerDefinition>([["ws-srv", wsDef]]),
+            { origins: new Map([["ws-srv", "workspace"]]) },
+        );
+        const warm = (await h.action(1, "workspace.mcp.declaredSkills", {})) as {
+            skills: Array<{
+                alias: string;
+                server: string;
+                source: string;
+                sha256?: string;
+                origin: string;
+                provenance: { kind: string; source: string };
+            }>;
+        };
+        assert.deepEqual(warm, {
+            skills: [
+                {
+                    alias: "ws-skill",
+                    server: "ws-srv",
+                    source: "ws-srv:///skills/ws-skill",
+                    origin: "workspace",
+                    provenance: { kind: "source", source: "ws-srv:///skills/ws-skill" },
+                },
+            ],
+        });
+    } finally {
+        await h.teardown(1).catch(() => undefined);
+        await h.module.stop();
+    }
+});
+
+test("{§mcp-event-watch} {§mcp-events} {§mcp-module} workspace.mcp.events.watch arms idempotently without blocking quiescence, streams NDJSON into passiveStreams, and tears down on unwatch and workspace release", async (t) => {
+    const sdkServerEvents = new EventsExtension();
+    const buildCompleted = sdkServerEvents.registerEvent("build.completed", {
+        description: "Build completed.",
+        emitOnly: true,
+        inputSchema: fromJsonSchema<{ repo?: string; branch?: string }>(
+            {
+                type: "object",
+                properties: {
+                    repo: { type: "string" },
+                    branch: { type: "string" },
+                },
+            },
+            plurnkJsonSchemaValidator,
+        ),
+        payloadSchema: fromJsonSchema<{ buildId: number; status: string }>(
+            {
+                type: "object",
+                required: ["buildId", "status"],
+                properties: {
+                    buildId: { type: "integer" },
+                    status: { type: "string" },
+                },
+            },
+            plurnkJsonSchemaValidator,
+        ),
+    });
+    const deployStarted = sdkServerEvents.registerEvent("deploy/started", {
+        description: "Deploy started.",
+        emitOnly: true,
+        payloadSchema: fromJsonSchema<{ env: string }>(
+            {
+                type: "object",
+                required: ["env"],
+                properties: { env: { type: "string" } },
+            },
+            plurnkJsonSchemaValidator,
+        ),
+    });
+    let streamOpenRequests = 0;
+    const served = await serveMcpHttp(
+        t,
+        createMcpHandler(() => new McpServer({ name: "ci-events", version: "1.0.0" }, { extensions: [sdkServerEvents] })),
+        async (req) => {
+            const body = (await req.clone().json().catch(() => null)) as { method?: string } | null;
+            if (body?.method === "events/stream") streamOpenRequests += 1;
+            return null;
+        },
+    );
+
+    const appended: Array<{ workspaceId: number; target: string; content: string; mimetype?: string; mode?: string }> = [];
+    const closedTargets: Array<{ workspaceId: number; target: string }> = [];
+    const h = harness({}, async () => {}, {
+        passiveStreams: {
+            append: async (args) => {
+                appended.push(args);
+            },
+            close: async (args) => {
+                closedTargets.push(args);
+            },
+        },
+    });
+    await h.setup();
+    try {
+        // 1. Disconnected / disabled server returns { watching: false, target } without throwing
+        const coldWatch = await h.action(1, "workspace.mcp.events.watch", {
+            server: "ci",
+            event: "build.completed",
+        });
+        assert.deepEqual(coldWatch, {
+            watching: false,
+            target: "ci:///events/build.completed",
+        });
+
+        // 2. Connect server and arm watcher; canonically identical query re-arm is idempotent
+        await h.lane(1, new Map([["ci", httpServer("ci", served.url)]]));
+        const armed1 = await h.action(1, "workspace.mcp.events.watch", {
+            server: "ci",
+            event: "build.completed",
+            query: { branch: "main", repo: "plurnk" },
+        });
+        assert.deepEqual(armed1, {
+            watching: true,
+            target: "ci:///events/build.completed",
+        });
+        const armed2 = await h.action(1, "workspace.mcp.events.watch", {
+            server: "ci",
+            event: "build.completed",
+            query: { repo: "plurnk", branch: "main" },
+        });
+        assert.deepEqual(armed2, {
+            watching: true,
+            target: "ci:///events/build.completed",
+        });
+        await delay(100);
+        assert.equal(streamOpenRequests, 1, "idempotent watch with canonical query opens only one stream");
+
+        // 3. Background watcher is passive and MUST NOT add blockers to quiescence()
+        assert.deepEqual(h.module.quiescence(), { blockers: [] });
+
+        // 4. Emitted occurrences arrive via passiveStreams.append as NDJSON
+        buildCompleted.emit({
+            data: { buildId: 42, status: "passed" },
+        });
+        for (let i = 0; i < 40 && appended.length === 0; i += 1) {
+            await delay(25);
+        }
+        assert.equal(appended.length, 1);
+        assert.equal(appended[0]?.workspaceId, 1);
+        assert.equal(appended[0]?.target, "ci:///events/build.completed");
+        assert.equal(appended[0]?.mimetype, "application/x-ndjson");
+        assert.equal(appended[0]?.mode, "append");
+        assert.ok(appended[0]?.content.endsWith("\n"));
+        const parsedLine = JSON.parse((appended[0]?.content ?? "").trim()) as {
+            name: string;
+            data: { buildId: number; status: string };
+        };
+        assert.equal(parsedLine.name, "build.completed");
+        assert.deepEqual(parsedLine.data, { buildId: 42, status: "passed" });
+
+        // 5. unwatch: true tears down the watcher and stops subsequent event deliveries
+        const unwatched = await h.action(1, "workspace.mcp.events.watch", {
+            server: "ci",
+            event: "build.completed",
+            unwatch: true,
+        });
+        assert.deepEqual(unwatched, {
+            watching: false,
+            target: "ci:///events/build.completed",
+        });
+        await delay(50);
+        buildCompleted.emit({
+            data: { buildId: 43, status: "passed" },
+        });
+        await delay(100);
+        assert.equal(appended.length, 1, "unwatched event must not append further occurrences");
+
+        // 6. Encoded event target & automatic teardown on workspace release (teardown)
+        const deployWatch = await h.action(1, "workspace.mcp.events.watch", {
+            server: "ci",
+            event: "deploy/started",
+        });
+        assert.deepEqual(deployWatch, {
+            watching: true,
+            target: "ci:///events/deploy%2Fstarted",
+        });
+        await delay(100);
+        await h.teardown(1);
+        deployStarted.emit({ data: { env: "prod" } });
+        await delay(100);
+        assert.equal(appended.length, 1, "workspace teardown aborts active background watchers");
+        assert.ok(closedTargets.some((c) => c.workspaceId === 1 && c.target === "ci:///events/deploy%2Fstarted"));
+    } finally {
+        await h.teardown(1).catch(() => undefined);
         await h.module.stop();
     }
 });
