@@ -449,6 +449,8 @@ export default class Module implements DaemonModule<SetupSeam> {
                 server: NONEMPTY_STRING,
                 skill: NONEMPTY_STRING,
                 includeFiles: { type: "boolean" },
+                includeManifest: { type: "boolean" },
+                readPath: NONEMPTY_STRING,
                 verify: { type: "boolean" },
             }, ["server"]),
             outputSchema: OPEN_OBJECT,
@@ -1289,7 +1291,7 @@ export default class Module implements DaemonModule<SetupSeam> {
                 // {§mcp-host-composition} A server that refused a call for want of a sign-in awaits one on the connection
                 // it holds, whatever its catalog still lists.
                 const mode = settledBinding && this.#challenged.has(key) && existing?.kind === "active" && heldConnection !== undefined ? "challenged"
-                    : settledBinding && !this.#dirty.has(key) ? "reuse"
+                    : settledBinding && !this.#dirty.has(key) && (existing?.kind !== "unavailable" || failure === "reject") ? "reuse"
                         : pending?.prepared !== undefined && sameBinding(pending, binding) && (pending.prepared.secretDigest ?? "") === secretDigest ? "pending"
                             : settledBinding && existing.kind === "active" && heldConnection !== undefined ? "catalog"
                                 : "connect";

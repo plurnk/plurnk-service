@@ -135,11 +135,18 @@ test("{§schedule-family} {§schedule-principals} {§schedule-triggers} generali
         Validator.validateJsonSchemaInstance(DEFINITION_SCHEMA, {
             title: "Read 20 minutes",
             owner: "acp://parent@example.com",
-            assignee: "acp://kid_2",
+            assignee: "acp://roblox%2F1003",
             "funishments:points": 10,
         }).valid,
         true,
     );
+    const slashEncoded = readDefinition({
+        title: "Build obstacle course",
+        owner: "acp://roblox%2F1003",
+        assignee: "acp://discord%2F9988",
+    });
+    assert.equal(slashEncoded.owner, "acp://roblox%2F1003");
+    assert.equal(slashEncoded.assignee, "acp://discord%2F9988");
 
     // Bare unnamespaced unknown keys are strictly rejected across all 3 definition branches!
     for (const invalidVendor of [
@@ -162,8 +169,19 @@ test("{§schedule-family} {§schedule-principals} {§schedule-triggers} generali
         DefinitionError,
     );
 
-    // Invalid principal URIs rejected.
-    for (const badPrincipal of ["bob", "acp://", "acp://_plurnk", "acp://a/b", "session://_plurnk", "https://alice"]) {
+    // Invalid principal URIs rejected (including unencoded slash, encoded _plurnk, and malformed percent-encoding).
+    for (const badPrincipal of [
+        "bob",
+        "acp://",
+        "acp://_plurnk",
+        "acp://%5Fplurnk",
+        "acp://a/b",
+        "acp://roblox/1003",
+        "acp://bad%2G",
+        "acp://bad%2",
+        "session://_plurnk",
+        "https://alice",
+    ]) {
         assert.throws(() => readDefinition({ title: "Chore", owner: badPrincipal }), DefinitionError, badPrincipal);
         assert.throws(() => readDefinition({ title: "Chore", assignee: badPrincipal }), DefinitionError, badPrincipal);
     }

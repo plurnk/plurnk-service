@@ -184,7 +184,7 @@ test(
                     ),
                     // Loop 1 Turn 4 (after Leo answers the targeted elicitation):
                     // Coach calls external `rewards.award_points` (stamping causal `plurnkActors`) and transitions `math-practice` to `done`
-                    // (which increments `streak: 1` AND deterministically fires `ledger-hook` via `on: "schedule:///rules/math-*#done"`).
+                    // (which deterministically fires `ledger-hook` via `on: "schedule:///rules/math-*#done"`).
                     mcpMockTurn(
                         [
                             'await rewards.award_points({ kid: "kid-leo", points: 15, reason: "Completed fractions worksheet" });',
@@ -276,6 +276,16 @@ test(
                             expiresAt: Date.now() + 60_000,
                         },
                     ],
+                    [
+                        "board-token",
+                        {
+                            subject: "family-board",
+                            handle: "board",
+                            name: "Family Board",
+                            scopes: ["openid", "schedule:read:funishments"],
+                            expiresAt: Date.now() + 60_000,
+                        },
+                    ],
                 ]);
 
                 const clientsToClose: PlurnkAcpClient[] = [];
@@ -305,6 +315,8 @@ test(
                             "actor:funishments",
                             "files:read:funishments",
                             "files:write:funishments",
+                            "schedule:read:funishments",
+                            "schedule:write:funishments",
                             "mcp:rewards",
                         ],
                         verify: async (tok) => tokens.get(tok) ?? null,
@@ -479,7 +491,7 @@ test(
                     });
                     assert.equal(cachedProof.status, 304);
 
-                    // Maya lacks `files:read:funishments` -> 403 on `workspace:///*`, while reading her own `acp://kid-maya` succeeds (200) and `acp://kid-leo` is 403!
+                    // Maya lacks `files:read:funishments` -> 403 on `workspace:///*`, while reading her own `acp://kid-maya` AND active peer `acp://kid-leo` succeeds (200) with private URI extensions redacted on peer reads!
                     await assert.rejects(
                         () =>
                             mayaClient.readEntry({
@@ -493,14 +505,47 @@ test(
                         target: "acp://kid-maya",
                     });
                     assert.equal(mayaSelfProfile.status, 200);
-                    await assert.rejects(
-                        () =>
-                            mayaClient.readEntry({
-                                workspace: "funishments",
-                                target: "acp://kid-leo",
-                            }),
-                        (err: unknown) => err instanceof PlurnkClientHttpError && err.status === 403,
-                    );
+
+                    const parentReadLeo = await parentClient.readEntry({
+                        workspace: "funishments",
+                        target: "acp://kid-leo",
+                    });
+                    assert.equal(parentReadLeo.status, 200);
+                    if (parentReadLeo.status === 200) {
+                        const parsedParentLeo = JSON.parse(parentReadLeo.text) as Record<string, unknown>;
+                        assert.deepEqual(parsedParentLeo["urn:funishments:scim:1.0:Member"], {
+                            gradeLevel: 5,
+                            allowanceTier: "explorer",
+                        });
+                    }
+                    const leoSelfProfile = await leoClient.readEntry({
+                        workspace: "funishments",
+                        target: "acp://kid-leo",
+                    });
+                    assert.equal(leoSelfProfile.status, 200);
+                    if (leoSelfProfile.status === 200) {
+                        const parsedLeoSelf = JSON.parse(leoSelfProfile.text) as Record<string, unknown>;
+                        assert.deepEqual(parsedLeoSelf["urn:funishments:scim:1.0:Member"], {
+                            gradeLevel: 5,
+                            allowanceTier: "explorer",
+                        });
+                    }
+                    const mayaPeerLeo = await mayaClient.readEntry({
+                        workspace: "funishments",
+                        target: "acp://kid-leo",
+                    });
+                    assert.equal(mayaPeerLeo.status, 200);
+                    if (mayaPeerLeo.status === 200) {
+                        const parsedMayaPeerLeo = JSON.parse(mayaPeerLeo.text) as Record<string, unknown>;
+                        assert.equal(parsedMayaPeerLeo.displayName, "Leo");
+                        assert.deepEqual(parsedMayaPeerLeo.roles, [{ value: "child", primary: true }]);
+                        assert.equal(parsedMayaPeerLeo["urn:funishments:scim:1.0:Member"], undefined);
+                    }
+                    const mayaListedActors = await mayaClient.actors.list({ workspace: "funishments" });
+                    const leoInMayaList = mayaListedActors.actors.find((a) => a.id === "kid-leo");
+                    assert.ok(leoInMayaList !== undefined);
+                    assert.equal(leoInMayaList.displayName, "Leo");
+                    assert.equal(leoInMayaList["urn:funishments:scim:1.0:Member"], undefined);
 
                     // Active-content SVG uploaded to `/entries` is served with `Content-Security-Policy: sandbox` + `Content-Disposition: attachment`
                     await leoClient.writeEntry({
@@ -559,7 +604,6 @@ test(
                         status: "done",
                     });
                     assert.equal(bedDone.status, "done");
-                    assert.equal(bedDone.streak, 1);
                     assert.equal(modelCalls, 0, "human-owned obligation lifecycle settles at 0 model calls");
 
                     //    (b) Agent-owned `math-practice` (`owner: "session://coach"`, `assignee: "acp://kid-leo"`, `sticky: true`)
@@ -614,6 +658,33 @@ test(
                         ["math-practice"],
                     );
 
+                    // Standalone `schedule:read:funishments` wallboard principal sees all workspace schedules read-only (refused 403 on mutations)
+                    const boardClient = makeSdkClient("board-token");
+                    await boardClient.connect();
+                    const boardWorkspaces = await boardClient.action("workspace.list", {});
+                    assert.ok(boardWorkspaces.workspaces.some((w) => w.name === "funishments"));
+                    const boardSchedules = await boardClient.schedule.list({ workspace: "funishments" });
+                    assert.ok(boardSchedules.definitions.some((d) => d.alias === "make-bed"));
+                    assert.ok(boardSchedules.definitions.some((d) => d.alias === "math-practice"));
+                    await assert.rejects(
+                        () =>
+                            boardClient.schedule.remove({
+                                workspace: "funishments",
+                                alias: "make-bed",
+                            }),
+                        (err: unknown) => Problems.fromError(err)?.status === 403,
+                    );
+
+                    // Steward causal `actor` delegation on `schedule.list` attenuates visibility to Leo's participant view
+                    const delegatedLeoList = await parentClient.schedule.list({
+                        workspace: "funishments",
+                        actor: "kid-leo",
+                    });
+                    assert.deepEqual(
+                        delegatedLeoList.definitions.map((d) => d.alias),
+                        ["math-practice"],
+                    );
+
                     // Parent updates `description` via `schedule.replace` without breaking `(canonicalRule, sticky)` continuity
                     await parentClient.schedule.replace({
                         workspace: "funishments",
@@ -627,11 +698,12 @@ test(
                         "funishments:points": 15,
                     });
 
-                    // 6. Leo transitions `math-practice` to `"review"` -> automatically wakes `session://coach` with causal `kid-leo`!
-                    const mathReview = await leoClient.schedule.status({
+                    // 6. Steward delegates `actor: "kid-leo"` to transition `math-practice` to `"review"` -> wakes `session://coach` with causal `kid-leo`!
+                    const mathReview = await parentClient.schedule.status({
                         workspace: "funishments",
                         alias: "math-practice",
                         status: "review",
+                        actor: "kid-leo",
                     });
                     assert.equal(mathReview.status, "review");
                     assert.ok(typeof mathReview.loopId === "number" && mathReview.loopId > 0);
@@ -676,7 +748,7 @@ test(
                         { id: "kid-leo", handle: "leo", name: "Leo" },
                     ]);
 
-                    // Verify `math-practice` reached `done` (`streak: 1`) AND `ledger-hook` fired deterministically at 0 extra model calls!
+                    // Verify `math-practice` reached `done` AND `ledger-hook` fired deterministically at 0 extra model calls!
                     await waitForDb(
                         () =>
                             parentClient
@@ -701,7 +773,6 @@ test(
                     const mathAfter = parentSchedulesAfter.definitions.find((d) => d.alias === "math-practice");
                     assert.ok(mathAfter !== undefined && isRecord(mathAfter.detail));
                     assert.equal(mathAfter.detail.status, "done");
-                    assert.equal(mathAfter.detail.streak, 1);
 
                     // 7. Emit SEP-3415 `rewards:///events/bonus.unlocked` from the external MCP server and verify `bonus-hook` fires deterministically at 0 model calls!
                     rewardsMcp.emitBonusUnlocked({ kid: "kid-leo", milestone: "weekly-streak" });
@@ -767,9 +838,19 @@ test(
                         streak: 1,
                     });
 
-                    // Verify `history()` isolation between Leo and Maya
+                    // Verify `history()` isolation between Leo and Maya, and ZERO synthetic `role: "user"` chat bubbles from `#review` event wakeups
                     const leoHistory = await leoActorSession.history("kid-leo");
                     const mayaHistory = await mayaActorSession.history("kid-maya");
+                    assert.equal(
+                        leoLiveMessages.some((m) => m.role === "user" && m.text.includes("Schedule obligation")),
+                        false,
+                        "#review event wakeup never emits a fake role: 'user' chat bubble live",
+                    );
+                    assert.equal(
+                        leoHistory.messages.some((m) => m.role === "user" && m.text.includes("Schedule obligation")),
+                        false,
+                        "#review event wakeup never synthesizes a fake role: 'user' chat bubble in history()",
+                    );
                     assert.ok(leoHistory.messages.some((m) => m.text.includes("+15 points")));
                     assert.ok(leoHistory.messages.some((m) => m.text.includes("Keep that streak going")));
                     assert.equal(mayaLiveMessages.length, 0, "Maya received 0 live frames from Leo's coach turns");

@@ -1343,3 +1343,29 @@ export const normalizeScimUserInput = (
     }
     return { ok: true, user };
 };
+
+/**
+ * {§contract-representations} Projects a stored `ScimUser` workspace actor record to its public
+ * participant view (`schemas: [SCIM_CORE_USER_SCHEMA]` + core display/directory attributes),
+ * stripping URI-namespaced extension objects and private contact/credential fields (`externalId`,
+ * `emails`, `phoneNumbers`, `ims`, `addresses`, `entitlements`, `x509Certificates`).
+ */
+export const projectPublicScimUser = (user: ScimUser): ScimUser => ({
+    schemas: [SCIM_CORE_USER_SCHEMA],
+    id: user.id,
+    userName: user.userName,
+    ...(user.name !== undefined ? { name: structuredClone(user.name) } : {}),
+    ...(user.displayName !== undefined ? { displayName: user.displayName } : {}),
+    ...(user.nickName !== undefined ? { nickName: user.nickName } : {}),
+    ...(user.profileUrl !== undefined ? { profileUrl: user.profileUrl } : {}),
+    ...(user.title !== undefined ? { title: user.title } : {}),
+    ...(user.userType !== undefined ? { userType: user.userType } : {}),
+    ...(user.preferredLanguage !== undefined ? { preferredLanguage: user.preferredLanguage } : {}),
+    ...(user.locale !== undefined ? { locale: user.locale } : {}),
+    ...(user.timezone !== undefined ? { timezone: user.timezone } : {}),
+    ...(user.active !== undefined ? { active: user.active } : {}),
+    ...(user.photos !== undefined ? { photos: structuredClone(user.photos) } : {}),
+    ...(user.roles !== undefined ? { roles: structuredClone(user.roles) } : {}),
+    ...(user.groups !== undefined ? { groups: structuredClone(user.groups) } : {}),
+    ...(user.meta !== undefined ? { meta: structuredClone(user.meta) } : {}),
+});

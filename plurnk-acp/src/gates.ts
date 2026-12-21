@@ -119,7 +119,10 @@ const peerCanReceiveInteraction = (
         scopesSupported: seam.credentials.face()?.scopesSupported,
     });
     if (!evaluated.ok) return false;
-    if (isWorkspaceFullAuthority(evaluated.capabilities, wsTarget)) {
+    if (
+        evaluated.capabilities.hasRecognizedCapability &&
+        isWorkspaceFullAuthority(evaluated.capabilities, wsTarget)
+    ) {
         return true;
     }
     return peerVerifiedActorId(peer) === targetActor.id;

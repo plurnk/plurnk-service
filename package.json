@@ -107,7 +107,7 @@
         "jscpd": "5.4.4",
         "knip": "6.57.0",
         "markdownlint-cli2": "^0.25.0",
-        "oxlint": "^1.98.0",
+        "oxlint": "^1.99.0",
         "oxlint-tsgolint": "^7.1.2000",
         "publint": "^0.3.25",
         "semver": "7.8.6",

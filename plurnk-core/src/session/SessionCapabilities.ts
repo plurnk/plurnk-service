@@ -14,6 +14,7 @@ import {
     sessionAllowsMcpServer,
     sessionAllowsMcpTool,
     sessionAllowsNet,
+    sessionAllowsSchedule,
     type ParsedPath,
     type PlurnkOp,
     type PlurnkStatement,
@@ -97,7 +98,7 @@ export default class SessionCapabilities {
             {
                 operation,
                 malformedScopes: [...malformedScopes],
-                recovery: 'Use workspace capability tokens: "acp", "files:read", "files:write", "exec[:sh|js|python3]", "mcp[:<server>[:<tool>]]", "net[:read]", or [].',
+                recovery: 'Use workspace capability tokens: "acp", "files:read", "files:write", "schedule:read", "schedule:write", "exec[:sh|js|python3]", "mcp[:<server>[:<tool>]]", "net[:read]", or [].',
                 stage: "dispatch",
                 retryable: false,
             },
@@ -407,12 +408,18 @@ export default class SessionCapabilities {
             return null;
         }
         if (scheme === "schedule") {
-            if (op === "send" || op === "done" || op === "fail" || access === "read") {
+            if (
+                op === "send" ||
+                op === "done" ||
+                op === "fail" ||
+                access === "read" ||
+                sessionAllowsSchedule(scope, "write")
+            ) {
                 return null;
             }
             return SessionCapabilities.insufficientScopeFailure(
-                `Operation '${op}' on '${target.raw}' requires unattenuated workspace authority ('acp').`,
-                "acp",
+                `Operation '${op}' on '${target.raw}' requires capability scope 'schedule:write'.`,
+                "schedule:write",
                 scope,
                 { operation: op, target: target.raw },
             );
@@ -646,7 +653,11 @@ export default class SessionCapabilities {
         }
         if (!isRecord(attrs)) return false;
         if (runtime === "plurnk") {
-            return attrs.question === 1 || (attrs.target === "schedule" && attrs.sessionId === effective.sessionId);
+            return (
+                attrs.question === 1 ||
+                (attrs.target === "schedule" &&
+                    (attrs.sessionId === effective.sessionId || sessionAllowsSchedule(effective.scope, "read")))
+            );
         }
         if (typeof attrs.target === "string" && sessionAllowsMcpTool(effective.scope, runtime, attrs.target)) {
             return true;

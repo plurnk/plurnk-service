@@ -19,7 +19,10 @@ export interface MessageResourceReceipt {
     readonly target?: string;
 }
 
+export type MessageDeliveryKind = "message" | "event";
+
 export interface MessageEvidence {
+    readonly kind?: MessageDeliveryKind;
     readonly envelope?: Readonly<Record<string, unknown>>;
     readonly attachments?: readonly MessageResourceReceipt[];
     readonly actor?: ExteriorActorProfile;
@@ -51,6 +54,7 @@ export interface ApplicationInboxMessage {
     /** The causal actor's canonical address; null for the operator's own. */
     readonly source: string | null;
     readonly actor?: ExteriorActorProfile;
+    readonly kind?: MessageDeliveryKind;
     readonly body: string;
     readonly outputSchema?: JsonSchema;
     readonly loopId: number;

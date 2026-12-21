@@ -17,6 +17,7 @@ import { PlurnkParser, parsePath } from "@plurnk/plurnk-parser";
 import type { SchemeCtx } from "@plurnk/plurnk-schemes";
 import AcpActorScheme from "./AcpActorScheme.ts";
 import { ActorDirectory } from "./actors.ts";
+import { PlurnkAcpClient, PlurnkClientHttpError } from "./client.ts";
 import { isResponseMessage } from "./log-entry-projection.ts";
 import SessionTranslator from "./SessionTranslator.ts";
 import { WsConstructor, createAcpClient, createHarness, makeLogEntry, waitFor } from "../test/harness.ts";
@@ -700,6 +701,498 @@ describe("{§acp-actor-directory} {§acp-actor-isolation} plurnk-acp tenancy, SC
                 },
             );
         } finally {
+            await h.close();
+        }
+    });
+
+    test("{§acp-plurnk-metadata} {§acp-history-window} {§acp-http-authorization}: SessionTranslator and replay suppress synthetic user_message_chunk on event wakeups, and GET /messages strictly validates cursor query parameters", async () => {
+        // 1. B2: SessionTranslator suppresses user_message_chunk when attrs.event === true
+        const translator = new SessionTranslator({
+            acpSessionId: "1#session1",
+            workspaceId: 1,
+            sessionId: 1,
+            origin: "http://127.0.0.1:1066",
+        });
+        const eventWakeRow = makeLogEntry({
+            id: 501,
+            sessionId: 1,
+            origin: "_plurnk",
+            source: "acp://kid-leo/sessions/1%23session1/messages/evt-1",
+            op: "send",
+            scheme: "session",
+            hostname: "session1",
+            tx: { body: { raw: "Schedule obligation 'math-practice' moved to review.", json: null } },
+            rx: { status: 200 },
+            attrs: {
+                kind: "message",
+                event: true,
+                actor: "leo",
+                actorProfile: { id: "kid-leo", handle: "leo", name: "Leo" },
+            },
+        });
+        assert.deepEqual(translator.logEntry({ entry: eventWakeRow }), []);
+
+        const realPromptRow = makeLogEntry({
+            id: 502,
+            sessionId: 1,
+            origin: "_plurnk",
+            source: "acp://kid-leo/sessions/1%23session1/messages/msg-1",
+            op: "send",
+            scheme: "session",
+            hostname: "session1",
+            tx: { body: { raw: "Real user message from Leo", json: null } },
+            rx: { status: 200 },
+            attrs: {
+                kind: "message",
+                actor: "leo",
+                actorProfile: { id: "kid-leo", handle: "leo", name: "Leo" },
+            },
+        });
+        const realProjected = translator.logEntry({ entry: realPromptRow });
+        assert.equal(realProjected[0]?.update.sessionUpdate, "user_message_chunk");
+
+        // 2. B2 (replay inbox) & B9.3 (strict GET /messages query validation)
+        const h = await createHarness();
+        try {
+            h.port.inbox.push(
+                {
+                    path: "message://session1/leo_evt",
+                    source: "acp://kid-leo/sessions/1%23session1/messages/evt-inbox-1",
+                    actor: { id: "kid-leo", handle: "leo", name: "Leo" },
+                    kind: "event",
+                    loopId: 1,
+                    lifecycle: "queued",
+                    body: "Schedule obligation 'math-practice' moved to review.",
+                },
+                {
+                    path: "message://session1/leo_msg",
+                    source: "acp://kid-leo/sessions/1%23session1/messages/msg-inbox-2",
+                    actor: { id: "kid-leo", handle: "leo", name: "Leo" },
+                    kind: "message",
+                    loopId: 1,
+                    lifecycle: "queued",
+                    body: "Pending human message",
+                },
+            );
+
+            const validRes = await fetch(
+                `${h.baseUrl}/1/1/messages?session=1%23session1&projection=messages&limit=5`,
+            );
+            assert.equal(validRes.status, 200);
+            const validBody = (await validRes.json()) as {
+                updates: Array<{ sessionUpdate: string; content?: { text?: string } }>;
+            };
+            assert.deepEqual(
+                validBody.updates.map((u) => u.content?.text),
+                ["Pending human message"],
+                "inbox item with kind === 'event' never synthesizes a fake user_message_chunk",
+            );
+
+            const invalidQueries = [
+                "before=550e8400-e29b-41d4-a716-446655440000",
+                "before=0",
+                "after=-3",
+                "loop=notanumber",
+                "limit=0",
+                "before=1&before=2",
+                "before=5&after=2",
+                "loop=1&before=2",
+                "afterCursor=after:1/1/1&before=2",
+            ];
+            for (const q of invalidQueries) {
+                const badRes = await fetch(`${h.baseUrl}/1/1/messages?session=1%23session1&${q}`);
+                assert.equal(badRes.status, 400, `expected 400 for query '${q}', got ${badRes.status}`);
+                const problem = (await badRes.json()) as { type?: string; status?: number };
+                assert.equal(problem.status, 400);
+                assert.match(problem.type ?? "", /messages-query-invalid$/u);
+            }
+        } finally {
+            await h.close();
+        }
+    });
+
+    test("{§acp-actor-directory} {§acp-actor-isolation} {§acp-action-binding} {§acp-workspace-entries}: workspace stewards inherently delegate exterior actors across prompt, op.exec, and _plurnk/action, schedule:read and schedule:write principals enforce action admission, and SCIM peer projection unifies across actors.list, AcpActorScheme, and /entries", async () => {
+        const h = await createHarness({
+            authMode: "oauth",
+            env: { PLURNK_ACTORS_POLICY: "closed" },
+            scopesSupported: [
+                "openid",
+                "acp",
+                "acp:gookie",
+                "session:gookie",
+                "actor:gookie",
+                "schedule:read:gookie",
+                "schedule:write:gookie",
+            ],
+            extraWorkspaces: [
+                {
+                    id: 2,
+                    name: "gookie",
+                    projectRoot: null,
+                    projectLabel: "gookie",
+                    createdAt: "2026-12-21T00:00:00.000Z",
+                    archivedAt: null,
+                },
+            ],
+        });
+
+        const clients: PlurnkAcpClient[] = [];
+        const makeClient = (token: string): PlurnkAcpClient => {
+            const c = new PlurnkAcpClient({
+                url: h.baseUrl,
+                transport: "websocket",
+                WebSocket: WsConstructor,
+                token,
+            });
+            clients.push(c);
+            return c;
+        };
+
+        try {
+            // Note: steward-gookie does NOT carry `canDelegateActor: true`! `acp:gookie` inherently authorizes delegation within `gookie`!
+            h.port.registerToken("steward-gookie", {
+                subject: "sarah-sub",
+                handle: "sarah",
+                name: "Sarah Steward",
+                scopes: ["openid", "acp:gookie"],
+                expiresAt: Date.now() + 60_000,
+            });
+            h.port.registerToken("driver-gookie", {
+                subject: "driver-sub",
+                handle: "driver",
+                scopes: ["openid", "session:gookie"],
+                expiresAt: Date.now() + 60_000,
+            });
+            h.port.registerToken("leo-gookie", {
+                subject: "kid-leo",
+                handle: "leo",
+                name: "Leo",
+                scopes: ["openid", "actor:gookie"],
+                expiresAt: Date.now() + 60_000,
+            });
+            h.port.registerToken("maya-gookie", {
+                subject: "kid-maya",
+                handle: "maya",
+                name: "Maya",
+                scopes: ["openid", "actor:gookie"],
+                expiresAt: Date.now() + 60_000,
+            });
+            h.port.registerToken("sched-reader-gookie", {
+                subject: "wallboard",
+                handle: "board",
+                scopes: ["openid", "schedule:read:gookie"],
+                expiresAt: Date.now() + 60_000,
+            });
+            h.port.registerToken("sched-writer-gookie", {
+                subject: "chore-sync",
+                handle: "sync",
+                scopes: ["openid", "schedule:write:gookie"],
+                expiresAt: Date.now() + 60_000,
+            });
+
+            const steward = makeClient("steward-gookie");
+            const driver = makeClient("driver-gookie");
+            const leo = makeClient("leo-gookie");
+            const maya = makeClient("maya-gookie");
+            const schedReader = makeClient("sched-reader-gookie");
+            const schedWriter = makeClient("sched-writer-gookie");
+            await Promise.all([
+                steward.connect(),
+                driver.connect(),
+                leo.connect(),
+                maya.connect(),
+                schedReader.connect(),
+                schedWriter.connect(),
+            ]);
+
+            // Populate SCIM roster in `gookie` (closed policy): Leo (with custom URI extension & PII email), Maya, and inactive Charlie
+            await steward.actors.set({
+                workspace: "gookie",
+                actor: {
+                    id: "kid-leo",
+                    userName: "leo",
+                    displayName: "Leo Curated",
+                    roles: [{ value: "child", primary: true }],
+                    emails: [{ value: "leo@family.example", primary: true }],
+                    "urn:gookie:scim:1.0:Private": { pinHash: "secret-pin", allowanceCents: 500 },
+                },
+            });
+            await steward.actors.set({
+                workspace: "gookie",
+                actor: {
+                    id: "kid-maya",
+                    userName: "maya",
+                    displayName: "Maya Curated",
+                    roles: [{ value: "child", primary: true }],
+                },
+            });
+            await steward.actors.set({
+                workspace: "gookie",
+                actor: {
+                    id: "kid-charlie",
+                    userName: "charlie",
+                    displayName: "Charlie Inactive",
+                    active: false,
+                },
+            });
+
+            const createdSession = await steward.newSession({
+                cwd: "/",
+                _meta: { plurnk: { workspace: "gookie", sessionName: "coach" } },
+            });
+            assert.equal(createdSession.sessionId, "2#coach");
+
+            // --- A1: Steward inherent delegation in `gookie` across prompt, op.exec, and _plurnk/action ---
+            const delegatedPrompt = await steward.prompt({
+                sessionId: "2#coach",
+                prompt: [{ type: "text", text: "Delegated prompt on Leo's behalf" }],
+                _meta: { plurnk: { actor: "kid-leo" } },
+            });
+            const delegatedPromptPlurnk = delegatedPrompt._meta?.plurnk as
+                | { actorProfile?: { id?: string } }
+                | undefined;
+            assert.equal(delegatedPromptPlurnk?.actorProfile?.id, "kid-leo");
+
+            const opExecDelegated = await steward.action("op.exec", {
+                workspace: "gookie",
+                text: 'await plurnk.send({ target: "session://coach", actor: "acp://kid-leo", text: "Delegated op.exec" });',
+            });
+            assert.equal(Array.isArray(opExecDelegated.results), true);
+
+            // Steward delegates `actor: "kid-leo"` on `schedule.status` (which has `additionalProperties: false`!)
+            h.port.invokeModuleActionCalls.length = 0;
+            const delegatedStatus = await steward.schedule.status({
+                workspace: "gookie",
+                alias: "math-practice",
+                status: "review",
+                actor: "kid-leo",
+            });
+            assert.equal(delegatedStatus.status, "review");
+            assert.equal(h.port.invokeModuleActionCalls.length, 1);
+            const statusCall = h.port.invokeModuleActionCalls[0];
+            assert.deepEqual(statusCall?.input, { alias: "math-practice", status: "review" });
+            assert.equal(statusCall?.context.isAdmin, false);
+            assert.equal(statusCall?.context.scheduleAccess, "none");
+            assert.equal(statusCall?.context.subject, "kid-leo");
+            assert.deepEqual(statusCall?.context.scopes, ["actor:2"]);
+            assert.deepEqual(statusCall?.context.actor, {
+                id: "kid-leo",
+                handle: "leo",
+                name: "Leo Curated",
+            });
+
+            // Also test `client.action("workspace.schedule.list", ..., { actor })`
+            await steward.action("workspace.schedule.list", { workspace: "gookie" }, { actor: "kid-maya" });
+            const listCall = h.port.invokeModuleActionCalls.at(-1);
+            assert.deepEqual(listCall?.input, {});
+            assert.equal(listCall?.context.actor?.id, "kid-maya");
+            assert.equal(listCall?.context.isAdmin, false);
+            assert.equal(listCall?.context.scheduleAccess, "none");
+
+            // Closed roster blocks Steward from delegating unlisted or inactive actors, and Steward of `gookie` is refused 403 in workspace `alpha` (1)!
+            await assert.rejects(
+                () =>
+                    steward.schedule.list({
+                        workspace: "gookie",
+                        actor: "unlisted-stranger",
+                    }),
+                /not a member of this workspace/u,
+            );
+            await assert.rejects(
+                () =>
+                    steward.schedule.list({
+                        workspace: "gookie",
+                        actor: "kid-charlie",
+                    }),
+                /deactivated/u,
+            );
+            await assert.rejects(
+                () =>
+                    steward.schedule.list({
+                        workspace: "alpha",
+                        actor: "kid-leo",
+                    }),
+                /lacks the required capability scope/iu,
+            );
+
+            // Non-Steward `session:gookie` driver without `canDelegateActor` CANNOT delegate another actor!
+            await assert.rejects(
+                () =>
+                    driver.schedule.list({
+                        workspace: "gookie",
+                        actor: "kid-leo",
+                    }),
+                /does not match authenticated subject/u,
+            );
+
+            // --- A2: `schedule:read:gookie` and `schedule:write:gookie` standalone admission & `scheduleAccess` ---
+            const readerWorkspaces = await schedReader.action("workspace.list", {});
+            assert.deepEqual(
+                readerWorkspaces.workspaces.map((w) => w.name),
+                ["gookie"],
+            );
+            await schedReader.schedule.list({ workspace: "gookie" });
+            assert.equal(h.port.invokeModuleActionCalls.at(-1)?.context.scheduleAccess, "read");
+            assert.equal(h.port.invokeModuleActionCalls.at(-1)?.context.isAdmin, false);
+
+            await assert.rejects(
+                () =>
+                    schedReader.schedule.status({
+                        workspace: "gookie",
+                        alias: "math-practice",
+                        status: "done",
+                    }),
+                /lacks the required capability scope/iu,
+            );
+
+            await schedWriter.schedule.add({ workspace: "gookie", alias: "math-practice" });
+            assert.equal(h.port.invokeModuleActionCalls.at(-1)?.context.scheduleAccess, "write");
+            assert.equal(h.port.invokeModuleActionCalls.at(-1)?.context.isAdmin, false);
+            await schedWriter.schedule.status({
+                workspace: "gookie",
+                alias: "math-practice",
+                status: "done",
+            });
+            await schedWriter.schedule.remove({ workspace: "gookie", alias: "math-practice" });
+            // `schedule.run` is NOT admitted by `schedule:write` alone (requires Steward or participant)
+            await assert.rejects(
+                () => schedWriter.schedule.run({ workspace: "gookie", alias: "math-practice" }),
+                /lacks the required capability scope/iu,
+            );
+
+            // --- A3.2: Unified SCIM projection across `actors.list`, `GET /entries?target=acp://<id>`, and `AcpActorScheme` ---
+            // 1. Steward sees full unredacted SCIM (including custom URI extensions, emails, and inactive when requested)
+            const stewardAll = await steward.actors.list({ workspace: "gookie", includeInactive: true });
+            assert.equal(stewardAll.actors.length, 3);
+            const stewardLeo = stewardAll.actors.find((a) => a.id === "kid-leo");
+            assert.deepEqual(stewardLeo?.["urn:gookie:scim:1.0:Private"], {
+                pinHash: "secret-pin",
+                allowanceCents: 500,
+            });
+            assert.equal(stewardLeo?.emails?.[0]?.value, "leo@family.example");
+
+            const stewardEntryLeo = await steward.readEntry({ workspace: "gookie", target: "acp://kid-leo" });
+            assert.equal(stewardEntryLeo.status, 200);
+            if (stewardEntryLeo.status === 200) {
+                const parsed = JSON.parse(stewardEntryLeo.text) as Record<string, unknown>;
+                assert.ok(parsed["urn:gookie:scim:1.0:Private"] !== undefined);
+            }
+            const stewardEntryInactive = await steward.readEntry({ workspace: "gookie", target: "acp://kid-charlie" });
+            assert.equal(stewardEntryInactive.status, 200);
+
+            // 2. Leo self-read preserves full unredacted SCIM
+            const leoSelfEntry = await leo.readEntry({ workspace: "gookie", target: "acp://kid-leo" });
+            assert.equal(leoSelfEntry.status, 200);
+            if (leoSelfEntry.status === 200) {
+                const parsed = JSON.parse(leoSelfEntry.text) as Record<string, unknown>;
+                assert.deepEqual(parsed["urn:gookie:scim:1.0:Private"], {
+                    pinHash: "secret-pin",
+                    allowanceCents: 500,
+                });
+                assert.ok(Array.isArray(parsed.emails));
+            }
+
+            // 3. Maya peer read (`actor:gookie`) gets 200 `projectPublicScimUser` for active peer Leo, 404 for inactive Charlie, and 403 on cross-actor message URIs!
+            const mayaList = await maya.actors.list({ workspace: "gookie", includeInactive: true });
+            assert.deepEqual(
+                mayaList.actors.map((a) => a.id),
+                ["kid-leo", "kid-maya"],
+                "non-steward actors.list hides inactive actors even if includeInactive: true is passed",
+            );
+            const leoInMayaList = mayaList.actors.find((a) => a.id === "kid-leo");
+            assert.equal(leoInMayaList?.displayName, "Leo Curated");
+            assert.deepEqual(leoInMayaList?.roles, [{ value: "child", primary: true }]);
+            assert.equal(leoInMayaList?.["urn:gookie:scim:1.0:Private"], undefined);
+            assert.equal(leoInMayaList?.emails, undefined);
+
+            const mayaPeerLeo = await maya.readEntry({ workspace: "gookie", target: "acp://kid-leo" });
+            assert.equal(mayaPeerLeo.status, 200);
+            if (mayaPeerLeo.status === 200) {
+                const parsed = JSON.parse(mayaPeerLeo.text) as Record<string, unknown>;
+                assert.equal(parsed.id, "kid-leo");
+                assert.equal(parsed.displayName, "Leo Curated");
+                assert.equal(parsed["urn:gookie:scim:1.0:Private"], undefined);
+                assert.equal(parsed.emails, undefined);
+            }
+            assert.ok(mayaPeerLeo.revision !== null);
+            const mayaPeerLeo304 = await maya.readEntry({
+                workspace: "gookie",
+                target: "acp://kid-leo",
+                ifNoneMatch: mayaPeerLeo.revision,
+            });
+            assert.equal(mayaPeerLeo304.status, 304);
+
+            await assert.rejects(
+                () => maya.readEntry({ workspace: "gookie", target: "acp://kid-charlie" }),
+                (err: unknown) => err instanceof PlurnkClientHttpError && err.status === 404,
+            );
+            await assert.rejects(
+                () =>
+                    maya.readEntry({
+                        workspace: "gookie",
+                        target: "acp://kid-leo/sessions/2%23coach/messages/m-secret",
+                    }),
+                (err: unknown) => err instanceof PlurnkClientHttpError && err.status === 403,
+            );
+
+            // 4. AcpActorScheme read & find under an actor-isolated model session (`visibility: "actor"`) also redact peer extensions while preserving causal self-reads
+            const dir = new ActorDirectory();
+            await dir.setActor(2, {
+                id: "kid-leo",
+                userName: "leo",
+                displayName: "Leo Curated",
+                "urn:gookie:scim:1.0:Private": { pinHash: "secret-pin" },
+            });
+            await dir.setActor(2, {
+                id: "kid-maya",
+                userName: "maya",
+                displayName: "Maya Curated",
+            });
+            const isolatedScheme = new AcpActorScheme(dir);
+            isolatedScheme.bindApplicationPort(h.port);
+            const coachRow = h.port.sessions.find((s) => s.workspaceId === 2 && s.name === "coach");
+            assert.ok(coachRow !== undefined);
+            await h.port.setSessionVisibility?.({
+                workspaceId: 2,
+                sessionId: coachRow.id,
+                visibility: "actor",
+            });
+            h.port.openMessages.push({
+                path: "message://coach/maya_01",
+                source: "acp://kid-maya/sessions/2%23coach/messages/m-maya-1",
+                actor: { id: "kid-maya", handle: "maya", name: "Maya" },
+                loopId: 77,
+                lifecycle: "running",
+                body: "Hello coach",
+            });
+            const { ctx: isolatedModelCtx, entriesStore: isolatedStore } = makeSchemeCtx(2, "model", "kid-leo");
+            const mayaLoopCtx: SchemeCtx = {
+                ...isolatedModelCtx,
+                sessionId: coachRow.id,
+                loopId: 77,
+            };
+            const parsedLeoTarget = parsePath("acp://kid-leo");
+            assert.ok(parsedLeoTarget !== null);
+            const schemePeerPrep = await isolatedScheme.prepareRepresentation(
+                {
+                    target: parsedLeoTarget,
+                    headers: null,
+                    authority: "kid-leo",
+                    pathname: "",
+                },
+                mayaLoopCtx,
+            );
+            assert.equal(schemePeerPrep.status, 200);
+            const schemePeerJson = JSON.parse(isolatedStore.get("kid-leo:")?.content ?? "{}") as Record<
+                string,
+                unknown
+            >;
+            assert.equal(schemePeerJson.displayName, "Leo Curated");
+            assert.equal(schemePeerJson["urn:gookie:scim:1.0:Private"], undefined);
+        } finally {
+            for (const c of clients) {
+                c.close();
+            }
             await h.close();
         }
     });

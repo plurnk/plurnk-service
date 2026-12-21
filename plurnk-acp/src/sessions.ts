@@ -932,6 +932,19 @@ const workspaceTargetSuffix = (wsTarget: WorkspaceScopeTarget): string =>
           ? String(wsTarget.id)
           : (wsTarget.name ?? "");
 
+export const canPeerDelegateInWorkspace = (
+    seam: ApplicationPort,
+    capabilities: PrincipalCapabilities,
+    canDelegateActor: boolean,
+    wsTarget?: WorkspaceScopeTarget,
+): boolean => {
+    if (seam.credentials?.face() === null) return true;
+    if (canDelegateActor) return true;
+    if (!capabilities.hasRecognizedCapability) return false;
+    if (capabilities.acp) return true;
+    return wsTarget !== undefined && isWorkspaceFullAuthority(capabilities, wsTarget);
+};
+
 export interface ResolvedCallerIdentity {
     readonly principalId: string;
     readonly actorProfile?: ExteriorActorProfile;
@@ -950,6 +963,7 @@ export const resolveCallerIdentity = (
         readonly zoneinfo?: string;
         readonly canDelegateActor?: boolean;
         readonly scopes?: readonly string[];
+        readonly wsTarget?: WorkspaceScopeTarget;
     },
     explicitActor?: ExteriorActorInput,
 ): ResolvedCallerIdentity => {
@@ -958,6 +972,11 @@ export const resolveCallerIdentity = (
     const verifiedHandle = identity.handle;
     const verifiedName = identity.name;
     const canDelegateActor = identity.canDelegateActor === true;
+    const evaluatedIdentity = authActive
+        ? evaluatePrincipalCapabilities(identity.scopes, {
+              scopesSupported: seam.credentials?.face()?.scopesSupported,
+          })
+        : null;
 
     let principalId: string;
     let actorProfile: ExteriorActorProfile | undefined;
@@ -976,7 +995,18 @@ export const resolveCallerIdentity = (
             throw new RequestError(-32602, problem.detail, { ...problem, problem });
         }
         subjectMatches = verifiedSubject !== null && actorsMatch(explicitActor, verifiedSubject);
-        const delegatedAllowed = canDelegateActor && !isDefaultExteriorActor(parsedActor.id);
+        const canDelegate =
+            !authActive ||
+            canDelegateActor ||
+            (evaluatedIdentity !== null &&
+                evaluatedIdentity.ok &&
+                canPeerDelegateInWorkspace(
+                    seam,
+                    evaluatedIdentity.capabilities,
+                    canDelegateActor,
+                    identity.wsTarget,
+                ));
+        const delegatedAllowed = canDelegate && !isDefaultExteriorActor(parsedActor.id);
         if (authActive && !subjectMatches && !delegatedAllowed) {
             const problem = Problems.create(
                 "acp",
@@ -1031,15 +1061,13 @@ export const resolveCallerIdentity = (
     }
 
     if (authActive) {
-        const evaluated = evaluatePrincipalCapabilities(identity.scopes, {
-            scopesSupported: seam.credentials?.face()?.scopesSupported,
-        });
         if (
-            evaluated.ok &&
-            !evaluated.capabilities.acp &&
-            !evaluated.capabilities.fullAuthority &&
-            !hasAnySessionAccess(evaluated.capabilities) &&
-            hasAnyActorAccess(evaluated.capabilities) &&
+            evaluatedIdentity !== null &&
+            evaluatedIdentity.ok &&
+            !evaluatedIdentity.capabilities.acp &&
+            !evaluatedIdentity.capabilities.fullAuthority &&
+            !hasAnySessionAccess(evaluatedIdentity.capabilities) &&
+            hasAnyActorAccess(evaluatedIdentity.capabilities) &&
             (verifiedSubject === null || isDefaultExteriorActor(principalId))
         ) {
             const problem = Problems.create(
@@ -1553,6 +1581,7 @@ export const resolveSessionBinding = async (
             canDelegateActor:
                 bindingOptions?.requestIdentity?.canDelegateActor ?? peer.canDelegateActor,
             scopes: effectiveScopes,
+            wsTarget,
         },
         plurnkMeta.actor,
     );

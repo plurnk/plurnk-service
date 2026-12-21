@@ -18,7 +18,14 @@ import type { WorkspaceModuleEntryRecord } from "@plurnk/plurnk-modules";
 import { ScheduleFunctionalityError } from "./Functionality.ts";
 import Module from "./Module.ts";
 import type { ScheduleDefinition } from "./definition.ts";
-import { ScheduleDeliveryError, hashDefinition, type SchedulerTimers } from "./Scheduler.ts";
+import {
+    ScheduleDeliveryError,
+    advanceWindowEntry,
+    hashDefinition,
+    temporalContinuityHash,
+    type SchedulerTimers,
+} from "./Scheduler.ts";
+import { parseRule } from "./rules.ts";
 
 // 2026-12-21T08:00:00.000Z (Day 1)
 const DAY1_08 = Date.UTC(2026, 11, 21, 8, 0, 0);
@@ -96,6 +103,7 @@ const createHarness = async (envOverrides: Record<string, string> = {}) => {
         sessionId: number;
         prompt: string;
         source: string;
+        kind?: "message" | "event";
         actor?: ExteriorActorProfile;
         loopId: number;
     }> = [];
@@ -220,6 +228,7 @@ const createHarness = async (envOverrides: Record<string, string> = {}) => {
                 sessionId: args.sessionId,
                 prompt: args.prompt,
                 source: args.source ?? "",
+                ...(args.kind === undefined ? {} : { kind: args.kind }),
                 ...(args.actor === undefined ? {} : { actor: args.actor }),
                 loopId,
             });
@@ -319,7 +328,14 @@ const createHarness = async (envOverrides: Record<string, string> = {}) => {
     const upsert = async (
         alias: string,
         rawDef: Record<string, unknown>,
-        identity: { workspaceId: number; isAdmin?: boolean; actor?: ExteriorActorProfile } = { workspaceId: 1 },
+        identity: {
+            workspaceId: number;
+            isAdmin?: boolean;
+            actor?: ExteriorActorProfile;
+            sessionName?: string;
+            scheduleAccess?: "none" | "read" | "write";
+            scopes?: readonly string[];
+        } = { workspaceId: 1 },
     ) => {
         const admitted = await mod.functionality.admit({ alias, ...rawDef }, identity);
         defs.set(alias, admitted.definition);
@@ -446,7 +462,7 @@ test("{§schedule-ledger} workspace_module_entries occurrence persistence migrat
     assert.ok(h.scheduleNotifications().some((n) => n.alias === "legacy-once" && n.event === "removed"));
 });
 
-test("{§schedule-ledger} (canonicalRule, sticky) continuity preserves status, occurrence, and streak across metadata/payload/extension edits and resets on rule or sticky change", async (t) => {
+test("{§schedule-ledger} (canonicalRule, sticky) continuity preserves status, occurrence, and lastDoneAt across metadata/payload/extension edits and resets on rule or sticky change", async (t) => {
     const h = await createHarness();
     t.after(() => h.mod.stop());
 
@@ -465,13 +481,12 @@ test("{§schedule-ledger} (canonicalRule, sticky) continuity preserves status, o
         "workspace.schedule.status",
         { alias: "daily-read", status: "done" },
         { scope: "workspace", workspaceId: 1 },
-    )) as { status: string; occurrence: string; streak: number; reviewAt: string | null; doneAt: string | null };
+    )) as { status: string; occurrence: string; reviewAt: string | null; doneAt: string | null; lastDoneAt: string | null };
     assert.equal(doneRes.status, "done");
     assert.equal(doneRes.occurrence, "2026-12-21");
-    assert.equal(doneRes.streak, 1);
-    assert.ok(doneRes.reviewAt !== null && doneRes.doneAt !== null);
+    assert.ok(doneRes.reviewAt !== null && doneRes.doneAt !== null && doneRes.lastDoneAt !== null);
 
-    // Edit title, description, owner, assignee, on, and vendor extension -> preserves status, occurrence, reviewAt, doneAt, and streak!
+    // Edit title, description, owner, assignee, on, and vendor extension -> preserves status, occurrence, reviewAt, doneAt, and lastDoneAt!
     const { prepared: afterMetaEdit } = await h.upsert("daily-read", {
         rule: "DTSTART;VALUE=DATE:20261221\nRRULE:FREQ=DAILY",
         title: "Read 30 pages",
@@ -485,12 +500,12 @@ test("{§schedule-ledger} (canonicalRule, sticky) continuity preserves status, o
     const detailAfterEdit = (afterMetaEdit.outcomes.get("daily-read") as { detail: Record<string, unknown> }).detail;
     assert.equal(detailAfterEdit.status, "done");
     assert.equal(detailAfterEdit.occurrence, "2026-12-21");
-    assert.equal(detailAfterEdit.streak, 1);
     assert.equal(detailAfterEdit.title, "Read 30 pages");
     assert.equal(detailAfterEdit.owner, "acp://dad");
     assert.equal(detailAfterEdit.assignee, "acp://kid2");
     assert.equal(detailAfterEdit.reviewAt, doneRes.reviewAt);
     assert.equal(detailAfterEdit.doneAt, doneRes.doneAt);
+    assert.equal(detailAfterEdit.lastDoneAt, doneRes.lastDoneAt);
 
     // Flipping `sticky: false -> true` resets temporal continuity!
     const { prepared: afterStickyChange } = await h.upsert("daily-read", {
@@ -501,12 +516,12 @@ test("{§schedule-ledger} (canonicalRule, sticky) continuity preserves status, o
     });
     const detailAfterSticky = (afterStickyChange.outcomes.get("daily-read") as { detail: Record<string, unknown> }).detail;
     assert.equal(detailAfterSticky.status, "open");
-    assert.equal(detailAfterSticky.streak, 0);
     assert.equal(detailAfterSticky.doneAt, null);
+    assert.equal(detailAfterSticky.lastDoneAt, null);
 
-    // Settle again (`streak: 1`), then change `rule` -> resets continuity!
+    // Settle again, then change `rule` -> resets continuity!
     await h.invokeAction("workspace.schedule.status", { alias: "daily-read", status: "done" }, { scope: "workspace", workspaceId: 1 });
-    assert.equal(h.mod.functionality.scheduler.ledgerEntry(1, "daily-read")?.streak, 1);
+    assert.notEqual(h.mod.functionality.scheduler.ledgerEntry(1, "daily-read")?.lastDoneAt, null);
 
     const { prepared: afterRuleChange } = await h.upsert("daily-read", {
         rule: "DTSTART;VALUE=DATE:20261221\nRRULE:FREQ=WEEKLY",
@@ -515,10 +530,10 @@ test("{§schedule-ledger} (canonicalRule, sticky) continuity preserves status, o
     });
     const detailAfterRule = (afterRuleChange.outcomes.get("daily-read") as { detail: Record<string, unknown> }).detail;
     assert.equal(detailAfterRule.status, "open");
-    assert.equal(detailAfterRule.streak, 0);
+    assert.equal(detailAfterRule.lastDoneAt, null);
 });
 
-test("{§schedule-ledger} sticky vs non-sticky VALUE=DATE calendar rollover, zero-inference declarative midnight advance, and streak single-count/reset", async (t) => {
+test("{§schedule-ledger} sticky vs non-sticky VALUE=DATE rollover, midnight day-end expiry, pre-DTSTART 409 guard, and sticky reopen occurrence preservation", async (t) => {
     const h = await createHarness();
     t.after(() => h.mod.stop());
 
@@ -532,72 +547,158 @@ test("{§schedule-ledger} sticky vs non-sticky VALUE=DATE calendar rollover, zer
         title: "Math worksheet",
         sticky: true,
     });
+    await h.upsert("weekly-trash", {
+        rule: "DTSTART;VALUE=DATE:20261221\nRRULE:FREQ=WEEKLY;BYDAY=MO",
+        title: "Take out trash",
+        sticky: false,
+    });
+    await h.upsert("single-day-form", {
+        rule: "2026-12-21",
+        title: "Sign permission slip",
+        sticky: false,
+    });
+    await h.upsert("future-task", {
+        rule: "2026-12-25",
+        title: "Holiday check-in",
+        sticky: true,
+    });
 
-    // Day 1 (2026-12-21): settle both `done`, and verify toggling `done -> review -> done` on the same occurrence never double-counts streak!
+    // B6.2: Pre-DTSTART transitions to `review` or `done` refuse with 409 `schedule-not-active`!
+    for (const prematureStatus of ["review", "done"] as const) {
+        const prob = await catchProblem(() =>
+            h.invokeAction("workspace.schedule.status", { alias: "future-task", status: prematureStatus }, { scope: "workspace", workspaceId: 1 }),
+        );
+        assert.equal(prob.status, 409);
+        assert.match(prob.type, /\/schedule-not-active$/u);
+        assert.match(prob.detail, /has not reached its first scheduled occurrence yet/u);
+    }
+
+    // B6.2: `advanceWindowEntry` resets any pre-DTSTART `"done"` (`occurrence: null`) record to `"open"` once DTSTART arrives.
+    const futureDef = h.defs.get("future-task")!;
+    const futureParsed = parseRule(futureDef.rule);
+    const resetPreStart = advanceWindowEntry(
+        {
+            definitionHash: temporalContinuityHash(futureParsed.text, true),
+            createdAt: DAY1_08,
+            status: "done",
+            occurrence: null,
+            lastFiredAt: null,
+            reviewAt: null,
+            doneAt: DAY1_08,
+            lastDoneAt: DAY1_08,
+            loopId: null,
+        },
+        { definition: futureDef, parsed: futureParsed },
+        Date.UTC(2026, 11, 25, 1, 0, 0),
+    );
+    assert.equal(resetPreStart.changed, true);
+    assert.equal(resetPreStart.entry.status, "open");
+    assert.equal(resetPreStart.entry.occurrence, "2026-12-25");
+    assert.equal(resetPreStart.entry.doneAt, null);
+
+    // Day 1 (Monday 2026-12-21):
+    // - Settle `non-sticky-chore` and `sticky-homework` to `done`.
+    // - Put `weekly-trash` in `review` (left unsettled across midnight!).
+    // - Leave `single-day-form` in `open` (left unsettled across midnight!).
     await h.invokeAction("workspace.schedule.status", { alias: "non-sticky-chore", status: "done" }, { scope: "workspace", workspaceId: 1 });
-    await h.invokeAction("workspace.schedule.status", { alias: "non-sticky-chore", status: "review" }, { scope: "workspace", workspaceId: 1 });
-    const retoggled = (await h.invokeAction(
-        "workspace.schedule.status",
-        { alias: "non-sticky-chore", status: "done" },
-        { scope: "workspace", workspaceId: 1 },
-    )) as { streak: number; occurrence: string };
-    assert.equal(retoggled.occurrence, "2026-12-21");
-    assert.equal(retoggled.streak, 1, "toggling done -> review -> done on the same occurrence increments streak only once");
-
     await h.invokeAction("workspace.schedule.status", { alias: "sticky-homework", status: "done" }, { scope: "workspace", workspaceId: 1 });
-    assert.equal(h.mod.functionality.scheduler.ledgerEntry(1, "sticky-homework")?.streak, 1);
+    await h.invokeAction("workspace.schedule.status", { alias: "weekly-trash", status: "review" }, { scope: "workspace", workspaceId: 1 });
+    assert.equal(h.mod.functionality.scheduler.ledgerEntry(1, "weekly-trash")?.occurrence, "2026-12-21");
+    assert.equal(h.mod.functionality.scheduler.ledgerEntry(1, "single-day-form")?.occurrence, "2026-12-21");
 
-    // Advance across midnight to Day 2 (2026-12-22T00:00:00Z): both advance cleanly from `done` to `open` with `streak: 1` at 0 model loops!
+    // Advance across midnight to Day 2 (Tuesday 2026-12-22T00:05:00Z):
+    // - `non-sticky-chore` & `sticky-homework` advance from `done` to `open` (`2026-12-22`) at 0 model loops, preserving `lastDoneAt`!
+    // - `weekly-trash` (unsettled `review`) and `single-day-form` (unsettled `open`) expire at midnight to `{ status: "open", occurrence: null, reviewAt: null }`, emitting `schedule/changed`!
+    const notifsBeforeMidnight = h.scheduleNotifications().length;
     await h.time.advance(Date.UTC(2026, 11, 22, 0, 5, 0));
-    assert.equal(h.loopRuns.length, 0, "declarative midnight rollover consumes 0 model tokens");
+    assert.equal(h.loopRuns.length, 0, "declarative midnight rollover and expiry consume 0 model tokens");
+
     const day2NonSticky = h.mod.functionality.scheduler.ledgerEntry(1, "non-sticky-chore");
     const day2Sticky = h.mod.functionality.scheduler.ledgerEntry(1, "sticky-homework");
     assert.equal(day2NonSticky?.status, "open");
     assert.equal(day2NonSticky?.occurrence, "2026-12-22");
-    assert.equal(day2NonSticky?.streak, 1);
+    assert.notEqual(day2NonSticky?.lastDoneAt, null);
     assert.equal(day2Sticky?.status, "open");
     assert.equal(day2Sticky?.occurrence, "2026-12-22");
-    assert.equal(day2Sticky?.streak, 1);
+    assert.notEqual(day2Sticky?.lastDoneAt, null);
 
-    // On Day 2: leave `non-sticky-chore` open (missed!) and put `sticky-homework` in `review` (unsettled!).
+    const expiredWeekly = h.mod.functionality.scheduler.ledgerEntry(1, "weekly-trash");
+    assert.equal(expiredWeekly?.status, "open");
+    assert.equal(expiredWeekly?.occurrence, null, "missed non-sticky weekly occurrence expires to null after midnight");
+    assert.equal(expiredWeekly?.reviewAt, null);
+
+    const expiredSingle = h.mod.functionality.scheduler.ledgerEntry(1, "single-day-form");
+    assert.equal(expiredSingle?.status, "open");
+    assert.equal(expiredSingle?.occurrence, null, "missed non-sticky single-day occurrence expires to null after midnight");
+
+    const midnightNotifs = h.scheduleNotifications().slice(notifsBeforeMidnight);
+    assert.ok(midnightNotifs.some((n) => n.alias === "weekly-trash" && n.event === "status" && n.status === "open" && n.occurrence === undefined));
+    assert.ok(midnightNotifs.some((n) => n.alias === "single-day-form" && n.event === "status" && n.status === "open" && n.occurrence === undefined));
+
+    // Trying to submit `weekly-trash` or `single-day-form` to `review` or `done` on Tuesday refuses with 409 `schedule-not-active`!
+    for (const inactiveAlias of ["weekly-trash", "single-day-form"]) {
+        const inactiveProb = await catchProblem(() =>
+            h.invokeAction("workspace.schedule.status", { alias: inactiveAlias, status: "done" }, { scope: "workspace", workspaceId: 1 }),
+        );
+        assert.equal(inactiveProb.status, 409);
+        assert.match(inactiveProb.type, /\/schedule-not-active$/u);
+    }
+
+    // On Day 2 (`2026-12-22`), leave `sticky-homework` in `review` across midnight into Day 3 (`2026-12-23`)!
     await h.invokeAction("workspace.schedule.status", { alias: "sticky-homework", status: "review" }, { scope: "workspace", workspaceId: 1 });
-
-    // Advance across midnight to Day 3 (2026-12-23T09:00:00Z):
-    // - `non-sticky-chore` missed Day 2 -> advances to `2026-12-23` (`status: "open"`) and resets `streak` to `0`!
-    // - `sticky-homework` carries overdue `2026-12-22` forward in `status: "review"` with `streak: 1` preserved!
     await h.time.advance(Date.UTC(2026, 11, 23, 9, 0, 0));
+
     const day3NonSticky = h.mod.functionality.scheduler.ledgerEntry(1, "non-sticky-chore");
     const day3Sticky = h.mod.functionality.scheduler.ledgerEntry(1, "sticky-homework");
     assert.equal(day3NonSticky?.status, "open");
     assert.equal(day3NonSticky?.occurrence, "2026-12-23");
-    assert.equal(day3NonSticky?.streak, 0, "missed non-sticky window resets streak to 0");
     assert.equal(day3Sticky?.status, "review");
     assert.equal(day3Sticky?.occurrence, "2026-12-22", "sticky obligation retains overdue occurrence key");
-    assert.equal(day3Sticky?.streak, 1);
 
-    // Settling overdue `sticky-homework` to `done` on Day 3 increments streak to 2!
+    // B6.1: Settle overdue `sticky-homework` (`2026-12-22`) to `done` on `2026-12-23`, then reopen (`done -> open` and `done -> review`)!
     const settledSticky = (await h.invokeAction(
         "workspace.schedule.status",
         { alias: "sticky-homework", status: "done" },
         { scope: "workspace", workspaceId: 1 },
-    )) as { status: string; occurrence: string; streak: number };
+    )) as { status: string; occurrence: string; doneAt: string | null };
     assert.equal(settledSticky.status, "done");
     assert.equal(settledSticky.occurrence, "2026-12-22");
-    assert.equal(settledSticky.streak, 2);
+    assert.notEqual(settledSticky.doneAt, null);
 
-    // Day 4 (2026-12-24): `sticky-homework` advances cleanly to `2026-12-24` (`open`, `streak: 2`); marking `fail` resets `streak` to `0`.
-    await h.time.advance(Date.UTC(2026, 11, 24, 9, 0, 0));
-    assert.equal(h.mod.functionality.scheduler.ledgerEntry(1, "sticky-homework")?.status, "open");
-    assert.equal(h.mod.functionality.scheduler.ledgerEntry(1, "sticky-homework")?.occurrence, "2026-12-24");
-    assert.equal(h.mod.functionality.scheduler.ledgerEntry(1, "sticky-homework")?.streak, 2);
-
-    const failedSticky = (await h.invokeAction(
+    const reopenedOpen = (await h.invokeAction(
         "workspace.schedule.status",
-        { alias: "sticky-homework", status: "fail" },
+        { alias: "sticky-homework", status: "open" },
         { scope: "workspace", workspaceId: 1 },
-    )) as { status: string; streak: number };
-    assert.equal(failedSticky.status, "fail");
-    assert.equal(failedSticky.streak, 0);
+    )) as { status: string; occurrence: string; doneAt: string | null; reviewAt: string | null; lastDoneAt: string | null };
+    assert.equal(reopenedOpen.status, "open");
+    assert.equal(reopenedOpen.occurrence, "2026-12-22", "reopening sticky overdue obligation preserves 2026-12-22 occurrence");
+    assert.equal(reopenedOpen.doneAt, null);
+    assert.equal(reopenedOpen.reviewAt, null);
+    assert.notEqual(reopenedOpen.lastDoneAt, null);
+
+    await h.invokeAction("workspace.schedule.status", { alias: "sticky-homework", status: "done" }, { scope: "workspace", workspaceId: 1 });
+    const reopenedReview = (await h.invokeAction(
+        "workspace.schedule.status",
+        { alias: "sticky-homework", status: "review" },
+        { scope: "workspace", workspaceId: 1 },
+    )) as { status: string; occurrence: string; doneAt: string | null; reviewAt: string | null };
+    assert.equal(reopenedReview.status, "review");
+    assert.equal(reopenedReview.occurrence, "2026-12-22", "done -> review on sticky overdue obligation preserves 2026-12-22 occurrence");
+    assert.equal(reopenedReview.doneAt, null);
+    assert.notEqual(reopenedReview.reviewAt, null);
+
+    // Advance to next Monday (2026-12-28T00:05:00Z): `weekly-trash` becomes active again with `occurrence: "2026-12-28"`!
+    await h.time.advance(Date.UTC(2026, 11, 28, 0, 5, 0));
+    const nextMondayTrash = h.mod.functionality.scheduler.ledgerEntry(1, "weekly-trash");
+    assert.equal(nextMondayTrash?.status, "open");
+    assert.equal(nextMondayTrash?.occurrence, "2026-12-28");
+    const doneMondayTrash = (await h.invokeAction(
+        "workspace.schedule.status",
+        { alias: "weekly-trash", status: "done" },
+        { scope: "workspace", workspaceId: 1 },
+    )) as { status: string; occurrence: string };
+    assert.equal(doneMondayTrash.status, "done");
+    assert.equal(doneMondayTrash.occurrence, "2026-12-28");
 });
 
 test("{§schedule-principals} non-admin participant authorization matrix across canViewDefinition, admit, assertActionAllowed, run, and bilateral status transitions", async (t) => {
@@ -723,10 +824,205 @@ test("{§schedule-principals} non-admin participant authorization matrix across 
         "workspace.schedule.status",
         { alias: "clean-room", status: "done" },
         { scope: "workspace", workspaceId: 1, isAdmin: false, actor: mom },
-    )) as { status: string; streak: number };
+    )) as { status: string; doneAt: string | null };
     assert.equal(momDone.status, "done");
-    assert.equal(momDone.streak, 1);
+    assert.notEqual(momDone.doneAt, null);
     assert.equal(h.loopRuns.length, 0, "human-owned bilateral lifecycle runs 0 model turns");
+
+    // B3: Non-owner assignee `kid1` CANNOT reopen or return a settled `done` (or `fail`) obligation to `open` or `review`!
+    for (const reopenAttempt of ["open", "review"] as const) {
+        const reopenProb = await catchProblem(() =>
+            h.invokeAction(
+                "workspace.schedule.status",
+                { alias: "clean-room", status: reopenAttempt },
+                { scope: "workspace", workspaceId: 1, isAdmin: false, actor: kid1 },
+            ),
+        );
+        assert.equal(reopenProb.status, 403);
+        assert.equal(reopenProb.type, "https://problems.plurnk.xyz/schedule/functionality/schedule-transition-forbidden");
+    }
+
+    // Owner `mom` marks `fail` -> assignee `kid1` still cannot reopen `fail -> open` or `fail -> review`, while owner `mom` CAN reopen to `open`!
+    await h.invokeAction(
+        "workspace.schedule.status",
+        { alias: "clean-room", status: "fail" },
+        { scope: "workspace", workspaceId: 1, isAdmin: false, actor: mom },
+    );
+    const failReopenProb = await catchProblem(() =>
+        h.invokeAction(
+            "workspace.schedule.status",
+            { alias: "clean-room", status: "open" },
+            { scope: "workspace", workspaceId: 1, isAdmin: false, actor: kid1 },
+        ),
+    );
+    assert.equal(failReopenProb.status, 403);
+    assert.equal(failReopenProb.type, "https://problems.plurnk.xyz/schedule/functionality/schedule-transition-forbidden");
+
+    const momReopened = (await h.invokeAction(
+        "workspace.schedule.status",
+        { alias: "clean-room", status: "open" },
+        { scope: "workspace", workspaceId: 1, isAdmin: false, actor: mom },
+    )) as { status: string };
+    assert.equal(momReopened.status, "open");
+});
+
+test("{§schedule-principals} narrow schedule:read and schedule:write capability scopes govern pure declarative obligations while refusing executable schedules, and slash-namespaced actor IDs (roblox/1003) encode as acp://roblox%2F1003", async (t) => {
+    const h = await createHarness();
+    t.after(() => h.mod.stop());
+    const adapter = h.mod.functionality;
+
+    // Seed one admin executable prompt schedule and one admin pure declarative obligation.
+    const { admitted: execSched } = await h.upsert("admin-cron", {
+        rule: "0 * * * *",
+        target: "session://ops",
+        prompt: "System check.",
+    });
+    const { admitted: teamTask } = await h.upsert("team-task", {
+        rule: "2026-12-21",
+        title: "Review PR queue",
+        owner: "acp://alice",
+        assignee: "acp://bob",
+    });
+
+    const readerIdentity = { workspaceId: 1, isAdmin: false, sessionName: "reader", scopes: ["schedule:read"] as const };
+    const writerIdentity = { workspaceId: 1, isAdmin: false, sessionName: "coordinator", scopes: ["schedule:write"] as const };
+
+    // 1. `schedule:read` sees pure declarative obligations (`team-task`), never sees executable schedules (`admin-cron`), and cannot mutate or transition foreign obligations (nor do distinct session:// principals ever collide).
+    assert.equal(adapter.canViewDefinition("team-task", teamTask.definition, readerIdentity), true);
+    assert.equal(adapter.canViewDefinition("admin-cron", execSched.definition, readerIdentity), false);
+    assert.equal(
+        adapter.canViewDefinition(
+            "coach-only",
+            { rule: "manual", title: "Coach Private", owner: "session://coach" },
+            { workspaceId: 1, isAdmin: false, sessionName: "reader" },
+        ),
+        false,
+        "distinct attenuated session:// principals never match each other",
+    );
+    assert.equal(
+        (await catchProblem(() =>
+            adapter.admit({ alias: "illegal", title: "Foreign", owner: "acp://alice" }, readerIdentity),
+        )).type,
+        "https://problems.plurnk.xyz/schedule/functionality/schedule-owner-forbidden",
+    );
+    assert.equal(
+        (await catchProblem(() =>
+            h.invokeAction(
+                "workspace.schedule.status",
+                { alias: "team-task", status: "done" },
+                { scope: "workspace", workspaceId: 1, isAdmin: false, sessionName: "reader", scopes: ["schedule:read"] },
+            ),
+        )).type,
+        "https://problems.plurnk.xyz/schedule/functionality/schedule-transition-forbidden",
+    );
+
+    // 2. `schedule:write` still fails `403 schedule-execution-forbidden` on `prompt`, `run`, `on`, mutating `admin-cron`, or calling `workspace.schedule.run`!
+    for (const badDef of [
+        { alias: "w-prompt", target: "session://ops", prompt: "No." },
+        { alias: "w-run", run: [{ server: "plurnk", tool: "note", arguments: { text: "No." } }] },
+        { alias: "w-on", title: "Trigger", on: "src/**/*.ts" },
+    ]) {
+        const prob = await catchProblem(() => adapter.admit(badDef, writerIdentity));
+        assert.equal(prob.status, 403);
+        assert.equal(prob.type, "https://problems.plurnk.xyz/schedule/functionality/schedule-execution-forbidden");
+    }
+    for (const verb of ["replace", "enable", "disable", "remove"] as const) {
+        const prob = await catchProblem(() =>
+            adapter.assertOperationAllowed(
+                verb,
+                "admin-cron",
+                { origin: "workspace", definition: execSched.definition, enabled: true },
+                writerIdentity,
+            ),
+        );
+        assert.equal(prob.status, 403);
+        assert.equal(prob.type, "https://problems.plurnk.xyz/schedule/functionality/schedule-execution-forbidden");
+    }
+    assert.equal(
+        (await catchProblem(() =>
+            h.invokeAction(
+                "workspace.schedule.run",
+                { alias: "team-task" },
+                { scope: "workspace", workspaceId: 1, isAdmin: false, sessionName: "coordinator", scheduleAccess: "write" },
+            ),
+        )).type,
+        "https://problems.plurnk.xyz/schedule/functionality/schedule-execution-forbidden",
+    );
+    assert.equal(
+        (await catchProblem(() =>
+            h.invokeAction(
+                "workspace.schedule.status",
+                { alias: "admin-cron", status: "done" },
+                { scope: "workspace", workspaceId: 1, isAdmin: false, sessionName: "coordinator", scheduleAccess: "write" },
+            ),
+        )).type,
+        "https://problems.plurnk.xyz/schedule/functionality/schedule-execution-forbidden",
+    );
+
+    // 3. `schedule:write` allows authoring pure declarative tasks with explicit foreign `owner`/`assignee` (or defaulting omitted `owner` to `callerUri`), modifying/removing them, and transitioning any pure declarative task across `open | review | done | fail`!
+    const { admitted: delegatedTask } = await h.upsert(
+        "roblox-quest",
+        {
+            rule: "2026-12-21",
+            title: "Complete obby stage 3",
+            owner: "session://coach",
+            assignee: "acp://roblox%2F1003",
+        },
+        writerIdentity,
+    );
+    assert.equal(delegatedTask.definition.owner, "session://coach", "schedule:write preserves explicit owner");
+    assert.equal(delegatedTask.definition.assignee, "acp://roblox%2F1003");
+
+    const { admitted: defaultedOwnerTask } = await h.upsert(
+        "coord-note",
+        { rule: "2026-12-21", title: "Triage backlog" },
+        writerIdentity,
+    );
+    assert.equal(defaultedOwnerTask.definition.owner, "session://coordinator", "omitted owner defaults to callerUri");
+    await adapter.assertOperationAllowed(
+        "remove",
+        "team-task",
+        { origin: "workspace", definition: teamTask.definition, enabled: true },
+        writerIdentity,
+    );
+
+    const writerDone = (await h.invokeAction(
+        "workspace.schedule.status",
+        { alias: "team-task", status: "done" },
+        { scope: "workspace", workspaceId: 1, isAdmin: false, sessionName: "coordinator", scopes: ["schedule:write"] },
+    )) as { status: string };
+    assert.equal(writerDone.status, "done");
+
+    // 4. B7 + B2: Slash-namespaced exterior actor `roblox/1003` authors self-owned obligation (`acp://roblox%2F1003`), views assigned `roblox-quest`, submits `open -> review` waking `session://coach` with `kind: "event"`, `source: "schedule:///rules/roblox-quest#review"`, and `submittedBy: acp://roblox%2F1003 (builder_1003)`!
+    const robloxPlayer: ExteriorActorProfile = { id: "roblox/1003", handle: "builder_1003", name: "Builder 1003" };
+    const { admitted: playerSelfTask } = await h.upsert(
+        "player-goal",
+        { rule: "2026-12-21", title: "Collect 50 coins" },
+        { workspaceId: 1, isAdmin: false, actor: robloxPlayer },
+    );
+    assert.equal(playerSelfTask.definition.owner, "acp://roblox%2F1003");
+    assert.equal(adapter.canViewDefinition("player-goal", playerSelfTask.definition, { workspaceId: 1, isAdmin: false, actor: robloxPlayer }), true);
+    assert.equal(adapter.canViewDefinition("roblox-quest", delegatedTask.definition, { workspaceId: 1, isAdmin: false, actor: robloxPlayer }), true);
+
+    const questReview = (await h.invokeAction(
+        "workspace.schedule.status",
+        { alias: "roblox-quest", status: "review" },
+        { scope: "workspace", workspaceId: 1, isAdmin: false, actor: robloxPlayer },
+    )) as { status: string; loopId: number | null };
+    assert.equal(questReview.status, "review");
+    assert.equal(typeof questReview.loopId, "number");
+    assert.equal(h.loopRuns.length, 1);
+    assert.equal(h.loopRuns[0].source, "schedule:///rules/roblox-quest#review");
+    assert.equal(h.loopRuns[0].kind, "event");
+    assert.deepEqual(h.loopRuns[0].actor, robloxPlayer);
+    assert.match(h.loopRuns[0].prompt, /submittedBy: acp:\/\/roblox%2F1003 \(builder_1003\)/u);
+
+    const playerSelfDone = (await h.invokeAction(
+        "workspace.schedule.status",
+        { alias: "player-goal", status: "done" },
+        { scope: "workspace", workspaceId: 1, isAdmin: false, actor: robloxPlayer },
+    )) as { status: string };
+    assert.equal(playerSelfDone.status, "done");
 });
 
 test("{§schedule-principals} automatic session://<owner> review wakeup auto-creates owner session with causal actor and preserves status across loop/terminated", async (t) => {
@@ -755,11 +1051,12 @@ test("{§schedule-principals} automatic session://<owner> review wakeup auto-cre
     assert.equal(typeof reviewRes.loopId, "number");
     assert.deepEqual(h.createdSessions, [{ name: "coach", persona: "writing-coach" }]);
     assert.equal(h.loopRuns.length, 1);
-    assert.equal(h.loopRuns[0].source, "acp://kid1");
+    assert.equal(h.loopRuns[0].source, "schedule:///rules/essay-draft#review");
+    assert.equal(h.loopRuns[0].kind, "event");
     assert.deepEqual(h.loopRuns[0].actor, kid1);
     assert.match(h.loopRuns[0].prompt, /essay-draft/u);
     assert.match(h.loopRuns[0].prompt, /History Essay Draft/u);
-    assert.match(h.loopRuns[0].prompt, /acp:\/\/kid1/u);
+    assert.match(h.loopRuns[0].prompt, /submittedBy: acp:\/\/kid1 \(kid1\)/u);
     assert.match(h.loopRuns[0].prompt, /"status": "done"/u);
 
     // If `loop/terminated` fires after `coach` left it in `"review"` (e.g. asked a question), status stays `"review"`!

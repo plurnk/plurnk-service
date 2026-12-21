@@ -762,6 +762,10 @@ export default class TurnRunner {
             const parsedEvidence: unknown = JSON.parse(message.evidence);
             const rawActor = isRecord(parsedEvidence) && isRecord(parsedEvidence.actor) ? parsedEvidence.actor : null;
             const outputSchema = isRecord(parsedEvidence) && isRecord(parsedEvidence.outputSchema) ? parsedEvidence.outputSchema : undefined;
+            const deliveryKind: "message" | "event" | undefined =
+                isRecord(parsedEvidence) && (parsedEvidence.kind === "message" || parsedEvidence.kind === "event")
+                    ? parsedEvidence.kind
+                    : undefined;
             const actor: ExteriorActorProfile | undefined =
                 rawActor !== null && typeof rawActor.id === "string" && typeof rawActor.handle === "string"
                     ? {
@@ -772,6 +776,7 @@ export default class TurnRunner {
                     : undefined;
             const logEntryId = await this.#materialization.writeArrivalLog({
                 workspaceId, sessionId, loopId, turnId, sequence: nextActionIndex++, body: message.body, source: message.source, resource: message.path,
+                ...(deliveryKind === undefined ? {} : { deliveryKind }),
                 ...(actor === undefined ? {} : { actor }),
                 ...(outputSchema === undefined ? {} : { outputSchema }),
                 selfAddressed: message.source !== null && message.source === message.durable_path,

@@ -2,8 +2,9 @@
 // (signal, lineMarker, tx, rx, attrs) so the client receives
 // structured values, not opaque strings.
 
-import { extractMessageId, normalizeExteriorActorProfiles, type LogEntryWire } from "@plurnk/plurnk-contracts";
+import { normalizeExteriorActorProfiles, type LogEntryWire } from "@plurnk/plurnk-contracts";
 import type { Db } from "../sql/Db.ts";
+import { deriveLogOriginMessageId } from "../sql/plurnk-uri.ts";
 
 // One `log_entries` row as `log_entry_by_id` and `log_entries_recent` select it: the columns the wire carries, the
 // JSON ones still encoded, and the hydration columns the statement derives ({§methods-invocation},
@@ -47,6 +48,11 @@ export interface LogEntryRow {
     readonly answering: string | null;
     readonly replied_to_sources?: string | null;
     readonly replied_to_actors?: string | null;
+    readonly replied_to_message_sources?: string | null;
+    readonly arrival_message_source?: string | null;
+    readonly open_message_count?: number | null;
+    readonly open_message_source?: string | null;
+    readonly prior_message_count?: number | null;
 }
 
 export default class LogEntry {
@@ -66,6 +72,16 @@ export default class LogEntry {
 
     // One hydrated row, as log_entry_by_id and log_entries_recent both select it.
     static wire(row: LogEntryRow): LogEntryWire {
+        const parsedReplied = LogEntry.#parseJsonOrNull(row.replied_to_sources ?? null);
+        const repliedSources = Array.isArray(parsedReplied)
+            ? parsedReplied.filter((item): item is string => typeof item === "string" && item.length > 0)
+            : [];
+        const parsedRepliedMessageSources = LogEntry.#parseJsonOrNull(row.replied_to_message_sources ?? null);
+        const repliedMessageSources = Array.isArray(parsedRepliedMessageSources)
+            ? parsedRepliedMessageSources.filter((item): item is string => typeof item === "string" && item.length > 0)
+            : repliedSources;
+        const repliedActors = normalizeExteriorActorProfiles(LogEntry.#parseJsonOrNull(row.replied_to_actors ?? null));
+        const originMessageId = deriveLogOriginMessageId(row, repliedSources, repliedMessageSources);
         return {
             id: row.id,
             sessionId: row.session_id,
@@ -104,21 +120,9 @@ export default class LogEntry {
             }),
             ...(row.invocation === null ? {} : { invocation: row.invocation }),
             ...(row.answering === null ? {} : { answering: row.answering }),
-            ...(() => {
-                const parsed = LogEntry.#parseJsonOrNull(row.replied_to_sources ?? null);
-                const sources = Array.isArray(parsed)
-                    ? parsed.filter((item): item is string => typeof item === "string" && item.length > 0)
-                    : [];
-                return sources.length > 0 ? { repliedToSources: sources } : {};
-            })(),
-            ...(() => {
-                const actors = normalizeExteriorActorProfiles(LogEntry.#parseJsonOrNull(row.replied_to_actors ?? null));
-                return actors.length > 0 ? { repliedToActors: actors } : {};
-            })(),
-            ...(() => {
-                const originMessageId = extractMessageId(row.loop_prompt_source ?? null, row.session_name);
-                return originMessageId !== null ? { originMessageId } : {};
-            })(),
+            ...(repliedSources.length > 0 ? { repliedToSources: repliedSources } : {}),
+            ...(repliedActors.length > 0 ? { repliedToActors: repliedActors } : {}),
+            ...(originMessageId !== null ? { originMessageId } : {}),
         };
     }
 }

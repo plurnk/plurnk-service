@@ -23,6 +23,7 @@ import {
     requiredWorkspaceCapabilityForFileAction,
     satisfiesCapabilityScope,
     sessionAllowsFiles,
+    type ExteriorActorInput,
     type PlurnkStatement,
     type SessionCapabilityScope,
 } from "@plurnk/plurnk-contracts";
@@ -37,6 +38,7 @@ import {
     assertPeerSessionCeiling,
     assertPeerWorkspaceCeiling,
     assertPeerWorkspaceFullAuthority,
+    canPeerDelegateInWorkspace,
     evaluatePeerCapabilities,
     formatSessionId,
     parseRequestedSessionScope,
@@ -49,7 +51,7 @@ import {
     workspaceScopeTarget,
     type AcpPeer,
 } from "../sessions.ts";
-import { buildDiscovery } from "./schemas.ts";
+import { buildDiscovery, BUILTIN_ACTIONS } from "./schemas.ts";
 
 export const resolveActionTarget = async (
     seam: ApplicationPort,
@@ -146,6 +148,7 @@ export const dispatchBuiltinAction = async (args: {
     readonly verifiedLocale?: string;
     readonly verifiedZoneinfo?: string;
     readonly delegationEnabled: boolean;
+    readonly delegatedActor?: ExteriorActorInput;
     readonly verifiedScopes?: readonly string[];
     readonly actorDirectory?: ActorDirectory;
     readonly peers?: Iterable<AcpPeer>;
@@ -168,10 +171,49 @@ export const dispatchBuiltinAction = async (args: {
         verifiedLocale,
         verifiedZoneinfo,
         delegationEnabled,
+        delegatedActor,
         verifiedScopes,
         actorDirectory,
         peers,
     } = args;
+
+    if (
+        delegatedActor !== undefined &&
+        Object.hasOwn(BUILTIN_ACTIONS, kind) &&
+        kind !== "ping" &&
+        kind !== "discover" &&
+        kind !== "workspace.list" &&
+        kind !== "workspace.actors.list"
+    ) {
+        const builtinTarget = await resolveActionTarget(seam, rawParams, params, false).catch(() => null);
+        const wsTarget =
+            builtinTarget !== null
+                ? workspaceScopeTarget(builtinTarget.workspaceId, builtinTarget.workspaceName)
+                : undefined;
+        const resolved = resolveCallerIdentity(
+            seam,
+            {
+                subject: verifiedSubject,
+                handle: verifiedHandle,
+                name: verifiedName,
+                picture: verifiedPicture,
+                locale: verifiedLocale,
+                zoneinfo: verifiedZoneinfo,
+                canDelegateActor: delegationEnabled,
+                scopes: verifiedScopes,
+                ...(wsTarget !== undefined ? { wsTarget } : {}),
+            },
+            delegatedActor,
+        );
+        const problem = Problems.create(
+            "acp",
+            "actor-not-authorized",
+            403,
+            `Actor '${resolved.principalId}' is not authorized to invoke action '${kind}'.`,
+            { retryable: false },
+        );
+        throw new RequestError(-32000, problem.detail, { ...problem, problem });
+    }
 
     if (kind === "ping") {
         return { handled: true, result: {} };
@@ -677,27 +719,51 @@ export const dispatchBuiltinAction = async (args: {
                     `actor:${target.workspaceId}`,
                 ]);
             }
-            const callerIdentity = resolveCallerIdentity(seam, {
-                subject: verifiedSubject,
-                handle: verifiedHandle,
-                name: verifiedName,
-                picture: verifiedPicture,
-                locale: verifiedLocale,
-                zoneinfo: verifiedZoneinfo,
-                canDelegateActor: delegationEnabled,
-                scopes: verifiedScopes,
-            });
+            const callerIdentity = resolveCallerIdentity(
+                seam,
+                {
+                    subject: verifiedSubject,
+                    handle: verifiedHandle,
+                    name: verifiedName,
+                    picture: verifiedPicture,
+                    locale: verifiedLocale,
+                    zoneinfo: verifiedZoneinfo,
+                    canDelegateActor: delegationEnabled,
+                    scopes: verifiedScopes,
+                    wsTarget,
+                },
+                delegatedActor,
+            );
+            if (delegatedActor !== undefined && isDefaultExteriorActor(callerIdentity.principalId)) {
+                const problem = Problems.create(
+                    "acp",
+                    "actor-invalid",
+                    400,
+                    `Delegated actor '${callerIdentity.principalId}' must be a non-default exterior actor.`,
+                    { retryable: false },
+                );
+                throw new RequestError(-32602, problem.detail, { ...problem, problem });
+            }
+            const isStewardViewer = isWorkspaceFullAuthority(caps, wsTarget) && delegatedActor === undefined;
             await actorDirectory.assertActorRosterAdmitted({
                 workspaceId: target.workspaceId,
                 actorId: callerIdentity.principalId,
-                isFullWorkspaceAuthority: isWorkspaceFullAuthority(caps, wsTarget),
+                isFullWorkspaceAuthority: isStewardViewer,
                 isDelegatedExteriorActor: callerIdentity.isDelegatedExteriorActor,
             });
-            const includeInactive =
-                params.includeInactive === true && isWorkspaceFullAuthority(caps, wsTarget);
+            if (delegatedActor !== undefined && callerIdentity.claims !== undefined) {
+                await actorDirectory.autoUpsertActorClaims(target.workspaceId, callerIdentity.claims);
+            }
             return {
                 handled: true,
-                result: await actorDirectory.listActors(target.workspaceId, { includeInactive }),
+                result: await actorDirectory.listActorsForViewer(
+                    target.workspaceId,
+                    {
+                        isSteward: isStewardViewer,
+                        callerActorId: callerIdentity.principalId,
+                    },
+                    { includeInactive: params.includeInactive === true },
+                ),
             };
         }
         assertPeerWorkspaceFullAuthority(seam, verifiedScopes, wsTarget);
@@ -843,21 +909,44 @@ export const dispatchBuiltinAction = async (args: {
     if (kind === "entry.read") {
         const target = await resolveActionTarget(seam, rawParams, params, false);
         const wsTarget = workspaceScopeTarget(target.workspaceId, target.workspaceName);
-        if (target.hasSession) {
-            assertPeerSessionCeiling(seam, verifiedScopes, wsTarget, target.sessionCapabilityScope, target.sessionName);
-        } else {
-            assertPeerWorkspaceFullAuthority(seam, verifiedScopes, wsTarget);
-        }
+        const { capabilities: peerCaps } = target.hasSession
+            ? assertPeerSessionCeiling(seam, verifiedScopes, wsTarget, target.sessionCapabilityScope, target.sessionName)
+            : (() => {
+                  assertPeerWorkspaceFullAuthority(seam, verifiedScopes, wsTarget);
+                  return { capabilities: evaluatePeerCapabilities(seam, verifiedScopes) };
+              })();
+        const callerIdentity = resolveCallerIdentity(seam, {
+            subject: verifiedSubject,
+            handle: verifiedHandle,
+            name: verifiedName,
+            picture: verifiedPicture,
+            locale: verifiedLocale,
+            zoneinfo: verifiedZoneinfo,
+            canDelegateActor: delegationEnabled,
+            scopes: verifiedScopes,
+            wsTarget,
+        });
         await seam.activateWorkspace?.({ workspaceId: target.workspaceId });
-        return {
-            handled: true,
-            result: await seam.readEntry({
+        const runRead = () =>
+            seam.readEntry({
                 workspaceId: target.workspaceId,
                 ...(target.hasSession ? { sessionId: target.sessionId } : {}),
                 target: typeof params.target === "string" ? params.target : "",
                 ...(typeof params.channel === "string" ? { channel: params.channel } : {}),
                 ...(typeof params.offset === "number" ? { offset: params.offset } : {}),
-            }),
+            });
+        return {
+            handled: true,
+            result:
+                actorDirectory !== undefined
+                    ? await actorDirectory.withViewer(
+                          {
+                              isSteward: isWorkspaceFullAuthority(peerCaps, wsTarget),
+                              callerActorId: callerIdentity.principalId,
+                          },
+                          runRead,
+                      )
+                    : await runRead(),
         };
     }
 
@@ -1098,21 +1187,44 @@ export const dispatchBuiltinAction = async (args: {
         }
         const target = await resolveActionTarget(seam, rawParams, params, false);
         const wsTarget = workspaceScopeTarget(target.workspaceId, target.workspaceName);
-        if (target.hasSession) {
-            assertPeerSessionCeiling(seam, verifiedScopes, wsTarget, target.sessionCapabilityScope, target.sessionName);
-        } else {
-            assertPeerWorkspaceFullAuthority(seam, verifiedScopes, wsTarget);
-        }
+        const { capabilities: peerCaps } = target.hasSession
+            ? assertPeerSessionCeiling(seam, verifiedScopes, wsTarget, target.sessionCapabilityScope, target.sessionName)
+            : (() => {
+                  assertPeerWorkspaceFullAuthority(seam, verifiedScopes, wsTarget);
+                  return { capabilities: evaluatePeerCapabilities(seam, verifiedScopes) };
+              })();
+        const callerIdentity = resolveCallerIdentity(seam, {
+            subject: verifiedSubject,
+            handle: verifiedHandle,
+            name: verifiedName,
+            picture: verifiedPicture,
+            locale: verifiedLocale,
+            zoneinfo: verifiedZoneinfo,
+            canDelegateActor: delegationEnabled,
+            scopes: verifiedScopes,
+            wsTarget,
+        });
         await seam.activateWorkspace?.({ workspaceId: target.workspaceId });
-        return {
-            handled: true,
-            result: await seam.findEntries({
+        const runFind = () =>
+            seam.findEntries!({
                 workspaceId: target.workspaceId,
                 ...(target.hasSession ? { sessionId: target.sessionId } : {}),
                 path: typeof params.path === "string" ? params.path : "",
                 ...(typeof params.pattern === "string" ? { pattern: params.pattern } : {}),
                 ...(typeof params.limit === "number" ? { limit: params.limit } : {}),
-            }),
+            });
+        return {
+            handled: true,
+            result:
+                actorDirectory !== undefined
+                    ? await actorDirectory.withViewer(
+                          {
+                              isSteward: isWorkspaceFullAuthority(peerCaps, wsTarget),
+                              callerActorId: callerIdentity.principalId,
+                          },
+                          runFind,
+                      )
+                    : await runFind(),
         };
     }
 
@@ -1327,6 +1439,7 @@ export const dispatchBuiltinAction = async (args: {
             zoneinfo: verifiedZoneinfo,
             canDelegateActor: delegationEnabled,
             scopes: verifiedScopes,
+            wsTarget,
         });
         if (actorDirectory !== undefined) {
             await actorDirectory.assertActorRosterAdmitted({
@@ -1395,7 +1508,13 @@ export const dispatchBuiltinAction = async (args: {
                     };
                 }
                 const subjectMatches = verifiedSubject !== null && actorsMatch(stmt.actor, verifiedSubject);
-                const delegatedAllowed = delegationEnabled && !isDefaultExteriorActor(parsedActor.id);
+                const canDelegateInWs = canPeerDelegateInWorkspace(
+                    seam,
+                    peerCaps,
+                    delegationEnabled,
+                    wsTarget,
+                );
+                const delegatedAllowed = canDelegateInWs && !isDefaultExteriorActor(parsedActor.id);
                 if (authActive && !subjectMatches && !delegatedAllowed) {
                     return {
                         handled: true,
@@ -1492,13 +1611,24 @@ export const dispatchBuiltinAction = async (args: {
             enrichedStatements.push(stmt);
         }
         await seam.ensureRuntimeSession(target.workspaceId);
-        const results = await seam.dispatchClientAction({
-            workspaceId: target.workspaceId,
-            actor: callerActor,
-            ...(target.hasSession ? { contextSessionId: target.sessionId } : {}),
-            ...(ceiling !== null ? { capabilityScope: ceiling } : {}),
-            statements: enrichedStatements,
-        });
+        const runDispatch = () =>
+            seam.dispatchClientAction({
+                workspaceId: target.workspaceId,
+                actor: callerActor,
+                ...(target.hasSession ? { contextSessionId: target.sessionId } : {}),
+                ...(ceiling !== null ? { capabilityScope: ceiling } : {}),
+                statements: enrichedStatements,
+            });
+        const results =
+            actorDirectory !== undefined
+                ? await actorDirectory.withViewer(
+                      {
+                          isSteward: isWorkspaceFullAuthority(peerCaps, wsTarget),
+                          callerActorId: callerIdentity.principalId,
+                      },
+                      runDispatch,
+                  )
+                : await runDispatch();
         return { handled: true, result: { results } };
     }
 

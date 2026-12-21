@@ -273,7 +273,6 @@ test("{§application-session-observation} {§notifications} WatchStore homomorph
         owner: "session://coach",
         assignee: "acp://kid1",
         occurrence: "2026-12-21",
-        streak: 3,
     });
     Validator.assertDaemonNotification(scheduleChanged);
     assert.equal(scheduleChanged.workspaceId, 1);

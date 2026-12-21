@@ -1,5 +1,6 @@
 import type { DaemonNotification, DaemonNotificationEvent } from "./ApplicationNotifications.ts";
 import type { ExteriorActorProfile } from "./ActorIdentity.ts";
+import type { ScheduleAccessLevel } from "./Capabilities.ts";
 import type { FunctionalityScope } from "./Functionality.ts";
 import type { LoopLifecycle } from "./LoopLifecycle.ts";
 import type { LogAddressColumns } from "./LogRow.ts";
@@ -101,6 +102,7 @@ export type ApplicationActionContext =
           readonly actor?: ExteriorActorProfile;
           readonly scopes?: readonly string[];
           readonly isAdmin?: boolean;
+          readonly scheduleAccess?: ScheduleAccessLevel;
       }
     | {
           readonly scope: "workspace";
@@ -111,6 +113,7 @@ export type ApplicationActionContext =
           readonly actor?: ExteriorActorProfile;
           readonly scopes?: readonly string[];
           readonly isAdmin?: boolean;
+          readonly scheduleAccess?: ScheduleAccessLevel;
       }
     | {
           readonly scope: "session";
@@ -121,6 +124,7 @@ export type ApplicationActionContext =
           readonly actor?: ExteriorActorProfile;
           readonly scopes?: readonly string[];
           readonly isAdmin?: boolean;
+          readonly scheduleAccess?: ScheduleAccessLevel;
       };
 
 export interface ApplicationActionDescriptor {
@@ -453,8 +457,8 @@ export interface ScheduleRunResult {
     readonly lastFiredAt?: string | null;
     readonly reviewAt?: string | null;
     readonly doneAt?: string | null;
+    readonly lastDoneAt?: string | null;
     readonly occurrence?: string | null;
-    readonly streak?: number;
     readonly owner?: string | null;
     readonly assignee?: string | null;
     readonly results?: readonly ScheduledStepReceipt[];

@@ -230,6 +230,7 @@ export interface ApplicationPort extends HttpHost {
         readonly sessionId: number;
         readonly loopId?: number;
         readonly prompt: string;
+        readonly kind?: "message" | "event";
         readonly source?: string;
         readonly actor?: ExteriorActorProfile;
         readonly messageAddress?: string;

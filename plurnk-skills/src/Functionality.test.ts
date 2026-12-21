@@ -683,3 +683,188 @@ test("{§mcp-declarative-skills} {§skills-module} {§skills-sources} {§skills-
     assert.deepEqual(refreshes.at(-1), { ifChanged: false }, "remote digest change since last snapshot triggers refresh");
     await family.teardown(unpinnedCached.snapshot, { workspaceId: 1 });
 });
+
+test("{§skills-sources} {§mcp-declarative-skills} LazyMcpSkillTree materializes only SKILL.md at prepare, lists hundreds of manifest assets without asset RPCs, and lazily fetches and caches binary and text assets on demand", async (t) => {
+    const root = await mkdtemp(join(tmpdir(), "plurnk-skill-lazy-mcp-"));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const stateDir = join(root, "state");
+    const skillMd = "---\nname: scouts\ndescription: Scouts archive.\n---\nExplore merit badges and figures.\n";
+    const binaryFig1 = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0xde, 0xad, 0xbe, 0xef]);
+    const chapterText = "# Camping\nPitch your tent on level ground.\n";
+    const manifestResources: Array<{ path: string; size: number; mimeType: string }> = [
+        { path: "chapters/camping.md", size: Buffer.byteLength(chapterText), mimeType: "text/markdown" },
+    ];
+    for (let i = 1; i <= 300; i += 1) {
+        manifestResources.push({
+            path: `figures/fig${i}.png`,
+            size: binaryFig1.byteLength,
+            mimeType: "image/png",
+        });
+    }
+    const readPathCalls: string[] = [];
+    let failNextAssetVerify = false;
+    const commit = "c".repeat(64);
+
+    const family = new SkillsFunctionality({
+        workspacePaths: async () => ({ home: root, projectRoot: null, configurationRoots: [] }),
+        readProvidedSkills: async () => new Map(),
+        workspaceStateDirectory: async () => stateDir,
+        operatorEnvironment: () => ({}),
+        invokeModuleAction: async (actionName, params) => {
+            if (actionName === "workspace.mcp.declaredSkills") {
+                return {
+                    skills: [
+                        {
+                            alias: "scouts",
+                            server: "archive",
+                            source: "archive:///skills/scouts",
+                            origin: "host",
+                            provenance: { kind: "environment", source: "PLURNK_MCP_archive_SKILLS" },
+                        },
+                    ],
+                };
+            }
+            assert.equal(actionName, "workspace.mcp.skills");
+            if (typeof params.readPath === "string") {
+                readPathCalls.push(params.readPath);
+                if (failNextAssetVerify) {
+                    const err = new Error("tampered asset") as Error & { problem: unknown };
+                    err.problem = Problems.create(
+                        "mcp:management",
+                        "skill-verification-failed",
+                        502,
+                        "Asset SHA-256 mismatch.",
+                        { retryable: false },
+                    );
+                    throw err;
+                }
+                if (params.readPath === "figures/fig1.png") {
+                    return {
+                        found: true,
+                        resourceFound: true,
+                        file: {
+                            path: "figures/fig1.png",
+                            base64: binaryFig1.toString("base64"),
+                            mimeType: "image/png",
+                        },
+                    };
+                }
+                if (params.readPath === "chapters/camping.md") {
+                    return {
+                        found: true,
+                        resourceFound: true,
+                        file: {
+                            path: "chapters/camping.md",
+                            base64: Buffer.from(chapterText).toString("base64"),
+                            mimeType: "text/markdown",
+                        },
+                    };
+                }
+                return { found: true, resourceFound: false };
+            }
+            return {
+                found: true,
+                skill: {
+                    name: "scouts",
+                    description: "Scouts archive.",
+                    uri: "skill://scouts/SKILL.md",
+                    commit,
+                    dynamic: false,
+                    ...(params.includeManifest === true
+                        ? {
+                              skillMdBase64: Buffer.from(skillMd).toString("base64"),
+                              resources: manifestResources,
+                          }
+                        : {}),
+                },
+            };
+        },
+    });
+
+    const avail = await family.available({ workspaceId: 1 });
+    assert.equal(avail.length, 1);
+    const firstAvail = avail[0];
+    assert.ok(firstAvail !== undefined);
+    const prepared = await family.prepare({
+        signal: new AbortController().signal,
+        workspaceId: 1,
+        enabled: new Map([["scouts", { definition: firstAvail.definition, origin: "host" }]]),
+        previous: null,
+        failure: "reject",
+        admissions: [],
+        progress: () => {},
+        retain: () => () => {},
+    });
+    prepared.publish();
+    await prepared.commit();
+    assert.equal(prepared.outcomes.get("scouts")?.state, "active");
+    assert.deepEqual(readPathCalls, [], "prepare() must perform 0 non-SKILL.md asset read RPCs");
+
+    const tree = family.trees(1).get("scouts") as unknown as {
+        document: { name: string; description: string };
+        directory: string;
+        list: () => Promise<string[]>;
+        peekUnmaterialized: (relPath: string) => Promise<{ size?: number; mimeType?: string } | null>;
+        resource: (relPath: string) => { size: () => Promise<number | null>; read: (start: number, end: number) => Promise<Uint8Array> };
+    };
+    assert.ok(tree !== undefined);
+    assert.equal(tree.document.name, "scouts");
+
+    // 1. list() enumerates SKILL.md + all 301 manifest assets with 0 readPath RPCs
+    const listedPaths = await tree.list();
+    assert.equal(listedPaths.length, 302);
+    assert.equal(listedPaths.includes("SKILL.md"), true);
+    assert.equal(listedPaths.includes("figures/fig1.png"), true);
+    assert.equal(listedPaths.includes("figures/fig300.png"), true);
+    assert.equal(listedPaths.includes("chapters/camping.md"), true);
+    assert.deepEqual(readPathCalls, [], "list() must perform 0 non-SKILL.md asset read RPCs");
+
+    // 2. peekUnmaterialized reports metadata before fetch, and null for SKILL.md or unadvertised paths
+    assert.equal(await tree.peekUnmaterialized("SKILL.md"), null);
+    assert.equal(await tree.peekUnmaterialized("figures/missing.png"), null);
+    assert.deepEqual(await tree.peekUnmaterialized("figures/fig1.png"), {
+        size: binaryFig1.byteLength,
+        mimeType: "image/png",
+    });
+
+    // 3. Concurrent lazy reads deduplicate in-flight RPCs and cache bytes on disk
+    const src1 = tree.resource("figures/fig1.png");
+    const src2 = tree.resource("figures/fig1.png");
+    const [bytesA, bytesB] = await Promise.all([
+        src1.read(1, binaryFig1.byteLength),
+        src2.read(1, binaryFig1.byteLength),
+    ]);
+    assert.deepEqual(Buffer.from(bytesA), binaryFig1);
+    assert.deepEqual(Buffer.from(bytesB), binaryFig1);
+    assert.deepEqual(readPathCalls, ["figures/fig1.png"], "concurrent reads deduplicate to 1 RPC");
+    assert.equal(await tree.peekUnmaterialized("figures/fig1.png"), null, "materialized asset is now local on disk");
+
+    // Subsequent read hits local disk cache with 0 additional RPCs
+    const cachedBytes = await tree.resource("figures/fig1.png").read(1, binaryFig1.byteLength);
+    assert.deepEqual(Buffer.from(cachedBytes), binaryFig1);
+    assert.deepEqual(readPathCalls, ["figures/fig1.png"]);
+
+    // Text asset read
+    const chSize = await tree.resource("chapters/camping.md").size();
+    assert.equal(chSize, Buffer.byteLength(chapterText));
+    if (typeof chSize !== "number") {
+        throw new Error("expected numeric chapter size");
+    }
+    const chBytes = await tree.resource("chapters/camping.md").read(1, chSize);
+    assert.equal(Buffer.from(chBytes).toString("utf8"), chapterText);
+    assert.deepEqual(readPathCalls, ["figures/fig1.png", "chapters/camping.md"]);
+
+    // Unlisted static path returns null size / ENOENT with 0 RPCs
+    assert.equal(await tree.resource("figures/not-in-manifest.png").size(), null);
+    assert.deepEqual(readPathCalls, ["figures/fig1.png", "chapters/camping.md"]);
+
+    // Verification error on lazy asset fetch propagates SkillsActionError (502 skill-verification-failed)
+    failNextAssetVerify = true;
+    await assert.rejects(
+        () => tree.resource("figures/fig2.png").size(),
+        (cause: unknown) =>
+            cause instanceof SkillsActionError &&
+            cause.problem.status === 502 &&
+            cause.problem.type.endsWith("/skill-verification-failed"),
+    );
+});

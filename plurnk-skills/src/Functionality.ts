@@ -48,6 +48,7 @@ import type {
     ModuleSetupSeam,
     WorkspacePaths,
 } from "@plurnk/plurnk-modules";
+import LazyMcpSkillTree from "./LazyMcpSkillTree.ts";
 import SkillSource, { isFile, isInsidePath } from "./SkillSource.ts";
 import { SkillsActionError, actionError, messageOf } from "./problems.ts";
 
@@ -522,6 +523,8 @@ export default class SkillsFunctionality implements FunctionalityAdapter<never, 
             readonly server: string;
             readonly skill?: string;
             readonly includeFiles?: boolean;
+            readonly includeManifest?: boolean;
+            readonly readPath?: string;
             readonly verify?: boolean;
         },
         source: string,
@@ -730,6 +733,36 @@ export default class SkillsFunctionality implements FunctionalityAdapter<never, 
         return { alias, definition: { ...definition, commit: await this.#source.resolveCommit(located.location, definition.ref, { publicOnly: enforcePublicOnly }) } };
     }
 
+    async #fetchMcpSkillAsset(
+        workspaceId: number,
+        server: string,
+        alias: string,
+        relPath: string,
+        source: string,
+    ): Promise<
+        | { readonly found: true; readonly base64: string; readonly mimeType?: string }
+        | { readonly found: false }
+    > {
+        const res = await this.#invokeMcpSkills(
+            workspaceId,
+            { server, skill: alias, readPath: relPath, verify: true },
+            source,
+        );
+        if (res.found !== true || res.resourceFound === false || !isRecord(res.file)) {
+            return { found: false };
+        }
+        if (typeof res.file.base64 !== "string") {
+            return { found: false };
+        }
+        return {
+            found: true,
+            base64: res.file.base64,
+            ...(typeof res.file.mimeType === "string" && res.file.mimeType.length > 0
+                ? { mimeType: res.file.mimeType }
+                : {}),
+        };
+    }
+
     // {§skills-sources} — complete source identity owns a reusable materialization within one workspace.
     async #loadSource(
         alias: string,
@@ -738,7 +771,7 @@ export default class SkillsFunctionality implements FunctionalityAdapter<never, 
         paths: WorkspacePaths,
         signal: AbortSignal,
         exempt: boolean,
-    ): Promise<SkillDirectory> {
+    ): Promise<SkillTree> {
         signal.throwIfAborted();
         let enforcePublicOnly = false;
         if (!exempt) {
@@ -760,16 +793,35 @@ export default class SkillsFunctionality implements FunctionalityAdapter<never, 
                     ? this.#declaredPins.get(workspaceId)?.get(alias)
                     : undefined;
             const knownCommit = definition.commit ?? expectedSha256;
+            const loadLazyOrLegacyDir = async (root: string): Promise<SkillTree> => {
+                const cachedDir = join(root, alias);
+                const manifestPath = join(root, "manifest.json");
+                if (await isFile(manifestPath)) {
+                    return await LazyMcpSkillTree.load({
+                        alias,
+                        directory: cachedDir,
+                        manifestPath,
+                        fetchAsset: (relPath) =>
+                            this.#fetchMcpSkillAsset(workspaceId, mcp.server, alias, relPath, definition.source!),
+                    });
+                }
+                return await this.#loadDirectory(alias, cachedDir);
+            };
             let root: string;
             let resolvedCommit: string;
-            let rawFiles: readonly unknown[];
+            let skillRecord: Record<string, unknown>;
             if (knownCommit !== undefined) {
                 root = cacheRootFor(knownCommit);
                 const cached = join(root, alias);
                 const hasCached = await isFile(join(cached, "SKILL.md"));
                 const res = await this.#invokeMcpSkills(
                     workspaceId,
-                    { server: mcp.server, skill: alias, includeFiles: !hasCached, verify: true },
+                    {
+                        server: mcp.server,
+                        skill: alias,
+                        ...(hasCached ? {} : { includeManifest: true }),
+                        verify: true,
+                    },
                     definition.source!,
                 );
                 signal.throwIfAborted();
@@ -803,27 +855,13 @@ export default class SkillsFunctionality implements FunctionalityAdapter<never, 
                         retryable: false,
                     });
                 }
-                if (hasCached) return this.#loadDirectory(alias, cached);
+                if (hasCached) return await loadLazyOrLegacyDir(root);
                 resolvedCommit = res.skill.commit;
-                rawFiles = Array.isArray(res.skill.files) ? res.skill.files : [];
+                skillRecord = res.skill;
             } else {
-                const probe = await this.#invokeMcpSkills(
-                    workspaceId,
-                    { server: mcp.server, skill: alias, verify: true },
-                    definition.source!,
-                );
-                signal.throwIfAborted();
-                if (probe.found !== true || !isRecord(probe.skill) || typeof probe.skill.commit !== "string") {
-                    throw actionError("skill-not-found", 404, `'${definition.source}' carries no Agent Skill named '${alias}'.`, {
-                        name: alias, source: definition.source, retryable: false,
-                    });
-                }
-                root = cacheRootFor(probe.skill.commit);
-                const cached = join(root, alias);
-                if (await isFile(join(cached, "SKILL.md"))) return this.#loadDirectory(alias, cached);
                 const res = await this.#invokeMcpSkills(
                     workspaceId,
-                    { server: mcp.server, skill: alias, includeFiles: true, verify: true },
+                    { server: mcp.server, skill: alias, includeManifest: true, verify: true },
                     definition.source!,
                 );
                 signal.throwIfAborted();
@@ -832,11 +870,56 @@ export default class SkillsFunctionality implements FunctionalityAdapter<never, 
                         name: alias, source: definition.source, retryable: false,
                     });
                 }
-                root = cacheRootFor(res.skill.commit);
-                const racedCached = join(root, alias);
-                if (await isFile(join(racedCached, "SKILL.md"))) return this.#loadDirectory(alias, racedCached);
                 resolvedCommit = res.skill.commit;
-                rawFiles = Array.isArray(res.skill.files) ? res.skill.files : [];
+                root = cacheRootFor(resolvedCommit);
+                const cached = join(root, alias);
+                if (await isFile(join(cached, "SKILL.md"))) return await loadLazyOrLegacyDir(root);
+                skillRecord = res.skill;
+            }
+            if (typeof skillRecord.skillMdBase64 === "string") {
+                try {
+                    await LazyMcpSkillTree.installManifest({
+                        alias,
+                        source: definition.source!,
+                        root,
+                        commit: resolvedCommit,
+                        dynamic: skillRecord.dynamic === true,
+                        skillMdBase64: skillRecord.skillMdBase64,
+                        resources: LazyMcpSkillTree.parseManifestEntries(skillRecord.resources),
+                        signal,
+                    });
+                } catch (cause) {
+                    if (cause instanceof SkillsActionError) throw cause;
+                    throw actionError("install-failed", 500, `Agent Skill '${alias}' could not be placed under ${root}: ${messageOf(cause)}`, {
+                        name: alias, retryable: false,
+                    }, cause);
+                }
+                return await LazyMcpSkillTree.load({
+                    alias,
+                    directory: join(root, alias),
+                    manifestPath: join(root, "manifest.json"),
+                    fetchAsset: (relPath) =>
+                        this.#fetchMcpSkillAsset(workspaceId, mcp.server, alias, relPath, definition.source!),
+                });
+            }
+            let rawFiles = Array.isArray(skillRecord.files) ? skillRecord.files : undefined;
+            if (rawFiles === undefined) {
+                const legacyRes = await this.#invokeMcpSkills(
+                    workspaceId,
+                    { server: mcp.server, skill: alias, includeFiles: true, verify: true },
+                    definition.source!,
+                );
+                signal.throwIfAborted();
+                if (legacyRes.found !== true || !isRecord(legacyRes.skill) || typeof legacyRes.skill.commit !== "string") {
+                    throw actionError("skill-not-found", 404, `'${definition.source}' carries no Agent Skill named '${alias}'.`, {
+                        name: alias, source: definition.source, retryable: false,
+                    });
+                }
+                resolvedCommit = legacyRes.skill.commit;
+                root = cacheRootFor(resolvedCommit);
+                const racedCached = join(root, alias);
+                if (await isFile(join(racedCached, "SKILL.md"))) return await loadLazyOrLegacyDir(root);
+                rawFiles = Array.isArray(legacyRes.skill.files) ? legacyRes.skill.files : [];
             }
             const files = rawFiles.filter((f): f is { readonly path: string; readonly base64: string } =>
                 isRecord(f) && typeof f.path === "string" && typeof f.base64 === "string"
@@ -969,7 +1052,7 @@ export default class SkillsFunctionality implements FunctionalityAdapter<never, 
                 if (tree === undefined) throw actionError("skill-missing", 404, `Agent Skill '${alias}' is not provided by this service.`, { name: alias, retryable: false });
                 trees.set(new URL(`skill://${alias}/`).hostname, tree);
                 outcomes.set(alias, { state: "active", detail: {
-                    ...(tree instanceof SkillDirectory ? { path: tree.directory } : {}),
+                    ...("directory" in tree && typeof tree.directory === "string" ? { path: tree.directory } : {}),
                     description: tree.document.description,
                 } });
             } catch (cause) {

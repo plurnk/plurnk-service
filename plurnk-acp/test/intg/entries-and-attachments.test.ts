@@ -506,7 +506,8 @@ test(
                         assert.equal(pRes.status, expected, `persona:// for ${tok}`);
                     }
 
-                    // - acp://<id>: Alice reads acp://alice-id (200) but gets 403 on acp://bob-id; admin/session read both (200)
+                    // - acp://<id>: Alice reads acp://alice-id (200) and active peer acp://bob-id as public SCIM projection (200),
+                    //   while files-only principal without participant access gets 403 (#698 A3.2)
                     assert.equal(
                         (
                             await fetch(
@@ -516,11 +517,24 @@ test(
                         ).status,
                         200,
                     );
+                    const alicePeerRead = await fetch(
+                        `${origin}/acp/rooted-box/entries?target=${encodeURIComponent("acp://bob-id")}`,
+                        { headers: { authorization: "Bearer alice-actor" } },
+                    );
+                    assert.equal(alicePeerRead.status, 200);
+                    const alicePeerBob = (await alicePeerRead.json()) as {
+                        readonly id: string;
+                        readonly schemas: readonly string[];
+                        readonly emails?: unknown;
+                    };
+                    assert.equal(alicePeerBob.id, "bob-id");
+                    assert.deepEqual(alicePeerBob.schemas, ["urn:ietf:params:scim:schemas:core:2.0:User"]);
+                    assert.equal(alicePeerBob.emails, undefined);
                     assert.equal(
                         (
                             await fetch(
                                 `${origin}/acp/rooted-box/entries?target=${encodeURIComponent("acp://bob-id")}`,
-                                { headers: { authorization: "Bearer alice-actor" } },
+                                { headers: { authorization: "Bearer files-ro-rooted" } },
                             )
                         ).status,
                         403,

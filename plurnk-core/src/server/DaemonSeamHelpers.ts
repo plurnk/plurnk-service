@@ -80,7 +80,7 @@ export const emitCommittedLogEntry = async (
                   .map((src) => extractMessageId(src, row.sessionName))
                   .filter((id): id is string => id !== null)
             : [];
-    const originMessageId = extractMessageId(row.promptSource, row.sessionName);
+    const originMessageId = entry.originMessageId ?? null;
     notifications.broadcast({ workspaceId }, "session/replied", {
         workspaceId,
         sessionId: entry.sessionId,

@@ -70,7 +70,7 @@
         "prepack": "npm run build"
     },
     "dependencies": {
-        "@earendil-works/pi-ai": "1.10.0",
+        "@earendil-works/pi-ai": "1.11.0",
         "@plurnk/plurnk-aliases": "^14.0.0",
         "@plurnk/plurnk-contracts": "^14.0.0",
         "@plurnk/plurnk-meta": "^14.0.0",

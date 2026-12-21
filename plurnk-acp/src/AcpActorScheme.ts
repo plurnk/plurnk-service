@@ -2,6 +2,7 @@
 
 import {
     PathSyntax,
+    extractExteriorActorId,
     isDefaultExteriorActor,
     isRecord,
     parseExteriorActor,
@@ -16,6 +17,7 @@ import {
     type ScimUser,
     type SendStatement,
 } from "@plurnk/plurnk-contracts";
+import type { ApplicationPort } from "@plurnk/plurnk-contracts/port";
 import {
     Matcher,
     MessageAttachments,
@@ -32,7 +34,7 @@ import {
     type SchemeManifest,
     type SchemeResult,
 } from "@plurnk/plurnk-schemes";
-import type { ActorDirectory } from "./actors.ts";
+import type { ActorDirectory, ActorViewerContext } from "./actors.ts";
 
 const emptyFindFields = (): Omit<EntryFindResult, "status"> => ({
     content: null,
@@ -241,11 +243,53 @@ export default class AcpActorScheme implements SchemeHandler {
     readonly manifest: SchemeManifest;
     readonly #actors: ActorDirectory;
     readonly #messages: MessageScheme;
+    #port: ApplicationPort | null = null;
 
     constructor(actors: ActorDirectory) {
         this.#actors = actors;
         this.#messages = new MessageScheme("acp");
         this.manifest = this.#messages.manifest;
+    }
+
+    bindApplicationPort(port: ApplicationPort): void {
+        this.#port = port;
+    }
+
+    async #resolveViewer(ctx: SchemeCtx): Promise<ActorViewerContext> {
+        const explicit = this.#actors.currentViewer();
+        if (explicit !== undefined) {
+            return explicit;
+        }
+        if (this.#port !== null) {
+            const session = await this.#port
+                .readSession({ workspaceId: ctx.workspaceId, identity: { id: ctx.sessionId } })
+                .catch(() => null);
+            if (session !== null) {
+                if (
+                    (session.capabilityScope === null || session.capabilityScope === undefined) &&
+                    session.visibility !== "actor"
+                ) {
+                    return { isSteward: true };
+                }
+                const openMessages = await this.#port
+                    .readOpenMessages({ workspaceId: ctx.workspaceId, sessionId: ctx.sessionId })
+                    .catch(() => []);
+                const distinctActors = new Set<string>();
+                for (const msg of openMessages) {
+                    if (msg.loopId !== ctx.loopId) continue;
+                    const id = msg.actor?.id ?? extractExteriorActorId(msg.source ?? "");
+                    if (id !== undefined) {
+                        distinctActors.add(id);
+                    }
+                }
+                const singleCallerId = distinctActors.size === 1 ? [...distinctActors][0] : undefined;
+                return {
+                    isSteward: false,
+                    ...(singleCallerId !== undefined ? { callerActorId: singleCallerId } : {}),
+                };
+            }
+        }
+        return { isSteward: false };
     }
 
     async resolveEntryAddress(
@@ -281,7 +325,12 @@ export default class AcpActorScheme implements SchemeHandler {
             return this.#messages.prepareRepresentation(request, ctx);
         }
         const actorId = safeDecodeURIComponent(request.authority);
-        const actor = await this.#actors.readActiveActor(ctx.workspaceId, actorId);
+        const viewer = await this.#resolveViewer(ctx);
+        const rawActor = isDefaultExteriorActor(actorId)
+            ? undefined
+            : (await this.#actors.inspectActor(ctx.workspaceId, actorId)).actor;
+        const actor =
+            rawActor !== undefined ? this.#actors.projectActorForViewer(rawActor, viewer) : undefined;
         if (actor === undefined) {
             await ctx.entries.delete("").catch(() => undefined);
             return Results.failure(
@@ -320,7 +369,11 @@ export default class AcpActorScheme implements SchemeHandler {
                 ? globToRegExp(decodedHost)
                 : null;
 
-        const { actors } = await this.#actors.listActors(ctx.workspaceId);
+        const viewer = await this.#resolveViewer(ctx);
+        const { actors: rawActors } = await this.#actors.listActors(ctx.workspaceId);
+        const actors = rawActors
+            .map((user) => this.#actors.projectActorForViewer(user, viewer))
+            .filter((user): user is ScimUser => user !== undefined);
         const authorityMatched = actors.filter((actor) => {
             if (rawHost.length === 0 || rawHost === "*") return true;
             if (hostRegex !== null) {

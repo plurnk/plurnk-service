@@ -35,9 +35,10 @@ import {
 } from "./CoreSchemeServices.ts";
 import type { Db } from "../sql/Db.ts";
 import MessageResources from "./MessageResources.ts";
-import { missDetail, missExtensions, renderAddress } from "../sql/plurnk-uri.ts";
+import { deriveLogOriginMessageId, missDetail, missExtensions, renderAddress } from "../sql/plurnk-uri.ts";
 import Results, { type SchemeResultBase } from "../sql/results.ts";
 import type { PlurnkSchemeContext, SchemeManifest } from "./scheme-types.ts";
+import type { LogEntryRow as StoredLogEntryRow } from "../server/logEntry.ts";
 import ToolResources from "../teaching/ToolResources.ts";
 import EntryCrud, { type DeleteEntryResult, type EntryData, type ReadEntryResult, type WriteEntryResult } from "./_entry-crud.ts";
 import EntryFind, { type FindResult } from "./_entry-find.ts";
@@ -104,50 +105,10 @@ interface StoredInteractionRow {
     readonly sessionId: number;
     readonly loopId: number;
     readonly turnId: number;
+    readonly promptSource?: string | null;
     readonly recipient: string;
     readonly request: string;
     readonly targetActor?: string | null;
-}
-
-interface StoredLogEntryRow {
-    readonly id: number;
-    readonly session_id: number;
-    readonly session_name: string;
-    readonly loop_id: number;
-    readonly loop_seq: number;
-    readonly loop_prompt_source?: string | null;
-    readonly turn_id: number;
-    readonly turn_seq: number;
-    readonly sequence: number;
-    readonly at: string;
-    readonly origin: string;
-    readonly source: string | null;
-    readonly op: string | null;
-    readonly signal: string | null;
-    readonly scheme: string | null;
-    readonly username: string | null;
-    readonly password: string | null;
-    readonly hostname: string | null;
-    readonly port: number | null;
-    readonly pathname: string | null;
-    readonly query: string | null;
-    readonly fragment: string | null;
-    readonly lineMarker: string | null;
-    readonly tx: string | null;
-    readonly mimetype_tx: string;
-    readonly rx: string | null;
-    readonly mimetype_rx: string;
-    readonly status_rx: number;
-    readonly weight: number;
-    readonly attrs: string | null;
-    readonly state: LogEntryWire["state"];
-    readonly reasoning: string | null;
-    readonly reasoning_model_call_id: number | null;
-    readonly reasoning_request_sequence: number | null;
-    readonly invocation: string | null;
-    readonly answering: string | null;
-    readonly replied_to_sources?: string | null;
-    readonly replied_to_actors?: string | null;
 }
 
 // {§tools-resource-materialization} Reference entries, consolidated global guidance, and session status/recent JSON projections live under plurnk:/// and mcp:///.
@@ -644,6 +605,7 @@ export default class Plurnk extends CoreSchemeAdapterBase {
                     candidateActor !== undefined && !isDefaultExteriorActor(candidateActor.id)
                         ? candidateActor
                         : undefined;
+                const originMessageId = extractMessageId(row.promptSource ?? null, sessionRow.name);
                 return Validator.assertClientInteractionProjection({
                     interactionId: row.interactionId,
                     sessionId: row.sessionId,
@@ -651,6 +613,7 @@ export default class Plurnk extends CoreSchemeAdapterBase {
                     turnId: row.turnId,
                     recipient: row.recipient,
                     request: Validator.assertClientInteractionRequest(JSON.parse(row.request)),
+                    ...(originMessageId === null ? {} : { originMessageId }),
                     ...(targetActor === undefined ? {} : { targetActor }),
                 });
             });
@@ -764,8 +727,12 @@ export default class Plurnk extends CoreSchemeAdapterBase {
         const repliedSources = Array.isArray(parsedReplied)
             ? parsedReplied.filter((item): item is string => typeof item === "string" && item.length > 0)
             : [];
+        const parsedRepliedMessageSources = Plurnk.#parseJsonOrNull(row.replied_to_message_sources ?? null);
+        const repliedMessageSources = Array.isArray(parsedRepliedMessageSources)
+            ? parsedRepliedMessageSources.filter((item): item is string => typeof item === "string" && item.length > 0)
+            : repliedSources;
         const repliedActors = normalizeExteriorActorProfiles(Plurnk.#parseJsonOrNull(row.replied_to_actors ?? null));
-        const originMessageId = extractMessageId(row.loop_prompt_source ?? null, row.session_name);
+        const originMessageId = deriveLogOriginMessageId(row, repliedSources, repliedMessageSources);
         const coordinate = typeof row.op === "string" && row.op.length > 0
             ? `log:///${row.loop_seq}/${row.turn_seq}/${row.sequence}/${row.op.toLowerCase()}`
             : null;

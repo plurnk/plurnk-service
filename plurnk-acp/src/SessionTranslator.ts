@@ -489,6 +489,9 @@ export default class SessionTranslator {
             && entry.op === "send"
             && (attrs.kind === "message" || typeof entry.answering === "string")
         ) {
+            if (attrs.event === true) {
+                return updates;
+            }
             const messageId = extractMessageId(entry.source, this.#acpSessionId) ?? coordinate;
             const userActor = extractActor(entry.source, attrsActor) ?? extractActor(address, attrsActor);
             updates.push({

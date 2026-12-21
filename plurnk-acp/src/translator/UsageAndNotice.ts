@@ -130,7 +130,10 @@ export const translateNoticeUpdates = (
     }
     if (
         notice.kind === "search_progress" ||
-        (notice.source.startsWith("exec:") && "percent" in notice && typeof notice.percent === "number")
+        (typeof notice.source === "string" &&
+            notice.source.startsWith("exec:") &&
+            "percent" in notice &&
+            typeof notice.percent === "number")
     ) {
         return [{
             sessionId: acpSessionId,

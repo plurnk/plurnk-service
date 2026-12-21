@@ -343,7 +343,6 @@ test("{§schedule-residency} preparation publishes one outcome per rule, commit 
             kind: "prompt",
             status: "open",
             occurrence: null,
-            streak: 0,
             rule: BEAT.rule,
             zone: "UTC",
             text: "every hour for 2 times",
@@ -366,7 +365,6 @@ test("{§schedule-residency} preparation publishes one outcome per rule, commit 
             kind: "prompt",
             status: "open",
             occurrence: null,
-            streak: 0,
             rule: "DTSTART;TZID=UTC:20260916T123016\nRRULE:FREQ=HOURLY",
             zone: "UTC",
             text: "every hour",
@@ -389,7 +387,6 @@ test("{§schedule-residency} preparation publishes one outcome per rule, commit 
             kind: "prompt",
             status: "open",
             occurrence: "2026-01-01T09:00:00+00:00[UTC]",
-            streak: 0,
             rule: exhausted.rule,
             zone: "UTC",
             text: "every day at 9 AM for 1 time; no future occurrences",
@@ -460,7 +457,6 @@ test("{§schedule-delivery} an occurrence delivers the message to the target ses
         kind: "prompt",
         status: "open",
         occurrence: "2026-09-16T13:30:16+00:00[UTC]",
-        streak: 0,
         rule: BEAT.rule,
         zone: "UTC",
         text: "every hour for 2 times; no future occurrences",
@@ -1235,4 +1231,120 @@ test("{§schedule-family} {§schedule-delivery} prompt schedule validates output
         glyph: "⏰",
         writableBy: ["model", "client", "_plurnk"],
     });
+});
+
+test("{§schedule-ledger} {§schedule-rule} coldOutcomes projects live window-advanced detail on cold workspaces and run/status format timestamps in effective zone", async (t) => {
+    const time = new FakeTime();
+    time.now = Date.UTC(2026, 11, 21, 14, 0, 0); // 09:00:00-05:00 in America/New_York
+    const entryStore = new Map<string, { key: string; value: unknown; updatedAt: string }>();
+    const actions = new Map<string, (params: Readonly<Record<string, unknown>>) => Promise<unknown>>();
+    const defs = new Map<string, ScheduleDefinition>();
+    const mod = Module.init({
+        env: { ...BASE_ENV, TZ: "America/New_York" },
+        clock: time.clock,
+        timers: time.api,
+        report: () => {},
+    });
+    const handle: FunctionalityFamilyHandle = {
+        refresh: async () => {},
+        invoke: async () => ({
+            status: 200,
+            body: {
+                family: "schedule",
+                definitions: [...defs.entries()].map(([alias, definition]) => ({
+                    alias,
+                    definition,
+                    state: "active",
+                    origin: "workspace",
+                })),
+                offset: 0,
+                total: defs.size,
+            },
+        }),
+    };
+    mod.setup({
+        registerFunctionalityAdapter: () => handle,
+        readWorkspaceEnvironment: async () => () => ({ TZ: "America/New_York" }),
+        readSessionEnvironment: async () => () => ({ TZ: "America/New_York" }),
+        listWorkspaceModuleEntries: async (ws, owner, kind) => {
+            const prefix = `${ws}:${owner}:${kind}:`;
+            return [...entryStore.entries()].filter(([k]) => k.startsWith(prefix)).map(([, v]) => structuredClone(v));
+        },
+        writeWorkspaceModuleEntry: async (ws, owner, kind, k, value) => {
+            const rec = { key: k, value: structuredClone(value), updatedAt: new Date(time.now).toISOString() };
+            entryStore.set(`${ws}:${owner}:${kind}:${k}`, rec);
+            return structuredClone(rec);
+        },
+        deleteWorkspaceModuleEntry: async (ws, owner, kind, k) => entryStore.delete(`${ws}:${owner}:${kind}:${k}`),
+        lowerClientCalls: async (calls) => calls.map((call) => ({
+            op: "note",
+            aside: call.aside ?? null,
+            target: null,
+            headers: null,
+            lineMarker: null,
+            matcher: null,
+            body: JSON.stringify(call),
+            position: { line: 0, column: 0 },
+        })),
+        registerModuleAction: (reg) => {
+            actions.set(reg.name, (p) => Promise.resolve(reg.handler(p, { scope: "workspace", workspaceId: 1 })));
+        },
+    });
+    await mod.start({
+        listWorkspaces: async () => [{ id: 1, name: "ny", projectRoot: null, projectLabel: null, createdAt: "", archivedAt: null }],
+        listSessions: async () => [],
+        runLoop: async () => ({ status: 200, action: "enqueued_new_loop", loopId: 1 }),
+        dispatchClientAction: async ({ onLoop }) => {
+            onLoop?.({ sessionId: 1, loopId: 5 });
+            return [{ status: 200, detail: "ok" }];
+        },
+    });
+    t.after(() => mod.stop());
+
+    const dailyAdmitted = await mod.functionality.admit({
+        alias: "ny-chore",
+        rule: "DTSTART;VALUE=DATE:20261221\nRRULE:FREQ=DAILY",
+        title: "NY Morning Check",
+    }, { workspaceId: 1 });
+    const manualAdmitted = await mod.functionality.admit({
+        alias: "ny-script",
+        run: [{ server: "plurnk", tool: "note", arguments: { text: "ping" } }],
+    }, { workspaceId: 1 });
+    defs.set("ny-chore", dailyAdmitted.definition);
+    defs.set("ny-script", manualAdmitted.definition);
+
+    const runOut = await actions.get("workspace.schedule.run")!({ alias: "ny-script" }) as {
+        lastFiredAt: string;
+        lastDoneAt: string | null;
+    };
+    assert.equal(runOut.lastFiredAt, "2026-12-21T09:00:00-05:00[America/New_York]");
+    assert.equal(runOut.lastDoneAt, "2026-12-21T09:00:00-05:00[America/New_York]");
+
+    await actions.get("workspace.schedule.status")!({ alias: "ny-chore", status: "review" });
+    const doneOut = await actions.get("workspace.schedule.status")!({ alias: "ny-chore", status: "done" }) as {
+        reviewAt: string | null;
+        doneAt: string | null;
+        lastDoneAt: string | null;
+    };
+    assert.equal(doneOut.reviewAt, "2026-12-21T09:00:00-05:00[America/New_York]");
+    assert.equal(doneOut.doneAt, "2026-12-21T09:00:00-05:00[America/New_York]");
+    assert.equal(doneOut.lastDoneAt, "2026-12-21T09:00:00-05:00[America/New_York]");
+
+    // Evict RAM ledger (simulating cold workspace) and advance clock to next NY day (2026-12-22 08:00 NY = 13:00 UTC).
+    await mod.functionality.scheduler.sync(1, new Map(), { preserveLedger: true });
+    time.now = Date.UTC(2026, 11, 22, 13, 0, 0);
+    const cold = await mod.functionality.coldOutcomes(
+        new Map([
+            ["ny-chore", { definition: dailyAdmitted.definition, origin: "workspace" as const }],
+            ["ny-script", { definition: manualAdmitted.definition, origin: "workspace" as const }],
+        ]),
+        { workspaceId: 1 },
+    );
+    const coldChore = (cold.get("ny-chore") as { state: string; detail: Record<string, unknown> });
+    assert.equal(coldChore.state, "active");
+    assert.equal(coldChore.detail.status, "open", "coldOutcomes advances settled daily occurrence in memory");
+    assert.equal(coldChore.detail.occurrence, "2026-12-22");
+    assert.equal(coldChore.detail.doneAt, null);
+    assert.equal(coldChore.detail.lastDoneAt, "2026-12-21T09:00:00-05:00[America/New_York]");
+    assert.equal(coldChore.detail.zone, "America/New_York");
 });

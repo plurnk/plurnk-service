@@ -211,6 +211,7 @@ export const registerSessionPromptHandler = (app: AgentApp, rt: AgentPeerRuntime
                     zoneinfo: verifiedZoneinfo,
                     canDelegateActor,
                     scopes: activeScopes,
+                    wsTarget,
                 },
                 plurnkMeta.actor,
             );

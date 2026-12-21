@@ -65,6 +65,7 @@ export default class MessageResources {
                 body,
                 loopId: loop_id,
                 lifecycle: lifecycleOfLoopStatus(loop_status),
+                ...(evidence.kind === "event" ? { kind: "event" as const } : {}),
                 ...(evidence.actor === undefined ? {} : { actor: evidence.actor }),
                 ...(evidence.outputSchema === undefined ? {} : { outputSchema: evidence.outputSchema }),
             };
@@ -85,6 +86,7 @@ export default class MessageResources {
                 body,
                 loopId: loop_id,
                 lifecycle: lifecycleOfLoopStatus(loop_status),
+                ...(evidence.kind === "event" ? { kind: "event" as const } : {}),
                 ...(evidence.actor === undefined ? {} : { actor: evidence.actor }),
                 ...(evidence.outputSchema === undefined ? {} : { outputSchema: evidence.outputSchema }),
             };

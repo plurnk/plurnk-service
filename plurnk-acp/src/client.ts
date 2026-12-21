@@ -21,6 +21,7 @@ import type {
     ConfigMutationResult,
     Effort,
     EntryReadResult,
+    ExteriorActorInput,
     ExteriorActorProfile,
     FunctionalityDiscoverQuery,
     FunctionalityDiscoverResult,
@@ -247,6 +248,13 @@ export interface AcpActionTargetParams {
     readonly projectRoot?: string | null;
 }
 
+export interface AcpActionDelegationOptions {
+    readonly actor?: ExteriorActorInput;
+    readonly asActor?: ExteriorActorInput;
+}
+
+export type AcpActionCallOptions = AcpActionTargetParams & AcpActionDelegationOptions;
+
 export interface AcpWorkspaceListEntry {
     readonly id: number;
     readonly name: string;
@@ -326,7 +334,7 @@ export type McpServerActionInput =
           readonly headers?: Readonly<Record<string, string>>;
           readonly authorization?: Readonly<Record<string, unknown>>;
           readonly secrets?: Readonly<Record<string, string>>;
-          readonly skills?: Readonly<Record<string, { readonly source: string; readonly sha256?: string }>>;
+          readonly plurnkSkills?: readonly string[] | Readonly<Record<string, { readonly sha256?: string }>>;
       }
     | {
           readonly alias: string;
@@ -336,7 +344,7 @@ export type McpServerActionInput =
           readonly cwd?: string;
           readonly env?: Readonly<Record<string, string>>;
           readonly secrets?: Readonly<Record<string, string>>;
-          readonly skills?: Readonly<Record<string, { readonly source: string; readonly sha256?: string }>>;
+          readonly plurnkSkills?: readonly string[] | Readonly<Record<string, { readonly sha256?: string }>>;
       };
 
 export interface PersonaActionInput {
@@ -346,8 +354,8 @@ export interface PersonaActionInput {
     readonly body?: string;
     readonly model?: string;
     readonly effort?: Effort;
-    readonly capabilityScope?: readonly string[];
-    readonly visibility?: "workspace" | "private";
+    readonly scopes?: readonly string[];
+    readonly visibility?: "workspace" | "actor";
 }
 
 export interface SkillActionInput {
@@ -852,6 +860,7 @@ export {
     type ActorMessageAttachment,
     type ActorSendOptions,
     type ActorSendResult,
+    type ActorSessionOptions,
     type ActorStopReason,
     type ActorSubscriptionHandlers,
     type ActorThreadMessage,

@@ -457,10 +457,12 @@ test("{§schedule-family} {§schedule-ledger} {§schedule-principals} {§schedul
             makeMockResponse('await plurnk.done({"text":"Processed main branch push."});', 12),
         ],
     });
-    const db = await openMigrated(join(await testArtifactDirectory("schedule"), `db-${crypto.randomUUID()}.db`));
+    const dbPath = join(await testArtifactDirectory("schedule"), `db-${crypto.randomUUID()}.db`);
+    let db = await openMigrated(dbPath);
     const root = await mkdtemp(join(tmpdir(), "plurnk-schedule-aoe-"));
-    const workspaceId = await insertWorkspace(db, "aoe-obligations");
-    await rootWorkspace(db, workspaceId, root);
+    try {
+        const workspaceId = await insertWorkspace(db, "aoe-obligations");
+        await rootWorkspace(db, workspaceId, root);
 
     const now = Date.UTC(2026, 11, 21, 9, 0, 0);
     const armed = new Map<number, () => void>();
@@ -477,6 +479,7 @@ test("{§schedule-family} {§schedule-ledger} {§schedule-principals} {§schedul
     };
     const module = Module.init({ env: { ...process.env, TZ: "UTC", PLURNK_SCHEDULE_ENABLED: "1" }, clock: () => now, timers });
     let port: ApplicationPort | null = null;
+    const runLoopCalls: Array<{ readonly source?: string; readonly kind?: string; readonly actor?: unknown }> = [];
     const daemon = new Daemon({ db, provider, nodeModulesPath: join(SERVICE, "node_modules") });
     daemon.registerModule({
         setup: (seam: Parameters<Module["setup"]>[0]) => {
@@ -484,7 +487,19 @@ test("{§schedule-family} {§schedule-ledger} {§schedule-principals} {§schedul
         },
         start: async (seam: ApplicationPort) => {
             port = seam;
-            await module.start(seam);
+            const wrappedSeam = new Proxy(seam, {
+                get(target, prop) {
+                    if (prop === "runLoop") {
+                        return async (args: Parameters<ApplicationPort["runLoop"]>[0]) => {
+                            runLoopCalls.push({ source: args.source, kind: args.kind, actor: args.actor });
+                            return target.runLoop(args);
+                        };
+                    }
+                    const value: unknown = Reflect.get(target, prop, target);
+                    return typeof value === "function" ? value.bind(target) : value;
+                },
+            });
+            await module.start(wrappedSeam);
         },
         stop: () => module.stop(),
     }, "@plurnk/plurnk-schedule");
@@ -492,10 +507,22 @@ test("{§schedule-family} {§schedule-ledger} {§schedule-principals} {§schedul
     try {
         const application = port as unknown as ApplicationPort;
         await application.setWorkspaceProposalPolicy({ workspaceId, policy: "accept" });
-        const watchEvents: Array<{ alias: string; event: string; status: string; streak?: number; actor?: string }> = [];
+        const watchEvents: Array<{ alias: string; event: string; status: string; actor?: string }> = [];
+        const observedStatusOnChanged = new Map<string, string | undefined>();
         const unsubWatch = application.subscribeToEvents((_ws, method, params) => {
             if (method === "schedule/changed") {
-                watchEvents.push(params as { alias: string; event: string; status: string; streak?: number; actor?: string });
+                const payload = params as { alias: string; event: string; status: string; actor?: string };
+                watchEvents.push(payload);
+                if (payload.alias === "math-hw" && payload.event === "status") {
+                    void (application.invokeModuleAction(
+                        "workspace.schedule.list",
+                        {},
+                        { scope: "workspace", workspaceId },
+                    ) as Promise<{ definitions: Array<{ alias: string; detail?: { status?: string } }> }>).then((listing) => {
+                        const listed = listing.definitions.find((d) => d.alias === "math-hw")?.detail?.status;
+                        observedStatusOnChanged.set(`${payload.status}:${watchEvents.length}`, listed);
+                    });
+                }
             }
         }, { workspaceId, events: ["schedule/changed"] });
 
@@ -556,7 +583,7 @@ test("{§schedule-family} {§schedule-ledger} {§schedule-principals} {§schedul
             };
             assert.equal(strangerList.definitions.length, 0);
 
-            // 3. Assignee `kid1` cannot settle `done` (`403 schedule-transition-forbidden`), but transitions `open -> review`, automatically waking `session://coach` who approves `status: "done"` (`streak: 1`)!
+            // 3. Assignee `kid1` cannot settle `done` (`403 schedule-transition-forbidden`), but transitions `open -> review`, automatically waking `session://coach` with `kind: "event"` and `source: "schedule:///rules/math-hw#review"` who approves `status: "done"`!
             await assert.rejects(
                 () => application.invokeModuleAction("workspace.schedule.status", { alias: "math-hw", status: "done" }, kid1Context),
                 (err: unknown) => (err as { problem?: { status?: number } })?.problem?.status === 403,
@@ -581,25 +608,36 @@ test("{§schedule-family} {§schedule-ledger} {§schedule-principals} {§schedul
 
             await coachTerminated;
 
+            // Verify B2 in real Daemon: review wakeup invokes `ApplicationPort.runLoop` with `kind: "event"` and `source: "schedule:///rules/math-hw#review"` (never spoofing an `acp://kid1` human chat message)!
+            assert.equal(runLoopCalls[0]?.source, "schedule:///rules/math-hw#review");
+            assert.equal(runLoopCalls[0]?.kind, "event");
+            const coachRows = (await db.test_log_entries_by_loop.all({ loop_id: submitted.loopId! })) as LogRow[];
+            const wakeupSend = coachRows.find((row) => row.op === "send" && row.origin === "_plurnk");
+            assert.ok(wakeupSend !== undefined, "coach review wakeup recorded arrival row");
+            assert.equal(wakeupSend.source, "schedule:///rules/math-hw#review");
+
             let approvedStatus: string | undefined;
-            let approvedStreak: number | undefined;
             const deadline = Date.now() + 10_000;
             while (Date.now() < deadline) {
                 const listing = (await application.invokeModuleAction(
                     "workspace.schedule.list",
                     {},
                     { scope: "workspace", workspaceId },
-                )) as { definitions: Array<{ alias: string; detail?: { status?: string; streak?: number } }> };
+                )) as { definitions: Array<{ alias: string; detail?: { status?: string } }> };
                 const mathEntry = listing.definitions.find((d) => d.alias === "math-hw");
                 approvedStatus = mathEntry?.detail?.status;
-                approvedStreak = mathEntry?.detail?.streak;
                 if (approvedStatus === "done") break;
                 await sleep(25);
             }
             assert.equal(approvedStatus, "done", "owning session://coach settled obligation to done");
-            assert.equal(approvedStreak, 1);
 
-            // Editing `title` and `"funishments:points"` preserves `status: "done"` and `streak: 1`!
+            // B3: Settled `done` obligation cannot be reopened by non-owner assignee `kid1` (`403 schedule-transition-forbidden`)!
+            await assert.rejects(
+                () => application.invokeModuleAction("workspace.schedule.status", { alias: "math-hw", status: "open" }, kid1Context),
+                (err: unknown) => (err as { problem?: { status?: number } })?.problem?.status === 403,
+            );
+
+            // Editing `title` and `"funishments:points"` preserves `status: "done"` and `lastDoneAt`!
             await application.invokeModuleAction(
                 "workspace.schedule.replace",
                 {
@@ -617,10 +655,10 @@ test("{§schedule-family} {§schedule-ledger} {§schedule-principals} {§schedul
                 "workspace.schedule.list",
                 {},
                 { scope: "workspace", workspaceId },
-            )) as { definitions: Array<{ alias: string; detail?: { status?: string; streak?: number } }> };
+            )) as { definitions: Array<{ alias: string; detail?: { status?: string; lastDoneAt?: string | null } }> };
             const editedMath = afterEditList.definitions.find((d) => d.alias === "math-hw");
             assert.equal(editedMath?.detail?.status, "done");
-            assert.equal(editedMath?.detail?.streak, 1);
+            assert.equal(typeof editedMath?.detail?.lastDoneAt, "string");
 
             // 4. Durable passive-stream MCP event trigger (`github:///events/push?branch=main`) & `workspace:///` trigger in real Daemon!
             await application.invokeModuleAction(
@@ -734,15 +772,60 @@ test("{§schedule-family} {§schedule-ledger} {§schedule-principals} {§schedul
 
             assert.ok(watchEvents.some((e) => e.alias === "math-hw" && e.event === "created"));
             assert.ok(watchEvents.some((e) => e.alias === "math-hw" && e.event === "status" && e.status === "review" && e.actor === "kid1"));
-            assert.ok(watchEvents.some((e) => e.alias === "math-hw" && e.event === "status" && e.status === "done" && e.streak === 1));
+            assert.ok(watchEvents.some((e) => e.alias === "math-hw" && e.event === "status" && e.status === "done"));
             assert.ok(watchEvents.some((e) => e.alias === "math-hw" && e.event === "updated"));
             assert.ok(watchEvents.some((e) => e.alias === "push-watcher" && e.event === "triggered"));
+
+            // B4: Every `schedule/changed` status subscriber callback immediately observed already-refreshed `detail.status` on `workspace.schedule.list`!
+            await sleep(25);
+            assert.ok(observedStatusOnChanged.size >= 2);
+            for (const [keyTag, listedStatus] of observedStatusOnChanged) {
+                const expectedStatus = keyTag.split(":")[0];
+                assert.equal(listedStatus, expectedStatus, `schedule/changed (${keyTag}) saw refreshed list detail.status`);
+            }
         } finally {
             unsubWatch();
         }
     } finally {
         await daemon.stop();
-        await db.close();
+    }
+
+    // B4: Cold-workspace `workspace.schedule.list` after restart projects full live `detail` without any prior warm-up mutation!
+    await db.close();
+    db = await openMigrated(dbPath);
+    const coldModule = Module.init({ env: { ...process.env, TZ: "UTC", PLURNK_SCHEDULE_ENABLED: "1" }, clock: () => now, timers });
+    let coldPort: ApplicationPort | null = null;
+    const coldDaemon = new Daemon({ db, provider, nodeModulesPath: join(SERVICE, "node_modules") });
+    coldDaemon.registerModule({
+        setup: (seam: Parameters<Module["setup"]>[0]) => {
+            coldModule.setup(seam);
+        },
+        start: async (seam: ApplicationPort) => {
+            coldPort = seam;
+            await coldModule.start(seam);
+        },
+        stop: () => coldModule.stop(),
+    }, "@plurnk/plurnk-schedule");
+    await coldDaemon.start();
+    try {
+        const coldApp = coldPort as unknown as ApplicationPort;
+        const coldList = (await coldApp.invokeModuleAction(
+            "workspace.schedule.list",
+            {},
+            { scope: "workspace", workspaceId },
+        )) as { definitions: Array<{ alias: string; detail?: Record<string, unknown> }> };
+        const coldMath = coldList.definitions.find((d) => d.alias === "math-hw");
+        assert.ok(coldMath?.detail !== undefined, "cold workspace.schedule.list includes full detail projection");
+        assert.equal(coldMath.detail.status, "done");
+        assert.equal(coldMath.detail.occurrence, "2026-12-21");
+        assert.equal(typeof coldMath.detail.doneAt, "string");
+        assert.equal(typeof coldMath.detail.lastDoneAt, "string");
+        assert.equal(coldMath.detail.zone, "UTC");
+    } finally {
+        await coldDaemon.stop();
+    }
+    } finally {
+        await db.close().catch(() => undefined);
         await rm(root, { recursive: true, force: true });
     }
 });

@@ -530,6 +530,20 @@ export default class ClientInput {
         return { reply: effectiveReply, wake: effectiveWake };
     }
 
+    static assertOptionalDeliveryKind(
+        context: string,
+        value: unknown,
+    ): "message" | "event" | undefined {
+        if (value === undefined) return undefined;
+        if (value === "message" || value === "event") return value;
+        ClientInput.#invalid(
+            context,
+            "delivery-kind-invalid",
+            'kind must be "message" or "event".',
+            { field: "kind", allowedKinds: ["message", "event"] },
+        );
+    }
+
     static assertOptionalOutputSchema(
         context: string,
         value: unknown,

@@ -2,7 +2,7 @@
 // into the stored pathname. Rendering uses the canonical empty-authority form.
 // Network schemes instead restore the stored host to the authority slot.
 
-import { PathSyntax, type ParsedPath } from "@plurnk/plurnk-contracts";
+import { extractMessageId, PathSyntax, type ParsedPath } from "@plurnk/plurnk-contracts";
 import { EntryCoordinates, NetworkAddress, type EntryCoordinate } from "@plurnk/plurnk-schemes";
 import FileAddress from "./FileAddress.ts";
 
@@ -108,3 +108,48 @@ export function renderAuthoredTarget(target: ParsedPath): string {
     const path = PathSyntax.escapeTarget(target.raw);
     return target.fragment ? `${path}#${PathSyntax.escapeTarget(target.fragment)}` : path;
 }
+
+export interface LogOriginMessageColumns {
+    readonly origin: string;
+    readonly op: string | null;
+    readonly source: string | null;
+    readonly session_name: string;
+    readonly loop_prompt_source?: string | null;
+    readonly arrival_message_source?: string | null;
+    readonly open_message_count?: number | null;
+    readonly open_message_source?: string | null;
+    readonly prior_message_count?: number | null;
+}
+
+export const deriveLogOriginMessageId = (
+    row: LogOriginMessageColumns,
+    repliedSources: readonly string[],
+    repliedMessageSources: readonly string[] = repliedSources,
+): string | null => {
+    if (row.origin === "_plurnk" && row.op === "send") {
+        return extractMessageId(row.arrival_message_source ?? row.source, row.session_name);
+    }
+    const effectiveReplied = repliedMessageSources.length > 0 ? repliedMessageSources : repliedSources;
+    if (effectiveReplied.length > 0) {
+        const uniqueIds = [
+            ...new Set(
+                effectiveReplied
+                    .map((src) => extractMessageId(src, row.session_name))
+                    .filter((id): id is string => id !== null),
+            ),
+        ];
+        return uniqueIds.length === 1 ? (uniqueIds[0] ?? null) : null;
+    }
+    if (typeof row.open_message_count === "number") {
+        if (row.open_message_count === 1) {
+            return extractMessageId(row.open_message_source ?? null, row.session_name);
+        }
+        if (row.open_message_count > 1) {
+            return null;
+        }
+        return (row.prior_message_count ?? 0) <= 1
+            ? extractMessageId(row.loop_prompt_source ?? null, row.session_name)
+            : null;
+    }
+    return extractMessageId(row.loop_prompt_source ?? null, row.session_name);
+};

@@ -504,7 +504,6 @@
                 "owner": { "type": ["string", "null"], "minLength": 1 },
                 "assignee": { "type": ["string", "null"], "minLength": 1 },
                 "occurrence": { "type": ["string", "null"], "minLength": 1 },
-                "streak": { "type": "integer", "minimum": 0 },
                 "actor": { "type": "string", "minLength": 1, "maxLength": 256 }
             }
         },

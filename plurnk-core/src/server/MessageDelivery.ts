@@ -85,7 +85,7 @@ export default class MessageDelivery {
     // the provider and the law-file system prompt are core's and stay inside. Returns immediately — the
     // loop runs async and its outcome arrives on the event source (loop/terminated). `cancelDrain` (public)
     // is the cancel hook. Both funnel through the unified `inject`, which owns the drain lifecycle.
-    async runLoop(args: { workspaceId: number; sessionId: number; loopId?: number; prompt: string; source?: string; messageAddress?: string; actor?: ExteriorActorProfile; attachments?: readonly MessageResource[]; envelope?: Readonly<Record<string, unknown>>; maxTurns?: number; openPaths?: string[]; selector?: string; childSelector?: string | null; proposalPolicy?: ProposalPolicy | null; reply?: boolean; wake?: boolean; outputSchema?: JsonSchema; traceContext?: TraceContextCarrier }): Promise<SchemeResult & { action: "injected_next_turn" | "enqueued_new_loop" | "published_passive"; loopId: number; turnSeq?: number }> {
+    async runLoop(args: { workspaceId: number; sessionId: number; loopId?: number; prompt: string; kind?: "message" | "event"; source?: string; messageAddress?: string; actor?: ExteriorActorProfile; attachments?: readonly MessageResource[]; envelope?: Readonly<Record<string, unknown>>; maxTurns?: number; openPaths?: string[]; selector?: string; childSelector?: string | null; proposalPolicy?: ProposalPolicy | null; reply?: boolean; wake?: boolean; outputSchema?: JsonSchema; traceContext?: TraceContextCarrier }): Promise<SchemeResult & { action: "injected_next_turn" | "enqueued_new_loop" | "published_passive"; loopId: number; turnSeq?: number }> {
         const workspaceId = ClientInput.assertId("runLoop", "workspaceId", args.workspaceId);
         const sessionId = ClientInput.assertId("runLoop", "sessionId", args.sessionId);
         const recipientLoopId = args.loopId === undefined ? undefined : ClientInput.assertId("runLoop", "loopId", args.loopId);
@@ -95,6 +95,7 @@ export default class MessageDelivery {
             await this.#assertStorageWrite({ workspaceId, operation: "message.attachments" });
         }
         const body = ClientInput.assertPrompt("runLoop", args.prompt, attachments.length > 0);
+        const deliveryKind = ClientInput.assertOptionalDeliveryKind("runLoop", args.kind);
         const source = ClientInput.assertOptionalSource("runLoop", args.source);
         const messageAddress = ClientInput.assertOptionalSource("runLoop", args.messageAddress);
         const actor = ClientInput.assertOptionalActorProfile("runLoop", args.actor);
@@ -127,7 +128,7 @@ export default class MessageDelivery {
             effective: maxTurns,
             source: requestedMaxTurns === undefined ? "implicit" : "explicit" };
         const { action, loopId, messageId, turnSeq } = await ContentUse.read(this.#db, async () => {
-            const delivered = await this.#prepareMessage(workspaceId, sessionId, body, attachments, args.envelope, actor, deliveryFlags, outputSchema, traceContext);
+            const delivered = await this.#prepareMessage(workspaceId, sessionId, body, attachments, args.envelope, actor, deliveryFlags, outputSchema, traceContext, deliveryKind);
             return this.#inject({
                 workspaceId,
                 sessionId,
@@ -300,6 +301,7 @@ export default class MessageDelivery {
         deliveryFlags?: { readonly reply: boolean; readonly wake: boolean },
         outputSchema?: JsonSchema,
         traceContext?: TraceContextCarrier,
+        deliveryKind?: "message" | "event",
     ): Promise<{ body: string; evidence: MessageEvidence }> {
         const published = await MessageResources.publish(body, attachments, {
             db: this.#db, workspaceId, sessionId, loopId: 0, turnId: 0, writer: "_plurnk", signal: undefined,
@@ -310,6 +312,7 @@ export default class MessageDelivery {
             ? encodeURIComponent(nonDefaultActor.handle)
             : undefined;
         return { body: published.body, evidence: {
+            ...(deliveryKind === "event" ? { kind: "event" as const } : {}),
             ...(nonDefaultActor === undefined ? {} : { actor: structuredClone(nonDefaultActor) }),
             ...(actorPrefix === undefined ? {} : { actorPrefix }),
             ...(envelope === undefined ? {} : { envelope: structuredClone(envelope) }),

@@ -7,7 +7,7 @@ Generated deterministically from `deps-waivers.json` (`npm run standards:write`;
 | Package | Workspaces | Pin | Verified | Budget |
 | --- | --- | --- | --- | --- |
 | `@agentclientprotocol/sdk` | `plurnk-acp` | `2.15.0` (caret) | 2026-12-20 | 14d |
-| `@earendil-works/pi-ai` | `plurnk-providers` | `1.10.0` (exact) | 2026-12-20 | 14d |
+| `@earendil-works/pi-ai` | `plurnk-providers` | `1.11.0` (exact) | 2026-12-21 | 14d |
 | `@modelcontextprotocol/client` | `plurnk-mcp` | `2.6.0` (exact) | 2026-12-17 | 14d |
 | `@modelcontextprotocol/core` | `plurnk-mcp` | `2.6.0` (exact) | 2026-12-17 | 14d |
 | `@modelcontextprotocol/server` | `plurnk-core`, `plurnk-mcp` | `2.6.0` (exact) | 2026-12-17 | 14d |

@@ -322,14 +322,21 @@ const readLines = (text: string): RuleLines => {
 
 const formatDtstartLine = (dtstart: DtstartSpec, fallbackZone: string): string => {
     if (dtstart.kind === "date") {
-        const resolvedZone = dtstart.tzid ?? fallbackZone;
-        return resolvedZone === "UTC"
-            ? `DTSTART;VALUE=DATE:${dtstart.date}`
-            : `DTSTART;TZID=${resolvedZone};VALUE=DATE:${dtstart.date}`;
+        return `DTSTART;VALUE=DATE:${dtstart.date}`;
     }
     if (dtstart.utc) return `DTSTART:${dtstart.local}Z`;
     const resolvedZone = dtstart.tzid ?? fallbackZone;
     return `DTSTART;TZID=${resolvedZone}:${dtstart.local}`;
+};
+
+const stripTzidParameter = (line: string): string => {
+    const colon = line.indexOf(":");
+    if (colon < 0) return line;
+    const head = line.slice(0, colon)
+        .split(";")
+        .filter((part, idx) => idx === 0 || !part.startsWith("TZID="))
+        .join(";");
+    return `${head}${line.slice(colon)}`;
 };
 
 const assertValidAllDayRule = (rule: RRuleTemporal): void => {
@@ -347,39 +354,56 @@ const assertValidAllDayRule = (rule: RRuleTemporal): void => {
     }
 };
 
-const fromRule = (rule: RRuleTemporal): ParsedRule => {
+const fromRule = (
+    rule: RRuleTemporal,
+    zoneOverride?: string,
+    preservedDateLists?: readonly string[],
+): ParsedRule => {
     assertValidAllDayRule(rule);
     const options = rule.options();
-    if (options.tzid === undefined) throw new Error("the recurrence library resolved a rule without a zone");
+    const resolvedZone = zoneOverride ?? options.tzid;
+    if (resolvedZone === undefined) throw new Error("the recurrence library resolved a rule without a zone");
     const allDay = Boolean(options.allDay);
-    const raw = rule.toString();
+    let raw = rule.toString();
+    if (allDay && preservedDateLists !== undefined && preservedDateLists.length > 0) {
+        const baseLines = raw.split(/\r?\n/u).filter((line) => !DATE_LIST_LINE.test(line));
+        raw = [...baseLines, ...preservedDateLists].join("\n");
+    }
     let text = raw;
-    if (allDay && options.tzid !== "UTC") {
+    if (allDay && resolvedZone !== "UTC") {
         if (!raw.startsWith("DTSTART;VALUE=DATE:")) {
             throw new Error("the recurrence library did not emit DTSTART;VALUE=DATE for an all-day rule");
         }
-        text = raw.replace(/^DTSTART;VALUE=DATE:/u, `DTSTART;TZID=${options.tzid};VALUE=DATE:`);
+        text = raw.replace(/^DTSTART;VALUE=DATE:/u, `DTSTART;TZID=${resolvedZone};VALUE=DATE:`);
     }
     return {
         text,
-        zone: options.tzid,
+        zone: resolvedZone,
         allDay,
         rule,
     };
 };
 
 // Canonical text back into a rule; an un-zoned `DTSTART;VALUE=DATE:YYYYMMDD` (or floating `DTSTART`)
-// resolves in `defaultZone` (defaulting to `"UTC"`).
+// resolves in `defaultZone` (defaulting to `"UTC"`). `VALUE=DATE` recurrences evaluate in pure UTC
+// calendar space so midnight-DST transitions never skip calendar dates, then project onto `zone`.
 export const parseRule = (text: string, defaultZone = "UTC"): ParsedRule => {
     assertZone(defaultZone);
     const { dtstart, rrule, dateLists } = readLines(text);
     if (dtstart === null) throw invalid("it has no DTSTART line");
     const dtstartLine = formatDtstartLine(dtstart, defaultZone);
+    const isDateRule = dtstart.kind === "date";
+    const resolvedDateZone = isDateRule ? (dtstart.tzid ?? defaultZone) : undefined;
+    const engineDateLists = isDateRule ? dateLists.map(stripTzidParameter) : dateLists;
     try {
-        return fromRule(new RRuleTemporal({
-            rruleString: [dtstartLine, `RRULE:${rrule}`, ...dateLists].join("\n"),
-            strict: true,
-        }));
+        return fromRule(
+            new RRuleTemporal({
+                rruleString: [dtstartLine, `RRULE:${rrule}`, ...engineDateLists].join("\n"),
+                strict: true,
+            }),
+            resolvedDateZone,
+            isDateRule ? dateLists : undefined,
+        );
     } catch (cause) {
         if (cause instanceof ScheduleRuleError) throw cause;
         throw invalid(messageOf(cause), cause);
@@ -441,10 +465,17 @@ export const normalizeRule = (text: string, zone: string, nowMs: number): Parsed
             }));
         } else {
             const dtstartLine = formatDtstartLine(dtstart, zone);
-            initial = fromRule(new RRuleTemporal({
-                rruleString: [dtstartLine, `RRULE:${rrule}`, ...dateLists].join("\n"),
-                strict: true,
-            }));
+            const isDateRule = dtstart.kind === "date";
+            const resolvedDateZone = isDateRule ? (dtstart.tzid ?? zone) : undefined;
+            const engineDateLists = isDateRule ? dateLists.map(stripTzidParameter) : dateLists;
+            initial = fromRule(
+                new RRuleTemporal({
+                    rruleString: [dtstartLine, `RRULE:${rrule}`, ...engineDateLists].join("\n"),
+                    strict: true,
+                }),
+                resolvedDateZone,
+                isDateRule ? dateLists : undefined,
+            );
         }
     } catch (cause) {
         if (cause instanceof ScheduleRuleError) throw cause;
@@ -459,17 +490,66 @@ export const isOneShotRule = (parsed: ParsedRule): boolean =>
 export const defaultCatchup = (parsed: ParsedRule | null): boolean =>
     parsed !== null && (isOneShotRule(parsed) || ["DAILY", "WEEKLY", "MONTHLY", "YEARLY"].includes(parsed.rule.options().freq));
 
+const allDayMomentInZone = (utcOccurrence: TemporalZonedDateTime, zone: string): TemporalZonedDateTime =>
+    parsePlainDate(formatIsoDate(utcOccurrence)).toZonedDateTime(zone);
+
+const localCalendarAnchorUtc = (epochMs: number, zone: string): {
+    readonly plainDate: TemporalPlainDate;
+    readonly utcMidnight: TemporalZonedDateTime;
+    readonly localDayStartMs: number;
+} => {
+    const local = zoned(epochMs, zone);
+    const plainDate = parsePlainDate(formatIsoDate(local));
+    return {
+        plainDate,
+        utcMidnight: plainDate.toZonedDateTime("UTC"),
+        localDayStartMs: plainDate.toZonedDateTime(zone).epochMilliseconds,
+    };
+};
+
+// Exclusive end-of-day instant (`startOfDay(D + 1, zone)`) for a calendar date (`YYYY-MM-DD` or `YYYYMMDD`).
+export const endOfCalendarDayMs = (date: string, zone: string): number => {
+    assertZone(zone);
+    return assertValidCalendarDate(date).add({ days: 1 }).toZonedDateTime(zone).epochMilliseconds;
+};
+
+// True iff `nowMs` falls within `[startOfDay(date, parsed.zone), startOfDay(date + 1, parsed.zone))`.
+export const isAllDayOccurrenceActive = (parsed: ParsedRule, date: string, nowMs: number): boolean => {
+    const plainDate = assertValidCalendarDate(date);
+    const startMs = plainDate.toZonedDateTime(parsed.zone).epochMilliseconds;
+    const endMs = plainDate.add({ days: 1 }).toZonedDateTime(parsed.zone).epochMilliseconds;
+    return nowMs >= startMs && nowMs < endMs;
+};
+
 // The first occurrence strictly after an instant; null once the rule is exhausted.
-export const nextOccurrence = (parsed: ParsedRule, afterMs: number): TemporalZonedDateTime | null =>
-    parsed.rule.next(zoned(afterMs, parsed.zone)) ?? null;
+export const nextOccurrence = (parsed: ParsedRule, afterMs: number): TemporalZonedDateTime | null => {
+    if (parsed.allDay) {
+        const { utcMidnight } = localCalendarAnchorUtc(afterMs, parsed.zone);
+        const nextUtc = parsed.rule.next(utcMidnight, false);
+        return nextUtc === null || nextUtc === undefined ? null : allDayMomentInZone(nextUtc, parsed.zone);
+    }
+    return parsed.rule.next(zoned(afterMs, parsed.zone)) ?? null;
+};
 
 // The most recent occurrence at or before an instant (`epochMilliseconds <= atMs`), or null before the first.
-export const latestOnOrBefore = (parsed: ParsedRule, atMs: number): TemporalZonedDateTime | null =>
-    parsed.rule.previous(zoned(atMs, parsed.zone), true) ?? null;
+export const latestOnOrBefore = (parsed: ParsedRule, atMs: number): TemporalZonedDateTime | null => {
+    if (parsed.allDay) {
+        const { utcMidnight } = localCalendarAnchorUtc(atMs, parsed.zone);
+        const prevUtc = parsed.rule.previous(utcMidnight, true);
+        return prevUtc === null || prevUtc === undefined ? null : allDayMomentInZone(prevUtc, parsed.zone);
+    }
+    return parsed.rule.previous(zoned(atMs, parsed.zone), true) ?? null;
+};
 
 // The most recent occurrence strictly before an instant (`epochMilliseconds < beforeMs`), or null if none exists.
-export const previousBefore = (parsed: ParsedRule, beforeMs: number): TemporalZonedDateTime | null =>
-    parsed.rule.previous(zoned(beforeMs, parsed.zone), false) ?? null;
+export const previousBefore = (parsed: ParsedRule, beforeMs: number): TemporalZonedDateTime | null => {
+    if (parsed.allDay) {
+        const { utcMidnight, localDayStartMs } = localCalendarAnchorUtc(beforeMs, parsed.zone);
+        const prevUtc = parsed.rule.previous(utcMidnight, beforeMs > localDayStartMs);
+        return prevUtc === null || prevUtc === undefined ? null : allDayMomentInZone(prevUtc, parsed.zone);
+    }
+    return parsed.rule.previous(zoned(beforeMs, parsed.zone), false) ?? null;
+};
 
 // Canonical `"YYYY-MM-DD"` calendar date in `zone` (or the moment's own zone when omitted).
 export const formatCalendarDate = (
@@ -525,8 +605,8 @@ export const occursOnDate = (parsed: ParsedRule, date: string, zone?: string): b
     const plainDate = assertValidCalendarDate(date);
     const dayStart = plainDate.toZonedDateTime(targetZone);
     const nextDayStart = plainDate.add({ days: 1 }).toZonedDateTime(targetZone);
-    const candidate = parsed.rule.next(zoned(dayStart.epochMilliseconds, parsed.zone), true);
-    return candidate !== null && candidate !== undefined && candidate.epochMilliseconds < nextDayStart.epochMilliseconds;
+    const candidate = nextOccurrence(parsed, dayStart.epochMilliseconds - 1);
+    return candidate !== null && candidate.epochMilliseconds < nextDayStart.epochMilliseconds;
 };
 
 // Canonical ledger occurrence key: `"YYYY-MM-DD"` in `parsed.zone` for `allDay` rules, `isoString` in `parsed.zone` for timed rules.
@@ -539,6 +619,16 @@ export const occurrenceKey = (parsed: ParsedRule, occurrence: TemporalZonedDateT
 
 export const upcoming = (parsed: ParsedRule, afterMs: number, limit: number): TemporalZonedDateTime[] => {
     const occurrences: TemporalZonedDateTime[] = [];
+    if (parsed.allDay) {
+        let cursor = localCalendarAnchorUtc(afterMs, parsed.zone).utcMidnight;
+        while (occurrences.length < limit) {
+            const nextUtc = parsed.rule.next(cursor, false);
+            if (nextUtc === null || nextUtc === undefined) break;
+            occurrences.push(allDayMomentInZone(nextUtc, parsed.zone));
+            cursor = nextUtc;
+        }
+        return occurrences;
+    }
     let cursor: TemporalZonedDateTime = zoned(afterMs, parsed.zone);
     while (occurrences.length < limit) {
         const next = parsed.rule.next(cursor);

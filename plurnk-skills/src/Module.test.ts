@@ -5,6 +5,7 @@ import { ConfigurationError } from "@plurnk/plurnk-meta";
 import type { FunctionalityAdapter } from "@plurnk/plurnk-modules";
 import { GeneratedByteSource, type ResourceTreeSource } from "@plurnk/plurnk-schemes";
 import Module from "./Module.ts";
+import { actionError } from "./problems.ts";
 
 const setup = async (module: Module, provided: ReadonlyMap<string, SkillTree> = new Map()) => {
     const families: FunctionalityAdapter[] = [];
@@ -91,6 +92,7 @@ test("{§skills-sources} source refusals preserve the skill boundary without hid
         [{ code: "ENOENT" }, 404, "entry-not-found"],
         [new SkillResourceError("SKILL_PATH_OUTSIDE_ROOT", "Outside root."), 403, "resource-outside-root"],
         [new SkillResourceError("SKILL_RESOURCE_NOT_FILE", "Not a file."), 400, "resource-invalid"],
+        [actionError("skill-verification-failed", 502, "Digest mismatch."), 502, "skill-verification-failed"],
     ] as const) {
         const result = source.refusal!(cause, address);
         assert.equal(result?.status, status);

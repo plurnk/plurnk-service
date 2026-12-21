@@ -308,4 +308,48 @@ test("{§credential-authority} {§notifications} {§workspace-files} symbolic wo
     assert.equal(isPrincipalNotificationVisible(actorCaps, replied7, grantedIds, grantedNames), true);
     assert.equal(isPrincipalNotificationVisible(sessionSymbolicCaps, replied7, grantedIds, grantedNames), true);
     assert.equal(isPrincipalNotificationVisible(symbolicFilesCaps, replied7, grantedIds, grantedNames), false);
+
+    const scheduleCaps = evaluatePrincipalFromCredentials(
+        ["schedule:read:gookie", "schedule:write:headless-gookie"],
+        makeCredentials(),
+    );
+    const filteredSchedule = await filterWorkspacesForPrincipal(
+        [wsGookie, wsHeadlessGookie, wsOther],
+        scheduleCaps,
+        { env },
+    );
+    assert.deepEqual(
+        filteredSchedule.map((w) => ({ id: w.id, name: w.name, capabilities: w.capabilities })),
+        [
+            { id: 7, name: "gookie", capabilities: [] },
+            { id: 8, name: "headless-gookie", capabilities: [] },
+        ],
+    );
+    const scheduleChanged7 = toDaemonNotification(
+        11,
+        7,
+        "schedule/changed",
+        {
+            workspaceId: 7,
+            alias: "math-practice",
+            event: "status",
+            status: "review",
+        },
+        1_700_000_000_001,
+    );
+    const fileChanged7 = toDaemonNotification(
+        12,
+        7,
+        "workspace/file-changed",
+        {
+            workspaceId: 7,
+            paths: ["notes.md"],
+            source: "client",
+            event: "write",
+        },
+        1_700_000_000_002,
+    );
+    assert.equal(isPrincipalNotificationVisible(scheduleCaps, scheduleChanged7, grantedIds, grantedNames), true);
+    assert.equal(isPrincipalNotificationVisible(scheduleCaps, replied7, grantedIds, grantedNames), false);
+    assert.equal(isPrincipalNotificationVisible(scheduleCaps, fileChanged7, grantedIds, grantedNames), false);
 });

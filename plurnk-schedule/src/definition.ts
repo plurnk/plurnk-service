@@ -6,6 +6,7 @@ import {
     Validator,
     SESSION_NAME,
     SKILL_NAME,
+    extractExteriorActorId,
     isRecord,
     type JsonSchema,
     type ScheduledToolCall,
@@ -123,9 +124,14 @@ export const isDeclarativeDefinition = (
 ): definition is DeclarativeScheduleDefinition =>
     !isPromptDefinition(definition) && !isScriptDefinition(definition);
 
+export const isPureDeclarativeDefinition = (
+    definition: ScheduleDefinition,
+): definition is DeclarativeScheduleDefinition =>
+    isDeclarativeDefinition(definition) && definition.on === undefined;
+
 const TARGET = new RegExp(`^session://(${SESSION_NAME.source.slice(1, -1)})$`, "u");
 const PRINCIPAL = new RegExp(
-    `^(?:acp://(?!_plurnk$)[A-Za-z0-9._:%|+@-]+|session://(${SESSION_NAME.source.slice(1, -1)}))$`,
+    `^(?:acp://(?!_plurnk$)(?:[A-Za-z0-9._~:|+@-]|%[0-9A-Fa-f]{2})+|session://(${SESSION_NAME.source.slice(1, -1)}))$`,
     "u",
 );
 
@@ -399,6 +405,22 @@ export const readDefinition = (value: unknown): ScheduleDefinition => {
     };
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- validated against DEFINITION_SCHEMA above
     const normalized = normalizedRecord as unknown as ScheduleDefinition;
+    for (const field of ["owner", "assignee"] as const) {
+        const uri = normalized[field];
+        if (typeof uri === "string" && uri.startsWith("acp://")) {
+            const actorId = extractExteriorActorId(uri);
+            if (typeof actorId !== "string" || actorId.length === 0 || actorId === "_plurnk") {
+                throw new DefinitionError([
+                    {
+                        instanceLocation: `#/${field}`,
+                        keyword: "pattern",
+                        keywordLocation: `#/properties/${field}/pattern`,
+                        error: `Principal '${uri}' is not a valid exterior actor URI.`,
+                    },
+                ]);
+            }
+        }
+    }
     if (
         isDeclarativeDefinition(normalized)
         && normalized.persona !== undefined

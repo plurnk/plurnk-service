@@ -71,7 +71,11 @@ export interface FunctionalityHost {
     resolveSessionAuthority?(
         workspaceId: number,
         sessionId: number,
-    ): Promise<{ readonly sessionName: string; readonly isAdmin: boolean } | null>;
+    ): Promise<{
+        readonly sessionName: string;
+        readonly isAdmin: boolean;
+        readonly scheduleAccess?: "none" | "read" | "write";
+    } | null>;
     registerWorkspaceCapabilityProvider(namespaceOwner: string, provider: WorkspaceCapabilityProvider): void;
     readWorkspaceModuleState(workspaceId: number, namespaceOwner: string): Promise<unknown>;
     replaceWorkspaceCapabilities(
@@ -486,7 +490,9 @@ export default class Functionality {
                             ...(context.subject === undefined ? {} : { subject: context.subject }),
                             ...(context.actor === undefined ? {} : { actor: context.actor }),
                             ...(context.scopes === undefined ? {} : { scopes: context.scopes }),
+                            ...(context.sessionName === undefined ? {} : { sessionName: context.sessionName }),
                             ...(context.isAdmin === undefined ? {} : { isAdmin: context.isAdmin }),
+                            ...(context.scheduleAccess === undefined ? {} : { scheduleAccess: context.scheduleAccess }),
                         };
                         const identity: FunctionalityIdentity = context.scope === "session"
                             ? { workspaceId: context.workspaceId, sessionId: context.sessionId, scope, ...principal }
@@ -537,7 +543,10 @@ export default class Functionality {
                     }
                     return;
                 }
-                if (options.ifChanged === true && current.configurationFailure === null) {
+                const hasUnavailable =
+                    current.prepared !== null &&
+                    [...current.prepared.outcomes.values()].some((outcome) => outcome.state === "unavailable");
+                if (!hasUnavailable && options.ifChanged === true && current.configurationFailure === null) {
                     try {
                         if (FunctionalityState.sameDefinitions(await this.#publishable(adapter, identity, current.state), current.enabled)) return;
                     } catch (cause) {
@@ -549,6 +558,7 @@ export default class Functionality {
                     failure: "publish-unavailable",
                     configurationFailure: "contain",
                     retain: () => this.#host.retainWorkspace(identity.workspaceId),
+                    ...(options.ifChanged === true ? { ifChanged: true } : {}),
                 });
             }),
         );
@@ -599,9 +609,20 @@ export default class Functionality {
         });
     }
 
+    #orderedAdapters(): readonly HostFunctionalityAdapter[] {
+        const list = [...this.#adapters.values()];
+        const skillsIdx = list.findIndex((a) => a.family === "skills");
+        const mcpIdx = list.findIndex((a) => a.family === "mcp");
+        if (skillsIdx !== -1 && mcpIdx !== -1 && mcpIdx > skillsIdx) {
+            const [mcpAdapter] = list.splice(mcpIdx, 1);
+            list.splice(skillsIdx, 0, mcpAdapter);
+        }
+        return list;
+    }
+
     // {§functionality-inspection} — every family that reads out-of-band state republishes it if it changed.
     async refreshChanged(identity: WorkspaceCapabilityIdentity): Promise<void> {
-        for (const adapter of this.#adapters.values()) {
+        for (const adapter of this.#orderedAdapters()) {
             if (this.#families.get(this.#key(identity.workspaceId, adapter.family))?.configurationFailure != null) {
                 await this.refresh(adapter.family, identity, { gate: "none" });
                 continue;
@@ -621,7 +642,7 @@ export default class Functionality {
         identity: WorkspaceCapabilityIdentity,
         options: { readonly gate?: WorkspaceCapabilityGate } = {},
     ): Promise<void> {
-        for (const adapter of this.#adapters.values()) {
+        for (const adapter of this.#orderedAdapters()) {
             await this.refresh(adapter.family, identity, { ...options, ifChanged: true });
         }
     }
@@ -698,15 +719,18 @@ export default class Functionality {
         if (
             context.scope !== "daemon"
             && context.sessionId !== undefined
-            && context.isAdmin === undefined
+            && (context.isAdmin === undefined || context.scheduleAccess === undefined)
             && this.#host.resolveSessionAuthority !== undefined
         ) {
             const authority = await this.#host.resolveSessionAuthority(context.workspaceId, context.sessionId);
-            if (authority !== null && !authority.isAdmin) {
+            if (authority !== null) {
                 resolvedContext = {
                     ...context,
-                    sessionName: authority.sessionName,
-                    isAdmin: false,
+                    ...(context.sessionName === undefined ? { sessionName: authority.sessionName } : {}),
+                    ...(context.isAdmin === undefined ? { isAdmin: authority.isAdmin } : {}),
+                    ...(authority.scheduleAccess !== undefined && context.scheduleAccess === undefined
+                        ? { scheduleAccess: authority.scheduleAccess }
+                        : {}),
                 };
             }
         }
@@ -852,15 +876,18 @@ export default class Functionality {
         if (
             caller === "operation"
             && boundIdentity.sessionId !== undefined
-            && boundIdentity.isAdmin === undefined
+            && (boundIdentity.isAdmin === undefined || boundIdentity.scheduleAccess === undefined)
             && this.#host.resolveSessionAuthority !== undefined
         ) {
             const authority = await this.#host.resolveSessionAuthority(boundIdentity.workspaceId, boundIdentity.sessionId);
-            if (authority !== null && !authority.isAdmin) {
+            if (authority !== null) {
                 boundIdentity = {
                     ...boundIdentity,
-                    sessionName: authority.sessionName,
-                    isAdmin: false,
+                    ...(boundIdentity.sessionName === undefined ? { sessionName: authority.sessionName } : {}),
+                    ...(boundIdentity.isAdmin === undefined ? { isAdmin: authority.isAdmin } : {}),
+                    ...(authority.scheduleAccess !== undefined && boundIdentity.scheduleAccess === undefined
+                        ? { scheduleAccess: authority.scheduleAccess }
+                        : {}),
                 };
             }
         }
@@ -987,17 +1014,38 @@ export default class Functionality {
         if (family?.configurationFailure?.phase === "preparation") throw family.configurationFailure.error;
         const outcomes = family?.prepared?.outcomes;
         // {§functionality-inspection} — an enabled definition no resident publication has prepared, whether
-        // the family is cold or the definition arrived out of band since, is dormant.
-        const projections = [...effective.values()]
-            .filter((definition) =>
-                adapter.canViewDefinition === undefined
-                || adapter.canViewDefinition(definition.alias, definition.definition, identity))
-            .map((definition) => {
-                const outcome = isDeepStrictEqual(family?.enabled.get(definition.alias), FunctionalityState.binding(definition))
-                    ? outcomes?.get(definition.alias)
-                    : undefined;
-                return FunctionalityState.projection(definition, outcome ?? { state: "dormant" });
+        // the family is cold or the definition arrived out of band since, falls back to coldOutcomes or dormant.
+        const visible = [...effective.values()].filter((definition) =>
+            adapter.canViewDefinition === undefined
+            || adapter.canViewDefinition(definition.alias, definition.definition, identity),
+        );
+        const residentOutcomes = new Map<string, FunctionalityOutcome>();
+        let needsColdOutcomes = false;
+        for (const definition of visible) {
+            const outcome = isDeepStrictEqual(family?.enabled.get(definition.alias), FunctionalityState.binding(definition))
+                ? outcomes?.get(definition.alias)
+                : undefined;
+            if (outcome !== undefined) {
+                residentOutcomes.set(definition.alias, outcome);
+            } else if (definition.enabled) {
+                needsColdOutcomes = true;
+            }
+        }
+        const cold = adapter.coldOutcomes !== undefined && needsColdOutcomes
+            ? await adapter.coldOutcomes(FunctionalityState.enabled(effective), identity)
+            : undefined;
+        const projections = visible.map((definition) => {
+            const resident = residentOutcomes.get(definition.alias);
+            if (resident !== undefined) {
+                return FunctionalityState.projection(definition, resident);
+            }
+            const coldOutcome = definition.enabled ? cold?.get(definition.alias) : undefined;
+            const coldDetail = coldOutcome?.state === "active" ? coldOutcome.detail : undefined;
+            return FunctionalityState.projection(definition, {
+                state: "dormant",
+                ...(coldDetail === undefined ? {} : { detail: coldDetail }),
             });
+        });
         return filterAndPageList(adapter.family, projections, query);
     }
 
@@ -1211,6 +1259,7 @@ export default class Functionality {
             readonly forceAlias?: string | null;
             readonly admissions?: readonly FunctionalityAdmission[];
             readonly signal?: AbortSignal;
+            readonly ifChanged?: boolean;
         },
     ): Promise<{ outcomes: ReadonlyMap<string, FunctionalityOutcome> }> {
         (options.signal ?? this.#host.signal).throwIfAborted();
@@ -1255,6 +1304,7 @@ export default class Functionality {
             readonly forceAlias?: string | null;
             readonly admissions?: readonly FunctionalityAdmission[];
             readonly signal?: AbortSignal;
+            readonly ifChanged?: boolean;
         },
         report: (aliases: readonly string[], phase: FunctionalityPreparationActivity["phase"]) => void,
     ): Promise<{ outcomes: ReadonlyMap<string, FunctionalityOutcome> }> {
@@ -1356,7 +1406,19 @@ export default class Functionality {
             configurationFailure !== null &&
             previousSlot.configurationFailure.phase === configurationFailure.phase &&
             previousSlot.configurationFailure.error.message === configurationFailure.error.message;
-        if (previousSlot !== undefined && !unchangedFailure) {
+        const unchangedIfChangedProbe =
+            options.ifChanged === true &&
+            previousSlot !== undefined &&
+            previousSlot.configurationFailure === null &&
+            configurationFailure === null &&
+            FunctionalityState.sameDefinitions(enabled, previousSlot.enabled) &&
+            outcomes.size === (previousSlot.prepared?.outcomes.size ?? 0) &&
+            [...outcomes.entries()].every(([alias, outcome]) => {
+                const prevOutcome = previousSlot.prepared?.outcomes.get(alias);
+                if (prevOutcome === undefined || prevOutcome.state !== outcome.state) return false;
+                return outcome.state === "unavailable" || isDeepStrictEqual(prevOutcome, outcome);
+            });
+        if (previousSlot !== undefined && !unchangedFailure && !unchangedIfChangedProbe) {
             this.#host.functionalityChanged?.(identity.workspaceId, null, adapter.family);
             if (
                 adapter.family === "mcp"

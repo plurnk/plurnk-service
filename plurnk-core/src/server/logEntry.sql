@@ -155,7 +155,81 @@ SELECT le.*, w.name AS session_name, l.sequence AS loop_seq, l.prompt_source AS 
                    ORDER BY ms.ordinal ASC
                ) open_actor
            )
-       END AS replied_to_actors
+       END AS replied_to_actors,
+       CASE
+           WHEN le.op IN ('send', 'done', 'fail') AND json_valid(le.rx) AND json_type(le.rx, '$.repliedTo') = 'array'
+           THEN (
+               SELECT json_group_array(open_src.src)
+               FROM (
+                   SELECT COALESCE(ms.source, ms.address, ms.path, CASE WHEN typeof(reply.value) = 'text' THEN reply.value END) AS src
+                   FROM json_each(le.rx, '$.repliedTo') reply
+                   LEFT JOIN message_sources ms ON ms.key_path = reply.value AND ms.workspace_id = w.workspace_id
+                   WHERE COALESCE(ms.source, ms.address, ms.path, CASE WHEN typeof(reply.value) = 'text' THEN reply.value END) IS NOT NULL
+                   ORDER BY reply.key ASC
+               ) open_src
+           )
+           WHEN le.origin = 'model' AND le.op = 'wait'
+            AND (
+                (json_valid(le.tx) AND length(trim(COALESCE(json_extract(le.tx, '$.body'), json_extract(le.tx, '$.aside'), ''))) > 0)
+                OR (json_valid(le.attrs) AND length(trim(COALESCE(json_extract(le.attrs, '$.body'), json_extract(le.attrs, '$.aside'), ''))) > 0)
+            )
+           THEN (
+               SELECT json_group_array(open_msg.src)
+               FROM (
+                   SELECT COALESCE(ms.source, ms.address, ms.path) AS src
+                   FROM message_sources ms
+                   WHERE ms.loop_id = le.loop_id
+                     AND ms.log_entry_id IS NOT NULL
+                     AND ms.log_entry_id < le.id
+                     AND NOT EXISTS (
+                         SELECT 1 FROM message_completions c
+                         WHERE c.message_id = ms.id
+                           AND c.response_id IS NOT NULL
+                           AND c.response_id < le.id
+                     )
+                   ORDER BY ms.ordinal ASC
+               ) open_msg
+           )
+       END AS replied_to_message_sources,
+       CASE
+           WHEN le.origin = '_plurnk' AND le.op = 'send'
+           THEN (SELECT COALESCE(ms.source, ms.address) FROM loop_messages ms WHERE ms.log_entry_id = le.id LIMIT 1)
+       END AS arrival_message_source,
+       (
+           SELECT COUNT(*)
+           FROM message_sources ms
+           WHERE ms.loop_id = le.loop_id
+             AND ms.log_entry_id IS NOT NULL
+             AND ms.log_entry_id <= le.id
+             AND NOT EXISTS (
+                 SELECT 1 FROM message_completions c
+                 WHERE c.message_id = ms.id
+                   AND c.response_id IS NOT NULL
+                   AND c.response_id < le.id
+             )
+       ) AS open_message_count,
+       (
+           SELECT COALESCE(ms.source, ms.address)
+           FROM message_sources ms
+           WHERE ms.loop_id = le.loop_id
+             AND ms.log_entry_id IS NOT NULL
+             AND ms.log_entry_id <= le.id
+             AND NOT EXISTS (
+                 SELECT 1 FROM message_completions c
+                 WHERE c.message_id = ms.id
+                   AND c.response_id IS NOT NULL
+                   AND c.response_id < le.id
+             )
+           ORDER BY ms.ordinal ASC
+           LIMIT 1
+       ) AS open_message_source,
+       (
+           SELECT COUNT(*)
+           FROM loop_messages lm
+           WHERE lm.loop_id = le.loop_id
+             AND lm.log_entry_id IS NOT NULL
+             AND lm.log_entry_id <= le.id
+       ) AS prior_message_count
 FROM log_entries le
 JOIN sessions w ON w.id = le.session_id
 JOIN loops l ON l.id = le.loop_id
@@ -327,7 +401,81 @@ SELECT le.*, w.name AS session_name, l.sequence AS loop_seq, l.prompt_source AS 
                    ORDER BY ms.ordinal ASC
                ) open_actor
            )
-       END AS replied_to_actors
+       END AS replied_to_actors,
+       CASE
+           WHEN le.op IN ('send', 'done', 'fail') AND json_valid(le.rx) AND json_type(le.rx, '$.repliedTo') = 'array'
+           THEN (
+               SELECT json_group_array(open_src.src)
+               FROM (
+                   SELECT COALESCE(ms.source, ms.address, ms.path, CASE WHEN typeof(reply.value) = 'text' THEN reply.value END) AS src
+                   FROM json_each(le.rx, '$.repliedTo') reply
+                   LEFT JOIN message_sources ms ON ms.key_path = reply.value AND ms.workspace_id = w.workspace_id
+                   WHERE COALESCE(ms.source, ms.address, ms.path, CASE WHEN typeof(reply.value) = 'text' THEN reply.value END) IS NOT NULL
+                   ORDER BY reply.key ASC
+               ) open_src
+           )
+           WHEN le.origin = 'model' AND le.op = 'wait'
+            AND (
+                (json_valid(le.tx) AND length(trim(COALESCE(json_extract(le.tx, '$.body'), json_extract(le.tx, '$.aside'), ''))) > 0)
+                OR (json_valid(le.attrs) AND length(trim(COALESCE(json_extract(le.attrs, '$.body'), json_extract(le.attrs, '$.aside'), ''))) > 0)
+            )
+           THEN (
+               SELECT json_group_array(open_msg.src)
+               FROM (
+                   SELECT COALESCE(ms.source, ms.address, ms.path) AS src
+                   FROM message_sources ms
+                   WHERE ms.loop_id = le.loop_id
+                     AND ms.log_entry_id IS NOT NULL
+                     AND ms.log_entry_id < le.id
+                     AND NOT EXISTS (
+                         SELECT 1 FROM message_completions c
+                         WHERE c.message_id = ms.id
+                           AND c.response_id IS NOT NULL
+                           AND c.response_id < le.id
+                     )
+                   ORDER BY ms.ordinal ASC
+               ) open_msg
+           )
+       END AS replied_to_message_sources,
+       CASE
+           WHEN le.origin = '_plurnk' AND le.op = 'send'
+           THEN (SELECT COALESCE(ms.source, ms.address) FROM loop_messages ms WHERE ms.log_entry_id = le.id LIMIT 1)
+       END AS arrival_message_source,
+       (
+           SELECT COUNT(*)
+           FROM message_sources ms
+           WHERE ms.loop_id = le.loop_id
+             AND ms.log_entry_id IS NOT NULL
+             AND ms.log_entry_id <= le.id
+             AND NOT EXISTS (
+                 SELECT 1 FROM message_completions c
+                 WHERE c.message_id = ms.id
+                   AND c.response_id IS NOT NULL
+                   AND c.response_id < le.id
+             )
+       ) AS open_message_count,
+       (
+           SELECT COALESCE(ms.source, ms.address)
+           FROM message_sources ms
+           WHERE ms.loop_id = le.loop_id
+             AND ms.log_entry_id IS NOT NULL
+             AND ms.log_entry_id <= le.id
+             AND NOT EXISTS (
+                 SELECT 1 FROM message_completions c
+                 WHERE c.message_id = ms.id
+                   AND c.response_id IS NOT NULL
+                   AND c.response_id < le.id
+             )
+           ORDER BY ms.ordinal ASC
+           LIMIT 1
+       ) AS open_message_source,
+       (
+           SELECT COUNT(*)
+           FROM loop_messages lm
+           WHERE lm.loop_id = le.loop_id
+             AND lm.log_entry_id IS NOT NULL
+             AND lm.log_entry_id <= le.id
+       ) AS prior_message_count
 FROM log_entries le
 JOIN sessions w ON w.id = le.session_id
 JOIN loops l ON l.id = le.loop_id
