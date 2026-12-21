@@ -278,7 +278,7 @@ export default class FunctionalityState {
                     if (caller === "operation" && adapter.assertOperationAllowed !== undefined) {
                         await adapter.assertOperationAllowed(verb, alias, current, identity);
                     }
-                    if (caller === "action" && adapter.assertActionAllowed !== undefined) {
+                    if ((caller === "action" || identity.isAdmin === false) && adapter.assertActionAllowed !== undefined) {
                         await adapter.assertActionAllowed(verb, alias, current, identity, admission.definition);
                     }
                     const persistedAtLocal = state.definitions[alias]?.origin === local;
@@ -315,7 +315,7 @@ export default class FunctionalityState {
                 if (caller === "operation" && adapter.assertOperationAllowed !== undefined) {
                     await adapter.assertOperationAllowed(verb, alias, current, identity);
                 }
-                if (caller === "action" && adapter.assertActionAllowed !== undefined) {
+                if ((caller === "action" || identity.isAdmin === false) && adapter.assertActionAllowed !== undefined) {
                     await adapter.assertActionAllowed(verb, alias, current, identity);
                 }
                 definitions[alias] = current.origin === local
@@ -344,7 +344,7 @@ export default class FunctionalityState {
                     if (caller === "operation" && adapter.assertOperationAllowed !== undefined) {
                         await adapter.assertOperationAllowed(verb, alias, current, identity);
                     }
-                    if (caller === "action" && adapter.assertActionAllowed !== undefined) {
+                    if ((caller === "action" || identity.isAdmin === false) && adapter.assertActionAllowed !== undefined) {
                         await adapter.assertActionAllowed(verb, alias, current, identity);
                     }
                     if (current.origin === "host") throw failure(adapter.family, "alias-host-owned", 409, `'${alias}' is host-configured and cannot be removed in ${here}.`, { alias, retryable: false });

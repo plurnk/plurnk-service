@@ -33,7 +33,6 @@ const PLURNK_ADMIN_TOOLS: ReadonlySet<string> = new Set([
     "mcp",
     "members",
     "personas",
-    "schedule",
     "skills",
     "storage",
 ]);
@@ -212,7 +211,7 @@ export default class SessionCapabilities {
             const route = execRouteOf(statement);
             const tool = route.target?.raw ?? null;
             if (route.runtime === "plurnk") {
-                if (tool === "question") return null;
+                if (tool === "question" || tool === "schedule") return null;
                 return SessionCapabilities.insufficientScopeFailure(
                     `Tool 'plurnk.${tool ?? ""}' requires unattenuated workspace authority ('acp').`,
                     "acp",
@@ -408,7 +407,7 @@ export default class SessionCapabilities {
             return null;
         }
         if (scheme === "schedule") {
-            if (op === "send" || op === "done" || op === "fail") {
+            if (op === "send" || op === "done" || op === "fail" || access === "read") {
                 return null;
             }
             return SessionCapabilities.insufficientScopeFailure(
@@ -647,7 +646,7 @@ export default class SessionCapabilities {
         }
         if (!isRecord(attrs)) return false;
         if (runtime === "plurnk") {
-            return attrs.question === 1;
+            return attrs.question === 1 || (attrs.target === "schedule" && attrs.sessionId === effective.sessionId);
         }
         if (typeof attrs.target === "string" && sessionAllowsMcpTool(effective.scope, runtime, attrs.target)) {
             return true;

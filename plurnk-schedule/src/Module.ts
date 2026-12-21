@@ -12,6 +12,7 @@ import type { DaemonModule, FunctionalitySeam, ModuleQuiescence } from "@plurnk/
 import type { RuntimeSchemeFacet } from "@plurnk/plurnk-schemes";
 import ScheduleFunctionality, {
     ScheduleFunctionalityError,
+    resolveParticipantPrincipalUri,
     type EnvironmentSeam,
     type ScheduleFunctionalityOptions,
 } from "./Functionality.ts";
@@ -188,8 +189,8 @@ export default class Module implements DaemonModule<SetupSeam, StartSeam> {
                             : "open";
                     await this.#syncWorkspace(context.workspaceId);
                     if (context.isAdmin === false) {
-                        const actorId = context.actor?.id;
-                        if (typeof actorId !== "string" || actorId.length === 0) {
+                        const callerUri = resolveParticipantPrincipalUri(context);
+                        if (callerUri === undefined) {
                             throw actionError(
                                 "schedule-forbidden",
                                 403,
@@ -197,7 +198,6 @@ export default class Module implements DaemonModule<SetupSeam, StartSeam> {
                                 alias,
                             );
                         }
-                        const callerUri = `acp://${actorId}`;
                         const activeRule = this.#functionality.scheduler.rule(context.workspaceId, alias);
                         if (
                             activeRule === undefined

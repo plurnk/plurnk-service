@@ -121,9 +121,24 @@ const failure = (
 
 const messageOf = (cause: unknown): string => cause instanceof Error ? cause.message : String(cause);
 
-const requireParticipantActorUri = (alias: string, identity: FunctionalityIdentity): string => {
+export const resolveParticipantPrincipalUri = (identity: {
+    readonly actor?: { readonly id?: string };
+    readonly sessionName?: string;
+}): string | undefined => {
     const actorId = identity.actor?.id;
-    if (typeof actorId !== "string" || actorId.length === 0) {
+    if (typeof actorId === "string" && actorId.length > 0) {
+        return `acp://${actorId}`;
+    }
+    const sessionName = identity.sessionName;
+    if (typeof sessionName === "string" && sessionName.length > 0) {
+        return `session://${sessionName}`;
+    }
+    return undefined;
+};
+
+const requireParticipantPrincipalUri = (alias: string, identity: FunctionalityIdentity): string => {
+    const uri = resolveParticipantPrincipalUri(identity);
+    if (uri === undefined) {
         throw failure(
             "schedule-forbidden",
             403,
@@ -131,13 +146,13 @@ const requireParticipantActorUri = (alias: string, identity: FunctionalityIdenti
             { alias, retryable: false },
         );
     }
-    return `acp://${actorId}`;
+    return uri;
 };
 
 const assertParticipantDefinitionAllowed = (
     alias: string,
     definition: ScheduleDefinition,
-    actorUri: string,
+    principalUri: string,
 ): void => {
     if (isPromptDefinition(definition) || isScriptDefinition(definition) || definition.on !== undefined) {
         throw failure(
@@ -147,11 +162,11 @@ const assertParticipantDefinitionAllowed = (
             { alias, retryable: false },
         );
     }
-    if (definition.owner !== undefined && definition.owner !== actorUri) {
+    if (definition.owner !== undefined && definition.owner !== principalUri) {
         throw failure(
             "schedule-owner-forbidden",
             403,
-            "Participant actors may only author obligations owned by their own acp://<id> identity.",
+            `Participant actors may only author obligations owned by their own ${principalUri.startsWith("session://") ? "session://<name>" : "acp://<id>"} identity.`,
             { alias, retryable: false },
         );
     }
@@ -311,16 +326,15 @@ export default class ScheduleFunctionality implements FunctionalityAdapter<never
         return this.#scheduler;
     }
 
-    // {§schedule-principals} — non-admin participant actors only view obligations they own or are assigned to.
+    // {§schedule-principals} — non-admin participant actors and attenuated sessions only view obligations they own or are assigned to.
     canViewDefinition(_alias: string, definition: ScheduleDefinition, identity: FunctionalityIdentity): boolean {
         if (identity.isAdmin !== false) return true;
-        const actorId = identity.actor?.id;
-        if (typeof actorId !== "string" || actorId.length === 0) return false;
-        const actorUri = `acp://${actorId}`;
-        return definition.owner === actorUri || definition.assignee === actorUri;
+        const principalUri = resolveParticipantPrincipalUri(identity);
+        if (principalUri === undefined) return false;
+        return definition.owner === principalUri || definition.assignee === principalUri;
     }
 
-    // {§schedule-principals} — confine non-admin participant actors to declarative obligations owned by their own `acp://<id>`.
+    // {§schedule-principals} — confine non-admin participant actors and attenuated sessions to declarative obligations owned by their own URI.
     assertActionAllowed(
         verb: "add" | "replace" | "enable" | "disable" | "remove",
         alias: string,
@@ -329,26 +343,26 @@ export default class ScheduleFunctionality implements FunctionalityAdapter<never
         nextDefinition?: ScheduleDefinition,
     ): void {
         if (identity.isAdmin !== false) return;
-        const actorUri = requireParticipantActorUri(alias, identity);
+        const principalUri = requireParticipantPrincipalUri(alias, identity);
         if (verb === "add" || verb === "replace") {
             if (nextDefinition !== undefined) {
-                assertParticipantDefinitionAllowed(alias, nextDefinition, actorUri);
+                assertParticipantDefinitionAllowed(alias, nextDefinition, principalUri);
             }
-            if (current !== undefined && current.definition.owner !== actorUri) {
+            if (current !== undefined && current.definition.owner !== principalUri) {
                 throw failure(
                     "schedule-owner-forbidden",
                     403,
-                    "Participant actors may only author obligations owned by their own acp://<id> identity.",
+                    `Participant actors may only author obligations owned by their own ${principalUri.startsWith("session://") ? "session://<name>" : "acp://<id>"} identity.`,
                     { alias, retryable: false },
                 );
             }
             return;
         }
-        if (current === undefined || current.definition.owner !== actorUri) {
+        if (current === undefined || current.definition.owner !== principalUri) {
             throw failure(
                 "schedule-owner-forbidden",
                 403,
-                "Participant actors may only modify obligations owned by their own acp://<id> identity.",
+                `Participant actors may only modify obligations owned by their own ${principalUri.startsWith("session://") ? "session://<name>" : "acp://<id>"} identity.`,
                 { alias, retryable: false },
             );
         }
@@ -412,10 +426,10 @@ export default class ScheduleFunctionality implements FunctionalityAdapter<never
             );
         }
         if (identity.isAdmin === false) {
-            const actorUri = requireParticipantActorUri(alias, identity);
-            assertParticipantDefinitionAllowed(alias, definition, actorUri);
+            const principalUri = requireParticipantPrincipalUri(alias, identity);
+            assertParticipantDefinitionAllowed(alias, definition, principalUri);
             if (definition.owner === undefined) {
-                definition = { ...definition, owner: actorUri };
+                definition = { ...definition, owner: principalUri };
             }
         }
         if (this.#environment?.lowerClientCalls !== undefined) {

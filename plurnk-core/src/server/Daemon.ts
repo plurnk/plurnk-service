@@ -200,6 +200,7 @@ import PlurnkSkill from "../teaching/PlurnkSkill.ts";
 import HostResourceCache from "./HostResourceCache.ts";
 import QuiescenceEndpoint from "./QuiescenceEndpoint.ts";
 import type Retention from "./Retention.ts";
+import SessionCapabilities from "../session/SessionCapabilities.ts";
 import SessionModels, { type EffortSource } from "./SessionModels.ts";
 import ShareEndpoint from "./ShareEndpoint.ts";
 import StorageAccounting from "../schemes/StorageAccounting.ts";
@@ -406,6 +407,15 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
             signal: this.#residency.signal,
             registerModuleAction: (registration) => this.registerModuleAction(registration),
             invokeModuleAction: (name, params, context) => this.invokeModuleAction(name, params, context),
+            resolveSessionAuthority: async (_workspaceId, sessionId) => {
+                const sess = await SessionCapabilities.readSession(this.#db, sessionId);
+                return sess === null
+                    ? null
+                    : {
+                          sessionName: sess.name,
+                          isAdmin: sess.scope === null || sess.scope.includes("acp"),
+                      };
+            },
             registerWorkspaceCapabilityProvider: (owner, capabilities) =>
                 this.registerWorkspaceCapabilityProvider(owner, capabilities),
             readWorkspaceModuleState: (workspaceId, owner) => this.readWorkspaceModuleState(workspaceId, owner),

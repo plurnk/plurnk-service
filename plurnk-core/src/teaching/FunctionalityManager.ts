@@ -966,7 +966,11 @@ export default class FunctionalityManager extends BaseExecutor {
                     result = await this.#coordinator.invokeAction(
                         actionName,
                         actionParams,
-                        { scope: "workspace", workspaceId: this.#workspaceId },
+                        {
+                            scope: "workspace",
+                            workspaceId: this.#workspaceId,
+                            ...(this.#sessionId === undefined ? {} : { sessionId: this.#sessionId }),
+                        },
                     );
                 } catch (cause) {
                     const problem = Problems.fromError(cause);

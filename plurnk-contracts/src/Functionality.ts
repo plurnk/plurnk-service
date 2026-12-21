@@ -10,6 +10,7 @@ export type FunctionalityScope = "service" | "workspace" | "session";
 export interface FunctionalityCallerPrincipal {
     readonly subject?: string;
     readonly actor?: ExteriorActorProfile;
+    readonly sessionName?: string;
     readonly scopes?: readonly string[];
     readonly isAdmin?: boolean;
 }

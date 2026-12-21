@@ -68,6 +68,10 @@ export interface FunctionalityHost {
         params: Readonly<Record<string, unknown>>,
         context: ModuleActionContext,
     ): Promise<unknown>;
+    resolveSessionAuthority?(
+        workspaceId: number,
+        sessionId: number,
+    ): Promise<{ readonly sessionName: string; readonly isAdmin: boolean } | null>;
     registerWorkspaceCapabilityProvider(namespaceOwner: string, provider: WorkspaceCapabilityProvider): void;
     readWorkspaceModuleState(workspaceId: number, namespaceOwner: string): Promise<unknown>;
     replaceWorkspaceCapabilities(
@@ -690,7 +694,23 @@ export default class Functionality {
         if (this.#host.invokeModuleAction === undefined) {
             throw new Error(`Module action '${name}' is unavailable in this coordinator host.`);
         }
-        const body = await this.#host.invokeModuleAction(name, params, context);
+        let resolvedContext = context;
+        if (
+            context.scope !== "daemon"
+            && context.sessionId !== undefined
+            && context.isAdmin === undefined
+            && this.#host.resolveSessionAuthority !== undefined
+        ) {
+            const authority = await this.#host.resolveSessionAuthority(context.workspaceId, context.sessionId);
+            if (authority !== null && !authority.isAdmin) {
+                resolvedContext = {
+                    ...context,
+                    sessionName: authority.sessionName,
+                    isAdmin: false,
+                };
+            }
+        }
+        const body = await this.#host.invokeModuleAction(name, params, resolvedContext);
         const status = isRecord(body) && typeof body.status === "number" ? body.status : 200;
         return { status, body };
     }
@@ -828,7 +848,22 @@ export default class Functionality {
         if (scope === undefined || (identity.scope !== undefined && identity.scope !== scope)) {
             throw failure(family, "scope-mismatch", 400, `The ${family} operation's scope does not match its bound context.`, { retryable: false });
         }
-        const boundIdentity: WorkspaceScopedIdentity = { ...identity, scope };
+        let boundIdentity: WorkspaceScopedIdentity = { ...identity, scope };
+        if (
+            caller === "operation"
+            && boundIdentity.sessionId !== undefined
+            && boundIdentity.isAdmin === undefined
+            && this.#host.resolveSessionAuthority !== undefined
+        ) {
+            const authority = await this.#host.resolveSessionAuthority(boundIdentity.workspaceId, boundIdentity.sessionId);
+            if (authority !== null && !authority.isAdmin) {
+                boundIdentity = {
+                    ...boundIdentity,
+                    sessionName: authority.sessionName,
+                    isAdmin: false,
+                };
+            }
+        }
         if (verb === "discover") {
             const { scope: _scope, ...query } = input;
             return { status: 200, body: await this.#trackAdmission(boundIdentity.workspaceId, this.#discover(adapter, query, boundIdentity, caller)) };

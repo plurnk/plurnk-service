@@ -105,6 +105,8 @@ export type ApplicationActionContext =
     | {
           readonly scope: "workspace";
           readonly workspaceId: number;
+          readonly sessionId?: number;
+          readonly sessionName?: string;
           readonly subject?: string;
           readonly actor?: ExteriorActorProfile;
           readonly scopes?: readonly string[];
@@ -114,6 +116,7 @@ export type ApplicationActionContext =
           readonly scope: "session";
           readonly workspaceId: number;
           readonly sessionId: number;
+          readonly sessionName?: string;
           readonly subject?: string;
           readonly actor?: ExteriorActorProfile;
           readonly scopes?: readonly string[];
