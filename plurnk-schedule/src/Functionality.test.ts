@@ -1293,7 +1293,7 @@ test("{§schedule-ledger} {§schedule-rule} coldOutcomes projects live window-ad
     await mod.start({
         listWorkspaces: async () => [{ id: 1, name: "ny", projectRoot: null, projectLabel: null, createdAt: "", archivedAt: null }],
         listSessions: async () => [],
-        runLoop: async () => ({ status: 200, loopId: 1 }),
+        runLoop: async () => ({ status: 200, action: "enqueued_new_loop", loopId: 1 }),
         dispatchClientAction: async ({ onLoop }) => {
             onLoop?.({ sessionId: 1, loopId: 5 });
             return [{ status: 200, detail: "ok" }];
