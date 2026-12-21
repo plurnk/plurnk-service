@@ -71,11 +71,12 @@ test("{§schedule-residency} malformed service configuration fails at once, nami
         assert.throws(() => serviceDefinitions({ ...env, [key]: HEARTBEAT }), new RegExp(`${key} .*lowercase`, "u"));
     }
     assert.throws(() => serviceDefinitions({ ...env, PLURNK_SCHEDULE_heartbeat: "not json" }), /PLURNK_SCHEDULE_heartbeat is not JSON/u);
-    assert.throws(() => serviceDefinitions({ ...env, PLURNK_SCHEDULE_heartbeat: '{"rule":"FREQ=HOURLY"}' }), /PLURNK_SCHEDULE_heartbeat must be a schedule definition/u);
+    assert.throws(() => serviceDefinitions({ ...env, PLURNK_SCHEDULE_heartbeat: '{"rule":"FREQ=HOURLY","prompt":"orphan"}' }), /PLURNK_SCHEDULE_heartbeat must be a schedule definition/u);
     assert.throws(() => serviceDefinitions({ ...env, PLURNK_SCHEDULE_heartbeat: '{"rule":"FREQ=HOURLY","target":"agent://bot","prompt":"x"}' }), /must be a schedule definition/u);
     assert.throws(() => serviceDefinitions({ PLURNK_SCHEDULE_ENABLED: '["heartbeat"]' }), /PLURNK_SCHEDULE_ENABLED must be 0 or 1/u);
     assert.throws(() => serviceDefinitions({ ...env, PLURNK_SCHEDULE_heartbeat: HEARTBEAT, PLURNK_SCHEDULE_heartbeat_ENABLED: "true" }), /PLURNK_SCHEDULE_heartbeat_ENABLED must be 0 or 1/u);
-    assert.throws(() => serviceDefinitions({ ...env, PLURNK_SCHEDULE_heartbeat: '{"rule":"FREQ=HOURLY"}', PLURNK_SCHEDULE_heartbeat_ENABLED: "0" }), /PLURNK_SCHEDULE_heartbeat must be a schedule definition/u);
+    assert.throws(() => serviceDefinitions({ ...env, PLURNK_SCHEDULE_heartbeat: '{"rule":"FREQ=HOURLY","unknown":1}', PLURNK_SCHEDULE_heartbeat_ENABLED: "0" }), /PLURNK_SCHEDULE_heartbeat must be a schedule definition/u);
+    assert.equal(serviceDefinitions({ ...env, PLURNK_SCHEDULE_chore: '{"rule":"FREQ=DAILY","title":"Check"}' }).get("chore")?.definition.title, "Check");
 });
 
 test("{§schedule-rule} preview count and {§schedule-residency} confinement controls use the assembled environment and shared integer validation", () => {

@@ -355,12 +355,20 @@ export default class FunctionalityManager extends BaseExecutor {
         schema: JsonSchema | undefined,
         properties: Record<string, JsonSchema>,
         defs: Record<string, JsonSchema>,
+        patternProperties?: Record<string, JsonSchema>,
     ): void {
         if (!isRecord(schema)) return;
         if (isRecord(schema.$defs)) {
             for (const [defKey, defSchema] of Object.entries(schema.$defs)) {
                 if (isRecord(defSchema) && !Object.hasOwn(defs, defKey)) {
                     defs[defKey] = defSchema;
+                }
+            }
+        }
+        if (patternProperties !== undefined && isRecord(schema.patternProperties)) {
+            for (const [pattern, patternSchema] of Object.entries(schema.patternProperties)) {
+                if (isRecord(patternSchema) && !Object.hasOwn(patternProperties, pattern)) {
+                    patternProperties[pattern] = patternSchema;
                 }
             }
         }
@@ -376,7 +384,7 @@ export default class FunctionalityManager extends BaseExecutor {
             if (Array.isArray(branches)) {
                 for (const branch of branches) {
                     if (isRecord(branch)) {
-                        FunctionalityManager.#collectSchemaProperties(branch, properties, defs);
+                        FunctionalityManager.#collectSchemaProperties(branch, properties, defs, patternProperties);
                     }
                 }
             }
@@ -386,9 +394,10 @@ export default class FunctionalityManager extends BaseExecutor {
     static #familyInputSchema(entry: FunctionalityFamilyEntry, verbs: readonly FunctionalityVerb[]): JsonSchema {
         const rawProperties: Record<string, JsonSchema> = {};
         const defs: Record<string, JsonSchema> = {};
+        const patternProperties: Record<string, JsonSchema> = {};
         for (const verb of ["add", "replace", "enable", "disable", "remove"] as const) {
             if (verbs.includes(verb)) {
-                FunctionalityManager.#collectSchemaProperties(entry.inputSchemas[verb], rawProperties, defs);
+                FunctionalityManager.#collectSchemaProperties(entry.inputSchemas[verb], rawProperties, defs, patternProperties);
             }
         }
         const properties: Record<string, JsonSchema> = {};
@@ -473,6 +482,7 @@ export default class FunctionalityManager extends BaseExecutor {
         return {
             type: "object",
             additionalProperties: false,
+            ...(Object.keys(patternProperties).length === 0 ? {} : { patternProperties }),
             properties,
             ...(Object.keys(defs).length === 0 ? {} : { $defs: defs }),
         };

@@ -1,3 +1,4 @@
+// {§schedule-family} {§schedule-principals} {§schedule-triggers} — daemon module wiring for `schedule`.
 import {
     Problems,
     Validator,
@@ -10,6 +11,7 @@ import { ConfigurationError } from "@plurnk/plurnk-meta";
 import type { DaemonModule, FunctionalitySeam, ModuleQuiescence } from "@plurnk/plurnk-modules";
 import type { RuntimeSchemeFacet } from "@plurnk/plurnk-schemes";
 import ScheduleFunctionality, {
+    ScheduleFunctionalityError,
     type EnvironmentSeam,
     type ScheduleFunctionalityOptions,
 } from "./Functionality.ts";
@@ -19,7 +21,18 @@ import { isoString, zoned } from "./temporal.ts";
 type SetupSeam = EnvironmentSeam & FunctionalitySeam<never, RuntimeSchemeFacet>;
 
 type StartSeam = Pick<ApplicationPort, "listWorkspaces" | "listSessions" | "runLoop">
-    & Partial<Pick<ApplicationPort, "createSession" | "dispatchClientAction" | "readLog" | "readEntry" | "readStreams" | "subscribeToEvents">>;
+    & Partial<Pick<
+        ApplicationPort,
+        | "createSession"
+        | "dispatchClientAction"
+        | "readLog"
+        | "readEntry"
+        | "readStreams"
+        | "subscribeToEvents"
+        | "emitNotification"
+        | "subscribeToRuntimeStream"
+        | "invokeModuleAction"
+    >>;
 
 export interface ModuleOptions extends ScheduleFunctionalityOptions {
     readonly env?: NodeJS.ProcessEnv;
@@ -40,7 +53,7 @@ const STATUS_INPUT: JsonSchema = Object.freeze({
     required: ["alias", "status"],
     properties: {
         alias: { type: "string", minLength: 1 },
-        status: { type: "string", enum: ["open", "done", "fail"] },
+        status: { type: "string", enum: ["open", "review", "done", "fail"] },
     },
 });
 
@@ -65,19 +78,42 @@ const ACTION_OUTPUT: JsonSchema = Object.freeze({
     required: ["alias", "status"],
     properties: {
         alias: { type: "string", minLength: 1 },
-        status: { type: "string", enum: ["open", "done", "fail"] },
+        status: { type: "string", enum: ["open", "review", "done", "fail"] },
+        occurrence: { type: ["string", "null"] },
+        streak: { type: "integer", minimum: 0 },
+        title: { type: ["string", "null"] },
+        description: { type: ["string", "null"] },
+        owner: { type: ["string", "null"] },
+        assignee: { type: ["string", "null"] },
+        sticky: { type: "boolean" },
         loopId: { type: ["integer", "null"] },
         lastFiredAt: { type: ["string", "null"] },
+        reviewAt: { type: ["string", "null"] },
         doneAt: { type: ["string", "null"] },
         results: { type: "array", items: STEP_RECEIPT_SCHEMA },
     },
 });
+
+const actionError = (
+    code: string,
+    status: number,
+    detail: string,
+    alias: string,
+): ScheduleFunctionalityError =>
+    new ScheduleFunctionalityError(
+        Problems.create("schedule:functionality", code, status, detail, {
+            stage: "schedule-functionality",
+            alias,
+            retryable: false,
+        }),
+    );
 
 export default class Module implements DaemonModule<SetupSeam, StartSeam> {
     readonly #functionality: ScheduleFunctionality;
     readonly #report: (message: string, cause: unknown) => void;
     #handle: FunctionalityFamilyHandle | null = null;
     #unsubscribe: (() => void) | null = null;
+    #unsubscribeRuntimeStream: (() => void) | null = null;
     #started = false;
     #stopping: Promise<void> | null = null;
 
@@ -109,14 +145,30 @@ export default class Module implements DaemonModule<SetupSeam, StartSeam> {
                 handler: async (params, context) => {
                     if (context.scope === "daemon") throw new Error("workspace.schedule.run requires a workspace context");
                     const alias = typeof params.alias === "string" ? params.alias : "";
+                    if (context.isAdmin === false) {
+                        throw actionError(
+                            "schedule-execution-forbidden",
+                            403,
+                            "Participant actors cannot trigger schedule execution.",
+                            alias,
+                        );
+                    }
                     await this.#syncWorkspace(context.workspaceId);
                     const outcome = await this.#functionality.scheduler.runNow(context.workspaceId, alias);
                     return {
                         alias: outcome.alias,
                         status: outcome.status,
+                        occurrence: outcome.occurrence,
+                        streak: outcome.streak,
                         loopId: outcome.loopId,
                         lastFiredAt: isoString(zoned(outcome.lastFiredAt, "UTC")),
+                        reviewAt: outcome.reviewAt === null ? null : isoString(zoned(outcome.reviewAt, "UTC")),
                         doneAt: outcome.doneAt === null ? null : isoString(zoned(outcome.doneAt, "UTC")),
+                        ...(outcome.definition.title === undefined ? {} : { title: outcome.definition.title }),
+                        ...(outcome.definition.description === undefined ? {} : { description: outcome.definition.description }),
+                        ...(outcome.definition.owner === undefined ? {} : { owner: outcome.definition.owner }),
+                        ...(outcome.definition.assignee === undefined ? {} : { assignee: outcome.definition.assignee }),
+                        ...(outcome.definition.sticky === undefined ? {} : { sticky: outcome.definition.sticky }),
                         ...(outcome.results === undefined ? {} : { results: outcome.results }),
                     };
                 },
@@ -131,22 +183,77 @@ export default class Module implements DaemonModule<SetupSeam, StartSeam> {
                     if (context.scope === "daemon") throw new Error("workspace.schedule.status requires a workspace context");
                     const alias = typeof params.alias === "string" ? params.alias : "";
                     const status: ScheduleStatus =
-                        params.status === "done" || params.status === "fail" ? params.status : "open";
+                        params.status === "review" || params.status === "done" || params.status === "fail"
+                            ? params.status
+                            : "open";
                     await this.#syncWorkspace(context.workspaceId);
-                    const entry = await this.#functionality.scheduler.setStatus(context.workspaceId, alias, status);
+                    if (context.isAdmin === false) {
+                        const actorId = context.actor?.id;
+                        if (typeof actorId !== "string" || actorId.length === 0) {
+                            throw actionError(
+                                "schedule-forbidden",
+                                403,
+                                "Participant actors require an authenticated actor identity.",
+                                alias,
+                            );
+                        }
+                        const callerUri = `acp://${actorId}`;
+                        const activeRule = this.#functionality.scheduler.rule(context.workspaceId, alias);
+                        if (
+                            activeRule === undefined
+                            || (activeRule.definition.owner !== callerUri && activeRule.definition.assignee !== callerUri)
+                        ) {
+                            throw actionError(
+                                "not-found",
+                                404,
+                                `Schedule '${alias}' does not exist or is disabled in this workspace.`,
+                                alias,
+                            );
+                        }
+                        if (
+                            activeRule.definition.assignee === callerUri
+                            && activeRule.definition.owner !== callerUri
+                            && status !== "open"
+                            && status !== "review"
+                        ) {
+                            throw actionError(
+                                "schedule-transition-forbidden",
+                                403,
+                                `Assignee '${callerUri}' may only transition '${alias}' to 'open' or 'review'.`,
+                                alias,
+                            );
+                        }
+                    }
+                    const entry = await this.#functionality.scheduler.setStatus(
+                        context.workspaceId,
+                        alias,
+                        status,
+                        {
+                            ...(context.actor === undefined ? {} : { actor: context.actor }),
+                            ...(context.isAdmin === undefined ? {} : { isAdmin: context.isAdmin }),
+                        },
+                    );
                     return {
                         alias,
                         status: entry.status,
+                        occurrence: entry.occurrence,
+                        streak: entry.streak,
                         loopId: entry.loopId,
                         lastFiredAt: entry.lastFiredAt === null ? null : isoString(zoned(entry.lastFiredAt, "UTC")),
+                        reviewAt: entry.reviewAt === null ? null : isoString(zoned(entry.reviewAt, "UTC")),
                         doneAt: entry.doneAt === null ? null : isoString(zoned(entry.doneAt, "UTC")),
+                        ...(entry.definition.title === undefined ? {} : { title: entry.definition.title }),
+                        ...(entry.definition.description === undefined ? {} : { description: entry.definition.description }),
+                        ...(entry.definition.owner === undefined ? {} : { owner: entry.definition.owner }),
+                        ...(entry.definition.assignee === undefined ? {} : { assignee: entry.definition.assignee }),
+                        ...(entry.definition.sticky === undefined ? {} : { sticky: entry.definition.sticky }),
                     };
                 },
             });
         }
     }
 
-    async #syncWorkspace(workspaceId: number): Promise<void> {
+    async #syncWorkspace(workspaceId: number, silentSync = false): Promise<void> {
         const handle = this.#handle;
         if (handle === null) return;
         let listing;
@@ -160,7 +267,7 @@ export default class Module implements DaemonModule<SetupSeam, StartSeam> {
         const candidates = Validator.assertFunctionalityListResult(listing.body).definitions
             .filter(({ state }) => state !== "disabled");
         const rules = await this.#functionality.filterSyncableRules(workspaceId, candidates);
-        await this.#functionality.scheduler.sync(workspaceId, rules);
+        await this.#functionality.scheduler.sync(workspaceId, rules, { silentSync });
     }
 
     async start(seam: StartSeam): Promise<void> {
@@ -179,7 +286,51 @@ export default class Module implements DaemonModule<SetupSeam, StartSeam> {
                     if (typeof params.archivedAt === "string") {
                         void this.#functionality.scheduler.sync(workspaceId, new Map(), { preserveLedger: true });
                     } else if (params.archivedAt === null) {
-                        void this.#syncWorkspace(workspaceId);
+                        void this.#syncWorkspace(workspaceId, true);
+                    }
+                    return;
+                }
+                if (method === "functionality/changed" && isRecord(params)) {
+                    if (params.family === "mcp") {
+                        this.#functionality.scheduler.rearmMcpWatches(workspaceId);
+                    }
+                    return;
+                }
+                if (method === "workspace/file-changed" && workspaceId !== null && isRecord(params)) {
+                    const paths: string[] = [];
+                    if (Array.isArray(params.paths)) {
+                        for (const p of params.paths) if (typeof p === "string" && p.length > 0) paths.push(p);
+                    }
+                    if (typeof params.path === "string" && params.path.length > 0 && !paths.includes(params.path)) {
+                        paths.push(params.path);
+                    }
+                    const changeEvent = typeof params.event === "string" ? params.event : "write";
+                    this.#functionality.scheduler.onWorkspaceFileChanged(workspaceId, paths, changeEvent);
+                    return;
+                }
+                if (method === "workspace/entry-changed" && workspaceId !== null && isRecord(params)) {
+                    if (typeof params.target === "string" && params.target.length > 0) {
+                        const changeEvent = typeof params.event === "string" ? params.event : "write";
+                        this.#functionality.scheduler.onWorkspaceEntryChanged(
+                            workspaceId,
+                            params.target,
+                            changeEvent,
+                        );
+                    }
+                    return;
+                }
+                if (method === "schedule/changed" && workspaceId !== null && isRecord(params)) {
+                    if (
+                        typeof params.alias === "string"
+                        && typeof params.event === "string"
+                        && typeof params.status === "string"
+                    ) {
+                        this.#functionality.scheduler.onExternalScheduleChanged(workspaceId, {
+                            alias: params.alias,
+                            event: params.event,
+                            status: params.status,
+                            ...(typeof params.occurrence === "string" ? { occurrence: params.occurrence } : {}),
+                        });
                     }
                     return;
                 }
@@ -205,11 +356,36 @@ export default class Module implements DaemonModule<SetupSeam, StartSeam> {
                         this.#functionality.scheduler.onLoopTerminated(workspaceId, loopId, result);
                     }
                 }
-            }, { events: ["workspace/created", "workspace/archived", "loop/terminated", "stream/concluded"] });
+            }, {
+                events: [
+                    "workspace/created",
+                    "workspace/archived",
+                    "functionality/changed",
+                    "workspace/file-changed",
+                    "workspace/entry-changed",
+                    "schedule/changed",
+                    "loop/terminated",
+                    "stream/concluded",
+                ],
+            });
+        }
+        if (seam.subscribeToRuntimeStream !== undefined) {
+            this.#unsubscribeRuntimeStream = seam.subscribeToRuntimeStream((workspaceId, method, params) => {
+                const raw: unknown = params;
+                if (method === "stream/event" && isRecord(raw) && typeof raw.target === "string") {
+                    this.#functionality.scheduler.onRuntimeStreamEvent(workspaceId, {
+                        target: raw.target,
+                        channel: typeof raw.channel === "string" ? raw.channel : "body",
+                        ...(typeof raw.sessionId === "number" ? { sessionId: raw.sessionId } : {}),
+                        ...(typeof raw.contentLength === "number" ? { contentLength: raw.contentLength } : {}),
+                        ...(typeof raw.content === "string" ? { content: raw.content } : {}),
+                    });
+                }
+            });
         }
         for (const workspace of await seam.listWorkspaces({ archived: false })) {
             if ("archivedAt" in workspace && workspace.archivedAt !== null && workspace.archivedAt !== undefined) continue;
-            await this.#syncWorkspace(workspace.id);
+            await this.#syncWorkspace(workspace.id, true);
         }
     }
 
@@ -220,6 +396,8 @@ export default class Module implements DaemonModule<SetupSeam, StartSeam> {
     stop(): Promise<void> {
         this.#unsubscribe?.();
         this.#unsubscribe = null;
+        this.#unsubscribeRuntimeStream?.();
+        this.#unsubscribeRuntimeStream = null;
         this.#stopping ??= this.#functionality.scheduler.close();
         return this.#stopping;
     }

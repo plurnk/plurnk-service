@@ -180,7 +180,7 @@ const definitionHaystack = (item: FunctionalityDefinitionState): string => {
         parts.push(item.problem.title, item.problem.detail);
     }
     if (isRecord(item.definition)) {
-        for (const key of ["type", "command", "url", "source", "ref", "description", "model", "effort", "rule", "target", "prompt", "persona", "glob", "value"] as const) {
+        for (const key of ["type", "command", "url", "source", "ref", "description", "title", "owner", "assignee", "model", "effort", "rule", "target", "prompt", "persona", "glob", "value"] as const) {
             const val = item.definition[key];
             if (typeof val === "string" && val.length > 0) parts.push(val);
         }
@@ -271,6 +271,7 @@ const flatDefinitionInput = (
                 ...(typeof target.title === "string" ? { title: target.title } : {}),
                 type: "object",
                 additionalProperties: target.additionalProperties ?? false,
+                ...(isRecord(target.patternProperties) ? { patternProperties: target.patternProperties } : {}),
                 required: ["alias", ...branchRequired],
                 properties: {
                     ...scopeProperties,
@@ -293,6 +294,7 @@ const flatDefinitionInput = (
     return Object.freeze({
         type: "object",
         additionalProperties: resolved.additionalProperties ?? !hasProps,
+        ...(isRecord(resolved.patternProperties) ? { patternProperties: resolved.patternProperties } : {}),
         required: ["alias", ...defRequired],
         properties: {
             ...scopeProperties,
