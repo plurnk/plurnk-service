@@ -154,6 +154,9 @@ export const assertIsolatedEntryAccess = async (args: {
     }
 
     if (strippedTarget.startsWith("acp://")) {
+        if (/^acp:\/\/([^/?#]+)\/?$/iu.test(strippedTarget)) {
+            return true;
+        }
         const uriActorId = extractExteriorActorId(strippedTarget);
         if (uriActorId === isolatedActorId) {
             return true;
@@ -854,9 +857,6 @@ export const handleMessagesRoute = async (
     isolatedActorId?: string,
 ): Promise<void> => {
     const acpSessionId = url.searchParams.get("session") ?? `${workspaceId}#session1`;
-    const beforeParam = url.searchParams.get("before");
-    const afterParam = url.searchParams.get("after");
-    const loopParam = url.searchParams.get("loop");
     const projectionParam = url.searchParams.get("projection");
     if (projectionParam !== null && projectionParam !== "all" && projectionParam !== "messages") {
         writeHttpProblem(
@@ -926,30 +926,104 @@ export const handleMessagesRoute = async (
     const effectiveProjection: ReplayProjectionMode | undefined =
         isolatedActorId !== undefined ? "messages" : projection;
 
-    const limitRaw = url.searchParams.get("limit");
-    let explicitLimit: number | undefined;
-    if (limitRaw !== null) {
-        if (!/^[1-9]\d*$/u.test(limitRaw) || Number(limitRaw) > 1000) {
+    const parseStrictPositiveQueryInt = (
+        paramName: "before" | "after" | "loop" | "limit",
+        max?: number,
+    ): { readonly ok: true; readonly value: number | undefined } | { readonly ok: false } => {
+        const values = url.searchParams.getAll(paramName);
+        if (values.length === 0) {
+            return { ok: true, value: undefined };
+        }
+        if (values.length > 1) {
             writeHttpProblem(
                 res,
                 httpProblem(
                     "messages-query-invalid",
                     400,
-                    "Query parameter 'limit' must be an integer between 1 and 1000.",
-                    { parameter: "limit", stage: "validation", retryable: false },
+                    `Query parameter '${paramName}' must not be repeated.`,
+                    { parameter: paramName, stage: "validation", retryable: false },
                 ),
             );
-            return;
+            return { ok: false };
         }
-        explicitLimit = Number(limitRaw);
+        const raw = values[0] ?? "";
+        const num = /^[1-9]\d*$/u.test(raw) ? Number(raw) : NaN;
+        if (!Number.isSafeInteger(num) || num < 1 || (max !== undefined && num > max)) {
+            const detail =
+                max !== undefined
+                    ? `Query parameter '${paramName}' must be an integer between 1 and ${max}.`
+                    : `Query parameter '${paramName}' must be a positive safe integer.`;
+            writeHttpProblem(
+                res,
+                httpProblem("messages-query-invalid", 400, detail, {
+                    parameter: paramName,
+                    stage: "validation",
+                    retryable: false,
+                }),
+            );
+            return { ok: false };
+        }
+        return { ok: true, value: num };
+    };
+
+    const limitParsed = parseStrictPositiveQueryInt("limit", 1000);
+    if (!limitParsed.ok) return;
+    const beforeParsed = parseStrictPositiveQueryInt("before");
+    if (!beforeParsed.ok) return;
+    const afterParsed = parseStrictPositiveQueryInt("after");
+    if (!afterParsed.ok) return;
+    const loopParsed = parseStrictPositiveQueryInt("loop");
+    if (!loopParsed.ok) return;
+
+    const explicitLimit = limitParsed.value;
+    const targetLoop = loopParsed.value;
+    const beforeLoop = beforeParsed.value;
+    const afterLoop = afterParsed.value;
+
+    if (beforeLoop !== undefined && afterLoop !== undefined) {
+        writeHttpProblem(
+            res,
+            httpProblem(
+                "messages-query-invalid",
+                400,
+                "Query parameters 'before' and 'after' cannot be combined.",
+                { parameter: "after", stage: "validation", retryable: false },
+            ),
+        );
+        return;
     }
+    if (
+        targetLoop !== undefined &&
+        (beforeLoop !== undefined || afterLoop !== undefined || parsedCursor !== null)
+    ) {
+        writeHttpProblem(
+            res,
+            httpProblem(
+                "messages-query-invalid",
+                400,
+                "Query parameter 'loop' cannot be combined with 'before', 'after', or 'afterCursor'.",
+                { parameter: "loop", stage: "validation", retryable: false },
+            ),
+        );
+        return;
+    }
+    if ((beforeLoop !== undefined || afterLoop !== undefined) && parsedCursor !== null) {
+        writeHttpProblem(
+            res,
+            httpProblem(
+                "messages-query-invalid",
+                400,
+                "Query parameter 'afterCursor' cannot be combined with 'before' or 'after'.",
+                { parameter: "afterCursor", stage: "validation", retryable: false },
+            ),
+        );
+        return;
+    }
+
     const effectiveLoops = explicitLimit ?? opts.historyLoops;
 
     const reasoningMode = url.searchParams.get("reasoning") === "link" ? "link" : undefined;
     const bodiesMode = url.searchParams.get("bodies") === "link" ? "link" : undefined;
-    const targetLoop = loopParam !== null && /^\d+$/.test(loopParam) ? Number(loopParam) : undefined;
-    const beforeLoop = beforeParam !== null && /^\d+$/.test(beforeParam) ? Number(beforeParam) : undefined;
-    const afterLoop = afterParam !== null && /^\d+$/.test(afterParam) ? Number(afterParam) : undefined;
 
     const [allEntries, olderProbe, newerProbe, inbox, streams] = await Promise.all([
         targetLoop !== undefined

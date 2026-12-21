@@ -11,6 +11,7 @@ import {
 import type { WebSocketConstructor } from "@agentclientprotocol/sdk/experimental/ws-client";
 import {
     effectiveWorkspaceFileAccess,
+    effectiveWorkspaceScheduleAccess,
     evaluatePrincipalCapabilities,
     globalFilesAccessCeiling,
     hasWorkspaceParticipantAccess,
@@ -574,7 +575,94 @@ export const createHarness = async (options?: {
             {
                 name: "workspace.schedule.list",
                 scope: "workspace",
-                inputSchema: { type: "object", additionalProperties: true, properties: {} },
+                inputSchema: { type: "object", additionalProperties: false, properties: {} },
+                outputSchema: { type: "object" },
+            },
+            {
+                name: "workspace.schedule.discover",
+                scope: "workspace",
+                inputSchema: { type: "object", additionalProperties: false, properties: {} },
+                outputSchema: { type: "object" },
+            },
+            {
+                name: "workspace.schedule.add",
+                scope: "workspace",
+                inputSchema: {
+                    type: "object",
+                    additionalProperties: true,
+                    required: ["alias"],
+                    properties: { alias: { type: "string" } },
+                },
+                outputSchema: { type: "object" },
+            },
+            {
+                name: "workspace.schedule.replace",
+                scope: "workspace",
+                inputSchema: {
+                    type: "object",
+                    additionalProperties: true,
+                    required: ["alias"],
+                    properties: { alias: { type: "string" } },
+                },
+                outputSchema: { type: "object" },
+            },
+            {
+                name: "workspace.schedule.status",
+                scope: "workspace",
+                inputSchema: {
+                    type: "object",
+                    additionalProperties: false,
+                    required: ["alias", "status"],
+                    properties: {
+                        alias: { type: "string" },
+                        status: { type: "string", enum: ["open", "review", "done"] },
+                        occurrence: { type: "string" },
+                    },
+                },
+                outputSchema: { type: "object" },
+            },
+            {
+                name: "workspace.schedule.enable",
+                scope: "workspace",
+                inputSchema: {
+                    type: "object",
+                    additionalProperties: false,
+                    required: ["alias"],
+                    properties: { alias: { type: "string" } },
+                },
+                outputSchema: { type: "object" },
+            },
+            {
+                name: "workspace.schedule.disable",
+                scope: "workspace",
+                inputSchema: {
+                    type: "object",
+                    additionalProperties: false,
+                    required: ["alias"],
+                    properties: { alias: { type: "string" } },
+                },
+                outputSchema: { type: "object" },
+            },
+            {
+                name: "workspace.schedule.remove",
+                scope: "workspace",
+                inputSchema: {
+                    type: "object",
+                    additionalProperties: false,
+                    required: ["alias"],
+                    properties: { alias: { type: "string" } },
+                },
+                outputSchema: { type: "object" },
+            },
+            {
+                name: "workspace.schedule.run",
+                scope: "workspace",
+                inputSchema: {
+                    type: "object",
+                    additionalProperties: false,
+                    required: ["alias"],
+                    properties: { alias: { type: "string" } },
+                },
                 outputSchema: { type: "object" },
             },
         ],
@@ -620,8 +708,39 @@ export const createHarness = async (options?: {
                     definitions: existing.map((alias) => ({ alias, origin: "workspace", state: "active" })),
                 };
             }
-            if (name === "workspace.schedule.list") {
+            if (name === "workspace.schedule.list" || name === "workspace.schedule.discover") {
                 return { family: "schedule", definitions: [] };
+            }
+            if (name === "workspace.schedule.add" || name === "workspace.schedule.replace") {
+                const { alias } = input as { alias: string };
+                return {
+                    family: "schedule",
+                    definition: { alias, origin: "workspace", state: "active", detail: input },
+                };
+            }
+            if (name === "workspace.schedule.status") {
+                const { alias, status } = input as { alias: string; status: "open" | "review" | "done" };
+                return { alias, status, occurrence: "2026-12-21" };
+            }
+            if (name === "workspace.schedule.enable" || name === "workspace.schedule.disable") {
+                const { alias } = input as { alias: string };
+                return {
+                    family: "schedule",
+                    definition: {
+                        alias,
+                        origin: "workspace",
+                        state: name.endsWith(".enable") ? "active" : "disabled",
+                        detail: {},
+                    },
+                };
+            }
+            if (name === "workspace.schedule.remove") {
+                const { alias } = input as { alias: string };
+                return { family: "schedule", alias, removed: true };
+            }
+            if (name === "workspace.schedule.run") {
+                const { alias } = input as { alias: string };
+                return { alias, firedAt: "2026-12-21T00:00:00.000Z" };
             }
             throw new Error(`Unexpected module action ${name}`);
         },
@@ -1089,6 +1208,10 @@ export const createHarness = async (options?: {
                 .filter(
                     (w) =>
                         hasWorkspaceParticipantAccess(evaluated.capabilities, { id: w.id, name: w.name }) ||
+                        effectiveWorkspaceScheduleAccess(evaluated.capabilities, {
+                            id: w.id,
+                            name: w.name,
+                        }) !== "none" ||
                         (w.projectRoot !== null &&
                             effectiveWorkspaceFileAccess(evaluated.capabilities, { id: w.id, name: w.name }) !==
                                 "none"),

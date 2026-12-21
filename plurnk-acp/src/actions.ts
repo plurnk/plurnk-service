@@ -5,14 +5,21 @@ import {
     Problems,
     Validator,
     createInsufficientScopeRefusal,
+    effectiveWorkspaceScheduleAccess,
     evaluatePrincipalCapabilities,
+    formatExteriorActorInput,
     hasAnyActorAccess,
     hasAnySessionAccess,
     hasWorkspaceParticipantAccess,
     isAllowedFilesOnlyAcpAction,
+    isDefaultExteriorActor,
     isRecord,
     isWorkspaceFullAuthority,
     parseExteriorActor,
+    scimUserToActorProfile,
+    type ExteriorActorInput,
+    type ExteriorActorObject,
+    type ExteriorActorProfile,
     type PrincipalCapabilities,
 } from "@plurnk/plurnk-contracts";
 import type { ApplicationPort } from "@plurnk/plurnk-contracts/port";
@@ -40,6 +47,21 @@ export const isAllowedFilesPrincipalAction = (
         (capabilities.filesAll !== "none" ||
             capabilities.filesByWorkspace.size > 0 ||
             capabilities.filesByWorkspaceName.size > 0));
+
+const hasAnyScheduleAccess = (capabilities: PrincipalCapabilities): boolean =>
+    capabilities.scheduleAll !== "none" ||
+    capabilities.scheduleByWorkspace.size > 0 ||
+    capabilities.scheduleByWorkspaceName.size > 0;
+
+export const isAllowedSchedulePrincipalAction = (
+    kind: string,
+    capabilities: PrincipalCapabilities,
+): boolean =>
+    hasAnyScheduleAccess(capabilities) &&
+    (kind === "ping" ||
+        kind === "discover" ||
+        kind === "workspace.list" ||
+        kind.startsWith("workspace.schedule."));
 
 export const isAllowedActorParticipantAction = (kind: string): boolean =>
     kind === "ping" ||
@@ -113,6 +135,51 @@ export const handlePlurnkAction = async (
             }).problem,
         });
     }
+    const rawMetaPlurnk =
+        isRecord(rawParams._meta) && isRecord(rawParams._meta.plurnk)
+            ? rawParams._meta.plurnk
+            : undefined;
+    const rawInputParams = isRecord(rawParams.params) ? rawParams.params : {};
+    const rawDelegatedCandidate =
+        rawParams.actor !== undefined
+            ? rawParams.actor
+            : rawParams.asActor !== undefined
+              ? rawParams.asActor
+              : rawMetaPlurnk?.actor !== undefined
+                ? rawMetaPlurnk.actor
+                : rawInputParams.asActor !== undefined
+                  ? rawInputParams.asActor
+                  : kind !== "workspace.actors.set" && rawInputParams.actor !== undefined
+                    ? rawInputParams.actor
+                    : undefined;
+    let delegatedActor: ExteriorActorInput | undefined;
+    if (rawDelegatedCandidate !== undefined && rawDelegatedCandidate !== null) {
+        if (typeof rawDelegatedCandidate !== "string" && !isRecord(rawDelegatedCandidate)) {
+            const problem = Problems.create(
+                "acp",
+                "actor-invalid",
+                400,
+                "_plurnk/action 'actor' must be a string or an object { id, handle?, name? }.",
+                { retryable: false },
+            );
+            throw new RequestError(-32602, problem.detail, { ...problem, problem });
+        }
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- validated structurally by parseExteriorActor below
+        const candidateInput = rawDelegatedCandidate as unknown as ExteriorActorInput | ExteriorActorObject;
+        const parsedCandidate = parseExteriorActor(candidateInput, "acp");
+        if (parsedCandidate === null) {
+            const problem = Problems.create(
+                "acp",
+                "actor-invalid",
+                400,
+                `Invalid exterior actor '${formatExteriorActorInput(candidateInput)}'.`,
+                { retryable: false },
+            );
+            throw new RequestError(-32602, problem.detail, { ...problem, problem });
+        }
+        delegatedActor = candidateInput;
+    }
+
     if (
         !evaluatedCaps.capabilities.acp &&
         !evaluatedCaps.capabilities.fullAuthority
@@ -121,8 +188,9 @@ export const handlePlurnkAction = async (
         const hasActorCap = hasAnyActorAccess(evaluatedCaps.capabilities);
         if (!hasSessionCap) {
             const allowedFilesAction = isAllowedFilesPrincipalAction(kind, evaluatedCaps.capabilities);
+            const allowedScheduleAction = isAllowedSchedulePrincipalAction(kind, evaluatedCaps.capabilities);
             const allowedActorAction = hasActorCap && isAllowedActorParticipantAction(kind);
-            if (!allowedFilesAction && !allowedActorAction) {
+            if (!allowedFilesAction && !allowedScheduleAction && !allowedActorAction) {
                 throw toRequestError({
                     problem: createInsufficientScopeRefusal({
                         domain: "acp",
@@ -131,7 +199,7 @@ export const handlePlurnkAction = async (
                     }).problem,
                 });
             }
-            if (allowedActorAction && !allowedFilesAction) {
+            if (allowedActorAction && !allowedFilesAction && !allowedScheduleAction) {
                 resolveCallerIdentity(seam, {
                     subject: verifiedSubject,
                     handle: verifiedHandle,
@@ -154,7 +222,22 @@ export const handlePlurnkAction = async (
             });
         }
     }
-    const params = isRecord(rawParams.params) ? rawParams.params : {};
+    if (delegatedActor !== undefined && (kind === "workspace.create" || kind.startsWith("service."))) {
+        const problem = Problems.create(
+            "acp",
+            "actor-not-authorized",
+            403,
+            `Delegated exterior actor cannot invoke daemon action '${kind}'.`,
+            { retryable: false },
+        );
+        throw new RequestError(-32000, problem.detail, { ...problem, problem });
+    }
+    const params: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(rawInputParams)) {
+        if (key === "asActor") continue;
+        if (key === "actor" && kind !== "workspace.actors.set") continue;
+        params[key] = value;
+    }
     const sessionHint = typeof rawParams.sessionId === "string" && rawParams.sessionId.length > 0
         ? rawParams.sessionId
         : undefined;
@@ -192,6 +275,7 @@ export const handlePlurnkAction = async (
         ...(verifiedLocale !== undefined ? { verifiedLocale } : {}),
         ...(verifiedZoneinfo !== undefined ? { verifiedZoneinfo } : {}),
         delegationEnabled,
+        ...(delegatedActor !== undefined ? { delegatedActor } : {}),
         ...(verifiedScopes !== undefined ? { verifiedScopes } : {}),
         ...(callbacks?.actorDirectory !== undefined ? { actorDirectory: callbacks.actorDirectory } : {}),
         ...(callbacks?.peers !== undefined ? { peers: callbacks.peers } : {}),
@@ -257,6 +341,16 @@ export const handlePlurnkAction = async (
     }
 
     if (registered.scope === "daemon") {
+        if (delegatedActor !== undefined) {
+            const problem = Problems.create(
+                "acp",
+                "actor-not-authorized",
+                403,
+                `Delegated exterior actor cannot invoke daemon action '${kind}'.`,
+                { retryable: false },
+            );
+            throw new RequestError(-32000, problem.detail, { ...problem, problem });
+        }
         if (!evaluatedCaps.capabilities.acp && !evaluatedCaps.capabilities.fullAuthority) {
             throw toRequestError({
                 problem: createInsufficientScopeRefusal({
@@ -334,54 +428,208 @@ export const handlePlurnkAction = async (
 
     const target = await resolveActionTarget(seam, rawParams, params, false);
     const wsTarget = workspaceScopeTarget(target.workspaceId, target.workspaceName);
-    const isAdmin = isWorkspaceFullAuthority(evaluatedCaps.capabilities, wsTarget);
-    const callerIdentity = resolveCallerIdentity(seam, {
-        subject: verifiedSubject,
-        handle: verifiedHandle,
-        name: verifiedName,
-        picture: verifiedPicture,
-        locale: verifiedLocale,
-        zoneinfo: verifiedZoneinfo,
-        canDelegateActor: delegationEnabled,
-        scopes: verifiedScopes,
-    });
-    const actionSubject =
-        typeof verifiedSubject === "string" && verifiedSubject.trim().length > 0
-            ? verifiedSubject.trim()
-            : undefined;
-    const isPersonalOAuthAction =
-        (kind === "workspace.mcp.oauth.begin" || kind === "workspace.mcp.oauth.complete") &&
-        seam.credentials.face() !== null &&
-        actionSubject !== undefined;
-    const hasPersonalOAuthAccess =
-        isPersonalOAuthAction &&
-        hasWorkspaceParticipantAccess(evaluatedCaps.capabilities, wsTarget) &&
-        (evaluatedCaps.capabilities.mcpAll ||
-            (typeof actionParams.alias === "string" &&
-                (evaluatedCaps.capabilities.mcpServers.has(actionParams.alias) ||
-                    evaluatedCaps.capabilities.mcpToolsByServer.has(actionParams.alias))));
-    const hasScheduleParticipantAccess =
-        kind.startsWith("workspace.schedule.") &&
-        hasWorkspaceParticipantAccess(evaluatedCaps.capabilities, wsTarget);
-    if (!isAdmin && !hasPersonalOAuthAccess && !hasScheduleParticipantAccess) {
-        throw toRequestError({
-            problem: createInsufficientScopeRefusal({
-                domain: "acp",
-                codePrefix: "acp",
-                requiredScopes: [`acp:${target.workspaceId}`],
-            }).problem,
-        });
-    }
-    if (callbacks?.actorDirectory !== undefined) {
-        await callbacks.actorDirectory.assertActorRosterAdmitted({
-            workspaceId: target.workspaceId,
-            actorId: callerIdentity.principalId,
-            isFullWorkspaceAuthority: isAdmin,
-            isDelegatedExteriorActor: callerIdentity.isDelegatedExteriorActor,
-        });
-        if (callerIdentity.claims !== undefined) {
-            await callbacks.actorDirectory.autoUpsertActorClaims(target.workspaceId, callerIdentity.claims);
+    const rawIsAdmin = isWorkspaceFullAuthority(evaluatedCaps.capabilities, wsTarget);
+    const rawScheduleAccess = effectiveWorkspaceScheduleAccess(evaluatedCaps.capabilities, wsTarget);
+
+    let effectiveIsAdmin = rawIsAdmin;
+    let effectiveScheduleAccess = rawScheduleAccess;
+    let effectiveSubject: string | undefined;
+    let effectiveActorProfile: ExteriorActorProfile | undefined;
+
+    if (delegatedActor !== undefined) {
+        const hasWorkspaceAccess =
+            rawIsAdmin ||
+            hasWorkspaceParticipantAccess(evaluatedCaps.capabilities, wsTarget) ||
+            rawScheduleAccess !== "none";
+        if (!hasWorkspaceAccess) {
+            throw toRequestError({
+                problem: createInsufficientScopeRefusal({
+                    domain: "acp",
+                    codePrefix: "acp",
+                    requiredScopes: [`acp:${target.workspaceId}`],
+                }).problem,
+            });
         }
+        const delegatedIdentity = resolveCallerIdentity(
+            seam,
+            {
+                subject: verifiedSubject,
+                handle: verifiedHandle,
+                name: verifiedName,
+                picture: verifiedPicture,
+                locale: verifiedLocale,
+                zoneinfo: verifiedZoneinfo,
+                canDelegateActor: delegationEnabled,
+                scopes: verifiedScopes,
+                wsTarget,
+            },
+            delegatedActor,
+        );
+        if (isDefaultExteriorActor(delegatedIdentity.principalId)) {
+            const problem = Problems.create(
+                "acp",
+                "actor-invalid",
+                400,
+                `Delegated actor '${delegatedIdentity.principalId}' must be a non-default exterior actor.`,
+                { retryable: false },
+            );
+            throw new RequestError(-32602, problem.detail, { ...problem, problem });
+        }
+        const isPersonalOAuthDelegation =
+            (kind === "workspace.mcp.oauth.begin" || kind === "workspace.mcp.oauth.complete") &&
+            (evaluatedCaps.capabilities.mcpAll ||
+                (typeof actionParams.alias === "string" &&
+                    (evaluatedCaps.capabilities.mcpServers.has(actionParams.alias) ||
+                        evaluatedCaps.capabilities.mcpToolsByServer.has(actionParams.alias))));
+        if (!kind.startsWith("workspace.schedule.") && !isPersonalOAuthDelegation) {
+            const problem = Problems.create(
+                "acp",
+                "actor-not-authorized",
+                403,
+                `Actor '${delegatedIdentity.principalId}' is not authorized to invoke action '${kind}'.`,
+                { retryable: false },
+            );
+            throw new RequestError(-32000, problem.detail, { ...problem, problem });
+        }
+        if (callbacks?.actorDirectory !== undefined) {
+            await callbacks.actorDirectory.assertActorRosterAdmitted({
+                workspaceId: target.workspaceId,
+                actorId: delegatedIdentity.principalId,
+                isFullWorkspaceAuthority: false,
+                isDelegatedExteriorActor: true,
+            });
+            if (delegatedIdentity.claims !== undefined) {
+                await callbacks.actorDirectory.autoUpsertActorClaims(
+                    target.workspaceId,
+                    delegatedIdentity.claims,
+                );
+            }
+        }
+        const rosterUser = await callbacks?.actorDirectory?.readActiveActor(
+            target.workspaceId,
+            delegatedIdentity.principalId,
+        );
+        const rosterProfile = rosterUser !== undefined ? scimUserToActorProfile(rosterUser) : undefined;
+        const explicitHandleProvided =
+            isRecord(delegatedActor) &&
+            typeof delegatedActor.handle === "string" &&
+            delegatedActor.handle.trim().length > 0;
+        const explicitNameProvided =
+            isRecord(delegatedActor) &&
+            typeof delegatedActor.name === "string" &&
+            delegatedActor.name.trim().length > 0;
+        const baseProfile = delegatedIdentity.actorProfile ?? {
+            id: delegatedIdentity.principalId,
+            handle: delegatedIdentity.principalId,
+        };
+        const resolvedName = explicitNameProvided
+            ? baseProfile.name
+            : (rosterProfile?.name ?? baseProfile.name);
+        const resolvedProfile: ExteriorActorProfile = {
+            id: baseProfile.id,
+            handle: explicitHandleProvided
+                ? baseProfile.handle
+                : (rosterProfile?.handle ?? baseProfile.handle),
+            ...(resolvedName !== undefined ? { name: resolvedName } : {}),
+        };
+        effectiveIsAdmin = false;
+        effectiveScheduleAccess = "none";
+        effectiveSubject = resolvedProfile.id;
+        effectiveActorProfile = resolvedProfile;
+    } else {
+        const callerIdentity = resolveCallerIdentity(seam, {
+            subject: verifiedSubject,
+            handle: verifiedHandle,
+            name: verifiedName,
+            picture: verifiedPicture,
+            locale: verifiedLocale,
+            zoneinfo: verifiedZoneinfo,
+            canDelegateActor: delegationEnabled,
+            scopes: verifiedScopes,
+            wsTarget,
+        });
+        const actionSubject =
+            typeof verifiedSubject === "string" && verifiedSubject.trim().length > 0
+                ? verifiedSubject.trim()
+                : undefined;
+        const isPersonalOAuthAction =
+            (kind === "workspace.mcp.oauth.begin" || kind === "workspace.mcp.oauth.complete") &&
+            seam.credentials.face() !== null &&
+            actionSubject !== undefined;
+        const hasPersonalOAuthAccess =
+            isPersonalOAuthAction &&
+            hasWorkspaceParticipantAccess(evaluatedCaps.capabilities, wsTarget) &&
+            (evaluatedCaps.capabilities.mcpAll ||
+                (typeof actionParams.alias === "string" &&
+                    (evaluatedCaps.capabilities.mcpServers.has(actionParams.alias) ||
+                        evaluatedCaps.capabilities.mcpToolsByServer.has(actionParams.alias))));
+        const isScheduleReadOnlyAction =
+            kind === "workspace.schedule.list" || kind === "workspace.schedule.discover";
+        const isScheduleWriteCapabilityAction =
+            kind === "workspace.schedule.add" ||
+            kind === "workspace.schedule.replace" ||
+            kind === "workspace.schedule.enable" ||
+            kind === "workspace.schedule.disable" ||
+            kind === "workspace.schedule.remove" ||
+            kind === "workspace.schedule.status";
+        const hasScheduleCapabilityAccess =
+            (isScheduleReadOnlyAction &&
+                (rawScheduleAccess === "read" || rawScheduleAccess === "write")) ||
+            (isScheduleWriteCapabilityAction && rawScheduleAccess === "write");
+        const hasParticipant = hasWorkspaceParticipantAccess(evaluatedCaps.capabilities, wsTarget);
+        const hasScheduleParticipantAccess =
+            kind.startsWith("workspace.schedule.") && hasParticipant;
+        if (
+            !rawIsAdmin &&
+            !hasPersonalOAuthAccess &&
+            !hasScheduleCapabilityAccess &&
+            !hasScheduleParticipantAccess
+        ) {
+            const requiredScopes =
+                rawScheduleAccess === "read" && isScheduleWriteCapabilityAction
+                    ? [`schedule:write:${target.workspaceId}`]
+                    : [`acp:${target.workspaceId}`];
+            throw toRequestError({
+                problem: createInsufficientScopeRefusal({
+                    domain: "acp",
+                    codePrefix: "acp",
+                    requiredScopes,
+                }).problem,
+            });
+        }
+        if (callbacks?.actorDirectory !== undefined) {
+            if (hasParticipant) {
+                await callbacks.actorDirectory.assertActorRosterAdmitted({
+                    workspaceId: target.workspaceId,
+                    actorId: callerIdentity.principalId,
+                    isFullWorkspaceAuthority: rawIsAdmin,
+                    isDelegatedExteriorActor: callerIdentity.isDelegatedExteriorActor,
+                });
+                if (callerIdentity.claims !== undefined) {
+                    await callbacks.actorDirectory.autoUpsertActorClaims(
+                        target.workspaceId,
+                        callerIdentity.claims,
+                    );
+                }
+            } else if (!isDefaultExteriorActor(callerIdentity.principalId)) {
+                const { actor: existing } = await callbacks.actorDirectory.inspectActor(
+                    target.workspaceId,
+                    callerIdentity.principalId,
+                );
+                if (existing?.active === false) {
+                    const problem = Problems.create(
+                        "acp",
+                        "actor-not-authorized",
+                        403,
+                        `Actor '${callerIdentity.principalId}' is deactivated in this workspace.`,
+                        { actor: callerIdentity.principalId, retryable: false },
+                    );
+                    throw new RequestError(-32000, problem.detail, { ...problem, problem });
+                }
+            }
+        }
+        effectiveSubject = actionSubject;
+        effectiveActorProfile = callerIdentity.actorProfile;
     }
     if (
         passive &&
@@ -417,24 +665,28 @@ export const handlePlurnkAction = async (
         });
     }
     const prevCommandsGen = callbacks?.getCommandsGeneration?.(target.workspaceId);
+    const effectiveScopes =
+        delegatedActor !== undefined ? [`actor:${target.workspaceId}`] : verifiedScopes;
     const actionResult =
         registered.scope === "session"
             ? await seam.invokeModuleAction(kind, actionParams, {
                   scope: "session",
                   workspaceId: target.workspaceId,
                   sessionId: target.sessionId,
-                  ...(actionSubject !== undefined ? { subject: actionSubject } : {}),
-                  ...(callerIdentity.actorProfile !== undefined ? { actor: callerIdentity.actorProfile } : {}),
-                  ...(verifiedScopes !== undefined ? { scopes: verifiedScopes } : {}),
-                  isAdmin,
+                  ...(effectiveSubject !== undefined ? { subject: effectiveSubject } : {}),
+                  ...(effectiveActorProfile !== undefined ? { actor: effectiveActorProfile } : {}),
+                  ...(effectiveScopes !== undefined ? { scopes: effectiveScopes } : {}),
+                  isAdmin: effectiveIsAdmin,
+                  scheduleAccess: effectiveScheduleAccess,
               })
             : await seam.invokeModuleAction(kind, actionParams, {
                   scope: "workspace",
                   workspaceId: target.workspaceId,
-                  ...(actionSubject !== undefined ? { subject: actionSubject } : {}),
-                  ...(callerIdentity.actorProfile !== undefined ? { actor: callerIdentity.actorProfile } : {}),
-                  ...(verifiedScopes !== undefined ? { scopes: verifiedScopes } : {}),
-                  isAdmin,
+                  ...(effectiveSubject !== undefined ? { subject: effectiveSubject } : {}),
+                  ...(effectiveActorProfile !== undefined ? { actor: effectiveActorProfile } : {}),
+                  ...(effectiveScopes !== undefined ? { scopes: effectiveScopes } : {}),
+                  isAdmin: effectiveIsAdmin,
+                  scheduleAccess: effectiveScheduleAccess,
               });
     if (peer !== undefined && peer.client !== null) {
         if (

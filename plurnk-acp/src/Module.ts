@@ -6,6 +6,7 @@
 // permission/elicitation cancellation.
 
 import { AsyncLocalStorage } from "node:async_hooks";
+import { createHash } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 import { WebSocketServer, type WebSocket } from "ws";
@@ -22,6 +23,7 @@ import {
     extractW3cTraceContext,
     hasWorkspaceParticipantAccess,
     hasWorkspaceSessionAccess,
+    isDefaultExteriorActor,
     isRecord,
     isSafeInteger,
     isSessionCapabilitySubset,
@@ -118,6 +120,49 @@ const isPassiveQuiescentRpc = (method: string, params: unknown): boolean =>
             || params.kind === "workspace.skills.list"
             || params.kind === "workspace.config.list"));
 
+const extractPathlessAcpActorTarget = (
+    rawTarget: string,
+): { readonly actorId: string; readonly fragment: string | null } | null => {
+    const hashIdx = rawTarget.indexOf("#");
+    const beforeHash = (hashIdx >= 0 ? rawTarget.slice(0, hashIdx) : rawTarget).trim();
+    const fragment = hashIdx >= 0 ? rawTarget.slice(hashIdx + 1).trim() : null;
+    const match = /^acp:\/\/([^/?#]+)\/?$/iu.exec(beforeHash);
+    if (match === null) return null;
+    const rawAuthority = match[1] ?? "";
+    let decoded: string;
+    try {
+        decoded = decodeURIComponent(rawAuthority).trim();
+    } catch {
+        decoded = rawAuthority.trim();
+    }
+    return decoded.length > 0 ? { actorId: decoded, fragment } : null;
+};
+
+const matchesEtagIfNoneMatch = (
+    rawHeader: string | readonly string[] | undefined,
+    revision: string,
+): boolean => {
+    const combined = Array.isArray(rawHeader)
+        ? rawHeader.join(",")
+        : typeof rawHeader === "string"
+          ? rawHeader
+          : "";
+    const trimmed = combined.trim();
+    if (trimmed.length === 0) return false;
+    if (trimmed === "*") return true;
+    const expected = revision.toLowerCase();
+    for (const token of trimmed.split(",")) {
+        const part = token.trim();
+        if (part === "*") return true;
+        const stripped = part.startsWith("W/") ? part.slice(2).trim() : part;
+        const m = /^"([^"]+)"$/u.exec(stripped);
+        if (m !== null && (m[1] ?? "").toLowerCase() === expected) {
+            return true;
+        }
+    }
+    return false;
+};
+
 const parsePassiveQuery = (
     url: URL,
 ): { readonly ok: true; readonly passive: boolean } | { readonly ok: false; readonly problem: ProblemDetails } => {
@@ -149,6 +194,7 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
     #seam!: ApplicationPort;
     readonly #opts: ResolvedModuleOptions;
     readonly #actors: ActorDirectory;
+    readonly #actorScheme: AcpActorScheme;
     readonly #rawEnv: NodeJS.ProcessEnv | undefined;
     #wss!: WebSocketServer;
     #acpServer!: AcpServer;
@@ -176,6 +222,7 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
         this.#opts = resolveModuleOptions(opts);
         this.#rawEnv = opts.env;
         this.#actors = new ActorDirectory(this.#rawEnv);
+        this.#actorScheme = new AcpActorScheme(this.#actors);
     }
 
     static create(opts: ModuleOptions = {}): Module {
@@ -184,12 +231,13 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
 
     async setup(seam: AcpSetupSeam): Promise<void> {
         this.#actors.bindSetupSeam(seam);
-        await seam.registerScheme?.("acp", new AcpActorScheme(this.#actors));
+        await seam.registerScheme?.("acp", this.#actorScheme);
     }
 
     async start(seam: ApplicationPort): Promise<void> {
         if (this.#stopped) throw new Error("plurnk-acp: stopped module cannot be activated");
         if (this.#activated) throw new Error("plurnk-acp: module already activated");
+        this.#actorScheme.bindApplicationPort(seam);
         seam.registerHttpRoute("/acp", (req, res) => this.#route(req, res));
         seam.registerHttpUpgrade("/acp", (req, socket, head) =>
             this.#inFlight.track(this.#handleUpgrade(req, socket, head)),
@@ -610,6 +658,106 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
         return { ok: true, session };
     }
 
+    async #servePathlessAcpActorHttp(args: {
+        readonly req: IncomingMessage;
+        readonly res: ServerResponse;
+        readonly workspaceId: number;
+        readonly actorId: string;
+        readonly fragment: string | null;
+        readonly channelParam: string | null;
+        readonly offset?: number;
+        readonly forceDownload: boolean;
+        readonly method: "GET" | "HEAD";
+        readonly isSteward: boolean;
+        readonly callerActorId: string;
+    }): Promise<void> {
+        const {
+            req,
+            res,
+            workspaceId,
+            actorId,
+            fragment,
+            channelParam,
+            offset = 0,
+            forceDownload,
+            method,
+            isSteward,
+            callerActorId,
+        } = args;
+        const effectiveChannel =
+            channelParam ?? (fragment !== null && fragment.length > 0 ? fragment : "body");
+        if (effectiveChannel !== "body") {
+            writeHttpProblem(
+                res,
+                Problems.create(
+                    "scheme:acp",
+                    "actor-channel-not-found",
+                    404,
+                    `Channel '${effectiveChannel}' does not exist on 'acp://${actorId}'.`,
+                    { retryable: false },
+                ),
+            );
+            return;
+        }
+        const rawUser = isDefaultExteriorActor(actorId)
+            ? undefined
+            : (await this.#actors.inspectActor(workspaceId, actorId)).actor;
+        const projected =
+            rawUser !== undefined
+                ? this.#actors.projectActorForViewer(rawUser, { isSteward, callerActorId })
+                : undefined;
+        if (projected === undefined) {
+            writeHttpProblem(
+                res,
+                Problems.create(
+                    "scheme:acp",
+                    "actor-not-found",
+                    404,
+                    `Actor 'acp://${actorId}' does not exist in this workspace.`,
+                    { retryable: false },
+                ),
+            );
+            return;
+        }
+        const fullJson = `${JSON.stringify(projected, null, 2)}\n`;
+        const slicedJson = offset > 0 ? fullJson.slice(offset) : fullJson;
+        const bodyBytes = Buffer.from(slicedJson, "utf8");
+        const revision = createHash("sha256").update(Buffer.from(fullJson, "utf8")).digest("hex");
+        const etag = `"${revision}"`;
+        const safeAsciiName =
+            actorId.replace(/["\\\r\n]/gu, "_").replace(/[^\x20-\x7e]/gu, "_") || "actor";
+        const dispositionHeaders: Record<string, string> = forceDownload
+            ? {
+                  "content-disposition": `attachment; filename="${safeAsciiName}.json"; filename*=UTF-8''${encodeURIComponent(`${actorId}.json`)}`,
+              }
+            : {};
+        if (matchesEtagIfNoneMatch(req.headers["if-none-match"], revision)) {
+            res.writeHead(304, {
+                "cache-control": "no-store",
+                "x-content-type-options": "nosniff",
+                "x-plurnk-revision": revision,
+                etag,
+                ...dispositionHeaders,
+            });
+            res.end();
+            return;
+        }
+        res.writeHead(200, {
+            "content-type": "application/json; charset=utf-8",
+            "content-length": String(bodyBytes.byteLength),
+            "cache-control": "no-store",
+            "x-content-type-options": "nosniff",
+            "x-plurnk-revision": revision,
+            etag,
+            ...dispositionHeaders,
+        });
+        if (method === "HEAD") {
+            res.end();
+            return;
+        }
+        res.end(bodyBytes);
+    }
+
     async #handleEntriesHttpRoute(
         req: IncomingMessage,
         res: ServerResponse,
@@ -1009,6 +1157,33 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
             }
 
             this.#trackHttpRequest(res);
+            const pathlessActor = extractPathlessAcpActorTarget(target);
+            if (pathlessActor !== null) {
+                const caller = resolveCallerIdentity(this.#seam, {
+                    subject: admission.subject,
+                    handle: admission.handle,
+                    name: admission.name,
+                    picture: admission.picture,
+                    locale: admission.locale,
+                    zoneinfo: admission.zoneinfo,
+                    canDelegateActor: admission.canDelegateActor,
+                    scopes: admission.scopes,
+                    wsTarget,
+                });
+                await this.#servePathlessAcpActorHttp({
+                    req,
+                    res,
+                    workspaceId,
+                    actorId: pathlessActor.actorId,
+                    fragment: pathlessActor.fragment,
+                    channelParam,
+                    forceDownload: url.searchParams.get("download") === "1",
+                    method: method === "HEAD" ? "HEAD" : "GET",
+                    isSteward: isWsFullAuth,
+                    callerActorId: caller.principalId,
+                });
+                return;
+            }
             await handleWorkspaceEntriesDownloadRoute({
                 seam: this.#seam,
                 req,
@@ -1363,6 +1538,59 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                 return;
             }
             this.#trackHttpRequest(res);
+            const rawEntryTarget = url.searchParams.get("target") ?? "";
+            const pathlessEntryActor = extractPathlessAcpActorTarget(rawEntryTarget);
+            if (pathlessEntryActor !== null) {
+                const entryChannelParam = url.searchParams.get("channel");
+                const entryOffsetParam = url.searchParams.get("offset");
+                let validEntryQuery = true;
+                for (const key of url.searchParams.keys()) {
+                    if (
+                        key !== "target" &&
+                        key !== "channel" &&
+                        key !== "offset" &&
+                        key !== "download" &&
+                        key !== "access_token"
+                    ) {
+                        validEntryQuery = false;
+                        break;
+                    }
+                }
+                if (
+                    validEntryQuery &&
+                    (entryChannelParam === null || entryChannelParam.trim().length > 0) &&
+                    (entryOffsetParam === null || /^\d+$/.test(entryOffsetParam))
+                ) {
+                    const isWsFullAuth =
+                        fullAuthority ||
+                        (evaluated.ok && isWorkspaceFullAuthority(evaluated.capabilities, authz.wsTarget));
+                    const caller = resolveCallerIdentity(this.#seam, {
+                        subject: admission.subject,
+                        handle: admission.handle,
+                        name: admission.name,
+                        picture: admission.picture,
+                        locale: admission.locale,
+                        zoneinfo: admission.zoneinfo,
+                        canDelegateActor: admission.canDelegateActor,
+                        scopes: admission.scopes,
+                        wsTarget: authz.wsTarget,
+                    });
+                    await this.#servePathlessAcpActorHttp({
+                        req,
+                        res,
+                        workspaceId: targetWorkspaceId,
+                        actorId: pathlessEntryActor.actorId,
+                        fragment: pathlessEntryActor.fragment,
+                        channelParam: entryChannelParam,
+                        ...(entryOffsetParam !== null ? { offset: Number(entryOffsetParam) } : {}),
+                        forceDownload: url.searchParams.get("download") === "1",
+                        method: req.method === "HEAD" ? "HEAD" : "GET",
+                        isSteward: isWsFullAuth,
+                        callerActorId: caller.principalId,
+                    });
+                    return;
+                }
+            }
             await handleEntryRoute(
                 this.#seam,
                 res,
@@ -2107,22 +2335,68 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                         isRecord(plurnkRec.actorProfile) && typeof plurnkRec.actorProfile.id === "string"
                             ? plurnkRec.actorProfile.id
                             : undefined;
+                    const matchesProfiles =
+                        Array.isArray(plurnkRec.actorProfiles) &&
+                        plurnkRec.actorProfiles.some(
+                            (p) => isRecord(p) && typeof p.id === "string" && p.id === isolatedId,
+                        );
+                    const hasStructuredActor =
+                        profileId !== undefined ||
+                        (Array.isArray(plurnkRec.actorProfiles) && plurnkRec.actorProfiles.length > 0);
                     const matchesSelf =
-                        profileId !== undefined
-                            ? profileId === isolatedId
-                            : typeof plurnkRec.actor === "string"
-                              ? plurnkRec.actor === isolatedId
-                              : false;
-                    if (matchesSelf) {
-                        sanitizedMeta = {
-                            plurnk: {
-                                ...(typeof plurnkRec.actor === "string" ? { actor: plurnkRec.actor } : {}),
-                                ...(isRecord(plurnkRec.actorProfile)
-                                    ? { actorProfile: plurnkRec.actorProfile }
-                                    : {}),
-                                ...(isRecord(plurnkRec.terminal) ? { terminal: plurnkRec.terminal } : {}),
-                            },
-                        };
+                        matchesProfiles ||
+                        profileId === isolatedId ||
+                        (!hasStructuredActor &&
+                            typeof plurnkRec.actor === "string" &&
+                            plurnkRec.actor === isolatedId);
+
+                    const statusRec = isRecord(plurnkRec.status) ? plurnkRec.status : null;
+                    const matchesItem = (item: unknown): boolean => {
+                        if (!isRecord(item)) return false;
+                        if (isRecord(item.actorProfile) && item.actorProfile.id === isolatedId) return true;
+                        if (typeof item.path === "string" && extractExteriorActorId(item.path) === isolatedId) {
+                            return true;
+                        }
+                        return false;
+                    };
+                    const filteredInbox =
+                        statusRec !== null && Array.isArray(statusRec.inbox)
+                            ? statusRec.inbox.filter(matchesItem)
+                            : undefined;
+                    const filteredOpen =
+                        statusRec !== null && Array.isArray(statusRec.openMessages)
+                            ? statusRec.openMessages.filter(matchesItem)
+                            : undefined;
+                    const nextPlurnk: Record<string, unknown> = {
+                        ...(typeof plurnkRec.loopId === "number" ? { loopId: plurnkRec.loopId } : {}),
+                        ...(filteredInbox !== undefined || filteredOpen !== undefined
+                            ? {
+                                  status: {
+                                      ...(filteredInbox !== undefined ? { inbox: filteredInbox } : {}),
+                                      ...(filteredOpen !== undefined ? { openMessages: filteredOpen } : {}),
+                                  },
+                              }
+                            : {}),
+                        ...(matchesSelf
+                            ? {
+                                  ...(typeof plurnkRec.actor === "string" ? { actor: plurnkRec.actor } : {}),
+                                  ...(isRecord(plurnkRec.actorProfile)
+                                      ? { actorProfile: plurnkRec.actorProfile }
+                                      : {}),
+                                  ...(isRecord(plurnkRec.terminal)
+                                      ? {
+                                            terminal: Object.fromEntries(
+                                                Object.entries(plurnkRec.terminal).filter(
+                                                    ([k]) => k !== "usage",
+                                                ),
+                                            ),
+                                        }
+                                      : {}),
+                              }
+                            : {}),
+                    };
+                    if (Object.keys(nextPlurnk).length > 0) {
+                        sanitizedMeta = { plurnk: nextPlurnk };
                     }
                 }
                 if (update.state === "running") {

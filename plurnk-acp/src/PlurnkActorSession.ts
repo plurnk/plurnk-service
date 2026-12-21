@@ -44,6 +44,7 @@ export interface ActorThreadMessage {
     readonly status?: number;
     readonly loopId?: number;
     readonly loopSeq?: number;
+    readonly source?: string;
     readonly actor?: string;
     readonly actorProfile?: ExteriorActorProfile;
     readonly actorProfiles?: readonly ExteriorActorProfile[];
@@ -67,6 +68,10 @@ export interface ActorHistoryPage {
     readonly messages: readonly ActorThreadMessage[];
     readonly updates: readonly UpdateSessionNotification["update"][];
     readonly history: ReadMessagesResult["history"];
+    readonly older?: ActorHistoryPageOptions;
+    readonly newer?: ActorHistoryPageOptions;
+    readonly olderUrl?: string;
+    readonly newerUrl?: string;
 }
 
 export type ActorStopReason =
@@ -86,10 +91,13 @@ export type ActorLifecycleState =
 
 export interface ActorThreadState {
     readonly state: ActorLifecycleState;
+    readonly phase: ActorLifecycleState;
+    readonly thinking: boolean;
     readonly pendingSends: number;
     readonly stopReason?: ActorStopReason | null;
     readonly hibernating?: ServiceHibernatingNotification | null;
     readonly problem?: ProblemDetails | null;
+    readonly lastError?: string | null;
 }
 
 export interface ActorSubscriptionHandlers {
@@ -102,6 +110,7 @@ export interface ActorSubscriptionHandlers {
 export interface ActorSendOptions {
     readonly messageId?: string;
     readonly idempotencyKey?: string;
+    readonly dedupeWindowMs?: number;
     readonly outputSchema?: Readonly<Record<string, unknown>>;
     readonly reply?: boolean;
     readonly wake?: boolean;
@@ -134,8 +143,11 @@ export interface PlurnkActorSessionOptions {
     readonly create?: boolean;
     readonly delegateActor?: boolean;
     readonly projection?: "all" | "messages";
+    readonly dedupeWindowMs?: number;
     readonly closeClientOnDispose?: boolean;
 }
+
+export type ActorSessionOptions = PlurnkActorSessionOptions;
 
 interface MutableThreadMessage {
     readonly messageId: string;
@@ -149,6 +161,7 @@ interface MutableThreadMessage {
     status?: number;
     loopId?: number;
     loopSeq?: number;
+    source?: string;
     actor?: string;
     actorProfile?: ExteriorActorProfile;
     actorProfiles?: readonly ExteriorActorProfile[];
@@ -162,10 +175,13 @@ interface PendingSendTurn {
     readonly key: string;
     readonly actor: ExteriorActorProfile;
     readonly messageId: string;
+    readonly trimmedText: string | null;
+    readonly hasExplicitMessageId: boolean;
     readonly promise: Promise<ActorSendResult>;
     admittedLoopId: number | null;
     resource?: string;
     seenInOpenMessages: boolean;
+    lastNoticeProblem: ProblemDetails | null;
     readonly replyIds: string[];
     readonly repliesById: Map<string, ActorThreadMessage>;
     readonly settle: (outcome: {
@@ -173,6 +189,21 @@ interface PendingSendTurn {
         readonly problem?: ProblemDetails;
     }) => void;
     readonly reject: (err: unknown) => void;
+}
+
+interface TrackedOpenMessage {
+    readonly id?: string;
+    readonly path?: string;
+    readonly source?: string;
+    readonly actor?: string;
+    readonly actorProfile?: ExteriorActorProfile;
+    readonly loopId?: number;
+    readonly lifecycle?: string;
+}
+
+interface CachedSettledSend {
+    readonly result: ActorSendResult;
+    readonly settledAt: number;
 }
 
 const resolveActorProfileInput = (actor: ExteriorActorInput): ExteriorActorProfile => {
@@ -250,6 +281,7 @@ const freezeMutableMessage = (msg: MutableThreadMessage): ActorThreadMessage => 
     ...(msg.status !== undefined ? { status: msg.status } : {}),
     ...(msg.loopId !== undefined ? { loopId: msg.loopId } : {}),
     ...(msg.loopSeq !== undefined ? { loopSeq: msg.loopSeq } : {}),
+    ...(msg.source !== undefined ? { source: msg.source } : {}),
     ...(msg.actor !== undefined ? { actor: msg.actor } : {}),
     ...(msg.actorProfile !== undefined ? { actorProfile: msg.actorProfile } : {}),
     ...(msg.actorProfiles !== undefined ? { actorProfiles: [...msg.actorProfiles] } : {}),
@@ -294,6 +326,7 @@ const applyChunkToMutable = (
     if (typeof plurnk?.status === "number") msg.status = plurnk.status;
     if (typeof plurnk?.loopId === "number") msg.loopId = plurnk.loopId;
     if (typeof plurnk?.loopSeq === "number") msg.loopSeq = plurnk.loopSeq;
+    if (typeof plurnk?.source === "string") msg.source = plurnk.source;
     if (typeof plurnk?.actor === "string") msg.actor = plurnk.actor;
     const profile = parseActorProfileValue(plurnk?.actorProfile);
     if (profile !== undefined) msg.actorProfile = profile;
@@ -362,6 +395,101 @@ export const reduceActorThreadMessages = (
     return order.map((k) => freezeMutableMessage(byKey.get(k)!));
 };
 
+const POSITIVE_INT_QUERY_RE = /^[1-9]\d*$/u;
+
+const parsePositiveIntParam = (raw: string | null): number | undefined => {
+    if (raw === null || !POSITIVE_INT_QUERY_RE.test(raw)) return undefined;
+    const num = Number(raw);
+    return Number.isSafeInteger(num) && num > 0 ? num : undefined;
+};
+
+const parseHistoryCursorUrl = (rawUrl: string | undefined): ActorHistoryPageOptions | undefined => {
+    if (typeof rawUrl !== "string" || rawUrl.trim().length === 0) return undefined;
+    let parsed: URL;
+    try {
+        parsed = new URL(rawUrl, "http://plurnk.local");
+    } catch {
+        return undefined;
+    }
+    const before = parsePositiveIntParam(parsed.searchParams.get("before"));
+    const after = parsePositiveIntParam(parsed.searchParams.get("after"));
+    const loop = parsePositiveIntParam(parsed.searchParams.get("loop"));
+    const limit = parsePositiveIntParam(parsed.searchParams.get("limit"));
+    const rawAfterCursor = parsed.searchParams.get("afterCursor");
+    const afterCursor =
+        rawAfterCursor !== null && rawAfterCursor.trim().length > 0 ? rawAfterCursor.trim() : undefined;
+    if (before === undefined && after === undefined && loop === undefined && afterCursor === undefined) {
+        return undefined;
+    }
+    return {
+        ...(before !== undefined ? { before } : {}),
+        ...(after !== undefined ? { after } : {}),
+        ...(afterCursor !== undefined ? { afterCursor } : {}),
+        ...(loop !== undefined ? { loop } : {}),
+        ...(limit !== undefined ? { limit } : {}),
+    };
+};
+
+const extractTrimmedPromptText = (prompt: string | PromptRequest["prompt"]): string | null => {
+    if (typeof prompt === "string") {
+        const trimmed = prompt.trim();
+        return trimmed.length > 0 ? trimmed : null;
+    }
+    if (!Array.isArray(prompt) || prompt.length === 0) return null;
+    if (!prompt.every((block) => ContentBlock.isText(block))) return null;
+    const joined = prompt.map((block) => block.text).join("\n").trim();
+    return joined.length > 0 ? joined : null;
+};
+
+const isActiveOpenMessageLifecycle = (lifecycle: string | undefined): boolean =>
+    lifecycle === "queued" || lifecycle === "running" || lifecycle === "parked";
+
+const parseOpenMessagesList = (raw: unknown): TrackedOpenMessage[] => {
+    if (!Array.isArray(raw)) return [];
+    const out: TrackedOpenMessage[] = [];
+    for (const item of raw) {
+        if (!isRecord(item)) continue;
+        const actorProfile = parseActorProfileValue(item.actorProfile);
+        out.push({
+            ...(typeof item.id === "string" && item.id.length > 0 ? { id: item.id } : {}),
+            ...(typeof item.path === "string" && item.path.length > 0 ? { path: item.path } : {}),
+            ...(typeof item.source === "string" && item.source.length > 0 ? { source: item.source } : {}),
+            ...(typeof item.actor === "string" && item.actor.length > 0 ? { actor: item.actor } : {}),
+            ...(actorProfile !== undefined ? { actorProfile } : {}),
+            ...(typeof item.loopId === "number" ? { loopId: item.loopId } : {}),
+            ...(typeof item.lifecycle === "string" ? { lifecycle: item.lifecycle } : {}),
+        });
+    }
+    return out;
+};
+
+const openMessageMatchesActor = (
+    item: TrackedOpenMessage,
+    actorId: string,
+    knownActorMessageIds: ReadonlySet<string>,
+): boolean => {
+    if (item.id !== undefined && knownActorMessageIds.has(item.id)) {
+        return true;
+    }
+    if (item.actorProfile !== undefined) {
+        return actorsMatch(item.actorProfile, actorId);
+    }
+    const sourceActorId = item.source !== undefined ? extractExteriorActorId(item.source) : undefined;
+    if (sourceActorId !== undefined) {
+        return sourceActorId === actorId;
+    }
+    const pathActorId = item.path !== undefined ? extractExteriorActorId(item.path) : undefined;
+    if (pathActorId !== undefined) {
+        return pathActorId === actorId;
+    }
+    const hasStructuredSource =
+        item.actorProfile !== undefined || item.source !== undefined;
+    if (!hasStructuredSource && item.actor !== undefined && actorsMatch(item.actor, actorId)) {
+        return true;
+    }
+    return false;
+};
+
 const messageMatchesActor = (
     msg: ActorThreadMessage,
     actorId: string,
@@ -376,13 +504,20 @@ const messageMatchesActor = (
     if (msg.repliedToMessageIds?.some((id) => knownActorMessageIds.has(id)) === true) {
         return true;
     }
-    if (msg.actorProfile !== undefined && actorsMatch(msg.actorProfile, actorId)) {
+    if (
+        (Array.isArray(msg.actorProfiles) && msg.actorProfiles.some((p) => actorsMatch(p, actorId))) ||
+        (msg.actorProfile !== undefined && actorsMatch(msg.actorProfile, actorId))
+    ) {
         return true;
     }
-    if (msg.actorProfiles?.some((p) => actorsMatch(p, actorId)) === true) {
+    if (msg.source !== undefined && extractExteriorActorId(msg.source) === actorId) {
         return true;
     }
-    if (msg.actor !== undefined && actorsMatch(msg.actor, actorId)) {
+    const hasStructuredActor =
+        msg.actorProfile !== undefined ||
+        (Array.isArray(msg.actorProfiles) && msg.actorProfiles.length > 0) ||
+        msg.source !== undefined;
+    if (!hasStructuredActor && msg.actor !== undefined && actorsMatch(msg.actor, actorId)) {
         return true;
     }
     return false;
@@ -403,26 +538,46 @@ const plurnkMetaMatchesActor = (
     ) {
         return true;
     }
+    const profiles = Array.isArray(plurnk.actorProfiles)
+        ? plurnk.actorProfiles
+              .map(parseActorProfileValue)
+              .filter((p): p is ExteriorActorProfile => p !== undefined)
+        : [];
     const profile = parseActorProfileValue(plurnk.actorProfile);
-    if (profile !== undefined && actorsMatch(profile, actorId)) {
-        return true;
-    }
     if (
-        Array.isArray(plurnk.actorProfiles) &&
-        plurnk.actorProfiles.some((raw) => {
-            const p = parseActorProfileValue(raw);
-            return p !== undefined && actorsMatch(p, actorId);
-        })
+        profiles.some((p) => actorsMatch(p, actorId)) ||
+        (profile !== undefined && actorsMatch(profile, actorId))
     ) {
         return true;
     }
+    if (
+        isRecord(plurnk.receipt) &&
+        Array.isArray(plurnk.receipt.repliedToSources) &&
+        plurnk.receipt.repliedToSources.some(
+            (src) => typeof src === "string" && extractExteriorActorId(src) === actorId,
+        )
+    ) {
+        return true;
+    }
+    let hasExteriorUri = false;
     for (const key of ["target", "address", "source"] as const) {
         const uri = plurnk[key];
-        if (typeof uri === "string" && extractExteriorActorId(uri) === actorId) {
-            return true;
+        if (typeof uri === "string") {
+            const uriActorId = extractExteriorActorId(uri);
+            if (uriActorId !== undefined) {
+                hasExteriorUri = true;
+                if (uriActorId === actorId) {
+                    return true;
+                }
+            }
         }
     }
-    if (typeof plurnk.actor === "string" && actorsMatch(plurnk.actor, actorId)) {
+    const hasStructuredActor =
+        profile !== undefined ||
+        profiles.length > 0 ||
+        typeof plurnk.source === "string" ||
+        hasExteriorUri;
+    if (!hasStructuredActor && typeof plurnk.actor === "string" && actorsMatch(plurnk.actor, actorId)) {
         return true;
     }
     return false;
@@ -470,16 +625,23 @@ export class PlurnkActorSession {
     readonly #actorProfiles = new Map<string, ExteriorActorProfile>();
     readonly #knownActorMessageIds = new Map<string, Set<string>>();
     readonly #inFlightSends = new Map<string, PendingSendTurn>();
+    readonly #recentSettledSends = new Map<string, CachedSettledSend>();
     readonly #pendingChunks = new Map<string, MutableThreadMessage>();
     readonly #deliveredMessageRevisions = new Map<string, string>();
+    readonly #actorLastProblem = new Map<string, ProblemDetails>();
+    readonly #actorLastError = new Map<string, string>();
+    readonly #actorLastStopReason = new Map<string, ActorStopReason>();
+    readonly #lastNotifiedStateSignature = new Map<string, string>();
     readonly #unsubscribers: Array<() => void> = [];
 
+    #openMessages: TrackedOpenMessage[] = [];
     #boundSessionId: string | null = null;
     #openPromise: Promise<string> | null = null;
     #closed = false;
     #sessionLifecycle: ActorLifecycleState = "idle";
     #lastStopReason: ActorStopReason | null = null;
     #lastProblem: ProblemDetails | null = null;
+    #lastTerminalLoopId: number | null = null;
 
     constructor(client: PlurnkAcpClient, options: PlurnkActorSessionOptions = {}) {
         this.#client = client;
@@ -490,10 +652,29 @@ export class PlurnkActorSession {
             client.onElicitationGate((gate) => this.#handleElicitationGate(gate)),
             client.onHibernating((hib) => {
                 this.#sessionLifecycle = "hibernating";
+                this.#openMessages = [];
                 this.#broadcastAllActorStates({ hibernating: hib });
             }),
             client.onDisconnect(({ hibernating }) => {
                 this.#sessionLifecycle = hibernating !== null ? "hibernating" : "disconnected";
+                this.#openMessages = [];
+                this.#pendingChunks.clear();
+                if (this.#inFlightSends.size > 0) {
+                    const disconnectProblem = Problems.create(
+                        "acp",
+                        "connection-disconnected",
+                        503,
+                        "ACP connection disconnected before turn completed.",
+                        { retryable: true },
+                    );
+                    const disconnectError = Object.assign(new Error(disconnectProblem.detail), {
+                        problem: disconnectProblem,
+                    });
+                    for (const pending of [...this.#inFlightSends.values()]) {
+                        pending.reject(disconnectError);
+                    }
+                    this.#inFlightSends.clear();
+                }
                 this.#broadcastAllActorStates({ hibernating });
             }),
         );
@@ -522,6 +703,18 @@ export class PlurnkActorSession {
             return await this.#openPromise;
         }
         this.#openPromise = (async () => {
+            if (
+                this.#boundSessionId !== null &&
+                !this.#client.connected &&
+                this.#client.trackedSessionIds.includes(this.#boundSessionId)
+            ) {
+                await this.#client.wake();
+                if (this.#sessionLifecycle === "disconnected" || this.#sessionLifecycle === "hibernating") {
+                    this.#sessionLifecycle = "idle";
+                }
+                this.#broadcastAllActorStates({ hibernating: null });
+                return this.#boundSessionId;
+            }
             const cwd = this.#options.cwd ?? "/";
             const projection = this.#options.projection ?? "messages";
             if (
@@ -545,6 +738,7 @@ export class PlurnkActorSession {
                     },
                 });
                 const plurnk = extractPlurnkRecord(resumed._meta);
+                this.#syncOpenMessagesFromPlurnk(plurnk);
                 const wsObj = isRecord(plurnk?.workspace) ? plurnk.workspace : null;
                 const sessObj = isRecord(plurnk?.session) ? plurnk.session : null;
                 const canonical =
@@ -552,6 +746,10 @@ export class PlurnkActorSession {
                         ? `${wsObj.id}#${sessObj.name}`
                         : this.#options.sessionId;
                 this.#boundSessionId = canonical;
+                if (this.#sessionLifecycle === "disconnected" || this.#sessionLifecycle === "hibernating") {
+                    this.#sessionLifecycle = "idle";
+                }
+                this.#broadcastAllActorStates({ hibernating: null });
                 return canonical;
             }
             const ensured = await this.#client.ensureSession({
@@ -564,7 +762,12 @@ export class PlurnkActorSession {
                 ...(this.#options.reference !== undefined ? { reference: this.#options.reference } : {}),
                 projection,
             });
+            this.#syncOpenMessagesFromPlurnk(extractPlurnkRecord(ensured._meta));
             this.#boundSessionId = ensured.sessionId;
+            if (this.#sessionLifecycle === "disconnected" || this.#sessionLifecycle === "hibernating") {
+                this.#sessionLifecycle = "idle";
+            }
+            this.#broadcastAllActorStates({ hibernating: null });
             return ensured.sessionId;
         })();
         try {
@@ -572,6 +775,16 @@ export class PlurnkActorSession {
         } finally {
             this.#openPromise = null;
         }
+    }
+
+    getState(actor: ExteriorActorInput): ActorThreadState {
+        const profile = this.#rememberActor(actor);
+        return this.#computeActorState(profile.id);
+    }
+
+    hasPendingTurn(actor: ExteriorActorInput): boolean {
+        const profile = this.#rememberActor(actor);
+        return this.#pendingCountForActor(profile.id) > 0 || this.#hasActiveOpenMessageForActor(profile.id);
     }
 
     subscribe(actor: ExteriorActorInput, handlers: ActorSubscriptionHandlers): () => void {
@@ -586,9 +799,23 @@ export class PlurnkActorSession {
         }
         set.add(handlers);
 
+        if (handlers.onState !== undefined) {
+            const snapshot = this.#computeActorState(profile.id);
+            this.#lastNotifiedStateSignature.set(profile.id, JSON.stringify(snapshot));
+            try {
+                const outcome = handlers.onState(snapshot);
+                if (outcome instanceof Promise) {
+                    void outcome.catch(() => undefined);
+                }
+            } catch {
+                // Subscriber callback errors never break subscription registration
+            }
+        }
+
         if (handlers.onElicitation !== undefined) {
             for (const gate of this.#client.activeElicitationGates) {
                 if (!gate.settled && this.#gateMatchesActor(gate, profile.id)) {
+                    this.#watchGateSettlement(gate);
                     void Promise.resolve(handlers.onElicitation(gate)).catch(() => undefined);
                 }
             }
@@ -600,6 +827,7 @@ export class PlurnkActorSession {
                 current.delete(handlers);
                 if (current.size === 0) {
                     this.#subscriptions.delete(profile.id);
+                    this.#lastNotifiedStateSignature.delete(profile.id);
                 }
             }
         };
@@ -627,12 +855,20 @@ export class PlurnkActorSession {
                 knownSet.add(msg.messageId);
             }
         }
+        const olderUrl = res.history.older;
+        const newerUrl = res.history.newer;
+        const older = parseHistoryCursorUrl(olderUrl);
+        const newer = parseHistoryCursorUrl(newerUrl);
         return {
             sessionId: res.session,
             actor: profile,
             messages,
             updates: res.updates,
             history: res.history,
+            ...(older !== undefined ? { older } : {}),
+            ...(newer !== undefined ? { newer } : {}),
+            ...(olderUrl !== undefined ? { olderUrl } : {}),
+            ...(newerUrl !== undefined ? { newerUrl } : {}),
         };
     }
 
@@ -645,6 +881,42 @@ export class PlurnkActorSession {
             throw new Error("PlurnkActorSession is closed.");
         }
         const profile = this.#rememberActor(actor);
+        const hasExplicitMessageId =
+            options.messageId !== undefined || options.idempotencyKey !== undefined;
+        const trimmedText = extractTrimmedPromptText(prompt);
+        const effectiveDedupeWindowMs =
+            options.dedupeWindowMs ?? this.#options.dedupeWindowMs ?? 0;
+
+        if (effectiveDedupeWindowMs > 0 && trimmedText !== null) {
+            const now = Date.now();
+            for (const [k, entry] of this.#recentSettledSends) {
+                if (now > entry.settledAt + Math.max(effectiveDedupeWindowMs, 60_000)) {
+                    this.#recentSettledSends.delete(k);
+                }
+            }
+            if (!hasExplicitMessageId) {
+                for (const inFlight of this.#inFlightSends.values()) {
+                    if (
+                        inFlight.actor.id === profile.id &&
+                        !inFlight.hasExplicitMessageId &&
+                        inFlight.trimmedText === trimmedText
+                    ) {
+                        return await inFlight.promise;
+                    }
+                }
+            }
+            const textDedupeKey = `${profile.id}\0${trimmedText}`;
+            const cached = this.#recentSettledSends.get(textDedupeKey);
+            if (
+                cached !== undefined &&
+                now <= cached.settledAt + effectiveDedupeWindowMs &&
+                (!hasExplicitMessageId ||
+                    cached.result.messageId === (options.messageId ?? options.idempotencyKey))
+            ) {
+                return cached.result;
+            }
+        }
+
         const messageId =
             options.messageId ??
             options.idempotencyKey ??
@@ -662,8 +934,11 @@ export class PlurnkActorSession {
         const shouldDelegateActor = options.delegateActor ?? this.#options.delegateActor ?? true;
 
         this.#ensureKnownMessageIdSet(profile.id).add(messageId);
+        this.#actorLastProblem.delete(profile.id);
+        this.#actorLastError.delete(profile.id);
 
         const deferred = Promise.withResolvers<ActorSendResult>();
+        deferred.promise.catch(() => {});
         let settled = false;
         let abortCleanup: (() => void) | undefined;
 
@@ -679,20 +954,31 @@ export class PlurnkActorSession {
             key: dedupKey,
             actor: profile,
             messageId,
+            trimmedText,
+            hasExplicitMessageId,
             promise: deferred.promise,
             admittedLoopId: null,
             seenInOpenMessages: false,
+            lastNoticeProblem: null,
             replyIds: [],
             repliesById: new Map(),
             settle: ({ stopReason, problem }) => {
                 if (settled) return;
                 settled = true;
+                if (stopReason !== null) {
+                    this.#actorLastStopReason.set(profile.id, stopReason);
+                }
+                const effectiveProblem = problem ?? pending.lastNoticeProblem ?? undefined;
+                if (effectiveProblem !== undefined) {
+                    this.#actorLastProblem.set(profile.id, effectiveProblem);
+                    this.#actorLastError.set(profile.id, effectiveProblem.detail);
+                }
                 finishPending();
                 const replies = pending.replyIds
                     .map((id) => pending.repliesById.get(id))
                     .filter((m): m is ActorThreadMessage => m !== undefined);
                 const lastReply = replies.at(-1);
-                deferred.resolve({
+                const sendResult: ActorSendResult = {
                     sessionId: this.#boundSessionId ?? this.#options.sessionId ?? "",
                     actor: profile,
                     messageId,
@@ -702,8 +988,22 @@ export class PlurnkActorSession {
                     replies,
                     ...(lastReply !== undefined && Object.hasOwn(lastReply, "data") ? { data: lastReply.data } : {}),
                     ...(lastReply?.status !== undefined ? { status: lastReply.status } : {}),
-                    ...(problem !== undefined ? { problem } : {}),
-                });
+                    ...(effectiveProblem !== undefined ? { problem: effectiveProblem } : {}),
+                };
+                if (
+                    effectiveDedupeWindowMs > 0 &&
+                    trimmedText !== null &&
+                    effectiveProblem === undefined &&
+                    stopReason !== "error" &&
+                    stopReason !== "cancelled" &&
+                    stopReason !== "refusal"
+                ) {
+                    this.#recentSettledSends.set(`${profile.id}\0${trimmedText}`, {
+                        result: sendResult,
+                        settledAt: Date.now(),
+                    });
+                }
+                deferred.resolve(sendResult);
             },
             reject: (err) => {
                 if (settled) return;
@@ -763,7 +1063,7 @@ export class PlurnkActorSession {
                 pending.resource = resPlurnk.resource;
             }
             if (!waitForReply) {
-                return {
+                const immediateResult: ActorSendResult = {
                     sessionId: targetSessionId,
                     actor: profile,
                     messageId: promptRes.messageId ?? messageId,
@@ -772,17 +1072,29 @@ export class PlurnkActorSession {
                     stopReason: null,
                     replies: [],
                 };
+                if (effectiveDedupeWindowMs > 0 && trimmedText !== null) {
+                    this.#recentSettledSends.set(`${profile.id}\0${trimmedText}`, {
+                        result: immediateResult,
+                        settledAt: Date.now(),
+                    });
+                }
+                return immediateResult;
             }
             if (
                 pending.replyIds.some((id) => {
                     const op = pending.repliesById.get(id)?.op;
                     return op === "done" || op === "fail";
                 }) &&
-                this.#sessionLifecycle === "idle"
+                this.#sessionLifecycle === "idle" &&
+                !this.#isPendingStillOpen(pending) &&
+                (this.#lastTerminalLoopId === null ||
+                    pending.admittedLoopId === null ||
+                    this.#lastTerminalLoopId >= pending.admittedLoopId)
             ) {
+                const effectiveProblem = this.#lastProblem ?? pending.lastNoticeProblem;
                 pending.settle({
                     stopReason: this.#lastStopReason ?? "end_turn",
-                    ...(this.#lastProblem !== null ? { problem: this.#lastProblem } : {}),
+                    ...(effectiveProblem !== null ? { problem: effectiveProblem } : {}),
                 });
             }
             return await pending.promise;
@@ -802,11 +1114,25 @@ export class PlurnkActorSession {
             pending.reject(new Error("PlurnkActorSession closed before turn settled."));
         }
         this.#inFlightSends.clear();
+        this.#recentSettledSends.clear();
+        this.#openMessages = [];
         this.#pendingChunks.clear();
         this.#subscriptions.clear();
+        this.#lastNotifiedStateSignature.clear();
         if (this.#options.closeClientOnDispose === true) {
             this.#client.close();
         }
+    }
+
+    readonly #watchedGates = new WeakSet<ElicitationGateController>();
+
+    #watchGateSettlement(gate: ElicitationGateController): void {
+        if (this.#watchedGates.has(gate)) return;
+        this.#watchedGates.add(gate);
+        void gate.responsePromise.then(
+            () => this.#broadcastAllActorStates(),
+            () => this.#broadcastAllActorStates(),
+        );
     }
 
     #rememberActor(actor: ExteriorActorInput): ExteriorActorProfile {
@@ -833,21 +1159,99 @@ export class PlurnkActorSession {
         return count;
     }
 
+    #hasActiveOpenMessageForActor(actorId: string): boolean {
+        const knownIds = this.#ensureKnownMessageIdSet(actorId);
+        for (const item of this.#openMessages) {
+            if (!isActiveOpenMessageLifecycle(item.lifecycle)) continue;
+            if (openMessageMatchesActor(item, actorId, knownIds)) return true;
+        }
+        return false;
+    }
+
+    #hasOpenGateForActor(actorId: string): boolean {
+        for (const gate of this.#client.activeElicitationGates) {
+            if (!gate.settled && this.#gateMatchesActor(gate, actorId)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    #isPendingStillOpen(pending: PendingSendTurn): boolean {
+        const knownIds = this.#ensureKnownMessageIdSet(pending.actor.id);
+        for (const item of this.#openMessages) {
+            if (!isActiveOpenMessageLifecycle(item.lifecycle)) continue;
+            if (item.id === pending.messageId) return true;
+            if (
+                pending.admittedLoopId !== null &&
+                item.loopId === pending.admittedLoopId &&
+                (item.id === undefined || openMessageMatchesActor(item, pending.actor.id, knownIds))
+            ) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    #syncOpenMessagesFromPlurnk(plurnk: Readonly<Record<string, unknown>> | null): boolean {
+        const statusRec = isRecord(plurnk?.status) ? plurnk.status : null;
+        if (statusRec === null || !Array.isArray(statusRec.openMessages)) {
+            return false;
+        }
+        this.#openMessages = parseOpenMessagesList(statusRec.openMessages);
+        return true;
+    }
+
+    #computeActorState(
+        actorId: string,
+        extra?: { readonly hibernating?: ServiceHibernatingNotification | null },
+    ): ActorThreadState {
+        const effectiveHib =
+            extra?.hibernating !== undefined ? extra.hibernating : this.#client.hibernating;
+        const isHibernating = this.#sessionLifecycle === "hibernating" || effectiveHib !== null;
+        const pendingSends = this.#pendingCountForActor(actorId);
+        const isDisconnected =
+            !isHibernating &&
+            pendingSends === 0 &&
+            (this.#sessionLifecycle === "disconnected" || !this.#client.connected);
+        const thinking =
+            !isHibernating &&
+            !isDisconnected &&
+            (pendingSends > 0 || this.#hasActiveOpenMessageForActor(actorId));
+        const hasOpenGate = !isHibernating && !isDisconnected && this.#hasOpenGateForActor(actorId);
+        const phase: ActorLifecycleState = isHibernating
+            ? "hibernating"
+            : isDisconnected
+              ? "disconnected"
+              : hasOpenGate
+                ? "requires_action"
+                : thinking
+                  ? "running"
+                  : "idle";
+        const actorStopReason = this.#actorLastStopReason.get(actorId);
+        const actorProblem = this.#actorLastProblem.get(actorId);
+        const actorError = this.#actorLastError.get(actorId);
+        return {
+            state: phase,
+            phase,
+            thinking,
+            pendingSends,
+            ...(actorStopReason !== undefined ? { stopReason: actorStopReason } : {}),
+            ...(effectiveHib !== null && effectiveHib !== undefined ? { hibernating: effectiveHib } : {}),
+            ...(actorProblem !== undefined ? { problem: actorProblem } : {}),
+            ...(actorError !== undefined ? { lastError: actorError } : {}),
+        };
+    }
+
     #notifyActorState(actorId: string, extra?: { readonly hibernating?: ServiceHibernatingNotification | null }): void {
         const subs = this.#subscriptions.get(actorId);
         if (subs === undefined || subs.size === 0) return;
-        const pendingSends = this.#pendingCountForActor(actorId);
-        const stateSnapshot: ActorThreadState = {
-            state: this.#sessionLifecycle,
-            pendingSends,
-            ...(this.#lastStopReason !== null ? { stopReason: this.#lastStopReason } : {}),
-            ...(extra?.hibernating !== undefined
-                ? { hibernating: extra.hibernating }
-                : this.#client.hibernating !== null
-                  ? { hibernating: this.#client.hibernating }
-                  : {}),
-            ...(this.#lastProblem !== null ? { problem: this.#lastProblem } : {}),
-        };
+        const stateSnapshot = this.#computeActorState(actorId, extra);
+        const sig = JSON.stringify(stateSnapshot);
+        if (this.#lastNotifiedStateSignature.get(actorId) === sig) {
+            return;
+        }
+        this.#lastNotifiedStateSignature.set(actorId, sig);
         for (const sub of subs) {
             if (sub.onState !== undefined) {
                 void Promise.resolve(sub.onState(stateSnapshot)).catch(() => undefined);
@@ -890,13 +1294,16 @@ export class PlurnkActorSession {
 
     async #handleElicitationGate(gate: ElicitationGateController): Promise<void> {
         if (!this.#matchesBoundSession(gate.sessionId)) return;
+        this.#watchGateSettlement(gate);
         for (const [actorId, subs] of this.#subscriptions) {
             if (!this.#gateMatchesActor(gate, actorId)) continue;
+            this.#notifyActorState(actorId);
             for (const sub of subs) {
                 if (sub.onElicitation !== undefined) {
                     await sub.onElicitation(gate);
                 }
             }
+            this.#notifyActorState(actorId);
         }
     }
 
@@ -977,25 +1384,92 @@ export class PlurnkActorSession {
             return;
         }
 
+        if (update.sessionUpdate === "notice") {
+            const rawNotice = isRecord(plurnk?.notice) ? plurnk.notice : null;
+            const rawUpdate: unknown = update;
+            const updateRec = isRecord(rawUpdate) ? rawUpdate : {};
+            const severity = typeof updateRec.severity === "string" ? updateRec.severity : undefined;
+            const level =
+                typeof updateRec.level === "string"
+                    ? updateRec.level
+                    : typeof rawNotice?.level === "string"
+                      ? rawNotice.level
+                      : undefined;
+            if (severity === "error" || level === "error") {
+                const existingProblem = extractTerminalProblem(update._meta);
+                const detail =
+                    existingProblem?.detail ??
+                    (typeof updateRec.description === "string" && updateRec.description.trim().length > 0
+                        ? updateRec.description.trim()
+                        : typeof rawNotice?.message === "string" && rawNotice.message.trim().length > 0
+                          ? rawNotice.message.trim()
+                          : typeof updateRec.title === "string" && updateRec.title.trim().length > 0
+                            ? updateRec.title.trim()
+                            : "Session error notice.");
+                const noticeProblem =
+                    existingProblem ?? Problems.create("acp", "session-error-notice", 500, detail);
+                const noticeLoopId = typeof plurnk?.loopId === "number" ? plurnk.loopId : null;
+                const hasNoticeActorAttribution =
+                    plurnk !== null &&
+                    (plurnk.actorProfile !== undefined ||
+                        (Array.isArray(plurnk.actorProfiles) && plurnk.actorProfiles.length > 0) ||
+                        typeof plurnk.inReplyTo === "string" ||
+                        (Array.isArray(plurnk.repliedToMessageIds) && plurnk.repliedToMessageIds.length > 0) ||
+                        typeof plurnk.actor === "string");
+
+                const affectedActorIds = new Set<string>();
+                for (const pending of this.#inFlightSends.values()) {
+                    const knownIds = this.#ensureKnownMessageIdSet(pending.actor.id);
+                    const matchesPending =
+                        plurnkMetaMatchesActor(plurnk, pending.actor.id, knownIds) ||
+                        (noticeLoopId !== null && pending.admittedLoopId === noticeLoopId) ||
+                        (!hasNoticeActorAttribution && noticeLoopId === null);
+                    if (matchesPending) {
+                        pending.lastNoticeProblem = noticeProblem;
+                        affectedActorIds.add(pending.actor.id);
+                    }
+                }
+                for (const actorId of this.#subscriptions.keys()) {
+                    const knownIds = this.#ensureKnownMessageIdSet(actorId);
+                    if (
+                        plurnkMetaMatchesActor(plurnk, actorId, knownIds) ||
+                        (!hasNoticeActorAttribution &&
+                            (this.#hasActiveOpenMessageForActor(actorId) ||
+                                (this.#inFlightSends.size === 0 && this.#subscriptions.size === 1)))
+                    ) {
+                        affectedActorIds.add(actorId);
+                    }
+                }
+                for (const actorId of affectedActorIds) {
+                    this.#actorLastProblem.set(actorId, noticeProblem);
+                    this.#actorLastError.set(actorId, noticeProblem.detail);
+                    this.#notifyActorState(actorId);
+                }
+            }
+            return;
+        }
+
         if (update.sessionUpdate === "_plurnk_telemetry") {
-            const statusRec = isRecord(plurnk?.status) ? plurnk.status : null;
-            if (statusRec !== null && Array.isArray(statusRec.openMessages)) {
-                const openIds = new Set(
-                    statusRec.openMessages
-                        .map((item) => (isRecord(item) && typeof item.id === "string" ? item.id : null))
-                        .filter((id): id is string => id !== null),
+            if (this.#syncOpenMessagesFromPlurnk(plurnk)) {
+                const activeIds = new Set(
+                    this.#openMessages
+                        .filter((item) => isActiveOpenMessageLifecycle(item.lifecycle))
+                        .map((item) => item.id)
+                        .filter((id): id is string => typeof id === "string"),
                 );
                 for (const pending of [...this.#inFlightSends.values()]) {
-                    if (openIds.has(pending.messageId)) {
+                    if (activeIds.has(pending.messageId)) {
                         pending.seenInOpenMessages = true;
                     } else if (
                         (pending.seenInOpenMessages || pending.replyIds.length > 0) &&
                         pending.replyIds.length > 0 &&
-                        !this.#hasUnflushedReplyChunk(pending)
+                        !this.#hasUnflushedReplyChunk(pending) &&
+                        !this.#isPendingStillOpen(pending)
                     ) {
                         pending.settle({ stopReason: "end_turn" });
                     }
                 }
+                this.#broadcastAllActorStates();
             }
             return;
         }
@@ -1003,6 +1477,9 @@ export class PlurnkActorSession {
         if (update.sessionUpdate === "state_update") {
             const stateObj = isRecord(update.state) ? update.state : null;
             const rawState = typeof update.state === "string" ? update.state : stateObj?.state;
+            const statePlurnk = plurnk ?? (stateObj !== null ? extractPlurnkRecord(stateObj._meta) : null);
+            this.#syncOpenMessagesFromPlurnk(statePlurnk);
+
             if (rawState === "running" || rawState === "requires_action" || rawState === "idle") {
                 this.#sessionLifecycle = rawState;
                 if (rawState === "idle") {
@@ -1017,8 +1494,19 @@ export class PlurnkActorSession {
                         extractTerminalProblem(update._meta) ??
                         (stateObj !== null ? extractTerminalProblem(stateObj._meta) : undefined) ??
                         null;
+                    const terminalRec = isRecord(statePlurnk?.terminal) ? statePlurnk.terminal : null;
+                    const terminalLoopId =
+                        typeof terminalRec?.loopId === "number"
+                            ? terminalRec.loopId
+                            : typeof statePlurnk?.loopId === "number"
+                              ? statePlurnk.loopId
+                              : null;
+                    const stateActorProfile = parseActorProfileValue(statePlurnk?.actorProfile);
                     this.#lastStopReason = stopReason;
                     this.#lastProblem = termProblem;
+                    if (terminalLoopId !== null) {
+                        this.#lastTerminalLoopId = terminalLoopId;
+                    }
 
                     if (stopReason !== null) {
                         // Flush any buffered chunks before settling waiting sends
@@ -1029,6 +1517,23 @@ export class PlurnkActorSession {
                             await this.#deliverAssembledMessage(message);
                         }
                         for (const pending of [...this.#inFlightSends.values()]) {
+                            if (this.#isPendingStillOpen(pending)) {
+                                continue;
+                            }
+                            if (
+                                terminalLoopId !== null &&
+                                pending.admittedLoopId !== null &&
+                                terminalLoopId < pending.admittedLoopId
+                            ) {
+                                continue;
+                            }
+                            if (
+                                stateActorProfile !== undefined &&
+                                !actorsMatch(stateActorProfile, pending.actor.id) &&
+                                terminalLoopId === null
+                            ) {
+                                continue;
+                            }
                             if (
                                 pending.replyIds.length > 0 ||
                                 stopReason === "cancelled" ||
@@ -1068,9 +1573,10 @@ export class PlurnkActorSession {
             const matchesByLoopAndActor =
                 pending.admittedLoopId !== null &&
                 message.loopId === pending.admittedLoopId &&
-                (message.actorProfile !== undefined
-                    ? actorsMatch(message.actorProfile, pending.actor.id)
-                    : message.actorProfiles?.some((p) => actorsMatch(p, pending.actor.id)) === true);
+                ((Array.isArray(message.actorProfiles) &&
+                    message.actorProfiles.some((p) => actorsMatch(p, pending.actor.id))) ||
+                    (message.actorProfile !== undefined &&
+                        actorsMatch(message.actorProfile, pending.actor.id)));
             if (!matchesByMessageId && !matchesByLoopAndActor) {
                 continue;
             }

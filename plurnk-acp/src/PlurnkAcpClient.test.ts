@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
+import { WebSocket } from "ws";
+import type { WebSocketConstructor } from "@agentclientprotocol/sdk/experimental/ws-client";
 import type {
     ClientInteractionProjection,
     ProposalProjection,
@@ -18,8 +20,10 @@ import {
     toAcpWebSocketUrl,
     type ActorThreadMessage,
     type ActorThreadState,
+    type McpServerActionInput,
+    type PersonaActionInput,
 } from "./client.ts";
-import { WsConstructor, createHarness, waitFor } from "../test/harness.ts";
+import { WsConstructor, createHarness, makeLogEntry, waitFor } from "../test/harness.ts";
 
 describe("{§acp-daemon-client} PlurnkAcpClient & GateController SDK", { concurrency: true }, () => {
     test("{§acp-daemon-client}: normalizeAcpUrl, toAcpWebSocketUrl, and classifyPreFlightDisconnect cover URL normalization, passive query, and pre-flight disconnect classification", () => {
@@ -682,6 +686,486 @@ describe("{§acp-daemon-client} PlurnkAcpClient & GateController SDK", { concurr
 
             unsubLeo();
             unsubMaya();
+            actorSession.close();
+            client.close();
+        } finally {
+            await h.close();
+        }
+    });
+
+    test("{§acp-actor-session} {§acp-daemon-client}: PlurnkActorSession prevents UnhandledPromiseRejection on pre-turn rejections, wakes bound sessions with _plurnk_cursor delta replay after disconnect, rejects in-flight sends on mid-turn disconnect, and surfaces error notices", async () => {
+        const unhandled: unknown[] = [];
+        const onUnhandled = (reason: unknown): void => {
+            unhandled.push(reason);
+        };
+        process.on("unhandledRejection", onUnhandled);
+
+        const h = await createHarness({ authMode: "oauth", scopesSupported: ["openid", "acp"] });
+        try {
+            h.port.registerToken("steward-token", {
+                subject: "operator",
+                scopes: ["openid", "acp"],
+                expiresAt: Date.now() + 60_000,
+            });
+            // 1. B1: Pre-turn rejection (401 unauthorized token without refresh) wrapped in try/catch emits ZERO unhandledRejection events
+            const badClient = new PlurnkAcpClient({
+                url: h.baseUrl,
+                transport: "websocket",
+                WebSocket: WsConstructor,
+                token: "invalid-preturn-token",
+            });
+            const badActorSession = createActorSession(badClient, {
+                sessionId: "1#session1",
+            });
+            let caughtPreTurn: unknown = null;
+            try {
+                await badActorSession.send("kid-leo", "Should fail pre-turn cleanly");
+            } catch (err) {
+                caughtPreTurn = err;
+            }
+            await new Promise((r) => setTimeout(r, 40));
+            assert.ok(caughtPreTurn !== null, "pre-turn send rejected as expected");
+            assert.equal(unhandled.length, 0, "zero unhandledRejection events on pre-turn send failure");
+            badActorSession.close();
+            badClient.close();
+
+            // 2. B8.1 & B8.2: Tracked WebSocket for cursor delta replay on open() after disconnect + mid-turn disconnect rejection + error notice surfacing
+            const liveSockets: WebSocket[] = [];
+            class TrackedWs extends WebSocket {
+                constructor(...args: ConstructorParameters<typeof WebSocket>) {
+                    super(...args);
+                    liveSockets.push(this);
+                }
+            }
+            const TrackedWsCtor = TrackedWs as unknown as WebSocketConstructor;
+
+            h.port.runLoop = async (args) => {
+                h.port.runLoopCalls.push({
+                    workspaceId: args.workspaceId,
+                    sessionId: args.sessionId,
+                    prompt: args.prompt,
+                    ...(args.messageAddress !== undefined ? { messageAddress: args.messageAddress } : {}),
+                    ...(args.actor !== undefined ? { actor: args.actor } : {}),
+                });
+                return {
+                    status: 200,
+                    loopId: h.port.runLoopCalls.length,
+                    action: "enqueued_new_loop" as const,
+                    resource: `message://session1/leo_0${h.port.runLoopCalls.length}`,
+                };
+            };
+
+            const client = new PlurnkAcpClient({
+                url: h.baseUrl,
+                transport: "websocket",
+                WebSocket: TrackedWsCtor,
+                token: "steward-token",
+            });
+            const actorSession = createActorSession(client, {
+                sessionId: "1#session1",
+            });
+            const leoMessages: ActorThreadMessage[] = [];
+            const leoStates: ActorThreadState[] = [];
+            actorSession.subscribe(
+                { id: "kid-leo", handle: "leo", name: "Leo" },
+                {
+                    onMessage: (m) => {
+                        leoMessages.push(m);
+                    },
+                    onState: (s) => {
+                        leoStates.push(s);
+                    },
+                },
+            );
+
+            await actorSession.open();
+
+            // Seed initial message 1/1/1 so client tracks `_plurnk_cursor` = `after:1/1/1`
+            const row1 = makeLogEntry({
+                id: 101,
+                sessionId: 1,
+                loopId: 1,
+                loopSeq: 1,
+                turnId: 1,
+                turnSeq: 1,
+                sequence: 1,
+                op: "done",
+                tx: { op: "done", body: { raw: "Initial reply 1" } },
+                rx: { status: 200, repliedTo: ["message://session1/leo_00"] },
+                attrs: { kind: "response" },
+                repliedToSources: ["acp://kid-leo/sessions/1%23session1/messages/m-init"],
+                repliedToActors: [{ id: "kid-leo", handle: "leo", name: "Leo" }],
+            });
+            h.port.logs.push(row1);
+            h.port.emitEvent(1, "log/entry", { entry: row1 });
+            await waitFor(() => leoMessages.some((m) => m.text === "Initial reply 1"));
+
+            // Drop the WebSocket while idle, append missed reply 1/1/2 while disconnected, then call open() -> wakes with _plurnk_cursor delta replay!
+            liveSockets.at(-1)?.close(1001, "idle drop");
+            await waitFor(() => !client.connected);
+
+            const missedRow2 = makeLogEntry({
+                id: 102,
+                sessionId: 1,
+                loopId: 1,
+                loopSeq: 1,
+                turnId: 1,
+                turnSeq: 1,
+                sequence: 2,
+                op: "done",
+                tx: { op: "done", body: { raw: "Missed while disconnected!" } },
+                rx: { status: 200, repliedTo: ["message://session1/leo_00"] },
+                attrs: { kind: "response" },
+                repliedToSources: ["acp://kid-leo/sessions/1%23session1/messages/m-missed"],
+                repliedToActors: [{ id: "kid-leo", handle: "leo", name: "Leo" }],
+            });
+            h.port.logs.push(missedRow2);
+
+            await actorSession.open();
+            await waitFor(() => leoMessages.some((m) => m.text === "Missed while disconnected!"));
+
+            // Start an in-flight send, then forcefully drop the WebSocket mid-turn -> rejects cleanly instead of hanging!
+            const midTurnPromise = actorSession.send(
+                { id: "kid-leo", handle: "leo", name: "Leo" },
+                "Mid-turn drop test",
+                { messageId: "m-mid-drop" },
+            );
+            await waitFor(() => h.port.runLoopCalls.length === 1);
+            assert.equal(actorSession.hasPendingTurn("kid-leo"), true);
+
+            const midTurnRejection = assert.rejects(
+                midTurnPromise,
+                /ACP connection disconnected before turn completed/u,
+            );
+            liveSockets.at(-1)?.terminate();
+            await midTurnRejection;
+            assert.equal(actorSession.hasPendingTurn("kid-leo"), false);
+            assert.equal(actorSession.getState("kid-leo").thinking, false);
+            assert.equal(actorSession.getState("kid-leo").state, "disconnected");
+
+            // Re-open and verify error notice surfacing onto ActorThreadState.lastError / problem and ActorSendResult.problem
+            const errorTurnPromise = actorSession.send(
+                { id: "kid-leo", handle: "leo", name: "Leo" },
+                "Trigger provider error notice",
+                { messageId: "m-err-notice" },
+            );
+            errorTurnPromise.catch(() => {});
+            await waitFor(() => h.port.runLoopCalls.length === 2);
+
+            h.port.emitEvent(1, "notice/event", {
+                sessionId: 1,
+                loopId: 2,
+                notice: {
+                    level: "error",
+                    source: "provider:openai",
+                    kind: "provider_overloaded",
+                    message: "Upstream model capacity exhausted.",
+                },
+            });
+            await waitFor(() => actorSession.getState("kid-leo").lastError === "Upstream model capacity exhausted.");
+            assert.equal(actorSession.getState("kid-leo").problem?.detail, "Upstream model capacity exhausted.");
+
+            h.port.emitEvent(1, "loop/terminated", {
+                sessionId: 1,
+                loopId: 2,
+                loopSeq: 2,
+                result: { status: 503 },
+                hitMaxTurns: false,
+                turnIds: [1],
+                attributions: [],
+                terminatedAt: Date.now(),
+                usage: {
+                    requests: 1,
+                    usage: { inputTokens: 5, outputTokens: 0, totalTokens: 5 },
+                    knownUsage: { inputTokens: 5, outputTokens: 0, totalTokens: 5 },
+                    costUsd: "0",
+                    knownCostUsd: "0",
+                },
+            });
+            const errorTurnRes = await errorTurnPromise;
+            assert.equal(errorTurnRes.problem?.detail, "Upstream model capacity exhausted.");
+            assert.equal(unhandled.length, 0, "zero unhandledRejection events across entire lifecycle");
+
+            actorSession.close();
+            client.close();
+        } finally {
+            process.off("unhandledRejection", onUnhandled);
+            await h.close();
+        }
+    });
+
+    test("{§acp-actor-session} {§acp-actor-isolation} {§acp-daemon-client}: PlurnkActorSession enforces structured actor matching, multi-actor actorProfiles[0..N], queued-loop idle guard, per-actor thinking & phase, synchronous subscribe snapshot, parsed history cursors, dedupeWindowMs, and updated client action input types", async () => {
+        // Compile-time & runtime verification of B8.5 client types
+        const mcpInput: McpServerActionInput = {
+            alias: "rewards",
+            type: "streamable-http",
+            url: "http://127.0.0.1:9999/mcp",
+            plurnkSkills: { "grading-rubric": { sha256: "deadbeef" } },
+        };
+        const personaInput: PersonaActionInput = {
+            alias: "coach",
+            body: "Coach body",
+            scopes: ["files:read", "mcp:rewards"],
+            visibility: "actor",
+        };
+        assert.ok(mcpInput.plurnkSkills !== undefined);
+        assert.equal(personaInput.visibility, "actor");
+
+        const h = await createHarness();
+        try {
+            let nextLoopId = 1;
+            h.port.runLoop = async (args) => {
+                const loopId = nextLoopId++;
+                h.port.runLoopCalls.push({
+                    workspaceId: args.workspaceId,
+                    sessionId: args.sessionId,
+                    prompt: args.prompt,
+                    ...(args.messageAddress !== undefined ? { messageAddress: args.messageAddress } : {}),
+                    ...(args.actor !== undefined ? { actor: args.actor } : {}),
+                });
+                return {
+                    status: 200,
+                    loopId,
+                    action: "enqueued_new_loop" as const,
+                    resource: `message://session1/turn_${loopId}`,
+                };
+            };
+
+            const client = new PlurnkAcpClient({
+                url: h.baseUrl,
+                transport: "websocket",
+                WebSocket: WsConstructor,
+            });
+            const actorSession = createActorSession(client, {
+                sessionId: "1#session1",
+            });
+
+            const leoStates: ActorThreadState[] = [];
+            const mayaStates: ActorThreadState[] = [];
+            const leoMessages: ActorThreadMessage[] = [];
+            const mayaMessages: ActorThreadMessage[] = [];
+            const collideMessages: ActorThreadMessage[] = [];
+
+            // Synchronous initial onState snapshot fires immediately upon subscribe()!
+            actorSession.subscribe(
+                { id: "kid-leo", handle: "leo", name: "Leo" },
+                {
+                    onState: (s) => {
+                        leoStates.push(s);
+                    },
+                    onMessage: (m) => {
+                        leoMessages.push(m);
+                    },
+                },
+            );
+            actorSession.subscribe(
+                { id: "kid-maya", handle: "maya", name: "Maya" },
+                {
+                    onState: (s) => {
+                        mayaStates.push(s);
+                    },
+                    onMessage: (m) => {
+                        mayaMessages.push(m);
+                    },
+                },
+            );
+            // Subscriber whose ID collides with Leo's handle ("leo") MUST NOT receive Leo's structured actorProfile messages!
+            actorSession.subscribe(
+                { id: "leo", handle: "impostor", name: "Handle Collider" },
+                {
+                    onMessage: (m) => {
+                        collideMessages.push(m);
+                    },
+                },
+            );
+            assert.equal(leoStates.length, 1, "subscribe() synchronously emits initial ActorThreadState");
+            assert.equal(leoStates[0]?.thinking, false);
+            assert.equal(leoStates[0]?.phase, "disconnected");
+
+            await actorSession.open();
+            assert.equal(actorSession.getState("kid-leo").phase, "idle");
+            assert.equal(actorSession.getState("kid-maya").phase, "idle");
+
+            // 1. Multi-actor batch reply (`actorProfiles: [leo, maya]`) matches BOTH actorProfiles[0] (Leo) and actorProfiles[1] (Maya),
+            //    while `{ id: "leo" }` handle-collider receives ZERO frames!
+            const leoBatchSend = actorSession.send(
+                { id: "kid-leo", handle: "leo", name: "Leo" },
+                "Batch hello from Leo",
+                { messageId: "m-batch-leo", dedupeWindowMs: 5_000 },
+            );
+            await waitFor(() => h.port.runLoopCalls.length === 1);
+
+            // Per-actor thinking & phase isolation: Leo is running/thinking, Maya stays idle & thinking: false!
+            assert.equal(actorSession.getState("kid-leo").thinking, true);
+            assert.equal(actorSession.getState("kid-leo").phase, "running");
+            assert.equal(actorSession.getState("kid-maya").thinking, false);
+            assert.equal(actorSession.getState("kid-maya").phase, "idle");
+            assert.equal(actorSession.hasPendingTurn("kid-maya"), false);
+
+            const batchReplyRow = makeLogEntry({
+                id: 301,
+                sessionId: 1,
+                loopId: 1,
+                loopSeq: 1,
+                turnId: 1,
+                turnSeq: 1,
+                sequence: 1,
+                op: "done",
+                tx: { op: "done", body: { raw: "Hello to both Leo and Maya!" } },
+                rx: { status: 200, repliedTo: ["message://session1/turn_1"] },
+                attrs: { kind: "response" },
+                repliedToSources: [
+                    "acp://kid-leo/sessions/1%23session1/messages/m-batch-leo",
+                    "acp://kid-maya/sessions/1%23session1/messages/m-batch-maya",
+                ],
+                repliedToActors: [
+                    { id: "kid-leo", handle: "leo", name: "Leo" },
+                    { id: "kid-maya", handle: "maya", name: "Maya" },
+                ],
+            });
+            h.port.logs.push(batchReplyRow);
+            h.port.emitEvent(1, "log/entry", { entry: batchReplyRow });
+            h.port.emitEvent(1, "loop/terminated", {
+                sessionId: 1,
+                loopId: 1,
+                loopSeq: 1,
+                result: { status: 200 },
+                hitMaxTurns: false,
+                turnIds: [1],
+                attributions: [],
+                terminatedAt: Date.now(),
+                usage: {
+                    requests: 1,
+                    usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+                    knownUsage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+                    costUsd: "0",
+                    knownCostUsd: "0",
+                },
+            });
+
+            const batchRes = await leoBatchSend;
+            assert.equal(batchRes.replies[0]?.text, "Hello to both Leo and Maya!");
+            await waitFor(() => mayaMessages.some((m) => m.text === "Hello to both Leo and Maya!"));
+            assert.equal(leoMessages.some((m) => m.text === "Hello to both Leo and Maya!"), true);
+            assert.equal(collideMessages.length, 0, "structured actorProfile prevents handle/id collision leak");
+
+            // 2. dedupeWindowMs suppresses accidental post-settlement double-tap with identical trimmed prompt!
+            const doubleTapRes = await actorSession.send(
+                { id: "kid-leo", handle: "leo", name: "Leo" },
+                "  Batch hello from Leo  ",
+                { dedupeWindowMs: 5_000 },
+            );
+            assert.deepEqual(doubleTapRes, batchRes);
+            assert.equal(h.port.runLoopCalls.length, 1, "dedupeWindowMs reused recent result with 0 extra runLoop calls");
+
+            // 3. Queued-loop idle guard: Maya's prompt is queued for loopId 2 while loopId 1 finishes!
+            //    Loop 1's `loop/terminated` MUST NOT prematurely settle Maya's loopId 2 send!
+            h.port.openMessages.push({
+                path: "message://session1/turn_2",
+                source: "acp://kid-maya/sessions/1%23session1/messages/m-maya-queued",
+                actor: { id: "kid-maya", handle: "maya", name: "Maya" },
+                loopId: 2,
+                lifecycle: "queued",
+                body: "Queued loop 2 question",
+            });
+            let mayaSettled = false;
+            const mayaQueuedPromise = actorSession
+                .send({ id: "kid-maya", handle: "maya", name: "Maya" }, "Queued loop 2 question", {
+                    messageId: "m-maya-queued",
+                })
+                .then((res) => {
+                    mayaSettled = true;
+                    return res;
+                });
+            await waitFor(() => h.port.runLoopCalls.length === 2);
+
+            // Emit Loop 1 termination while Maya's message is queued on Loop 2 (`terminal.loopId: 1 < admittedLoopId: 2` and in `openMessages`)
+            h.port.emitEvent(1, "loop/terminated", {
+                sessionId: 1,
+                loopId: 1,
+                loopSeq: 1,
+                result: { status: 200 },
+                hitMaxTurns: false,
+                turnIds: [1],
+                attributions: [],
+                terminatedAt: Date.now(),
+                usage: {
+                    requests: 1,
+                    usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+                    knownUsage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+                    costUsd: "0",
+                    knownCostUsd: "0",
+                },
+            });
+            await new Promise((r) => setTimeout(r, 40));
+            assert.equal(mayaSettled, false, "Loop 1 idle state_update must not prematurely settle queued Loop 2 send");
+            assert.equal(actorSession.getState("kid-maya").thinking, true);
+            assert.equal(actorSession.getState("kid-leo").thinking, false);
+
+            // Now discharge `openMessages` and emit Loop 2 reply + Loop 2 termination -> settles Maya's send!
+            h.port.openMessages.length = 0;
+            const mayaLoop2Row = makeLogEntry({
+                id: 302,
+                sessionId: 1,
+                loopId: 2,
+                loopSeq: 2,
+                turnId: 2,
+                turnSeq: 1,
+                sequence: 1,
+                op: "done",
+                tx: { op: "done", body: { raw: "Answered in Loop 2!" } },
+                rx: { status: 200, repliedTo: ["message://session1/turn_2"] },
+                attrs: { kind: "response" },
+                repliedToSources: ["acp://kid-maya/sessions/1%23session1/messages/m-maya-queued"],
+                repliedToActors: [{ id: "kid-maya", handle: "maya", name: "Maya" }],
+            });
+            h.port.logs.push(mayaLoop2Row);
+            h.port.emitEvent(1, "log/entry", { entry: mayaLoop2Row });
+            h.port.emitEvent(1, "loop/terminated", {
+                sessionId: 1,
+                loopId: 2,
+                loopSeq: 2,
+                result: { status: 200 },
+                hitMaxTurns: false,
+                turnIds: [2],
+                attributions: [],
+                terminatedAt: Date.now(),
+                usage: {
+                    requests: 1,
+                    usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 },
+                    knownUsage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 },
+                    costUsd: "0",
+                    knownCostUsd: "0",
+                },
+            });
+            const mayaLoop2Res = await mayaQueuedPromise;
+            assert.equal(mayaLoop2Res.replies[0]?.text, "Answered in Loop 2!");
+            assert.equal(actorSession.getState("kid-maya").thinking, false);
+            assert.equal(actorSession.getState("kid-maya").phase, "idle");
+
+            // 4. Parsed `older` / `newer` ActorHistoryPageOptions cursors on history()
+            const pagedHistory = await actorSession.history("kid-maya", { after: 1, limit: 1 });
+            assert.equal(pagedHistory.messages.some((m) => m.text === "Answered in Loop 2!"), true);
+            if (pagedHistory.olderUrl !== undefined) {
+                assert.ok(pagedHistory.older !== undefined);
+                assert.equal(typeof pagedHistory.older.before, "number");
+            }
+
+            const origReadMessages = client.readMessages.bind(client);
+            client.readMessages = async (opts) => {
+                const res = await origReadMessages(opts);
+                return {
+                    ...res,
+                    history: {
+                        older: `${h.baseUrl}/1/1/messages?session=1%23session1&before=5&limit=10`,
+                        newer: `${h.baseUrl}/1/1/messages?session=1%23session1&after=8&limit=10`,
+                    },
+                };
+            };
+            const cursorPage = await actorSession.history("kid-maya");
+            assert.deepEqual(cursorPage.older, { before: 5, limit: 10 });
+            assert.deepEqual(cursorPage.newer, { after: 8, limit: 10 });
+
             actorSession.close();
             client.close();
         } finally {

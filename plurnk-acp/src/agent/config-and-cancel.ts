@@ -278,6 +278,7 @@ export const registerConfigAndCancelHandlers = (app: AgentApp, rt: AgentPeerRunt
                 {
                     ...currentRequestIdentity(),
                     scopes: activeScopes,
+                    wsTarget,
                 },
                 plurnkMeta.actor,
             );
@@ -566,6 +567,7 @@ export const registerConfigAndCancelHandlers = (app: AgentApp, rt: AgentPeerRunt
                 {
                     ...currentRequestIdentity(),
                     scopes: activeScopes,
+                    wsTarget,
                 },
                 plurnkMeta.actor,
             );

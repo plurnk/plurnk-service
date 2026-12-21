@@ -1,17 +1,24 @@
 // {§acp-actor-directory} Durable SCIM 2.0 Core User workspace actor directory, roster policy, and OIDC claim auto-upsert.
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import {
     Problems,
     isDefaultExteriorActor,
     isRecord,
     isValidActorPhotoUrl,
     normalizeScimUserInput,
+    projectPublicScimUser,
     type ProblemDetails,
     type ScimUser,
 } from "@plurnk/plurnk-contracts";
 import type { ModuleSetupSeam } from "@plurnk/plurnk-modules";
 
 export type ActorRosterPolicy = "open" | "closed";
+
+export interface ActorViewerContext {
+    readonly isSteward: boolean;
+    readonly callerActorId?: string;
+}
 
 export type ActorPersistenceSeam = Partial<
     Pick<
@@ -147,6 +154,7 @@ export class ActorDirectory {
     readonly #initialEnv: NodeJS.ProcessEnv | undefined;
     #seam: ActorPersistenceSeam | null = null;
     readonly #memoryEntries = new Map<string, Map<string, ScimUser>>();
+    readonly #viewerStorage = new AsyncLocalStorage<ActorViewerContext>();
 
     constructor(initialEnv?: NodeJS.ProcessEnv) {
         this.#initialEnv = initialEnv;
@@ -154,6 +162,40 @@ export class ActorDirectory {
 
     bindSetupSeam(seam: ActorPersistenceSeam): void {
         this.#seam = seam;
+    }
+
+    withViewer<T>(viewer: ActorViewerContext, run: () => Promise<T>): Promise<T> {
+        return this.#viewerStorage.run(viewer, run);
+    }
+
+    currentViewer(): ActorViewerContext | undefined {
+        return this.#viewerStorage.getStore();
+    }
+
+    projectActorForViewer(actor: ScimUser, viewer: ActorViewerContext): ScimUser | undefined {
+        if (viewer.isSteward) {
+            return actor;
+        }
+        if (actor.active === false) {
+            return undefined;
+        }
+        if (viewer.callerActorId !== undefined && viewer.callerActorId === actor.id) {
+            return actor;
+        }
+        return projectPublicScimUser(actor);
+    }
+
+    async listActorsForViewer(
+        workspaceId: number,
+        viewer: ActorViewerContext,
+        options?: { readonly includeInactive?: boolean },
+    ): Promise<{ readonly policy: ActorRosterPolicy; readonly actors: ScimUser[] }> {
+        const includeInactive = options?.includeInactive === true && viewer.isSteward;
+        const { policy, actors } = await this.listActors(workspaceId, { includeInactive });
+        const projected = actors
+            .map((user) => this.projectActorForViewer(user, viewer))
+            .filter((user): user is ScimUser => user !== undefined);
+        return { policy, actors: projected };
     }
 
     async #readWorkspaceEnv(workspaceId: number): Promise<NodeJS.ProcessEnv> {

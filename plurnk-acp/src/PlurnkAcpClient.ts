@@ -73,7 +73,8 @@ import {
     type ServiceHibernatingNotification,
 } from "@plurnk/plurnk-contracts";
 import type {
-    AcpActionTargetParams,
+    AcpActionCallOptions,
+    AcpActionDelegationOptions,
     PlurnkActionName,
     PlurnkActionParams,
     PlurnkActionResult,
@@ -251,15 +252,42 @@ export interface PlurnkActorsClient {
 }
 
 export interface PlurnkScheduleClient {
-    list(params?: PlurnkActionParams<"workspace.schedule.list">): Promise<PlurnkActionResult<"workspace.schedule.list">>;
-    discover(params: PlurnkActionParams<"workspace.schedule.discover">): Promise<PlurnkActionResult<"workspace.schedule.discover">>;
-    add(params: PlurnkActionParams<"workspace.schedule.add">): Promise<PlurnkActionResult<"workspace.schedule.add">>;
-    replace(params: PlurnkActionParams<"workspace.schedule.replace">): Promise<PlurnkActionResult<"workspace.schedule.replace">>;
-    run(params: PlurnkActionParams<"workspace.schedule.run">): Promise<PlurnkActionResult<"workspace.schedule.run">>;
-    status(params: PlurnkActionParams<"workspace.schedule.status">): Promise<PlurnkActionResult<"workspace.schedule.status">>;
-    enable(params: PlurnkActionParams<"workspace.schedule.enable">): Promise<PlurnkActionResult<"workspace.schedule.enable">>;
-    disable(params: PlurnkActionParams<"workspace.schedule.disable">): Promise<PlurnkActionResult<"workspace.schedule.disable">>;
-    remove(params: PlurnkActionParams<"workspace.schedule.remove">): Promise<PlurnkActionResult<"workspace.schedule.remove">>;
+    list(
+        params?: PlurnkActionParams<"workspace.schedule.list"> & AcpActionDelegationOptions,
+        options?: AcpActionDelegationOptions,
+    ): Promise<PlurnkActionResult<"workspace.schedule.list">>;
+    discover(
+        params: PlurnkActionParams<"workspace.schedule.discover"> & AcpActionDelegationOptions,
+        options?: AcpActionDelegationOptions,
+    ): Promise<PlurnkActionResult<"workspace.schedule.discover">>;
+    add(
+        params: PlurnkActionParams<"workspace.schedule.add"> & AcpActionDelegationOptions,
+        options?: AcpActionDelegationOptions,
+    ): Promise<PlurnkActionResult<"workspace.schedule.add">>;
+    replace(
+        params: PlurnkActionParams<"workspace.schedule.replace"> & AcpActionDelegationOptions,
+        options?: AcpActionDelegationOptions,
+    ): Promise<PlurnkActionResult<"workspace.schedule.replace">>;
+    run(
+        params: PlurnkActionParams<"workspace.schedule.run"> & AcpActionDelegationOptions,
+        options?: AcpActionDelegationOptions,
+    ): Promise<PlurnkActionResult<"workspace.schedule.run">>;
+    status(
+        params: PlurnkActionParams<"workspace.schedule.status"> & AcpActionDelegationOptions,
+        options?: AcpActionDelegationOptions,
+    ): Promise<PlurnkActionResult<"workspace.schedule.status">>;
+    enable(
+        params: PlurnkActionParams<"workspace.schedule.enable"> & AcpActionDelegationOptions,
+        options?: AcpActionDelegationOptions,
+    ): Promise<PlurnkActionResult<"workspace.schedule.enable">>;
+    disable(
+        params: PlurnkActionParams<"workspace.schedule.disable"> & AcpActionDelegationOptions,
+        options?: AcpActionDelegationOptions,
+    ): Promise<PlurnkActionResult<"workspace.schedule.disable">>;
+    remove(
+        params: PlurnkActionParams<"workspace.schedule.remove"> & AcpActionDelegationOptions,
+        options?: AcpActionDelegationOptions,
+    ): Promise<PlurnkActionResult<"workspace.schedule.remove">>;
 }
 
 const formatEtagHeader = (value: string): string => {
@@ -686,16 +714,37 @@ export class PlurnkAcpClient {
             set: (params) => this.action("workspace.actors.set", params),
             remove: (params) => this.action("workspace.actors.remove", params),
         };
+        const invokeSchedule = <K extends `workspace.schedule.${string}` & PlurnkActionName>(
+            kind: K,
+            raw: (PlurnkActionParams<K> & AcpActionDelegationOptions) | undefined,
+            callOpts?: AcpActionDelegationOptions,
+        ): Promise<PlurnkActionResult<K>> => {
+            const inlineActor = raw?.actor ?? raw?.asActor;
+            const delegatedActor = callOpts?.actor ?? callOpts?.asActor ?? inlineActor;
+            const cleaned: Record<string, unknown> = {};
+            if (isRecord(raw)) {
+                for (const [k, v] of Object.entries(raw)) {
+                    if (k !== "actor" && k !== "asActor") {
+                        cleaned[k] = v;
+                    }
+                }
+            }
+            return this.#sendAction<PlurnkActionResult<K>>(
+                kind,
+                cleaned,
+                delegatedActor !== undefined ? { actor: delegatedActor } : undefined,
+            );
+        };
         this.schedule = {
-            list: (params = {}) => this.action("workspace.schedule.list", params),
-            discover: (params) => this.action("workspace.schedule.discover", params),
-            add: (params) => this.action("workspace.schedule.add", params),
-            replace: (params) => this.action("workspace.schedule.replace", params),
-            run: (params) => this.action("workspace.schedule.run", params),
-            status: (params) => this.action("workspace.schedule.status", params),
-            enable: (params) => this.action("workspace.schedule.enable", params),
-            disable: (params) => this.action("workspace.schedule.disable", params),
-            remove: (params) => this.action("workspace.schedule.remove", params),
+            list: (params = {}, callOpts) => invokeSchedule("workspace.schedule.list", params, callOpts),
+            discover: (params, callOpts) => invokeSchedule("workspace.schedule.discover", params, callOpts),
+            add: (params, callOpts) => invokeSchedule("workspace.schedule.add", params, callOpts),
+            replace: (params, callOpts) => invokeSchedule("workspace.schedule.replace", params, callOpts),
+            run: (params, callOpts) => invokeSchedule("workspace.schedule.run", params, callOpts),
+            status: (params, callOpts) => invokeSchedule("workspace.schedule.status", params, callOpts),
+            enable: (params, callOpts) => invokeSchedule("workspace.schedule.enable", params, callOpts),
+            disable: (params, callOpts) => invokeSchedule("workspace.schedule.disable", params, callOpts),
+            remove: (params, callOpts) => invokeSchedule("workspace.schedule.remove", params, callOpts),
         };
 
         if (options.onSessionUpdate !== undefined) this.#updateListeners.add(options.onSessionUpdate);
@@ -1284,18 +1333,34 @@ export class PlurnkAcpClient {
         });
     }
 
-    async action<K extends PlurnkActionName>(
-        kind: K,
-        params: PlurnkActionParams<K>,
-        target?: AcpActionTargetParams,
-    ): Promise<PlurnkActionResult<K>> {
+    async #sendAction<R>(
+        kind: string,
+        params: unknown,
+        target?: AcpActionCallOptions,
+    ): Promise<R> {
+        const { actor, asActor, ...restTarget } = target ?? {};
+        const delegatedActor = actor ?? asActor;
         return await this.#withAutoReconnect((conn) =>
-            conn.agent.request<PlurnkActionResult<K>>("_plurnk/action", {
-                ...(target !== undefined ? target : {}),
+            conn.agent.request<R>("_plurnk/action", {
+                ...restTarget,
+                ...(delegatedActor !== undefined
+                    ? {
+                          actor: delegatedActor,
+                          _meta: { plurnk: { actor: delegatedActor } },
+                      }
+                    : {}),
                 kind,
                 params,
             }),
         );
+    }
+
+    async action<K extends PlurnkActionName>(
+        kind: K,
+        params: PlurnkActionParams<K>,
+        target?: AcpActionCallOptions,
+    ): Promise<PlurnkActionResult<K>> {
+        return await this.#sendAction<PlurnkActionResult<K>>(kind, params, target);
     }
 
     async newSession(params: NewSessionRequest): Promise<NewSessionResponse> {

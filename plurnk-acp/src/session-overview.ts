@@ -161,14 +161,6 @@ export const listSessionsOverview = async (
     const peerCaps = evaluatePeerCapabilities(seam, activeScopes);
     const fullGlobalAuthority = peerCaps.acp || peerCaps.fullAuthority;
     const plurnkMeta = extractPlurnkMeta(callerContext?.rawMeta);
-    const callerIdentity = resolveCallerIdentity(
-        seam,
-        {
-            ...callerContext?.identity,
-            scopes: activeScopes,
-        },
-        plurnkMeta.actor,
-    );
 
     const allKnownWorkspaces = await seam.listWorkspaces();
     const wsNameById = new Map<number, string>(allKnownWorkspaces.map((w) => [w.id, w.name]));
@@ -200,6 +192,24 @@ export const listSessionsOverview = async (
     if (resolvedWorkspaceId !== undefined && !canViewWorkspace(resolvedWorkspaceId)) {
         throwAcpInsufficientScope([`acp:${resolvedWorkspaceId}`, `session:${resolvedWorkspaceId}`]);
     }
+    const delegationWsTarget =
+        resolvedWorkspaceId !== undefined
+            ? workspaceScopeTarget(resolvedWorkspaceId, wsNameById.get(resolvedWorkspaceId))
+            : rawWorkspaces.length > 0 &&
+                rawWorkspaces.every((w) =>
+                    isWorkspaceFullAuthority(peerCaps, workspaceScopeTarget(w.id, w.name)),
+                )
+              ? workspaceScopeTarget(rawWorkspaces[0].id, rawWorkspaces[0].name)
+              : undefined;
+    const callerIdentity = resolveCallerIdentity(
+        seam,
+        {
+            ...callerContext?.identity,
+            scopes: activeScopes,
+            ...(delegationWsTarget !== undefined ? { wsTarget: delegationWsTarget } : {}),
+        },
+        plurnkMeta.actor,
+    );
     if (resolvedWorkspaceId !== undefined && callerContext?.actorDirectory !== undefined) {
         const wsTarget = workspaceScopeTarget(resolvedWorkspaceId, wsNameById.get(resolvedWorkspaceId));
         await callerContext.actorDirectory.assertActorRosterAdmitted({

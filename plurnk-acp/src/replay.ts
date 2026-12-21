@@ -375,6 +375,9 @@ export const replaySessionHistory = (
             }
         }
         for (const msg of inbox) {
+            if (msg.kind === "event") {
+                continue;
+            }
             if (
                 msg.lifecycle !== "running" &&
                 msg.lifecycle !== "queued" &&
