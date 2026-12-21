@@ -2,6 +2,7 @@ import { errnoCode, PathSyntax, type FindStatement, type KillStatement, type Par
 import { MimetypeDerivationError, MimetypeInputLimitError, TextCoordinates, isMimetypeInputError } from "@plurnk/plurnk-mimetypes/runtime";
 import {
     GeneratedByteSource,
+    MimetypeClassifier,
     type ByteSource,
     type EditBatchResult,
     type EntryAddress,
@@ -42,6 +43,15 @@ class SourceRefusal extends Error {
         this.result = result;
     }
 }
+
+interface UnmaterializedPeekTree {
+    peekUnmaterialized(path: string): Promise<{ readonly size?: number; readonly mimeType?: string } | null>;
+}
+
+const hasPeekUnmaterialized = (
+    tree: ResourceTree | undefined,
+): tree is ResourceTree & UnmaterializedPeekTree =>
+    tree !== undefined && "peekUnmaterialized" in tree && typeof tree.peekUnmaterialized === "function";
 
 // {§resource-tree-scheme} The resource tree is truth; entries are demand-loaded projections.
 export default class ResourceTreeScheme extends CoreSchemeAdapterBase implements SchemeHandler {
@@ -300,9 +310,35 @@ export default class ResourceTreeScheme extends CoreSchemeAdapterBase implements
         const resources: FindProjectionResource[] = [];
         const scopes: CatalogScope[] = [];
         for (const [authority, pathnames] of [...liveByAuthority.entries()].toSorted(([a], [b]) => a.localeCompare(b))) {
+            const liveTree = trees.get(authority);
+            const peekUnmaterialized = hasPeekUnmaterialized(liveTree)
+                ? (relPath: string) => liveTree.peekUnmaterialized(relPath)
+                : null;
             const directPathnames = pathnames.filter((pathname) => pathScopeMatches(scope, pathname)).toSorted((a, b) => a.localeCompare(b));
             for (const pathname of directPathnames) {
                 const path = EntryManifest.toPath(this.manifest.name, authority, pathname);
+                const unmaterialized =
+                    peekUnmaterialized === null ? null : await peekUnmaterialized(pathname.replace(/^\//u, ""));
+                if (unmaterialized !== null) {
+                    const detectedMimetype =
+                        typeof unmaterialized.mimeType === "string" && unmaterialized.mimeType.length > 0
+                            ? unmaterialized.mimeType
+                            : core.mimetypes !== undefined
+                                ? MimetypeClassifier.normalizeAutoText(await core.mimetypes.detect({ path: pathname }))
+                                : "application/octet-stream";
+                    const aside = EntryManifest.catalogAside(null, this.manifest.name, pathname);
+                    resources.push({
+                        item: [{
+                            path,
+                            mimetype: detectedMimetype,
+                            weight: 0,
+                            lines: 0,
+                            ...(aside === undefined ? {} : { aside }),
+                        }],
+                        match: { pathname: path, matches: [] },
+                    });
+                    continue;
+                }
                 // Always project live ByteSource in memory so on-disk mutations (including binary->text) are reflected immediately.
                 const projected = await this.#project({ authority, pathname }, core);
                 if (!projected.ok) {

@@ -23,7 +23,13 @@ WHERE EXISTS (
       AND w.workspace_id = $workspace_id
 )
 RETURNING id,
-    (SELECT prompt_source FROM loops WHERE id = $loop_id) AS promptSource,
+    CASE
+        WHEN (SELECT COUNT(*) FROM unanswered_messages um WHERE um.loop_id = $loop_id) = 1
+        THEN (SELECT COALESCE(um.source, um.address) FROM unanswered_messages um WHERE um.loop_id = $loop_id ORDER BY um.ordinal ASC LIMIT 1)
+        WHEN (SELECT COUNT(*) FROM unanswered_messages um WHERE um.loop_id = $loop_id) = 0
+         AND (SELECT COUNT(*) FROM loop_messages lm WHERE lm.loop_id = $loop_id) <= 1
+        THEN (SELECT prompt_source FROM loops WHERE id = $loop_id)
+    END AS promptSource,
     (SELECT name FROM sessions WHERE id = $session_id) AS sessionName;
 
 -- PREP: client_interaction_list
@@ -33,7 +39,13 @@ SELECT i.id AS interactionId,
        w.name AS sessionName,
        i.loop_id AS loopId,
        i.turn_id AS turnId,
-       l.prompt_source AS promptSource,
+       CASE
+           WHEN (SELECT COUNT(*) FROM unanswered_messages um WHERE um.loop_id = i.loop_id) = 1
+           THEN (SELECT COALESCE(um.source, um.address) FROM unanswered_messages um WHERE um.loop_id = i.loop_id ORDER BY um.ordinal ASC LIMIT 1)
+           WHEN (SELECT COUNT(*) FROM unanswered_messages um WHERE um.loop_id = i.loop_id) = 0
+            AND (SELECT COUNT(*) FROM loop_messages lm WHERE lm.loop_id = i.loop_id) <= 1
+           THEN l.prompt_source
+       END AS promptSource,
        i.recipient,
        i.request,
        i.target_actor AS targetActor
@@ -62,7 +74,13 @@ SELECT i.id AS interactionId,
        w.name AS sessionName,
        i.loop_id AS loopId,
        i.turn_id AS turnId,
-       l.prompt_source AS promptSource,
+       CASE
+           WHEN (SELECT COUNT(*) FROM unanswered_messages um WHERE um.loop_id = i.loop_id) = 1
+           THEN (SELECT COALESCE(um.source, um.address) FROM unanswered_messages um WHERE um.loop_id = i.loop_id ORDER BY um.ordinal ASC LIMIT 1)
+           WHEN (SELECT COUNT(*) FROM unanswered_messages um WHERE um.loop_id = i.loop_id) = 0
+            AND (SELECT COUNT(*) FROM loop_messages lm WHERE lm.loop_id = i.loop_id) <= 1
+           THEN l.prompt_source
+       END AS promptSource,
        i.recipient,
        i.request,
        i.target_actor AS targetActor,

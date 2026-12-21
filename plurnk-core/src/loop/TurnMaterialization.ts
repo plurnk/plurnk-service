@@ -733,6 +733,7 @@ export default class TurnMaterialization {
         body,
         source,
         resource,
+        deliveryKind,
         actor,
         outputSchema,
         selfAddressed = false,
@@ -746,6 +747,7 @@ export default class TurnMaterialization {
         body: string;
         source: string | null;
         resource: string;
+        deliveryKind?: "message" | "event";
         actor?: ExteriorActorProfile;
         outputSchema?: JsonSchema;
         // {§message-arrival} the source is the transport's own name for this message, so it
@@ -767,6 +769,7 @@ export default class TurnMaterialization {
         }
         const baseAttrs: Record<string, unknown> = {
             kind: "message",
+            ...(deliveryKind === "event" ? { event: true } : {}),
             ...(selfAddressed ? { selfAddressed: true } : {}),
             ...(actor !== undefined && !isDefaultExteriorActor(actor.id) ? { actor } : {}),
             ...(projectedOutputSchema === undefined ? {} : { outputSchema: projectedOutputSchema }),

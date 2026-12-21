@@ -7,8 +7,8 @@ import ConfigurationDiagnostics from "./ConfigurationDiagnostics.ts";
 import EnvFunctionality from "../schemes/EnvFunctionality.ts";
 import FunctionalityManager, { plurnkRuntimeDecl, type FunctionalityVerb } from "../teaching/FunctionalityManager.ts";
 import { setTimeout as delay } from "node:timers/promises";
-import { type FunctionalityAdmission, type JsonSchema, type WorkspaceCapabilityGate, Problems } from "@plurnk/plurnk-contracts";
-import { type ModuleActionRegistration } from "@plurnk/plurnk-modules";
+import { type FunctionalityAdmission, type FunctionalityIdentity, type JsonSchema, type WorkspaceCapabilityGate, Problems } from "@plurnk/plurnk-contracts";
+import { type ModuleActionContext, type ModuleActionRegistration } from "@plurnk/plurnk-modules";
 import { OperationFailureError } from "../sql/results.ts";
 import { type HostFunctionalityAdapter, type WorkspaceCapabilityProvider } from "./ModuleHost.ts";
 import { ConfigurationError } from "@plurnk/plurnk-meta";
@@ -1596,5 +1596,260 @@ test("{§functionality-model-projection} {§reno} {§parse-recovery} Functionali
     const replaced = await manager.run(replaceArgs);
     assert.equal(replaced.status, 200);
     assert.deepEqual(replaceStates, ["active", "closed"]);
+});
+
+test("{§functionality-inspection} {§functionality-coordinator} {§session-capability-scope} coldOutcomes projects cold workspace state, resolveSessionAuthority forwards scheduleAccess across operations and actions, and refresh(ifChanged) retries unavailable outcomes silently until recovery", async () => {
+    const wsStates = new Map<string, unknown>();
+    const registeredActions = new Map<string, ModuleActionRegistration>();
+    const invokedActions: Array<{ name: string; params: Record<string, unknown>; context: ModuleActionContext }> = [];
+    const providers = new Map<string, WorkspaceCapabilityProvider>();
+    const changedEvents: string[] = [];
+    const authorities = new Map<number, { sessionName: string; isAdmin: boolean; scheduleAccess: "none" | "read" | "write" }>([
+        [10, { sessionName: "reader", isAdmin: false, scheduleAccess: "read" }],
+        [11, { sessionName: "writer", isAdmin: false, scheduleAccess: "write" }],
+        [12, { sessionName: "hermetic", isAdmin: false, scheduleAccess: "none" }],
+    ]);
+
+    const coord = new Functionality({
+        signal: new AbortController().signal,
+        registerModuleAction: (reg) => {
+            registeredActions.set(reg.name, reg);
+        },
+        invokeModuleAction: async (name, params, context) => {
+            invokedActions.push({ name, params, context });
+            return { status: 200, alias: params.alias };
+        },
+        resolveSessionAuthority: async (_wsId, sessionId) => authorities.get(sessionId) ?? null,
+        registerWorkspaceCapabilityProvider: (owner, provider) => {
+            providers.set(owner, provider);
+        },
+        readWorkspaceModuleState: async (wsId, owner) => wsStates.get(`${wsId}:${owner}`) ?? null,
+        replaceWorkspaceCapabilities: async (replacement, options) => {
+            wsStates.set(`${replacement.workspaceId}:${replacement.namespaceOwner}`, replacement.state);
+            options?.publish?.();
+        },
+        readSessionModuleState: async () => null,
+        replaceSessionModuleState: async () => {},
+        withWorkspaceGate: (_workspaceId, _owner, _mode, run) => run(),
+        atWorkspaceBoundary: (_workspaceId, run) => run(),
+        retainWorkspace: () => () => {},
+        preparationChanged: () => {},
+        functionalityChanged: (wsId, _sessId, family) => {
+            changedEvents.push(`${wsId}:${family}`);
+        },
+    });
+
+    let coldCalls = 0;
+    const seenIdentities: FunctionalityIdentity[] = [];
+    coord.register({
+        family: "schedule",
+        namespaceOwner: "schedule-owner",
+        summary: "Workspace schedule",
+        definitionSchema: {
+            type: "object",
+            additionalProperties: false,
+            properties: { prompt: { type: "string" } },
+        },
+        available: async () => [
+            { alias: "morning", definition: { prompt: "Wake up" }, enabled: true },
+            { alias: "paused", definition: { prompt: "Paused" }, enabled: false },
+        ],
+        canViewDefinition: (_alias, _def, identity) => {
+            seenIdentities.push(identity);
+            return true;
+        },
+        coldOutcomes: async (enabled, identity) => {
+            coldCalls += 1;
+            seenIdentities.push(identity);
+            return new Map(
+                [...enabled.keys()].map((alias) => [
+                    alias,
+                    { state: "active" as const, detail: { coldProjected: true, status: "open" } },
+                ]),
+            );
+        },
+        admit: async (input, identity) => {
+            seenIdentities.push(identity);
+            const rec = input as { alias: string; prompt?: string };
+            return { alias: rec.alias, definition: { prompt: rec.prompt ?? "ok" } };
+        },
+        prepare: async ({ enabled }) => ({
+            documents: [],
+            outcomes: new Map(
+                [...enabled.keys()].map((alias) => [
+                    alias,
+                    { state: "active" as const, detail: { coldProjected: false, status: "open" } },
+                ]),
+            ),
+            snapshot: {},
+            publish: () => undefined,
+            commit: async () => {},
+            abort: async () => {},
+        }),
+        teardown: async () => {},
+    });
+
+    let mcpUp = false;
+    let mcpPrepares = 0;
+    let skillsPrepares = 0;
+    coord.register({
+        family: "skills",
+        namespaceOwner: "skills-owner",
+        summary: "Workspace skills",
+        definitionSchema: { type: "object" },
+        available: async () => [{ alias: "scouts", definition: {}, enabled: true }],
+        admit: async () => ({ alias: "scouts", definition: {} }),
+        prepare: async () => {
+            skillsPrepares += 1;
+            return {
+                documents: [],
+                outcomes: new Map([
+                    [
+                        "scouts",
+                        mcpUp
+                            ? { state: "active" as const, detail: { description: "Recovered skill" } }
+                            : {
+                                  state: "unavailable" as const,
+                                  problem: {
+                                      type: "https://problems.plurnk.xyz/skills/functionality/source-missing",
+                                      title: "Source missing",
+                                      status: 404,
+                                      detail: "MCP server offline.",
+                                  },
+                              },
+                    ],
+                ]),
+                snapshot: {},
+                publish: () => undefined,
+                commit: async () => {},
+                abort: async () => {},
+            };
+        },
+        teardown: async () => {},
+        refreshIfChanged: async (id) => coord.refresh("skills", id, { gate: "none", ifChanged: true }),
+    });
+    coord.register({
+        family: "mcp",
+        namespaceOwner: "mcp-owner",
+        summary: "Workspace MCP",
+        definitionSchema: { type: "object" },
+        available: async () => [{ alias: "academy", definition: {}, enabled: true }],
+        admit: async () => ({ alias: "academy", definition: {} }),
+        prepare: async () => {
+            mcpPrepares += 1;
+            return {
+                documents: [],
+                outcomes: new Map([
+                    [
+                        "academy",
+                        mcpUp
+                            ? { state: "active" as const }
+                            : {
+                                  state: "unavailable" as const,
+                                  problem: {
+                                      type: "https://problems.plurnk.xyz/mcp/server-unavailable",
+                                      title: "Server unavailable",
+                                      status: 502,
+                                      detail: "ECONNREFUSED",
+                                  },
+                              },
+                    ],
+                ]),
+                snapshot: {},
+                publish: () => undefined,
+                commit: async () => {},
+                abort: async () => {},
+            };
+        },
+        teardown: async () => {},
+        refreshIfChanged: async (id) => coord.refresh("mcp", id, { gate: "none", ifChanged: true }),
+    });
+
+    // 1. B4: Cold workspace `list` calls `coldOutcomes` once for enabled definitions, while families without `coldOutcomes` return `dormant`
+    const coldScheduleList = (await registeredActions.get("workspace.schedule.list")!.handler(
+        {},
+        { scope: "workspace", workspaceId: 1, scheduleAccess: "read", isAdmin: false, sessionName: "reader" },
+    )) as { definitions: Array<{ alias: string; state: string; detail?: Record<string, unknown> }> };
+    assert.equal(coldCalls, 1);
+    assert.deepEqual(coldScheduleList.definitions.map((d) => ({ alias: d.alias, state: d.state, detail: d.detail })), [
+        { alias: "morning", state: "active", detail: { coldProjected: true, status: "open" } },
+        { alias: "paused", state: "disabled", detail: undefined },
+    ]);
+    assert.equal(seenIdentities.at(-1)?.scheduleAccess, "read");
+    assert.equal(seenIdentities.at(-1)?.sessionName, "reader");
+
+    const coldMcpList = (await registeredActions.get("workspace.mcp.list")!.handler(
+        {},
+        { scope: "workspace", workspaceId: 1 },
+    )) as { definitions: Array<{ alias: string; state: string }> };
+    assert.deepEqual(coldMcpList.definitions.map((d) => ({ alias: d.alias, state: d.state })), [
+        { alias: "academy", state: "dormant" },
+    ]);
+
+    // Activate workspace: resident outcomes supersede coldOutcomes without invoking coldOutcomes again
+    for (const provider of providers.values()) {
+        await provider.activate({ workspaceId: 1, retain: () => () => {} });
+    }
+    const warmScheduleList = (await registeredActions.get("workspace.schedule.list")!.handler(
+        {},
+        { scope: "workspace", workspaceId: 1 },
+    )) as { definitions: Array<{ alias: string; state: string; detail?: Record<string, unknown> }> };
+    assert.equal(coldCalls, 1, "resident workspace uses prepared outcomes without calling coldOutcomes");
+    assert.deepEqual(warmScheduleList.definitions[0]?.detail, { coldProjected: false, status: "open" });
+
+    // 2. A2: Model operations via FunctionalityManager forward resolved sessionName, isAdmin, and scheduleAccess on both invoke and invokeAction
+    const readerManager = new FunctionalityManager({
+        coordinator: coord,
+        workspaceId: 1,
+        sessionId: 10,
+        entries: () => coord.familyEntries(1),
+    });
+    seenIdentities.length = 0;
+    assert.equal((await readerManager.run(args("schedule", "{}", "plurnk").args)).status, 200);
+    assert.equal(seenIdentities.at(-1)?.sessionName, "reader");
+    assert.equal(seenIdentities.at(-1)?.isAdmin, false);
+    assert.equal(seenIdentities.at(-1)?.scheduleAccess, "read");
+
+    const writerManager = new FunctionalityManager({
+        coordinator: coord,
+        workspaceId: 1,
+        sessionId: 11,
+        entries: () => coord.familyEntries(1),
+    });
+    assert.equal(
+        (await writerManager.run(args("schedule", JSON.stringify({ alias: "morning", status: "done" }), "plurnk").args))
+            .status,
+        200,
+    );
+    assert.equal(invokedActions.at(-1)?.name, "workspace.schedule.status");
+    const lastCtx = invokedActions.at(-1)?.context;
+    assert.equal(lastCtx?.scope, "workspace");
+    if (lastCtx?.scope === "workspace") {
+        assert.equal(lastCtx.sessionName, "writer");
+    }
+    assert.equal(lastCtx?.isAdmin, false);
+    assert.equal(lastCtx?.scheduleAccess, "write");
+
+    // 3. B9.2: refreshChanged re-probes unavailable MCP & skills (ordering mcp before skills), stays silent when still unavailable, and recovers both on the same cycle once mcpUp=true
+    changedEvents.length = 0;
+    const preparesBeforeStillDown = { mcp: mcpPrepares, skills: skillsPrepares };
+    await coord.refreshChanged({ workspaceId: 1 });
+    assert.equal(mcpPrepares, preparesBeforeStillDown.mcp + 1, "unavailable mcp re-probed on ifChanged");
+    assert.equal(skillsPrepares, preparesBeforeStillDown.skills + 1, "unavailable skills re-probed on ifChanged");
+    assert.deepEqual(changedEvents, [], "unchanged unavailable ifChanged probe emits zero functionality/changed events");
+
+    mcpUp = true;
+    await coord.refreshChanged({ workspaceId: 1 });
+    assert.deepEqual(changedEvents, ["1:mcp", "1:skills"]);
+    const recoveredMcp = (await registeredActions.get("workspace.mcp.list")!.handler(
+        {},
+        { scope: "workspace", workspaceId: 1 },
+    )) as { definitions: Array<{ alias: string; state: string }> };
+    const recoveredSkills = (await registeredActions.get("workspace.skills.list")!.handler(
+        {},
+        { scope: "workspace", workspaceId: 1 },
+    )) as { definitions: Array<{ alias: string; state: string }> };
+    assert.equal(recoveredMcp.definitions[0]?.state, "active");
+    assert.equal(recoveredSkills.definitions[0]?.state, "active");
 });
 });

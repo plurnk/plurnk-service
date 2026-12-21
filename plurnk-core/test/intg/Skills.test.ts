@@ -4,12 +4,23 @@ import Daemon from "../../src/server/Daemon.ts";
 import HostPaths from "../../src/config/HostPaths.ts";
 import { ownSession, TEST_OWNER } from "./_approval.ts";
 import { execFile } from "node:child_process";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { crc32 } from "node:zlib";
+import { McpServer, createMcpHandler } from "@modelcontextprotocol/server";
+import {
+    SkillsExtension,
+    memorySkillFiles,
+    type SkillReadResult,
+    type SkillSource as McpSkillSource,
+} from "@modelcontextprotocol/server/ext/skills";
+import createMcpModules from "@plurnk/plurnk-mcp/module";
 import { parsePath } from "@plurnk/plurnk-parser";
+import { z } from "zod/v4";
 import { type PlurnkStatement, type ProblemDetails, type FunctionalityListResult, type FunctionalityMutationResult } from "@plurnk/plurnk-contracts";
 import { findStmt, readStmt } from "./_dsl.ts";
 import { type OperationFailureError } from "../../src/sql/results.ts";
@@ -17,7 +28,7 @@ import { insertWorkspace, openMigrated } from "./_db.ts";
 import { Mock } from "@plurnk/plurnk-providers";
 import { makeMockResponse } from "./_mock.ts";
 import { viableWindow } from "./_provider.ts";
-import { waitForDb } from "./_rpc.ts";
+import { waitFor, waitForDb } from "./_rpc.ts";
 import { namedModelSession } from "./_sessions.ts";
 import { type Db } from "../../src/sql/Db.ts";
 
@@ -824,5 +835,259 @@ test("{§skills-module} environment definitions replace standard roots; independ
     for (const [index, source] of sources.entries()) {
         assert.equal(await readFile(join(source, "review", "SKILL.md"), "utf8"), document(`Layer ${index}`));
     }
+});
+
+test("{§mcp-declarative-skills} {§skills-sources} {§functionality-inspection} cold-boot ECONNREFUSED HTTP MCP server with plurnkSkills auto-recovers both MCP tools and lazy multi-hundred-asset skill://<name>/ on the next turn with zero warmup or find asset RPCs", async (t) => {
+    const base = await mkdtemp(join(tmpdir(), "plurnk-mcp-lazy-recovery-"));
+    t.after(() => rm(base, { recursive: true, force: true }));
+    const home = join(base, "home");
+    await mkdir(home, { recursive: true });
+
+    // Reserve an unbound port so workspace warmup hits ECONNREFUSED.
+    const reserve = createServer();
+    await new Promise<void>((resolve) => reserve.listen(0, "127.0.0.1", resolve));
+    const port = (reserve.address() as AddressInfo).port;
+    await new Promise<void>((resolve) => reserve.close(() => resolve()));
+
+    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0xca, 0xfe, 0xba, 0xbe]);
+    const filesMap: Record<string, string | Uint8Array> = {
+        "scouts/SKILL.md":
+            "---\nname: scouts\ndescription: Scouts BSA handbook and figures.\n---\nUse chapters and figures on demand.\n",
+        "scouts/chapters/ch1.md": "# Chapter 1\nOutdoor essentials.\n",
+    };
+    for (let i = 1; i <= 240; i += 1) {
+        filesMap[`scouts/figures/fig${i}.png`] = Buffer.concat([pngBytes, Buffer.from(`-${i}`)]);
+    }
+    const loadedCatalog = await SkillsExtension.load(memorySkillFiles(filesMap));
+    const nonSkillMdReads: string[] = [];
+    const countingSource: McpSkillSource = {
+        async list() {
+            return { skills: [...loadedCatalog.entries] };
+        },
+        async get(uri) {
+            return loadedCatalog.entries.find((s) => s.uri === uri);
+        },
+        async read(uri): Promise<SkillReadResult | undefined> {
+            if (uri !== "skill://scouts/SKILL.md") {
+                nonSkillMdReads.push(uri);
+            }
+            const key = uri.startsWith("skill://") ? uri.slice("skill://".length) : uri;
+            const entry = filesMap[key];
+            if (entry === undefined) return undefined;
+            if (typeof entry === "string") {
+                return { text: entry, mimeType: "text/markdown" };
+            }
+            return { bytes: entry, mimeType: "image/png" };
+        },
+    };
+
+    const envOverrides: Record<string, string> = {
+        PLURNK_MCP_ENABLED: "1",
+        PLURNK_MCP_academy: JSON.stringify({
+            type: "streamable-http",
+            url: `http://127.0.0.1:${port}/mcp`,
+            plurnkSkills: ["scouts"],
+        }),
+        PLURNK_SKILLS_ENABLED: "1",
+    };
+    const prevEnv = new Map(Object.keys(envOverrides).map((k) => [k, process.env[k]]));
+    Object.assign(process.env, envOverrides);
+    t.after(() => {
+        for (const [k, v] of prevEnv) {
+            if (v === undefined) delete process.env[k];
+            else process.env[k] = v;
+        }
+    });
+    const hostPaths = new HostPaths({ home, env: process.env });
+    const db = await openMigrated();
+    const provider = new Mock({
+        contextWindow: viableWindow() * 4,
+        responses: [
+            // Turn 1 (while HTTP server is still offline / ECONNREFUSED)
+            makeMockResponse(`await plurnk.done({"text":"Warmup while offline."});`),
+            // Turn 2 (after HTTP server binds): calls academy.grade_quiz AND reads skill://scouts/SKILL.md in the very same recovered turn!
+            makeMockResponse(
+                [
+                    `await academy.grade_quiz({"score":100});`,
+                    `await plurnk.read({"path":"skill://scouts/SKILL.md","range":"1,-1"});`,
+                    `await plurnk.note({"text":"Called recovered MCP tool and read SKILL.md."});`,
+                    `await plurnk.wait({});`,
+                ].join("\n"),
+            ),
+            // Turn 3 (woken when academy.grade_quiz stream concludes): settle loop
+            makeMockResponse(`await plurnk.done({"text":"Recovered both MCP tools and lazy SEP-2640 skill!"});`),
+        ],
+    });
+    const daemon = new Daemon({ db, provider, hostPaths });
+    const [mcpMod] = createMcpModules();
+    daemon.registerModule(mcpMod, "@plurnk/plurnk-mcp");
+
+    let httpServerInstance: ReturnType<typeof createServer> | null = null;
+    const mcpHandler = createMcpHandler(() => {
+        const srv = new McpServer(
+            { name: "academy", version: "1.0.0" },
+            { extensions: [new SkillsExtension({ source: countingSource })] },
+        );
+        srv.registerTool(
+            "grade_quiz",
+            { description: "Grade a quiz.", inputSchema: z.object({ score: z.number() }) },
+            async ({ score }) => ({ content: [{ type: "text", text: `graded:${score}` }] }),
+        );
+        return srv;
+    });
+    t.after(async () => {
+        await mcpHandler.close();
+        if (httpServerInstance !== null) {
+            httpServerInstance.closeAllConnections();
+            await new Promise<void>((resolve) => httpServerInstance!.close(() => resolve()));
+        }
+        await daemon.stop();
+        await db.close();
+    });
+
+    await daemon.start();
+    const { workspaceId } = await daemon.createWorkspace({ name: "cold-recovery-ws" });
+    await daemon.setWorkspaceProposalPolicy({ workspaceId, policy: "accept" });
+    const { sessionId } = await daemon.createSession({ workspaceId, name: "learner" });
+
+    const terminatedLoops: number[] = [];
+    const off = daemon.subscribeToEvents((_wsId, method, params) => {
+        if (method === "loop/terminated") {
+            terminatedLoops.push((params as { loopSeq: number }).loopSeq);
+        }
+    });
+    t.after(off);
+
+    // 1. Run Loop 1 while HTTP MCP server is offline (ECONNREFUSED)
+    await daemon.runLoop({ workspaceId, sessionId, prompt: "Boot check while offline." });
+    await waitFor(() => terminatedLoops, (items) => items.length === 1, { timeoutMs: 10_000 });
+
+    const mcpBefore = (await daemon.invokeModuleAction(
+        "workspace.mcp.list",
+        {},
+        { scope: "workspace", workspaceId },
+    )) as FunctionalityListResult;
+    const skillsBefore = (await daemon.invokeModuleAction(
+        "workspace.skills.list",
+        {},
+        { scope: "workspace", workspaceId },
+    )) as FunctionalityListResult;
+    assert.equal(mcpBefore.definitions.find((d) => d.alias === "academy")?.state, "unavailable");
+    assert.equal(skillsBefore.definitions.find((d) => d.alias === "scouts")?.state, "unavailable");
+
+    // 2. Now bind the HTTP MCP server on `port`
+    const srv = createServer(async (req, res) => {
+        const chunks: Buffer[] = [];
+        for await (const chunk of req) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+        const headers = new Headers();
+        for (const [k, v] of Object.entries(req.headers)) {
+            if (typeof v === "string") headers.set(k, v);
+        }
+        const webRes = await mcpHandler.fetch(
+            new Request(`http://127.0.0.1:${port}${req.url ?? "/mcp"}`, {
+                method: req.method ?? "POST",
+                headers,
+                ...(chunks.length > 0 ? { body: new Uint8Array(Buffer.concat(chunks)) } : {}),
+            }),
+        );
+        const outHeaders: Record<string, string> = {};
+        webRes.headers.forEach((v, k) => {
+            outHeaders[k] = v;
+        });
+        res.writeHead(webRes.status, outHeaders);
+        if (webRes.body === null) {
+            res.end();
+            return;
+        }
+        for await (const part of webRes.body) {
+            res.write(Buffer.from(part));
+        }
+        res.end();
+    });
+    httpServerInstance = srv;
+    await new Promise<void>((resolve) => srv.listen(port, "127.0.0.1", resolve));
+
+    // 3. Run Loop 2 on the warm workspace -> turn admission auto-recovers BOTH academy MCP tools AND skill://scouts/SKILL.md!
+    await daemon.runLoop({ workspaceId, sessionId, prompt: "Now use recovered academy tool and scouts skill." });
+    await waitFor(() => terminatedLoops, (items) => items.length === 2, { timeoutMs: 10_000 });
+
+    const mcpAfter = (await daemon.invokeModuleAction(
+        "workspace.mcp.list",
+        {},
+        { scope: "workspace", workspaceId },
+    )) as FunctionalityListResult;
+    const skillsAfter = (await daemon.invokeModuleAction(
+        "workspace.skills.list",
+        {},
+        { scope: "workspace", workspaceId },
+    )) as FunctionalityListResult;
+    assert.equal(mcpAfter.definitions.find((d) => d.alias === "academy")?.state, "active");
+    assert.equal(skillsAfter.definitions.find((d) => d.alias === "scouts")?.state, "active");
+    assert.deepEqual(nonSkillMdReads, [], "warmup/recovery must perform 0 non-SKILL.md asset reads");
+
+    const logs = await daemon.readLog({ workspaceId, sessionId, limit: 50 });
+    const toolRow = logs.find((r) => r.origin === "model" && r.op === "academy");
+    const skillReadRow = logs.find((r) => r.origin === "model" && r.op === "read" && r.scheme === "skill");
+    assert.ok((toolRow?.statusRx ?? 500) < 300, `academy.grade_quiz succeeded on recovered turn: ${JSON.stringify(toolRow)}`);
+    assert.equal(skillReadRow?.statusRx, 200, "skill://scouts/SKILL.md read succeeded on recovered turn");
+
+    // 4. Recursive path-only FIND matches all 242 skill://scouts/** resources (page 1 = 100 items, matchingPathCount = 242) with 0 non-SKILL.md asset RPCs!
+    const [foundAll, foundSkillMd, foundTail] = await daemon.dispatchClientAction({
+        workspaceId,
+        actor: TEST_OWNER,
+        statements: [
+            findStmt(parsePath("skill://scouts/**")),
+            findStmt(parsePath("skill://scouts/SKILL.md")),
+            findStmt(parsePath("skill://scouts/figures/fig240.png")),
+        ],
+    });
+    assert.equal(foundAll?.status, 200);
+    assert.equal(foundAll?.matchingPathCount, 242);
+    const foundPaths = ((foundAll?.results ?? []) as Array<Array<{ path: string }>>)
+        .flat()
+        .map((item) => item.path);
+    assert.equal(foundPaths.length, 100);
+    assert.equal(foundPaths.includes("skill://scouts/chapters/ch1.md"), true);
+    assert.equal(foundPaths.includes("skill://scouts/figures/fig1.png"), true);
+    assert.equal(foundSkillMd?.status, 200);
+    const skillMdPaths = ((foundSkillMd?.results ?? []) as Array<Array<{ path: string }>>)
+        .flat()
+        .map((item) => item.path);
+    assert.deepEqual(skillMdPaths, ["skill://scouts/SKILL.md"]);
+    assert.equal(foundTail?.status, 200);
+    const tailPaths = ((foundTail?.results ?? []) as Array<Array<{ path: string }>>)
+        .flat()
+        .map((item) => item.path);
+    assert.deepEqual(tailPaths, ["skill://scouts/figures/fig240.png"]);
+    assert.deepEqual(nonSkillMdReads, [], "path-only find('skill://scouts/**') must perform 0 remote asset RPCs");
+
+    // 5. Lazy on-demand text READ and binary byte download fetch ONLY the requested asset and cache it on disk!
+    const [readCh1] = await daemon.dispatchClientAction({
+        workspaceId,
+        actor: TEST_OWNER,
+        statements: [readStmt(parsePath("skill://scouts/chapters/ch1.md"), { marks: [1, -1] })],
+    });
+    assert.equal(readCh1?.status, 200);
+    const ch1Text = typeof readCh1?.content === "string" ? readCh1.content : "";
+    assert.match(ch1Text, /Outdoor essentials/u);
+    assert.deepEqual(nonSkillMdReads, ["skill://scouts/chapters/ch1.md"]);
+
+    const fig1Bytes = await daemon.readSkillFileBytes({
+        workspaceId,
+        alias: "scouts",
+        path: "figures/fig1.png",
+    });
+    assert.ok(fig1Bytes !== null);
+    assert.deepEqual(Buffer.from(fig1Bytes), filesMap["scouts/figures/fig1.png"]);
+    assert.deepEqual(nonSkillMdReads, ["skill://scouts/chapters/ch1.md", "skill://scouts/figures/fig1.png"]);
+
+    // Second read of fig1.png is served from local cache with 0 extra RPCs
+    const fig1Cached = await daemon.readSkillFileBytes({
+        workspaceId,
+        alias: "scouts",
+        path: "figures/fig1.png",
+    });
+    assert.deepEqual(Buffer.from(fig1Cached!), filesMap["scouts/figures/fig1.png"]);
+    assert.deepEqual(nonSkillMdReads, ["skill://scouts/chapters/ch1.md", "skill://scouts/figures/fig1.png"]);
 });
 });

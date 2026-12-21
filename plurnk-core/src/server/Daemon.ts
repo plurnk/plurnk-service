@@ -9,6 +9,7 @@ import {
     normalizeExteriorActorProfiles,
     parseExteriorActor,
     projectExteriorActorProfile,
+    sessionScheduleAccess,
 } from "@plurnk/plurnk-contracts";
 import type {
     ApplicationCallerPrincipal,
@@ -410,12 +411,14 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
             invokeModuleAction: (name, params, context) => this.invokeModuleAction(name, params, context),
             resolveSessionAuthority: async (_workspaceId, sessionId) => {
                 const sess = await SessionCapabilities.readSession(this.#db, sessionId);
-                return sess === null
-                    ? null
-                    : {
-                          sessionName: sess.name,
-                          isAdmin: sess.scope === null || sess.scope.includes("acp"),
-                      };
+                if (sess === null) return null;
+                const isAdmin = sess.origin === "_plurnk" || sess.scope === null || sess.scope.includes("acp");
+                const scheduleAccess = sess.origin === "_plurnk" ? "write" : sessionScheduleAccess(sess.scope);
+                return {
+                    sessionName: sess.name,
+                    isAdmin,
+                    scheduleAccess,
+                };
             },
             registerWorkspaceCapabilityProvider: (owner, capabilities) =>
                 this.registerWorkspaceCapabilityProvider(owner, capabilities),
@@ -1043,6 +1046,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         sessionId: number;
         loopId?: number;
         prompt: string;
+        kind?: "message" | "event";
         source?: string;
         messageAddress?: string;
         actor?: ExteriorActorProfile;
@@ -1757,9 +1761,27 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         return this.#modules.listActions();
     }
 
-    invokeModuleAction(name: string, params: Readonly<Record<string, unknown>>, context: ModuleActionContext): Promise<unknown> {
+    async invokeModuleAction(name: string, params: Readonly<Record<string, unknown>>, context: ModuleActionContext): Promise<unknown> {
         this.#syncEnvironment();
-        return this.#modules.invokeAction(name, params, context);
+        let resolvedContext = context;
+        if (
+            context.scope === "workspace" &&
+            context.sessionId !== undefined &&
+            (context.isAdmin === undefined || context.scheduleAccess === undefined)
+        ) {
+            const sess = await SessionCapabilities.readSession(this.#db, context.sessionId);
+            if (sess !== null) {
+                const isAdmin = sess.origin === "_plurnk" || sess.scope === null || sess.scope.includes("acp");
+                const scheduleAccess = sess.origin === "_plurnk" ? "write" : sessionScheduleAccess(sess.scope);
+                resolvedContext = {
+                    ...context,
+                    ...(context.sessionName === undefined ? { sessionName: sess.name } : {}),
+                    ...(context.isAdmin === undefined ? { isAdmin } : {}),
+                    ...(context.scheduleAccess === undefined ? { scheduleAccess } : {}),
+                };
+            }
+        }
+        return await this.#modules.invokeAction(name, params, resolvedContext);
     }
 
     registerWorkspaceCapabilityProvider(namespaceOwner: string, provider: WorkspaceCapabilityProvider): void {

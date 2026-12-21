@@ -1197,4 +1197,270 @@ describe("AOE tenancy, migration 042, module entries, monotonic scopes, and caus
             );
         },
     );
+
+    test(
+        "{§message-arrival} {§application-session-observation} {§proposal-projection} {§methods-invocation} runLoop kind='event' stamps attrs.event=true while keeping attrs.kind='message', projects inbox and open kind='event', and preserves causal exterior actor across readSessionCausalActors, ClientInteractions targetActor, and done repliedToActors",
+        async (t) => {
+            const db = await openMigrated();
+            const provider = new Mock({
+                contextWindow: viableWindow() * 4,
+                responses: [
+                    // Turn 1: ask a question so we inspect open messages, causal actors, and targetActor mid-loop
+                    makeMockResponse(
+                        [
+                            `await plurnk.question({"text":"Approve Leo's bonus problem?","options":["Yes","No"]});`,
+                            `await plurnk.note({"text":"Asked parent about Leo."});`,
+                            `await plurnk.wait({});`,
+                        ].join("\n"),
+                    ),
+                    // Turn 2: settle the event delivery with done
+                    makeMockResponse(`await plurnk.done({"text":"Leo completed math practice!"});`),
+                ],
+            });
+            const daemon = new Daemon({ db, provider });
+            t.after(async () => {
+                await daemon.stop();
+                await db.close();
+            });
+            await daemon.start();
+
+            const interactions: Array<{ interactionId: number; targetActor?: unknown; originMessageId?: string }> = [];
+            const replies: Array<{ repliedToActors?: unknown; repliedToMessageIds?: unknown; originMessageId?: string }> = [];
+            const terminated: number[] = [];
+            const off = daemon.subscribeToEvents((_wsId, method, params) => {
+                if (method === "loop/interaction") {
+                    const p = params as { interactionId: number; targetActor?: unknown; originMessageId?: string };
+                    interactions.push(p);
+                } else if (method === "session/replied") {
+                    const p = params as {
+                        repliedToActors?: unknown;
+                        repliedToMessageIds?: unknown;
+                        originMessageId?: string;
+                    };
+                    replies.push(p);
+                } else if (method === "loop/terminated") {
+                    terminated.push(1);
+                }
+            });
+            t.after(off);
+
+            const { workspaceId } = await daemon.createWorkspace({ name: "event-kind-ws" });
+            const { sessionId } = await daemon.createSession({ workspaceId, name: "coach" });
+            await ownSession(db, workspaceId, sessionId, ["question"]);
+
+            const leo = { id: "kid-leo", handle: "leo", name: "Leo" } as const;
+            const started = await daemon.runLoop({
+                workspaceId,
+                sessionId,
+                prompt: "Review Leo's math practice submission.",
+                kind: "event",
+                source: "schedule:///rules/math-practice#review",
+                actor: leo,
+            });
+            assert.equal(started.status, 100);
+
+            await waitFor(() => interactions, (items) => items.length === 1, { timeoutMs: 10_000 });
+
+            // 1. ApplicationInboxMessage projects kind: "event" and actor: Leo while open
+            const openMessages = await daemon.readOpenMessages({ workspaceId, sessionId });
+            assert.equal(openMessages.length, 1);
+            assert.equal(openMessages[0]?.kind, "event");
+            assert.deepEqual(openMessages[0]?.actor, leo);
+            assert.equal(openMessages[0]?.source, "schedule:///rules/math-practice#review");
+
+            // 2. readSessionCausalActors returns Leo
+            const causalActors = await daemon.readSessionCausalActors({ workspaceId, sessionId });
+            assert.deepEqual(causalActors, [leo]);
+
+            // 3. ClientInteractions resolves targetActor to Leo and omits singular ACP originMessageId
+            assert.deepEqual(interactions[0]?.targetActor, leo);
+            assert.equal(interactions[0]?.originMessageId, undefined);
+            const listedInteractions = await daemon.pendingClientInteractions(workspaceId);
+            assert.equal(listedInteractions.length, 1);
+            assert.deepEqual(listedInteractions[0]?.targetActor, leo);
+            assert.equal(listedInteractions[0]?.originMessageId, undefined);
+
+            const leoInteraction = interactions[0];
+            assert.ok(leoInteraction !== undefined);
+            await daemon.resolveClientInteraction(
+                leoInteraction.interactionId,
+                { action: "accept", content: { answer: "Yes" } },
+                { workspaceId, address: TEST_OWNER },
+            );
+            await waitFor(() => terminated, (items) => items.length === 1, { timeoutMs: 10_000 });
+
+            // 4. Arrival log row keeps attrs.kind === "message" with attrs.event === true, and done row carries repliedToActors: [Leo]
+            const logRows = await daemon.readLog({ workspaceId, sessionId, limit: 50 });
+            const arrivalRow = logRows.find((r) => r.origin === "_plurnk" && r.op === "send");
+            assert.ok(arrivalRow !== undefined);
+            const arrivalAttrs = arrivalRow.attrs as Record<string, unknown>;
+            assert.equal(arrivalAttrs.kind, "message");
+            assert.equal(arrivalAttrs.event, true);
+            assert.deepEqual(arrivalAttrs.actor, leo);
+            assert.equal(arrivalRow.originMessageId, undefined);
+
+            const doneRow = logRows.find((r) => r.origin === "model" && r.op === "done");
+            assert.ok(doneRow !== undefined);
+            assert.deepEqual(doneRow.repliedToActors, [leo]);
+            assert.deepEqual(doneRow.repliedToSources, ["schedule:///rules/math-practice#review"]);
+            assert.equal(doneRow.originMessageId, undefined);
+
+            assert.equal(replies.length, 1);
+            assert.deepEqual(replies[0]?.repliedToActors, [leo]);
+            assert.equal(replies[0]?.originMessageId, undefined);
+        },
+    );
+
+    test(
+        "{§methods-invocation} {§message-arrival} {§notifications} multi-actor messages in one active loop derive per-message causal originMessageId without stamping Actor A's m1 onto Actor B's m2 arrival, interactions, proposals, or replies",
+        async (t) => {
+            const db = await openMigrated();
+            const provider = new Mock({
+                contextWindow: viableWindow() * 4,
+                responses: [
+                    // Loop 1 Turn 1: pause on a question for Alice (m1) so Bob (m2) can fold into the same active loop
+                    makeMockResponse(
+                        [
+                            `await plurnk.question({"text":"Clarify for Alice?","options":["Proceed"]});`,
+                            `await plurnk.note({"text":"Waiting on Alice clarification."});`,
+                            `await plurnk.wait({});`,
+                        ].join("\n"),
+                    ),
+                    // Loop 1 Turn 2: both m1 (Alice) and m2 (Bob) are now published in the same loop!
+                    // Complete Alice's m1 (`message://room/alice_00`), then ask a question while ONLY Bob's m2 remains open!
+                    makeMockResponse(
+                        [
+                            `await plurnk.done({"target":"message://room/alice_00","text":"Answered Alice m1."});`,
+                            `await plurnk.question({"text":"Clarify for Bob?","options":["Finish"]});`,
+                            `await plurnk.note({"text":"Alice settled; now asking Bob."});`,
+                            `await plurnk.wait({});`,
+                        ].join("\n"),
+                    ),
+                    // Loop 1 Turn 3: complete Bob's m2 via done
+                    makeMockResponse(`await plurnk.done({"text":"Answered Bob m2."});`),
+                ],
+            });
+            const daemon = new Daemon({ db, provider });
+            t.after(async () => {
+                await daemon.stop();
+                await db.close();
+            });
+            await daemon.start();
+
+            const interactions: Array<{ interactionId: number; originMessageId?: string; targetActor?: { id: string } }> = [];
+            const replies: Array<{ op: string; originMessageId?: string; repliedToMessageIds?: string[] }> = [];
+            const terminated: number[] = [];
+            const off = daemon.subscribeToEvents((_wsId, method, params) => {
+                if (method === "loop/interaction") {
+                    interactions.push(
+                        params as { interactionId: number; originMessageId?: string; targetActor?: { id: string } },
+                    );
+                } else if (method === "session/replied") {
+                    replies.push(
+                        params as { op: string; originMessageId?: string; repliedToMessageIds?: string[] },
+                    );
+                } else if (method === "loop/terminated") {
+                    terminated.push(1);
+                }
+            });
+            t.after(off);
+
+            const { workspaceId } = await daemon.createWorkspace({ name: "causal-origin-ws" });
+            const { sessionId } = await daemon.createSession({ workspaceId, name: "room" });
+            await ownSession(db, workspaceId, sessionId, ["question"]);
+
+            const m1Uri = `acp://alice/sessions/${workspaceId}%23room/messages/m1`;
+            const m2Uri = `acp://bob/sessions/${workspaceId}%23room/messages/m2`;
+
+            const runA = await daemon.runLoop({
+                workspaceId,
+                sessionId,
+                prompt: "Hello from Alice (m1).",
+                source: m1Uri,
+                messageAddress: m1Uri,
+                actor: { id: "alice", handle: "alice", name: "Alice" },
+            });
+            await waitFor(() => interactions, (items) => items.length === 1, { timeoutMs: 10_000 });
+            assert.equal(interactions[0]?.originMessageId, "m1");
+            assert.equal(interactions[0]?.targetActor?.id, "alice");
+
+            // Inject Actor B's m2 into the SAME active loop before resolving Turn 1's question
+            const runB = await daemon.runLoop({
+                workspaceId,
+                sessionId,
+                prompt: "Hello from Bob (m2).",
+                source: m2Uri,
+                messageAddress: m2Uri,
+                actor: { id: "bob", handle: "bob", name: "Bob" },
+            });
+            assert.equal(runB.loopId, runA.loopId, "Actor B folded into Actor A's active loop");
+
+            // Resolve Turn 1's question -> Turn 2 publishes m2, answers m1, and opens a question while ONLY m2 is open
+            const firstInteraction = interactions[0];
+            assert.ok(firstInteraction !== undefined);
+            await daemon.resolveClientInteraction(
+                firstInteraction.interactionId,
+                { action: "accept", content: { answer: "Proceed" } },
+                { workspaceId, address: TEST_OWNER },
+            );
+            await waitFor(() => interactions, (items) => items.length === 2, { timeoutMs: 10_000 });
+            assert.equal(
+                interactions[1]?.originMessageId,
+                "m2",
+                "Question opened after m1 completed must carry Bob's m2, never Alice's m1",
+            );
+            assert.equal(interactions[1]?.targetActor?.id, "bob");
+
+            const secondInteraction = interactions[1];
+            assert.ok(secondInteraction !== undefined);
+            await daemon.resolveClientInteraction(
+                secondInteraction.interactionId,
+                { action: "accept", content: { answer: "Finish" } },
+                { workspaceId, address: TEST_OWNER },
+            );
+            await waitFor(() => terminated, (items) => items.length === 1, { timeoutMs: 10_000 });
+
+            const logRows = (await daemon.readLog({ workspaceId, sessionId, limit: 50 })).toSorted(
+                (a, b) => a.id - b.id,
+            );
+            const arrivals = logRows.filter((r) => r.origin === "_plurnk" && r.op === "send");
+            assert.equal(arrivals.length, 2);
+            assert.equal(arrivals[0]?.originMessageId, "m1");
+            assert.equal(arrivals[1]?.originMessageId, "m2", "Actor B arrival row must carry m2, never m1");
+
+            const doneRows = logRows.filter((r) => r.origin === "model" && r.op === "done");
+            assert.equal(doneRows.length, 2);
+            assert.equal(doneRows[0]?.originMessageId, "m1");
+            assert.equal(doneRows[1]?.originMessageId, "m2", "Actor B reply row must carry m2, never m1");
+
+            // Also verify plurnk:///recent.json hydration matches readLog
+            const recentEntry = await daemon.readEntry({
+                workspaceId,
+                sessionId,
+                target: "plurnk:///recent.json",
+            });
+            const recentPayload = JSON.parse(recentEntry.entry?.channels.body?.content ?? "{}") as {
+                entries: Array<{ id: number; originMessageId?: string }>;
+            };
+            const recentById = new Map(recentPayload.entries.map((e) => [e.id, e.originMessageId]));
+            const secondArrival = arrivals[1];
+            const secondDone = doneRows[1];
+            assert.ok(secondArrival !== undefined && secondDone !== undefined);
+            assert.equal(recentById.get(secondArrival.id), "m2");
+            assert.equal(recentById.get(secondDone.id), "m2");
+
+            // Verify session/replied notifications carry per-message causal originMessageId
+            assert.deepEqual(
+                replies.map((r) => ({
+                    op: r.op,
+                    originMessageId: r.originMessageId,
+                    repliedToMessageIds: r.repliedToMessageIds,
+                })),
+                [
+                    { op: "done", originMessageId: "m1", repliedToMessageIds: ["m1"] },
+                    { op: "done", originMessageId: "m2", repliedToMessageIds: ["m2"] },
+                ],
+            );
+        },
+    );
 });

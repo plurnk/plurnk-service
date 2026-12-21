@@ -3,6 +3,7 @@
 
 import {
     effectiveWorkspaceFileAccess,
+    effectiveWorkspaceScheduleAccess,
     evaluatePrincipalCapabilities,
     globalFilesAccessCeiling,
     hasWorkspaceParticipantAccess,
@@ -37,13 +38,21 @@ export type WorkspaceFileAccessDecision =
     | { readonly ok: true; readonly access: "read" | "write" }
     | { readonly ok: false; readonly reason: "not-found" | "insufficient-scope"; readonly requiredScope?: string };
 
-const RESTRICTED_NOTIFICATION_EVENTS: ReadonlySet<string> = new Set([
+const WORKSPACE_LIFECYCLE_NOTIFICATION_EVENTS: ReadonlySet<string> = new Set([
     "workspace/created",
     "workspace/renamed",
     "workspace/archived",
     "workspace/deleted",
+]);
+
+const FILE_NOTIFICATION_EVENTS: ReadonlySet<string> = new Set([
     "workspace/file-changed",
     "workspace/entry-changed",
+]);
+
+const SCHEDULE_NOTIFICATION_EVENTS: ReadonlySet<string> = new Set([
+    "schedule/changed",
+    "functionality/changed",
 ]);
 
 const FAIL_CLOSED_CAPABILITIES: PrincipalCapabilities = {
@@ -60,6 +69,9 @@ const FAIL_CLOSED_CAPABILITIES: PrincipalCapabilities = {
     filesAll: "none",
     filesByWorkspace: new Map(),
     filesByWorkspaceName: new Map(),
+    scheduleAll: "none",
+    scheduleByWorkspace: new Map(),
+    scheduleByWorkspaceName: new Map(),
     execAll: false,
     execRuntimes: new Set(),
     mcpAll: false,
@@ -168,7 +180,8 @@ export const filterWorkspacesForPrincipal = async <T extends WorkspaceAuthorizat
         const target = toWorkspaceScopeTarget(ws);
         const access = await resolvePrincipalWorkspaceFileAccess(capabilities, ws, options);
         const participantGranted = hasWorkspaceParticipantAccess(capabilities, target);
-        if (access === "none" && !participantGranted) continue;
+        const scheduleGranted = effectiveWorkspaceScheduleAccess(capabilities, target) !== "none";
+        if (access === "none" && !participantGranted && !scheduleGranted) continue;
         out.push({
             ...ws,
             capabilities: access === "none" ? [] : listGrantedWorkspaceFileCapabilities(capabilities, target),
@@ -201,7 +214,22 @@ export const isPrincipalNotificationVisible = (
     if (hasWorkspaceParticipantAccess(capabilities, target)) {
         return true;
     }
-    return RESTRICTED_NOTIFICATION_EVENTS.has(notification.event);
+    if (WORKSPACE_LIFECYCLE_NOTIFICATION_EVENTS.has(notification.event)) {
+        return true;
+    }
+    if (
+        FILE_NOTIFICATION_EVENTS.has(notification.event) &&
+        effectiveWorkspaceFileAccess(capabilities, target) !== "none"
+    ) {
+        return true;
+    }
+    if (
+        SCHEDULE_NOTIFICATION_EVENTS.has(notification.event) &&
+        effectiveWorkspaceScheduleAccess(capabilities, target) !== "none"
+    ) {
+        return true;
+    }
+    return false;
 };
 
 export const normalizeFileChangeActor = (actor: string | undefined): string | undefined => {

@@ -14,6 +14,7 @@ import {
     buildCorsHeaders,
     createInsufficientScopeRefusal,
     effectiveWorkspaceFileAccess,
+    effectiveWorkspaceScheduleAccess,
     hasAnyActorAccess,
     hasAnySessionAccess,
     hasWorkspaceParticipantAccess,
@@ -413,7 +414,10 @@ export default class NotificationsEndpoint implements DaemonModule {
                     id: notification.workspaceId,
                     ...(createdName !== undefined ? { name: createdName } : {}),
                 };
-                if (hasWorkspaceParticipantAccess(capabilities, candidateTarget)) {
+                if (
+                    hasWorkspaceParticipantAccess(capabilities, candidateTarget) ||
+                    effectiveWorkspaceScheduleAccess(capabilities, candidateTarget) !== "none"
+                ) {
                     grantedWorkspaceIds.add(notification.workspaceId);
                     entryGrantedWorkspaceIds.add(notification.workspaceId);
                     if (createdName !== undefined) {
@@ -513,6 +517,9 @@ export default class NotificationsEndpoint implements DaemonModule {
                 if (callerActorId === null) return null;
                 switch (notification.event) {
                     case "schedule/changed": {
+                        if (effectiveWorkspaceScheduleAccess(capabilities, wsTarget) !== "none") {
+                            return notification;
+                        }
                         const callerActorUri = `acp://${callerActorId}`;
                         return notification.data.owner === callerActorUri ||
                             notification.data.assignee === callerActorUri
