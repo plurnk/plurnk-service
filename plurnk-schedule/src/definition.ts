@@ -347,6 +347,7 @@ export const DEFINITION_SCHEMA = Object.freeze({
         declarativeSchedule: {
             title: "DeclarativeSchedule",
             type: "object",
+            minProperties: 1,
             additionalProperties: false,
             patternProperties: VENDOR_EXTENSION_PROPERTIES,
             dependentSchemas: {
