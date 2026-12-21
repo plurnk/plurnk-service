@@ -48,6 +48,7 @@ test("{§whitespace-contract} the package root exposes exactly the supported run
         "assertWorkspaceName",
         "buildCorsHeaders",
         "buildMcpResourceUri",
+        "buildMessageAttachmentResourceUri",
         "classifyMimetype",
         "classifyWithHandler",
         "configuredCapabilityScopes",
@@ -70,6 +71,7 @@ test("{§whitespace-contract} the package root exposes exactly the supported run
         "hasAnyActorAccess",
         "hasAnySessionAccess",
         "hasAnyWorkspaceFileGrant",
+        "hasAsciiControl",
         "hasConfiguredCapabilityScopes",
         "hasWorkspaceParticipantAccess",
         "hasWorkspaceSessionAccess",
@@ -106,6 +108,7 @@ test("{§whitespace-contract} the package root exposes exactly the supported run
         "normalizeSessionCapabilityScope",
         "parseCapabilityScope",
         "parseExteriorActor",
+        "parseFunctionalityProvenance",
         "parseHttpRequestTarget",
         "parseScopedRoute",
         "parseStoredSessionCapabilityScope",
@@ -447,4 +450,15 @@ test("{§contract-representations} mimetypeForExtension and extensionForMimetype
     assert.equal(Contracts.mimetypeForExtension("reports/codeql.sarif.json"), "application/sarif+json");
     assert.equal(Contracts.mimetypeForExtension("reports/package.json"), "application/json");
     assert.deepEqual(Contracts.classifyMimetype("application/sarif+json"), { binary: false, source: "heuristic" });
+    assert.equal(
+        Contracts.buildMessageAttachmentResourceUri("coach", 4, 33, 0, "proofs/leo-math.png"),
+        "plurnk:///messages/coach/4/33/0/proofs/leo-math.png",
+    );
+    assert.equal(Contracts.hasAsciiControl("clean-text"), false);
+    assert.equal(Contracts.hasAsciiControl("bad\u0000text"), true);
+    assert.deepEqual(
+        Contracts.parseFunctionalityProvenance({ kind: "source", source: "rewards:///skills/rubric", reference: "v1" }),
+        { kind: "source", source: "rewards:///skills/rubric", reference: "v1" },
+    );
+    assert.equal(Contracts.parseFunctionalityProvenance({ kind: 42 }), undefined);
 });
