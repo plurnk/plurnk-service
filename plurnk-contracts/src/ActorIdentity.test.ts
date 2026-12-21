@@ -12,6 +12,7 @@ import {
     normalizeScimUserInput,
     parseExteriorActor,
     primaryScimPhotoUrl,
+    projectPublicScimUser,
     sanitizeActorDisplayName,
     sanitizeActorHandle,
     scimUserToActorProfile,
@@ -385,5 +386,30 @@ describe("{§contract-representations} ActorIdentity", () => {
             const res = normalizeScimUserInput(bad);
             assert.equal(res.ok, false, `expected rejection for ${JSON.stringify(bad)}`);
         }
+
+        // projectPublicScimUser strips custom URI extensions and private PII/credential fields while preserving public directory fields (#698)
+        const publicAlice = projectPublicScimUser(replaced.user);
+        assert.deepEqual(publicAlice.schemas, [SCIM_CORE_USER_SCHEMA]);
+        assert.equal(publicAlice.id, "auth0|507f1f77");
+        assert.equal(publicAlice.userName, "alice");
+        assert.equal(publicAlice.displayName, "Alice Smith");
+        assert.equal(publicAlice.locale, "en-US");
+        assert.equal(publicAlice.timezone, "America/New_York");
+        assert.equal(publicAlice.active, true);
+        assert.deepEqual(publicAlice.roles, [{ value: "steward", primary: true }]);
+        assert.equal(primaryScimPhotoUrl(publicAlice), "https://avatars.example.com/alice.png");
+        assert.equal(publicAlice.emails, undefined);
+        assert.equal(publicAlice.entitlements, undefined);
+        assert.equal(publicAlice[enterpriseUri], undefined);
+        assert.equal(publicAlice[customUri], undefined);
+
+        const publicBob = projectPublicScimUser(fullScim.user);
+        assert.equal(publicBob.externalId, undefined);
+        assert.equal(publicBob.phoneNumbers, undefined);
+        assert.equal(publicBob.ims, undefined);
+        assert.equal(publicBob.addresses, undefined);
+        assert.equal(publicBob.x509Certificates, undefined);
+        assert.equal(publicBob.name?.familyName, "Vance");
+        assert.equal(publicBob.groups?.[0]?.value, "eng");
     });
 });

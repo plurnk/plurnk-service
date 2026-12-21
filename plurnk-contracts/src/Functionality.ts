@@ -2,6 +2,7 @@
 // a family adapter (a module). Declared once here because a module never imports core: every
 // package that meets the seam imports these shapes rather than restating them (#884).
 import type { ExteriorActorProfile } from "./ActorIdentity.ts";
+import type { ScheduleAccessLevel } from "./Capabilities.ts";
 import { isRecord } from "./guards.ts";
 import type { FunctionalityCandidate, FunctionalityDiscoverQuery, FunctionalityProvenance, ProblemDetails } from "./types.ts";
 
@@ -14,6 +15,7 @@ export interface FunctionalityCallerPrincipal {
     readonly sessionName?: string;
     readonly scopes?: readonly string[];
     readonly isAdmin?: boolean;
+    readonly scheduleAccess?: ScheduleAccessLevel;
 }
 
 export interface WorkspaceCapabilityIdentity {

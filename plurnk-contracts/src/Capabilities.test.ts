@@ -5,6 +5,7 @@ import {
     configuredCapabilityScopes,
     deriveWorkspaceSessionCapabilityScope,
     effectiveWorkspaceFileAccess,
+    effectiveWorkspaceScheduleAccess,
     evaluatePrincipalCapabilities,
     hasAnyActorAccess,
     hasAnySessionAccess,
@@ -21,6 +22,7 @@ import {
     hasAnyWorkspaceFileGrant,
     isAllowedFilesOnlyAcpAction,
     listGrantedWorkspaceFileCapabilities,
+    listGrantedWorkspaceScheduleCapabilities,
     normalizeSessionCapabilityScope,
     parseCapabilityScope,
     parseStoredSessionCapabilityScope,
@@ -35,6 +37,8 @@ import {
     sessionAllowsMcpServer,
     sessionAllowsMcpTool,
     sessionAllowsNet,
+    sessionAllowsSchedule,
+    sessionScheduleAccess,
 } from "./Capabilities.ts";
 
 test("{§credential-authority} {§http-admission} parseCapabilityScope classifies valid capability, neutral identity, and malformed namespace scopes", () => {
@@ -100,6 +104,28 @@ test("{§credential-authority} {§http-admission} parseCapabilityScope classifie
     assert.deepEqual(parseCapabilityScope("files:write:team/alpha"), {
         kind: "files-workspace-name",
         raw: "files:write:team/alpha",
+        access: "write",
+        workspaceName: "team/alpha",
+    });
+    assert.deepEqual(parseCapabilityScope("schedule:read"), {
+        kind: "schedule-all",
+        raw: "schedule:read",
+        access: "read",
+    });
+    assert.deepEqual(parseCapabilityScope("schedule:write"), {
+        kind: "schedule-all",
+        raw: "schedule:write",
+        access: "write",
+    });
+    assert.deepEqual(parseCapabilityScope("schedule:read:12"), {
+        kind: "schedule-workspace",
+        raw: "schedule:read:12",
+        access: "read",
+        workspaceId: 12,
+    });
+    assert.deepEqual(parseCapabilityScope("schedule:write:team/alpha"), {
+        kind: "schedule-workspace-name",
+        raw: "schedule:write:team/alpha",
         access: "write",
         workspaceName: "team/alpha",
     });
@@ -176,6 +202,16 @@ test("{§credential-authority} {§http-admission} parseCapabilityScope classifie
         "files:read:team//alpha",
         "files:write:12:extra",
         "files:read:12 extra",
+        "schedule",
+        "schedule:",
+        "schedule:admin",
+        "schedule:read:",
+        "schedule:read:0",
+        "schedule:read:01",
+        "schedule:read:-1",
+        "schedule:write:/gookie",
+        "schedule:write:12:extra",
+        "SCHEDULE:read",
     ];
     for (const bad of malformed) {
         assert.deepEqual(parseCapabilityScope(bad), { kind: "malformed", raw: bad });
@@ -537,6 +573,7 @@ test("{§session-capability-scope} {§credential-authority} symbolic workspace n
             "actor:12",
             "actor:gookie",
             "files:read:gookie",
+            "schedule:write:gookie",
         ]),
         {
             ok: false,
@@ -547,7 +584,41 @@ test("{§session-capability-scope} {§credential-authority} symbolic workspace n
                 "actor:12",
                 "actor:gookie",
                 "files:read:gookie",
+                "schedule:write:gookie",
             ],
         },
     );
+
+    // Narrow schedule:read / schedule:write capability composition across principal and session scopes (#698)
+    const schedulePrincipal = evaluatePrincipalCapabilities([
+        "session:gookie",
+        "schedule:read:12",
+        "schedule:write:gookie",
+        "schedule:read:team/alpha",
+    ]);
+    assert.ok(schedulePrincipal.ok);
+    assert.equal(effectiveWorkspaceScheduleAccess(schedulePrincipal.capabilities, 12), "read");
+    assert.equal(effectiveWorkspaceScheduleAccess(schedulePrincipal.capabilities, 12, "gookie"), "write");
+    assert.equal(effectiveWorkspaceScheduleAccess(schedulePrincipal.capabilities, { id: 15, name: "team/alpha" }), "read");
+    assert.equal(effectiveWorkspaceScheduleAccess(schedulePrincipal.capabilities, 99), "none");
+    const resolvedSchedule = resolvePrincipalWorkspaceNames(schedulePrincipal.capabilities, workspaces);
+    assert.deepEqual(listGrantedWorkspaceScheduleCapabilities(resolvedSchedule, 12), ["schedule:read", "schedule:write"]);
+    assert.deepEqual(listGrantedWorkspaceScheduleCapabilities(resolvedSchedule, 15), ["schedule:read"]);
+    assert.deepEqual(listGrantedWorkspaceScheduleCapabilities(resolvedSchedule, 99), []);
+    assert.equal(satisfiesCapabilityScope(schedulePrincipal.capabilities, "schedule:write:12", workspaces), true);
+    assert.equal(satisfiesCapabilityScope(schedulePrincipal.capabilities, "schedule:read:15", workspaces), true);
+    assert.equal(satisfiesCapabilityScope(schedulePrincipal.capabilities, "schedule:write:15", workspaces), false);
+    assert.deepEqual(deriveWorkspaceSessionCapabilityScope(schedulePrincipal.capabilities, 12, "gookie"), {
+        allowed: true,
+        scope: ["schedule:write"],
+    });
+    assert.deepEqual(
+        intersectSessionCapabilityScopes(["files:write", "schedule:write"], ["files:read", "schedule:read"]),
+        ["files:read", "schedule:read"],
+    );
+    assert.equal(sessionScheduleAccess(["schedule:read"]), "read");
+    assert.equal(sessionAllowsSchedule(["schedule:read"], "read"), true);
+    assert.equal(sessionAllowsSchedule(["schedule:read"], "write"), false);
+    assert.equal(sessionAllowsSchedule(["schedule:write"], "write"), true);
+    assert.equal(sessionAllowsSchedule(null, "write"), true);
 });
