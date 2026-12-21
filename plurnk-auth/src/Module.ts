@@ -2,6 +2,7 @@ import { discoverAuthorizationServerMetadata } from "@plurnk/plurnk-client-kit";
 import {
     Problems,
     buildCorsHeaders,
+    requestOrigin,
     resolvePublicOrigin,
     type ProblemDetails,
     type RequestHeaders,
@@ -96,6 +97,7 @@ class SharedWagRuntime {
                 trustedIssuers: this.opts.wagIssuers,
                 identity,
                 ttlSeconds: this.opts.wagTtlSeconds,
+                allowLocalOperator: this.opts.hostsWagTokenEndpoint && this.opts.issuer.length === 0,
                 ...(this.opts.fetch === undefined ? {} : { fetch: this.opts.fetch }),
             })).catch((error: unknown) => {
                 if (this.#exchangePromise === pending) this.#exchangePromise = null;
@@ -260,6 +262,14 @@ export default class Module implements DaemonModule<AuthSetupSeam, AuthPort> {
         for (const prefix of this.mounts) seam.registerHttpRoute(prefix, route);
         this.#started = true;
         this.#stopping = false;
+        if (this.#opts.hostsWagTokenEndpoint && this.#opts.issuer.length === 0) {
+            void this.#inFlight.track(
+                this.#runtime
+                    .loadIdentity()
+                    .then((identity) => identity.jwks())
+                    .then(() => undefined, () => undefined),
+            );
+        }
     }
 
     stop(): void {
@@ -274,8 +284,13 @@ export default class Module implements DaemonModule<AuthSetupSeam, AuthPort> {
         this.#stopping = false;
     }
 
-    #resourceOrigin(req: RequestHeaders = { headers: {} }): string {
-        return resolvePublicOrigin(req, this.#listener());
+    #resourceOrigin(req?: RequestHeaders): string {
+        const listener = this.#listener();
+        const resolved = resolvePublicOrigin(req ?? { headers: {} }, listener);
+        if (resolved.length > 0 || req === undefined) {
+            return resolved;
+        }
+        return requestOrigin(req, listener);
     }
 
     #corsHeaders(methods = "GET, HEAD, OPTIONS"): Record<string, string> {
@@ -423,10 +438,13 @@ export default class Module implements DaemonModule<AuthSetupSeam, AuthPort> {
             );
             return;
         }
+        const resourceOrigin = this.#resourceOrigin(req);
+        const workloadIssuer = this.#runtime.resolveWorkloadIssuer(req);
         const outcome = await (await this.#runtime.loadExchange()).exchange(
             rawForm.body,
-            this.#resourceOrigin(req),
+            resourceOrigin,
             req.headers.authorization,
+            workloadIssuer ?? undefined,
         );
         const body = JSON.stringify(outcome.body);
         res.writeHead(outcome.status, {
@@ -500,7 +518,9 @@ export default class Module implements DaemonModule<AuthSetupSeam, AuthPort> {
         const resourceOrigin = this.#resourceOrigin(req);
         const authorizationServers = [
             ...(this.#opts.issuer.length > 0 ? [this.#opts.issuer] : []),
-            ...(this.#opts.hostsWagTokenEndpoint && this.#opts.issuer !== resourceOrigin ? [resourceOrigin] : []),
+            ...(this.#opts.hostsWagTokenEndpoint && resourceOrigin.length > 0 && this.#opts.issuer !== resourceOrigin
+                ? [resourceOrigin]
+                : []),
         ];
         const metadata = {
             resource: resourceOrigin,

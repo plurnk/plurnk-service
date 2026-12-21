@@ -174,18 +174,51 @@ test("[{§auth-oauth}] {§auth-configuration} OidcVerifier verifies ES256 JWKS t
     const verifiedBothScopes = await hosted.credentials.verify(bothScopesToken);
     assert.ok(verifiedBothScopes !== null);
     assert.deepEqual(verifiedBothScopes.scopes, ["openid", "files:read:12", "files:write:15"]);
-    // 3b. OIDC profile claims (`preferred_username`, `name`) project handle and display name while keeping sub canonical, and unverified email never derives a fallback handle.
+    // 3b. OIDC profile & SCIM claims (`preferred_username`, `name`, `picture`, `locale`, `zoneinfo`) project cleanly while sanitizing/omitting invalid values.
     const profileToken = await idp.sign({
         sub: "sub-allowed",
         aud: "plurnk-cli",
         preferred_username: "alice_dev",
         name: "Alice Smith",
+        picture: "https://avatars.example.com/alice.png",
+        locale: "  en-US  ",
+        zoneinfo: "America/New_York",
     });
     const verifiedProfile = await hosted.credentials.verify(profileToken);
     assert.ok(verifiedProfile !== null);
     assert.equal(verifiedProfile.subject, "sub-allowed");
     assert.equal(verifiedProfile.handle, "alice_dev");
     assert.equal(verifiedProfile.name, "Alice Smith");
+    assert.equal(verifiedProfile.picture, "https://avatars.example.com/alice.png");
+    assert.equal(verifiedProfile.locale, "en-US");
+    assert.equal(verifiedProfile.zoneinfo, "America/New_York");
+
+    const invalidScimClaimsToken = await idp.sign({
+        sub: "sub-allowed",
+        aud: "plurnk-cli",
+        picture: "javascript:alert(1)",
+        locale: "not a valid locale!!!",
+        zoneinfo: "Mars/Olympus_Mons",
+    });
+    const verifiedInvalidScim = await hosted.credentials.verify(invalidScimClaimsToken);
+    assert.ok(verifiedInvalidScim !== null);
+    assert.equal(verifiedInvalidScim.subject, "sub-allowed");
+    assert.equal(verifiedInvalidScim.picture, undefined);
+    assert.equal(verifiedInvalidScim.locale, undefined);
+    assert.equal(verifiedInvalidScim.zoneinfo, undefined);
+
+    const underscoreLocaleToken = await idp.sign({
+        sub: "sub-allowed",
+        aud: "plurnk-cli",
+        picture: "/avatars/alice-local.png",
+        locale: "en_US",
+        zoneinfo: "UTC",
+    });
+    const verifiedUnderscoreLocale = await hosted.credentials.verify(underscoreLocaleToken);
+    assert.ok(verifiedUnderscoreLocale !== null);
+    assert.equal(verifiedUnderscoreLocale.picture, "/avatars/alice-local.png");
+    assert.equal(verifiedUnderscoreLocale.locale, "en_US");
+    assert.equal(verifiedUnderscoreLocale.zoneinfo, "UTC");
 
     const unverifiedHandleToken = await idp.sign({
         sub: "sub-allowed",
@@ -423,7 +456,13 @@ test("[{§auth-oauth}] {§auth-configuration} {§credential-authority} {§http-a
     const emptyToken = await idp.sign({ sub: "user-1", aud: "plurnk-cli" });
     const identityToken = await idp.sign({ sub: "user-1", aud: "plurnk-cli", scope: "openid profile email" });
     const unknownToken = await idp.sign({ sub: "user-1", aud: "plurnk-cli", scope: "custom:role" });
-    const malformedToken = await idp.sign({ sub: "user-1", aud: "plurnk-cli", scope: "openid files:read:workspace-alpha" });
+    const malformedToken = await idp.sign({ sub: "user-1", aud: "plurnk-cli", scope: "openid files:read:0" });
+    const malformedActorToken = await idp.sign({ sub: "user-1", aud: "plurnk-cli", scope: "openid acp:0 actor:0" });
+    const symbolicWorkspaceToken = await idp.sign({
+        sub: "user-1",
+        aud: "plurnk-cli",
+        scope: "openid session:gookie actor:gookie acp:gookie files:read:gookie",
+    });
     const filesScopeToken = await idp.sign({ sub: "user-1", aud: "plurnk-cli", scope: "openid files:read:12" });
     const filesScpToken = await idp.sign({ sub: "user-1", aud: "plurnk-cli", scp: ["openid", "files:write:12"] });
     const acpToken = await idp.sign({ sub: "user-1", aud: "plurnk-cli", scope: "openid acp" });
@@ -457,19 +496,25 @@ test("[{§auth-oauth}] {§auth-configuration} {§credential-authority} {§http-a
         await admitBearerRequest(unsetHosted.credentials, { headers: { authorization: `Bearer ${filesScopeToken}` } }),
         { subject: "user-1", scopes: ["openid", "files:read:12"] },
     );
-
-    const unsetMalformed = await admitBearerRequest(
-        unsetHosted.credentials,
-        { headers: { authorization: `Bearer ${malformedToken}` } },
-        { domain: "acp:http", codePrefix: "acp/http" },
+    expectAdmitted(
+        await admitBearerRequest(unsetHosted.credentials, { headers: { authorization: `Bearer ${symbolicWorkspaceToken}` } }),
+        { subject: "user-1", scopes: ["openid", "session:gookie", "actor:gookie", "acp:gookie", "files:read:gookie"] },
     );
-    assert.equal(unsetMalformed.ok, false);
-    if (!unsetMalformed.ok) {
-        assert.equal(unsetMalformed.problem.status, 403);
-        assert.equal(unsetMalformed.problem.code, "acp/http/capability-scope-malformed");
-        assert.equal(unsetMalformed.problem.stage, "authorization");
-        assert.equal(unsetMalformed.problem.retryable, false);
-        assert.match(unsetMalformed.challenge, /error="insufficient_scope"/u);
+
+    for (const badTok of [malformedToken, malformedActorToken]) {
+        const unsetMalformed = await admitBearerRequest(
+            unsetHosted.credentials,
+            { headers: { authorization: `Bearer ${badTok}` } },
+            { domain: "acp:http", codePrefix: "acp/http" },
+        );
+        assert.equal(unsetMalformed.ok, false);
+        if (!unsetMalformed.ok) {
+            assert.equal(unsetMalformed.problem.status, 403);
+            assert.equal(unsetMalformed.problem.code, "acp/http/capability-scope-malformed");
+            assert.equal(unsetMalformed.problem.stage, "authorization");
+            assert.equal(unsetMalformed.problem.retryable, false);
+            assert.match(unsetMalformed.challenge, /error="insufficient_scope"/u);
+        }
     }
 
     const configuredHosted = await bootAuthModule({
@@ -514,6 +559,10 @@ test("[{§auth-oauth}] {§auth-configuration} {§credential-authority} {§http-a
     expectAdmitted(
         await admitBearerRequest(configuredHosted.credentials, { headers: { authorization: `Bearer ${filesScpToken}` } }),
         { subject: "user-1", scopes: ["openid", "files:write:12"] },
+    );
+    expectAdmitted(
+        await admitBearerRequest(configuredHosted.credentials, { headers: { authorization: `Bearer ${symbolicWorkspaceToken}` } }),
+        { subject: "user-1", scopes: ["openid", "session:gookie", "actor:gookie", "acp:gookie", "files:read:gookie"] },
     );
     expectAdmitted(
         await admitBearerRequest(configuredHosted.credentials, { headers: { authorization: `Bearer ${acpToken}` } }),

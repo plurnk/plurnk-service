@@ -19,6 +19,11 @@ import {
     type CryptoKey,
     type JWK,
 } from "jose";
+import {
+    extractActorClaimLocale,
+    extractActorClaimPicture,
+    extractActorClaimZoneinfo,
+} from "./OidcVerifier.ts";
 
 interface StoredKeypairRecord {
     readonly alg: "ES256";
@@ -181,12 +186,90 @@ export default class WagIdentity {
         };
     }
 
+    async verifyLocalOperatorGrant(
+        assertion: string,
+        options: {
+            readonly allowedIssuers: readonly string[];
+            readonly allowedAudiences: readonly string[];
+            readonly maxTokenAgeSeconds: number;
+        },
+    ): Promise<{
+        readonly issuer: string;
+        readonly subject: "operator";
+        readonly jti: string;
+        readonly exp: number;
+        readonly scope?: string;
+        readonly nickname?: string;
+        readonly name?: string;
+        readonly picture?: string;
+        readonly locale?: string;
+        readonly zoneinfo?: string;
+    } | null> {
+        const { kid, publicKey } = await this.#keypair();
+        let payload: Awaited<ReturnType<typeof jwtVerify>>["payload"];
+        let protectedHeader: Awaited<ReturnType<typeof jwtVerify>>["protectedHeader"];
+        try {
+            ({ payload, protectedHeader } = await jwtVerify(assertion, publicKey, {
+                algorithms: ["ES256"],
+                issuer: [...options.allowedIssuers],
+                audience: [...options.allowedAudiences],
+                maxTokenAge: `${options.maxTokenAgeSeconds}s`,
+                requiredClaims: ["iss", "sub", "aud", "exp", "iat", "jti"],
+            }));
+        } catch {
+            return null;
+        }
+        const typ = protectedHeader.typ?.trim().toLowerCase();
+        if (typ !== "oauth-wag+jwt" && typ !== "application/oauth-wag+jwt") {
+            return null;
+        }
+        if (protectedHeader.kid !== undefined && protectedHeader.kid !== kid) {
+            return null;
+        }
+        if (payload.sub !== "operator") {
+            return null;
+        }
+        const iss = typeof payload.iss === "string" ? stripTrailingSlashes(payload.iss.trim()) : "";
+        const jti = typeof payload.jti === "string" ? payload.jti.trim() : "";
+        const exp = typeof payload.exp === "number" ? payload.exp : 0;
+        if (iss.length === 0 || jti.length === 0 || exp <= 0) {
+            return null;
+        }
+        const scope = typeof payload.scope === "string" && payload.scope.trim().length > 0
+            ? payload.scope.trim()
+            : undefined;
+        const nickname = typeof payload.nickname === "string" && payload.nickname.trim().length > 0
+            ? payload.nickname.trim()
+            : undefined;
+        const name = typeof payload.name === "string" && payload.name.trim().length > 0
+            ? payload.name.trim()
+            : undefined;
+        const picture = extractActorClaimPicture(payload.picture);
+        const locale = extractActorClaimLocale(payload.locale);
+        const zoneinfo = extractActorClaimZoneinfo(payload.zoneinfo);
+        return {
+            issuer: iss,
+            subject: "operator",
+            jti,
+            exp,
+            ...(scope !== undefined ? { scope } : {}),
+            ...(nickname !== undefined ? { nickname } : {}),
+            ...(name !== undefined ? { name } : {}),
+            ...(picture !== undefined ? { picture } : {}),
+            ...(locale !== undefined ? { locale } : {}),
+            ...(zoneinfo !== undefined ? { zoneinfo } : {}),
+        };
+    }
+
     async mintAccessToken(args: {
         readonly issuer: string;
         readonly subject: string;
         readonly scopes: readonly string[];
         readonly nickname?: string;
         readonly name?: string;
+        readonly picture?: string;
+        readonly locale?: string;
+        readonly zoneinfo?: string;
         readonly ttlSeconds?: number;
     }): Promise<{ readonly accessToken: string; readonly expiresIn: number }> {
         const cleanIssuer = stripTrailingSlashes(args.issuer.trim());
@@ -195,11 +278,17 @@ export default class WagIdentity {
         const now = Math.floor(Date.now() / 1000);
         const ttl = Math.max(1, Math.min(Math.floor(args.ttlSeconds ?? this.#defaultTtlSeconds), this.#defaultTtlSeconds));
         const exp = now + ttl;
+        const picture = extractActorClaimPicture(args.picture);
+        const locale = extractActorClaimLocale(args.locale);
+        const zoneinfo = extractActorClaimZoneinfo(args.zoneinfo);
 
         const accessToken = await new SignJWT({
             scope: args.scopes.join(" "),
             ...(args.nickname !== undefined ? { nickname: args.nickname } : {}),
             ...(args.name !== undefined ? { name: args.name } : {}),
+            ...(picture !== undefined ? { picture } : {}),
+            ...(locale !== undefined ? { locale } : {}),
+            ...(zoneinfo !== undefined ? { zoneinfo } : {}),
         })
             .setProtectedHeader({ alg: "ES256", typ: "at+jwt", kid })
             .setIssuer(cleanIssuer)
@@ -252,10 +341,17 @@ export default class WagIdentity {
             (name !== undefined ? sanitizeActorHandle(name, { lowercase: true }) : undefined) ??
             (sub.includes("/") ? sanitizeActorHandle(sub) : undefined);
 
+        const picture = extractActorClaimPicture(payload.picture);
+        const locale = extractActorClaimLocale(payload.locale);
+        const zoneinfo = extractActorClaimZoneinfo(payload.zoneinfo);
+
         return {
             subject: sub,
             ...(handle !== undefined ? { handle } : {}),
             ...(name !== undefined ? { name } : {}),
+            ...(picture !== undefined ? { picture } : {}),
+            ...(locale !== undefined ? { locale } : {}),
+            ...(zoneinfo !== undefined ? { zoneinfo } : {}),
             ...(scopes.length > 0 ? { scopes } : {}),
             ...(typeof payload.exp === "number" ? { expiresAt: payload.exp * 1000 } : {}),
             ...(this.#delegates.has(sub) ? { canDelegateActor: true } : {}),
