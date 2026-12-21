@@ -1035,10 +1035,16 @@ export default class Functionality {
             ? await adapter.coldOutcomes(FunctionalityState.enabled(effective), identity)
             : undefined;
         const projections = visible.map((definition) => {
-            const outcome = residentOutcomes.get(definition.alias)
-                ?? (definition.enabled ? cold?.get(definition.alias) : undefined)
-                ?? { state: "dormant" };
-            return FunctionalityState.projection(definition, outcome);
+            const resident = residentOutcomes.get(definition.alias);
+            if (resident !== undefined) {
+                return FunctionalityState.projection(definition, resident);
+            }
+            const coldOutcome = definition.enabled ? cold?.get(definition.alias) : undefined;
+            const coldDetail = coldOutcome?.state === "active" ? coldOutcome.detail : undefined;
+            return FunctionalityState.projection(definition, {
+                state: "dormant",
+                ...(coldDetail === undefined ? {} : { detail: coldDetail }),
+            });
         });
         return filterAndPageList(adapter.family, projections, query);
     }

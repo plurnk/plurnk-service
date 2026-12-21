@@ -217,7 +217,10 @@ export default class FunctionalityState {
         return FunctionalityState.#overlay(adapter, lower, state, "session", inheritsWorkspace);
     }
 
-    static projection(definition: EffectiveDefinition, outcome: FunctionalityOutcome | { readonly state: "dormant" } | undefined): FunctionalityDefinitionState {
+    static projection(
+        definition: EffectiveDefinition,
+        outcome: FunctionalityOutcome | { readonly state: "dormant"; readonly detail?: object } | undefined,
+    ): FunctionalityDefinitionState {
         const base = {
             alias: definition.alias, origin: definition.origin, definition: definition.definition,
             ...(definition.inherited === undefined ? {} : { inherited: definition.inherited }),
@@ -226,7 +229,7 @@ export default class FunctionalityState {
         if (!definition.enabled) return { ...base, state: "disabled" };
         if (outcome === undefined) throw new Error(`enabled ${definition.alias} has no preparation outcome`);
         switch (outcome.state) {
-            case "dormant": return { ...base, state: "dormant" };
+            case "dormant": return { ...base, state: "dormant", ...(outcome.detail === undefined ? {} : { detail: outcome.detail }) };
             case "active": return { ...base, state: "active", ...(outcome.detail === undefined ? {} : { detail: outcome.detail }) };
             case "unavailable": return { ...base, state: "unavailable", problem: outcome.problem };
             case "authorization-required": return { ...base, state: "authorization-required", authorization: outcome.authorization };

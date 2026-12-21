@@ -1772,7 +1772,7 @@ test("{§functionality-inspection} {§functionality-coordinator} {§session-capa
     )) as { definitions: Array<{ alias: string; state: string; detail?: Record<string, unknown> }> };
     assert.equal(coldCalls, 1);
     assert.deepEqual(coldScheduleList.definitions.map((d) => ({ alias: d.alias, state: d.state, detail: d.detail })), [
-        { alias: "morning", state: "active", detail: { coldProjected: true, status: "open" } },
+        { alias: "morning", state: "dormant", detail: { coldProjected: true, status: "open" } },
         { alias: "paused", state: "disabled", detail: undefined },
     ]);
     assert.equal(seenIdentities.at(-1)?.scheduleAccess, "read");
@@ -1795,6 +1795,7 @@ test("{§functionality-inspection} {§functionality-coordinator} {§session-capa
         { scope: "workspace", workspaceId: 1 },
     )) as { definitions: Array<{ alias: string; state: string; detail?: Record<string, unknown> }> };
     assert.equal(coldCalls, 1, "resident workspace uses prepared outcomes without calling coldOutcomes");
+    assert.equal(warmScheduleList.definitions[0]?.state, "active");
     assert.deepEqual(warmScheduleList.definitions[0]?.detail, { coldProjected: false, status: "open" });
 
     // 2. A2: Model operations via FunctionalityManager forward resolved sessionName, isAdmin, and scheduleAccess on both invoke and invokeAction
