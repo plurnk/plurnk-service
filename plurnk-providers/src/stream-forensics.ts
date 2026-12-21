@@ -95,6 +95,7 @@ const RETRYABLE_MALFORMED_FINISH_REASONS: ReadonlySet<string> = new Set([
     "MALFORMED_RESPONSE",
     "MALFORMED_FUNCTION_CALL",
     "UNEXPECTED_TOOL_CALL",
+    "schema_enforcement_failed",
 ]);
 
 export const isRetryableMalformedFinishReason = (rawFinishReason: string | undefined): boolean => {

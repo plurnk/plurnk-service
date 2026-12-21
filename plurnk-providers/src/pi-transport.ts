@@ -294,6 +294,7 @@ export const executePiTransportStream = async (opts: PiTransportOptions): Promis
         signal: streamSignal,
         timeoutMs: MAX_TIMER_MS,
         headers: requestHeaders,
+        ...(sessionId.length === 0 ? {} : { sessionId }),
         ...(temperature === undefined ? {} : { temperature }),
         ...(maxTokens === undefined ? {} : { maxTokens }),
         onResponse: (res: { status: number; headers: Record<string, string> }) => {

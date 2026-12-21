@@ -947,6 +947,8 @@ test("{§provider-failure-normalization} {§provider-sdk-boundary} normalizeStop
         ["stop", "stop.stop_sequence", "stop", false],
         ["length", "length.max_tokens", "length", false],
         ["stop", "content_filter.refusal", "content_filter", false],
+        ["error", "schema_enforcement_failed", "error", true],
+        ["stop", "stop.schema_enforcement_failed", "error", true],
         // Resource interruption & unknown upstream error
         ["stop", "stop.preempted", "resource_interrupted", false],
         ["error", "error.server_overloaded", "resource_interrupted", false],
