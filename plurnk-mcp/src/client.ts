@@ -1030,18 +1030,24 @@ export default class ServerConnection {
         readonly secondarySubject?: string;
     }> {
         if (this.#isSubjectScopedOAuth()) {
+            const hasPrimaryOAuth =
+                (this.#definition.type === "streamable-http" && this.#definition.authorization?.type === "oauth") ||
+                (this.#resolved.type === "streamable-http" && this.#resolved.oauthProvider !== undefined);
             const callerSubject = currentMcpCaller()?.principalSubject;
             if (callerSubject === undefined) {
-                if (allowCatalogPrimary) {
+                if (allowCatalogPrimary || !hasPrimaryOAuth) {
                     return { opened: await this.#open() };
                 }
                 throw new AuthorizationRequiredError();
             }
-            if (callerSubject === this.#options.oauthGrantSubject) {
+            if (hasPrimaryOAuth && callerSubject === this.#options.oauthGrantSubject) {
                 return { opened: await this.#open() };
             }
             const grant = await this.#options.resolveSubjectOAuthGrant?.(callerSubject);
             if (grant === undefined || !grant.signedIn) {
+                if (!hasPrimaryOAuth) {
+                    return { opened: await this.#open() };
+                }
                 throw new AuthorizationRequiredError();
             }
             const existing = this.#oauthSubjectClients.get(callerSubject);
