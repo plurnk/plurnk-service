@@ -16,8 +16,10 @@ import type {
     FunctionalityFamilyHandle,
     FunctionalityIdentity,
     FunctionalityOrigin,
+    FunctionalityOutcome,
     FunctionalityPreparation,
     FunctionalityPrepared,
+    FunctionalityPreparedDefinition,
     FunctionalityScope,
     FunctionalityServiceDefinition,
     HttpModuleSurface,
@@ -148,6 +150,12 @@ export interface FunctionalityAdapter<Runtime = never, SchemeFacet = never, Defi
         definition: Definition,
         identity: FunctionalityIdentity,
     ): boolean;
+    // {§functionality-adapter} Optional cold-workspace outcome projection for families whose durable
+    // state and timers operate without resident model-session publication (such as `schedule`).
+    coldOutcomes?(
+        enabled: ReadonlyMap<string, FunctionalityPreparedDefinition<Definition>>,
+        identity: FunctionalityIdentity,
+    ): Promise<ReadonlyMap<string, FunctionalityOutcome>> | ReadonlyMap<string, FunctionalityOutcome>;
     prepare(preparation: FunctionalityPreparation<Definition, Snapshot>): Promise<FunctionalityPrepared<Runtime, Snapshot>>;
     // {§functionality-adapter} Persist attempt-local `admission.preparation` sidecar state for a committed
     // `service`-scope `add` or `replace` before warm workspaces refresh.
