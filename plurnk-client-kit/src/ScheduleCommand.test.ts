@@ -417,7 +417,7 @@ test("{§acp-action-binding} {§client-schedule-command} parseFamilyCommand('sch
         alias: "daily-math",
         state: "active",
         origin: "workspace",
-        detail: { status: "review", rule: "2026-12-21", occurrence: "2026-12-21", streak: 4, reviewAt: "2026-12-21T15:00:00Z" },
+        detail: { status: "review", rule: "2026-12-21", occurrence: "2026-12-21", reviewAt: "2026-12-21T15:00:00Z" },
         definition: {
             rule: "2026-12-21",
             title: "Math Chapter 4",
@@ -431,17 +431,15 @@ test("{§acp-action-binding} {§client-schedule-command} parseFamilyCommand('sch
     assert.match(taskInspect, /title:\s+Math Chapter 4/u);
     assert.match(taskInspect, /owner:\s+session:\/\/coach/u);
     assert.match(taskInspect, /assignee:\s+acp:\/\/kid1/u);
-    assert.match(taskInspect, /streak:\s+4/u);
 
     assert.equal(
         formatFamilyResult("schedule", "workspace.schedule.status", { alias: "daily-math" }, {
             alias: "daily-math",
             status: "review",
             occurrence: "2026-12-21",
-            streak: 4,
             reviewAt: "2026-12-21T15:00:00Z",
             loopId: 12,
         }),
-        "daily-math  review  (2026-12-21 · streak 4 · review 2026-12-21T15:00:00Z · loop 12)",
+        "daily-math  review  (2026-12-21 · review 2026-12-21T15:00:00Z · loop 12)",
     );
 });

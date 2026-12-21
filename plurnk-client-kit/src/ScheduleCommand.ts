@@ -762,9 +762,6 @@ export const formatScheduleInspect = (entry: Readonly<Record<string, unknown>>):
     if (typeof detail.occurrence === "string" && detail.occurrence.length > 0) {
         lines.push(`occur:     ${detail.occurrence}`);
     }
-    if (typeof detail.streak === "number") {
-        lines.push(`streak:    ${String(detail.streak)}`);
-    }
     if (typeof detail.reviewAt === "string" && detail.reviewAt.length > 0) {
         lines.push(`reviewAt:  ${detail.reviewAt}`);
     }
@@ -941,9 +938,6 @@ export const formatScheduleStatusResult = (
     const notes: string[] = [];
     if (typeof result.occurrence === "string" && result.occurrence.length > 0) {
         notes.push(result.occurrence);
-    }
-    if (typeof result.streak === "number" && result.streak > 0) {
-        notes.push(`streak ${String(result.streak)}`);
     }
     if (typeof result.doneAt === "string" && result.doneAt.length > 0) {
         notes.push(`done ${result.doneAt}`);
