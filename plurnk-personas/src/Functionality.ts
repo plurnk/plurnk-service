@@ -85,6 +85,19 @@ const isInsidePath = (parent: string, child: string): boolean => {
     return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
 };
 
+const buildSourceDefinition = (
+    source: string,
+    projection: Pick<ApplicationPersonaProjection, "model" | "effort" | "outputSchema" | "scopes" | "visibility">,
+    outputSchema = projection.outputSchema,
+): PersonaSourceDefinition => ({
+    source,
+    ...(projection.model === undefined ? {} : { model: projection.model }),
+    ...(projection.effort === undefined ? {} : { effort: projection.effort }),
+    ...(outputSchema === undefined ? {} : { outputSchema }),
+    ...(projection.scopes === undefined ? {} : { scopes: projection.scopes }),
+    ...(projection.visibility === undefined ? {} : { visibility: projection.visibility }),
+});
+
 interface DiscoveredPersona {
     readonly projection: ApplicationPersonaProjection;
     readonly tree: SkillTree;
@@ -472,12 +485,7 @@ export default class PersonasFunctionality implements FunctionalityAdapter<never
                     discovered.set(name, {
                         projection,
                         tree: new ContainedDirectoryTree(canonicalDir, parsed.document, "Persona"),
-                        definition: {
-                            source: canonicalDir,
-                            ...(projection.model === undefined ? {} : { model: projection.model }),
-                            ...(projection.effort === undefined ? {} : { effort: projection.effort }),
-                            ...(projection.outputSchema === undefined ? {} : { outputSchema: projection.outputSchema }),
-                        },
+                        definition: buildSourceDefinition(canonicalDir, projection),
                         provenance: {
                             kind: "directory",
                             source: canonicalDir,
@@ -518,12 +526,7 @@ export default class PersonasFunctionality implements FunctionalityAdapter<never
                     discovered.set(name, {
                         projection: parsed.projection,
                         tree: new SingleFileResourceTree(canonicalFile, parsed.document, "PERSONA.md", "Persona"),
-                        definition: {
-                            source: canonicalFile,
-                            ...(parsed.projection.model === undefined ? {} : { model: parsed.projection.model }),
-                            ...(parsed.projection.effort === undefined ? {} : { effort: parsed.projection.effort }),
-                            ...(parsed.projection.outputSchema === undefined ? {} : { outputSchema: parsed.projection.outputSchema }),
-                        },
+                        definition: buildSourceDefinition(canonicalFile, parsed.projection),
                         provenance: {
                             kind: "file",
                             source: canonicalFile,
@@ -588,6 +591,8 @@ export default class PersonasFunctionality implements FunctionalityAdapter<never
             && (definition.model === undefined || definition.model === preScanned.projection.model)
             && (definition.effort === undefined || definition.effort === preScanned.projection.effort)
             && (definition.outputSchema === undefined || isDeepStrictEqual(definition.outputSchema, preScanned.projection.outputSchema))
+            && (definition.scopes === undefined || isDeepStrictEqual(definition.scopes, preScanned.projection.scopes))
+            && (definition.visibility === undefined || definition.visibility === preScanned.projection.visibility)
         ) {
             return { projection: preScanned.projection, tree: preScanned.tree };
         }
@@ -645,7 +650,13 @@ export default class PersonasFunctionality implements FunctionalityAdapter<never
                 candidateFile,
                 alias,
                 injectPersonaNameIfMissing(alias, content),
-                { model: definition.model, effort: definition.effort, outputSchema: definition.outputSchema },
+                {
+                    model: definition.model,
+                    effort: definition.effort,
+                    outputSchema: definition.outputSchema,
+                    scopes: definition.scopes,
+                    visibility: definition.visibility,
+                },
             );
             const dirSchema = parsed.projection.outputSchema === undefined
                 ? await this.#readOptionalDirectoryOutputSchema(canonicalDir, {
@@ -684,7 +695,13 @@ export default class PersonasFunctionality implements FunctionalityAdapter<never
                 resolvedPath,
                 alias,
                 injectPersonaNameIfMissing(alias, content),
-                { model: definition.model, effort: definition.effort, outputSchema: definition.outputSchema },
+                {
+                    model: definition.model,
+                    effort: definition.effort,
+                    outputSchema: definition.outputSchema,
+                    scopes: definition.scopes,
+                    visibility: definition.visibility,
+                },
             );
             return {
                 projection: parsed.projection,
@@ -716,7 +733,14 @@ export default class PersonasFunctionality implements FunctionalityAdapter<never
                 const enforceContainment = !exemptAliases.has(alias);
                 try {
                     const loaded = await this.#loadDefinition(alias, definition, scanned.paths, scanned.discovered, enforceContainment);
-                    hash.update(JSON.stringify([loaded.projection.source, loaded.projection.outputSchema ?? null]));
+                    hash.update(JSON.stringify([
+                        loaded.projection.source,
+                        loaded.projection.model ?? null,
+                        loaded.projection.effort ?? null,
+                        loaded.projection.outputSchema ?? null,
+                        loaded.projection.scopes ?? null,
+                        loaded.projection.visibility ?? null,
+                    ]));
                 } catch (cause) {
                     hash.update(cause instanceof Error ? cause.message : String(cause));
                 }
@@ -801,12 +825,7 @@ export default class PersonasFunctionality implements FunctionalityAdapter<never
                 candidates.push({
                     alias: parsed.projection.name,
                     summary: parsed.projection.description,
-                    definition: {
-                        source: rawSource,
-                        ...(parsed.projection.model === undefined ? {} : { model: parsed.projection.model }),
-                        ...(parsed.projection.effort === undefined ? {} : { effort: parsed.projection.effort }),
-                        ...(parsed.projection.outputSchema === undefined ? {} : { outputSchema: parsed.projection.outputSchema }),
-                    },
+                    definition: buildSourceDefinition(rawSource, parsed.projection),
                     provenance: { kind: "file", source: rawSource, reference: resolvedPath },
                 });
             } else if (info.isDirectory()) {
@@ -865,12 +884,7 @@ export default class PersonasFunctionality implements FunctionalityAdapter<never
                     candidates.push({
                         alias: parsed.projection.name,
                         summary: parsed.projection.description,
-                        definition: {
-                            source: rawSource,
-                            ...(parsed.projection.model === undefined ? {} : { model: parsed.projection.model }),
-                            ...(parsed.projection.effort === undefined ? {} : { effort: parsed.projection.effort }),
-                            ...(outputSchema === undefined ? {} : { outputSchema }),
-                        },
+                        definition: buildSourceDefinition(rawSource, parsed.projection, outputSchema),
                         provenance: { kind: "directory", source: rawSource, reference: directPersona },
                     });
                 } else {
@@ -914,12 +928,7 @@ export default class PersonasFunctionality implements FunctionalityAdapter<never
                                 candidates.push({
                                     alias: parsed.projection.name,
                                     summary: parsed.projection.description,
-                                    definition: {
-                                        source: subSource,
-                                        ...(parsed.projection.model === undefined ? {} : { model: parsed.projection.model }),
-                                        ...(parsed.projection.effort === undefined ? {} : { effort: parsed.projection.effort }),
-                                        ...(outputSchema === undefined ? {} : { outputSchema }),
-                                    },
+                                    definition: buildSourceDefinition(subSource, parsed.projection, outputSchema),
                                     provenance: { kind: "directory", source: subSource, reference: subFile },
                                 });
                             } catch { /* skip malformed sibling during directory scan */ }
@@ -942,12 +951,7 @@ export default class PersonasFunctionality implements FunctionalityAdapter<never
                                 candidates.push({
                                     alias: parsed.projection.name,
                                     summary: parsed.projection.description,
-                                    definition: {
-                                        source: subSource,
-                                        ...(parsed.projection.model === undefined ? {} : { model: parsed.projection.model }),
-                                        ...(parsed.projection.effort === undefined ? {} : { effort: parsed.projection.effort }),
-                                        ...(parsed.projection.outputSchema === undefined ? {} : { outputSchema: parsed.projection.outputSchema }),
-                                    },
+                                    definition: buildSourceDefinition(subSource, parsed.projection),
                                     provenance: { kind: "file", source: subSource, reference: subFile },
                                 });
                             } catch { /* skip malformed sibling during directory scan */ }
@@ -1083,6 +1087,8 @@ export default class PersonasFunctionality implements FunctionalityAdapter<never
                         ...(loaded.projection.model === undefined ? {} : { model: loaded.projection.model }),
                         ...(loaded.projection.effort === undefined ? {} : { effort: loaded.projection.effort }),
                         ...(loaded.projection.outputSchema === undefined ? {} : { outputSchema: loaded.projection.outputSchema }),
+                        ...(loaded.projection.scopes === undefined ? {} : { scopes: loaded.projection.scopes }),
+                        ...(loaded.projection.visibility === undefined ? {} : { visibility: loaded.projection.visibility }),
                     },
                 });
             } catch (cause) {
