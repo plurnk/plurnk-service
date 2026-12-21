@@ -1065,12 +1065,14 @@ export const dispatchBuiltinAction = async (args: {
                         ? { encoding: params.encoding }
                         : {}),
                     ...(params.mode === "replace" || params.mode === "append" ? { mode: params.mode } : {}),
-                    ...(typeof params.expectedRevision === "string" || params.expectedRevision === null
-                        ? {
-                              expectedRevision: params.expectedRevision,
-                          }
+                    ...(typeof params.expectedRevision === "string"
+                        ? { expectedRevision: params.expectedRevision }
                         : {}),
-                    ...(typeof params.createOnly === "boolean" ? { createOnly: params.createOnly } : {}),
+                    ...(params.createOnly === true || params.expectedRevision === null
+                        ? { createOnly: true }
+                        : typeof params.createOnly === "boolean"
+                          ? { createOnly: params.createOnly }
+                          : {}),
                 }),
             };
         }
@@ -1083,10 +1085,8 @@ export const dispatchBuiltinAction = async (args: {
                 actor: entryActor,
                 target: rawTarget,
                 ...(typeof params.channel === "string" ? { channel: params.channel } : {}),
-                ...(typeof params.expectedRevision === "string" || params.expectedRevision === null
-                    ? {
-                          expectedRevision: params.expectedRevision,
-                      }
+                ...(typeof params.expectedRevision === "string"
+                    ? { expectedRevision: params.expectedRevision }
                     : {}),
             }),
         };

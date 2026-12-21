@@ -64,7 +64,12 @@ import {
     type WebSocketLike,
 } from "@agentclientprotocol/sdk/experimental/ws-client";
 import {
+    Problems,
+    Validator,
     isRecord,
+    type ClientEntryDeleteResult,
+    type ClientEntryWriteResult,
+    type ProblemDetails,
     type ServiceHibernatingNotification,
 } from "@plurnk/plurnk-contracts";
 import type {
@@ -73,6 +78,10 @@ import type {
     PlurnkActionParams,
     PlurnkActionResult,
 } from "./client.ts";
+import {
+    PlurnkActorSession,
+    type PlurnkActorSessionOptions,
+} from "./PlurnkActorSession.ts";
 import {
     ElicitationGateController,
     PermissionGateController,
@@ -146,6 +155,183 @@ export interface EnsureSessionOptions {
 
 export type EnsureSessionResponse = (NewSessionResponse | ResumeSessionResponse) & {
     readonly sessionId: string;
+};
+
+export class PlurnkClientHttpError extends Error {
+    readonly status: number;
+    readonly problem: ProblemDetails;
+
+    constructor(status: number, problem: ProblemDetails) {
+        super(problem.detail);
+        this.name = "PlurnkClientHttpError";
+        this.status = status;
+        this.problem = problem;
+    }
+}
+
+export interface ReadMessagesOptions {
+    readonly sessionId: string;
+    readonly workspace?: string | number;
+    readonly actor?: string;
+    readonly projection?: "all" | "messages";
+    readonly before?: number;
+    readonly after?: number;
+    readonly afterCursor?: string;
+    readonly loop?: number;
+    readonly limit?: number;
+    readonly bodies?: "inline" | "link";
+    readonly reasoning?: "inline" | "link";
+    readonly signal?: AbortSignal;
+}
+
+export interface ReadMessagesResult {
+    readonly session: string;
+    readonly updates: readonly UpdateSessionNotification["update"][];
+    readonly history: {
+        readonly older?: string;
+        readonly newer?: string;
+    };
+}
+
+export interface EntryUrlOptions {
+    readonly workspace?: string | number;
+    readonly sessionId?: string | number;
+    readonly target: string;
+    readonly channel?: string;
+    readonly download?: boolean;
+}
+
+export interface ReadEntryOptions extends EntryUrlOptions {
+    readonly ifNoneMatch?: string;
+    readonly signal?: AbortSignal;
+}
+
+export type ReadEntryResponse =
+    | {
+          readonly status: 200;
+          readonly notModified: false;
+          readonly bytes: Uint8Array;
+          readonly text: string;
+          readonly contentType: string;
+          readonly etag: string | null;
+          readonly revision: string | null;
+      }
+    | {
+          readonly status: 304;
+          readonly notModified: true;
+          readonly etag: string | null;
+          readonly revision: string | null;
+      };
+
+export interface WriteEntryOptions {
+    readonly workspace?: string | number;
+    readonly sessionId?: string | number;
+    readonly target: string;
+    readonly channel?: string;
+    readonly body: string | Uint8Array | ArrayBuffer | Blob;
+    readonly contentType?: string;
+    readonly ifMatch?: string;
+    readonly createOnly?: boolean;
+    readonly signal?: AbortSignal;
+}
+
+export interface DeleteEntryOptions {
+    readonly workspace?: string | number;
+    readonly sessionId?: string | number;
+    readonly target: string;
+    readonly channel?: string;
+    readonly ifMatch?: string;
+    readonly signal?: AbortSignal;
+}
+
+export interface PlurnkActorsClient {
+    list(params?: PlurnkActionParams<"workspace.actors.list">): Promise<PlurnkActionResult<"workspace.actors.list">>;
+    set(params: PlurnkActionParams<"workspace.actors.set">): Promise<PlurnkActionResult<"workspace.actors.set">>;
+    remove(params: PlurnkActionParams<"workspace.actors.remove">): Promise<PlurnkActionResult<"workspace.actors.remove">>;
+}
+
+export interface PlurnkScheduleClient {
+    list(params?: PlurnkActionParams<"workspace.schedule.list">): Promise<PlurnkActionResult<"workspace.schedule.list">>;
+    discover(params: PlurnkActionParams<"workspace.schedule.discover">): Promise<PlurnkActionResult<"workspace.schedule.discover">>;
+    add(params: PlurnkActionParams<"workspace.schedule.add">): Promise<PlurnkActionResult<"workspace.schedule.add">>;
+    replace(params: PlurnkActionParams<"workspace.schedule.replace">): Promise<PlurnkActionResult<"workspace.schedule.replace">>;
+    run(params: PlurnkActionParams<"workspace.schedule.run">): Promise<PlurnkActionResult<"workspace.schedule.run">>;
+    status(params: PlurnkActionParams<"workspace.schedule.status">): Promise<PlurnkActionResult<"workspace.schedule.status">>;
+    enable(params: PlurnkActionParams<"workspace.schedule.enable">): Promise<PlurnkActionResult<"workspace.schedule.enable">>;
+    disable(params: PlurnkActionParams<"workspace.schedule.disable">): Promise<PlurnkActionResult<"workspace.schedule.disable">>;
+    remove(params: PlurnkActionParams<"workspace.schedule.remove">): Promise<PlurnkActionResult<"workspace.schedule.remove">>;
+}
+
+const formatEtagHeader = (value: string): string => {
+    const trimmed = value.trim();
+    if (trimmed === "*" || trimmed.startsWith('"') || trimmed.startsWith('W/"')) {
+        return trimmed;
+    }
+    return `"${trimmed}"`;
+};
+
+const unquoteEtagHeader = (etag: string | null): string | null => {
+    if (etag === null) return null;
+    const trimmed = etag.trim();
+    const stripped = trimmed.startsWith("W/") ? trimmed.slice(2).trim() : trimmed;
+    const match = /^"([^"]+)"$/u.exec(stripped);
+    return match?.[1] ?? (trimmed.length > 0 ? trimmed : null);
+};
+
+const parseWorkspaceAndSession = (args: {
+    readonly workspace?: string | number;
+    readonly sessionId?: string | number;
+}): { readonly workspace: string; readonly session?: string } => {
+    if (typeof args.sessionId === "string" && args.sessionId.includes("#")) {
+        const idx = args.sessionId.indexOf("#");
+        const wsPart = args.sessionId.slice(0, idx).trim();
+        const sessPart = args.sessionId.slice(idx + 1).trim();
+        const resolvedWs = args.workspace !== undefined ? String(args.workspace).trim() : wsPart;
+        if (resolvedWs.length === 0) {
+            throw new TypeError("Workspace specifier must not be empty.");
+        }
+        return {
+            workspace: resolvedWs,
+            ...(sessPart.length > 0 ? { session: sessPart } : {}),
+        };
+    }
+    if (args.workspace === undefined || String(args.workspace).trim().length === 0) {
+        throw new TypeError("A workspace specifier or qualified '<workspace>#<session>' sessionId is required.");
+    }
+    const session =
+        args.sessionId !== undefined && String(args.sessionId).trim().length > 0
+            ? String(args.sessionId).trim()
+            : undefined;
+    return {
+        workspace: String(args.workspace).trim(),
+        ...(session !== undefined ? { session } : {}),
+    };
+};
+
+const readHttpProblemFromResponse = async (res: Response): Promise<ProblemDetails> => {
+    const rawText = await res.text().catch(() => "");
+    if (rawText.trim().startsWith("{")) {
+        try {
+            const parsed: unknown = JSON.parse(rawText);
+            const fromErr = Problems.fromError({ problem: parsed });
+            if (fromErr !== null) return fromErr;
+            if (isRecord(parsed)) {
+                try {
+                    return Validator.assertProblemDetails(parsed);
+                } catch {
+                    // Fall through to synthesized ProblemDetails
+                }
+            }
+        } catch {
+            // Fall through
+        }
+    }
+    return Problems.create(
+        "acp:http",
+        `http-${res.status}`,
+        res.status,
+        rawText.trim().length > 0 ? rawText.trim() : `HTTP request failed with status ${res.status}.`,
+    );
 };
 
 interface TrackedSessionRecord {
@@ -481,6 +667,9 @@ export class PlurnkAcpClient {
     readonly #permissionGateListeners = new Set<(gate: PermissionGateController) => void | Promise<void>>();
     readonly #elicitationGateListeners = new Set<(gate: ElicitationGateController) => void | Promise<void>>();
 
+    readonly actors: PlurnkActorsClient;
+    readonly schedule: PlurnkScheduleClient;
+
     constructor(options: PlurnkAcpClientOptions) {
         this.#options = options;
         this.#passive = options.passive === true;
@@ -491,6 +680,23 @@ export class PlurnkAcpClient {
         this.#wsConstructor = options.WebSocket ?? createRuntimeWebSocketConstructor();
         this.#permissionHandler = options.onPermissionRequest;
         this.#elicitationHandler = options.onElicitationRequest;
+
+        this.actors = {
+            list: (params = {}) => this.action("workspace.actors.list", params),
+            set: (params) => this.action("workspace.actors.set", params),
+            remove: (params) => this.action("workspace.actors.remove", params),
+        };
+        this.schedule = {
+            list: (params = {}) => this.action("workspace.schedule.list", params),
+            discover: (params) => this.action("workspace.schedule.discover", params),
+            add: (params) => this.action("workspace.schedule.add", params),
+            replace: (params) => this.action("workspace.schedule.replace", params),
+            run: (params) => this.action("workspace.schedule.run", params),
+            status: (params) => this.action("workspace.schedule.status", params),
+            enable: (params) => this.action("workspace.schedule.enable", params),
+            disable: (params) => this.action("workspace.schedule.disable", params),
+            remove: (params) => this.action("workspace.schedule.remove", params),
+        };
 
         if (options.onSessionUpdate !== undefined) this.#updateListeners.add(options.onSessionUpdate);
         if (options.onAuthStatusUpdate !== undefined) this.#authStatusListeners.add(options.onAuthStatusUpdate);
@@ -1287,5 +1493,192 @@ export class PlurnkAcpClient {
         return await this.#withAutoReconnect((conn) =>
             conn.agent.request(methods.agent.auth.logout, {}),
         );
+    }
+
+    #acpBaseUrl(): URL {
+        const base = new URL(toAcpHttpUrl(this.#options.url));
+        base.search = "";
+        base.hash = "";
+        base.pathname = base.pathname.replace(/\/+$/u, "") || "/acp";
+        return base;
+    }
+
+    entryUrl(options: EntryUrlOptions): string {
+        if (options.target.trim().length === 0) {
+            throw new TypeError("Entry target URI must not be empty.");
+        }
+        const { workspace, session } = parseWorkspaceAndSession({
+            ...(options.workspace !== undefined ? { workspace: options.workspace } : {}),
+            ...(options.sessionId !== undefined ? { sessionId: options.sessionId } : {}),
+        });
+        const base = this.#acpBaseUrl();
+        base.pathname = `${base.pathname}/${encodeURIComponent(workspace)}/entries`;
+        base.searchParams.set("target", options.target);
+        if (options.channel !== undefined && options.channel.length > 0) {
+            base.searchParams.set("channel", options.channel);
+        }
+        if (session !== undefined) {
+            base.searchParams.set("session", session);
+        }
+        if (options.download === true) {
+            base.searchParams.set("download", "1");
+        }
+        return base.toString();
+    }
+
+    async readEntry(options: ReadEntryOptions): Promise<ReadEntryResponse> {
+        const url = this.entryUrl(options);
+        const headers: Record<string, string> = {};
+        if (options.ifNoneMatch !== undefined && options.ifNoneMatch.trim().length > 0) {
+            headers["if-none-match"] = formatEtagHeader(options.ifNoneMatch);
+        }
+        const res = await this.#fetchWithAuth(url, {
+            method: "GET",
+            headers,
+            ...(options.signal !== undefined ? { signal: options.signal } : {}),
+        });
+        const etag = res.headers.get("etag");
+        const revision = res.headers.get("x-plurnk-revision") ?? unquoteEtagHeader(etag);
+        if (res.status === 304) {
+            return {
+                status: 304,
+                notModified: true,
+                etag,
+                revision,
+            };
+        }
+        if (!res.ok) {
+            throw new PlurnkClientHttpError(res.status, await readHttpProblemFromResponse(res));
+        }
+        const bytes = new Uint8Array(await res.arrayBuffer());
+        const contentType = res.headers.get("content-type") ?? "application/octet-stream";
+        const decoder = new TextDecoder("utf-8", { fatal: false });
+        return {
+            status: 200,
+            notModified: false,
+            bytes,
+            get text(): string {
+                return decoder.decode(bytes);
+            },
+            contentType,
+            etag,
+            revision,
+        };
+    }
+
+    async writeEntry(options: WriteEntryOptions): Promise<ClientEntryWriteResult> {
+        const url = this.entryUrl(options);
+        const headers: Record<string, string> = {};
+        if (options.contentType !== undefined && options.contentType.trim().length > 0) {
+            headers["content-type"] = options.contentType.trim();
+        } else if (typeof options.body === "string") {
+            headers["content-type"] = "text/plain; charset=utf-8";
+        } else if (options.body instanceof Blob && options.body.type.length > 0) {
+            headers["content-type"] = options.body.type;
+        } else {
+            headers["content-type"] = "application/octet-stream";
+        }
+        if (options.ifMatch !== undefined && options.ifMatch.trim().length > 0) {
+            headers["if-match"] = formatEtagHeader(options.ifMatch);
+        }
+        if (options.createOnly === true) {
+            headers["if-none-match"] = "*";
+        }
+        const fetchBody: BodyInit =
+            options.body instanceof Uint8Array
+                ? new Uint8Array(options.body).buffer
+                : options.body;
+        const res = await this.#fetchWithAuth(url, {
+            method: "PUT",
+            headers,
+            body: fetchBody,
+            ...(options.signal !== undefined ? { signal: options.signal } : {}),
+        });
+        if (!res.ok) {
+            throw new PlurnkClientHttpError(res.status, await readHttpProblemFromResponse(res));
+        }
+        return Validator.assertClientEntryWriteResult(await res.json());
+    }
+
+    async deleteEntry(options: DeleteEntryOptions): Promise<ClientEntryDeleteResult> {
+        const url = this.entryUrl(options);
+        const headers: Record<string, string> = {};
+        if (options.ifMatch !== undefined && options.ifMatch.trim().length > 0) {
+            headers["if-match"] = formatEtagHeader(options.ifMatch);
+        }
+        const res = await this.#fetchWithAuth(url, {
+            method: "DELETE",
+            headers,
+            ...(options.signal !== undefined ? { signal: options.signal } : {}),
+        });
+        if (!res.ok) {
+            throw new PlurnkClientHttpError(res.status, await readHttpProblemFromResponse(res));
+        }
+        return Validator.assertClientEntryDeleteResult(await res.json());
+    }
+
+    async readMessages(options: ReadMessagesOptions): Promise<ReadMessagesResult> {
+        const resolvedId = this.#resolveTrackedSessionId(options.sessionId);
+        const { workspace, session } = parseWorkspaceAndSession({
+            ...(options.workspace !== undefined ? { workspace: options.workspace } : {}),
+            sessionId: resolvedId,
+        });
+        if (session === undefined || session.length === 0) {
+            throw new TypeError("readMessages requires a session name or '<workspace>#<session>' sessionId.");
+        }
+        const base = this.#acpBaseUrl();
+        base.pathname = `${base.pathname}/${encodeURIComponent(workspace)}/${encodeURIComponent(session)}/messages`;
+        if (options.actor !== undefined && options.actor.trim().length > 0) {
+            base.searchParams.set("actor", options.actor.trim());
+        }
+        if (options.projection !== undefined) {
+            base.searchParams.set("projection", options.projection);
+        }
+        if (options.before !== undefined) {
+            base.searchParams.set("before", String(options.before));
+        }
+        if (options.after !== undefined) {
+            base.searchParams.set("after", String(options.after));
+        }
+        if (options.afterCursor !== undefined) {
+            base.searchParams.set("afterCursor", options.afterCursor);
+        }
+        if (options.loop !== undefined) {
+            base.searchParams.set("loop", String(options.loop));
+        }
+        if (options.limit !== undefined) {
+            base.searchParams.set("limit", String(options.limit));
+        }
+        if (options.bodies === "link") {
+            base.searchParams.set("bodies", "link");
+        }
+        if (options.reasoning === "link") {
+            base.searchParams.set("reasoning", "link");
+        }
+        const res = await this.#fetchWithAuth(base.toString(), {
+            method: "GET",
+            ...(options.signal !== undefined ? { signal: options.signal } : {}),
+        });
+        if (!res.ok) {
+            throw new PlurnkClientHttpError(res.status, await readHttpProblemFromResponse(res));
+        }
+        const payload: unknown = await res.json();
+        if (!isRecord(payload) || typeof payload.session !== "string" || !Array.isArray(payload.updates)) {
+            throw new Error("Invalid /messages response payload.");
+        }
+        const histRec = isRecord(payload.history) ? payload.history : {};
+        const updates = payload.updates as readonly UpdateSessionNotification["update"][];
+        return {
+            session: payload.session,
+            updates,
+            history: {
+                ...(typeof histRec.older === "string" ? { older: histRec.older } : {}),
+                ...(typeof histRec.newer === "string" ? { newer: histRec.newer } : {}),
+            },
+        };
+    }
+
+    createActorSession(options?: PlurnkActorSessionOptions): PlurnkActorSession {
+        return new PlurnkActorSession(this, options);
     }
 }

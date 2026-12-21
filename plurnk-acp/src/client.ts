@@ -269,22 +269,54 @@ export interface AcpSessionLoopItem {
     readonly terminatedAt: string | null;
 }
 
-export type ScheduleActionInput =
+export type ScheduleHookActionInput =
     | {
-          readonly alias: string;
-          readonly rule?: string;
           readonly target: string;
           readonly prompt: string;
           readonly persona?: string;
-          readonly catchup?: boolean;
       }
     | {
-          readonly alias: string;
-          readonly rule?: string;
+          readonly run: readonly ScheduledToolCall[];
+      };
+
+export type ScheduleTriggerInput =
+    | string
+    | readonly string[]
+    | {
+          readonly events?: string | readonly string[];
+          readonly review?: ScheduleHookActionInput;
+          readonly done?: ScheduleHookActionInput;
+          readonly fail?: ScheduleHookActionInput;
+          readonly due?: ScheduleHookActionInput;
+      };
+
+export interface ScheduleTaskCommonInput {
+    readonly alias: string;
+    readonly rule?: string;
+    readonly title?: string;
+    readonly description?: string;
+    readonly owner?: string;
+    readonly assignee?: string;
+    readonly sticky?: boolean;
+    readonly on?: ScheduleTriggerInput;
+    readonly catchup?: boolean;
+    readonly [extension: `${string}:${string}`]: unknown;
+}
+
+export type ScheduleActionInput =
+    | (ScheduleTaskCommonInput & {
+          readonly target: string;
+          readonly prompt: string;
+          readonly persona?: string;
+          readonly outputSchema?: Readonly<Record<string, unknown>>;
+      })
+    | (ScheduleTaskCommonInput & {
           readonly run: readonly ScheduledToolCall[];
           readonly target?: string;
-          readonly catchup?: boolean;
-      };
+      })
+    | (ScheduleTaskCommonInput & {
+          readonly persona?: string;
+      });
 
 export type McpServerActionInput =
     | {
@@ -757,13 +789,39 @@ export {
 } from "./client-gates.ts";
 export {
     PlurnkAcpClient,
+    PlurnkClientHttpError,
     classifyPreFlightDisconnect,
     normalizeAcpUrl,
     toAcpWebSocketUrl,
     type AcpClientStream,
     type AcpTransportPreference,
+    type DeleteEntryOptions,
     type EnsureSessionOptions,
     type EnsureSessionResponse,
+    type EntryUrlOptions,
     type PlurnkAcpClientOptions,
+    type PlurnkActorsClient,
+    type PlurnkScheduleClient,
+    type ReadEntryOptions,
+    type ReadEntryResponse,
+    type ReadMessagesOptions,
+    type ReadMessagesResult,
     type ReconnectReplayMode,
+    type WriteEntryOptions,
 } from "./PlurnkAcpClient.ts";
+export {
+    PlurnkActorSession,
+    createActorSession,
+    reduceActorThreadMessages,
+    type ActorHistoryPage,
+    type ActorHistoryPageOptions,
+    type ActorLifecycleState,
+    type ActorMessageAttachment,
+    type ActorSendOptions,
+    type ActorSendResult,
+    type ActorStopReason,
+    type ActorSubscriptionHandlers,
+    type ActorThreadMessage,
+    type ActorThreadState,
+    type PlurnkActorSessionOptions,
+} from "./PlurnkActorSession.ts";

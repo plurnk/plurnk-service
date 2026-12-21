@@ -1475,20 +1475,99 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
             return;
         }
 
-        const messagesMatch = /^\/acp\/([1-9]\d*)\/([1-9]\d*)\/messages$/.exec(url.pathname);
+        const messagesMatch = /^\/acp\/([^/]+)\/([^/]+)\/messages$/u.exec(url.pathname);
         if (messagesMatch !== null && req.method === "GET") {
-            const targetWorkspaceId = Number(messagesMatch[1]);
-            const targetSessionId = Number(messagesMatch[2]);
+            let rawWs = "";
+            let rawSess = "";
+            try {
+                rawWs = decodeURIComponent(messagesMatch[1] ?? "").trim();
+                rawSess = decodeURIComponent(messagesMatch[2] ?? "").trim();
+            } catch {
+                writeHttpProblem(
+                    res,
+                    httpProblem("route-not-found", 404, "The requested HTTP route does not exist.", {
+                        method: req.method ?? null,
+                        path: req.url ?? null,
+                        stage: "routing",
+                        retryable: false,
+                    }),
+                );
+                return;
+            }
+            if (rawWs.length === 0 || rawSess.length === 0) {
+                writeHttpProblem(
+                    res,
+                    httpProblem("route-not-found", 404, "The requested HTTP route does not exist.", {
+                        method: req.method ?? null,
+                        path: req.url ?? null,
+                        stage: "routing",
+                        retryable: false,
+                    }),
+                );
+                return;
+            }
+            let targetWorkspaceId: number;
+            if (/^[1-9]\d*$/u.test(rawWs) && isSafeInteger(Number(rawWs))) {
+                targetWorkspaceId = Number(rawWs);
+            } else {
+                const allWs = await this.#seam.listWorkspaces().catch(() => []);
+                const foundWs = allWs.find((w) => w.name === rawWs);
+                if (foundWs === undefined) {
+                    writeHttpProblem(
+                        res,
+                        Problems.create(
+                            "core",
+                            "workspace-not-found",
+                            404,
+                            `Workspace ${JSON.stringify(rawWs)} does not exist.`,
+                            { code: "core/workspace-not-found" },
+                        ),
+                    );
+                    return;
+                }
+                targetWorkspaceId = foundWs.id;
+            }
+            let targetSessionId: number | null = null;
+            const numericSession = /^[1-9]\d*$/u.test(rawSess) && isSafeInteger(Number(rawSess));
+            if (numericSession) {
+                targetSessionId = Number(rawSess);
+            } else {
+                const byName = await this.#seam
+                    .readSession({ workspaceId: targetWorkspaceId, identity: { name: rawSess } })
+                    .catch(() => null);
+                if (byName !== null) {
+                    targetSessionId = byName.id;
+                } else {
+                    const ref = await this.#seam
+                        .readSessionReference({ namespace: "acp", reference: rawSess })
+                        .catch(() => null);
+                    if (ref !== null && ref.workspaceId === targetWorkspaceId) {
+                        targetSessionId = ref.sessionId;
+                    }
+                }
+            }
             const authz = await this.#authorizeHttpSessionRead(
                 req,
                 res,
                 targetWorkspaceId,
-                targetSessionId,
+                targetSessionId ?? 0,
                 admission,
                 evaluated,
                 fullAuthority,
             );
             if (!authz.ok) {
+                return;
+            }
+            if (targetSessionId === null) {
+                writeHttpProblem(
+                    res,
+                    httpProblem(
+                        "session-not-found",
+                        404,
+                        `Session '${rawSess}' does not exist in workspace ${targetWorkspaceId}.`,
+                        { workspaceId: targetWorkspaceId, session: rawSess, stage: "routing", retryable: false },
+                    ),
+                );
                 return;
             }
             this.#trackHttpRequest(res);
