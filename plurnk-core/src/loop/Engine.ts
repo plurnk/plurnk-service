@@ -617,6 +617,18 @@ export default class Engine {
         );
     }
 
+    recordClientLogEntry(args: {
+        readonly statement: PlurnkStatement;
+        readonly result: DispatchResult;
+        readonly workspaceId: number;
+        readonly sessionId: number;
+        readonly loopId: number;
+        readonly turnId: number;
+        readonly sequence?: number;
+    }): Promise<number> {
+        return this.#dispatcher.recordClientLogEntry(args);
+    }
+
     // {§methods} The channel an address without a fragment selects: its scheme's default there.
     defaultChannelAt(target: ParsedPath & { readonly kind: "url" }, workspaceId: number): string | undefined {
         return this.#schemes.manifestAt(target.scheme, target, workspaceId)?.defaultChannel;

@@ -250,12 +250,31 @@ export default class NotificationsEndpoint implements DaemonModule {
         const grantedWorkspaceNames = new Map<number, string>(
             grantedWorkspaces?.map((w) => [w.id, w.name]) ?? [],
         );
+        const entryGrantedWorkspaces: ListedWorkspaceSummary[] | null = fullAuthority
+            ? null
+            : [...(grantedWorkspaces ?? [])];
+        if (entryGrantedWorkspaces !== null) {
+            const allWorkspaces = await this.#seam.listWorkspaces();
+            for (const ws of allWorkspaces) {
+                if (grantedWorkspaceIds.has(ws.id)) continue;
+                if (
+                    ws.projectRoot === null &&
+                    effectiveWorkspaceFileAccess(capabilities, { id: ws.id, name: ws.name }) !== "none"
+                ) {
+                    entryGrantedWorkspaces.push(ws);
+                }
+            }
+        }
+        const entryGrantedWorkspaceIds = new Set(entryGrantedWorkspaces?.map((w) => w.id) ?? []);
+        const entryGrantedWorkspaceNames = new Map<number, string>(
+            entryGrantedWorkspaces?.map((w) => [w.id, w.name]) ?? [],
+        );
 
         const parsedFilter = await this.#parseFilter(
             parsedRoute.workspaceSegment,
             parsedRoute.sessionSegment,
             url.searchParams,
-            grantedWorkspaces,
+            entryGrantedWorkspaces,
         );
         if (!parsedFilter.ok) {
             writeProblem(res, parsedFilter.problem);
@@ -309,7 +328,8 @@ export default class NotificationsEndpoint implements DaemonModule {
         }
 
         const wsScopeTarget = (workspaceId: number) => {
-            const knownName = grantedWorkspaceNames.get(workspaceId);
+            const knownName =
+                grantedWorkspaceNames.get(workspaceId) ?? entryGrantedWorkspaceNames.get(workspaceId);
             return {
                 id: workspaceId,
                 ...(knownName !== undefined ? { name: knownName } : {}),
@@ -395,23 +415,33 @@ export default class NotificationsEndpoint implements DaemonModule {
                 };
                 if (hasWorkspaceParticipantAccess(capabilities, candidateTarget)) {
                     grantedWorkspaceIds.add(notification.workspaceId);
+                    entryGrantedWorkspaceIds.add(notification.workspaceId);
                     if (createdName !== undefined) {
                         grantedWorkspaceNames.set(notification.workspaceId, createdName);
+                        entryGrantedWorkspaceNames.set(notification.workspaceId, createdName);
                     }
                 } else if (
-                    effectiveWorkspaceFileAccess(capabilities, candidateTarget) !== "none" &&
-                    typeof notification.data.projectRoot === "string"
+                    effectiveWorkspaceFileAccess(capabilities, candidateTarget) !== "none"
                 ) {
-                    let rootPolicyMode: "unrestricted" | "confined" | "none" = "none";
-                    try {
-                        rootPolicyMode = ProjectRootPolicy.mode(process.env);
-                    } catch {
-                        rootPolicyMode = "none";
-                    }
-                    if (rootPolicyMode !== "none") {
-                        grantedWorkspaceIds.add(notification.workspaceId);
+                    if (notification.data.projectRoot === null) {
+                        entryGrantedWorkspaceIds.add(notification.workspaceId);
                         if (createdName !== undefined) {
-                            grantedWorkspaceNames.set(notification.workspaceId, createdName);
+                            entryGrantedWorkspaceNames.set(notification.workspaceId, createdName);
+                        }
+                    } else if (typeof notification.data.projectRoot === "string") {
+                        let rootPolicyMode: "unrestricted" | "confined" | "none" = "none";
+                        try {
+                            rootPolicyMode = ProjectRootPolicy.mode(process.env);
+                        } catch {
+                            rootPolicyMode = "none";
+                        }
+                        if (rootPolicyMode !== "none") {
+                            grantedWorkspaceIds.add(notification.workspaceId);
+                            entryGrantedWorkspaceIds.add(notification.workspaceId);
+                            if (createdName !== undefined) {
+                                grantedWorkspaceNames.set(notification.workspaceId, createdName);
+                                entryGrantedWorkspaceNames.set(notification.workspaceId, createdName);
+                            }
                         }
                     }
                 }
@@ -419,22 +449,34 @@ export default class NotificationsEndpoint implements DaemonModule {
             if (
                 notification.event === "workspace/renamed" &&
                 notification.workspaceId !== null &&
-                grantedWorkspaceIds.has(notification.workspaceId) &&
+                (grantedWorkspaceIds.has(notification.workspaceId) ||
+                    entryGrantedWorkspaceIds.has(notification.workspaceId)) &&
                 isRecord(notification.data) &&
                 typeof notification.data.name === "string"
             ) {
-                grantedWorkspaceNames.set(notification.workspaceId, notification.data.name);
+                if (grantedWorkspaceIds.has(notification.workspaceId)) {
+                    grantedWorkspaceNames.set(notification.workspaceId, notification.data.name);
+                }
+                if (entryGrantedWorkspaceIds.has(notification.workspaceId)) {
+                    entryGrantedWorkspaceNames.set(notification.workspaceId, notification.data.name);
+                }
             }
 
             const visible = isPrincipalNotificationVisible(
                 capabilities,
                 notification,
-                grantedWorkspaceIds,
-                grantedWorkspaceNames,
+                notification.event === "workspace/entry-changed"
+                    ? entryGrantedWorkspaceIds
+                    : grantedWorkspaceIds,
+                notification.event === "workspace/entry-changed"
+                    ? entryGrantedWorkspaceNames
+                    : grantedWorkspaceNames,
             );
             if (notification.event === "workspace/deleted" && notification.workspaceId !== null) {
                 grantedWorkspaceIds.delete(notification.workspaceId);
                 grantedWorkspaceNames.delete(notification.workspaceId);
+                entryGrantedWorkspaceIds.delete(notification.workspaceId);
+                entryGrantedWorkspaceNames.delete(notification.workspaceId);
             }
             if (!visible || notification.workspaceId === null) {
                 return null;
@@ -463,8 +505,20 @@ export default class NotificationsEndpoint implements DaemonModule {
                     : undefined;
 
             if (actorOnly || targetVis === "actor") {
+                if (notification.event === "workspace/entry-changed") {
+                    return effectiveWorkspaceFileAccess(capabilities, wsTarget) !== "none"
+                        ? notification
+                        : null;
+                }
                 if (callerActorId === null) return null;
                 switch (notification.event) {
+                    case "schedule/changed": {
+                        const callerActorUri = `acp://${callerActorId}`;
+                        return notification.data.owner === callerActorUri ||
+                            notification.data.assignee === callerActorUri
+                            ? notification
+                            : null;
+                    }
                     case "session/replied": {
                         const allowed =
                             Array.isArray(notification.data.repliedToActors) &&

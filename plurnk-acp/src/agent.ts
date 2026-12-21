@@ -15,12 +15,11 @@ import {
     evaluatePrincipalCapabilities,
     hasAnyActorAccess,
     hasAnySessionAccess,
-    isAllowedFilesOnlyAcpAction,
     isRecord,
     type ProblemDetails,
     type TraceContextCarrier,
 } from "@plurnk/plurnk-contracts";
-import { isAllowedActorParticipantAction } from "./actions.ts";
+import { isAllowedActorParticipantAction, isAllowedFilesPrincipalAction } from "./actions.ts";
 import { registerConfigAndCancelHandlers } from "./agent/config-and-cancel.ts";
 import type { AgentPeerRuntime, ConnectionAgentContext } from "./agent/context.ts";
 import { registerSessionPromptHandler } from "./agent/prompt.ts";
@@ -220,7 +219,7 @@ export const createConnectionAgent = (
                         if (method === "_plurnk/action") {
                             const kind = isRecord(params) && typeof params.kind === "string" ? params.kind : "";
                             const allowed =
-                                isAllowedFilesOnlyAcpAction(kind) ||
+                                isAllowedFilesPrincipalAction(kind, evaluated.capabilities) ||
                                 (actorAccess && isAllowedActorParticipantAction(kind));
                             if (!allowed) {
                                 throw toRequestError({

@@ -1,9 +1,17 @@
-// The client read surface: one entry with its channels, and the log projection. Split out of Daemon, which keeps the delegating entry points.
+// {§workspace-entries} The client read surface: one entry with its channels, workspace entry byte downloads, and the log projection. Split out of Daemon, which keeps the delegating entry points.
+import { Readable } from "node:stream";
 import type { Db } from "../sql/Db.ts";
 import { Knob } from "@plurnk/plurnk-meta";
+import type { Mimetypes } from "@plurnk/plurnk-mimetypes/runtime";
 import type Engine from "../loop/Engine.ts";
 import { PlurnkParser, parsePath } from "@plurnk/plurnk-parser";
 import { isRecord, Validator, type ApplicationStream, type ApplicationStreamChannel, type ClientEntryChannel, type ClientEntryFindItem, type ClientEntryFindResult, type EntryReadResult, type FindStatement, type LogEntryWire } from "@plurnk/plurnk-contracts";
+import type { WorkspaceEntryDownload } from "@plurnk/plurnk-contracts/port";
+import { PathMimetype } from "@plurnk/plurnk-schemes";
+import MimetypeBinary from "../content/mimetype-binary.ts";
+import { entryChannelWireBytes } from "../schemes/_entry-crud.ts";
+import Plurnk from "../schemes/Plurnk.ts";
+import { contentHash } from "../sql/content-hash.ts";
 import LogEntry, { type LogEntryRow } from "./logEntry.ts";
 import ClientInput from "./client-input.ts";
 import Results, { OperationFailureError } from "../sql/results.ts";
@@ -39,17 +47,42 @@ export default class ClientReads {
     readonly #engine: Engine;
     readonly #workspaceGate: WorkspaceGate;
     readonly #residency: WorkspaceResidency;
+    readonly #mimetypes: Mimetypes | undefined;
+    readonly #hasSkillTreeSource: () => boolean;
+    readonly #readSkillFileBytes: ((args: {
+        readonly workspaceId: number;
+        readonly alias: string;
+        readonly path: string;
+    }) => Promise<Uint8Array | null>) | undefined;
 
-    constructor({ db, engine, workspaceGate, residency }: {
+    constructor({
+        db,
+        engine,
+        workspaceGate,
+        residency,
+        mimetypes,
+        hasSkillTreeSource,
+        readSkillFileBytes,
+    }: {
         db: Db;
         engine: Engine;
         workspaceGate: WorkspaceGate;
         residency: WorkspaceResidency;
+        mimetypes?: Mimetypes;
+        hasSkillTreeSource?: () => boolean;
+        readSkillFileBytes?: (args: {
+            readonly workspaceId: number;
+            readonly alias: string;
+            readonly path: string;
+        }) => Promise<Uint8Array | null>;
     }) {
         this.#db = db;
         this.#engine = engine;
         this.#workspaceGate = workspaceGate;
         this.#residency = residency;
+        this.#mimetypes = mimetypes;
+        this.#hasSkillTreeSource = hasSkillTreeSource ?? (() => false);
+        this.#readSkillFileBytes = readSkillFileBytes;
     }
 
     // Contracts {§text-region}: resolve through the scheme's address law,
@@ -282,6 +315,217 @@ export default class ClientReads {
             ? parsed.fragment ?? this.#engine.defaultChannelAt(parsed, args.workspaceId)
             : undefined;
         return this.readEntry({ ...args, ...(channel === undefined ? {} : { channel }) });
+    }
+
+    // {§methods} Stream a binary or UTF-8 virtual entry channel with SHA-256 `revision` without requiring a `sessionId`
+    // for workspace-scoped schemes (`workspace:///`, `skill://`, `persona://`, `acp://`, `plurnk:///messages/*`, `message://`).
+    async openWorkspaceEntryDownload(args: {
+        readonly workspaceId: number;
+        readonly sessionId?: number;
+        readonly target: string;
+        readonly channel?: string;
+    }): Promise<WorkspaceEntryDownload> {
+        const workspaceId = ClientInput.assertId("entry.download", "workspaceId", args.workspaceId);
+        if (await this.#db.envelope_get_workspace.get({ id: workspaceId }) === undefined) {
+            throw daemonFailure(
+                "daemon:workspace",
+                "workspace-not-found",
+                404,
+                `Workspace ${workspaceId} does not exist.`,
+                { workspaceId },
+            );
+        }
+        const explicitSessionId = args.sessionId === undefined
+            ? undefined
+            : await this.#ownedSession("entry.download", { workspaceId, sessionId: args.sessionId });
+        if (typeof args.target !== "string" || args.target.trim().length === 0) {
+            throw daemonFailure(
+                "daemon:input",
+                "target-invalid",
+                400,
+                "target must be a non-empty virtual entry URI.",
+                {
+                    context: "entry.download",
+                    field: "target",
+                    stage: "input-validation",
+                    recovery: "Provide an entry URI.",
+                    retryable: false,
+                },
+            );
+        }
+        const channel = ClientInput.assertOptionalChannel("entry.download", args.channel);
+        let parsed;
+        try {
+            parsed = parsePath(args.target);
+        } catch {
+            parsed = null;
+        }
+        if (parsed === null || parsed.kind !== "url" || parsed.scheme === "file") {
+            throw daemonFailure(
+                "daemon:entry",
+                "target-invalid",
+                400,
+                `The entry target '${args.target}' is not a virtual entry URI.`,
+                {
+                    target: args.target,
+                    stage: "entry-download",
+                    recovery: "Use a virtual scheme://path target, or /files for project files.",
+                    retryable: false,
+                },
+            );
+        }
+        if (parsed.username !== null || parsed.password !== null) {
+            throw daemonFailure(
+                "daemon:entry",
+                "userinfo-not-allowed",
+                400,
+                "Entry target URL userinfo is not allowed.",
+                {
+                    stage: "entry-download",
+                    recovery: "Remove credentials from the entry URL.",
+                    retryable: false,
+                },
+            );
+        }
+        if ((parsed.scheme === "session" || parsed.scheme === "log") && explicitSessionId === undefined) {
+            throw daemonFailure(
+                "daemon:entry",
+                "session-required",
+                400,
+                `Scheme '${parsed.scheme}:' requires a sessionId.`,
+                {
+                    target: args.target,
+                    scheme: parsed.scheme,
+                    stage: "entry-download",
+                    retryable: false,
+                },
+            );
+        }
+
+        // Binary skill asset parity: stream raw bytes from skill://<alias>/<subpath> without UTF-8 text loss.
+        const skillAlias = parsed.scheme === "skill" ? (parsed.hostname ?? "") : "";
+        const skillSubpath = parsed.scheme === "skill" ? (parsed.pathname ?? "").replace(/^\/+/u, "") : "";
+        const requestedChannel = channel ?? parsed.fragment ?? this.#engine.defaultChannelAt(parsed, workspaceId);
+        if (
+            parsed.scheme === "skill" &&
+            skillAlias.length > 0 &&
+            skillSubpath.length > 0 &&
+            (requestedChannel === undefined || requestedChannel === "body") &&
+            this.#hasSkillTreeSource() &&
+            this.#readSkillFileBytes !== undefined
+        ) {
+            const rawBytes = await this.#readSkillFileBytes({
+                workspaceId,
+                alias: skillAlias,
+                path: skillSubpath,
+            });
+            if (rawBytes === null) {
+                throw daemonFailure(
+                    "daemon:entry",
+                    "entry-not-found",
+                    404,
+                    `No visible entry exists at skill://${skillAlias}/${skillSubpath}.`,
+                    { target: `skill://${skillAlias}/${skillSubpath}` },
+                );
+            }
+            const rawMimetype = await PathMimetype.resolve(
+                skillSubpath,
+                "application/octet-stream",
+                this.#mimetypes,
+            );
+            const binary = await MimetypeBinary.isBinaryMimetype(rawMimetype, this.#mimetypes);
+            const bytes = Buffer.from(rawBytes.buffer, rawBytes.byteOffset, rawBytes.byteLength);
+            return {
+                target: `skill://${skillAlias}/${skillSubpath}`,
+                channel: "body",
+                mimetype: rawMimetype,
+                binary,
+                sizeBytes: bytes.byteLength,
+                revision: contentHash(bytes),
+                openStream: () => Readable.from([bytes]),
+            };
+        }
+
+        // Direct raw byte streaming for plurnk:///messages/<session>/<loopId>/<replyId>/<index>/<+name>.
+        if (
+            parsed.scheme === "plurnk" &&
+            (parsed.hostname === null || parsed.hostname === "") &&
+            (parsed.pathname ?? "").startsWith("/messages/") &&
+            (requestedChannel === undefined || requestedChannel === "body")
+        ) {
+            const found = await Plurnk.readMessageAttachmentBytes(this.#db, workspaceId, parsed.pathname);
+            if (found === null) {
+                throw daemonFailure(
+                    "daemon:entry",
+                    "entry-not-found",
+                    404,
+                    `No visible entry exists at plurnk://${parsed.pathname}.`,
+                    { target: `plurnk://${parsed.pathname}` },
+                );
+            }
+            const binary = await MimetypeBinary.isBinaryMimetype(found.mediaType, this.#mimetypes);
+            const bytes = Buffer.from(found.bytes.buffer, found.bytes.byteOffset, found.bytes.byteLength);
+            return {
+                target: `plurnk://${parsed.pathname}`,
+                channel: "body",
+                mimetype: found.mediaType,
+                binary,
+                sizeBytes: bytes.byteLength,
+                revision: contentHash(bytes),
+                openStream: () => Readable.from([bytes]),
+            };
+        }
+
+        const readResult = channel !== undefined
+            ? await this.readEntry({
+                  workspaceId,
+                  ...(explicitSessionId === undefined ? {} : { sessionId: explicitSessionId }),
+                  target: args.target,
+                  channel,
+              })
+            : await this.readEntryChannel({
+                  workspaceId,
+                  ...(explicitSessionId === undefined ? {} : { sessionId: explicitSessionId }),
+                  target: args.target,
+              });
+        if (readResult.entry === null) {
+            throw new OperationFailureError(Results.assert(readResult));
+        }
+        const channelEntries = Object.entries(readResult.entry.channels);
+        const selectedPair = channel !== undefined
+            ? (Object.hasOwn(readResult.entry.channels, channel) && readResult.entry.channels[channel] !== undefined
+                  ? ([channel, readResult.entry.channels[channel]] as const)
+                  : undefined)
+            : channelEntries[0];
+        if (selectedPair === undefined) {
+            throw daemonFailure(
+                "daemon:entry",
+                "channel-not-found",
+                404,
+                channel !== undefined
+                    ? `Channel #${channel} does not exist at ${readResult.entry.target}.`
+                    : `No readable channel exists at ${readResult.entry.target}.`,
+                {
+                    target: readResult.entry.target,
+                    ...(channel === undefined ? {} : { requestedChannel: channel }),
+                    availableChannels: channelEntries.map(([name]) => name).filter((name) => name.length > 0),
+                    retryable: false,
+                },
+            );
+        }
+        const [selectedChannelName, selectedChannel] = selectedPair;
+        const rawMimetype = selectedChannel.mimetype || "text/plain";
+        const binary = await MimetypeBinary.isBinaryMimetype(rawMimetype, this.#mimetypes);
+        const bytes = await entryChannelWireBytes(selectedChannel.content, rawMimetype, this.#mimetypes);
+        return {
+            target: readResult.entry.target,
+            channel: selectedChannelName,
+            mimetype: rawMimetype,
+            binary,
+            sizeBytes: bytes.byteLength,
+            revision: contentHash(bytes),
+            openStream: () => Readable.from([bytes]),
+        };
     }
 
     // {§methods} Virtual scheme discovery (`session://`, `workspace:///`, `plurnk:///`, `skill://`, `mcp:///`, `log:///`, `exec:///`, `ops://`).

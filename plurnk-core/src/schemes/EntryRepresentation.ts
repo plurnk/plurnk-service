@@ -1,5 +1,6 @@
 import type { ParsedPath, ReadStatement } from "@plurnk/plurnk-contracts";
 import type { SchemeCtx, SchemeHandler, StoredEntryData } from "@plurnk/plurnk-schemes";
+import ResourceTreeScheme from "./ResourceTreeScheme.ts";
 import type SchemeRegistry from "./SchemeRegistry.ts";
 import type LiveSubscriptions from "./LiveSubscriptions.ts";
 import type DataStatementRunner from "../loop/DataStatementRunner.ts";
@@ -260,13 +261,17 @@ export default class EntryRepresentation {
                 }
                 if (binding.manifest.category !== "data") return null;
                 const handler = binding.handler;
-                const coreScheme = this.#schemes.coreOwns(routedScheme);
-                const resolved = coreScheme
+                const localScheme =
+                    this.#schemes.coreOwns(routedScheme) ||
+                    handler instanceof ResourceTreeScheme ||
+                    routedScheme === "acp" ||
+                    routedScheme === "schedule";
+                const resolved = localScheme
                     ? await this.prepareDataRepresentation({ target, headers: null, routedScheme, handler, manifest: binding.manifest, ctx, publishedChannel: null })
                     : await this.resolveDataEntryAddress({ target, routedScheme, handler, manifest: binding.manifest, ctx });
                 if (resolved.result !== null && resolved.result.status >= 400) return { kind: "refused", result: resolved.result };
                 if (resolved.address === null) return null;
-                if (!coreScheme) {
+                if (!localScheme) {
                     const retained = await new DbMessageCaps(ctx, routedScheme).prepare(neutral.raw);
                     if (retained.status >= 400 && retained.status !== 404) return { kind: "refused", result: retained };
                 }

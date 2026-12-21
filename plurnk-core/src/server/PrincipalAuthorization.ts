@@ -43,6 +43,7 @@ const RESTRICTED_NOTIFICATION_EVENTS: ReadonlySet<string> = new Set([
     "workspace/archived",
     "workspace/deleted",
     "workspace/file-changed",
+    "workspace/entry-changed",
 ]);
 
 const FAIL_CLOSED_CAPABILITIES: PrincipalCapabilities = {

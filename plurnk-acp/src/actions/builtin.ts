@@ -7,6 +7,7 @@ import {
     actorsMatch,
     createInsufficientScopeRefusal,
     deriveWorkspaceSessionCapabilityScope,
+    effectiveWorkspaceFileAccess,
     evaluatePrincipalCapabilities,
     excerptOf,
     formatExteriorActorInput,
@@ -21,6 +22,7 @@ import {
     parseExteriorActor,
     requiredWorkspaceCapabilityForFileAction,
     satisfiesCapabilityScope,
+    sessionAllowsFiles,
     type PlurnkStatement,
     type SessionCapabilityScope,
 } from "@plurnk/plurnk-contracts";
@@ -859,26 +861,233 @@ export const dispatchBuiltinAction = async (args: {
         };
     }
 
-    if (kind === "entry.write") {
-        if (typeof seam.writeEntry !== "function") {
+    if (kind === "entry.write" || kind === "entry.delete") {
+        if (kind === "entry.write" && typeof seam.writeEntry !== "function") {
             throw RequestError.internalError({ detail: "entry.write is not supported by this daemon." });
         }
-        const target = await resolveActionTarget(seam, rawParams, params, false);
-        assertPeerWorkspaceFullAuthority(
-            seam,
-            verifiedScopes,
-            workspaceScopeTarget(target.workspaceId, target.workspaceName),
-        );
-        await seam.activateWorkspace?.({ workspaceId: target.workspaceId });
+        if (kind === "entry.delete" && typeof seam.deleteEntry !== "function") {
+            throw RequestError.internalError({ detail: "entry.delete is not supported by this daemon." });
+        }
+        const rawTarget = typeof params.target === "string" ? params.target : "";
+        const trimmedTarget = rawTarget.trim();
+        const isWorkspaceEntryTarget = trimmedTarget.startsWith("workspace://");
+        const isSessionEntryTarget = trimmedTarget.startsWith("session://");
+        const explicitSessionProvided =
+            (typeof rawParams.sessionId === "string" && rawParams.sessionId.trim().length > 0) ||
+            (typeof params.sessionId === "string" && params.sessionId.trim().length > 0) ||
+            (typeof rawParams.sessionId === "number" && isSafeInteger(rawParams.sessionId)) ||
+            (typeof params.sessionId === "number" && isSafeInteger(params.sessionId)) ||
+            (typeof rawParams.session === "string" && rawParams.session.trim().length > 0) ||
+            (typeof params.session === "string" && params.session.trim().length > 0);
+
+        const caps = evaluatePeerCapabilities(seam, verifiedScopes);
+        const fullAuthority = caps.acp || caps.fullAuthority;
+
+        let workspaceId: number;
+        let sessionId: number | undefined;
+
+        if (fullAuthority) {
+            const target = await resolveActionTarget(seam, rawParams, params, false);
+            workspaceId = target.workspaceId;
+            if (explicitSessionProvided && !target.hasSession) {
+                throwSessionNotFound(target.sessionName);
+            }
+            if (kind === "entry.delete" && isSessionEntryTarget && !target.hasSession) {
+                throw toRequestError({
+                    problem: Problems.create(
+                        "acp",
+                        "session-required",
+                        400,
+                        "entry.delete on a session:// target requires a sessionId.",
+                        { code: "acp/session-required", target: rawTarget, retryable: false },
+                    ),
+                });
+            }
+            sessionId = target.hasSession ? target.sessionId : undefined;
+        } else {
+            const granted = await seam.listWorkspaces({ scopes: verifiedScopes });
+            const allWorkspaces = await seam.listWorkspaces();
+            const grantedIds = new Set(granted.map((w) => w.id));
+            const candidateWorkspaces = [...granted];
+            for (const ws of allWorkspaces) {
+                if (grantedIds.has(ws.id)) continue;
+                const wsScope = workspaceScopeTarget(ws.id, ws.name);
+                if (
+                    hasWorkspaceParticipantAccess(caps, wsScope) ||
+                    (ws.projectRoot === null && effectiveWorkspaceFileAccess(caps, wsScope) !== "none")
+                ) {
+                    candidateWorkspaces.push(ws);
+                }
+            }
+            const targetSessionHint =
+                typeof rawParams.sessionId === "string"
+                    ? rawParams.sessionId
+                    : typeof params.sessionId === "string"
+                      ? params.sessionId
+                      : undefined;
+            const parsedSession = targetSessionHint !== undefined ? parseSessionId(targetSessionHint) : null;
+            const explicitWsId =
+                typeof rawParams.workspaceId === "number"
+                    ? rawParams.workspaceId
+                    : typeof params.workspaceId === "number"
+                      ? params.workspaceId
+                      : parsedSession?.workspaceId;
+            const workspaceHint =
+                typeof rawParams.workspace === "string"
+                    ? rawParams.workspace
+                    : typeof params.workspace === "string"
+                      ? params.workspace
+                      : parsedSession?.workspaceName;
+            const cwdHint =
+                typeof rawParams.cwd === "string"
+                    ? rawParams.cwd
+                    : typeof params.cwd === "string"
+                      ? params.cwd
+                      : undefined;
+            const matched =
+                explicitWsId !== undefined
+                    ? candidateWorkspaces.find((w) => w.id === explicitWsId)
+                    : workspaceHint !== undefined && workspaceHint.length > 0
+                      ? candidateWorkspaces.find((w) => w.name === workspaceHint)
+                      : cwdHint !== undefined && cwdHint.length > 0 && cwdHint !== "/"
+                        ? candidateWorkspaces.find((w) => w.projectRoot === cwdHint)
+                        : candidateWorkspaces.find((w) => w.name === "default");
+            if (matched === undefined) {
+                throw toRequestError({
+                    problem: Problems.create(
+                        "core",
+                        "workspace-not-found",
+                        404,
+                        explicitWsId !== undefined
+                            ? `Workspace ${explicitWsId} does not exist.`
+                            : `Workspace ${JSON.stringify(workspaceHint ?? cwdHint ?? "default")} does not exist.`,
+                        { code: "core/workspace-not-found" },
+                    ),
+                });
+            }
+            workspaceId = matched.id;
+            const wsTarget = workspaceScopeTarget(matched.id, matched.name);
+            const wsFull = isWorkspaceFullAuthority(caps, wsTarget);
+            const wsSession = hasWorkspaceSessionAccess(caps, wsTarget);
+            const hasFilesWrite =
+                (matched.projectRoot === null
+                    ? effectiveWorkspaceFileAccess(caps, wsTarget) === "write"
+                    : satisfiesCapabilityScope(caps, `files:write:${workspaceId}`, granted));
+
+            if (wsFull) {
+                const target = await resolveActionTarget(
+                    seam,
+                    { ...rawParams, workspaceId },
+                    { ...params, workspaceId },
+                    false,
+                );
+                if (explicitSessionProvided && !target.hasSession) {
+                    throwSessionNotFound(target.sessionName);
+                }
+                if (kind === "entry.delete" && isSessionEntryTarget && !target.hasSession) {
+                    throw toRequestError({
+                        problem: Problems.create(
+                            "acp",
+                            "session-required",
+                            400,
+                            "entry.delete on a session:// target requires a sessionId.",
+                            { code: "acp/session-required", target: rawTarget, retryable: false },
+                        ),
+                    });
+                }
+                sessionId = target.hasSession ? target.sessionId : undefined;
+            } else if (wsSession && (!isWorkspaceEntryTarget || !hasFilesWrite || explicitSessionProvided)) {
+                const target = await resolveActionTarget(
+                    seam,
+                    { ...rawParams, workspaceId },
+                    { ...params, workspaceId },
+                    false,
+                );
+                if (explicitSessionProvided && !target.hasSession) {
+                    throwSessionNotFound(target.sessionName);
+                }
+                if (target.hasSession) {
+                    assertPeerSessionCeiling(
+                        seam,
+                        verifiedScopes,
+                        wsTarget,
+                        target.sessionCapabilityScope,
+                        target.sessionName,
+                    );
+                    if (isWorkspaceEntryTarget && !sessionAllowsFiles(target.sessionCapabilityScope, "write")) {
+                        throwAcpInsufficientScope([`files:write:${workspaceId}`]);
+                    }
+                    sessionId = target.sessionId;
+                } else {
+                    const derived = deriveWorkspaceSessionCapabilityScope(caps, wsTarget);
+                    if (!derived.allowed) {
+                        return throwAcpInsufficientScope([`acp:${workspaceId}`]);
+                    }
+                    if (isWorkspaceEntryTarget && !sessionAllowsFiles(derived.scope, "write")) {
+                        return throwAcpInsufficientScope([`files:write:${workspaceId}`]);
+                    }
+                    if (kind === "entry.delete" && isSessionEntryTarget) {
+                        throw toRequestError({
+                            problem: Problems.create(
+                                "acp",
+                                "session-required",
+                                400,
+                                "entry.delete on a session:// target requires a sessionId.",
+                                { code: "acp/session-required", target: rawTarget, retryable: false },
+                            ),
+                        });
+                    }
+                }
+            } else {
+                if (!hasFilesWrite) {
+                    throwAcpInsufficientScope([`files:write:${workspaceId}`]);
+                }
+                if (!isWorkspaceEntryTarget) {
+                    throwAcpInsufficientScope([`acp:${workspaceId}`, `session:${workspaceId}`]);
+                }
+            }
+        }
+
+        const entryActor = (verifiedHandle ?? verifiedName) ?? callerActor;
+        await seam.activateWorkspace?.({ workspaceId });
+
+        if (kind === "entry.write") {
+            return {
+                handled: true,
+                result: await seam.writeEntry!({
+                    workspaceId,
+                    ...(sessionId !== undefined ? { sessionId } : {}),
+                    actor: entryActor,
+                    target: rawTarget,
+                    content: typeof params.content === "string" ? params.content : "",
+                    ...(typeof params.mimetype === "string" ? { mimetype: params.mimetype } : {}),
+                    ...(params.encoding === "utf8" || params.encoding === "base64"
+                        ? { encoding: params.encoding }
+                        : {}),
+                    ...(params.mode === "replace" || params.mode === "append" ? { mode: params.mode } : {}),
+                    ...(typeof params.expectedRevision === "string" || params.expectedRevision === null
+                        ? {
+                              expectedRevision: params.expectedRevision,
+                          }
+                        : {}),
+                    ...(typeof params.createOnly === "boolean" ? { createOnly: params.createOnly } : {}),
+                }),
+            };
+        }
+
         return {
             handled: true,
-            result: await seam.writeEntry({
-                workspaceId: target.workspaceId,
-                ...(target.hasSession ? { sessionId: target.sessionId } : {}),
-                actor: callerActor,
-                target: typeof params.target === "string" ? params.target : "",
-                content: typeof params.content === "string" ? params.content : "",
-                ...(params.mode === "replace" || params.mode === "append" ? { mode: params.mode } : {}),
+            result: await seam.deleteEntry!({
+                workspaceId,
+                ...(sessionId !== undefined ? { sessionId } : {}),
+                actor: entryActor,
+                target: rawTarget,
+                ...(typeof params.channel === "string" ? { channel: params.channel } : {}),
+                ...(typeof params.expectedRevision === "string" || params.expectedRevision === null
+                    ? {
+                          expectedRevision: params.expectedRevision,
+                      }
+                    : {}),
             }),
         };
     }

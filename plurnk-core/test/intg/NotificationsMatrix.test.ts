@@ -13,10 +13,12 @@ import {
     APPLICATION_RUNTIME_STREAM_EVENTS,
     DAEMON_NOTIFICATION_EVENTS,
     Validator,
+    type CredentialFace,
     type DaemonNotification,
     type DaemonNotificationStreamEnvelope,
     type NotificationsResyncPayload,
     type NotificationsSnapshotPayload,
+    type VerifiedBearerClaims,
 } from "@plurnk/plurnk-contracts";
 import { Mock } from "@plurnk/plurnk-providers";
 import Daemon from "../../src/server/Daemon.ts";
@@ -120,7 +122,7 @@ const openSse = async (
 
 describe("Notifications matrix, Watch homomorphism, and replay", () => {
     test(
-        "{§notifications} {§http-host} {§application-session-observation} {§storage-quota} {§workspace-files} all 23 discrete notification events and notifications/snapshot validate against DaemonNotificationEnvelope, maintain Watch homomorphism with SQLite overview, respect scoping, and keep log/entry on runtime stream",
+        "{§notifications} {§http-host} {§application-session-observation} {§storage-quota} {§workspace-files} {§workspace-entries} all 25 discrete notification events and notifications/snapshot validate against DaemonNotificationEnvelope, maintain Watch homomorphism with SQLite overview, respect scoping, and keep log/entry on runtime stream",
         { timeout: 30_000 },
         async (t) => {
             const previousPersona = process.env.PLURNK_PERSONAS_reviewer;
@@ -497,6 +499,24 @@ describe("Notifications matrix, Watch homomorphism, and replay", () => {
                 createOnly: true,
             });
 
+            // 19. workspace/entry-changed (client Extended Storage write) & 20. schedule/changed
+            const entryWritten = await daemon.writeEntry({
+                workspaceId,
+                actor: "acp://operator",
+                target: "workspace:///matrix-entry.md",
+                content: "matrix entry\n",
+                createOnly: true,
+            });
+            assert.match(entryWritten.revision ?? "", /^[0-9a-f]{64}$/u);
+            daemon.emitNotification(workspaceId, "schedule/changed", {
+                workspaceId,
+                alias: "matrix-nightly",
+                event: "created",
+                status: "open",
+                owner: "acp://alice",
+                assignee: "acp://bob",
+            });
+
             // Re-hydrate after unarchive, delete ephemeralSessionId, archive workspaceId, and delete a disposable workspace
             await daemon.deleteSession({ workspaceId, sessionId: ephemeralSessionId });
             await daemon.setWorkspaceArchived({ workspaceId, archived: true });
@@ -552,12 +572,12 @@ describe("Notifications matrix, Watch homomorphism, and replay", () => {
                 );
             }
 
-            // Every single one of the 23 discrete events was emitted and validated on SSE.
+            // Every single one of the 25 discrete events was emitted and validated on SSE.
             const observedSet = new Set(allStream.notifications.map((n) => n.event));
             assert.deepEqual(
                 [...observedSet].toSorted(),
                 [...DAEMON_NOTIFICATION_EVENTS].toSorted(),
-                "all 23 discrete notification events are witnessed on GET /notifications",
+                "all 25 discrete notification events are witnessed on GET /notifications",
             );
 
             // Every SSE frame carries `<epoch>:<id>` matching daemon.notificationEpoch.
@@ -765,6 +785,432 @@ describe("Notifications matrix, Watch homomorphism, and replay", () => {
             await waitFor(() => tailMalformed.resyncs, (items) => items.length === 1);
             assert.equal(tailMalformed.resyncs[0].reason, "malformed");
             await tailMalformed.close();
+        },
+    );
+
+    test(
+        "{§notifications} {§workspace-entries} {§credential-authority} principal visibility matrix across all 25 DAEMON_NOTIFICATION_EVENTS isolates actor, files:read (including headless workspace:///), session, and acp subscribers",
+        { timeout: 30_000 },
+        async (t) => {
+            const previousPersona = process.env.PLURNK_PERSONAS_reviewer;
+            const previousOptimistic = process.env.PLURNK_SERVICE_OPTIMISTIC_WAIT_MS;
+            process.env.PLURNK_PERSONAS_reviewer = JSON.stringify({
+                description: "Matrix reviewer persona",
+                body: "Review code concisely.",
+            });
+            process.env.PLURNK_SERVICE_OPTIMISTIC_WAIT_MS = "0";
+            t.after(() => {
+                if (previousPersona === undefined) delete process.env.PLURNK_PERSONAS_reviewer;
+                else process.env.PLURNK_PERSONAS_reviewer = previousPersona;
+                if (previousOptimistic === undefined) delete process.env.PLURNK_SERVICE_OPTIMISTIC_WAIT_MS;
+                else process.env.PLURNK_SERVICE_OPTIMISTIC_WAIT_MS = previousOptimistic;
+            });
+
+            const root = await mkdtemp(join(tmpdir(), "plurnk-notifications-principals-"));
+            const releaseFile = join(root, "release-principal-stream");
+            const db = await openMigrated();
+            const http = await bindListener();
+            const questionArgs = JSON.stringify({
+                message: "Confirm Alice seat?",
+                requestedSchema: {
+                    type: "object",
+                    properties: { ok: { type: "boolean" } },
+                },
+            });
+            const provider = new Mock({
+                contextWindow: viableWindow() * 4,
+                responses: [
+                    makeMockResponse(
+                        `await plurnk.sh(${JSON.stringify({ command: `while [ ! -f "${releaseFile}" ]; do sleep 0.02; done && echo principal-stream-ok` })});\n\nawait plurnk.question(${questionArgs});\n\nawait plurnk.wait({"text":"Await Alice."});`,
+                    ),
+                    makeMockResponse('await plurnk.wait({"text":"Await stream."});'),
+                    makeMockResponse('await plurnk.done({"text":"Alice seat confirmed."});'),
+                    makeMockResponse('await plurnk.done({"text":"Bob confirmed."});'),
+                ],
+            });
+            const daemon = new Daemon({ db, provider, http });
+            t.after(async () => {
+                await daemon.stop();
+                await http.close();
+                await db.close();
+                await rm(root, { recursive: true, force: true });
+            });
+
+            await daemon.start();
+            const { port } = http.httpAddress();
+            const tokens = new Map<string, VerifiedBearerClaims>([
+                [
+                    "acp-token",
+                    {
+                        subject: "root-admin",
+                        handle: "admin",
+                        scopes: ["openid", "acp"],
+                        expiresAt: Date.now() + 60_000,
+                    },
+                ],
+                [
+                    "session-token",
+                    {
+                        subject: "driver-id",
+                        handle: "driver",
+                        scopes: ["openid", "session", "files:read"],
+                        expiresAt: Date.now() + 60_000,
+                    },
+                ],
+                [
+                    "actor-alice",
+                    {
+                        subject: "alice",
+                        handle: "alice",
+                        scopes: ["openid", "actor"],
+                        expiresAt: Date.now() + 60_000,
+                    },
+                ],
+                [
+                    "actor-alice-files",
+                    {
+                        subject: "alice",
+                        handle: "alice",
+                        scopes: ["openid", "actor", "files:read"],
+                        expiresAt: Date.now() + 60_000,
+                    },
+                ],
+                [
+                    "files-rooted-ro",
+                    {
+                        subject: "file-reader",
+                        handle: "freader",
+                        scopes: ["openid", "files:read:rooted-ws"],
+                        expiresAt: Date.now() + 60_000,
+                    },
+                ],
+                [
+                    "files-headless-ro",
+                    {
+                        subject: "headless-reader",
+                        handle: "hreader",
+                        scopes: ["openid", "files:read:headless-ws"],
+                        expiresAt: Date.now() + 60_000,
+                    },
+                ],
+            ]);
+            const face: CredentialFace = {
+                issuer: () => `http://127.0.0.1:${port}`,
+                scopesSupported: [
+                    "openid",
+                    "acp",
+                    "session",
+                    "actor",
+                    "files:read",
+                    "files:write",
+                ],
+                verify: async (token) => tokens.get(token) ?? null,
+            };
+            daemon.credentials.publish(face);
+
+            const acpStream = await openSse(t, port, "", { authorization: "Bearer acp-token" });
+            const sessionStream = await openSse(t, port, "", { authorization: "Bearer session-token" });
+            const actorStream = await openSse(t, port, "", { authorization: "Bearer actor-alice" });
+            const actorFilesStream = await openSse(t, port, "", { authorization: "Bearer actor-alice-files" });
+            const filesRootedStream = await openSse(t, port, "", { authorization: "Bearer files-rooted-ro" });
+            const filesHeadlessStream = await openSse(t, port, "", { authorization: "Bearer files-headless-ro" });
+
+            for (const s of [
+                acpStream,
+                sessionStream,
+                actorStream,
+                actorFilesStream,
+                filesRootedStream,
+                filesHeadlessStream,
+            ]) {
+                await waitFor(() => s.snapshots, (items) => items.length === 1);
+            }
+            // Headless workspace is never disclosed in initial notifications/snapshot for files-only principal.
+            assert.deepEqual(filesHeadlessStream.snapshots[0].workspaces, []);
+            assert.deepEqual(filesHeadlessStream.snapshots[0].sessions, []);
+
+            // Trigger all 25 events across rooted-ws and headless-ws.
+            const { workspaceId: rootedWs } = await daemon.createWorkspace({
+                name: "rooted-ws",
+                projectRoot: root,
+            });
+            const { workspaceId: headlessWs } = await daemon.createWorkspace({
+                name: "headless-ws",
+                projectRoot: null,
+            });
+            const headlessScopedStream = await openSse(t, port, "/headless-ws", {
+                authorization: "Bearer files-headless-ro",
+            });
+            await waitFor(() => headlessScopedStream.snapshots, (items) => items.length === 1);
+            assert.deepEqual(headlessScopedStream.snapshots[0].workspaces, []);
+
+            const { workspaceId: tempWs } = await daemon.createWorkspace({
+                name: "temp-ws",
+                projectRoot: null,
+            });
+            await daemon.renameWorkspace(tempWs, "temp-ws-renamed");
+
+            await daemon.activateWorkspace({ workspaceId: rootedWs });
+            await daemon.invokeModuleAction(
+                "workspace.config.set",
+                { key: "PLURNK_PROVIDERS_EFFORT", value: "adaptive" },
+                { scope: "workspace", workspaceId: rootedWs },
+            );
+            await daemon.invokeModuleAction(
+                "workspace.env.add",
+                { alias: "PRINC_KEY", value: "v1" },
+                { scope: "workspace", workspaceId: rootedWs },
+            );
+
+            const { sessionId: mainSid } = await daemon.createSession({
+                workspaceId: rootedWs,
+                name: "main",
+                persona: "reviewer",
+            });
+            const { sessionId: tempSid } = await daemon.createSession({
+                workspaceId: rootedWs,
+                name: "temp-sess",
+            });
+            await daemon.setSessionTitle({ workspaceId: rootedWs, sessionId: mainSid, title: "Principal Matrix" });
+            await daemon.setSessionPersona({ workspaceId: rootedWs, sessionId: mainSid, persona: null });
+
+            await ownSession(db, rootedWs, mainSid);
+            const { loopId: aliceLoopId } = await daemon.runLoop({
+                workspaceId: rootedWs,
+                sessionId: mainSid,
+                prompt: "Hello from Alice.",
+                source: "acp://alice/sessions/main/messages/msg-alice-1",
+                actor: { id: "alice", handle: "alice" },
+            });
+
+            await waitFor(
+                () => acpStream.notifications.filter((n) => n.event === "loop/proposal"),
+                (items) => items.length === 1,
+                { timeoutMs: 10_000 },
+            );
+            const prop = acpStream.notifications.find(
+                (n): n is Extract<DaemonNotification, { event: "loop/proposal" }> => n.event === "loop/proposal",
+            )!;
+            await daemon.resolveProposal(
+                prop.data.logEntryId,
+                { decision: "accept" },
+                { workspaceId: rootedWs, address: TEST_OWNER },
+            );
+
+            await waitFor(
+                () => acpStream.notifications.filter((n) => n.event === "loop/interaction"),
+                (items) => items.length === 1,
+                { timeoutMs: 10_000 },
+            );
+            await waitFor(
+                () => acpStream.notifications.filter((n) => n.event === "loop/parked"),
+                (items) => items.length === 1,
+                { timeoutMs: 10_000 },
+            );
+            const intr = acpStream.notifications.find(
+                (n): n is Extract<DaemonNotification, { event: "loop/interaction" }> =>
+                    n.event === "loop/interaction",
+            )!;
+            await daemon.resolveClientInteraction(
+                intr.data.interactionId,
+                { action: "accept", content: { ok: true } },
+                { workspaceId: rootedWs, address: TEST_OWNER },
+            );
+            await waitFor(
+                () => acpStream.notifications.filter((n) => n.event === "loop/parked"),
+                (items) => items.length === 2,
+                { timeoutMs: 10_000 },
+            );
+            await writeFile(releaseFile, "ok");
+            await waitFor(
+                () =>
+                    acpStream.notifications.filter(
+                        (n) => n.event === "loop/terminated" && n.sessionId === mainSid,
+                    ),
+                (items) => items.length === 1,
+                { timeoutMs: 15_000 },
+            );
+
+            // Second loop from Bob (cross-actor isolation check for Alice).
+            await daemon.runLoop({
+                workspaceId: rootedWs,
+                sessionId: mainSid,
+                prompt: "Hello from Bob.",
+                source: "acp://bob/sessions/main/messages/msg-bob-1",
+                actor: { id: "bob", handle: "bob" },
+            });
+            await waitFor(
+                () =>
+                    acpStream.notifications.filter(
+                        (n) => n.event === "loop/terminated" && n.sessionId === mainSid,
+                    ),
+                (items) => items.length === 2,
+                { timeoutMs: 10_000 },
+            );
+
+            daemon.notifyNotice(rootedWs, {
+                sessionId: mainSid,
+                loopId: aliceLoopId,
+                notice: {
+                    source: "provider:local",
+                    kind: "output_unaccounted",
+                    level: "warn",
+                    message: "Principal matrix notice.",
+                },
+            });
+
+            // File & Entry mutations across rootedWs and headlessWs.
+            await daemon.writeWorkspaceFile({
+                workspaceId: rootedWs,
+                path: "rooted.md",
+                content: "rooted file\n",
+                createOnly: true,
+            });
+            await daemon.writeEntry({
+                workspaceId: rootedWs,
+                actor: "alice",
+                target: "workspace:///rooted-entry.md",
+                content: "rooted entry\n",
+                createOnly: true,
+            });
+            await daemon.writeEntry({
+                workspaceId: headlessWs,
+                actor: "hwriter",
+                target: "workspace:///headless-entry.md",
+                content: "headless entry\n",
+                createOnly: true,
+            });
+
+            // Schedule changes: owned by Alice, assigned to Alice, and cross-actor (Bob/Carol).
+            daemon.emitNotification(rootedWs, "schedule/changed", {
+                workspaceId: rootedWs,
+                alias: "alice-owned",
+                event: "created",
+                status: "open",
+                owner: "acp://alice",
+                assignee: "acp://bob",
+            });
+            daemon.emitNotification(rootedWs, "schedule/changed", {
+                workspaceId: rootedWs,
+                alias: "alice-assigned",
+                event: "updated",
+                status: "review",
+                owner: "acp://bob",
+                assignee: "acp://alice",
+            });
+            daemon.emitNotification(rootedWs, "schedule/changed", {
+                workspaceId: rootedWs,
+                alias: "bob-only",
+                event: "triggered",
+                status: "open",
+                owner: "acp://bob",
+                assignee: "acp://carol",
+            });
+
+            await daemon.setSessionArchived({ workspaceId: rootedWs, sessionId: tempSid, archived: true });
+            await daemon.setSessionArchived({ workspaceId: rootedWs, sessionId: tempSid, archived: false });
+            await daemon.deleteSession({ workspaceId: rootedWs, sessionId: tempSid });
+            await daemon.setWorkspaceArchived({ workspaceId: tempWs, archived: true });
+            await daemon.setWorkspaceArchived({ workspaceId: tempWs, archived: false });
+            await daemon.deleteWorkspace({ workspaceId: tempWs });
+            daemon.announceHibernating({
+                idleSince: "2026-12-21T00:00:00.000Z",
+                nextWakeAt: null,
+            });
+
+            await waitFor(
+                () => acpStream.notifications.filter((n) => n.event === "service/hibernating"),
+                (items) => items.length === 1,
+                { timeoutMs: 5_000 },
+            );
+
+            // 1. acp principal saw all 25 DAEMON_NOTIFICATION_EVENTS.
+            assert.deepEqual(
+                [...new Set(acpStream.notifications.map((n) => n.event))].toSorted(),
+                [...DAEMON_NOTIFICATION_EVENTS].toSorted(),
+                "acp principal receives all 25 DAEMON_NOTIFICATION_EVENTS",
+            );
+
+            // 2. session + files:read principal receives workspace/entry-changed (rooted + headless) and all 3 schedule/changed frames.
+            assert.equal(
+                sessionStream.notifications.filter((n) => n.event === "workspace/entry-changed").length,
+                2,
+            );
+            assert.equal(
+                sessionStream.notifications.filter((n) => n.event === "schedule/changed").length,
+                3,
+            );
+
+            // 3. actor-only principal (Alice without files:read):
+            // - NEVER receives workspace/entry-changed or workspace/file-changed
+            // - Receives schedule/changed ONLY where owner === acp://alice or assignee === acp://alice
+            // - Receives only Alice's loop/started, loop/interaction, loop/gate-settled(interaction), and session/replied
+            assert.equal(
+                actorStream.notifications.some((n) => n.event === "workspace/entry-changed"),
+                false,
+                "actor-only principal without files:read never receives workspace/entry-changed",
+            );
+            assert.equal(
+                actorStream.notifications.some((n) => n.event === "workspace/file-changed"),
+                false,
+            );
+            const actorSchedules = actorStream.notifications
+                .filter((n): n is Extract<DaemonNotification, { event: "schedule/changed" }> => n.event === "schedule/changed")
+                .map((n) => n.data.alias);
+            assert.deepEqual(actorSchedules, ["alice-owned", "alice-assigned"]);
+            const actorEvents = new Set(actorStream.notifications.map((n) => n.event));
+            assert.deepEqual(
+                [...actorEvents].toSorted(),
+                [
+                    "loop/gate-settled",
+                    "loop/interaction",
+                    "loop/started",
+                    "schedule/changed",
+                    "session/replied",
+                ],
+            );
+            assert.equal(
+                actorStream.notifications.some(
+                    (n) =>
+                        n.event === "session/replied" &&
+                        n.data.reply.excerpt.includes("Bob confirmed"),
+                ),
+                false,
+                "Bob's reply is withheld from Alice's actor stream",
+            );
+
+            // 4. actor + files:read principal DOES receive workspace/entry-changed alongside Alice's actor frames.
+            assert.equal(
+                actorFilesStream.notifications.filter((n) => n.event === "workspace/entry-changed").length,
+                2,
+            );
+
+            // 5. files:read:rooted-ws receives only rootedWs workspace, file-changed, and entry-changed events.
+            assert.deepEqual(
+                [...new Set(filesRootedStream.notifications.map((n) => n.event))].toSorted(),
+                ["workspace/created", "workspace/entry-changed", "workspace/file-changed"],
+            );
+            assert.ok(filesRootedStream.notifications.every((n) => n.workspaceId === rootedWs));
+
+            // 6. files:read:headless-ws receives workspace/entry-changed on headlessWs (both /notifications and /notifications/headless-ws) without workspace/created leak!
+            assert.deepEqual(
+                filesHeadlessStream.notifications.map((n) => ({
+                    event: n.event,
+                    workspaceId: n.workspaceId,
+                    target: n.event === "workspace/entry-changed" ? n.data.target : null,
+                })),
+                [
+                    {
+                        event: "workspace/entry-changed",
+                        workspaceId: headlessWs,
+                        target: "workspace:///headless-entry.md",
+                    },
+                ],
+            );
+            assert.deepEqual(
+                headlessScopedStream.notifications.map((n) => n.event),
+                ["workspace/entry-changed"],
+            );
         },
     );
 });

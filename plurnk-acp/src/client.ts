@@ -11,6 +11,7 @@ import type {
     ApplicationWorkspaceArchiving,
     ApplicationWorkspaceDeletion,
     ClientEnvelope,
+    ClientEntryDeleteResult,
     ClientEntryFindItem,
     ClientEntryFindResult,
     ClientEntryWriteResult,
@@ -57,10 +58,18 @@ import type {
 } from "@plurnk/plurnk-contracts";
 
 export type {
+    ClientEntryDeleteResult,
     ClientEntryFindItem,
     ClientEntryFindResult,
     ClientEntryWriteResult,
 };
+
+export interface AcpAttachmentMetadata {
+    readonly uri: string;
+    readonly url: string;
+    readonly name?: string;
+    readonly mimeType?: string;
+}
 
 export interface AcpInitializeMetadata {
     readonly policy?: ApplicationDaemonPolicy;
@@ -109,6 +118,7 @@ export interface AcpOperationMetadata {
     readonly receipt?: Readonly<Record<string, unknown>>;
     readonly reasoning?: { readonly url: string; readonly mimeType: string };
     readonly body?: { readonly url: string; readonly mimeType?: string };
+    readonly attachments?: readonly AcpAttachmentMetadata[];
 }
 
 export interface AcpOverviewReply extends ApplicationSessionReply {
@@ -528,9 +538,21 @@ export interface PlurnkActionMap {
         readonly params: AcpActionTargetParams & {
             readonly target: string;
             readonly content: string;
+            readonly mimetype?: string;
+            readonly encoding?: "utf8" | "base64";
             readonly mode?: "replace" | "append";
+            readonly expectedRevision?: string | null;
+            readonly createOnly?: boolean;
         };
         readonly result: ClientEntryWriteResult;
+    };
+    readonly "entry.delete": {
+        readonly params: AcpActionTargetParams & {
+            readonly target: string;
+            readonly channel?: string;
+            readonly expectedRevision?: string | null;
+        };
+        readonly result: ClientEntryDeleteResult;
     };
     readonly "entry.find": {
         readonly params: AcpActionTargetParams & {

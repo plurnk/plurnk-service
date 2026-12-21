@@ -1,6 +1,6 @@
 // {§acp-plurnk-metadata} Pure log-entry field extraction and response classification for ACP v2 translation.
 
-import type { ToolCallContent } from "@agentclientprotocol/sdk/experimental/v2/unstable";
+import type { ContentBlock, ToolCallContent } from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import {
     addressOf,
     extractActor,
@@ -12,7 +12,7 @@ import {
     type ApplicationInboxMessage,
     type LogEntryWire,
 } from "@plurnk/plurnk-contracts";
-import type { AcpInboxItem } from "./client.ts";
+import type { AcpAttachmentMetadata, AcpInboxItem } from "./client.ts";
 
 export { extractMessageId };
 
@@ -351,6 +351,128 @@ export const cleanReceipt = (
     return { receipt, contentBlocks };
 };
 
+const extractRawResponseAttachments = (
+    entry: LogEntryWire,
+    parsedRx: unknown,
+    attrs: Readonly<Record<string, unknown>>,
+): readonly Record<string, unknown>[] => {
+    if (isRecord(parsedRx) && Array.isArray(parsedRx.attachments)) {
+        return parsedRx.attachments.filter(isRecord);
+    }
+    if ("evidence" in entry && isRecord(entry.evidence) && Array.isArray(entry.evidence.attachments)) {
+        return entry.evidence.attachments.filter(isRecord);
+    }
+    if (Array.isArray(attrs.attachments)) {
+        return attrs.attachments.filter(isRecord);
+    }
+    return [];
+};
+
+const buildMessageAttachmentResourceUri = (
+    sessionName: string,
+    loopId: number,
+    replyId: number,
+    index: number,
+    name: string,
+): string => {
+    const cleanName = name.trim().length > 0 ? name.trim() : `attachment-${index}`;
+    const encodedName = cleanName
+        .split("/")
+        .filter((part) => part.length > 0 && part !== "." && part !== "..")
+        .map((part) => encodeURIComponent(part))
+        .join("/");
+    return `plurnk:///messages/${encodeURIComponent(sessionName)}/${loopId}/${replyId}/${index}/${encodedName || `attachment-${index}`}`;
+};
+
+const attachmentBasenameOf = (uri: string, index: number): string => {
+    const stripped = uri.split(/[?#]/u, 1)[0] ?? "";
+    const lastSlash = stripped.lastIndexOf("/");
+    const tail = lastSlash >= 0 ? stripped.slice(lastSlash + 1) : stripped;
+    if (tail.length === 0) return `attachment-${index}`;
+    try {
+        const decoded = decodeURIComponent(tail).trim();
+        return decoded.length > 0 ? decoded : `attachment-${index}`;
+    } catch {
+        return tail;
+    }
+};
+
+export const projectResponseAttachments = (args: {
+    readonly entry: LogEntryWire;
+    readonly parsedRx: unknown;
+    readonly attrs: Readonly<Record<string, unknown>>;
+    readonly workspaceId: number;
+    readonly sessionName: string;
+    readonly origin?: string;
+}): {
+    readonly attachments: readonly AcpAttachmentMetadata[];
+    readonly contentBlocks: readonly ContentBlock[];
+} => {
+    const { entry, parsedRx, attrs, workspaceId, sessionName, origin } = args;
+    const rawList = extractRawResponseAttachments(entry, parsedRx, attrs);
+    if (rawList.length === 0) {
+        return { attachments: [], contentBlocks: [] };
+    }
+    const attachments: AcpAttachmentMetadata[] = [];
+    const contentBlocks: ContentBlock[] = [];
+    const hasOrigin = typeof origin === "string" && origin.length > 0;
+    for (const [index, item] of rawList.entries()) {
+        const explicitName =
+            typeof item.name === "string" && item.name.trim().length > 0 ? item.name.trim() : undefined;
+        const uri =
+            typeof item.uri === "string" && item.uri.trim().length > 0
+                ? item.uri.trim()
+                : buildMessageAttachmentResourceUri(
+                      sessionName,
+                      entry.loopId,
+                      entry.id,
+                      index,
+                      explicitName ?? `attachment-${index}`,
+                  );
+        const displayName = explicitName ?? attachmentBasenameOf(uri, index);
+        const mimeType =
+            typeof item.mimeType === "string" && item.mimeType.trim().length > 0
+                ? item.mimeType.trim()
+                : typeof item.mediaType === "string" && item.mediaType.trim().length > 0
+                  ? item.mediaType.trim()
+                  : undefined;
+        const relativePath = `/acp/${workspaceId}/entries?target=${encodeURIComponent(uri)}`;
+        const url = hasOrigin ? `${origin}${relativePath}` : relativePath;
+        const sdkValidUri = hasOrigin ? url : `http://127.0.0.1${relativePath}`;
+        attachments.push({
+            uri,
+            url,
+            ...(explicitName !== undefined ? { name: explicitName } : {}),
+            ...(mimeType !== undefined ? { mimeType } : {}),
+        });
+
+        const rawBlob = typeof item.blob === "string" && item.blob.length > 0 ? item.blob : undefined;
+        const essence = mimeType !== undefined ? (mimeType.split(";", 1)[0]?.trim().toLowerCase() ?? "") : "";
+        if (rawBlob !== undefined && mimeType !== undefined && essence.startsWith("image/")) {
+            contentBlocks.push({
+                type: "image",
+                data: rawBlob,
+                mimeType,
+                uri: sdkValidUri,
+            });
+        } else if (rawBlob !== undefined && mimeType !== undefined && essence.startsWith("audio/")) {
+            contentBlocks.push({
+                type: "audio",
+                data: rawBlob,
+                mimeType,
+            });
+        } else {
+            contentBlocks.push({
+                type: "resource_link",
+                uri: sdkValidUri,
+                name: displayName,
+                ...(mimeType !== undefined ? { mimeType } : {}),
+            });
+        }
+    }
+    return { attachments, contentBlocks };
+};
+
 export const isResponseMessage = (
     entry: LogEntryWire,
     parsedRx: unknown,
@@ -362,7 +484,10 @@ export const isResponseMessage = (
     if (entry.op !== "send" && entry.op !== "done" && entry.op !== "fail" && entry.op !== "kill") return false;
     const statusRx = statusOf(entry);
     if (statusRx < 200 || statusRx >= 300) return false;
-    if (text.trim().length === 0) return false;
+    const hasAttachments =
+        (entry.op === "send" || entry.op === "done" || entry.op === "fail") &&
+        extractRawResponseAttachments(entry, parsedRx, attrs).length > 0;
+    if (text.trim().length === 0 && !hasAttachments) return false;
     const deliveredReply = attrs.kind === "reply";
     const repliedToList = isRecord(parsedRx)
         ? Array.isArray(parsedRx.repliedTo)

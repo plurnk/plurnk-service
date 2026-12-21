@@ -2,14 +2,14 @@
 // Per SPEC {§scheme-manifest} — uniform read/write/delete that the engine drives for
 // cross-scheme orchestration of COPY/MOVE/KILL.
 
-import { isRecord } from "@plurnk/plurnk-contracts";
+import { extractActor, isDefaultExteriorActor, isRecord, sanitizeActorDisplayName } from "@plurnk/plurnk-contracts";
 import { contentHash } from "../sql/content-hash.ts";
 import EntryReadable from "./_entry-readable.ts";
 import type { PlurnkSchemeContext } from "./scheme-types.ts";
 import type { ByteSource } from "../content/byte-view.ts";
 import type { ChannelProducerResult, ChannelState, EntryCoordinate, EntryData, StoredEntryData } from "@plurnk/plurnk-schemes";
 export type { EntryData } from "@plurnk/plurnk-schemes";
-import { entryAddress, missDetail, missExtensions } from "../sql/plurnk-uri.ts";
+import { entryAddress, missDetail, missExtensions, renderAddress } from "../sql/plurnk-uri.ts";
 import Results, { type SchemeResultBase } from "../sql/results.ts";
 import type { Mimetypes } from "@plurnk/plurnk-mimetypes/runtime";
 import MimetypeBinary from "../content/mimetype-binary.ts";
@@ -57,6 +57,30 @@ export interface DeleteEntryResult extends SchemeResultBase {
     // applyResolution can unlink on accept. Internal entry deletes execute inline (200).
     attrs?: object;
 }
+
+export const normalizeEntryChangeActor = (raw: string | undefined): string | undefined => {
+    if (typeof raw !== "string") return undefined;
+    const trimmed = raw.trim();
+    if (trimmed.length === 0) return undefined;
+    if (trimmed.includes("://")) return extractActor(trimmed);
+    if (isDefaultExteriorActor(trimmed) || trimmed === "_plurnk") return undefined;
+    return sanitizeActorDisplayName(trimmed);
+};
+
+export const entryChannelWireBytes = async (
+    content: string,
+    mimetype: string,
+    mimetypes?: Mimetypes,
+): Promise<Buffer> =>
+    (await MimetypeBinary.isBinaryMimetype(mimetype, mimetypes))
+        ? Buffer.from(content, "base64")
+        : Buffer.from(content, "utf8");
+
+export const entryChannelRevision = async (
+    content: string,
+    mimetype: string,
+    mimetypes?: Mimetypes,
+): Promise<string> => contentHash(await entryChannelWireBytes(content, mimetype, mimetypes));
 
 export default class EntryCrud {
     // {§db-migrations} — the non-null identity scheme persisted by a manifest.
@@ -283,6 +307,28 @@ export default class EntryCrud {
             && !await MimetypeBinary.isBinaryMimetype(source.data.mimetype, ctx.mimetypes)) {
             await EntryReadable.sync(ctx, published.id, source.name, defaultChannel, source.content, source.data.mimetype);
         }
+        if (scheme === "workspace" && ctx.entryChangedNotify !== undefined) {
+            const preferredName =
+                ctx.entryChangedChannel
+                ?? (channels.length === 1 ? channels[0]?.name : undefined)
+                ?? defaultChannel;
+            const targetChannelObj = channels.find(({ name }) => name === preferredName) ?? channels[0];
+            if (targetChannelObj !== undefined) {
+                const revision = targetChannelObj.data.bytes !== undefined
+                    ? contentHash(targetChannelObj.data.bytes)
+                    : await entryChannelRevision(targetChannelObj.content, targetChannelObj.data.mimetype, ctx.mimetypes);
+                const actor = ctx.writer === "client" ? normalizeEntryChangeActor(ctx.client?.actor) : undefined;
+                ctx.entryChangedNotify({
+                    workspaceId,
+                    target: renderAddress({ scheme, authority, pathname }),
+                    channel: targetChannelObj.name,
+                    source: ctx.writer,
+                    event: ctx.entryEventOverride ?? (created ? "create" : "write"),
+                    revision,
+                    ...(actor === undefined ? {} : { actor }),
+                });
+            }
+        }
         return { status: created ? 201 : 200, created, entryId: published.id };
     }
 
@@ -303,6 +349,17 @@ export default class EntryCrud {
         }
         await db.crud_delete_entry.run({ entry_id: existing.id });
         // CASCADE on entry_channels per FK constraints.
+        if (scheme === "workspace" && ctx.entryChangedNotify !== undefined) {
+            const actor = ctx.writer === "client" ? normalizeEntryChangeActor(ctx.client?.actor) : undefined;
+            ctx.entryChangedNotify({
+                workspaceId,
+                target: renderAddress({ scheme, authority, pathname }),
+                source: ctx.writer,
+                event: ctx.entryEventOverride ?? "delete",
+                revision: null,
+                ...(actor === undefined ? {} : { actor }),
+            });
+        }
         return { status: 200 };
     }
 
@@ -356,6 +413,18 @@ export default class EntryCrud {
             );
         }
         await db.crud_delete_empty_entry.run({ entry_id: existing.id });
+        if (scheme === "workspace" && ctx.entryChangedNotify !== undefined) {
+            const actor = ctx.writer === "client" ? normalizeEntryChangeActor(ctx.client?.actor) : undefined;
+            ctx.entryChangedNotify({
+                workspaceId,
+                target: renderAddress({ scheme, authority, pathname }),
+                channel,
+                source: ctx.writer,
+                event: ctx.entryEventOverride ?? "delete",
+                revision: null,
+                ...(actor === undefined ? {} : { actor }),
+            });
+        }
         return { status: 200 };
     }
 }

@@ -13,6 +13,7 @@ import {
     isRecord,
     isWorkspaceFullAuthority,
     parseExteriorActor,
+    type PrincipalCapabilities,
 } from "@plurnk/plurnk-contracts";
 import type { ApplicationPort } from "@plurnk/plurnk-contracts/port";
 import type { ActorDirectory } from "./actors.ts";
@@ -29,6 +30,16 @@ import {
 import { dispatchBuiltinAction, resolveActionTarget } from "./actions/builtin.ts";
 import { BUILTIN_ACTIONS, TARGET_PROPS, formatParameterRejection } from "./actions/schemas.ts";
 import { runSlashCommand } from "./actions/slash.ts";
+
+export const isAllowedFilesPrincipalAction = (
+    kind: string,
+    capabilities: PrincipalCapabilities,
+): boolean =>
+    isAllowedFilesOnlyAcpAction(kind) ||
+    ((kind === "entry.write" || kind === "entry.delete") &&
+        (capabilities.filesAll !== "none" ||
+            capabilities.filesByWorkspace.size > 0 ||
+            capabilities.filesByWorkspaceName.size > 0));
 
 export const isAllowedActorParticipantAction = (kind: string): boolean =>
     kind === "ping" ||
@@ -109,7 +120,7 @@ export const handlePlurnkAction = async (
         const hasSessionCap = hasAnySessionAccess(evaluatedCaps.capabilities);
         const hasActorCap = hasAnyActorAccess(evaluatedCaps.capabilities);
         if (!hasSessionCap) {
-            const allowedFilesAction = isAllowedFilesOnlyAcpAction(kind);
+            const allowedFilesAction = isAllowedFilesPrincipalAction(kind, evaluatedCaps.capabilities);
             const allowedActorAction = hasActorCap && isAllowedActorParticipantAction(kind);
             if (!allowedFilesAction && !allowedActorAction) {
                 throw toRequestError({

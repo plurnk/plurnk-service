@@ -1,5 +1,6 @@
-// {§acp-http-authorization} {§acp-body-reference} {§acp-history-window} {§acp-actor-isolation} HTTP/WebSocket transport admission, CORS, and resource routes.
+// {§acp-http-authorization} {§acp-body-reference} {§acp-workspace-entries} {§acp-history-window} {§acp-actor-isolation} HTTP/WebSocket transport admission, CORS, and resource routes.
 
+import { createHash } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { basename } from "node:path";
 import { pipeline } from "node:stream/promises";
@@ -57,7 +58,8 @@ export { writeHttpProblem, writeSocketProblem };
 export const applyCorsHeaders = (res: ServerResponse, allowOrigin: string): void => {
     const headers = buildCorsHeaders(allowOrigin, {
         methods: "GET, HEAD, POST, PUT, DELETE, OPTIONS",
-        allowHeaders: "authorization, content-type, acp-connection-id, acp-session-id, accept, if-match, if-none-match, traceparent, tracestate",
+        allowHeaders:
+            "authorization, content-type, acp-connection-id, acp-session-id, accept, if-match, if-none-match, last-event-id, mcp-protocol-version, traceparent, tracestate",
         exposeHeaders: "acp-connection-id, acp-session-id, etag, x-plurnk-revision, content-disposition",
     });
     for (const [key, value] of Object.entries(headers)) {
@@ -88,13 +90,13 @@ export const admitRequest = (
         allowQueryToken,
     });
 
-const assertIsolatedEntryAccess = async (args: {
+export const assertIsolatedEntryAccess = async (args: {
     readonly seam: ApplicationPort;
     readonly res: ServerResponse;
     readonly resourceOrigin: string;
     readonly workspaceId: number;
     readonly wsTarget: WorkspaceScopeTarget;
-    readonly sessionId: number;
+    readonly sessionId?: number;
     readonly target: string;
     readonly channelParam: string | null;
     readonly isolatedActorId: string;
@@ -106,7 +108,6 @@ const assertIsolatedEntryAccess = async (args: {
         resourceOrigin,
         workspaceId,
         wsTarget,
-        sessionId,
         target,
         channelParam,
         isolatedActorId,
@@ -161,18 +162,148 @@ const assertIsolatedEntryAccess = async (args: {
         );
     }
 
+    const resolveSessionIdByName = async (rawName: string): Promise<number | undefined> => {
+        if (args.sessionId !== undefined) return args.sessionId;
+        let decoded: string;
+        try {
+            decoded = decodeURIComponent(rawName).trim();
+        } catch {
+            return undefined;
+        }
+        if (decoded.length === 0) return undefined;
+        const found = await seam
+            .readSession({ workspaceId, identity: { name: decoded } })
+            .catch(() => null);
+        return found?.id;
+    };
+
+    const replyAttachmentMatch =
+        /^plurnk:\/\/\/messages\/([^/]+)\/(\d+)\/(\d+)\/(\d+)\/(.+)$/u.exec(strippedTarget);
+    if (replyAttachmentMatch !== null) {
+        const effectiveSessionId = await resolveSessionIdByName(replyAttachmentMatch[1] ?? "");
+        const loopId = Number(replyAttachmentMatch[2]);
+        const replyId = Number(replyAttachmentMatch[3]);
+        if (
+            effectiveSessionId === undefined ||
+            !Number.isSafeInteger(loopId) ||
+            !Number.isSafeInteger(replyId)
+        ) {
+            return rejectForbiddenActor(
+                `Actor '${isolatedActorId}' is not authorized to read attachment '${target}'.`,
+            );
+        }
+        const [logRows, messages] = await Promise.all([
+            seam
+                .readLog({
+                    workspaceId,
+                    sessionId: effectiveSessionId,
+                    loopId,
+                    sinceId: Math.max(0, replyId - 1),
+                    beforeId: replyId + 1,
+                    limit: 1,
+                })
+                .catch(() => []),
+            seam
+                .readMessages({ workspaceId, sessionId: effectiveSessionId, loopId })
+                .catch(() => []),
+        ]);
+        const matchedRow = logRows.find((r) => r.id === replyId && r.loopId === loopId);
+        if (matchedRow !== undefined) {
+            const parsedRx = parseJsonOrValue(matchedRow.rx);
+            const ownsReply =
+                (Array.isArray(matchedRow.repliedToActors) &&
+                    matchedRow.repliedToActors.some((p) => p.id === isolatedActorId)) ||
+                (Array.isArray(matchedRow.repliedToSources) &&
+                    matchedRow.repliedToSources.some(
+                        (src) => extractExteriorActorId(src) === isolatedActorId,
+                    )) ||
+                extractExteriorActorId(addressOf(matchedRow)) === isolatedActorId ||
+                (isRecord(parsedRx) &&
+                    Array.isArray(parsedRx.repliedToActors) &&
+                    parsedRx.repliedToActors.some(
+                        (p) => isRecord(p) && p.id === isolatedActorId,
+                    )) ||
+                (isRecord(parsedRx) &&
+                    Array.isArray(parsedRx.repliedTo) &&
+                    parsedRx.repliedTo.some(
+                        (src) => typeof src === "string" && extractExteriorActorId(src) === isolatedActorId,
+                    ));
+            if (ownsReply) {
+                return true;
+            }
+        }
+        const matchedMsg = messages.find((m) => m.direction === "outbound" && m.id === replyId);
+        if (matchedMsg !== undefined) {
+            const inboundBySource = new Map(
+                messages
+                    .filter((m) => m.direction === "inbound" && typeof m.source === "string")
+                    .map((m) => [m.source!, m]),
+            );
+            const ownsOutbound = matchedMsg.repliedTo.some((src) => {
+                if (extractExteriorActorId(src) === isolatedActorId) return true;
+                const inbound = inboundBySource.get(src);
+                return (
+                    inbound !== undefined &&
+                    (inbound.actor?.id === isolatedActorId ||
+                        extractExteriorActorId(inbound.source ?? "") === isolatedActorId)
+                );
+            });
+            if (ownsOutbound) {
+                return true;
+            }
+        }
+        return rejectForbiddenActor(
+            `Actor '${isolatedActorId}' is not authorized to read attachment '${target}'.`,
+        );
+    }
+
     if (strippedTarget.startsWith("message://")) {
+        const msgAuthorityMatch = /^message:\/\/([^/?#]+)\//u.exec(strippedTarget);
+        const effectiveSessionId =
+            args.sessionId ??
+            (msgAuthorityMatch !== null
+                ? await resolveSessionIdByName(msgAuthorityMatch[1] ?? "")
+                : undefined);
+        if (effectiveSessionId === undefined) {
+            return rejectForbiddenActor(
+                `Actor '${isolatedActorId}' is not authorized to read message '${target}'.`,
+            );
+        }
         const [messages, inbox, openMessages, logRows] = await Promise.all([
-            seam.readMessages({ workspaceId, sessionId }).catch(() => []),
-            seam.readInbox({ workspaceId, sessionId }).catch(() => []),
-            seam.readOpenMessages({ workspaceId, sessionId }).catch(() => []),
-            readAllLogEntries(seam, { workspaceId, sessionId }).catch(() => []),
+            seam.readMessages({ workspaceId, sessionId: effectiveSessionId }).catch(() => []),
+            seam.readInbox({ workspaceId, sessionId: effectiveSessionId }).catch(() => []),
+            seam.readOpenMessages({ workspaceId, sessionId: effectiveSessionId }).catch(() => []),
+            readAllLogEntries(seam, { workspaceId, sessionId: effectiveSessionId }).catch(() => []),
         ]);
         const matchedInbox = [...inbox, ...openMessages].find((m) => m.path === strippedTarget);
         if (matchedInbox !== undefined) {
             if (
                 matchedInbox.actor?.id === isolatedActorId ||
                 extractExteriorActorId(matchedInbox.source ?? "") === isolatedActorId
+            ) {
+                return true;
+            }
+            return rejectForbiddenActor(
+                `Actor '${isolatedActorId}' is not authorized to read message '${target}'.`,
+            );
+        }
+        for (const r of logRows) {
+            const parsedRx = parseJsonOrValue(r.rx);
+            if (!isRecord(parsedRx) || !Array.isArray(parsedRx.repliedTo)) continue;
+            const replyIdx = parsedRx.repliedTo.indexOf(strippedTarget);
+            if (replyIdx < 0) continue;
+            const actorAtIdx = Array.isArray(r.repliedToActors) ? r.repliedToActors[replyIdx] : undefined;
+            const sourceAtIdx = Array.isArray(r.repliedToSources) ? r.repliedToSources[replyIdx] : undefined;
+            if (
+                actorAtIdx?.id === isolatedActorId ||
+                extractExteriorActorId(sourceAtIdx) === isolatedActorId ||
+                (parsedRx.repliedTo.length === 1 &&
+                    ((Array.isArray(r.repliedToActors) &&
+                        r.repliedToActors.some((p) => p.id === isolatedActorId)) ||
+                        (Array.isArray(r.repliedToSources) &&
+                            r.repliedToSources.some(
+                                (src) => extractExteriorActorId(src) === isolatedActorId,
+                            ))))
             ) {
                 return true;
             }
@@ -189,13 +320,32 @@ const assertIsolatedEntryAccess = async (args: {
             ) {
                 return true;
             }
+            const publishedMsgReads = logRows
+                .filter(
+                    (r) =>
+                        r.loopId === matchedRow.loopId &&
+                        r.origin === "_plurnk" &&
+                        r.op === "read" &&
+                        (addressOf(r) ?? "").startsWith("message://"),
+                )
+                .toSorted((a, b) => a.id - b.id);
+            const inboundInLoop = messages.filter(
+                (m) => m.loopId === matchedRow.loopId && m.direction === "inbound",
+            );
+            const ordIdx = publishedMsgReads.findIndex((r) => r.id === matchedRow.id);
+            const inboundMatch = ordIdx >= 0 ? inboundInLoop[ordIdx] : undefined;
+            if (
+                inboundMatch !== undefined &&
+                (inboundMatch.actor?.id === isolatedActorId ||
+                    extractExteriorActorId(inboundMatch.source ?? "") === isolatedActorId)
+            ) {
+                return true;
+            }
             return rejectForbiddenActor(
                 `Actor '${isolatedActorId}' is not authorized to read message '${target}'.`,
             );
         }
-        const matchedMsg = messages.find(
-            (m) => m.source === strippedTarget || m.repliedTo.includes(strippedTarget),
-        );
+        const matchedMsg = messages.find((m) => m.source === strippedTarget);
         if (matchedMsg !== undefined) {
             if (
                 matchedMsg.actor?.id === isolatedActorId ||
@@ -211,6 +361,12 @@ const assertIsolatedEntryAccess = async (args: {
 
     const logMatch = /^log:\/\/\/([1-9]\d*)\/([1-9]\d*)\/([1-9]\d*)(?:\/(send|done|fail))?$/u.exec(strippedTarget);
     if (logMatch !== null) {
+        if (args.sessionId === undefined) {
+            return rejectForbiddenActor(
+                `Actor '${isolatedActorId}' is not authorized to read log resource '${target}'.`,
+            );
+        }
+        const sessionId = args.sessionId;
         const loopSeq = Number(logMatch[1]);
         const turnSeq = Number(logMatch[2]);
         const sequence = Number(logMatch[3]);
@@ -279,9 +435,16 @@ export const handleEntryRoute = async (
         readonly wsTarget: WorkspaceScopeTarget;
         readonly resourceOrigin: string;
     },
+    req?: IncomingMessage,
 ): Promise<void> => {
     for (const key of url.searchParams.keys()) {
-        if (key !== "target" && key !== "channel" && key !== "offset" && key !== "access_token") {
+        if (
+            key !== "target" &&
+            key !== "channel" &&
+            key !== "offset" &&
+            key !== "download" &&
+            key !== "access_token"
+        ) {
             writeHttpProblem(
                 res,
                 httpProblem("entry-query-invalid", 400, `Unsupported query parameter '${key}'.`, {
@@ -326,6 +489,7 @@ export const handleEntryRoute = async (
         return;
     }
     const offset = offsetParam !== null ? Number(offsetParam) : undefined;
+    const forceDownload = url.searchParams.get("download") === "1";
     if (isolation !== undefined) {
         const permitted = await assertIsolatedEntryAccess({
             seam,
@@ -364,28 +528,47 @@ export const handleEntryRoute = async (
     const content = entryChannel?.content ?? "";
     const rawMimetype = entryChannel?.mimetype ?? "text/plain";
     const essence = (rawMimetype.split(";", 1)[0] ?? "").trim().toLowerCase();
-    if (MimetypeClassifier.isBinary(essence)) {
-        const bytes = Buffer.from(content, "base64");
-        res.writeHead(200, {
-            "content-type": essence || "application/octet-stream",
-            "content-length": String(bytes.byteLength),
+    const isBinary = MimetypeClassifier.isBinary(essence);
+    const bodyBytes = isBinary ? Buffer.from(content, "base64") : Buffer.from(content, "utf8");
+    const revision = createHash("sha256").update(bodyBytes).digest("hex");
+    const etag = `"${revision}"`;
+    const activeContent = isActiveContentMime(essence);
+    const dispositionHeaders: Record<string, string> = activeContent
+        ? {
+              "content-disposition": attachmentDisposition(entryDownloadFilename(readResult.entry.target)),
+              "content-security-policy": "sandbox",
+          }
+        : forceDownload
+          ? {
+                "content-disposition": attachmentDisposition(entryDownloadFilename(readResult.entry.target)),
+            }
+          : {};
+
+    if (matchesIfNoneMatch(req?.headers["if-none-match"], revision)) {
+        res.writeHead(304, {
             "cache-control": "no-store",
+            "x-content-type-options": "nosniff",
+            "x-plurnk-revision": revision,
+            etag,
+            ...dispositionHeaders,
         });
-        if (method === "HEAD") {
-            res.end();
-            return;
-        }
-        res.end(bytes);
+        res.end();
         return;
     }
-    const contentType = rawMimetype.toLowerCase().includes("charset=")
-        ? rawMimetype
-        : `${rawMimetype}; charset=utf-8`;
-    const bodyBytes = Buffer.from(content, "utf8");
+
+    const contentType = isBinary
+        ? essence || "application/octet-stream"
+        : rawMimetype.toLowerCase().includes("charset=")
+          ? rawMimetype
+          : `${rawMimetype}; charset=utf-8`;
     res.writeHead(200, {
         "content-type": contentType,
         "content-length": String(bodyBytes.byteLength),
         "cache-control": "no-store",
+        "x-content-type-options": "nosniff",
+        "x-plurnk-revision": revision,
+        etag,
+        ...dispositionHeaders,
     });
     if (method === "HEAD") {
         res.end();
@@ -415,6 +598,44 @@ const attachmentDisposition = (filePath: string): string => {
     const ascii = name.replace(/["\\\r\n]/gu, "_").replace(/[^\x20-\x7e]/gu, "_");
     const encoded = encodeURIComponent(name).replace(/[!'()*]/gu, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
     return `attachment; filename="${ascii}"; filename*=UTF-8''${encoded}`;
+};
+
+const entryDownloadFilename = (target: string): string => {
+    const stripped = target.split(/[?#]/u, 1)[0] ?? "";
+    const withoutScheme = stripped.replace(/^[a-z][a-z0-9+.-]*:\/*/iu, "");
+    const tail = basename(withoutScheme);
+    if (tail.length === 0) return "entry";
+    try {
+        const decoded = decodeURIComponent(tail).trim();
+        return decoded.length > 0 ? decoded : "entry";
+    } catch {
+        return tail;
+    }
+};
+
+const matchesIfNoneMatch = (
+    rawHeader: string | readonly string[] | undefined,
+    revision: string,
+): boolean => {
+    const combined = Array.isArray(rawHeader)
+        ? rawHeader.join(",")
+        : typeof rawHeader === "string"
+          ? rawHeader
+          : "";
+    const trimmed = combined.trim();
+    if (trimmed.length === 0) return false;
+    if (trimmed === "*") return true;
+    const expected = revision.toLowerCase();
+    for (const token of trimmed.split(",")) {
+        const part = token.trim();
+        if (part === "*") return true;
+        const stripped = part.startsWith("W/") ? part.slice(2).trim() : part;
+        const match = /^"([^"]+)"$/u.exec(stripped);
+        if (match !== null && (match[1] ?? "").toLowerCase() === expected) {
+            return true;
+        }
+    }
+    return false;
 };
 
 const parseIfMatchHash = (raw: string): string | null => {
@@ -841,4 +1062,260 @@ export const handleMessagesRoute = async (
             history: replayed.history,
         }),
     );
+};
+
+const readRequestBodyBytes = async (req: IncomingMessage): Promise<Buffer> => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    }
+    return Buffer.concat(chunks);
+};
+
+export const handleWorkspaceEntriesDownloadRoute = async (args: {
+    readonly seam: ApplicationPort;
+    readonly req: IncomingMessage;
+    readonly res: ServerResponse;
+    readonly workspaceId: number;
+    readonly sessionId?: number;
+    readonly target: string;
+    readonly channelParam: string | null;
+    readonly forceDownload: boolean;
+    readonly method: "GET" | "HEAD";
+}): Promise<void> => {
+    const { seam, req, res, workspaceId, sessionId, target, channelParam, forceDownload, method } = args;
+    if (typeof seam.openWorkspaceEntryDownload !== "function") {
+        writeHttpProblem(
+            res,
+            httpProblem("route-not-found", 404, "Workspace entry download is not supported by this daemon."),
+        );
+        return;
+    }
+
+    let download;
+    try {
+        await seam.activateWorkspace?.({ workspaceId });
+        download = await seam.openWorkspaceEntryDownload({
+            workspaceId,
+            ...(sessionId !== undefined ? { sessionId } : {}),
+            target,
+            ...(channelParam !== null ? { channel: channelParam } : {}),
+        });
+    } catch (cause) {
+        const problem = Problems.fromError(cause);
+        if (problem === null) {
+            console.error("ACP workspace entry download failed unexpectedly:", cause);
+        }
+        writeHttpProblem(res, problem ?? httpProblem("request-failed", 500, "Internal server error."));
+        return;
+    }
+
+    const essence = (download.mimetype.split(";", 1)[0] ?? "").trim().toLowerCase() || "application/octet-stream";
+    const activeContent = isActiveContentMime(essence);
+    const etag = `"${download.revision}"`;
+    const dispositionHeaders: Record<string, string> = activeContent
+        ? {
+              "content-disposition": attachmentDisposition(entryDownloadFilename(download.target)),
+              "content-security-policy": "sandbox",
+          }
+        : forceDownload
+          ? {
+                "content-disposition": attachmentDisposition(entryDownloadFilename(download.target)),
+            }
+          : {};
+
+    if (matchesIfNoneMatch(req.headers["if-none-match"], download.revision)) {
+        res.writeHead(304, {
+            "cache-control": "no-store",
+            "x-content-type-options": "nosniff",
+            "x-plurnk-revision": download.revision,
+            etag,
+            ...dispositionHeaders,
+        });
+        res.end();
+        return;
+    }
+
+    const contentType = download.binary
+        ? essence
+        : download.mimetype.toLowerCase().includes("charset=")
+          ? download.mimetype
+          : `${download.mimetype}; charset=utf-8`;
+
+    res.writeHead(200, {
+        "content-type": contentType,
+        "content-length": String(download.sizeBytes),
+        "cache-control": "no-store",
+        "x-content-type-options": "nosniff",
+        "x-plurnk-revision": download.revision,
+        etag,
+        ...dispositionHeaders,
+    });
+    if (method === "HEAD") {
+        res.end();
+        return;
+    }
+
+    const stream = download.openStream();
+    const onClose = (): void => {
+        if (!stream.destroyed) stream.destroy();
+    };
+    req.once("close", onClose);
+    try {
+        await pipeline(stream, res);
+    } catch {
+        if (!res.writableEnded && !res.destroyed) res.destroy();
+    } finally {
+        req.off("close", onClose);
+    }
+};
+
+export const handleWorkspaceEntriesMutationRoute = async (args: {
+    readonly seam: ApplicationPort;
+    readonly req: IncomingMessage;
+    readonly res: ServerResponse;
+    readonly workspaceId: number;
+    readonly sessionId?: number;
+    readonly target: string;
+    readonly channelParam: string | null;
+    readonly method: "PUT" | "DELETE";
+    readonly actor?: string;
+}): Promise<void> => {
+    const { seam, req, res, workspaceId, sessionId, target, channelParam, method, actor } = args;
+    const rawIfNoneMatch =
+        typeof req.headers["if-none-match"] === "string" ? req.headers["if-none-match"].trim() : "";
+    const createOnly = method === "PUT" && rawIfNoneMatch === "*";
+    if (rawIfNoneMatch.length > 0 && !createOnly) {
+        writeHttpProblem(
+            res,
+            httpProblem(
+                "entries-header-invalid",
+                400,
+                method === "PUT"
+                    ? "If-None-Match only supports '*' on PUT /entries."
+                    : "If-None-Match is not supported on DELETE /entries.",
+                { stage: "validation", retryable: false },
+            ),
+        );
+        return;
+    }
+
+    const rawIfMatch = typeof req.headers["if-match"] === "string" ? req.headers["if-match"].trim() : "";
+    let expectedRevision: string | undefined;
+    if (rawIfMatch.length > 0) {
+        const parsed = parseIfMatchHash(rawIfMatch);
+        if (parsed === null) {
+            writeHttpProblem(
+                res,
+                httpProblem("entries-header-invalid", 400, "If-Match must carry a quoted entity tag.", {
+                    stage: "validation",
+                    retryable: false,
+                }),
+            );
+            return;
+        }
+        expectedRevision = parsed;
+    }
+
+    if (method === "PUT") {
+        if (typeof seam.writeEntry !== "function") {
+            writeHttpProblem(
+                res,
+                httpProblem("route-not-found", 404, "Workspace entry write is not supported by this daemon."),
+            );
+            return;
+        }
+        const hashIdx = target.indexOf("#");
+        if (hashIdx >= 0 && channelParam !== null && target.slice(hashIdx + 1) !== channelParam) {
+            writeHttpProblem(
+                res,
+                httpProblem(
+                    "entries-query-invalid",
+                    400,
+                    "Query parameter 'channel' conflicts with the fragment in 'target'.",
+                    { stage: "validation", retryable: false },
+                ),
+            );
+            return;
+        }
+        const writeTarget = hashIdx < 0 && channelParam !== null ? `${target}#${channelParam}` : target;
+        const rawContentType =
+            typeof req.headers["content-type"] === "string" ? req.headers["content-type"].trim() : "";
+        const contentTypeEssence =
+            rawContentType.length > 0 ? (rawContentType.split(";", 1)[0]?.trim().toLowerCase() ?? "") : "";
+
+        try {
+            const bodyBytes = await readRequestBodyBytes(req);
+            await seam.activateWorkspace?.({ workspaceId });
+            const result = await seam.writeEntry({
+                workspaceId,
+                ...(sessionId !== undefined ? { sessionId } : {}),
+                ...(actor !== undefined && actor.length > 0 ? { actor } : {}),
+                target: writeTarget,
+                bytes: bodyBytes,
+                ...(contentTypeEssence.length > 0 ? { mimetype: contentTypeEssence } : {}),
+                ...(expectedRevision !== undefined ? { expectedRevision } : {}),
+                ...(createOnly ? { createOnly: true } : {}),
+            });
+            const body = Buffer.from(JSON.stringify(result), "utf8");
+            res.writeHead(200, {
+                "content-type": "application/json",
+                "content-length": String(body.byteLength),
+                "cache-control": "no-store",
+                "x-content-type-options": "nosniff",
+                ...(typeof result.revision === "string"
+                    ? {
+                          "x-plurnk-revision": result.revision,
+                          etag: `"${result.revision}"`,
+                      }
+                    : {}),
+            });
+            res.end(body);
+        } catch (cause) {
+            if (res.writableEnded || res.destroyed) return;
+            const problem = Problems.fromError(cause);
+            if (problem === null) {
+                console.error("ACP workspace entry PUT failed unexpectedly:", cause);
+            }
+            writeHttpProblem(res, problem ?? httpProblem("request-failed", 500, "Internal server error."));
+        }
+        return;
+    }
+
+    if (typeof seam.deleteEntry !== "function") {
+        writeHttpProblem(
+            res,
+            httpProblem("route-not-found", 404, "Workspace entry delete is not supported by this daemon."),
+        );
+        return;
+    }
+    try {
+        await seam.activateWorkspace?.({ workspaceId });
+        const result = await seam.deleteEntry({
+            workspaceId,
+            ...(sessionId !== undefined ? { sessionId } : {}),
+            ...(actor !== undefined && actor.length > 0 ? { actor } : {}),
+            target,
+            ...(channelParam !== null ? { channel: channelParam } : {}),
+            ...(expectedRevision !== undefined ? { expectedRevision } : {}),
+        });
+        const body = Buffer.from(JSON.stringify(result), "utf8");
+        res.writeHead(200, {
+            "content-type": "application/json",
+            "content-length": String(body.byteLength),
+            "cache-control": "no-store",
+            "x-content-type-options": "nosniff",
+            ...(typeof result.previousRevision === "string"
+                ? { "x-plurnk-revision": result.previousRevision }
+                : {}),
+        });
+        res.end(body);
+    } catch (cause) {
+        if (res.writableEnded || res.destroyed) return;
+        const problem = Problems.fromError(cause);
+        if (problem === null) {
+            console.error("ACP workspace entry DELETE failed unexpectedly:", cause);
+        }
+        writeHttpProblem(res, problem ?? httpProblem("request-failed", 500, "Internal server error."));
+    }
 };

@@ -1,6 +1,8 @@
 import {
     extractMessageId,
     isDefaultExteriorActor,
+    isRecord,
+    isSafeInteger,
     lifecycleOfLoopStatus,
     normalizeExteriorActorProfiles,
     projectExteriorActorProfile,
@@ -17,6 +19,8 @@ import {
     type LogEntryWire,
     type ParsedPath,
 } from "@plurnk/plurnk-contracts";
+import MimetypeBinary from "../content/mimetype-binary.ts";
+import NativeContent from "./NativeContent.ts";
 import { Knob } from "@plurnk/plurnk-meta";
 import type {
     EntryAddress,
@@ -190,6 +194,103 @@ export default class Plurnk extends CoreSchemeAdapterBase {
         return pathname === "/status.json" || pathname === "/recent.json";
     }
 
+    static parseMessageAttachmentPath(pathname: string): {
+        readonly sessionName: string;
+        readonly loopId: number;
+        readonly replyId: number;
+        readonly index: number;
+    } | null {
+        const match = /^\/messages\/([^/]+)\/(\d+)\/(\d+)\/(\d+)\/(.+)$/u.exec(pathname);
+        if (match === null) return null;
+        let sessionName: string;
+        try {
+            sessionName = decodeURIComponent(match[1] ?? "");
+        } catch {
+            return null;
+        }
+        const loopId = Number(match[2]);
+        const replyId = Number(match[3]);
+        const index = Number(match[4]);
+        if (
+            sessionName.length === 0 ||
+            !isSafeInteger(loopId) ||
+            loopId < 1 ||
+            !isSafeInteger(replyId) ||
+            replyId < 1 ||
+            !isSafeInteger(index) ||
+            index < 0
+        ) {
+            return null;
+        }
+        return { sessionName, loopId, replyId, index };
+    }
+
+    static async readMessageAttachmentBytes(
+        db: Db,
+        workspaceId: number,
+        pathname: string,
+    ): Promise<{
+        readonly bytes: Uint8Array;
+        readonly mediaType: string;
+        readonly name: string;
+    } | null> {
+        const parsed = Plurnk.parseMessageAttachmentPath(pathname);
+        if (parsed === null) return null;
+        const sessionRow = await db.session_resolve_by_name.get<{ id: number }>({
+            workspace_id: workspaceId,
+            name: parsed.sessionName,
+        });
+        if (sessionRow === undefined) return null;
+        const messages = await MessageResources.read(db, {
+            workspaceId,
+            sessionId: sessionRow.id,
+            loopId: parsed.loopId,
+        });
+        const reply = messages.find((m) => m.direction === "outbound" && m.id === parsed.replyId);
+        const att = reply?.attachments[parsed.index];
+        if (att !== undefined && att.bytes !== null) {
+            return {
+                bytes: att.bytes,
+                mediaType: att.mediaType.length > 0 ? att.mediaType : "application/octet-stream",
+                name: att.name,
+            };
+        }
+        const logRows = await db.log_entries_recent.all<StoredLogEntryRow>({
+            session_id: sessionRow.id,
+            loop_id: parsed.loopId,
+            turn_id: null,
+            since_id: Math.max(0, parsed.replyId - 1),
+            before_id: parsed.replyId + 1,
+            loop_seq: null,
+            before_loop_seq: null,
+            after_loop_seq: null,
+            last_loops: null,
+            turn_seq: null,
+            sequence: null,
+            limit: 1,
+        });
+        const logRow = logRows.find((r) => r.id === parsed.replyId);
+        if (logRow === undefined || logRow.rx === null) return null;
+        try {
+            const parsedRx: unknown = JSON.parse(logRow.rx);
+            const list = isRecord(parsedRx) && Array.isArray(parsedRx.attachments) ? parsedRx.attachments : [];
+            const receipt = list[parsed.index];
+            if (!isRecord(receipt) || typeof receipt.contentHash !== "string") return null;
+            const bytes = await NativeContent.read(db, receipt.contentHash);
+            if (bytes === null) return null;
+            return {
+                bytes,
+                mediaType:
+                    typeof receipt.mediaType === "string" && receipt.mediaType.length > 0
+                        ? receipt.mediaType
+                        : "application/octet-stream",
+                name: typeof receipt.name === "string" ? receipt.name : "attachment",
+            };
+        } catch {
+            return null;
+        }
+    }
+
     #entryAddress(authority: string, pathname: string, access: "read" | "write"): EntryAddress | SchemeResultBase {
         if (authority !== "") return Results.failure(
             `scheme:${this.#manifest.name}`, `${this.#manifest.name}-authority-unsupported`, 400,
@@ -357,6 +458,37 @@ export default class Plurnk extends CoreSchemeAdapterBase {
         const pathname = Plurnk.#entryPath(target);
         if (Plurnk.#isSessionJsonPath(pathname)) {
             return this.#resolveSessionJson(pathname, core);
+        }
+        if (pathname.startsWith("/messages/")) {
+            const found = await Plurnk.readMessageAttachmentBytes(core.db, core.workspaceId, pathname);
+            const path = EntryManifest.toPath("plurnk", "", pathname, null);
+            if (found === null) {
+                return {
+                    result: Results.failure(
+                        "scheme:plurnk",
+                        "entry-not-found",
+                        404,
+                        missDetail("plurnk", path),
+                        { content: null, mimetype: null, channel: null },
+                        missExtensions("plurnk", path),
+                    ),
+                };
+            }
+            const binary = await MimetypeBinary.isBinaryMimetype(found.mediaType, core.mimetypes);
+            const content = binary
+                ? Buffer.from(found.bytes).toString("base64")
+                : Buffer.from(found.bytes).toString("utf8");
+            return {
+                representation: {
+                    channels: {
+                        body: {
+                            content,
+                            mimetype: found.mediaType,
+                            state: "static",
+                        },
+                    },
+                },
+            };
         }
         const path = EntryManifest.toPath("plurnk", "", pathname, null);
         const visible = core.referenceVisibility !== undefined ? await core.referenceVisibility("plurnk") : undefined;

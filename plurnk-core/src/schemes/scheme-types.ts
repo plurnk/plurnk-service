@@ -15,6 +15,8 @@ import type {
     ClientInteractionResolution,
     Notice,
     SessionCapabilityScope,
+    WorkspaceEntryChangeEvent,
+    WorkspaceEntryChangedNotification,
     WorkspaceFileChangedNotification,
 } from "@plurnk/plurnk-contracts";
 
@@ -72,6 +74,7 @@ export interface PlurnkSchemeContext {
     // `log:///` addresses read, or null when the person acts for none.
     readonly client?: {
         readonly contextSessionId: number | null;
+        readonly actor?: string;
         readonly capabilityScope?: SessionCapabilityScope;
     };
     // {§file-snapshot-revision}: a selected file revision survives composed mutations and approval.
@@ -79,6 +82,9 @@ export interface PlurnkSchemeContext {
     readonly streamEventNotify?: StreamEventNotify;
     readonly wakeSessionNotify?: WakeSessionNotify;
     readonly fileChangedNotify?: (payload: WorkspaceFileChangedNotification) => void;
+    readonly entryChangedNotify?: (payload: WorkspaceEntryChangedNotification) => void;
+    readonly entryEventOverride?: WorkspaceEntryChangeEvent;
+    readonly entryChangedChannel?: string;
     // Start/deliver-to a sister session — the session:// op family's loop-start primitive
     // (spawn/fork/irc). Engine-populated (daemon-wired to Daemon.inject); absent
     // in bare test fixtures. The session scheme handler fail-hards if absent rather

@@ -993,6 +993,7 @@ test("{§notifications} {§application-session-observation} {§methods-workspace
             lifecycle: "idle",
             // {§machine-processes} — unarchived.
             archivedAt: null,
+            visibility: "workspace",
             capabilityScope: null,
             workloadSubject: projectedContext.workloadSubject,
         });
@@ -1025,6 +1026,7 @@ test("{§notifications} {§application-session-observation} {§methods-workspace
             kind: "fork",
             lifecycle: "idle",
             archivedAt: null,
+            visibility: "workspace",
             capabilityScope: null,
             workloadSubject: children[0]?.workloadSubject,
         });

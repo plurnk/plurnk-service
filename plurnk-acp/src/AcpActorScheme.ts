@@ -18,6 +18,7 @@ import {
 } from "@plurnk/plurnk-contracts";
 import {
     Matcher,
+    MessageAttachments,
     MessageScheme,
     Results,
     Slicer,
@@ -515,7 +516,9 @@ export default class AcpActorScheme implements SchemeHandler {
             status: 200,
             repliedTo: [`acp://${encodeURIComponent(profile.id)}`],
             repliedToActors: [profile],
-            ...(capturedAttachments !== undefined ? { attachments: capturedAttachments } : {}),
+            ...(capturedAttachments !== undefined
+                ? { attachments: MessageAttachments.receipts(capturedAttachments) }
+                : {}),
         });
     }
 }

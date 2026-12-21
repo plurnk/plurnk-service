@@ -208,7 +208,7 @@ export default class ResourceTransfers {
                 statement,
                 selected,
                 resolvedDestination,
-                ctx,
+                { ...ctx, entryEventOverride: "move" },
             );
             return ResourceTransfers.#withMatched(resolvedDestination.lineMarker === null
                 ? MutationEffects.prependScopeNormalizations(result, selected.scopeNormalizations)
@@ -220,7 +220,7 @@ export default class ResourceTransfers {
                 statement,
                 selected,
                 resolvedDestination,
-                ctx,
+                { ...ctx, entryEventOverride: "move" },
             ),
             selected.scopeNormalizations,
         );
@@ -710,7 +710,13 @@ export default class ResourceTransfers {
             destination.scheme,
             storageAddress,
             { channels },
-            ctx,
+            {
+                ...ctx,
+                entryChangedChannel: destination.channel,
+                ...(ctx.entryEventOverride === undefined
+                    ? { entryEventOverride: destinationChannel === undefined ? "create" : "write" }
+                    : {}),
+            },
         );
         const exactWritten = Results.assert(written);
         const parseIssues = !isByteTransfer && (exactWritten.status === 200 || exactWritten.status === 201)
@@ -799,7 +805,11 @@ export default class ResourceTransfers {
             ...existing?.channels,
             [destination.channel]: { content: "", bytes: result.bytes, mimetype },
         };
-        const written = await this.#writeEntry(destination.scheme, storageAddress, { channels }, ctx);
+        const written = await this.#writeEntry(destination.scheme, storageAddress, { channels }, {
+            ...ctx,
+            entryChangedChannel: destination.channel,
+            ...(ctx.entryEventOverride === undefined ? { entryEventOverride: "write" } : {}),
+        });
         return MutationEffects.finalizeEffects(Results.assert(written), destination, [destinationEffect]);
     }
 

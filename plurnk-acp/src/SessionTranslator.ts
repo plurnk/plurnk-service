@@ -35,6 +35,7 @@ import {
     invocationCoordinate,
     isResponseMessage,
     parseJsonOrValue,
+    projectResponseAttachments,
     statusOf,
     stripBodyAttrs,
     txBody,
@@ -365,30 +366,57 @@ export default class SessionTranslator {
         };
 
         if (isResponse) {
-            updates.push({
-                sessionId: this.#acpSessionId,
-                update: {
-                    sessionUpdate: "agent_message_chunk",
-                    messageId: coordinate,
-                    content: { type: "text", text },
-                    _meta: {
-                        plurnk: {
-                            ...opMeta,
-                            ...(isRecord(parsedRx) && Object.hasOwn(parsedRx, "data") && parsedRx.data !== undefined
-                                ? { data: parsedRx.data }
-                                : {}),
-                            ...(bodyUrl !== undefined
-                                ? {
-                                      body: {
-                                          url: bodyUrl,
-                                          mimeType: typeof entry.mimetypeRx === "string" ? entry.mimetypeRx : "text/markdown",
-                                      },
-                                  }
-                                : {}),
-                        },
+            const projectedAttachments =
+                entry.op === "send" || entry.op === "done" || entry.op === "fail"
+                    ? projectResponseAttachments({
+                          entry,
+                          parsedRx,
+                          attrs,
+                          workspaceId: this.#workspaceId,
+                          sessionName,
+                          origin: this.#origin,
+                      })
+                    : { attachments: [], contentBlocks: [] };
+            const responseMeta = {
+                ...opMeta,
+                ...(isRecord(parsedRx) && Object.hasOwn(parsedRx, "data") && parsedRx.data !== undefined
+                    ? { data: parsedRx.data }
+                    : {}),
+                ...(bodyUrl !== undefined
+                    ? {
+                          body: {
+                              url: bodyUrl,
+                              mimeType: typeof entry.mimetypeRx === "string" ? entry.mimetypeRx : "text/markdown",
+                          },
+                      }
+                    : {}),
+                ...(projectedAttachments.attachments.length > 0
+                    ? { attachments: projectedAttachments.attachments }
+                    : {}),
+            };
+            const emittedTextChunk = text.length > 0 || projectedAttachments.contentBlocks.length === 0;
+            if (emittedTextChunk) {
+                updates.push({
+                    sessionId: this.#acpSessionId,
+                    update: {
+                        sessionUpdate: "agent_message_chunk",
+                        messageId: coordinate,
+                        content: { type: "text", text },
+                        _meta: { plurnk: responseMeta },
                     },
-                },
-            });
+                });
+            }
+            for (const [idx, attachmentBlock] of projectedAttachments.contentBlocks.entries()) {
+                updates.push({
+                    sessionId: this.#acpSessionId,
+                    update: {
+                        sessionUpdate: "agent_message_chunk",
+                        messageId: coordinate,
+                        content: attachmentBlock,
+                        _meta: { plurnk: !emittedTextChunk && idx === 0 ? responseMeta : opMeta },
+                    },
+                });
+            }
             if (entry.state !== "proposed") {
                 this.#emitCursor(updates, `after:${coordinate}`, {
                     type: "agent_message",

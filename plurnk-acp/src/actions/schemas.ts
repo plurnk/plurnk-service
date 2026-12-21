@@ -601,22 +601,32 @@ export const BUILTIN_ACTIONS: Readonly<
                 ...TARGET_PROPS,
                 target: { type: "string", minLength: 1 },
                 content: { type: "string" },
+                mimetype: { type: "string", minLength: 1 },
+                encoding: { type: "string", enum: ["utf8", "base64"] },
                 mode: { type: "string", enum: ["replace", "append"] },
+                expectedRevision: { type: ["string", "null"], minLength: 1 },
+                createOnly: { type: "boolean" },
             },
         },
         outputSchema: {
+            $ref: "https://schemas.plurnk.xyz/v0/ClientEntryWriteResult.json",
+        },
+    },
+    "entry.delete": {
+        scope: "workspace",
+        inputSchema: {
             type: "object",
-            required: ["entryId", "target", "channel", "mimetype", "created", "changed", "bytes"],
+            required: ["target"],
             additionalProperties: false,
             properties: {
-                entryId: { type: ["integer", "null"], minimum: 1 },
+                ...TARGET_PROPS,
                 target: { type: "string", minLength: 1 },
                 channel: { type: "string", minLength: 1 },
-                mimetype: { type: "string", minLength: 1 },
-                created: { type: "boolean" },
-                changed: { type: "boolean" },
-                bytes: { type: "integer", minimum: 0 },
+                expectedRevision: { type: ["string", "null"], minLength: 1 },
             },
+        },
+        outputSchema: {
+            $ref: "https://schemas.plurnk.xyz/v0/ClientEntryDeleteResult.json",
         },
     },
     "entry.find": {

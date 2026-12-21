@@ -530,6 +530,9 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
                 this.#notifications.broadcast({ workspaceId: payload.workspaceId }, "workspace/file-changed", payload);
                 this.#workspaceFileRooms.onFileChanged(payload);
             },
+            entryChangedNotify: (payload) => {
+                this.#notifications.broadcast({ workspaceId: payload.workspaceId }, "workspace/entry-changed", payload);
+            },
         });
         this.#workspaceFiles = new WorkspaceFiles({
             db,
@@ -649,6 +652,9 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
             engine: this.#engine,
             workspaceGate: this.#workspaceGate,
             residency: this.#residency,
+            mimetypes: this.#mimetypes,
+            hasSkillTreeSource: () => this.#skillTreeSource !== null,
+            readSkillFileBytes: (args) => this.readSkillFileBytes(args),
         });
         this.#configService = new ConfigService({
             db: this.#db,
@@ -754,6 +760,8 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
             mimetypes: this.#mimetypes,
             storageAccounting: this.#storageAccounting,
             notifyStreamEvent: (workspaceId, event) => this.notifyStreamEvent(workspaceId, event),
+            notifyEntryChanged: (payload) =>
+                this.#notifications.broadcast({ workspaceId: payload.workspaceId }, "workspace/entry-changed", payload),
             residency: this.#residency,
             workspaceGate: this.#workspaceGate,
             assertModelSession: (workspaceId, sessionId) =>
@@ -2089,6 +2097,20 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
     writeEntry(...args: Parameters<ClientOperations["writeEntry"]>): ReturnType<ClientOperations["writeEntry"]> {
         return this.#workspaceFileRooms.withWorkspaceOperation(args[0].workspaceId, () =>
             this.#clientOperations.writeEntry(...args),
+        );
+    }
+
+    deleteEntry(...args: Parameters<ClientOperations["deleteEntry"]>): ReturnType<ClientOperations["deleteEntry"]> {
+        return this.#workspaceFileRooms.withWorkspaceOperation(args[0].workspaceId, () =>
+            this.#clientOperations.deleteEntry(...args),
+        );
+    }
+
+    openWorkspaceEntryDownload(
+        ...args: Parameters<ClientReads["openWorkspaceEntryDownload"]>
+    ): ReturnType<ClientReads["openWorkspaceEntryDownload"]> {
+        return this.#workspaceFileRooms.withWorkspaceFlush(args[0].workspaceId, () =>
+            this.#reads.openWorkspaceEntryDownload(...args),
         );
     }
 

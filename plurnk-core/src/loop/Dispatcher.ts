@@ -71,6 +71,7 @@ export type DispatchContext = {
     // addresses read (null: none).
     client?: {
         readonly contextSessionId: number | null;
+        readonly actor?: string;
         readonly capabilityScope?: readonly string[] | null;
     };
     // The append-only log boundary visible when this admitted program entered
@@ -1203,7 +1204,7 @@ export default class Dispatcher {
     // and never re-derive.
     #buildSchemeCtx(ids: {
         workspaceId: number; sessionId: number; loopId: number; turnId: number; sequence?: number; origin: WriterTier;
-        client?: { readonly contextSessionId: number | null; readonly capabilityScope?: readonly string[] | null };
+        client?: { readonly contextSessionId: number | null; readonly actor?: string; readonly capabilityScope?: readonly string[] | null };
     }): PlurnkSchemeContext {
         const { workspaceId, sessionId, loopId, turnId, sequence, origin, client } = ids;
         const context: PlurnkSchemeContext = {
@@ -1218,6 +1219,8 @@ export default class Dispatcher {
             signal: this.#loopSignal(loopId),
             streamEventNotify: this.#notify.streamEventNotify,
             wakeSessionNotify: this.#notify.wakeSessionNotify,
+            fileChangedNotify: this.#notify.fileChangedNotify,
+            entryChangedNotify: this.#notify.entryChangedNotify,
             injectSession: this.#notify.injectSession,
             mimetypes: this.#mimetypes,
             weigh: this.#weighContent,
@@ -1275,6 +1278,31 @@ export default class Dispatcher {
         modelCallId: number | null,
     ): Promise<DispatchResult> {
         return this.#turnSources.recordBareResult(context, result, modelCallId);
+    }
+
+    async recordClientLogEntry(args: {
+        readonly statement: PlurnkStatement;
+        readonly result: DispatchResult;
+        readonly workspaceId: number;
+        readonly sessionId: number;
+        readonly loopId: number;
+        readonly turnId: number;
+        readonly sequence?: number;
+    }): Promise<number> {
+        const logged = await this.#logWriter.writeDispatchedLog({
+            statement: args.statement,
+            result: args.result,
+            workspaceId: args.workspaceId,
+            sessionId: args.sessionId,
+            loopId: args.loopId,
+            turnId: args.turnId,
+            sequence: args.sequence ?? 1,
+            origin: "client",
+            curationPlan: null,
+            modelCallId: null,
+        });
+        await this.#notify.operationSettledNotify?.(args.workspaceId, logged.id);
+        return logged.id;
     }
 
 
