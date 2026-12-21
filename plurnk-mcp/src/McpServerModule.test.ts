@@ -2818,3 +2818,144 @@ test("{§mcp-http-server} tools/list advertises object-rooted persona outputSche
     assert.deepEqual(nullRes.structuredContent, { value: null });
     assert.equal((nullRes._meta as { data?: unknown } | undefined)?.data, null);
 });
+
+test("{§mcp-http-server} {§session-capability-scope} symbolic workspace tokens enforce the 2x2 /mcp surface matrix across existing and pending uncreated workspaces and refuse actor-only tokens", async (t) => {
+    const h = await createHarness(t, {
+        initialWorkspaces: [{ id: 10, name: "other", archived: false }],
+        initialSessions: [
+            { workspaceId: 10, id: 1, name: "_plurnk", origin: "_plurnk" },
+            { workspaceId: 10, id: 2, name: "user", origin: "model" },
+        ],
+        auth: {
+            scopesSupported: ["acp", "session", "actor", "files:read", "files:write"],
+            tokens: {
+                "tok-actor-gookie": { subject: "alice", scopes: ["actor:gookie"] },
+                "tok-files-gookie": { subject: "bob", scopes: ["files:read:gookie"] },
+                "tok-sess-gookie": { subject: "carol", scopes: ["session:gookie"] },
+                "tok-acp-gookie": { subject: "dave", scopes: ["acp:gookie"] },
+            },
+        },
+        onRunLoop: (req, helpers) => {
+            queueMicrotask(() => {
+                helpers.completeDone({
+                    workspaceId: req.workspaceId,
+                    sessionId: req.sessionId,
+                    loopId: req.loopId,
+                    keyPath: req.keyPath,
+                    text: `echo:${req.prompt}`,
+                });
+            });
+        },
+    });
+
+    const postJsonRpc = (path: string, token: string, body: Record<string, unknown>) =>
+        fetch(`${h.baseUrl}${path}`, {
+            method: "POST",
+            headers: {
+                "content-type": "application/json",
+                accept: "application/json, text/event-stream",
+                authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify(body),
+        });
+
+    // 1. actor:gookie without session or files:read refuses /mcp/gookie with 403 insufficient-scope.
+    const actorRes = await postJsonRpc("/mcp/gookie", "tok-actor-gookie", {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/list",
+        params: {},
+    });
+    assert.equal(actorRes.status, 403);
+
+    // 2. files:read:gookie on uncreated /mcp/gookie exposes tools: [] without creating workspace, and refuses pinned session route.
+    const filesPinnedRes = await postJsonRpc("/mcp/gookie/worker", "tok-files-gookie", {
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/list",
+        params: {},
+    });
+    assert.equal(filesPinnedRes.status, 403);
+
+    const filesClient = new Client({ name: "files-gookie", version: "1.0.0" });
+    await filesClient.connect(
+        new StreamableHTTPClientTransport(new URL(`${h.baseUrl}/mcp/gookie`), {
+            requestInit: { headers: { authorization: "Bearer tok-files-gookie" } },
+        }),
+    );
+    t.after(() => filesClient.close());
+    const filesTools = await filesClient.listTools();
+    assert.deepEqual(filesTools.tools, []);
+    const filesTemplates = await filesClient.listResourceTemplates();
+    assert.equal(
+        filesTemplates.resourceTemplates.some((tpl) => tpl.uriTemplate === "workspace:///{+path}"),
+        true,
+    );
+
+    // 3. session:gookie on uncreated /mcp/gookie exposes [send], omits workspace:///{+path}, refuses /mcp/other, and creates headless 'gookie' on first send.
+    const sessOtherRes = await postJsonRpc("/mcp/other", "tok-sess-gookie", {
+        jsonrpc: "2.0",
+        id: 3,
+        method: "tools/list",
+        params: {},
+    });
+    assert.equal(sessOtherRes.status, 403);
+
+    const sessClient = new Client({ name: "sess-gookie", version: "1.0.0" });
+    await sessClient.connect(
+        new StreamableHTTPClientTransport(new URL(`${h.baseUrl}/mcp/gookie`), {
+            requestInit: { headers: { authorization: "Bearer tok-sess-gookie" } },
+        }),
+    );
+    t.after(() => sessClient.close());
+    const sessTools = await sessClient.listTools();
+    assert.deepEqual(
+        sessTools.tools.map((tool) => tool.name),
+        ["send"],
+    );
+    const sessTemplates = await sessClient.listResourceTemplates();
+    assert.equal(
+        sessTemplates.resourceTemplates.some((tpl) => tpl.uriTemplate === "workspace:///{+path}"),
+        false,
+    );
+
+    const sendRes = await sessClient.callTool({
+        name: "send",
+        arguments: { session: "worker", text: "hello symbolic gookie" },
+    });
+    assert.notEqual(sendRes.isError, true);
+    const createdWs = (await h.seam.listWorkspaces()).find((w) => w.name === "gookie");
+    assert.ok(createdWs !== undefined, "first send with session:gookie materializes headless workspace 'gookie'");
+    const createdSession = await h.seam.readSession({
+        workspaceId: createdWs.id,
+        identity: { name: "worker" },
+    });
+    assert.deepEqual(createdSession?.capabilityScope, [], "session:gookie derives hermetic [] session ceiling");
+
+    // 4. acp:gookie has full authority on 'gookie' (and bare /mcp fallback) while remaining denied on 'other'.
+    const acpOtherRes = await postJsonRpc("/mcp/other", "tok-acp-gookie", {
+        jsonrpc: "2.0",
+        id: 4,
+        method: "tools/list",
+        params: {},
+    });
+    assert.equal(acpOtherRes.status, 403);
+
+    const acpBareClient = new Client({ name: "acp-gookie", version: "1.0.0" });
+    await acpBareClient.connect(
+        new StreamableHTTPClientTransport(new URL(`${h.baseUrl}/mcp`), {
+            requestInit: { headers: { authorization: "Bearer tok-acp-gookie" } },
+        }),
+    );
+    t.after(() => acpBareClient.close());
+    const acpTools = await acpBareClient.listTools();
+    assert.deepEqual(
+        acpTools.tools.map((tool) => tool.name),
+        ["send"],
+    );
+    const acpTemplates = await acpBareClient.listResourceTemplates();
+    assert.equal(
+        acpTemplates.resourceTemplates.some((tpl) => tpl.uriTemplate === "workspace:///{+path}"),
+        true,
+    );
+});

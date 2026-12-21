@@ -109,7 +109,8 @@ export const evaluateMcpBearerCapabilities = (
 const hasAnyMcpSurfaceAccess = (capabilities: PrincipalCapabilities): boolean =>
     hasAnySessionAccess(capabilities) ||
     capabilities.filesAll !== "none" ||
-    capabilities.filesByWorkspace.size > 0;
+    capabilities.filesByWorkspace.size > 0 ||
+    capabilities.filesByWorkspaceName.size > 0;
 
 export const insufficientMcpScopeRefusal = (
     credentials: CredentialAuthority,

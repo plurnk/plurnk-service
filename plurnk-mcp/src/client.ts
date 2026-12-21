@@ -1599,6 +1599,16 @@ export default class ServerConnection {
         }, signal);
     }
 
+    #buildRequestMeta(meta?: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> | undefined {
+        const activeTrace = this.#shouldPropagateTrace() ? activeTraceContext() : undefined;
+        if (activeTrace === undefined) return meta;
+        return {
+            traceparent: activeTrace.traceparent,
+            ...(activeTrace.tracestate !== undefined ? { tracestate: activeTrace.tracestate } : {}),
+            ...meta,
+        };
+    }
+
     async callTool(
         name: string,
         args: Record<string, unknown>,
@@ -1609,15 +1619,7 @@ export default class ServerConnection {
         meta?: Readonly<Record<string, unknown>>,
     ): Promise<CallToolResult> {
         return this.#request(async ({ client, subscriptions, extensions }, requestSignal) => {
-            const activeTrace = this.#shouldPropagateTrace() ? activeTraceContext() : undefined;
-            const effectiveMeta =
-                activeTrace === undefined
-                    ? meta
-                    : {
-                          traceparent: activeTrace.traceparent,
-                          ...(activeTrace.tracestate !== undefined ? { tracestate: activeTrace.tracestate } : {}),
-                          ...meta,
-                      };
+            const effectiveMeta = this.#buildRequestMeta(meta);
             const timeout = requestTimeoutMs(this.#environ);
             // {§mcp-transports} — the definition is scanned before either leg; an invalid declaration
             // refuses the call here and nothing reaches the transport.
@@ -1680,6 +1682,7 @@ export default class ServerConnection {
         meta?: Readonly<Record<string, unknown>>,
     ): Promise<ReadResourceResult> {
         return this.#request(async ({ client, subscriptions }, requestSignal) => {
+            const effectiveMeta = this.#buildRequestMeta(meta);
             const releaseSelection = !subscriptions.hasResource(uri)
                 ? await subscriptions.selectResource(uri, requestSignal)
                 : undefined;
@@ -1689,12 +1692,12 @@ export default class ServerConnection {
                     operation: "resources/read",
                     originalParams: {
                         uri,
-                        ...(meta === undefined ? {} : { _meta: meta }),
+                        ...(effectiveMeta === undefined ? {} : { _meta: effectiveMeta }),
                     },
                     signal: requestSignal,
                     interact: interact ?? this.#options.interact,
                     sample: this.#options.sample,
-                    meta,
+                    meta: effectiveMeta,
                     timeout: requestTimeoutMs(this.#environ),
                     requestLeg: (params, options, retry) => client.readResource(
                         READ_RESOURCE_PARAMS.parse(params),
@@ -1720,24 +1723,27 @@ export default class ServerConnection {
         interact?: ClientInteractionHandler,
         meta?: Readonly<Record<string, unknown>>,
     ): Promise<GetPromptResult> {
-        return this.#request(async ({ client }, requestSignal) => runInputRequiredRequest<GetPromptResult>({
-            server: this.#alias,
-            operation: "prompts/get",
-            originalParams: {
-                name,
-                ...(args === undefined ? {} : { arguments: args }),
-                ...(meta === undefined ? {} : { _meta: meta }),
-            },
-            signal: requestSignal,
-            interact: interact ?? this.#options.interact,
-            sample: this.#options.sample,
-            meta,
-            timeout: requestTimeoutMs(this.#environ),
-            requestLeg: (params, options) => client.getPrompt(
-                GET_PROMPT_PARAMS.parse(params),
-                options,
-            ),
-        }), signal);
+        return this.#request(async ({ client }, requestSignal) => {
+            const effectiveMeta = this.#buildRequestMeta(meta);
+            return runInputRequiredRequest<GetPromptResult>({
+                server: this.#alias,
+                operation: "prompts/get",
+                originalParams: {
+                    name,
+                    ...(args === undefined ? {} : { arguments: args }),
+                    ...(effectiveMeta === undefined ? {} : { _meta: effectiveMeta }),
+                },
+                signal: requestSignal,
+                interact: interact ?? this.#options.interact,
+                sample: this.#options.sample,
+                meta: effectiveMeta,
+                timeout: requestTimeoutMs(this.#environ),
+                requestLeg: (params, options) => client.getPrompt(
+                    GET_PROMPT_PARAMS.parse(params),
+                    options,
+                ),
+            });
+        }, signal);
     }
 
     async complete(

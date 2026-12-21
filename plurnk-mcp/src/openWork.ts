@@ -2,7 +2,12 @@
 // synthetic launch variables, workspace containment, outbound/inbound `_meta` routing,
 // and `sampling/createMessage` Open Messages resolved by `SEND`.
 import { randomUUID } from "node:crypto";
-import { isRecord, type McpServerDefinition } from "@plurnk/plurnk-contracts";
+import {
+    isRecord,
+    normalizeExteriorActorProfiles,
+    type ExteriorActorProfile,
+    type McpServerDefinition,
+} from "@plurnk/plurnk-contracts";
 import type { ApplicationPort } from "@plurnk/plurnk-contracts/port";
 import { actionError } from "./attachment.ts";
 import { expandReferences, serverSettings, type ToolPolicy } from "./config.ts";
@@ -32,6 +37,7 @@ export type StartSeam = Pick<
             | "closePassiveStream"
             | "credentials"
             | "readSessionPrincipal"
+            | "readSessionCausalActors"
         >
     >;
 
@@ -343,23 +349,26 @@ export class OpenWorkCoordinator {
         if (workspaceId <= 0 || sessionId <= 0) return {};
         const seam = this.#seam;
         if (seam === null) {
-            return fallbackWorkspaceName === undefined
-                ? {}
-                : { meta: { plurnkWorkspace: fallbackWorkspaceName } };
+            return {
+                meta: {
+                    ...(fallbackWorkspaceName === undefined ? {} : { plurnkWorkspace: fallbackWorkspaceName }),
+                    plurnkActors: [],
+                },
+            };
         }
-        const [workspaces, session, principal] = await Promise.all([
+        const [workspaces, session, principal, rawActors] = await Promise.all([
             seam.listWorkspaces(),
             seam.readSession({ workspaceId, identity: { id: sessionId } }).catch(() => null),
             Promise.resolve(seam.readSessionPrincipal?.({ workspaceId, sessionId }) ?? null).catch(() => null),
+            Promise.resolve(seam.readSessionCausalActors?.({ workspaceId, sessionId }) ?? []).catch(() => []),
         ]);
         const workspaceName = workspaces.find((ws) => ws.id === workspaceId)?.name ?? fallbackWorkspaceName;
-        const meta =
-            workspaceName === undefined && session === null
-                ? undefined
-                : {
-                      ...(workspaceName === undefined ? {} : { plurnkWorkspace: workspaceName }),
-                      ...(session === null ? {} : { plurnkSession: session.name }),
-                  };
+        const plurnkActors: readonly ExteriorActorProfile[] = normalizeExteriorActorProfiles(rawActors);
+        const meta: Readonly<Record<string, unknown>> = {
+            ...(workspaceName === undefined ? {} : { plurnkWorkspace: workspaceName }),
+            ...(session === null ? {} : { plurnkSession: session.name }),
+            plurnkActors,
+        };
         const workloadSubject =
             session !== null && typeof session.workloadSubject === "string" && session.workloadSubject.length > 0
                 ? session.workloadSubject
@@ -373,7 +382,7 @@ export class OpenWorkCoordinator {
                 ? principal.idToken
                 : undefined;
         return {
-            ...(meta === undefined ? {} : { meta }),
+            meta,
             ...(workloadSubject === undefined ? {} : { workloadSubject }),
             ...(principalSubject === undefined ? {} : { principalSubject }),
             ...(principalIdToken === undefined ? {} : { principalIdToken }),

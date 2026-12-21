@@ -1157,11 +1157,11 @@ export const prepareMcpSend = async (args: {
         let workspaceName = target.workspaceName;
         if (workspaceId === null) {
             const pendingName = target.pendingWorkspaceName ?? target.workspaceName;
-            if (!target.hasGlobalCreateAuthority) {
+            if (!target.hasGlobalCreateAuthority && !target.isFullWorkspaceAuthority && !target.hasSessionAccess) {
                 return {
                     kind: "error",
                     result: toolError(
-                        `Creating workspace '${pendingName}' requires global 'acp' capability scope. (insufficient-scope)`,
+                        `Creating workspace '${pendingName}' requires 'acp' or 'session:${pendingName}' capability scope. (insufficient-scope)`,
                     ),
                 };
             }
