@@ -3,6 +3,7 @@ import { describe, test } from "node:test";
 import { createWebSocketStream } from "@agentclientprotocol/sdk/experimental/ws-client";
 import {
     Validator,
+    isRecord,
     type AcpDiscovery,
     type LogEntryWire,
 } from "@plurnk/plurnk-contracts";
@@ -98,7 +99,7 @@ describe("{§acp-workspace-entries} {§acp-plurnk-metadata} plurnk-acp entry act
                 const projected = projectResponseAttachments({
                     entry,
                     parsedRx: entry.rx,
-                    attrs: entry.attrs,
+                    attrs: isRecord(entry.attrs) ? entry.attrs : {},
                     workspaceId: 9,
                     sessionName: "main",
                     origin: "https://aoe.example.test",
