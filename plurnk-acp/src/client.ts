@@ -326,6 +326,7 @@ export type McpServerActionInput =
           readonly headers?: Readonly<Record<string, string>>;
           readonly authorization?: Readonly<Record<string, unknown>>;
           readonly secrets?: Readonly<Record<string, string>>;
+          readonly skills?: Readonly<Record<string, { readonly source: string; readonly sha256?: string }>>;
       }
     | {
           readonly alias: string;
@@ -335,6 +336,7 @@ export type McpServerActionInput =
           readonly cwd?: string;
           readonly env?: Readonly<Record<string, string>>;
           readonly secrets?: Readonly<Record<string, string>>;
+          readonly skills?: Readonly<Record<string, { readonly source: string; readonly sha256?: string }>>;
       };
 
 export interface PersonaActionInput {
@@ -344,6 +346,8 @@ export interface PersonaActionInput {
     readonly body?: string;
     readonly model?: string;
     readonly effort?: Effort;
+    readonly capabilityScope?: readonly string[];
+    readonly visibility?: "workspace" | "private";
 }
 
 export interface SkillActionInput {
@@ -675,6 +679,35 @@ export interface PlurnkActionMap {
     readonly "workspace.mcp.remove": { readonly params: AcpActionTargetParams & { readonly alias: string }; readonly result: Readonly<Record<string, unknown>> };
     readonly "workspace.mcp.complete": { readonly params: AcpActionTargetParams & Readonly<Record<string, unknown>>; readonly result: Readonly<Record<string, unknown>> };
     readonly "workspace.mcp.skills": { readonly params: AcpActionTargetParams & Readonly<Record<string, unknown>>; readonly result: Readonly<Record<string, unknown>> };
+    readonly "workspace.mcp.declaredSkills": {
+        readonly params: AcpActionTargetParams;
+        readonly result: {
+            readonly skills: ReadonlyArray<{
+                readonly alias: string;
+                readonly server: string;
+                readonly source: string;
+                readonly sha256?: string;
+                readonly origin: "host" | "service" | "workspace" | "session";
+                readonly provenance: {
+                    readonly kind: string;
+                    readonly source: string;
+                    readonly reference?: string;
+                };
+            }>;
+        };
+    };
+    readonly "workspace.mcp.events.watch": {
+        readonly params: AcpActionTargetParams & {
+            readonly server: string;
+            readonly event: string;
+            readonly query?: Readonly<Record<string, unknown>>;
+            readonly unwatch?: boolean;
+        };
+        readonly result: {
+            readonly watching: boolean;
+            readonly target: string;
+        };
+    };
     readonly "workspace.mcp.oauth.begin": { readonly params: AcpActionTargetParams & { readonly alias: string; readonly redirectUrl?: string }; readonly result: McpOAuthBeginResult };
     readonly "workspace.mcp.oauth.complete": { readonly params: AcpActionTargetParams & { readonly alias: string; readonly callbackUrl: string }; readonly result: McpOAuthCompletionResult };
     readonly "workspace.mcp.secrets.list": {
