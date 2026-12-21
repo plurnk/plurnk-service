@@ -2,6 +2,7 @@
 // Registry candidate discovery, workspace definition confinement policy, resident startup, and SEP-2640 skills.
 import {
     isRecord,
+    parseFunctionalityProvenance,
     type FunctionalityCandidate,
     type FunctionalityDiscoverPage,
     type FunctionalityDiscoverQuery,
@@ -501,16 +502,7 @@ export const executeDeclaredSkillsAction = async ({
                 : item.origin === "host" || item.origin === "service" || item.origin === "workspace" || item.origin === "session"
                     ? item.origin
                     : "workspace";
-        const itemProvenance =
-            isRecord(item.provenance)
-            && typeof item.provenance.kind === "string"
-            && typeof item.provenance.source === "string"
-                ? {
-                      kind: item.provenance.kind,
-                      source: item.provenance.source,
-                      ...(typeof item.provenance.reference === "string" ? { reference: item.provenance.reference } : {}),
-                  }
-                : undefined;
+        const itemProvenance = parseFunctionalityProvenance(item.provenance);
         for (const [skillName, pin] of Object.entries(declared).toSorted(([a], [b]) => a.localeCompare(b))) {
             const source = `${serverAlias}:///skills/${skillName}`;
             skills.push({

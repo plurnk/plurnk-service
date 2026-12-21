@@ -30,6 +30,7 @@ import {
     type FunctionalityServiceDefinition,
     type WorkspaceCapabilityIdentity,
     isRecord,
+    parseFunctionalityProvenance,
 } from "@plurnk/plurnk-contracts";
 import {
     ConfigurationError,
@@ -222,15 +223,7 @@ export default class SkillsFunctionality implements FunctionalityAdapter<never, 
                     ? item.origin
                     : "workspace";
             const provenance: FunctionalityProvenance =
-                isRecord(item.provenance)
-                && typeof item.provenance.kind === "string"
-                && typeof item.provenance.source === "string"
-                    ? {
-                          kind: item.provenance.kind,
-                          source: item.provenance.source,
-                          ...(typeof item.provenance.reference === "string" ? { reference: item.provenance.reference } : {}),
-                      }
-                    : { kind: "source", source };
+                parseFunctionalityProvenance(item.provenance) ?? { kind: "source", source };
             out.push({
                 alias,
                 server,

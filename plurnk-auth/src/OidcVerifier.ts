@@ -1,4 +1,5 @@
 import {
+    hasAsciiControl,
     isRecord,
     isValidActorPhotoUrl,
     sanitizeActorDisplayName,
@@ -41,14 +42,6 @@ const isAccessTokenJwtTyp = (typ: string | undefined): boolean => {
     if (typ === undefined) return false;
     const lower = typ.trim().toLowerCase();
     return lower === "at+jwt" || lower === "application/at+jwt";
-};
-
-const hasAsciiControl = (value: string): boolean => {
-    for (let i = 0; i < value.length; i += 1) {
-        const code = value.charCodeAt(i);
-        if (code < 0x20 || code === 0x7f) return true;
-    }
-    return false;
 };
 
 export const extractActorClaimPicture = (raw: unknown): string | undefined =>

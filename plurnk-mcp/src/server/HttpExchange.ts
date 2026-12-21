@@ -21,7 +21,7 @@ import {
     type ScopedRouteParseResult,
     type SessionCapabilityScope,
 } from "@plurnk/plurnk-contracts";
-import { scheduleBearerExpiry } from "@plurnk/plurnk-contracts/port";
+import { readIncomingMessageBody as readRequestBody, scheduleBearerExpiry } from "@plurnk/plurnk-contracts/port";
 import type { McpRequestContext, McpRouteTarget } from "./EventBus.ts";
 
 export const isInitializePayload = (parsedBody: unknown): boolean =>
@@ -153,13 +153,7 @@ export const parseRouteSegments = (pathname: string): ScopedRouteParseResult =>
         malformedEncodingDetail: "The MCP route contains malformed percent-encoding.",
     });
 
-export const readRequestBody = async (req: IncomingMessage): Promise<Buffer> => {
-    const chunks: Buffer[] = [];
-    for await (const chunk of req) {
-        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-    }
-    return Buffer.concat(chunks);
-};
+export { readRequestBody };
 
 export const BEARER_TOKEN_EXPIRED_REASON = "bearer_token_expired";
 

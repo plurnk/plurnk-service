@@ -345,20 +345,21 @@ export interface BearerAdmissionOptions {
     readonly requiredScopes?: readonly string[];
 }
 
+export interface AdmittedBearerIdentity {
+    readonly subject: string | null;
+    readonly handle?: string;
+    readonly name?: string;
+    readonly picture?: string;
+    readonly locale?: string;
+    readonly zoneinfo?: string;
+    readonly scopes?: readonly string[];
+    readonly canDelegateActor?: boolean;
+    readonly expiresAt?: number;
+    readonly identityAssertion?: string;
+}
+
 export type BearerAdmission =
-    | {
-          readonly ok: true;
-          readonly subject: string | null;
-          readonly handle?: string;
-          readonly name?: string;
-          readonly picture?: string;
-          readonly locale?: string;
-          readonly zoneinfo?: string;
-          readonly scopes?: readonly string[];
-          readonly canDelegateActor?: boolean;
-          readonly expiresAt?: number;
-          readonly identityAssertion?: string;
-      }
+    | ({ readonly ok: true } & AdmittedBearerIdentity)
     | { readonly ok: false; readonly problem: ProblemDetails; readonly challenge: string };
 
 export interface InsufficientScopeOptions {

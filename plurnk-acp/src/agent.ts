@@ -16,6 +16,7 @@ import {
     hasAnyActorAccess,
     hasAnySessionAccess,
     isRecord,
+    type AdmittedBearerIdentity,
     type ProblemDetails,
     type TraceContextCarrier,
 } from "@plurnk/plurnk-contracts";
@@ -42,18 +43,8 @@ const ACTOR_PARTICIPANT_RPC_METHODS: ReadonlySet<string> = new Set([
 
 export const createConnectionAgent = (
     host: ConnectionAgentContext,
-    connInfo: {
-        readonly subject?: string | null;
-        readonly handle?: string;
-        readonly name?: string;
-        readonly picture?: string;
-        readonly locale?: string;
-        readonly zoneinfo?: string;
-        readonly scopes?: readonly string[];
-        readonly canDelegateActor?: boolean;
-        readonly identityAssertion?: string;
+    connInfo: Partial<AdmittedBearerIdentity> & {
         readonly traceContext?: TraceContextCarrier;
-        readonly expiresAt?: number;
         readonly closeTransport?: (code?: number, reason?: string) => void;
         readonly onRpcRequest?: <T>(method: string, params: unknown, run: () => Promise<T>) => Promise<T>;
     },

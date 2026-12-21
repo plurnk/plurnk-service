@@ -31,6 +31,7 @@ import {
     resolvePublicOrigin,
     satisfiesCapabilityScope,
     sessionAllowsFiles,
+    type AdmittedBearerIdentity,
     type ApplicationSessionProjection,
     type BearerAdmission,
     type ProblemDetails,
@@ -91,17 +92,8 @@ export type AcpSetupSeam = SchemeRegistrationSeam &
     Pick<ModuleSetupSeam, "httpAddress"> &
     ActorPersistenceSeam;
 
-interface RequestConnectionContext {
-    readonly subject: string | null;
-    readonly handle?: string;
-    readonly name?: string;
-    readonly picture?: string;
-    readonly locale?: string;
-    readonly zoneinfo?: string;
-    readonly scopes?: readonly string[];
+interface RequestConnectionContext extends Omit<AdmittedBearerIdentity, "canDelegateActor"> {
     readonly canDelegateActor: boolean;
-    readonly identityAssertion?: string;
-    readonly expiresAt?: number;
     readonly traceContext?: TraceContextCarrier;
     readonly origin: string;
     readonly passive?: boolean;
@@ -1167,16 +1159,7 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
         res: ServerResponse,
         targetWorkspaceId: number,
         targetSessionId: number,
-        admission: {
-            readonly subject: string | null;
-            readonly handle?: string;
-            readonly name?: string;
-            readonly picture?: string;
-            readonly locale?: string;
-            readonly zoneinfo?: string;
-            readonly scopes?: readonly string[];
-            readonly canDelegateActor?: boolean;
-        },
+        admission: AdmittedBearerIdentity,
         evaluated: ReturnType<typeof evaluatePrincipalCapabilities>,
         fullAuthority: boolean,
     ): Promise<

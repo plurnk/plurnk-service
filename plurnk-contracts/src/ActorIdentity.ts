@@ -575,7 +575,7 @@ const validatePureJsonTree = (value: unknown, path: string, active: Set<object>)
     return null;
 };
 
-const hasAsciiControl = (value: string): boolean => {
+export const hasAsciiControl = (value: string): boolean => {
     for (let i = 0; i < value.length; i += 1) {
         const code = value.charCodeAt(i);
         if (code < 0x20 || code === 0x7f) return true;

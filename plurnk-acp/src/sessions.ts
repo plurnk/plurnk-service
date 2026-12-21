@@ -33,6 +33,7 @@ import {
     normalizeSessionCapabilityScope,
     parseExteriorActor,
     sanitizeActorHandle,
+    type AdmittedBearerIdentity,
     type ApplicationSessionProjection,
     type ClientInteractionProjection,
     type ExteriorActorInput,
@@ -74,17 +75,7 @@ export interface BoundSession {
     heldUpdates?: SessionUpdate[];
 }
 
-export interface AcpPeer {
-    readonly subject?: string | null;
-    readonly handle?: string;
-    readonly name?: string;
-    readonly picture?: string;
-    readonly locale?: string;
-    readonly zoneinfo?: string;
-    readonly scopes?: readonly string[];
-    readonly canDelegateActor?: boolean;
-    readonly identityAssertion?: string;
-    readonly expiresAt?: number;
+export interface AcpPeer extends Partial<AdmittedBearerIdentity> {
     readonly sessions: Map<string, BoundSession>;
     readonly closedSessions?: Set<string>;
     client: AgentContext | null;

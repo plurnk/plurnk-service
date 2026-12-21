@@ -13,6 +13,7 @@ export {
 } from "./Problems.ts";
 export { errnoCode, isRecord, isSafeInteger } from "./guards.ts";
 export {
+    buildMessageAttachmentResourceUri,
     extractMessageId,
     type MessageResource,
     type MessageResourceReceipt,
@@ -56,6 +57,7 @@ export {
     projectAdmissionSubject,
     requestOrigin,
     resolvePublicOrigin,
+    type AdmittedBearerIdentity,
     type BearerAdmission,
     type BearerAdmissionOptions,
     type BrowserOriginAdmission,
@@ -123,6 +125,7 @@ export {
     extractActor,
     extractExteriorActorId,
     formatExteriorActorInput,
+    hasAsciiControl,
     isDefaultExteriorActor,
     isValidActorPhotoUrl,
     normalizeExteriorActorProfiles,
@@ -230,6 +233,7 @@ export {
     isSessionVisibility,
 } from "./Application.ts";
 export type * from "./Application.ts";
+export { parseFunctionalityProvenance } from "./Functionality.ts";
 export type * from "./Functionality.ts";
 export {
     EFFORTS,

@@ -2,6 +2,7 @@
 // a family adapter (a module). Declared once here because a module never imports core: every
 // package that meets the seam imports these shapes rather than restating them (#884).
 import type { ExteriorActorProfile } from "./ActorIdentity.ts";
+import { isRecord } from "./guards.ts";
 import type { FunctionalityCandidate, FunctionalityDiscoverQuery, FunctionalityProvenance, ProblemDetails } from "./types.ts";
 
 export type FunctionalityOrigin = "host" | "service" | "workspace" | "session";
@@ -164,3 +165,12 @@ export interface FunctionalityFamilyHandle {
     // Republish every currently resident workspace for this family (e.g., after a daemon-wide service OAuth grant).
     refreshAll?(options?: { readonly gate?: WorkspaceCapabilityGate; readonly ifChanged?: boolean }): Promise<void>;
 }
+
+export const parseFunctionalityProvenance = (raw: unknown): FunctionalityProvenance | undefined =>
+    isRecord(raw) && typeof raw.kind === "string" && typeof raw.source === "string"
+        ? {
+              kind: raw.kind,
+              source: raw.source,
+              ...(typeof raw.reference === "string" ? { reference: raw.reference } : {}),
+          }
+        : undefined;

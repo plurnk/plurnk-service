@@ -6,6 +6,17 @@ import type { ProblemDetails } from "./types.generated.ts";
 import { MAX_TIMER_MS } from "./types.ts";
 
 /**
+ * {§http-admission} Reads an incoming Node HTTP request stream into a single `Buffer`.
+ */
+export const readIncomingMessageBody = async (req: IncomingMessage): Promise<Buffer> => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    }
+    return Buffer.concat(chunks);
+};
+
+/**
  * {§http-admission} Writes an RFC 9457 `application/problem+json` HTTP response when headers
  * have not yet been sent.
  */

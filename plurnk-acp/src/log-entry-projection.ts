@@ -3,6 +3,7 @@
 import type { ContentBlock, ToolCallContent } from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import {
     addressOf,
+    buildMessageAttachmentResourceUri,
     extractActor,
     extractExteriorActorId,
     extractMessageId,
@@ -366,22 +367,6 @@ const extractRawResponseAttachments = (
         return attrs.attachments.filter(isRecord);
     }
     return [];
-};
-
-const buildMessageAttachmentResourceUri = (
-    sessionName: string,
-    loopId: number,
-    replyId: number,
-    index: number,
-    name: string,
-): string => {
-    const cleanName = name.trim().length > 0 ? name.trim() : `attachment-${index}`;
-    const encodedName = cleanName
-        .split("/")
-        .filter((part) => part.length > 0 && part !== "." && part !== "..")
-        .map((part) => encodeURIComponent(part))
-        .join("/");
-    return `plurnk:///messages/${encodeURIComponent(sessionName)}/${loopId}/${replyId}/${index}/${encodedName || `attachment-${index}`}`;
 };
 
 const attachmentBasenameOf = (uri: string, index: number): string => {

@@ -22,6 +22,7 @@ import {
     type WorkspaceScopeTarget,
 } from "@plurnk/plurnk-contracts";
 import {
+    readIncomingMessageBody,
     writeHttpProblem,
     writeUpgradeProblem as writeSocketProblem,
     type ApplicationPort,
@@ -1064,14 +1065,6 @@ export const handleMessagesRoute = async (
     );
 };
 
-const readRequestBodyBytes = async (req: IncomingMessage): Promise<Buffer> => {
-    const chunks: Buffer[] = [];
-    for await (const chunk of req) {
-        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-    }
-    return Buffer.concat(chunks);
-};
-
 export const handleWorkspaceEntriesDownloadRoute = async (args: {
     readonly seam: ApplicationPort;
     readonly req: IncomingMessage;
@@ -1245,7 +1238,7 @@ export const handleWorkspaceEntriesMutationRoute = async (args: {
             rawContentType.length > 0 ? (rawContentType.split(";", 1)[0]?.trim().toLowerCase() ?? "") : "";
 
         try {
-            const bodyBytes = await readRequestBodyBytes(req);
+            const bodyBytes = await readIncomingMessageBody(req);
             await seam.activateWorkspace?.({ workspaceId });
             const result = await seam.writeEntry({
                 workspaceId,

@@ -85,6 +85,7 @@ import type {
 export {
     InFlightTracker,
     attachSseKeepAlive,
+    readIncomingMessageBody,
     scheduleBearerExpiry,
     writeHttpProblem,
     writeUpgradeProblem,

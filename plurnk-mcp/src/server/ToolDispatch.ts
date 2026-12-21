@@ -6,6 +6,7 @@ import {
     Problems,
     SESSION_NAME,
     Validator,
+    buildMessageAttachmentResourceUri,
     extractW3cTraceContext,
     formatExteriorActorInput,
     formatProblemSummary,
@@ -164,22 +165,6 @@ export const decodeMcpTaskId = (taskId: string): EncodedMcpTaskPayload | null =>
     } catch {
         return null;
     }
-};
-
-const buildMessageAttachmentResourceUri = (
-    sessionName: string,
-    loopId: number,
-    replyId: number,
-    index: number,
-    name: string,
-): string => {
-    const cleanName = name.trim().length > 0 ? name.trim() : `attachment-${index}`;
-    const encodedName = cleanName
-        .split("/")
-        .filter((part) => part.length > 0 && part !== "." && part !== "..")
-        .map((part) => encodeURIComponent(part))
-        .join("/");
-    return `plurnk:///messages/${encodeURIComponent(sessionName)}/${loopId}/${replyId}/${index}/${encodedName || `attachment-${index}`}`;
 };
 
 const normalizeSkillAttachmentTarget = (rawUri: string): string | null => {
