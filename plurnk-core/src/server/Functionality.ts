@@ -1358,6 +1358,12 @@ export default class Functionality {
             previousSlot.configurationFailure.error.message === configurationFailure.error.message;
         if (previousSlot !== undefined && !unchangedFailure) {
             this.#host.functionalityChanged?.(identity.workspaceId, null, adapter.family);
+            if (
+                adapter.family === "mcp"
+                && this.#families.has(this.#key(identity.workspaceId, "skills"))
+            ) {
+                await this.refresh("skills", identity, { gate: "none", ifChanged: true });
+            }
         }
         return { outcomes };
     }

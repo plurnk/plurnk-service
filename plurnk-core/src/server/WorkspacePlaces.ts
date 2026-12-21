@@ -65,7 +65,16 @@ export default class WorkspacePlaces {
     readonly #workspaceStorage: WorkspaceStorage | undefined;
     readonly #evictWorkspace: ((workspaceId: number) => Promise<boolean>) | undefined;
     readonly #resolvePersona: ((workspaceId: number, personaName: string) => Promise<ApplicationPersonaProjection | null>) | undefined;
-    readonly #personaPolicyChanged: ((sessionId: number, persona?: string | null) => Promise<void>) | undefined;
+    readonly #personaPolicyChanged:
+        | ((
+              sessionId: number,
+              override?: {
+                  readonly persona?: string | null;
+                  readonly visibility?: SessionVisibility;
+                  readonly capabilityScope?: readonly string[] | null;
+              },
+          ) => Promise<void>)
+        | undefined;
     readonly #explicitVisibilitySessions = new Set<number>();
     readonly #parseWorkspaceConfig: (raw: unknown) => ReadonlyMap<string, string>;
     readonly #broadcast: <E extends DaemonNotificationEvent>(
@@ -84,7 +93,14 @@ export default class WorkspacePlaces {
         readonly evictWorkspace?: (workspaceId: number) => Promise<boolean>;
         readonly parseWorkspaceConfig: (raw: unknown) => ReadonlyMap<string, string>;
         readonly resolvePersona?: (workspaceId: number, personaName: string) => Promise<ApplicationPersonaProjection | null>;
-        readonly personaPolicyChanged?: (sessionId: number, persona?: string | null) => Promise<void>;
+        readonly personaPolicyChanged?: (
+            sessionId: number,
+            override?: {
+                readonly persona?: string | null;
+                readonly visibility?: SessionVisibility;
+                readonly capabilityScope?: readonly string[] | null;
+            },
+        ) => Promise<void>;
         readonly broadcast: <E extends DaemonNotificationEvent>(
             target: NotifyTarget,
             method: E,
@@ -735,7 +751,7 @@ export default class WorkspacePlaces {
                 id: sessionId,
                 visibility: cascade,
             });
-            await this.#personaPolicyChanged?.(sessionId);
+            await this.#personaPolicyChanged?.(sessionId, { visibility: cascade });
         }
         return true;
     }
@@ -779,7 +795,7 @@ export default class WorkspacePlaces {
             visibility: args.visibility,
         });
         this.#explicitVisibilitySessions.add(sessionId);
-        await this.#personaPolicyChanged?.(sessionId);
+        await this.#personaPolicyChanged?.(sessionId, { visibility: args.visibility });
         return { visibility: args.visibility };
     }
 
@@ -832,7 +848,7 @@ export default class WorkspacePlaces {
             id: sessionId,
             capability_scope: serializeSessionCapabilityScope(normalized.scope),
         });
-        await this.#personaPolicyChanged?.(sessionId);
+        await this.#personaPolicyChanged?.(sessionId, { capabilityScope: normalized.scope });
         return { capabilityScope: normalized.scope };
     }
 
@@ -990,7 +1006,7 @@ export default class WorkspacePlaces {
         if (args.persona === null) {
             await this.#db.session_persona_update.get({ workspace_id: workspaceId, id: sessionId, persona: null });
             if (previousPersona !== null) {
-                await this.#personaPolicyChanged?.(sessionId, null);
+                await this.#personaPolicyChanged?.(sessionId, { persona: null });
             }
             return { persona: null };
         }
@@ -998,7 +1014,7 @@ export default class WorkspacePlaces {
         if (personaName === undefined) {
             await this.#db.session_persona_update.get({ workspace_id: workspaceId, id: sessionId, persona: null });
             if (previousPersona !== null) {
-                await this.#personaPolicyChanged?.(sessionId, null);
+                await this.#personaPolicyChanged?.(sessionId, { persona: null });
             }
             return { persona: null };
         }
@@ -1063,7 +1079,11 @@ export default class WorkspacePlaces {
             });
         }
         if (!policyAlreadyAnnounced && (previousPersona !== matched.name || scopeChanged || visibilityChanged)) {
-            await this.#personaPolicyChanged?.(sessionId, matched.name);
+            await this.#personaPolicyChanged?.(sessionId, {
+                persona: matched.name,
+                ...(scopeChanged ? { capabilityScope: nextScope } : {}),
+                ...(visibilityChanged && matched.visibility !== undefined ? { visibility: matched.visibility } : {}),
+            });
         }
         return { persona: matched.name };
     }

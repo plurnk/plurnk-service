@@ -161,6 +161,7 @@ import {
 } from "./DaemonQuiescenceAndPolicy.ts";
 import {
     announceSessionPolicy,
+    type SessionPolicyAnnounceOverride,
     buildServicePaths,
     buildWorkspacePaths,
     clearDaemonWorkspaceModuleEntries,
@@ -437,9 +438,6 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
                 this.#notifications.broadcast(workspaceId === null ? "all" : { workspaceId }, "functionality/changed", { workspaceId, sessionId, family });
                 if (family === "members" && workspaceId !== null) {
                     void this.#workspaceFileRooms.reconcileWorkspaceMembership(workspaceId);
-                }
-                if (family === "mcp" && workspaceId !== null && this.#functionality.families().includes("skills")) {
-                    void this.#functionality.refresh("skills", { workspaceId }, { gate: "try", ifChanged: true }).catch(() => undefined);
                 }
             },
             authorizationCompleted: (workspaceId, family, aliases) =>
@@ -759,8 +757,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
                 const personas = await (this.#personaReader?.(workspaceId) ?? Promise.resolve([]));
                 return personas.find((p) => p.name === personaName) ?? null;
             },
-            personaPolicyChanged: (sessionId, persona) =>
-                this.#announceSessionPolicy(sessionId, persona === undefined ? undefined : { persona }),
+            personaPolicyChanged: (sessionId, override) => this.#announceSessionPolicy(sessionId, override),
             broadcast: (target, method, params) => this.#notifications.broadcast(target, method, params),
         });
         this.#clientOperations = new ClientOperations({
@@ -2077,7 +2074,7 @@ export default class Daemon implements ApplicationPort, HostSetupSeam {
         return exec instanceof Exec && exec.hasActiveSpawns(sessionId);
     }
 
-    #announceSessionPolicy(sessionId: number, override?: { readonly persona?: string | null }): Promise<void> {
+    #announceSessionPolicy(sessionId: number, override?: SessionPolicyAnnounceOverride): Promise<void> {
         return announceSessionPolicy(
             this.#db,
             this.#sessionModels,

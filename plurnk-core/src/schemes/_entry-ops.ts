@@ -439,7 +439,6 @@ export default class EntryOps {
             if (!EntryReadable.isDerived(fragment) && fragment === manifest.defaultChannel) {
                 await db.crud_delete_readable_channel.run({ entry_id: existing.id });
             }
-            await db.crud_delete_empty_entry.run({ entry_id: existing.id });
             if (manifest.name === "workspace" && ctx.entryChangedNotify !== undefined) {
                 const actor = ctx.writer === "client" ? normalizeEntryChangeActor(ctx.client?.actor) : undefined;
                 ctx.entryChangedNotify({

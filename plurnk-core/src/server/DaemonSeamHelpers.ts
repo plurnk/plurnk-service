@@ -11,6 +11,7 @@ import {
     isRecord,
     type ApplicationDaemonPolicy,
     type Notice,
+    type SessionVisibility,
 } from "@plurnk/plurnk-contracts";
 import type { ShareExportDownload, ShareExportFormat } from "@plurnk/plurnk-contracts/port";
 import { RuntimeDeclaration, type RuntimeRegistration } from "@plurnk/plurnk-execs";
@@ -414,13 +415,19 @@ export const openDaemonShareExport = async (
     }
 };
 
+export interface SessionPolicyAnnounceOverride {
+    readonly persona?: string | null;
+    readonly visibility?: SessionVisibility;
+    readonly capabilityScope?: readonly string[] | null;
+}
+
 export const announceSessionPolicy = async (
     db: Db,
     sessionModels: SessionModels,
     places: WorkspacePlaces,
     notifications: NotificationHub,
     sessionId: number,
-    override?: { readonly persona?: string | null },
+    override?: SessionPolicyAnnounceOverride,
 ): Promise<void> => {
     const workspaceId = (
         await db.drain_get_session_workspace.get<{ workspace_id: number }>({ session_id: sessionId })
@@ -432,13 +439,19 @@ export const announceSessionPolicy = async (
     ]);
     const hasPersonaOverride = override !== undefined && Object.hasOwn(override, "persona");
     const persona = hasPersonaOverride ? override.persona : session?.persona;
+    const hasVisibilityOverride = override !== undefined && Object.hasOwn(override, "visibility");
+    const visibility = hasVisibilityOverride ? override.visibility : session?.visibility;
+    const hasScopeOverride = override !== undefined && Object.hasOwn(override, "capabilityScope");
+    const capabilityScope = hasScopeOverride ? override.capabilityScope : session?.capabilityScope;
     notifications.broadcast({ workspaceId }, "session/policy", {
         sessionId,
         model,
         childModel,
         ...(hasPersonaOverride || persona != null ? { persona: persona ?? null } : {}),
-        capabilityScope: session?.capabilityScope ?? null,
-        ...(session?.visibility !== undefined ? { visibility: session.visibility } : {}),
+        ...(hasScopeOverride || capabilityScope != null ? { capabilityScope: capabilityScope ?? null } : {}),
+        ...(hasVisibilityOverride || (visibility !== undefined && visibility !== "workspace")
+            ? { visibility }
+            : {}),
     });
 };
 
