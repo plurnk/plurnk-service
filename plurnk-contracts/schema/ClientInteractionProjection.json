@@ -13,6 +13,16 @@
         "turnId": { "type": "integer", "minimum": 1 },
         "recipient": { "type": "string", "minLength": 1 },
         "request": { "$ref": "https://schemas.plurnk.xyz/v0/ClientInteractionRequest.json" },
-        "originMessageId": { "type": "string", "minLength": 1 }
+        "originMessageId": { "type": "string", "minLength": 1 },
+        "targetActor": {
+            "type": "object",
+            "required": ["id", "handle"],
+            "additionalProperties": false,
+            "properties": {
+                "id": { "type": "string", "minLength": 1, "maxLength": 256 },
+                "handle": { "type": "string", "minLength": 1, "maxLength": 256 },
+                "name": { "type": "string", "minLength": 1, "maxLength": 256 }
+            }
+        }
     }
 }

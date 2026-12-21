@@ -32,7 +32,9 @@ test("{§whitespace-contract} the package root exposes exactly the supported run
         "PlurnkParseError",
         "Problems",
         "RUNTIME_TAG",
+        "SCIM_CORE_USER_SCHEMA",
         "SESSION_NAME",
+        "SESSION_VISIBILITIES",
         "SKILL_NAME",
         "SKILL_WORKSPACE_SOURCES",
         "TurnDisposition",
@@ -65,9 +67,11 @@ test("{§whitespace-contract} the package root exposes exactly the supported run
         "formatJsonDocument",
         "formatProblemSummary",
         "globalFilesAccessCeiling",
+        "hasAnyActorAccess",
         "hasAnySessionAccess",
         "hasAnyWorkspaceFileGrant",
         "hasConfiguredCapabilityScopes",
+        "hasWorkspaceParticipantAccess",
         "hasWorkspaceSessionAccess",
         "intersectSessionCapabilityScopes",
         "isActiveLoopLifecycle",
@@ -88,13 +92,17 @@ test("{§whitespace-contract} the package root exposes exactly the supported run
         "isRuntimeTelemetryNotice",
         "isSafeInteger",
         "isSessionCapabilitySubset",
+        "isSessionVisibility",
+        "isValidActorPhotoUrl",
         "isValidWorkspaceName",
+        "isWorkspaceActorOnlyPrincipal",
         "isWorkspaceFullAuthority",
         "lifecycleOfLoopStatus",
         "listGrantedWorkspaceFileCapabilities",
         "matchesNotificationFilter",
         "mimetypeForExtension",
         "normalizeExteriorActorProfiles",
+        "normalizeScimUserInput",
         "normalizeSessionCapabilityScope",
         "parseCapabilityScope",
         "parseExteriorActor",
@@ -102,11 +110,13 @@ test("{§whitespace-contract} the package root exposes exactly the supported run
         "parseScopedRoute",
         "parseStoredSessionCapabilityScope",
         "parseW3cTraceparent",
+        "primaryScimPhotoUrl",
         "projectAdmissionSubject",
         "projectExteriorActorProfile",
         "renderJsonResult",
         "requestOrigin",
         "requiredWorkspaceCapabilityForFileAction",
+        "resolvePrincipalWorkspaceNames",
         "resolvePublicOrigin",
         "resourcePath",
         "sanitizeActorDisplayName",
@@ -114,6 +124,7 @@ test("{§whitespace-contract} the package root exposes exactly the supported run
         "sanitizeW3cTracestate",
         "satisfiesAnyCapabilityScope",
         "satisfiesCapabilityScope",
+        "scimUserToActorProfile",
         "selectSessionLoop",
         "serializeSessionCapabilityScope",
         "sessionAllowsAnyMcpToolOnServer",
@@ -320,6 +331,13 @@ test("{§application-session-observation} toDaemonNotification and matchesNotifi
     );
     assert.equal(loopParked.sessionId, 42);
     assert.equal(Contracts.matchesNotificationFilter(loopParked, { events: ["loop/parked"], sessionId: 42 }), true);
+
+    assert.deepEqual(Contracts.SESSION_VISIBILITIES, ["workspace", "actor"]);
+    assert.equal(Object.isFrozen(Contracts.SESSION_VISIBILITIES), true);
+    assert.equal(Contracts.isSessionVisibility("workspace"), true);
+    assert.equal(Contracts.isSessionVisibility("actor"), true);
+    assert.equal(Contracts.isSessionVisibility("private"), false);
+    assert.equal(Contracts.isSessionVisibility(null), false);
 });
 
 test("{§application-session-observation} admitBearerRequest enforces async Bearer and query-token admission", async () => {

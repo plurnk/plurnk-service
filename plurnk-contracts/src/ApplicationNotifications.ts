@@ -13,6 +13,7 @@ import type {
     ApplicationWorkspaceDeletion,
     LogEntryWire,
     ProposalDecision,
+    SessionVisibility,
 } from "./Application.ts";
 import { isRecord, isSafeInteger } from "./guards.ts";
 import type { LoopLifecycle } from "./LoopLifecycle.ts";
@@ -190,6 +191,8 @@ export interface SessionCreatedNotification {
     readonly kind: ApplicationSessionKind;
     readonly lifecycle: LoopLifecycle;
     readonly persona?: string | null;
+    readonly visibility?: SessionVisibility;
+    readonly capabilityScope?: readonly string[] | null;
 }
 
 export type SessionArchivedNotification = ApplicationSessionArchiving;
@@ -203,6 +206,8 @@ export interface SessionPolicyNotification {
     readonly model: ModelRoute | null;
     readonly childModel: ModelRoute | null;
     readonly persona?: string | null;
+    readonly visibility?: SessionVisibility;
+    readonly capabilityScope?: readonly string[] | null;
 }
 
 export interface SessionRepliedNotification {
@@ -233,6 +238,8 @@ export interface LoopStartedNotification {
     readonly loopSeq: number;
     readonly opening?: string;
     readonly session?: ApplicationOverviewSession;
+    readonly actor?: ExteriorActorProfile;
+    readonly actors?: readonly ExteriorActorProfile[];
 }
 
 export interface LoopParkedNotification {

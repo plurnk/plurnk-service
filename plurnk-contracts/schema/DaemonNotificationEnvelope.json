@@ -400,7 +400,8 @@
                     ]
                 },
                 "title": { "type": ["string", "null"], "minLength": 1 },
-                "persona": { "type": ["string", "null"], "minLength": 1 }
+                "persona": { "type": ["string", "null"], "minLength": 1 },
+                "visibility": { "enum": ["workspace", "actor"] }
             }
         },
         "WorkspaceCreated": {
@@ -519,7 +520,17 @@
                 "origin": { "enum": ["model", "_plurnk"] },
                 "kind": { "enum": ["root", "fork", "work"] },
                 "lifecycle": { "enum": ["idle", "queued", "running", "parked", "completed", "cancelled", "failed"] },
-                "persona": { "type": ["string", "null"], "minLength": 1 }
+                "persona": { "type": ["string", "null"], "minLength": 1 },
+                "visibility": { "enum": ["workspace", "actor"] },
+                "capabilityScope": {
+                    "oneOf": [
+                        {
+                            "type": "array",
+                            "items": { "type": "string", "minLength": 1 }
+                        },
+                        { "type": "null" }
+                    ]
+                }
             }
         },
         "SessionArchived": {
@@ -575,7 +586,17 @@
                         { "type": "null" }
                     ]
                 },
-                "persona": { "type": ["string", "null"], "minLength": 1 }
+                "persona": { "type": ["string", "null"], "minLength": 1 },
+                "visibility": { "enum": ["workspace", "actor"] },
+                "capabilityScope": {
+                    "oneOf": [
+                        {
+                            "type": "array",
+                            "items": { "type": "string", "minLength": 1 }
+                        },
+                        { "type": "null" }
+                    ]
+                }
             }
         },
         "SessionReplied": {
@@ -612,7 +633,12 @@
                 "loopId": { "type": "integer", "minimum": 1 },
                 "loopSeq": { "type": "integer", "minimum": 1 },
                 "opening": { "type": "string", "minLength": 1 },
-                "session": { "$ref": "#/$defs/OverviewSession" }
+                "session": { "$ref": "#/$defs/OverviewSession" },
+                "actor": { "$ref": "#/$defs/ExteriorActorProfile" },
+                "actors": {
+                    "type": "array",
+                    "items": { "$ref": "#/$defs/ExteriorActorProfile" }
+                }
             }
         },
         "LoopParked": {

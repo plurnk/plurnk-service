@@ -1,15 +1,20 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
+    SCIM_CORE_USER_SCHEMA,
     actorsMatch,
     extractActor,
     extractExteriorActorId,
     formatExteriorActorInput,
     isDefaultExteriorActor,
+    isValidActorPhotoUrl,
     normalizeExteriorActorProfiles,
+    normalizeScimUserInput,
     parseExteriorActor,
+    primaryScimPhotoUrl,
     sanitizeActorDisplayName,
     sanitizeActorHandle,
+    scimUserToActorProfile,
 } from "./ActorIdentity.ts";
 
 describe("{§contract-representations} ActorIdentity", () => {
@@ -205,5 +210,180 @@ describe("{§contract-representations} ActorIdentity", () => {
                 { id: "user-456", handle: "bob" },
             ],
         );
+    });
+
+    it("{§contract-representations}: isValidActorPhotoUrl admits https, loopback http, and single-slash root-relative URLs while rejecting unsafe schemes and characters", () => {
+        for (const valid of [
+            "https://avatars.example.com/u/123?v=4",
+            "http://127.0.0.1:1066/avatars/alice.png",
+            "http://localhost:5173/avatar.svg",
+            "http://[::1]:1066/avatar.webp",
+            "/avatars/alice.png",
+            "/a",
+        ]) {
+            assert.equal(isValidActorPhotoUrl(valid), true, valid);
+        }
+
+        for (const invalid of [
+            "",
+            "/",
+            "//evil.example.com/avatar.png",
+            "/\\evil.example.com/avatar.png",
+            "http://example.com/avatar.png",
+            "https://user:pass@example.com/avatar.png",
+            "javascript:alert(1)",
+            "data:image/png;base64,AAAA",
+            "vbscript:msgbox(1)",
+            "file:///etc/passwd",
+            "https://example.com/has space.png",
+            "https://example.com/ctrl\n.png",
+            "https://example.com/slash\\a.png",
+            `https://example.com/${"a".repeat(2040)}`,
+            null,
+            undefined,
+            42,
+        ]) {
+            assert.equal(isValidActorPhotoUrl(invalid), false, JSON.stringify(invalid));
+        }
+    });
+
+    it("{§contract-representations}: normalizeScimUserInput normalizes SCIM 2.0 Core User records, ergonomic shorthands, URI extensions, and upsertClaims preservation (#694)", () => {
+        const enterpriseUri = "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User";
+        const customUri = "https://plurnk.xyz/scim/actor";
+        const now1 = "2026-12-21T01:00:00.000Z";
+        const now2 = "2026-12-21T02:00:00.000Z";
+
+        const replaced = normalizeScimUserInput(
+            {
+                id: "auth0|507f1f77",
+                handle: "alice",
+                name: "Alice Smith",
+                picture: "https://avatars.example.com/alice.png",
+                zoneinfo: "America/New_York",
+                locale: "en-US",
+                title: "Principal Engineer",
+                roles: [{ value: "steward", primary: true }],
+                entitlements: [{ value: "deploy" }],
+                emails: [{ value: "alice@example.com", type: "work", primary: true }],
+                [enterpriseUri]: { department: "Platform" },
+                [customUri]: { badge: "founder" },
+            },
+            { now: now1 },
+        );
+        if (!replaced.ok) assert.fail(replaced.detail);
+
+        assert.deepEqual(replaced.user.schemas, [SCIM_CORE_USER_SCHEMA, customUri, enterpriseUri]);
+        assert.equal(replaced.user.id, "auth0|507f1f77");
+        assert.equal(replaced.user.userName, "alice");
+        assert.equal(replaced.user.displayName, "Alice Smith");
+        assert.equal(replaced.user.timezone, "America/New_York");
+        assert.equal(replaced.user.active, true);
+        assert.equal(primaryScimPhotoUrl(replaced.user), "https://avatars.example.com/alice.png");
+        assert.deepEqual(scimUserToActorProfile(replaced.user), {
+            id: "auth0|507f1f77",
+            handle: "alice",
+            name: "Alice Smith",
+        });
+        assert.deepEqual(replaced.user.meta, {
+            resourceType: "User",
+            created: now1,
+            lastModified: now1,
+        });
+
+        // Operator deactivates Alice in replace mode
+        const deactivated = normalizeScimUserInput(
+            {
+                ...replaced.user,
+                active: false,
+            },
+            { existing: replaced.user, now: now1, mode: "replace" },
+        );
+        if (!deactivated.ok) assert.fail(deactivated.detail);
+        assert.equal(deactivated.user.active, false);
+
+        // Subsequent OIDC upsertClaims NEVER re-activates deactivated user and preserves extensions, roles, entitlements, and curated fields
+        const upserted = normalizeScimUserInput(
+            {
+                id: "auth0|507f1f77",
+                handle: "@alice_new",
+                active: true,
+                avatarUrl: "/avatars/alice-v2.png",
+                roles: [{ value: "untrusted-claim-role" }],
+                [customUri]: { badge: "attempt-overwrite", extra: "kept" },
+            },
+            { existing: deactivated.user, now: now2, mode: "upsertClaims" },
+        );
+        if (!upserted.ok) assert.fail(upserted.detail);
+        assert.equal(upserted.user.active, false);
+        assert.equal(upserted.user.userName, "alice_new");
+        assert.equal(upserted.user.displayName, "Alice Smith");
+        assert.equal(upserted.user.title, "Principal Engineer");
+        assert.equal(upserted.user.timezone, "America/New_York");
+        assert.equal(primaryScimPhotoUrl(upserted.user), "/avatars/alice-v2.png");
+        assert.deepEqual(upserted.user.roles, [{ value: "steward", primary: true }]);
+        assert.deepEqual(upserted.user.entitlements, [{ value: "deploy" }]);
+        assert.deepEqual(upserted.user[enterpriseUri], { department: "Platform" });
+        assert.deepEqual(upserted.user[customUri], { badge: "founder", extra: "kept" });
+        assert.equal(upserted.user.meta?.created, now1);
+        assert.equal(upserted.user.meta?.lastModified, now2);
+
+        // Full RFC 7643 structured attributes (ScimName, addresses, groups, phoneNumbers, ims, x509Certificates, meta)
+        const fullScim = normalizeScimUserInput(
+            {
+                schemas: [SCIM_CORE_USER_SCHEMA],
+                id: "agent/7f3d9as3",
+                externalId: "ext-99",
+                name: { formatted: "Dr. Bob Vance", givenName: "Bob", familyName: "Vance", honorificPrefix: "Dr." },
+                displayName: "Bob Vance",
+                nickName: "bobby",
+                profileUrl: "https://example.com/profiles/bob",
+                userType: "Contractor",
+                preferredLanguage: "en-US",
+                timezone: "UTC",
+                phoneNumbers: [{ value: "+1-555-0100", type: "work", primary: true }],
+                ims: [{ value: "@bob:matrix.org", type: "matrix" }],
+                addresses: [{ locality: "Scranton", region: "PA", country: "US", type: "work", primary: true }],
+                groups: [{ value: "eng", display: "Engineering", $ref: "https://example.com/Groups/eng", type: "direct" }],
+                x509Certificates: [{ value: "MIIB...", type: "pem" }],
+                meta: { resourceType: "User", created: now1, location: "https://example.com/Users/bob", version: 'W/"1"' },
+            },
+            { now: now2 },
+        );
+        if (!fullScim.ok) assert.fail(fullScim.detail);
+        assert.equal(fullScim.user.userName, "agent_7f3d9as3");
+        assert.equal(fullScim.user.name?.familyName, "Vance");
+        assert.equal(fullScim.user.groups?.[0]?.value, "eng");
+        assert.equal(fullScim.user.addresses?.[0]?.locality, "Scranton");
+        assert.equal(fullScim.user.meta?.version, 'W/"1"');
+
+        // Rejections: unnamespaced keys, core URI as extension, non-object extension, invalid timezone, bad photo URL, default actors
+        for (const bad of [
+            null,
+            "alice",
+            { id: "operator", userName: "alice" },
+            { id: "_plurnk", userName: "alice" },
+            { id: "u1", userName: "operator" },
+            { id: "u1", foo: "bar" },
+            { id: "u1", password: "secret" },
+            { id: "u1", [SCIM_CORE_USER_SCHEMA]: { bad: true } },
+            { id: "u1", "urn:ietf:params:scim:schemas:core:2.0:Group": { bad: true } },
+            { id: "u1", [customUri]: "not-an-object" },
+            { id: "u1", [customUri]: ["not-an-object"] },
+            { id: "u1", timezone: "Mars/Olympus_Mons" },
+            { id: "u1", picture: "javascript:alert(1)" },
+            { id: "u1", profileUrl: "http://evil.example.com/u1" },
+            { id: "u1", displayName: "Bad\u0000Control" },
+            {
+                id: "u1",
+                photos: [
+                    { value: "https://example.com/1.png", primary: true },
+                    { value: "https://example.com/2.png", primary: true },
+                ],
+            },
+            { id: "u1", meta: { resourceType: "Group" } },
+        ]) {
+            const res = normalizeScimUserInput(bad);
+            assert.equal(res.ok, false, `expected rejection for ${JSON.stringify(bad)}`);
+        }
     });
 });

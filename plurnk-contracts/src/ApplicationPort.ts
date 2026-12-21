@@ -70,6 +70,7 @@ import type {
     LogEntryWire,
     ApplicationEventHandler,
     CredentialAuthority,
+    SessionVisibility,
     WorkloadIdentityAuthority,
 } from "./Application.ts";
 import type {
@@ -518,6 +519,29 @@ export interface ApplicationPort extends HttpHost {
         readonly sessionId: number;
         readonly persona: string | null;
     }): Promise<{ readonly persona: string | null }>;
+    /** {§session-capability-scope} Monotonically attenuate a session's workspace capability ceiling. */
+    attenuateSessionCapabilityScope?(args: {
+        readonly workspaceId: number;
+        readonly sessionId: number;
+        readonly capabilityScope: readonly string[] | null;
+    }): Promise<{ readonly capabilityScope: readonly string[] | null }>;
+    /** {§application-session-observation} Read a session's workspace vs. causal-actor visibility. */
+    readSessionVisibility?(args: {
+        readonly workspaceId: number;
+        readonly sessionId: number;
+    }): Promise<{ readonly visibility: SessionVisibility }>;
+    /** {§application-session-observation} Update a session's workspace vs. causal-actor visibility. */
+    setSessionVisibility?(args: {
+        readonly workspaceId: number;
+        readonly sessionId: number;
+        readonly visibility: SessionVisibility;
+    }): Promise<{ readonly visibility: SessionVisibility }>;
+    /** {§application-session-observation} Read verified causal exterior actors participating in a session (or specific loop). */
+    readSessionCausalActors?(args: {
+        readonly workspaceId: number;
+        readonly sessionId: number;
+        readonly loopId?: number;
+    }): Promise<readonly ExteriorActorProfile[]>;
     /** {§workspace-files} Paginated projection of workspace member project files (file:/// only). */
     listWorkspaceFiles?(args: {
         readonly workspaceId: number;

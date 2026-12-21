@@ -21,7 +21,9 @@ import rangeExtentSchema from "../schema/RangeExtent.json" with { type: "json" }
 import proposalProjectionSchema from "../schema/ProposalProjection.json" with { type: "json" };
 import proposalDispositionSchema from "../schema/ProposalDisposition.json" with { type: "json" };
 import sessionOwnerSchema from "../schema/SessionOwner.json" with { type: "json" };
-import type { SessionOwner, RewindReport, AcpDiscovery, ClientDisplayCapabilities, ClientEntryFindResult, ClientEntryWriteResult, ClientInteractionProjection, ClientInteractionRequest, ClientInteractionResolution, ConfigListQuery, ConfigListResult, ConfigMutationResult, DaemonNotificationEnvelope, EntryReadResult, FunctionalityDiscoverResult, FunctionalityListQuery, FunctionalityListResult, FunctionalityMutationResult, HttpModuleSurface, McpOAuth, McpServerDefinition, ModelCatalogPage, ModelCatalogQuery, ModelProvidersResult, ModelReadiness, ModelRoute, Notice, OperationResult, PassiveStreamResult, ProblemDetails, ProblemProjection, ProposalProjection, RangeExtent, Effort, ServiceQuiescence, ServiceStorageReclaimResult, ServiceStorageStatus, ServiceUsageStatus, SkillDefinition, TextRegion, JsonSchema, ParsedPath, PlurnkStatement, WorkspaceFileDeleteResult, WorkspaceFileMoveResult, WorkspaceFileReadResult, WorkspaceFileRevision, WorkspaceFilesListResult, WorkspaceFileWriteResult } from "./types.generated.ts";
+import type { SessionOwner, RewindReport, AcpDiscovery, ClientDisplayCapabilities, ClientEntryFindResult, ClientEntryWriteResult, ClientInteractionProjection, ClientInteractionRequest, ClientInteractionResolution, ConfigListQuery, ConfigListResult, ConfigMutationResult, DaemonNotificationEnvelope, EntryReadResult, FunctionalityDiscoverResult, FunctionalityListQuery, FunctionalityListResult, FunctionalityMutationResult, HttpModuleSurface, McpOAuth, McpServerDefinition, ModelCatalogPage, ModelCatalogQuery, ModelProvidersResult, ModelReadiness, ModelRoute, Notice, OperationResult, PassiveStreamResult, ProblemDetails, ProblemProjection, ProposalProjection, RangeExtent, Effort, ScimUser, ServiceQuiescence, ServiceStorageReclaimResult, ServiceStorageStatus, ServiceUsageStatus, SkillDefinition, TextRegion, JsonSchema, ParsedPath, PlurnkStatement, WorkspaceFileDeleteResult, WorkspaceFileMoveResult, WorkspaceFileReadResult, WorkspaceFileRevision, WorkspaceFilesListResult, WorkspaceFileWriteResult } from "./types.generated.ts";
+import { validateScimUserSemantics } from "./ActorIdentity.ts";
+import scimUserSchema from "../schema/ScimUser.json" with { type: "json" };
 import workspaceFileRevisionSchema from "../schema/WorkspaceFileRevision.json" with { type: "json" };
 import workspaceFilesListResultSchema from "../schema/WorkspaceFilesListResult.json" with { type: "json" };
 import workspaceFileReadResultSchema from "../schema/WorkspaceFileReadResult.json" with { type: "json" };
@@ -353,6 +355,7 @@ export default class Validator {
         workspaceFileWriteResultSchema,
         workspaceFileMoveResultSchema,
         workspaceFileDeleteResultSchema,
+        scimUserSchema,
     ];
 
     // The exact schema behind a `$ref` a Functionality family declares as its definition
@@ -934,5 +937,36 @@ export default class Validator {
             "WorkspaceFileDeleteResult",
             value,
         );
+    }
+
+    static validateScimUser(value: unknown): ValidationResult {
+        const result = Validator.validateJsonSchemaInstance(scimUserSchema, value);
+        if (!Validator.#accepted<ScimUser>(value, result)) {
+            return result;
+        }
+        const semanticIssue = validateScimUserSemantics(value);
+        if (semanticIssue !== null) {
+            return {
+                valid: false,
+                errors: [
+                    {
+                        instanceLocation: semanticIssue.path,
+                        keyword: "scimUser",
+                        keywordLocation: "#/scimUser",
+                        error: semanticIssue.message,
+                    },
+                ],
+            };
+        }
+        return result;
+    }
+
+    static assertScimUser(value: unknown): ScimUser {
+        const user = Validator.#assert<ScimUser>(scimUserSchema, "ScimUser", value);
+        const semanticIssue = validateScimUserSemantics(user);
+        if (semanticIssue !== null) {
+            throw new TypeError(`invalid ScimUser (${semanticIssue.path}): ${semanticIssue.message}`);
+        }
+        return user;
     }
 }
