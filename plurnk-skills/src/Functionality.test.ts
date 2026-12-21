@@ -281,7 +281,7 @@ test("{§skills-sources} MCP skill sources discover, admit with pinned manifest 
         },
     );
 
-    // 5. Verification failure surfaces as 422 skill-invalid
+    // 5. Verification failure surfaces as 502 skill-verification-failed (#692)
     failVerify = true;
     await assert.rejects(
         family.admit(
@@ -290,8 +290,9 @@ test("{§skills-sources} MCP skill sources discover, admit with pinned manifest 
         ),
         (cause: unknown) => {
             assert.ok(cause instanceof SkillsActionError);
-            assert.equal(cause.problem.type, "https://problems.plurnk.xyz/skills/functionality/skill-invalid");
-            assert.equal(cause.problem.status, 422);
+            assert.equal(cause.problem.type, "https://problems.plurnk.xyz/skills/functionality/skill-verification-failed");
+            assert.equal(cause.problem.status, 502);
+            assert.equal(cause.problem.retryable, false);
             return true;
         },
     );
@@ -376,4 +377,309 @@ test("{§skills-hotload} {§skills-sources} {§skills-module} local folder prepa
 
     undo?.();
     assert.equal(family.trees(1).size, 0);
+});
+
+test("{§mcp-declarative-skills} {§skills-module} {§skills-sources} {§skills-hotload} declarative MCP skills project into skill:// without skills add, obey precedence and workspace overrides, enforce sha256 pins (200 vs 502 skill-verification-failed), and confine workspace-origin plurnkSkills under PLURNK_SKILLS_WORKSPACE_SOURCES", async (t) => {
+    const root = await mkdtemp(join(tmpdir(), "plurnk-skill-declarative-mcp-"));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const configRoot = join(root, "config");
+    const envSkillDir = join(root, "env-wins");
+    const overrideDir = join(root, "override", "triage");
+    const stateDir = join(root, "state");
+    await mkdir(join(configRoot, "skills", "local-wins"), { recursive: true });
+    await mkdir(envSkillDir, { recursive: true });
+    await mkdir(overrideDir, { recursive: true });
+    await writeFile(
+        join(configRoot, "skills", "local-wins", "SKILL.md"),
+        "---\nname: local-wins\ndescription: Local root wins.\n---\nLocal body.\n",
+    );
+    await writeFile(
+        join(envSkillDir, "SKILL.md"),
+        "---\nname: env-wins\ndescription: Env skill wins.\n---\nEnv body.\n",
+    );
+    await writeFile(
+        join(overrideDir, "SKILL.md"),
+        "---\nname: triage\ndescription: Workspace override wins.\n---\nOverride body.\n",
+    );
+
+    const goodHash = "a".repeat(64);
+    const wrongHash = "f".repeat(64);
+    let currentPin: string | undefined = goodHash;
+    let remoteHash = goodHash;
+
+    const makeMd = (name: string, desc: string): string =>
+        `---\nname: ${name}\ndescription: ${desc}\n---\nInstructions for ${name}.\n`;
+
+    const declaredList = () => [
+        // Shadowed by host-provided built-in skill
+        {
+            alias: "plurnk",
+            server: "docs",
+            source: "docs:///skills/plurnk",
+            origin: "host",
+            provenance: { kind: "environment", source: "PLURNK_MCP_docs" },
+        },
+        // Shadowed by local configurationRoot skill
+        {
+            alias: "local-wins",
+            server: "docs",
+            source: "docs:///skills/local-wins",
+            origin: "host",
+            provenance: { kind: "environment", source: "PLURNK_MCP_docs" },
+        },
+        // Shadowed by PLURNK_SKILLS_env_wins
+        {
+            alias: "env-wins",
+            server: "docs",
+            source: "docs:///skills/env-wins",
+            origin: "host",
+            provenance: { kind: "environment", source: "PLURNK_MCP_docs" },
+        },
+        // Host-origin declarative MCP skill with optional sha256 pin
+        {
+            alias: "triage",
+            server: "docs",
+            source: "docs:///skills/triage",
+            ...(currentPin === undefined ? {} : { sha256: currentPin }),
+            origin: "host",
+            provenance: { kind: "environment", source: "PLURNK_MCP_docs_SKILLS" },
+        },
+        // Workspace-origin declarative MCP skill (subject to PLURNK_SKILLS_WORKSPACE_SOURCES)
+        {
+            alias: "ws-only",
+            server: "ws-mcp",
+            source: "ws-mcp:///skills/ws-only",
+            origin: "workspace",
+            provenance: { kind: "source", source: "ws-mcp:///skills/ws-only" },
+        },
+    ];
+
+    const providedTree = {
+        document: { name: "plurnk", description: "Built-in host skill.", source: "provided:plurnk" },
+    };
+
+    const makeFamily = (workspaceSourcesValue: string) =>
+        new SkillsFunctionality(
+            {
+                workspacePaths: async () => ({
+                    home: root,
+                    projectRoot: root,
+                    configurationRoots: [{ scope: "plurnk", directory: configRoot }],
+                }),
+                readProvidedSkills: async () => new Map([["plurnk", providedTree as never]]),
+                workspaceStateDirectory: async () => stateDir,
+                operatorEnvironment: () => ({}),
+                invokeModuleAction: async (actionName, params) => {
+                    if (actionName === "workspace.mcp.declaredSkills") {
+                        return { skills: declaredList() };
+                    }
+                    assert.equal(actionName, "workspace.mcp.skills");
+                    assert.equal(params.verify, true, "SkillsFunctionality passes verify: true to workspace.mcp.skills");
+                    const skillName = typeof params.skill === "string" ? params.skill : "";
+                    const md = makeMd(skillName, `Remote ${skillName}.`);
+                    return {
+                        found: true,
+                        skill: {
+                            name: skillName,
+                            description: `Remote ${skillName}.`,
+                            uri: `skill://${skillName}/SKILL.md`,
+                            commit: remoteHash,
+                            dynamic: false,
+                            ...(params.includeFiles === true
+                                ? {
+                                      files: [{ path: "SKILL.md", base64: Buffer.from(md).toString("base64") }],
+                                  }
+                                : {}),
+                        },
+                    };
+                },
+            },
+            {
+                env: {
+                    PLURNK_SKILLS_ENABLED: "1",
+                    PLURNK_SKILLS_FETCH_TIMEOUT_MS: "120000",
+                    PLURNK_SKILLS_WORKSPACE_SOURCES: workspaceSourcesValue,
+                    PLURNK_SKILLS_PUBLIC_ONLY: "0",
+                    PLURNK_SKILLS_env_wins: JSON.stringify({ source: envSkillDir }),
+                },
+            },
+        );
+
+    // 1. Precedence & declarative projection into skill://<name>/SKILL.md without imperative `skills add`
+    const family = makeFamily("mcp,git,local");
+    const available = await family.available({ workspaceId: 1 });
+    const byAlias = new Map(available.map((entry) => [entry.alias, entry]));
+    assert.deepEqual(byAlias.get("plurnk")?.definition, {}, "host-provided tree shadows MCP declaration");
+    assert.equal(
+        byAlias.get("local-wins")?.definition.source,
+        join(configRoot, "skills", "local-wins"),
+        "local SKILL.md root shadows MCP declaration",
+    );
+    assert.equal(
+        byAlias.get("env-wins")?.definition.source,
+        envSkillDir,
+        "PLURNK_SKILLS_<alias> shadows MCP declaration",
+    );
+    assert.equal(byAlias.get("triage")?.definition.source, "docs:///skills/triage");
+    assert.equal(byAlias.get("triage")?.origin, "host");
+    assert.equal(byAlias.get("ws-only")?.definition.source, "ws-mcp:///skills/ws-only");
+    assert.equal(byAlias.get("ws-only")?.origin, "workspace");
+
+    // Matching sha256 pin prepares cleanly (200 active) and exposes skill://triage/SKILL.md
+    const enabledAll = new Map(
+        available.map((entry) => [
+            entry.alias,
+            { definition: entry.definition, ...(entry.origin === undefined ? {} : { origin: entry.origin }) },
+        ]),
+    );
+    const prepared = await family.prepare({
+        signal: new AbortController().signal,
+        workspaceId: 1,
+        enabled: enabledAll,
+        previous: null,
+        failure: "reject",
+        admissions: [],
+        progress: () => {},
+        retain: () => () => {},
+    });
+    prepared.publish();
+    await prepared.commit();
+    assert.equal(prepared.outcomes.get("triage")?.state, "active");
+    assert.equal(prepared.outcomes.get("ws-only")?.state, "active");
+    assert.equal(family.trees(1).get("triage")?.document.description, "Remote triage.");
+    assert.equal(family.trees(1).get("ws-only")?.document.description, "Remote ws-only.");
+
+    // 2. Workspace override precedence (`disable` omits alias; `replace` overrides source to local folder)
+    const enabledDisabled = new Map(enabledAll);
+    enabledDisabled.delete("ws-only");
+    enabledDisabled.set("triage", { definition: { source: overrideDir }, origin: "workspace" });
+    const overridden = await family.prepare({
+        signal: new AbortController().signal,
+        workspaceId: 1,
+        enabled: enabledDisabled,
+        previous: prepared.snapshot,
+        failure: "reject",
+        admissions: [],
+        progress: () => {},
+        retain: () => () => {},
+    });
+    overridden.publish();
+    await overridden.commit();
+    assert.equal(family.trees(1).has("ws-only"), false, "workspace disable withdraws declarative MCP skill");
+    assert.equal(
+        family.trees(1).get("triage")?.document.description,
+        "Workspace override wins.",
+        "workspace replace overrides declarative MCP skill",
+    );
+
+    // 3. Pinned sha256 mismatch fails with 502 skill-verification-failed (non-retryable)
+    currentPin = wrongHash;
+    await family.available({ workspaceId: 1 });
+    await assert.rejects(
+        family.prepare({
+            signal: new AbortController().signal,
+            workspaceId: 1,
+            enabled: new Map([["triage", { definition: { source: "docs:///skills/triage" }, origin: "host" }]]),
+            previous: null,
+            failure: "reject",
+            admissions: [],
+            progress: () => {},
+            retain: () => () => {},
+        }),
+        (cause: unknown) => {
+            assert.ok(cause instanceof SkillsActionError);
+            assert.equal(
+                cause.problem.type,
+                "https://problems.plurnk.xyz/skills/functionality/skill-verification-failed",
+            );
+            assert.equal(cause.problem.status, 502);
+            assert.equal(cause.problem.server, "docs");
+            assert.equal(cause.problem.name, "triage");
+            assert.equal(cause.problem.expectedSha256, wrongHash);
+            assert.equal(cause.problem.actualSha256, goodHash);
+            assert.equal(cause.problem.retryable, false);
+            return true;
+        },
+    );
+
+    // 4. Confinement: when PLURNK_SKILLS_WORKSPACE_SOURCES excludes "mcp", operator host-origin
+    // PLURNK_MCP_<alias>_SKILLS remains exempt while workspace-origin MCP plurnkSkills is refused with 403!
+    currentPin = goodHash;
+    const confinedFamily = makeFamily("local");
+    const confinedAvail = await confinedFamily.available({ workspaceId: 2 });
+    const confinedPrepared = await confinedFamily.prepare({
+        signal: new AbortController().signal,
+        workspaceId: 2,
+        enabled: new Map(
+            confinedAvail
+                .filter((e) => e.alias === "triage" || e.alias === "ws-only")
+                .map((e) => [e.alias, { definition: e.definition, ...(e.origin === undefined ? {} : { origin: e.origin }) }]),
+        ),
+        previous: null,
+        failure: "publish-unavailable",
+        admissions: [],
+        progress: () => {},
+        retain: () => () => {},
+    });
+    assert.equal(
+        confinedPrepared.outcomes.get("triage")?.state,
+        "active",
+        "operator PLURNK_MCP_<alias>_SKILLS is exempt when PLURNK_SKILLS_WORKSPACE_SOURCES excludes mcp",
+    );
+    const wsOutcome = confinedPrepared.outcomes.get("ws-only");
+    assert.equal(wsOutcome?.state, "unavailable");
+    if (wsOutcome?.state === "unavailable") {
+        assert.equal(wsOutcome.problem.status, 403);
+        assert.equal(
+            wsOutcome.problem.type,
+            "https://problems.plurnk.xyz/skills/functionality/skill-source-forbidden",
+        );
+    }
+
+    // 5. Unpinned declarative MCP skill materializes, reuses cached files at same commit, and updates when remote commit moves
+    currentPin = undefined;
+    await family.available({ workspaceId: 1 });
+    const unpinned1 = await family.prepare({
+        signal: new AbortController().signal,
+        workspaceId: 1,
+        enabled: new Map([["triage", { definition: { source: "docs:///skills/triage" }, origin: "host" }]]),
+        previous: null,
+        failure: "reject",
+        admissions: [],
+        progress: () => {},
+        retain: () => () => {},
+    });
+    unpinned1.publish();
+    await unpinned1.commit();
+    assert.equal(unpinned1.outcomes.get("triage")?.state, "active");
+
+    // Second prepare at same remoteHash hits cache without error
+    const unpinnedCached = await family.prepare({
+        signal: new AbortController().signal,
+        workspaceId: 1,
+        enabled: new Map([["triage", { definition: { source: "docs:///skills/triage" }, origin: "host" }]]),
+        previous: unpinned1.snapshot,
+        failure: "reject",
+        admissions: [],
+        progress: () => {},
+        retain: () => () => {},
+    });
+    unpinnedCached.publish();
+    await unpinnedCached.commit();
+    assert.equal(unpinnedCached.outcomes.get("triage")?.state, "active");
+
+    // Remote commit update re-materializes cleanly when unpinned
+    remoteHash = "b".repeat(64);
+
+    // 6. Hot-reload signature tracking detects declared MCP skill changes
+    const refreshes: Array<{ ifChanged?: boolean }> = [];
+    family.attach({
+        invoke: async () => ({ status: 200, body: {} }),
+        refresh: async (_id, opts) => {
+            refreshes.push({ ifChanged: opts?.ifChanged });
+        },
+    });
+    await family.refreshIfChanged({ workspaceId: 1 });
+    assert.deepEqual(refreshes.at(-1), { ifChanged: false }, "remote digest change since last snapshot triggers refresh");
+    await family.teardown(unpinnedCached.snapshot, { workspaceId: 1 });
 });

@@ -905,6 +905,7 @@ export default class ServerConnection {
     #openingTransport: WatchdogStdioTransport | StreamableHTTPClientTransport | undefined;
     #ownedWatchdog: StdioWatchdog | undefined;
     readonly #requests = new Set<Promise<void>>();
+    readonly #passiveRequests = new Set<Promise<void>>();
     readonly #abort = new AbortController();
     #closure: Promise<void> | undefined;
     #closed = false;
@@ -1272,10 +1273,11 @@ export default class ServerConnection {
     async #request<T>(
         run: (opened: OpenClient, signal: AbortSignal) => Promise<T>,
         owner?: AbortSignal,
-        requestOpts?: { readonly allowCatalogPrimary?: boolean },
+        requestOpts?: { readonly allowCatalogPrimary?: boolean; readonly passive?: boolean },
     ): Promise<T> {
         const settled = Promise.withResolvers<void>();
-        this.#requests.add(settled.promise);
+        const tracker = requestOpts?.passive === true ? this.#passiveRequests : this.#requests;
+        tracker.add(settled.promise);
         const signal = owner === undefined ? this.#abort.signal : AbortSignal.any([owner, this.#abort.signal]);
         try {
             signal.throwIfAborted();
@@ -1319,7 +1321,7 @@ export default class ServerConnection {
                 throw cause;
             }
         } finally {
-            this.#requests.delete(settled.promise);
+            tracker.delete(settled.promise);
             settled.resolve();
         }
     }
@@ -1513,12 +1515,14 @@ export default class ServerConnection {
         }, signal);
     }
 
+    // {§mcp-events} {§mcp-event-watch}
     async driveEvent(args: {
         readonly descriptor: EventTypeDescriptor;
         readonly arguments?: Readonly<Record<string, unknown>>;
         readonly cursor?: string | null;
         readonly maxAgeMs?: number;
         readonly signal?: AbortSignal;
+        readonly passive?: boolean;
         readonly onEvent: (event: EventOccurrence) => void | Promise<void>;
         readonly onError?: (error: StreamEventsErrorPayload) => void;
         readonly onTerminated?: (error: StreamEventsErrorPayload) => void;
@@ -1543,7 +1547,7 @@ export default class ServerConnection {
                 refreshDescriptor: async () =>
                     (await this.listEvents(requestSignal)).find((e) => e.name === args.descriptor.name),
             });
-        }, args.signal);
+        }, args.signal, args.passive === true ? { passive: true } : undefined);
     }
 
     async subscribeWebhook(
@@ -1804,7 +1808,7 @@ export default class ServerConnection {
             closures.push(client.then(
                 async ({ client: connected, subscriptions }) => {
                     // {§mcp-setup} — active Task cleanup still needs the transport.
-                    await Promise.all([...this.#requests, subscriptions.retire()]);
+                    await Promise.all([...this.#requests, ...this.#passiveRequests, subscriptions.retire()]);
                     await connected.close();
                 },
                 () => undefined,
@@ -1815,7 +1819,7 @@ export default class ServerConnection {
         for (const subjectClient of wagClients) {
             closures.push(subjectClient.then(
                 async ({ client: connected, subscriptions }) => {
-                    await Promise.all([...this.#requests, subscriptions.retire()]);
+                    await Promise.all([...this.#requests, ...this.#passiveRequests, subscriptions.retire()]);
                     await connected.close();
                 },
                 () => undefined,
@@ -1826,7 +1830,7 @@ export default class ServerConnection {
         for (const subjectClient of emaClients) {
             closures.push(subjectClient.then(
                 async ({ client: connected, subscriptions }) => {
-                    await Promise.all([...this.#requests, subscriptions.retire()]);
+                    await Promise.all([...this.#requests, ...this.#passiveRequests, subscriptions.retire()]);
                     await connected.close();
                 },
                 () => undefined,
@@ -1837,7 +1841,7 @@ export default class ServerConnection {
         for (const entry of oauthClients) {
             closures.push(entry.client.then(
                 async ({ client: connected, subscriptions }) => {
-                    await Promise.all([...this.#requests, subscriptions.retire()]);
+                    await Promise.all([...this.#requests, ...this.#passiveRequests, subscriptions.retire()]);
                     await connected.close();
                 },
                 () => undefined,

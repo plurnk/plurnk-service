@@ -27,6 +27,9 @@ const floor = {
     PLURNK_MCP_REGISTRY_URL: "", PLURNK_MCP_REGISTRY_AUTH: "", PLURNK_MCP_REGISTRY_LIMIT: "5",
     PLURNK_MCP_WORKSPACE_TRANSPORTS: "stdio,streamable-http", PLURNK_MCP_PUBLIC_ONLY: "0",
     PLURNK_MCP_HTTPS_ONLY: "0", PLURNK_MCP_MAX_RESPONSE_BYTES: "67108864", PLURNK_MCP_TRACE_PROPAGATION: "0",
+    PLURNK_MCP_EVENTS_POLL_FLOOR_MS: "100", PLURNK_MCP_EVENTS_HEARTBEAT_MS: "500",
+    PLURNK_MCP_EVENTS_BUFFER_SIZE: "32", PLURNK_MCP_EVENTS_MAX_SUBSCRIPTIONS: "8",
+    PLURNK_MCP_EVENTS_WEBHOOK_TTL_MS: "60000",
 };
 
 interface RuntimeRegistration {
@@ -133,7 +136,23 @@ interface ModuleHarness {
 export const harness = (
     env: Record<string, string> = {},
     beforeRefresh: () => Promise<void> = async () => {},
-    harnessOptions: { stateRoot?: string; credentialsActive?: boolean } = {},
+    harnessOptions: {
+        stateRoot?: string;
+        credentialsActive?: boolean;
+        passiveStreams?: {
+            readonly append: (args: {
+                readonly workspaceId: number;
+                readonly target: string;
+                readonly content: string;
+                readonly mimetype?: string;
+                readonly mode?: "append" | "replace";
+            }) => Promise<unknown>;
+            readonly close?: (args: {
+                readonly workspaceId: number;
+                readonly target: string;
+            }) => Promise<unknown>;
+        };
+    } = {},
 ): ModuleHarness => {
     const environment: Record<string, string> = { ...floor, ...env };
     const module = Module.init({ env: environment });
@@ -186,6 +205,9 @@ export const harness = (
           }
         : null;
     const seam = {
+        ...(harnessOptions.passiveStreams !== undefined
+            ? { passiveStreams: harnessOptions.passiveStreams }
+            : {}),
         ...(harnessOptions.credentialsActive === true
             ? {
                   credentials: {
@@ -243,6 +265,38 @@ export const harness = (
                         return { status: 200, body: { family: "mcp", definitions, offset: 0, total: definitions.length } };
                     }
                     const current = snapshots.get(id.workspaceId);
+                    if (verb === "list" && current?.prepared == null) {
+                        const hostDefs = await candidate.available(id);
+                        const byAlias = new Map<string, {
+                            alias: string;
+                            origin: "host" | "service" | "workspace";
+                            state: string;
+                            definition: object;
+                            provenance?: object;
+                        }>();
+                        for (const entry of hostDefs) {
+                            const prov = "provenance" in entry && typeof entry.provenance === "object" && entry.provenance !== null
+                                ? { provenance: entry.provenance }
+                                : {};
+                            byAlias.set(entry.alias, {
+                                alias: entry.alias,
+                                origin: "host",
+                                state: entry.enabled ? "dormant" : "disabled",
+                                definition: entry.definition,
+                                ...prov,
+                            });
+                        }
+                        for (const [alias, svc] of serviceDefinitions) {
+                            byAlias.set(alias, {
+                                alias,
+                                origin: svc.origin,
+                                state: svc.enabled === false ? "disabled" : "dormant",
+                                definition: svc.definition,
+                            });
+                        }
+                        const definitions = [...byAlias.values()].toSorted((a, b) => a.alias.localeCompare(b.alias));
+                        return { status: 200, body: { family: "mcp", definitions, offset: 0, total: definitions.length } };
+                    }
                     if (current?.prepared == null) throw new Error("session not prepared");
                     if (verb === "list") {
                         const definitions = [...current.prepared.outcomes].map(([alias, outcome]) => ({

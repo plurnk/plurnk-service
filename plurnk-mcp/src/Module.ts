@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { readDefinition } from "./definition.ts";
 import {
+    isRecord,
     type Notice,
     type FunctionalityAdmission,
     type FunctionalityCaller,
@@ -59,6 +60,7 @@ import {
 } from "./openWork.ts";
 import McpFamilyResources from "./McpFamilyResources.ts";
 import type McpResources from "./McpResources.ts";
+import type { PassiveStreamSink } from "./McpResources.ts";
 import GrantStore from "./grantStore.ts";
 import SecretStore, { computeSecretDigest } from "./secretStore.ts";
 import {
@@ -67,11 +69,13 @@ import {
     ModuleActionError,
     actionError,
     activeDetail,
+    assertActionKeys,
     attachmentConnection,
     bindingOf,
     errorsOf,
     isDeterministicMcpFailure,
     objectOf,
+    requiredString,
     sameBinding,
     statusOf,
     workspaceIdentityOf,
@@ -85,7 +89,9 @@ import type { ContinuationHost, PendingServiceAuthorization, ServiceContinuation
 import { GrantCoordinator, createServiceContinuationHost } from "./oauthHosts.ts";
 import {
     assertWorkspaceDefinitionPolicy,
+    canonicalQueryJson,
     discoverRegistryCandidates,
+    executeDeclaredSkillsAction,
     executeSkillsAction,
     startResidentWorkspaces,
     type Registry,
@@ -120,10 +126,69 @@ export interface ModuleOptions {
     readonly env?: NodeJS.ProcessEnv;
 }
 
+interface BackgroundEventWatcher {
+    readonly key: string;
+    readonly workspaceId: number;
+    readonly server: string;
+    readonly event: string;
+    readonly queryKey: string;
+    readonly target: string;
+    readonly connection: ServerConnection;
+    readonly abort: AbortController;
+}
+
+const DECLARED_SKILLS_OUTPUT: JsonSchema = {
+    type: "object",
+    additionalProperties: false,
+    required: ["skills"],
+    properties: {
+        skills: {
+            type: "array",
+            items: {
+                type: "object",
+                additionalProperties: false,
+                required: ["alias", "server", "source", "origin", "provenance"],
+                properties: {
+                    alias: NONEMPTY_STRING,
+                    server: NONEMPTY_STRING,
+                    source: NONEMPTY_STRING,
+                    sha256: { type: "string", pattern: "^[0-9a-f]{64}$" },
+                    origin: { type: "string", enum: ["host", "service", "workspace", "session"] },
+                    provenance: {
+                        type: "object",
+                        additionalProperties: false,
+                        required: ["kind", "source"],
+                        properties: {
+                            kind: NONEMPTY_STRING,
+                            source: NONEMPTY_STRING,
+                            reference: NONEMPTY_STRING,
+                        },
+                    },
+                },
+            },
+        },
+    },
+};
+
+const EVENTS_WATCH_OUTPUT: JsonSchema = {
+    type: "object",
+    additionalProperties: false,
+    required: ["watching", "target"],
+    properties: {
+        watching: { type: "boolean" },
+        target: NONEMPTY_STRING,
+    },
+};
+
 // {§module-seam-slices} — the slices this module uses.
 type SetupSeam = Pick<ModuleSetupSeam,
     "workspacePaths" | "servicePaths" | "operatorEnvironment" | "readServiceEnvironment" | "readWorkspaceEnvironment" | "workspaceStateDirectory" | "serviceStateDirectory" | "registerModuleAction" | "workloadIdentity">
     & Partial<Pick<ModuleSetupSeam, "credentials">>
+    & {
+        readonly passiveStreams?: Partial<PassiveStreamSink>;
+        readonly appendPassiveStream?: PassiveStreamSink["append"];
+        readonly closePassiveStream?: PassiveStreamSink["close"];
+    }
     & FunctionalitySeam<RuntimeRegistration, RuntimeSchemeFacet>;
 
 export default class Module implements DaemonModule<SetupSeam> {
@@ -162,9 +227,12 @@ export default class Module implements DaemonModule<SetupSeam> {
     readonly #retainWorkspace = new Map<number, () => () => void>();
     readonly #residentLeases = new Map<number, () => void>();
     readonly #operatorDefinitions = new Map<number, ReadonlyMap<string, McpServerDefinition>>();
+    readonly #backgroundEventWatchers = new Map<string, BackgroundEventWatcher>();
+    readonly #passiveAppendQueues = new Map<string, Promise<void>>();
     readonly #openWork = new OpenWorkCoordinator();
     #credentials: ModuleSetupSeam["credentials"] | undefined;
     #workloadIdentity: ModuleSetupSeam["workloadIdentity"];
+    #setupPassiveStreams: PassiveStreamSink | undefined;
     #startSeam: StartSeam | undefined;
     #clientRuntimePromise: Promise<typeof ClientRuntimeModule> | null = null;
     #handle: FunctionalityFamilyHandle | undefined;
@@ -220,6 +288,21 @@ export default class Module implements DaemonModule<SetupSeam> {
     async setup(seam: SetupSeam): Promise<void> {
         this.#credentials = seam.credentials;
         this.#workloadIdentity = seam.workloadIdentity;
+        if (typeof seam.passiveStreams?.append === "function") {
+            const ps = seam.passiveStreams;
+            this.#setupPassiveStreams = {
+                append: (a) => ps.append!(a),
+                close: typeof ps.close === "function" ? (a) => ps.close!(a) : async () => undefined,
+            };
+        } else if (typeof seam.appendPassiveStream === "function") {
+            this.#setupPassiveStreams = {
+                append: (a) => seam.appendPassiveStream!(a),
+                close:
+                    typeof seam.closePassiveStream === "function"
+                        ? (a) => seam.closePassiveStream!(a)
+                        : async () => undefined,
+            };
+        }
         this.#serviceEnvironment = seam.readServiceEnvironment === undefined ? undefined : () => seam.readServiceEnvironment!();
         this.#workspaceEnvironment = (workspaceId) => seam.readWorkspaceEnvironment(workspaceId);
         this.#operatorEnvironment = (source) => seam.operatorEnvironment(source);
@@ -375,6 +458,35 @@ export default class Module implements DaemonModule<SetupSeam> {
                 withServerConnection: (wsId, srv, fn) => this.#withServerConnection(wsId, srv, fn),
                 loadClientRuntime: () => this.#loadClientRuntime(),
             }),
+        });
+        // {§mcp-declarative-skills}
+        seam.registerModuleAction({
+            name: "workspace.mcp.declaredSkills",
+            scope: "workspace",
+            residency: "none",
+            inputSchema: actionInput({}),
+            outputSchema: DECLARED_SKILLS_OUTPUT,
+            handler: (params, context) => executeDeclaredSkillsAction({
+                workspaceId: workspaceIdentityOf(context).workspaceId,
+                params,
+                env: this.#env,
+                workspacePaths: (wsId) => this.#paths(wsId),
+                invokeList: (identity) => this.#handleOrThrow().invoke("list", {}, identity),
+            }),
+        });
+        // {§mcp-event-watch}
+        seam.registerModuleAction({
+            name: "workspace.mcp.events.watch",
+            scope: "workspace",
+            residency: "required",
+            inputSchema: actionInput({
+                server: NONEMPTY_STRING,
+                event: NONEMPTY_STRING,
+                query: OPEN_OBJECT,
+                unwatch: { type: "boolean" },
+            }, ["server", "event"]),
+            outputSchema: EVENTS_WATCH_OUTPUT,
+            handler: (params, context) => this.#watchEvents(workspaceIdentityOf(context).workspaceId, params),
         });
         seam.registerModuleAction({
             name: "service.mcp.secrets.list",
@@ -659,8 +771,169 @@ export default class Module implements DaemonModule<SetupSeam> {
         return retain();
     }
 
+    #passiveStreamSink(): PassiveStreamSink | undefined {
+        if (
+            typeof this.#startSeam?.appendPassiveStream === "function"
+            && typeof this.#startSeam?.closePassiveStream === "function"
+        ) {
+            return {
+                append: (a) => this.#startSeam!.appendPassiveStream!(a),
+                close: (a) => this.#startSeam!.closePassiveStream!(a),
+            };
+        }
+        return this.#setupPassiveStreams;
+    }
+
+    #abortBackgroundWatchers(predicate: (watcher: BackgroundEventWatcher) => boolean): void {
+        const affectedTargets = new Map<string, { readonly workspaceId: number; readonly target: string }>();
+        for (const [key, watcher] of [...this.#backgroundEventWatchers]) {
+            if (!predicate(watcher)) continue;
+            this.#backgroundEventWatchers.delete(key);
+            watcher.abort.abort(new Error("MCP background event watch stopped."));
+            affectedTargets.set(`${watcher.workspaceId}\0${watcher.target}`, {
+                workspaceId: watcher.workspaceId,
+                target: watcher.target,
+            });
+        }
+        const sink = this.#passiveStreamSink();
+        for (const [targetKey, { workspaceId, target }] of affectedTargets) {
+            const stillWatched = [...this.#backgroundEventWatchers.values()].some(
+                (w) => w.workspaceId === workspaceId && w.target === target,
+            );
+            if (!stillWatched) {
+                this.#passiveAppendQueues.delete(targetKey);
+                if (sink !== undefined) {
+                    void sink.close({ workspaceId, target }).catch(() => undefined);
+                }
+            }
+        }
+    }
+
+    // {§mcp-event-watch} Idempotent passive background SEP-3415 event watcher feeding passiveStreams.append.
+    async #watchEvents(
+        workspaceId: number,
+        params: Readonly<Record<string, unknown>>,
+    ): Promise<{ readonly watching: boolean; readonly target: string }> {
+        assertActionKeys(params, ["server", "event", "query", "unwatch"]);
+        const server = requiredString(params, "server");
+        const event = requiredString(params, "event");
+        if (params.query !== undefined && !isRecord(params.query)) {
+            throw actionError("parameters-invalid", 400, "'query' must be a JSON object.", {
+                field: "query",
+                retryable: false,
+            });
+        }
+        if (params.unwatch !== undefined && typeof params.unwatch !== "boolean") {
+            throw actionError("parameters-invalid", 400, "'unwatch' must be a boolean.", {
+                field: "unwatch",
+                retryable: false,
+            });
+        }
+        const target = `${server}:///events/${encodeURIComponent(event)}`;
+        if (params.unwatch === true) {
+            if (params.query === undefined) {
+                this.#abortBackgroundWatchers(
+                    (w) => w.workspaceId === workspaceId && w.server === server && w.event === event,
+                );
+            } else {
+                const queryKey = canonicalQueryJson(params.query);
+                this.#abortBackgroundWatchers(
+                    (w) =>
+                        w.workspaceId === workspaceId
+                        && w.server === server
+                        && w.event === event
+                        && w.queryKey === queryKey,
+                );
+            }
+            return { watching: false, target };
+        }
+        if (this.#closed) return { watching: false, target };
+        const attachment = this.#attachments.get(workspaceId)?.get(server);
+        if (attachment === undefined || attachment.kind !== "active") {
+            return { watching: false, target };
+        }
+        const connection = attachment.connection;
+        const queryObj = isRecord(params.query) ? params.query : undefined;
+        const queryKey = canonicalQueryJson(queryObj ?? {});
+        const key = `${workspaceId}\0${server}\0${event}\0${queryKey}`;
+        const existing = this.#backgroundEventWatchers.get(key);
+        if (existing !== undefined) {
+            if (existing.connection === connection && !existing.abort.signal.aborted) {
+                return { watching: true, target };
+            }
+            this.#backgroundEventWatchers.delete(key);
+            existing.abort.abort(new Error("MCP background event watch replaced."));
+        }
+        let descriptor = (attachment.executor.catalog.events ?? []).find((ev) => ev.name === event);
+        if (descriptor === undefined) {
+            descriptor = (await connection.listEvents().catch(() => [])).find((ev) => ev.name === event);
+        }
+        if (descriptor === undefined || this.#closed) {
+            return { watching: false, target };
+        }
+        const raced = this.#backgroundEventWatchers.get(key);
+        if (raced !== undefined && raced.connection === connection && !raced.abort.signal.aborted) {
+            return { watching: true, target };
+        }
+        const abort = new AbortController();
+        const watcher: BackgroundEventWatcher = {
+            key,
+            workspaceId,
+            server,
+            event,
+            queryKey,
+            target,
+            connection,
+            abort,
+        };
+        this.#backgroundEventWatchers.set(key, watcher);
+        const targetQueueKey = `${workspaceId}\0${target}`;
+        const eventArgs = queryObj !== undefined && Object.keys(queryObj).length > 0 ? queryObj : undefined;
+        void connection.driveEvent({
+            descriptor,
+            ...(eventArgs === undefined ? {} : { arguments: eventArgs }),
+            signal: abort.signal,
+            passive: true,
+            onEvent: async (occurrence) => {
+                if (abort.signal.aborted) return;
+                const sink = this.#passiveStreamSink();
+                if (sink === undefined) return;
+                const line = `${JSON.stringify(occurrence)}\n`;
+                const prev = this.#passiveAppendQueues.get(targetQueueKey) ?? Promise.resolve();
+                const next = prev
+                    .catch(() => undefined)
+                    .then(async () => {
+                        if (abort.signal.aborted) return;
+                        await sink.append({
+                            workspaceId,
+                            target,
+                            content: line,
+                            mimetype: "application/x-ndjson",
+                            mode: "append",
+                        });
+                    });
+                this.#passiveAppendQueues.set(targetQueueKey, next);
+                await next;
+            },
+            onTerminated: () => {
+                if (this.#backgroundEventWatchers.get(key) === watcher) {
+                    this.#abortBackgroundWatchers((w) => w === watcher);
+                }
+            },
+        }).catch(() => {
+            if (this.#backgroundEventWatchers.get(key) === watcher) {
+                this.#backgroundEventWatchers.delete(key);
+            }
+        });
+        return { watching: true, target };
+    }
+
     async #closeOwned(connections: readonly ServerConnection[]): Promise<void> {
         const owned = [...new Set(connections)];
+        if (owned.length > 0) {
+            const ownedSet = new Set(owned);
+            this.#abortBackgroundWatchers((w) => ownedSet.has(w.connection));
+        }
         await Promise.allSettled(
             owned.map((connection) => this.#resourceSchemes.get(connection)?.closePassiveStreams() ?? Promise.resolve()),
         );
@@ -889,16 +1162,7 @@ export default class Module implements DaemonModule<SetupSeam> {
             );
             const availability = await executor.requireAvailable(signal);
             signal?.throwIfAborted();
-            const passiveStreams =
-                typeof this.#startSeam?.appendPassiveStream === "function"
-                && typeof this.#startSeam?.closePassiveStream === "function"
-                    ? {
-                        append: (a: Parameters<NonNullable<StartSeam["appendPassiveStream"]>>[0]) =>
-                            this.#startSeam!.appendPassiveStream!(a),
-                        close: (a: Parameters<NonNullable<StartSeam["closePassiveStream"]>>[0]) =>
-                            this.#startSeam!.closePassiveStream!(a),
-                    }
-                    : undefined;
+            const passiveStreams = this.#passiveStreamSink();
             const scheme = new rt.McpResources(
                 alias,
                 candidate,
@@ -1246,6 +1510,15 @@ export default class Module implements DaemonModule<SetupSeam> {
                         this.#challenged.delete(key);
                     }
                 }
+                // {§mcp-event-watch} Retire passive background event watchers when their server disconnects, re-prepares, or drops the event.
+                this.#abortBackgroundWatchers((w) => {
+                    if (w.workspaceId !== workspaceId) return false;
+                    const current = next.get(w.server);
+                    if (current === undefined || current.kind !== "active" || current.connection !== w.connection) {
+                        return true;
+                    }
+                    return !(current.executor.catalog.events ?? []).some((ev) => ev.name === w.event);
+                });
                 const retained = new Set([...next.values()].flatMap((attachment) => attachmentConnection(attachment) ?? []));
                 const pendingConnections = new Set([...this.#pending.values()].map(({ connection }) => connection));
                 const obsolete = [...previous.values()]
@@ -1286,6 +1559,7 @@ export default class Module implements DaemonModule<SetupSeam> {
             if (key.startsWith(`${workspaceId}:`)) this.#clearCatalogRefresh(key);
         }
         for (const key of [...this.#challenged]) if (key.startsWith(`${workspaceId}:`)) this.#challenged.delete(key);
+        this.#abortBackgroundWatchers((w) => w.workspaceId === workspaceId);
         const connections = [...snapshot.values()].flatMap((attachment) => attachmentConnection(attachment) ?? []);
         const residentRelease = this.#residentLeases.get(workspaceId);
         if (residentRelease !== undefined) {
@@ -1528,8 +1802,14 @@ export default class Module implements DaemonModule<SetupSeam> {
         return this.#stopping;
     }
 
+    close(): Promise<void> {
+        return this.stop();
+    }
+
     async #stop(): Promise<void> {
         this.#closed = true;
+        this.#abortBackgroundWatchers(() => true);
+        this.#passiveAppendQueues.clear();
         this.#openWork.close();
         for (const timer of this.#refreshTimers.values()) clearTimeout(timer);
         this.#refreshTimers.clear();

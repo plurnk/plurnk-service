@@ -1,6 +1,7 @@
-// {§mcp-configuration} Definitions and independent controls share the resource environment dialect.
+// {§mcp-configuration} {§mcp-declarative-skills} Definitions and independent controls share the resource environment dialect.
 import {
     MCP_WORKSPACE_TRANSPORTS,
+    SKILL_NAME,
     errnoCode,
     isRecord as isObject,
     type ApplicationMcpPolicy,
@@ -41,10 +42,18 @@ const CONTROLS = [
 export const SERVER_NAME = /^[a-z][a-z0-9_-]*$/;
 const ENV_REFERENCE = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}/gu;
 const EXACT_ENV_REFERENCE = /^\$\{[A-Za-z_][A-Za-z0-9_]*\}$/u;
+const SHA256_HEX = /^[0-9a-f]{64}$/u;
+
+interface DeclaredSkillPin {
+    readonly sha256?: string;
+}
+
+export type DeclaredSkillsMap = Readonly<Record<string, DeclaredSkillPin>>;
 
 export interface ToolPolicy {
     // Exact enabled tool names; null enables every tool the server lists.
     readonly tools: readonly string[] | null;
+    readonly skills?: DeclaredSkillsMap;
     readonly workspace?: string | readonly string[];
     readonly session?: string;
     readonly tracePropagation?: boolean;
@@ -98,12 +107,82 @@ const workspaceSetting = (raw: string, field: string): string | readonly string[
     return raw;
 };
 
+const skillsSetting = (raw: string, field: string): DeclaredSkillsMap | undefined => {
+    if (raw.length === 0) return undefined;
+    const syntaxRefusal = `${field} must be a JSON array of skill names or a JSON object mapping skill names to optional sha256 pins.`;
+    let parsed: unknown;
+    try {
+        parsed = JSON.parse(raw);
+    } catch (cause) {
+        throw new ConfigurationError(field, syntaxRefusal, { cause });
+    }
+    if (parsed === "*") {
+        throw new ConfigurationError(field, `${field}: wildcard '*' is forbidden; declare explicit skill names.`);
+    }
+    if (Array.isArray(parsed)) {
+        const out: Record<string, DeclaredSkillPin> = {};
+        for (const item of parsed) {
+            if (typeof item !== "string") {
+                throw new ConfigurationError(field, syntaxRefusal);
+            }
+            if (item === "*") {
+                throw new ConfigurationError(field, `${field}: wildcard '*' is forbidden; declare explicit skill names.`);
+            }
+            if (!SKILL_NAME.test(item)) {
+                throw new ConfigurationError(field, `${field} contains invalid skill name ${JSON.stringify(item)}.`);
+            }
+            if (Object.hasOwn(out, item)) {
+                throw new ConfigurationError(field, `${field} contains duplicate skill name '${item}'.`);
+            }
+            out[item] = {};
+        }
+        return out;
+    }
+    if (isObject(parsed)) {
+        const out: Record<string, DeclaredSkillPin> = {};
+        for (const [name, value] of Object.entries(parsed)) {
+            if (name === "*") {
+                throw new ConfigurationError(field, `${field}: wildcard '*' is forbidden; declare explicit skill names.`);
+            }
+            if (!SKILL_NAME.test(name)) {
+                throw new ConfigurationError(field, `${field} contains invalid skill name ${JSON.stringify(name)}.`);
+            }
+            if (!isObject(value)) {
+                throw new ConfigurationError(field, `${field} skill '${name}' must map to an object.`);
+            }
+            for (const prop of Object.keys(value)) {
+                if (prop !== "sha256") {
+                    throw new ConfigurationError(field, `${field} skill '${name}' contains unsupported property '${prop}'.`);
+                }
+            }
+            if (Object.hasOwn(value, "sha256") && value.sha256 !== undefined) {
+                if (typeof value.sha256 !== "string" || !SHA256_HEX.test(value.sha256)) {
+                    throw new ConfigurationError(
+                        field,
+                        `${field} skill '${name}' sha256 must be a 64-character lowercase hex digest.`,
+                    );
+                }
+                out[name] = { sha256: value.sha256 };
+            } else {
+                out[name] = {};
+            }
+        }
+        return out;
+    }
+    throw new ConfigurationError(field, syntaxRefusal);
+};
+
 const configuration = (environ: NodeJS.ProcessEnv) => {
-    const resources = new ResourceEnvironment(PREFIX, { controls: CONTROLS, settings: ["TOOLS", "WORKSPACE", "SESSION", "TRACE_PROPAGATION"] }, environ);
+    const resources = new ResourceEnvironment(PREFIX, { controls: CONTROLS, settings: ["TOOLS", "SKILLS", "WORKSPACE", "SESSION", "TRACE_PROPAGATION"] }, environ);
     const tools = new Map([...resources.settings("TOOLS")].map(([alias, { key, value }]) => [
         alias,
         value.length === 0 ? null : uniqueNames(jsonStrings(value, key), key, "tool name"),
     ] as const));
+    const skills = new Map<string, DeclaredSkillsMap>();
+    for (const [alias, { key, value }] of resources.settings("SKILLS")) {
+        const parsed = skillsSetting(value, key);
+        if (parsed !== undefined) skills.set(alias, parsed);
+    }
     const workspaces = new Map<string, string | readonly string[]>();
     for (const [alias, { key, value }] of resources.settings("WORKSPACE")) {
         const parsed = workspaceSetting(value, key);
@@ -125,22 +204,46 @@ const configuration = (environ: NodeJS.ProcessEnv) => {
         }
         tracePropagations.set(alias, value === "1");
     }
-    return { resources, tools, workspaces, sessions, tracePropagations };
+    return { resources, tools, skills, workspaces, sessions, tracePropagations };
 };
 
 // Settings are validated even before their resource exists ({§env-knob}).
 export const serverSettings = (alias: string, environ: NodeJS.ProcessEnv = process.env): ToolPolicy => {
     const config = configuration(environ);
     const envAlias = alias.replaceAll("_", "-");
+    const skills = config.skills.get(envAlias);
     const workspace = config.workspaces.get(envAlias);
     const session = config.sessions.get(envAlias);
     const perAliasTrace = config.tracePropagations.get(envAlias);
     return {
         tools: config.tools.get(envAlias) ?? null,
+        ...(skills === undefined ? {} : { skills }),
         ...(workspace === undefined ? {} : { workspace }),
         ...(session === undefined ? {} : { session }),
         ...(perAliasTrace === undefined ? {} : { tracePropagation: perAliasTrace }),
     };
+};
+
+// {§mcp-declarative-skills} PLURNK_MCP_<alias>_SKILLS (when defined, including '[]') overrides definition.plurnkSkills.
+export const resolveDeclaredMcpSkills = (
+    alias: string,
+    definition: McpServerDefinition,
+    environ: NodeJS.ProcessEnv = process.env,
+): DeclaredSkillsMap => {
+    const settings = serverSettings(alias, environ);
+    if (settings.skills !== undefined) return settings.skills;
+    const declared = definition.plurnkSkills;
+    if (declared === undefined) return {};
+    if (Array.isArray(declared)) {
+        const out: Record<string, DeclaredSkillPin> = {};
+        for (const name of declared) out[name] = {};
+        return out;
+    }
+    const out: Record<string, DeclaredSkillPin> = {};
+    for (const [name, pin] of Object.entries(declared)) {
+        out[name] = pin.sha256 !== undefined ? { sha256: pin.sha256 } : {};
+    }
+    return out;
 };
 
 export const serviceDefinitions = (environ: NodeJS.ProcessEnv = process.env): Array<FunctionalityServiceDefinition & { definition: McpServerDefinition }> => {
