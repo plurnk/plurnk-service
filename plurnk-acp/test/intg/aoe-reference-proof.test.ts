@@ -677,15 +677,17 @@ test(
                     ]);
 
                     // Verify `math-practice` reached `done` (`streak: 1`) AND `ledger-hook` fired deterministically at 0 extra model calls!
-                    await waitFor(async () => {
-                        const ledgerRes = await parentClient
-                            .readEntry({
-                                workspace: "funishments",
-                                target: "workspace:///ledger/last-award.json",
-                            })
-                            .catch(() => null);
-                        return ledgerRes !== null && ledgerRes.status === 200;
-                    });
+                    await waitForDb(
+                        () =>
+                            parentClient
+                                .readEntry({
+                                    workspace: "funishments",
+                                    target: "workspace:///ledger/last-award.json",
+                                })
+                                .catch(() => null),
+                        (ledgerRes: { readonly status: number } | null) =>
+                            ledgerRes !== null && ledgerRes.status === 200,
+                    );
                     const ledgerEntry = await parentClient.readEntry({
                         workspace: "funishments",
                         target: "workspace:///ledger/last-award.json",
@@ -703,15 +705,17 @@ test(
 
                     // 7. Emit SEP-3415 `rewards:///events/bonus.unlocked` from the external MCP server and verify `bonus-hook` fires deterministically at 0 model calls!
                     rewardsMcp.emitBonusUnlocked({ kid: "kid-leo", milestone: "weekly-streak" });
-                    await waitFor(async () => {
-                        const bonusRes = await parentClient
-                            .readEntry({
-                                workspace: "funishments",
-                                target: "workspace:///ledger/bonus.json",
-                            })
-                            .catch(() => null);
-                        return bonusRes !== null && bonusRes.status === 200;
-                    });
+                    await waitForDb(
+                        () =>
+                            parentClient
+                                .readEntry({
+                                    workspace: "funishments",
+                                    target: "workspace:///ledger/bonus.json",
+                                })
+                                .catch(() => null),
+                        (bonusRes: { readonly status: number } | null) =>
+                            bonusRes !== null && bonusRes.status === 200,
+                    );
                     assert.equal(modelCalls, 5, "MCP event trigger ran deterministically at 0 model calls");
 
                     // 8. Verify `PlurnkActorSession` live reply attachment delivery, direct `send(...)` turn correlation, and strict Maya isolation!
