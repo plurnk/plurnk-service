@@ -16,6 +16,7 @@ export default class ServiceHelp {
        plurnk-service [options] host-cache [--json]
        plurnk-service [options] config [show|edit|defaults|check|set|unset] [--json]
        plurnk-service [options] usage [--days=<n>] [--workspace=<name>] [--tz=<iana>] [--json]
+       plurnk-service [options] backup [<source.db>] <dest.db> [--force] [--json]
        plurnk-service [options] share [<file.db>] [<folder>] [--workspace=<id>] [--requiem]
        plurnk-service [options] requiem <file.db> <folder>
 
@@ -33,6 +34,7 @@ export default class ServiceHelp {
   config defaults              print every installed package's annotated .env.defaults
   config check                 validate configuration and route credentials offline
   usage                        summarize token and cost accounting across workspaces and models
+  backup                       write a restorable 0600 WAL-consistent online VACUUM INTO snapshot to <dest.db>
   share                        export a consistent forensic digest of <file.db> into <folder>
   requiem                      add a model-driven forensic interview to an existing digest <folder>
 
@@ -42,8 +44,9 @@ export default class ServiceHelp {
   --workspace=<name|id>        filter usage by workspace name or limit share to one workspace ID
   --days=<n>                   calendar window in days (1..366) for usage (default: PLURNK_SERVICE_USAGE_DAYS)
   --tz=<iana>                  IANA time zone or UTC for usage daily bucketing (default: host local)
+  --force                      overwrite an existing backup <dest.db>
   --requiem                    add the forensic interview during share (calls a model)
-  --json                       emit JSON for config, config show, usage, and host-cache
+  --json                       emit JSON for config, config show, usage, backup, and host-cache
   -v, --version                show executable provenance
   -h, --help                   show this help
 
