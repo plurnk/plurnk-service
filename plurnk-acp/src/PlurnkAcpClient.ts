@@ -248,6 +248,7 @@ export interface DeleteEntryOptions {
 export interface PlurnkActorsClient {
     list(params?: PlurnkActionParams<"workspace.actors.list">): Promise<PlurnkActionResult<"workspace.actors.list">>;
     set(params: PlurnkActionParams<"workspace.actors.set">): Promise<PlurnkActionResult<"workspace.actors.set">>;
+    patch(params: Omit<PlurnkActionParams<"workspace.actors.set">, "merge">): Promise<PlurnkActionResult<"workspace.actors.set">>;
     remove(params: PlurnkActionParams<"workspace.actors.remove">): Promise<PlurnkActionResult<"workspace.actors.remove">>;
 }
 
@@ -712,6 +713,7 @@ export class PlurnkAcpClient {
         this.actors = {
             list: (params = {}) => this.action("workspace.actors.list", params),
             set: (params) => this.action("workspace.actors.set", params),
+            patch: (params) => this.action("workspace.actors.set", { ...params, merge: true }),
             remove: (params) => this.action("workspace.actors.remove", params),
         };
         const invokeSchedule = <K extends `workspace.schedule.${string}` & PlurnkActionName>(

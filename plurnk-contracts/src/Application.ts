@@ -8,6 +8,8 @@ import type { RequestHeaders } from "./HttpOrigin.ts";
 import type {
     ClientInteractionProjection,
     Effort,
+    FunctionalityDefinitionState,
+    FunctionalityListResult,
     JsonSchema,
     ModelRoute,
     OperationResult,
@@ -433,11 +435,85 @@ export interface ApplicationLogReadFilter {
 
 export type ScheduleStatus = "open" | "review" | "done" | "fail";
 
+export type ScheduleKind = "prompt" | "run" | "task";
+
 export interface ScheduledToolCall {
     readonly server: string;
     readonly tool: string;
     readonly arguments?: Readonly<Record<string, unknown>>;
     readonly aside?: string;
+}
+
+export type ScheduleHookActionDefinition =
+    | {
+          readonly target: string;
+          readonly prompt: string;
+          readonly persona?: string;
+      }
+    | {
+          readonly run: readonly ScheduledToolCall[];
+      };
+
+export type ScheduleTriggerDefinition =
+    | string
+    | readonly string[]
+    | {
+          readonly events?: string | readonly string[];
+          readonly review?: ScheduleHookActionDefinition;
+          readonly done?: ScheduleHookActionDefinition;
+          readonly fail?: ScheduleHookActionDefinition;
+          readonly due?: ScheduleHookActionDefinition;
+      };
+
+export interface ScheduleStoredDefinition {
+    readonly rule: string;
+    readonly title?: string;
+    readonly description?: string;
+    readonly owner?: string;
+    readonly assignee?: string;
+    readonly sticky?: boolean;
+    readonly catchup?: boolean;
+    readonly on?: ScheduleTriggerDefinition;
+    readonly target?: string;
+    readonly prompt?: string;
+    readonly persona?: string;
+    readonly outputSchema?: JsonSchema;
+    readonly run?: readonly ScheduledToolCall[];
+    readonly [extension: `${string}:${string}`]: unknown;
+}
+
+export interface ScheduleOutcomeDetail {
+    readonly path: string;
+    readonly kind: ScheduleKind;
+    readonly status: ScheduleStatus;
+    readonly occurrence: string | null;
+    readonly rule: string;
+    readonly zone: string;
+    readonly text: string;
+    readonly next: string | null;
+    readonly exhausted: boolean;
+    readonly catchup: boolean;
+    readonly sticky: boolean;
+    readonly lastFiredAt: string | null;
+    readonly reviewAt: string | null;
+    readonly doneAt: string | null;
+    readonly lastDoneAt: string | null;
+    readonly loopId: number | null;
+    readonly title?: string;
+    readonly description?: string;
+    readonly owner?: string;
+    readonly assignee?: string;
+    readonly target?: string;
+    readonly persona?: string;
+}
+
+export interface ScheduleDefinitionState extends Omit<FunctionalityDefinitionState, "definition" | "detail"> {
+    definition?: ScheduleStoredDefinition;
+    detail?: ScheduleOutcomeDetail;
+}
+
+export interface ScheduleListResult extends Omit<FunctionalityListResult, "definitions"> {
+    definitions: ScheduleDefinitionState[];
 }
 
 export interface ScheduledStepReceipt {

@@ -334,7 +334,11 @@ export class ActorDirectory {
         return actor !== undefined && actor.active !== false ? actor : undefined;
     }
 
-    async setActor(workspaceId: number, rawActor: unknown): Promise<ScimUser> {
+    async setActor(
+        workspaceId: number,
+        rawActor: unknown,
+        options?: { readonly merge?: boolean },
+    ): Promise<ScimUser> {
         if (!isRecord(rawActor)) {
             return throwActorProblem("actor-invalid", 400, "Actor input must be a SCIM 2.0 User or actor object.");
         }
@@ -345,13 +349,17 @@ export class ActorDirectory {
                 : undefined;
         const normalized = normalizeScimUserInput(rawActor, {
             ...(existing !== undefined ? { existing } : {}),
-            mode: "replace",
+            mode: options?.merge === true ? "merge" : "replace",
         });
         if (!normalized.ok) {
             return throwActorProblem("actor-invalid", 400, normalized.detail);
         }
         await this.#writePersisted(workspaceId, normalized.user);
         return normalized.user;
+    }
+
+    async patchActor(workspaceId: number, rawActor: unknown): Promise<ScimUser> {
+        return this.setActor(workspaceId, rawActor, { merge: true });
     }
 
     async removeActor(

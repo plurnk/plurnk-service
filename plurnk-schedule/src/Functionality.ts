@@ -18,12 +18,14 @@ import {
     type FunctionalityServiceDefinition,
     type JsonSchema,
     type ProblemDetails,
+    type ScheduleOutcomeDetail,
     type WorkspaceCapabilityIdentity,
 } from "@plurnk/plurnk-contracts";
 import { ConfigurationError } from "@plurnk/plurnk-meta";
 import {
     intervalForbiddenProblem,
     previewOccurrences,
+    scheduleEnvDefaults,
     scheduleLimitProblem,
     schedulePolicy,
     validateConfiguration,
@@ -182,6 +184,13 @@ export default class ScheduleFunctionality implements FunctionalityAdapter<never
         });
         this.scheme = new ScheduleResources(() => this.#handle);
         this.#readAt = this.#scheduler.now();
+    }
+
+    static withDefaults(
+        overrides?: NodeJS.ProcessEnv,
+        options: ScheduleFunctionalityOptions = {},
+    ): ScheduleFunctionality {
+        return new ScheduleFunctionality(scheduleEnvDefaults(overrides), options);
     }
 
     // {§schedule-residency} {§operator-config-workspace-settings} — operator-enforced workspace schedule policy.
@@ -713,32 +722,33 @@ export default class ScheduleFunctionality implements FunctionalityAdapter<never
                     : "task";
             const target = "target" in definition ? definition.target : undefined;
 
+            const detail: ScheduleOutcomeDetail = {
+                path: `schedule:///rules/${encodeURIComponent(alias)}`,
+                kind,
+                status,
+                occurrence,
+                rule: parsed === null ? definition.rule : parsed.text,
+                zone,
+                text,
+                next: next === null ? null : isoString(next),
+                exhausted,
+                catchup,
+                sticky: Boolean(definition.sticky),
+                lastFiredAt: ledger?.lastFiredAt != null ? isoString(zoned(ledger.lastFiredAt, zone)) : null,
+                reviewAt: ledger?.reviewAt != null ? isoString(zoned(ledger.reviewAt, zone)) : null,
+                doneAt: ledger?.doneAt != null ? isoString(zoned(ledger.doneAt, zone)) : null,
+                lastDoneAt: ledger?.lastDoneAt != null ? isoString(zoned(ledger.lastDoneAt, zone)) : null,
+                loopId: ledger?.loopId ?? null,
+                ...(definition.title === undefined ? {} : { title: definition.title }),
+                ...(definition.description === undefined ? {} : { description: definition.description }),
+                ...(definition.owner === undefined ? {} : { owner: definition.owner }),
+                ...(definition.assignee === undefined ? {} : { assignee: definition.assignee }),
+                ...(target === undefined ? {} : { target }),
+                ...(!isScriptDefinition(definition) && definition.persona !== undefined ? { persona: definition.persona } : {}),
+            };
             stagedOutcomes.set(alias, {
                 state: "active",
-                detail: {
-                    path: `schedule:///rules/${encodeURIComponent(alias)}`,
-                    kind,
-                    status,
-                    occurrence,
-                    rule: parsed === null ? definition.rule : parsed.text,
-                    zone,
-                    text,
-                    next: next === null ? null : isoString(next),
-                    exhausted,
-                    catchup,
-                    sticky: Boolean(definition.sticky),
-                    lastFiredAt: ledger?.lastFiredAt != null ? isoString(zoned(ledger.lastFiredAt, zone)) : null,
-                    reviewAt: ledger?.reviewAt != null ? isoString(zoned(ledger.reviewAt, zone)) : null,
-                    doneAt: ledger?.doneAt != null ? isoString(zoned(ledger.doneAt, zone)) : null,
-                    lastDoneAt: ledger?.lastDoneAt != null ? isoString(zoned(ledger.lastDoneAt, zone)) : null,
-                    loopId: ledger?.loopId ?? null,
-                    ...(definition.title === undefined ? {} : { title: definition.title }),
-                    ...(definition.description === undefined ? {} : { description: definition.description }),
-                    ...(definition.owner === undefined ? {} : { owner: definition.owner }),
-                    ...(definition.assignee === undefined ? {} : { assignee: definition.assignee }),
-                    ...(target === undefined ? {} : { target }),
-                    ...(!isScriptDefinition(definition) && definition.persona !== undefined ? { persona: definition.persona } : {}),
-                },
+                detail,
             });
         }
 

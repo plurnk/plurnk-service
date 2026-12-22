@@ -768,7 +768,9 @@ export const dispatchBuiltinAction = async (args: {
         }
         assertPeerWorkspaceFullAuthority(seam, verifiedScopes, wsTarget);
         if (kind === "workspace.actors.set") {
-            const actor = await actorDirectory.setActor(target.workspaceId, params.actor);
+            const actor = await actorDirectory.setActor(target.workspaceId, params.actor, {
+                merge: params.merge === true,
+            });
             return { handled: true, result: { actor } };
         }
         const removed = await actorDirectory.removeActor(

@@ -1,4 +1,6 @@
 // {§schedule-residency}
+import { readFileSync } from "node:fs";
+import { parseEnv } from "node:util";
 import { ConfigurationError, Knob, ResourceEnvironment } from "@plurnk/plurnk-meta";
 import {
     Problems,
@@ -15,6 +17,17 @@ const MIN_INTERVAL_SEC = `${PREFIX}MIN_INTERVAL_SEC`;
 const MAX_PER_WORKSPACE = `${PREFIX}MAX_PER_WORKSPACE`;
 const MAX_TOTAL = `${PREFIX}MAX_TOTAL`;
 const CONTROLS = ["PREVIEW_OCCURRENCES", "MIN_INTERVAL_SEC", "MAX_PER_WORKSPACE", "MAX_TOTAL"] as const;
+
+let cachedEnvDefaults: Readonly<NodeJS.ProcessEnv> | null = null;
+
+// {§schedule-residency} — reads this package's shipped `.env.defaults` panel directly (zero duplicated
+// literals in TypeScript) and layers optional caller overrides for standalone / virtual-clock embedding.
+export const scheduleEnvDefaults = (overrides?: NodeJS.ProcessEnv): NodeJS.ProcessEnv => {
+    cachedEnvDefaults ??= Object.freeze({
+        ...parseEnv(readFileSync(new URL("../.env.defaults", import.meta.url), "utf8")),
+    });
+    return overrides === undefined ? { ...cachedEnvDefaults } : { ...cachedEnvDefaults, ...overrides };
+};
 
 const parseJson = (key: string, value: string): unknown => {
     try {

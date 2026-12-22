@@ -282,6 +282,13 @@ test("{§schedule-rule} the panel says how many occurrences a reading previews, 
         /PLURNK_SCHEDULE_PREVIEW_OCCURRENCES is missing from the assembled environment floor/u,
         "resolution rejects a missing floor without preventing the manager's construction",
     );
+    const embedded = ScheduleFunctionality.withDefaults(
+        { TZ: "America/New_York" },
+        { clock: time.clock, timers: time.api },
+    );
+    assert.deepEqual(await embedded.available(), []);
+    const [nyClock] = await embedded.discover({}, { workspaceId: 1 });
+    assert.equal(nyClock.summary, "now 2026-09-16T08:30:15-04:00[America/New_York]");
 });
 
 test("{§schedule-rule} discovery tells the time beside the rule it reads, in the effective zone, and persists nothing", async () => {
@@ -389,7 +396,7 @@ test("{§schedule-residency} preparation publishes one outcome per rule, commit 
             occurrence: "2026-01-01T09:00:00+00:00[UTC]",
             rule: exhausted.rule,
             zone: "UTC",
-            text: "every day at 9 AM for 1 time; no future occurrences",
+            text: "once on 2026-01-01 at 09:00:00; no future occurrences",
             next: null,
             exhausted: true,
             catchup: true,
