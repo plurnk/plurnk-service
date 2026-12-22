@@ -10,7 +10,6 @@ import {
     type AuthStatusResponse,
     type BackgroundWork,
     type SessionUpdate,
-    type Usage,
 } from "@agentclientprotocol/sdk/experimental/v2/unstable";
 import {
     Problems,
@@ -43,7 +42,6 @@ import {
     type PrincipalCapabilities,
     type ProblemDetails,
     type ProposalProjection,
-    type ProviderAccounting,
     type SessionCapabilityScope,
     type SessionVisibility,
     type WorkspaceScopeTarget,
@@ -212,26 +210,6 @@ export const buildBackgroundWork = (
         });
     }
     return items;
-};
-
-export const toAcpUsage = (
-    providerUsage: ProviderAccounting["usage"] | null | undefined,
-): Usage | null => {
-    if (providerUsage === null || providerUsage === undefined) return null;
-    const inputTokens = providerUsage.inputTokens ?? 0;
-    const outputTokens = providerUsage.outputTokens ?? 0;
-    const totalTokens = providerUsage.totalTokens ?? inputTokens + outputTokens;
-    const reasoningTokens = providerUsage.outputTokenDetails?.reasoningTokens ?? null;
-    const cacheReadTokens = providerUsage.inputTokenDetails?.cacheReadTokens ?? null;
-    const cacheWriteTokens = providerUsage.inputTokenDetails?.cacheWriteTokens ?? null;
-    return {
-        totalTokens,
-        inputTokens,
-        outputTokens,
-        ...(reasoningTokens === null ? {} : { thoughtTokens: reasoningTokens }),
-        ...(cacheReadTokens === null ? {} : { cachedReadTokens: cacheReadTokens }),
-        ...(cacheWriteTokens === null ? {} : { cachedWriteTokens: cacheWriteTokens }),
-    };
 };
 
 export const selectBoundSessionForTarget = (

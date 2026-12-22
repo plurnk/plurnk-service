@@ -2416,7 +2416,7 @@ export default class Module implements DaemonModule<AcpSetupSeam> {
                     };
                 }
                 if (update.state === "idle") {
-                    const { usage: _omittedUsage, _meta: _omittedMeta, ...idleBase } = update;
+                    const { _meta: _omittedMeta, ...idleBase } = update;
                     return {
                         ...idleBase,
                         background: [],

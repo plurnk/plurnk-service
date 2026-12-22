@@ -27,9 +27,9 @@
                 "plurnk-acp"
             ],
             "requirement": "caret",
-            "resolved": "2.15.0",
-            "verifiedLatest": "2.15.0",
-            "verifiedAt": "2026-12-20",
+            "resolved": "2.16.0",
+            "verifiedLatest": "2.16.0",
+            "verifiedAt": "2026-12-22",
             "budgetDays": 14,
             "why": "ACP v2 draft; wire protocol and TypeScript SDK surface may change in any release"
         },
@@ -240,17 +240,17 @@
                 "repo": "agentclientprotocol/agent-client-protocol",
                 "track": "tagPrefix",
                 "tagPrefix": "schema-v2.",
-                "pinned": "schema-v2.0.0-beta.8",
+                "pinned": "schema-v2.0.0-beta.9",
                 "disposition": "adopted",
-                "issue": "https://github.com/plurnk/plurnk-service/issues/667",
+                "issue": "https://github.com/plurnk/plurnk-service/issues/704",
                 "specTags": [
                     "acp-daemon-client",
                     "acp-plurnk-metadata"
                 ],
                 "testWitness": "plurnk-acp/src/Module.test.ts",
-                "verifiedAt": "2026-12-17",
+                "verifiedAt": "2026-12-22",
                 "budgetDays": 14,
-                "notes": "Adopted against @agentclientprotocol/sdk@2.15.0; beta.8 diff & acp-tck v2 conformance verified in #667"
+                "notes": "Adopted against @agentclientprotocol/sdk@2.16.0 (schema-v2.0.0-beta.9, Token Usage RFD token_usage & usage_update.cumulativeUsage, and pre-init transport fixes) in #704"
             },
             {
                 "id": "acp-tck",

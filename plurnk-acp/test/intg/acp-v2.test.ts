@@ -13,7 +13,7 @@ import {
 import { createWebSocketStream } from "@agentclientprotocol/sdk/experimental/ws-client";
 import { createHttpStream } from "@agentclientprotocol/sdk/experimental/http-client";
 import { join } from "node:path";
-import { WsConstructor, createAcpClient, createHarness } from "../harness.ts";
+import { WsConstructor, createAcpClient, createHarness, waitFor } from "../harness.ts";
 import { bindListener, openTestDatabase, SERVICE } from "./_helpers.ts";
 
 // Compile-time & runtime exhaustiveness over `@agentclientprotocol/sdk/experimental/v2/unstable` ({§acp-first-party-client-conformance}, #1359, #1396).
@@ -87,6 +87,7 @@ const SESSION_UPDATE_POSTURE = {
     isPromptSuggestionsUpdate: "no-unasked-inference",
     isCursorUpdate: "coordinate-addressed",
     isSessionRewound: "emitted",
+    isTokenUsage: "emitted",
     isCustom: "unused",
 } as const satisfies Record<keyof typeof SessionUpdate, string>;
 
@@ -227,6 +228,23 @@ test("{§acp-first-party-client-conformance}: stock @agentclientprotocol/sdk v2 
             });
             assert.equal(retitledWhileOpen.title, "ACP v2 Session Title");
 
+            h.port.emitEvent(1, "notice/event", {
+                sessionId: 1,
+                loopId: 1,
+                notice: {
+                    source: "engine:turn",
+                    kind: "turn_generated",
+                    level: "info",
+                    accounting: {
+                        requests: 1,
+                        model: "claude-sonnet-4-6",
+                        inputTokens: 100,
+                        outputTokens: 50,
+                    },
+                },
+            });
+            await waitFor(() => wsUpdates.some((u) => SessionUpdate.isTokenUsage(u)));
+
             // Exercise tool_call/cancel on a pending proposal and terminal/cancel on an open stream
             h.port.proposals.push({
                 logEntryId: 400,
@@ -358,7 +376,8 @@ test("{§acp-first-party-client-conformance}: stock @agentclientprotocol/sdk v2 
 
         assert.ok(wsUpdates.some((u) => SessionUpdate.isAgentMessageChunk(u)));
         assert.ok(wsUpdates.some((u) => SessionUpdate.isStateUpdate(u)));
-        assert.ok(wsUpdates.some((u) => SessionUpdate.isUsageUpdate(u)));
+        assert.ok(wsUpdates.some((u) => SessionUpdate.isUsageUpdate(u) && u.cumulativeUsage?.totalTokens === 150));
+        assert.ok(wsUpdates.some((u) => SessionUpdate.isTokenUsage(u) && u.usage.totalTokens === 150));
         assert.ok(wsUpdates.some((u) => SessionUpdate.isConfigOptionUpdate(u)));
         assert.ok(wsUpdates.some((u) => SessionUpdate.isSessionInfoUpdate(u)));
         assert.ok(
@@ -397,6 +416,11 @@ test("{§acp-first-party-client-conformance}: stock @agentclientprotocol/sdk v2 
             assert.ok(resumed.configOptions);
         });
         assert.ok(httpUpdates.some((u) => SessionUpdate.isReplayComplete(u)));
+        assert.equal(
+            httpUpdates.some((u) => SessionUpdate.isTokenUsage(u)),
+            false,
+            "session/resume replay omits ephemeral token_usage updates",
+        );
     } finally {
         await h.close();
     }

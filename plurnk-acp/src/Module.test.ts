@@ -1513,7 +1513,7 @@ describe("{§acp-daemon-client} plurnk-acp Module", { concurrency: true }, () =>
         }
     });
 
-    test("{§acp-plurnk-metadata} {§acp-status-descendants} {§acp-overview}: state_update.background, IdleStateUpdate.usage, cursor_update, and session/fork cursorId (#1607)", async () => {
+    test("{§acp-plurnk-metadata} {§acp-status-descendants} {§acp-overview}: state_update.background, usage_update.cumulativeUsage, cursor_update, and session/fork cursorId (#1607, #704)", async () => {
         const h = await createHarness({ authMode: "none" });
         try {
             // Seed open background terminal, open background tool_call stream, active subagent, and historical log entries
@@ -1657,11 +1657,19 @@ describe("{§acp-daemon-client} plurnk-acp Module", { concurrency: true }, () =>
                 assert.ok(termIdx >= 0 && termIdx < stateIdx, "terminal_update precedes state_update.background");
                 assert.ok(subIdx >= 0 && subIdx < stateIdx, "subagent_update precedes state_update.background");
 
+                const resumeUsageUpdate = updates.find(
+                    (u): u is Extract<SessionUpdate, { sessionUpdate: "usage_update" }> =>
+                        u.sessionUpdate === "usage_update",
+                );
+                assert.ok(resumeUsageUpdate !== undefined, "session/resume emits usage_update before state_update");
+                assert.equal(resumeUsageUpdate.cumulativeUsage?.totalTokens, 150);
+                assert.equal(resumeUsageUpdate.cumulativeUsage?.inputTokens, 100);
+                assert.equal(resumeUsageUpdate.cumulativeUsage?.outputTokens, 50);
+
                 const resumeState = updates[stateIdx] as Extract<SessionUpdate, { sessionUpdate: "state_update"; state: "idle" }>;
                 assert.equal(resumeState.state, "idle");
                 assert.equal(resumeState.stopReason, undefined, "resume idle omits stopReason");
-                assert.ok(resumeState.usage !== undefined && resumeState.usage !== null, "resume idle includes usage");
-                assert.equal(resumeState.usage.totalTokens, 150);
+                assert.equal("usage" in resumeState, false, "IdleStateUpdate omits retired usage field");
                 assert.deepEqual(
                     (Array.isArray(resumeState.background) ? resumeState.background : []).map((b) =>
                         b.type === "terminal" && typeof b.terminalId === "string"
@@ -1675,13 +1683,29 @@ describe("{§acp-daemon-client} plurnk-acp Module", { concurrency: true }, () =>
                     ["terminal:term:700", "tool_call:1/2/2", "subagent:1#scout"],
                 );
 
-                // session/status also returns background & usage
+                // session/status returns open state with background; idempotent session/set_title emits session_info_update before responding
                 const statusResp = await conn.request(methods.agent.session.status, { sessionId: "1#session1" });
                 assert.equal(statusResp.status, "open");
                 if (statusResp.status === "open" && statusResp.state) {
                     assert.equal(statusResp.state.state, "idle");
+                    assert.equal("usage" in statusResp.state, false);
                     assert.equal(Array.isArray(statusResp.state.background) ? statusResp.state.background.length : -1, 3);
                 }
+
+                await conn.request(methods.agent.session.setTitle, { sessionId: "1#session1", title: "Idempotent Title" });
+                const beforeIdempotentTitle = updates.length;
+                const repeatedTitleResp = await conn.request(methods.agent.session.setTitle, {
+                    sessionId: "1#session1",
+                    title: "Idempotent Title",
+                });
+                assert.equal(repeatedTitleResp.title, "Idempotent Title");
+                assert.equal(
+                    updates
+                        .slice(beforeIdempotentTitle)
+                        .filter((u) => u.sessionUpdate === "session_info_update" && u.title === "Idempotent Title").length,
+                    1,
+                    "idempotent session/set_title retry emits session_info_update before responding",
+                );
 
                 // Concluding terminal removes it from background AFTER terminal_update
                 const beforeConclude = updates.length;
