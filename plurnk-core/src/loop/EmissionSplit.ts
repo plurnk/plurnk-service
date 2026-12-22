@@ -87,14 +87,18 @@ export default class EmissionSplit {
     // Test-fixture escape hatch: the Mock provider may pre-supply `ops` on
     // its assistant payload to skip lowering. Real providers always take the
     // `mcp` tool-call + assistant-note lowering path.
-    static splitResponse(response: ProviderAttempt, executors: readonly string[] = []): SplitProviderResponse {
+    static splitResponse(
+        response: ProviderAttempt,
+        executors: readonly string[] = [],
+        executorTargets?: Readonly<Record<string, readonly string[]>>,
+    ): SplitProviderResponse {
         const { assistant } = response;
         const rawToolCalls = EmissionSplit.#extractRawToolCalls(assistant, response.assistantRaw);
         const preParsedOps = "ops" in assistant && Array.isArray(assistant.ops)
             ? assistant.ops.map((op) => Validator.assertPlurnkStatement(op))
             : undefined;
         const { ops, parseErrors, fabrications, operationOmitted } = preParsedOps === undefined
-            ? EmissionSplit.#lowerEmission(assistant.content, rawToolCalls, executors)
+            ? EmissionSplit.#lowerEmission(assistant.content, rawToolCalls, executors, executorTargets)
             : { ops: [...preParsedOps], parseErrors: [], fabrications: [], operationOmitted: false };
         const reasoning = assistant.reasoning ?? null;
         const operationCount = ops.length;
@@ -139,7 +143,12 @@ export default class EmissionSplit {
     // {§outside-text} {§emission-admission} {§parse-recovery} Lower non-empty assistant prose into a
     // leading `plurnk.note` (unless it fabricates a log heading) and lower each wire `mcp` tool call
     // into its `PlurnkStatement`.
-    static #lowerEmission(content: string, rawToolCalls: readonly RawWireToolCall[], executors: readonly string[]): ParsedEmission {
+    static #lowerEmission(
+        content: string,
+        rawToolCalls: readonly RawWireToolCall[],
+        executors: readonly string[],
+        executorTargets?: Readonly<Record<string, readonly string[]>>,
+    ): ParsedEmission {
         const ops: PlurnkStatement[] = [];
         const parseErrors: ParseErrorInfo[] = [];
         const fabrications: ParseErrorInfo[] = [];
@@ -176,7 +185,11 @@ export default class EmissionSplit {
                 const position = { line: index + 1, column: 0 };
                 const lowered = PlurnkParser.lowerMcpCall(
                     { name: call.name, arguments: call.arguments },
-                    { executors, position },
+                    {
+                        executors,
+                        ...(executorTargets === undefined ? {} : { executorTargets }),
+                        position,
+                    },
                 );
                 for (const item of lowered.items) {
                     if (item.kind === "statement") {

@@ -21,6 +21,7 @@ export const lowerClientToolCalls = (
         );
     }
     const runtimes = executors?.availableRuntimes(workspaceId) ?? [];
+    const runtimeTargets = executors?.availableRuntimeTargets(workspaceId);
     const statements: PlurnkStatement[] = [];
     for (let index = 0; index < calls.length; index += 1) {
         const call = calls[index];
@@ -34,7 +35,10 @@ export const lowerClientToolCalls = (
                     ...(call.aside === undefined ? {} : { aside: call.aside }),
                 },
             },
-            { executors: [...runtimes] },
+            {
+                executors: [...runtimes],
+                ...(runtimeTargets === undefined ? {} : { executorTargets: runtimeTargets }),
+            },
         );
         const errors = parsed.items.filter((item) => item.kind === "error");
         if (errors.length > 0) {

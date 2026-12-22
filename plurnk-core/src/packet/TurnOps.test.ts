@@ -171,3 +171,68 @@ test("{§turn-source-resources} {§expression-boundaries} TurnOps.parseInternal 
         /unterminated|syntax|error|expected/iu,
     );
 });
+
+test("{§reno} {§turn-source-resources} EmissionSplit reflects canonical plurnk operations for unregistered peer MCP URI-retrieval and catalog probes", () => {
+    const split = EmissionSplit.splitResponse(
+        {
+            assistant: {
+                content: "",
+                reasoning: null,
+                finishReason: "tool_calls",
+                model: "test-model",
+                toolCalls: [
+                    {
+                        index: 0,
+                        id: "c1",
+                        type: "function" as const,
+                        name: "mcp",
+                        arguments: JSON.stringify({
+                            server: "docs_peer",
+                            tool: "find",
+                            aside: "list peer resources",
+                            arguments: { path: "docs_peer:///resources", range: "1,-1" },
+                        }),
+                    },
+                    {
+                        index: 1,
+                        id: "c2",
+                        type: "function" as const,
+                        name: "mcp",
+                        arguments: JSON.stringify({
+                            server: "auditor_peer",
+                            tool: "mcp",
+                            aside: "inspect auditor catalog",
+                            arguments: {},
+                        }),
+                    },
+                ],
+            },
+            assistantRaw: {},
+            accounting: [],
+            capacity: {
+                decision: "defer",
+                contextWindow: null,
+                maxInputTokens: null,
+                maxOutputTokens: null,
+                outputBudget: null,
+                outputFloor: null,
+                reasoningBudget: null,
+                inputCapacity: null,
+                inputWall: null,
+                responseMax: null,
+                prompt: { kind: "unavailable", source: "test", detail: "test" },
+            },
+        },
+        ["sh", "docs_peer", "auditor_peer"],
+        { docs_peer: [], auditor_peer: ["send"] },
+    );
+    assert.equal(split.emissionValid, true);
+    assert.equal(split.parseErrors.length, 0);
+    assert.equal(
+        split.packetAssistant.content,
+        [
+            'plurnk.find({"path":"docs_peer:///resources","range":"1,-1"}) // list peer resources',
+            'plurnk.mcp({"query":"auditor_peer"}) // inspect auditor catalog',
+        ].join("\n\n"),
+    );
+});

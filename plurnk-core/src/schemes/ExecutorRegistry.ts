@@ -368,4 +368,15 @@ export default class ExecutorRegistry {
         }
         return [...tags].toSorted((left, right) => left.localeCompare(right));
     }
+
+    availableRuntimeTargets(workspaceId?: number): Readonly<Record<string, readonly string[]>> {
+        const out: Record<string, readonly string[]> = {};
+        for (const runtime of this.availableRuntimes(workspaceId)) {
+            const registry = this.toolRegistry(runtime, workspaceId);
+            if (registry !== null) {
+                out[runtime] = registry.tools.map((tool) => tool.target);
+            }
+        }
+        return out;
+    }
 }
