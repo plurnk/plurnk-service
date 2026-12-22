@@ -74,7 +74,7 @@ interface PropertyParameters {
 
 interface RuleLines {
     readonly dtstart: DtstartSpec | null;
-    readonly rrule: string;
+    readonly rrule: string | null;
     readonly dateLists: readonly string[];
 }
 
@@ -316,7 +316,7 @@ const readLines = (text: string): RuleLines => {
         if (rrule !== null) throw invalid("it carries more than one RRULE");
         rrule = cronRrule;
     }
-    if (rrule === null) throw invalid("it has no RRULE line");
+    if (rrule === null && dtstart === null) throw invalid("it has no RRULE line");
     return { dtstart, rrule, dateLists };
 };
 
@@ -358,6 +358,7 @@ const fromRule = (
     rule: RRuleTemporal,
     zoneOverride?: string,
     preservedDateLists?: readonly string[],
+    omitSyntheticRrule = false,
 ): ParsedRule => {
     assertValidAllDayRule(rule);
     const options = rule.options();
@@ -365,6 +366,9 @@ const fromRule = (
     if (resolvedZone === undefined) throw new Error("the recurrence library resolved a rule without a zone");
     const allDay = Boolean(options.allDay);
     let raw = rule.toString();
+    if (omitSyntheticRrule) {
+        raw = raw.split(/\r?\n/u).filter((line) => !line.startsWith("RRULE:")).join("\n");
+    }
     if (allDay && preservedDateLists !== undefined && preservedDateLists.length > 0) {
         const baseLines = raw.split(/\r?\n/u).filter((line) => !DATE_LIST_LINE.test(line));
         raw = [...baseLines, ...preservedDateLists].join("\n");
@@ -385,8 +389,9 @@ const fromRule = (
 };
 
 // Canonical text back into a rule; an un-zoned `DTSTART;VALUE=DATE:YYYYMMDD` (or floating `DTSTART`)
-// resolves in `defaultZone` (defaulting to `"UTC"`). `VALUE=DATE` recurrences evaluate in pure UTC
-// calendar space so midnight-DST transitions never skip calendar dates, then project onto `zone`.
+// resolves in `defaultZone` (defaulting to `"UTC"`). Bare `DTSTART` without `RRULE` is a single-occurrence
+// RFC 5545 §3.6.1 rule. `VALUE=DATE` recurrences evaluate in pure UTC calendar space so midnight-DST
+// transitions never skip calendar dates, then project onto `zone`.
 export const parseRule = (text: string, defaultZone = "UTC"): ParsedRule => {
     assertZone(defaultZone);
     const { dtstart, rrule, dateLists } = readLines(text);
@@ -395,14 +400,16 @@ export const parseRule = (text: string, defaultZone = "UTC"): ParsedRule => {
     const isDateRule = dtstart.kind === "date";
     const resolvedDateZone = isDateRule ? (dtstart.tzid ?? defaultZone) : undefined;
     const engineDateLists = isDateRule ? dateLists.map(stripTzidParameter) : dateLists;
+    const effectiveRrule = rrule ?? (isDateRule ? "FREQ=DAILY;COUNT=1" : "FREQ=SECONDLY;COUNT=1");
     try {
         return fromRule(
             new RRuleTemporal({
-                rruleString: [dtstartLine, `RRULE:${rrule}`, ...engineDateLists].join("\n"),
+                rruleString: [dtstartLine, `RRULE:${effectiveRrule}`, ...engineDateLists].join("\n"),
                 strict: true,
             }),
             resolvedDateZone,
             isDateRule ? dateLists : undefined,
+            rrule === null,
         );
     } catch (cause) {
         if (cause instanceof ScheduleRuleError) throw cause;
@@ -459,7 +466,7 @@ export const normalizeRule = (text: string, zone: string, nowMs: number): Parsed
         if (dtstart === null) {
             const start = zoned(nowMs, zone).round({ smallestUnit: "second", roundingMode: "floor" }).add({ seconds: 1 });
             initial = fromRule(new RRuleTemporal({
-                rruleString: [`RRULE:${rrule}`, ...dateLists].join("\n"),
+                rruleString: [`RRULE:${rrule!}`, ...dateLists].join("\n"),
                 dtstart: start,
                 strict: true,
             }));
@@ -468,13 +475,15 @@ export const normalizeRule = (text: string, zone: string, nowMs: number): Parsed
             const isDateRule = dtstart.kind === "date";
             const resolvedDateZone = isDateRule ? (dtstart.tzid ?? zone) : undefined;
             const engineDateLists = isDateRule ? dateLists.map(stripTzidParameter) : dateLists;
+            const effectiveRrule = rrule ?? (isDateRule ? "FREQ=DAILY;COUNT=1" : "FREQ=SECONDLY;COUNT=1");
             initial = fromRule(
                 new RRuleTemporal({
-                    rruleString: [dtstartLine, `RRULE:${rrule}`, ...engineDateLists].join("\n"),
+                    rruleString: [dtstartLine, `RRULE:${effectiveRrule}`, ...engineDateLists].join("\n"),
                     strict: true,
                 }),
                 resolvedDateZone,
                 isDateRule ? dateLists : undefined,
+                rrule === null,
             );
         }
     } catch (cause) {
@@ -656,4 +665,21 @@ export const minimumRecurrenceSpacingMs = (parsed: ParsedRule, afterMs: number):
 };
 
 // The rule in words; the zone abbreviation is left out because the zone is named beside it.
-export const describeRule = (parsed: ParsedRule): string => toText(parsed.rule, undefined, { excludeTzAbbreviation: true });
+export const describeRule = (parsed: ParsedRule): string => {
+    if (isOneShotRule(parsed)) {
+        const first = parsed.rule.all((_, i) => i < 1)[0];
+        if (first !== undefined) {
+            if (parsed.allDay) {
+                return `once on ${formatIsoDate(first)}`;
+            }
+            const aligned = first.timeZoneId === parsed.zone
+                ? first
+                : zoned(first.epochMilliseconds, parsed.zone);
+            const hh = String(aligned.hour).padStart(2, "0");
+            const mm = String(aligned.minute).padStart(2, "0");
+            const ss = String(aligned.second).padStart(2, "0");
+            return `once on ${formatIsoDate(aligned)} at ${hh}:${mm}:${ss}`;
+        }
+    }
+    return toText(parsed.rule, undefined, { excludeTzAbbreviation: true });
+};

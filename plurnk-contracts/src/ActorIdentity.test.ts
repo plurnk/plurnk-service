@@ -411,5 +411,46 @@ describe("{§contract-representations} ActorIdentity", () => {
         assert.equal(publicBob.x509Certificates, undefined);
         assert.equal(publicBob.name?.familyName, "Vance");
         assert.equal(publicBob.groups?.[0]?.value, "eng");
+
+        // Steward partial SCIM merge (`mode: "merge"`): preserves omitted fields & extensions, updates active/roles/extension keys, and clears explicit null/empty fields (#700)
+        const now3 = "2026-12-21T03:00:00.000Z";
+        const mergedDeactivate = normalizeScimUserInput(
+            { id: "auth0|507f1f77", active: false },
+            { existing: replaced.user, now: now3, mode: "merge" },
+        );
+        if (!mergedDeactivate.ok) assert.fail(mergedDeactivate.detail);
+        assert.equal(mergedDeactivate.user.active, false);
+        assert.equal(mergedDeactivate.user.displayName, "Alice Smith");
+        assert.equal(mergedDeactivate.user.timezone, "America/New_York");
+        assert.equal(mergedDeactivate.user.locale, "en-US");
+        assert.equal(mergedDeactivate.user.title, "Principal Engineer");
+        assert.equal(primaryScimPhotoUrl(mergedDeactivate.user), "https://avatars.example.com/alice.png");
+        assert.deepEqual(mergedDeactivate.user.roles, [{ value: "steward", primary: true }]);
+        assert.deepEqual(mergedDeactivate.user[enterpriseUri], { department: "Platform" });
+        assert.deepEqual(mergedDeactivate.user[customUri], { badge: "founder" });
+
+        // Steward merge can re-activate (`active: true`), overwrite extension keys & roles, and clear photos (`[]`) / title (`null`) / an extension namespace (`null`)
+        const now4 = "2026-12-21T04:00:00.000Z";
+        const mergedUpdateAndClear = normalizeScimUserInput(
+            {
+                id: "auth0|507f1f77",
+                active: true,
+                photos: [],
+                title: null,
+                roles: [{ value: "parent", primary: true }],
+                [customUri]: { badge: "mentor", points: 10 },
+                [enterpriseUri]: null,
+            },
+            { existing: mergedDeactivate.user, now: now4, mode: "merge" },
+        );
+        if (!mergedUpdateAndClear.ok) assert.fail(mergedUpdateAndClear.detail);
+        assert.equal(mergedUpdateAndClear.user.active, true);
+        assert.equal(mergedUpdateAndClear.user.photos, undefined);
+        assert.equal(mergedUpdateAndClear.user.title, undefined);
+        assert.equal(mergedUpdateAndClear.user.timezone, "America/New_York");
+        assert.deepEqual(mergedUpdateAndClear.user.roles, [{ value: "parent", primary: true }]);
+        assert.deepEqual(mergedUpdateAndClear.user[customUri], { badge: "mentor", points: 10 });
+        assert.equal(mergedUpdateAndClear.user[enterpriseUri], undefined);
+        assert.deepEqual(mergedUpdateAndClear.user.schemas, [SCIM_CORE_USER_SCHEMA, customUri]);
     });
 });

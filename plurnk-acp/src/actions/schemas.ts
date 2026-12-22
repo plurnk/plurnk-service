@@ -459,6 +459,7 @@ export const BUILTIN_ACTIONS: Readonly<
             properties: {
                 ...TARGET_PROPS,
                 actor: { type: "object" },
+                merge: { type: "boolean" },
             },
         },
         outputSchema: {

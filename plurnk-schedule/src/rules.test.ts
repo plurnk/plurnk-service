@@ -277,6 +277,43 @@ test("{§schedule-rule} single-day YYYY-MM-DD shorthand normalizes to a one-shot
     assert.equal(leapDay.text, "DTSTART;TZID=Asia/Tokyo;VALUE=DATE:20280229\nRRULE:FREQ=DAILY;COUNT=1");
     assert.equal(leapDay.zone, "Asia/Tokyo");
     assert.equal(leapDay.allDay, true);
+    assert.equal(describeRule(xmasUtc), "once on 2026-12-25");
+    assert.equal(describeRule(xmasNy), "once on 2026-12-25");
+
+    // Bare RFC 5545 §3.6.1 DTSTART single-occurrence rules (without RRULE) across VALUE=DATE and DATE-TIME (#700)
+    const bareDateUtc = normalizeRule("DTSTART;VALUE=DATE:20261225", "UTC", NOW);
+    assert.equal(bareDateUtc.text, "DTSTART;VALUE=DATE:20261225");
+    assert.equal(bareDateUtc.zone, "UTC");
+    assert.equal(bareDateUtc.allDay, true);
+    assert.equal(isOneShotRule(bareDateUtc), true);
+    assert.equal(defaultCatchup(bareDateUtc), true);
+    assert.equal(describeRule(bareDateUtc), "once on 2026-12-25");
+    assert.deepEqual(upcoming(bareDateUtc, NOW, 5).map(isoString), ["2026-12-25T00:00:00+00:00[UTC]"]);
+    assert.equal(parseRule(bareDateUtc.text).text, bareDateUtc.text);
+
+    const bareDateNy = normalizeRule("DTSTART;VALUE=DATE:20261225", "America/New_York", NOW);
+    assert.equal(bareDateNy.text, "DTSTART;TZID=America/New_York;VALUE=DATE:20261225");
+    assert.equal(bareDateNy.zone, "America/New_York");
+    assert.equal(bareDateNy.allDay, true);
+    assert.equal(isOneShotRule(bareDateNy), true);
+    assert.equal(describeRule(bareDateNy), "once on 2026-12-25");
+    assert.equal(parseRule(bareDateNy.text).text, bareDateNy.text);
+    assert.equal(parseRule("DTSTART;VALUE=DATE:20261225", "America/New_York").text, bareDateNy.text);
+
+    const bareTimedNy = normalizeRule("DTSTART:20261225T093000", "America/New_York", NOW);
+    assert.equal(bareTimedNy.text, "DTSTART;TZID=America/New_York:20261225T093000");
+    assert.equal(bareTimedNy.zone, "America/New_York");
+    assert.equal(bareTimedNy.allDay, false);
+    assert.equal(isOneShotRule(bareTimedNy), true);
+    assert.equal(describeRule(bareTimedNy), "once on 2026-12-25 at 09:30:00");
+    assert.deepEqual(upcoming(bareTimedNy, NOW, 5).map(isoString), ["2026-12-25T09:30:00-05:00[America/New_York]"]);
+    assert.equal(parseRule(bareTimedNy.text).text, bareTimedNy.text);
+
+    const bareTimedUtc = parseRule("DTSTART:20261225T093000Z");
+    assert.equal(bareTimedUtc.text, "DTSTART;TZID=UTC:20261225T093000");
+    assert.equal(bareTimedUtc.zone, "UTC");
+    assert.equal(isOneShotRule(bareTimedUtc), true);
+    assert.equal(describeRule(bareTimedUtc), "once on 2026-12-25 at 09:30:00");
 });
 
 test("{§schedule-rule} invalid calendar dates and sub-daily VALUE=DATE recurrences fail with ScheduleRuleError", () => {

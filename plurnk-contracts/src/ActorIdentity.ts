@@ -765,7 +765,7 @@ export const validateScimUserSemantics = (user: ScimUser): ScimSemanticValidatio
 export interface NormalizeScimUserOptions {
     readonly existing?: ScimUser;
     readonly now?: string;
-    readonly mode?: "replace" | "upsertClaims";
+    readonly mode?: "replace" | "merge" | "upsertClaims";
 }
 
 export type ScimUserNormalizationResult =
@@ -999,8 +999,10 @@ export const normalizeScimUserInput = (
     if (Number.isNaN(Date.parse(now))) {
         return { ok: false, detail: "SCIM User timestamp 'now' must be a valid RFC 3339 string." };
     }
+    const hasOwn = (key: string): boolean => Object.hasOwn(raw, key) && raw[key] !== undefined;
 
     const incomingExtensions: Record<string, Record<string, unknown>> = {};
+    const clearedExtensions = new Set<string>();
     for (const key of Object.keys(raw)) {
         if (SCIM_CORE_USER_KEYS.has(key) || SCIM_ERGONOMIC_SHORTHAND_KEYS.has(key)) {
             continue;
@@ -1018,6 +1020,10 @@ export const normalizeScimUserInput = (
             };
         }
         const extVal = raw[key];
+        if (mode === "merge" && extVal === null) {
+            clearedExtensions.add(key);
+            continue;
+        }
         if (!isPlainJsonObject(extVal)) {
             return { ok: false, detail: `SCIM extension '${key}' must be a plain JSON object.` };
         }
@@ -1082,6 +1088,10 @@ export const normalizeScimUserInput = (
 
     let scimName: ScimName | undefined;
     let shorthandNameDisplay: string | undefined;
+    const explicitScimNameClear =
+        mode === "merge" &&
+        hasOwn("name") &&
+        (raw.name === null || (isPlainJsonObject(raw.name) && Object.keys(raw.name).length === 0));
     if (raw.name !== undefined && raw.name !== null) {
         if (typeof raw.name === "string") {
             shorthandNameDisplay = raw.name;
@@ -1093,11 +1103,23 @@ export const normalizeScimUserInput = (
             return { ok: false, detail: "SCIM User 'name' must be a SCIM Name object or display-name string." };
         }
     }
-    if (scimName === undefined && mode === "upsertClaims" && existing?.name !== undefined) {
+    if (
+        scimName === undefined &&
+        !explicitScimNameClear &&
+        !(mode === "merge" && isPlainJsonObject(raw.name)) &&
+        (mode === "upsertClaims" || mode === "merge") &&
+        existing?.name !== undefined
+    ) {
         scimName = structuredClone(existing.name);
     }
 
     let displayName: string | undefined;
+    const explicitDisplayClear =
+        mode === "merge" &&
+        ((hasOwn("displayName") &&
+            (raw.displayName === null ||
+                (typeof raw.displayName === "string" && raw.displayName.trim().length === 0))) ||
+            (hasOwn("name") && typeof raw.name === "string" && raw.name.trim().length === 0));
     const rawDisplayCandidate =
         raw.displayName !== undefined && raw.displayName !== null ? raw.displayName : shorthandNameDisplay;
     if (rawDisplayCandidate !== undefined) {
@@ -1111,7 +1133,7 @@ export const normalizeScimUserInput = (
             };
         }
         displayName = sanitizeActorDisplayName(rawDisplayCandidate);
-    } else if (mode === "upsertClaims") {
+    } else if (!explicitDisplayClear && (mode === "upsertClaims" || mode === "merge")) {
         displayName = existing?.displayName;
     }
 
@@ -1124,7 +1146,15 @@ export const normalizeScimUserInput = (
             : (raw.active ?? existing?.active ?? true);
 
     let photos: ScimPhoto[] | undefined;
-    if (raw.photos !== undefined && raw.photos !== null) {
+    const hasPhotoInput = hasOwn("photos") || hasOwn("picture") || hasOwn("avatarUrl");
+    const explicitPhotoClear =
+        mode === "merge" &&
+        ((hasOwn("photos") && (raw.photos === null || (Array.isArray(raw.photos) && raw.photos.length === 0))) ||
+            (hasOwn("picture") && (raw.picture === null || raw.picture === "")) ||
+            (hasOwn("avatarUrl") && (raw.avatarUrl === null || raw.avatarUrl === "")));
+    if (explicitPhotoClear) {
+        photos = undefined;
+    } else if (raw.photos !== undefined && raw.photos !== null) {
         const parsedPhotos = normalizeMultiValuedList(raw.photos, "photos", { photoUrl: true });
         if (!parsedPhotos.ok) return parsedPhotos;
         photos = parsedPhotos.value;
@@ -1144,12 +1174,15 @@ export const normalizeScimUserInput = (
             };
         }
         photos = [{ value: raw.avatarUrl.trim(), type: "photo", primary: true }];
-    } else if (mode === "upsertClaims" && existing?.photos !== undefined) {
+    } else if (!hasPhotoInput && (mode === "upsertClaims" || mode === "merge") && existing?.photos !== undefined) {
         photos = structuredClone(existing.photos);
     }
 
     let profileUrl: string | undefined;
-    if (raw.profileUrl !== undefined && raw.profileUrl !== null) {
+    const hasProfileUrlInput = hasOwn("profileUrl");
+    const explicitProfileUrlClear =
+        mode === "merge" && hasProfileUrlInput && (raw.profileUrl === null || raw.profileUrl === "");
+    if (!explicitProfileUrlClear && raw.profileUrl !== undefined && raw.profileUrl !== null) {
         if (typeof raw.profileUrl !== "string" || !isValidActorPhotoUrl(raw.profileUrl.trim())) {
             return {
                 ok: false,
@@ -1157,11 +1190,12 @@ export const normalizeScimUserInput = (
             };
         }
         profileUrl = raw.profileUrl.trim();
-    } else if (mode === "upsertClaims") {
+    } else if (!hasProfileUrlInput && (mode === "upsertClaims" || mode === "merge")) {
         profileUrl = existing?.profileUrl;
     }
 
     let timezone: string | undefined;
+    const hasTimezoneInput = hasOwn("timezone") || hasOwn("zoneinfo");
     const rawTimezone = raw.timezone !== undefined && raw.timezone !== null ? raw.timezone : raw.zoneinfo;
     if (rawTimezone !== undefined && rawTimezone !== null) {
         if (typeof rawTimezone !== "string") {
@@ -1174,7 +1208,7 @@ export const normalizeScimUserInput = (
             }
             timezone = trimmedTz;
         }
-    } else if (mode === "upsertClaims") {
+    } else if (!hasTimezoneInput && (mode === "upsertClaims" || mode === "merge")) {
         timezone = existing?.timezone;
     }
 
@@ -1241,8 +1275,9 @@ export const normalizeScimUserInput = (
     }
 
     const mergedExtensions: Record<string, Record<string, unknown>> = {};
-    if (mode === "upsertClaims" && existing !== undefined) {
+    if ((mode === "upsertClaims" || mode === "merge") && existing !== undefined) {
         for (const key of Object.keys(existing)) {
+            if (clearedExtensions.has(key)) continue;
             if (!SCIM_CORE_USER_KEYS.has(key) && isScimExtensionUri(key) && isPlainJsonObject(existing[key])) {
                 mergedExtensions[key] = structuredClone(existing[key]);
             }
@@ -1250,7 +1285,10 @@ export const normalizeScimUserInput = (
     }
     for (const [extUri, extObj] of Object.entries(incomingExtensions)) {
         const prev = mergedExtensions[extUri];
-        mergedExtensions[extUri] = prev !== undefined ? { ...extObj, ...prev } : extObj;
+        mergedExtensions[extUri] =
+            prev !== undefined
+                ? (mode === "upsertClaims" ? { ...extObj, ...prev } : { ...prev, ...extObj })
+                : extObj;
     }
 
     const extensionUris = Object.keys(mergedExtensions).toSorted();
@@ -1260,7 +1298,7 @@ export const normalizeScimUserInput = (
     const metaLocation =
         typeof rawMeta?.location === "string"
             ? rawMeta.location
-            : mode === "upsertClaims"
+            : mode === "upsertClaims" || (mode === "merge" && rawMeta?.location === undefined)
               ? existing?.meta?.location
               : undefined;
     const metaVersion =
@@ -1268,40 +1306,42 @@ export const normalizeScimUserInput = (
             ? rawMeta.version
             : existing?.meta?.version;
 
-    const resolvedExternalId = externalId.value ?? (mode === "upsertClaims" ? existing?.externalId : undefined);
-    const resolvedNickName = nickName.value ?? (mode === "upsertClaims" ? existing?.nickName : undefined);
-    const resolvedTitle = title.value ?? (mode === "upsertClaims" ? existing?.title : undefined);
-    const resolvedUserType = userType.value ?? (mode === "upsertClaims" ? existing?.userType : undefined);
+    const preserveIfOmitted = (key: string): boolean =>
+        mode === "upsertClaims" || (mode === "merge" && !hasOwn(key));
+    const resolveListField = <T>(
+        key: string,
+        incoming: T[] | undefined,
+        prev: readonly T[] | undefined,
+    ): T[] | undefined => {
+        if (mode === "merge" && hasOwn(key)) {
+            return incoming !== undefined && incoming.length > 0 ? incoming : undefined;
+        }
+        if (incoming !== undefined) return incoming;
+        if (preserveIfOmitted(key) && prev !== undefined) return structuredClone([...prev]);
+        return undefined;
+    };
+
+    const resolvedExternalId = externalId.value ?? (preserveIfOmitted("externalId") ? existing?.externalId : undefined);
+    const resolvedNickName = nickName.value ?? (preserveIfOmitted("nickName") ? existing?.nickName : undefined);
+    const resolvedTitle = title.value ?? (preserveIfOmitted("title") ? existing?.title : undefined);
+    const resolvedUserType = userType.value ?? (preserveIfOmitted("userType") ? existing?.userType : undefined);
     const resolvedPreferredLanguage =
-        preferredLanguage.value ?? (mode === "upsertClaims" ? existing?.preferredLanguage : undefined);
-    const resolvedLocale = locale.value ?? (mode === "upsertClaims" ? existing?.locale : undefined);
-    const resolvedEmails =
-        emails.value ?? (mode === "upsertClaims" && existing?.emails !== undefined ? structuredClone(existing.emails) : undefined);
-    const resolvedPhoneNumbers =
-        phoneNumbers.value ??
-        (mode === "upsertClaims" && existing?.phoneNumbers !== undefined
-            ? structuredClone(existing.phoneNumbers)
-            : undefined);
-    const resolvedIms =
-        ims.value ?? (mode === "upsertClaims" && existing?.ims !== undefined ? structuredClone(existing.ims) : undefined);
-    const resolvedAddresses =
-        addresses.value ??
-        (mode === "upsertClaims" && existing?.addresses !== undefined ? structuredClone(existing.addresses) : undefined);
-    const resolvedGroups =
-        groups.value ?? (mode === "upsertClaims" && existing?.groups !== undefined ? structuredClone(existing.groups) : undefined);
+        preferredLanguage.value ?? (preserveIfOmitted("preferredLanguage") ? existing?.preferredLanguage : undefined);
+    const resolvedLocale = locale.value ?? (preserveIfOmitted("locale") ? existing?.locale : undefined);
+    const resolvedEmails = resolveListField("emails", emails.value, existing?.emails);
+    const resolvedPhoneNumbers = resolveListField("phoneNumbers", phoneNumbers.value, existing?.phoneNumbers);
+    const resolvedIms = resolveListField("ims", ims.value, existing?.ims);
+    const resolvedAddresses = resolveListField("addresses", addresses.value, existing?.addresses);
+    const resolvedGroups = resolveListField("groups", groups.value, existing?.groups);
     const resolvedRoles =
         mode === "upsertClaims"
             ? (existing?.roles !== undefined ? structuredClone(existing.roles) : roles.value)
-            : roles.value;
+            : resolveListField("roles", roles.value, existing?.roles);
     const resolvedEntitlements =
         mode === "upsertClaims"
             ? (existing?.entitlements !== undefined ? structuredClone(existing.entitlements) : entitlements.value)
-            : entitlements.value;
-    const resolvedCerts =
-        x509Certificates.value ??
-        (mode === "upsertClaims" && existing?.x509Certificates !== undefined
-            ? structuredClone(existing.x509Certificates)
-            : undefined);
+            : resolveListField("entitlements", entitlements.value, existing?.entitlements);
+    const resolvedCerts = resolveListField("x509Certificates", x509Certificates.value, existing?.x509Certificates);
 
     const user: ScimUser = {
         schemas: [SCIM_CORE_USER_SCHEMA, ...extensionUris],

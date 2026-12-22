@@ -86,6 +86,7 @@ export {
     maxSchedulesPerWorkspace,
     maxSchedulesTotal,
     minIntervalSeconds,
+    scheduleEnvDefaults,
     schedulePolicy,
     serviceDefinitions,
     validateConfiguration,

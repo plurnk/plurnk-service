@@ -1189,6 +1189,43 @@ describe("{§acp-actor-directory} {§acp-actor-isolation} plurnk-acp tenancy, SC
             >;
             assert.equal(schemePeerJson.displayName, "Leo Curated");
             assert.equal(schemePeerJson["urn:gookie:scim:1.0:Private"], undefined);
+
+            // 5. Steward partial SCIM updates (`steward.actors.patch` & `steward.actors.set({ merge: true })`) preserve omitted fields and extensions (#700)
+            const patchedDeactivated = await steward.actors.patch({
+                workspace: "gookie",
+                actor: { id: "kid-leo", active: false },
+            });
+            assert.equal(patchedDeactivated.actor.active, false);
+            assert.equal(patchedDeactivated.actor.displayName, "Leo Curated");
+            assert.deepEqual(patchedDeactivated.actor.roles, [{ value: "child", primary: true }]);
+            assert.deepEqual(patchedDeactivated.actor["urn:gookie:scim:1.0:Private"], {
+                pinHash: "secret-pin",
+                allowanceCents: 500,
+            });
+            const mergedReactivated = await steward.actors.set({
+                workspace: "gookie",
+                merge: true,
+                actor: {
+                    id: "kid-leo",
+                    active: true,
+                    "urn:gookie:scim:1.0:Private": { allowanceCents: 750 },
+                },
+            });
+            assert.equal(mergedReactivated.actor.active, true);
+            assert.equal(mergedReactivated.actor.displayName, "Leo Curated");
+            assert.deepEqual(mergedReactivated.actor["urn:gookie:scim:1.0:Private"], {
+                pinHash: "secret-pin",
+                allowanceCents: 750,
+            });
+
+            // Typed `steward.schedule.list` narrows `detail` (`ScheduleOutcomeDetail`) and `definition` (`ScheduleStoredDefinition`) without `as` casts (#700)
+            const typedSchedList = await steward.schedule.list({ workspace: "gookie" });
+            for (const item of typedSchedList.definitions) {
+                const maybeStatus: "open" | "review" | "done" | "fail" | undefined = item.detail?.status;
+                const maybeRule: string | undefined = item.definition?.rule;
+                assert.ok(maybeStatus === undefined || typeof maybeStatus === "string");
+                assert.ok(maybeRule === undefined || typeof maybeRule === "string");
+            }
         } finally {
             for (const c of clients) {
                 c.close();
