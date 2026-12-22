@@ -1,4 +1,5 @@
 -- MIGRATE: 42 aoe_tenancy_and_module_entries
+-- Released in 14.1.0 and frozen ({§db-migrations})
 -- {§db-migrations} {§module-lifecycle} {§session-capability-scope} {§application-session-observation} {§proposal-projection}
 
 DROP TRIGGER IF EXISTS sessions_capability_scope_immutable;

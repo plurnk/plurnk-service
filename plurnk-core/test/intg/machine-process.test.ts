@@ -908,6 +908,7 @@ describe("schema-baseline", () => {
 // while pre-13.0.0 releases are refused naming both versions read.
 type TaggedRelease = { readonly version: number; readonly release: string; readonly tag: string; readonly shape: string };
 type BaselineChapter = { readonly version: number; readonly label: string; readonly shape: string };
+const V14_0_0: TaggedRelease = Object.freeze({ version: 41, release: "14.0.0", tag: "v14.0.0", shape: "e4a85fbcc19aee32b5051c0b4c8ad4818b177537ee385ac8baa6e8a8240a12ec" });
 const V13_0_0: TaggedRelease = Object.freeze({ version: 41, release: "13.0.0", tag: "v13.0.0", shape: "e4a85fbcc19aee32b5051c0b4c8ad4818b177537ee385ac8baa6e8a8240a12ec" });
 const V12_4_0: TaggedRelease = Object.freeze({ version: 39, release: "12.4.0", tag: "v12.4.0", shape: "7434a4f0c0f420262a3a1b2bbf2e17a0b2e456238d2d87675fa927579f3267f7" });
 const V12_0_0: TaggedRelease = Object.freeze({ version: 36, release: "12.0.0", tag: "v12.0.0", shape: "2188fa029fcf0670a8c3120a41399c8715ab7ccfaec6776d31b8259c1ceea76d" });
@@ -925,6 +926,7 @@ const V4_3_3: TaggedRelease = Object.freeze({ version: 34, release: "4.3.3", tag
 const V4_3_0: TaggedRelease = Object.freeze({ version: 33, release: "4.3.0", tag: "v4.3.0", shape: "7c47c39a0e10cc7a6adaaba0bf9a935621ddcf4c14e765c36db248e4b5576d50" });
 const V4_0_0: TaggedRelease = Object.freeze({ version: 32, release: "4.0.0", tag: "v4.0.0", shape: "76b1dff2af95661a15e32ebea23fddaf4b07cfdc0c06af58e6ca2640e2034263" });
 const V13_0_0_BASELINE: BaselineChapter = Object.freeze({ version: 41, label: "13.0.0 baseline", shape: "e4a85fbcc19aee32b5051c0b4c8ad4818b177537ee385ac8baa6e8a8240a12ec" });
+const V14_1_0_CHAPTER: BaselineChapter = Object.freeze({ version: 42, label: "14.1.0 aoe tenancy and module entries", shape: "295d03ca2775ff9986eebc685e82692016745b5131ab71040fcb2366c7f361ca" });
 
 const REPO_ROOT = resolve(dirname(MIGRATIONS_DIR), "..");
 
@@ -1118,6 +1120,8 @@ test("{§db-migrations}: versions are consecutive from the 13.0.0 baseline and a
 });
 
 test("{§db-migrations}: tagged 13.0.0 (v41) keeps its released shape and a booted 13.0.0 production database opens in place and forks cleanly", async (t) => {
+    const releasedPath14 = await released(t, V14_0_0);
+    assert.equal(shape(releasedPath14), V14_0_0.shape, `tagged ${V14_0_0.tag} shape matches its frozen fingerprint`);
     const releasedPath = await released(t, V13_0_0);
     assert.equal(shape(releasedPath), V13_0_0.shape, `tagged ${V13_0_0.tag} shape matches its frozen fingerprint`);
 
@@ -1179,7 +1183,7 @@ for (const release of [V12_4_0, V12_0_0, V11_0_0, V10_0_1, V9_0_0_TAG, V8_0_0, V
     });
 }
 
-for (const chapter of [V13_0_0_BASELINE]) {
+for (const chapter of [V13_0_0_BASELINE, V14_1_0_CHAPTER]) {
     test(`{§db-migrations}: version ${chapter.version} keeps the ${chapter.label} shape`, async (t) => {
         assert.equal(shape(await baseline(t, chapter)), chapter.shape, `a baseline migration changed shape; add the next MIGRATE version instead of editing version ${chapter.version}`);
     });

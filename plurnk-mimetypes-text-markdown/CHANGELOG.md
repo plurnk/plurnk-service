@@ -1,5 +1,15 @@
 # @plurnk/plurnk-mimetypes-text-markdown
 
+## 14.1.0
+
+### Patch Changes
+
+- 4390383: Include the single-line compact `ToolInputSchema.asideNote` parameter signature
+  in single-tool runtime `## Summary` witnesses so Turn-0 `find(mcp:///*.md)`
+  rows expose optional parameters on 1-tool MCP servers such as Plurnk `/mcp`
+  `send`, and update `marked` (`^18.4.4`) and `@opencode-ai/models` (`^0.0.173`)
+  (#703).
+
 ## 14.0.0
 
 ### Patch Changes

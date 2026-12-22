@@ -1,6 +1,6 @@
 {
     "name": "@plurnk/plurnk-skills",
-    "version": "14.0.0",
+    "version": "14.1.0",
     "description": "Agent Skills workspace management and read-only resource trees for Plurnk",
     "keywords": [
         "plurnk",
@@ -49,8 +49,8 @@
         "prepack": "npm run build"
     },
     "dependencies": {
-        "@plurnk/plurnk-agent-skills": "^14.0.0",
-        "@plurnk/plurnk-meta": "^14.0.0"
+        "@plurnk/plurnk-agent-skills": "^14.1.0",
+        "@plurnk/plurnk-meta": "^14.1.0"
     },
     "peerDependencies": {
         "@plurnk/plurnk-contracts": "^14.0.0",

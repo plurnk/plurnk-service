@@ -1,6 +1,6 @@
 {
     "name": "@plurnk/plurnk-acp",
-    "version": "14.0.0",
+    "version": "14.1.0",
     "description": "Agent Client Protocol (ACPv2) Streamable HTTP, WebSocket, and collaborative workspace interface and client SDK for Plurnk.",
     "type": "module",
     "license": "MIT",
@@ -83,9 +83,9 @@
     },
     "dependencies": {
         "@agentclientprotocol/sdk": "^2.16.0",
-        "@plurnk/plurnk-client-kit": "^14.0.0",
-        "@plurnk/plurnk-contracts": "^14.0.0",
-        "@plurnk/plurnk-parser": "^14.0.0",
+        "@plurnk/plurnk-client-kit": "^14.1.0",
+        "@plurnk/plurnk-contracts": "^14.1.0",
+        "@plurnk/plurnk-parser": "^14.1.0",
         "diff": "^9.0.0",
         "ws": "^8.23.4"
     }
