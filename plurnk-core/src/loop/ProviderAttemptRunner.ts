@@ -434,7 +434,12 @@ export default class ProviderAttemptRunner {
         attempts.response = completedResponse;
         attempts.turnWireAccounting.push(...completedResponse.accounting);
         await modelCall.observeResponse(completedResponse, null, attempts.wire.nativeInputs);
-        const split = EmissionSplit.splitResponse(completedResponse, this.#executors()?.availableRuntimes(workspaceId) ?? []);
+        const execRegistry = this.#executors();
+        const split = EmissionSplit.splitResponse(
+            completedResponse,
+            execRegistry?.availableRuntimes(workspaceId) ?? [],
+            execRegistry?.availableRuntimeTargets(workspaceId),
+        );
         attempts.split = split;
         await this.#classifyProviderAttempt(attempts, attemptRow.id, split, attempt, split.emissionValid);
         return split.emissionValid ? "admitted" : "rejected";
@@ -606,7 +611,18 @@ export default class ProviderAttemptRunner {
             // {§provider-failure-normalization} — the interrupted response stays durable
             // as an unaccepted attempt; it is never admitted or replayed.
             await modelCall.observeResponse(error.attempt, failure, attempts.wire.nativeInputs);
-            await this.#classifyProviderAttempt(attempts, attemptId, EmissionSplit.splitResponse(error.attempt, this.#executors()?.availableRuntimes(workspaceId) ?? []), attempts.currentEmissionAttempt, false);
+            const execRegistry = this.#executors();
+            await this.#classifyProviderAttempt(
+                attempts,
+                attemptId,
+                EmissionSplit.splitResponse(
+                    error.attempt,
+                    execRegistry?.availableRuntimes(workspaceId) ?? [],
+                    execRegistry?.availableRuntimeTargets(workspaceId),
+                ),
+                attempts.currentEmissionAttempt,
+                false,
+            );
         } else {
             await modelCall.fail(failure, error.capacity ?? null);
         }
@@ -707,7 +723,12 @@ export default class ProviderAttemptRunner {
         if (err instanceof ProviderError && err.attempt !== undefined) {
             attempts.response = err.attempt;
             await attempts.modelCall.observeResponse(err.attempt, failure, attempts.wire.nativeInputs);
-            attempts.split = EmissionSplit.splitResponse(err.attempt, this.#executors()?.availableRuntimes(workspaceId) ?? []);
+            const execRegistry = this.#executors();
+            attempts.split = EmissionSplit.splitResponse(
+                err.attempt,
+                execRegistry?.availableRuntimes(workspaceId) ?? [],
+                execRegistry?.availableRuntimeTargets(workspaceId),
+            );
             await this.#classifyProviderAttempt(attempts, attempts.attemptId, attempts.split, attempts.currentEmissionAttempt, false);
         } else {
             await attempts.modelCall.fail(

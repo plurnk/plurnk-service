@@ -929,4 +929,313 @@ describe("Reflective Emission Normalization (RENO) matrix ({§reno})", () => {
         });
         assert.equal(missingItemPath.items[0]?.kind, "error");
     });
+
+    test("{§reno} {§parser-lowering} {§parser-boundary} matrix: unregistered peer MCP and scheme-named URI retrieval, catalog, and introspection probes normalize without shadowing registered tools", () => {
+        const peerOpts = {
+            executors: ["sh", "docs_peer", "auditor_peer", "fs"],
+            executorTargets: {
+                docs_peer: [],
+                auditor_peer: ["send"],
+                fs: ["find", "read"],
+            },
+        };
+
+        const positiveCases: ReadonlyArray<{
+            readonly label: string;
+            readonly server: string;
+            readonly tool: string;
+            readonly arguments: unknown;
+            readonly expectedMcp: { server: string; tool: string; aside?: string; arguments: Record<string, unknown> };
+            readonly expectedStatement: string;
+        }> = [
+            {
+                label: "zero-tool peer MCP server .find with <server>:// URI normalizes to plurnk.find",
+                server: "docs_peer",
+                tool: "find",
+                arguments: { path: "docs_peer:///resources", range: "1,-1" },
+                expectedMcp: {
+                    server: "plurnk",
+                    tool: "find",
+                    aside: "inspect peer",
+                    arguments: { path: "docs_peer:///resources", range: "1,-1" },
+                },
+                expectedStatement: 'plurnk.find({"path":"docs_peer:///resources","range":"1,-1"}) // inspect peer',
+            },
+            {
+                label: "N-tool peer MCP server .find with <server>:///* wildcard normalizes to plurnk.find",
+                server: "auditor_peer",
+                tool: "find",
+                arguments: { path: "auditor_peer:///*", range: "1,-1" },
+                expectedMcp: {
+                    server: "plurnk",
+                    tool: "find",
+                    aside: "inspect peer",
+                    arguments: { path: "auditor_peer:///*", range: "1,-1" },
+                },
+                expectedStatement: 'plurnk.find({"path":"auditor_peer:///*","range":"1,-1"}) // inspect peer',
+            },
+            {
+                label: "peer MCP server .read with mcp:///<server>.md doc URI normalizes to plurnk.read",
+                server: "auditor_peer",
+                tool: "read",
+                arguments: { path: "mcp:///auditor_peer.md" },
+                expectedMcp: {
+                    server: "plurnk",
+                    tool: "read",
+                    aside: "inspect peer",
+                    arguments: { path: "mcp:///auditor_peer.md" },
+                },
+                expectedStatement: 'plurnk.read({"path":"mcp:///auditor_peer.md"}) // inspect peer',
+            },
+            {
+                label: "hyphenated peer MCP server alias .read with canonical <server>:// URI normalizes to plurnk.read",
+                server: "docs-peer",
+                tool: "read",
+                arguments: { path: "docs_peer:///skills" },
+                expectedMcp: {
+                    server: "plurnk",
+                    tool: "read",
+                    aside: "inspect peer",
+                    arguments: { path: "docs_peer:///skills" },
+                },
+                expectedStatement: 'plurnk.read({"path":"docs_peer:///skills"}) // inspect peer',
+            },
+            {
+                label: "peer MCP server .mcp({}) catalog probe normalizes to plurnk.mcp({ query: <server> })",
+                server: "auditor_peer",
+                tool: "mcp",
+                arguments: {},
+                expectedMcp: {
+                    server: "plurnk",
+                    tool: "mcp",
+                    aside: "inspect peer",
+                    arguments: { query: "auditor_peer" },
+                },
+                expectedStatement: 'plurnk.mcp({"query":"auditor_peer"}) // inspect peer',
+            },
+            {
+                label: "peer MCP server .mcp({ enabled: false }) mutation normalizes to plurnk.mcp({ enabled: false, name: <server> })",
+                server: "auditor_peer",
+                tool: "mcp",
+                arguments: { enabled: false },
+                expectedMcp: {
+                    server: "plurnk",
+                    tool: "mcp",
+                    aside: "inspect peer",
+                    arguments: { enabled: false, name: "auditor_peer" },
+                },
+                expectedStatement: 'plurnk.mcp({"enabled":false,"name":"auditor_peer"}) // inspect peer',
+            },
+            {
+                label: "N-tool peer MCP server .describe({}) normalizes to plurnk.read(mcp:///<server>.md)",
+                server: "auditor_peer",
+                tool: "describe",
+                arguments: {},
+                expectedMcp: {
+                    server: "plurnk",
+                    tool: "read",
+                    aside: "inspect peer",
+                    arguments: { path: "mcp:///auditor_peer.md" },
+                },
+                expectedStatement: 'plurnk.read({"path":"mcp:///auditor_peer.md"}) // inspect peer',
+            },
+            {
+                label: "N-tool peer MCP server .help({ tool }) normalizes to plurnk.read(mcp:///<server>/<tool>.json)",
+                server: "auditor_peer",
+                tool: "help",
+                arguments: { tool: "send" },
+                expectedMcp: {
+                    server: "plurnk",
+                    tool: "read",
+                    aside: "inspect peer",
+                    arguments: { path: "mcp:///auditor_peer/send.json" },
+                },
+                expectedStatement: 'plurnk.read({"path":"mcp:///auditor_peer/send.json"}) // inspect peer',
+            },
+            {
+                label: "zero-tool peer MCP server .describe({}) normalizes to plurnk.mcp({ query: <server> })",
+                server: "docs_peer",
+                tool: "describe",
+                arguments: {},
+                expectedMcp: {
+                    server: "plurnk",
+                    tool: "mcp",
+                    aside: "inspect peer",
+                    arguments: { query: "docs_peer" },
+                },
+                expectedStatement: 'plurnk.mcp({"query":"docs_peer"}) // inspect peer',
+            },
+            {
+                label: "plurnk.describe({ server }) on zero-tool peer MCP server normalizes to plurnk.mcp({ query: <server> })",
+                server: "plurnk",
+                tool: "describe",
+                arguments: { server: "docs_peer" },
+                expectedMcp: {
+                    server: "plurnk",
+                    tool: "mcp",
+                    aside: "inspect peer",
+                    arguments: { query: "docs_peer" },
+                },
+                expectedStatement: 'plurnk.mcp({"query":"docs_peer"}) // inspect peer',
+            },
+            {
+                label: "non-executor scheme server workspace.read({ path: 'workspace:///...' }) normalizes to plurnk.read",
+                server: "workspace",
+                tool: "read",
+                arguments: { path: "workspace:///notes.md" },
+                expectedMcp: {
+                    server: "plurnk",
+                    tool: "read",
+                    aside: "inspect peer",
+                    arguments: { path: "workspace:///notes.md" },
+                },
+                expectedStatement: 'plurnk.read({"path":"workspace:///notes.md"}) // inspect peer',
+            },
+            {
+                label: "non-executor scheme server skill.find({ path: 'skill://*/SKILL.md' }) normalizes to plurnk.find",
+                server: "skill",
+                tool: "find",
+                arguments: { path: "skill://*/SKILL.md" },
+                expectedMcp: {
+                    server: "plurnk",
+                    tool: "find",
+                    aside: "inspect peer",
+                    arguments: { path: "skill://*/SKILL.md" },
+                },
+                expectedStatement: 'plurnk.find({"path":"skill://*/SKILL.md"}) // inspect peer',
+            },
+            {
+                label: "non-executor scheme server log.kill({ path: 'log:///1/2/3' }) normalizes to plurnk.kill",
+                server: "log",
+                tool: "kill",
+                arguments: { path: "log:///1/2/3" },
+                expectedMcp: {
+                    server: "plurnk",
+                    tool: "kill",
+                    aside: "inspect peer",
+                    arguments: { path: "log:///1/2/3" },
+                },
+                expectedStatement: 'plurnk.kill({"path":"log:///1/2/3"}) // inspect peer',
+            },
+        ];
+
+        for (const c of positiveCases) {
+            const stmt = singleStatement(
+                PlurnkParser.lowerMcpCall(
+                    {
+                        name: "mcp",
+                        arguments: {
+                            server: c.server,
+                            tool: c.tool,
+                            aside: "inspect peer",
+                            arguments: c.arguments,
+                        },
+                    },
+                    peerOpts,
+                ),
+            );
+            const reflected = PlurnkParser.toMcpCall(stmt);
+            assert.deepEqual(reflected, c.expectedMcp, c.label);
+            assert.equal(PlurnkParser.stringify([stmt]), c.expectedStatement, `${c.label} (stringify)`);
+            const reparsed = singleStatement(
+                PlurnkParser.lowerMcpCall({ name: "mcp", arguments: reflected }, peerOpts),
+            );
+            assert.deepEqual(PlurnkParser.toMcpCall(reparsed), c.expectedMcp, `${c.label} (idempotence)`);
+        }
+
+        // Negative boundary 1: Real registered tool on external MCP server is NEVER shadowed.
+        const realToolStmt = singleStatement(
+            PlurnkParser.lowerMcpCall(
+                {
+                    name: "mcp",
+                    arguments: {
+                        server: "fs",
+                        tool: "find",
+                        arguments: { path: "fs:///a.txt" },
+                    },
+                },
+                peerOpts,
+            ),
+        );
+        assert.deepEqual(PlurnkParser.toMcpCall(realToolStmt), {
+            server: "fs",
+            tool: "find",
+            aside: "",
+            arguments: { path: "fs:///a.txt" },
+        });
+
+        // Negative boundary 2: Omitted executorTargets on active external executor stays untouched.
+        const unknownTargetsStmt = singleStatement(
+            PlurnkParser.lowerMcpCall(
+                {
+                    name: "mcp",
+                    arguments: {
+                        server: "docs_peer",
+                        tool: "find",
+                        arguments: { path: "docs_peer:///resources" },
+                    },
+                },
+                { executors: ["docs_peer"] },
+            ),
+        );
+        assert.deepEqual(PlurnkParser.toMcpCall(unknownTargetsStmt), {
+            server: "docs_peer",
+            tool: "find",
+            aside: "",
+            arguments: { path: "docs_peer:///resources" },
+        });
+
+        // Negative boundary 3: Bare relative path without <server>:// URI scheme is never guessed.
+        const barePathStmt = singleStatement(
+            PlurnkParser.lowerMcpCall(
+                {
+                    name: "mcp",
+                    arguments: {
+                        server: "docs_peer",
+                        tool: "read",
+                        arguments: { path: "README.md" },
+                    },
+                },
+                peerOpts,
+            ),
+        );
+        assert.deepEqual(PlurnkParser.toMcpCall(barePathStmt), {
+            server: "docs_peer",
+            tool: "read",
+            aside: "",
+            arguments: { path: "README.md" },
+        });
+
+        // Negative boundary 4: Mismatched URI scheme is never rewritten to plurnk.<verb>.
+        const mismatchedSchemeStmt = singleStatement(
+            PlurnkParser.lowerMcpCall(
+                {
+                    name: "mcp",
+                    arguments: {
+                        server: "docs_peer",
+                        tool: "read",
+                        arguments: { path: "auditor_peer:///resources" },
+                    },
+                },
+                peerOpts,
+            ),
+        );
+        assert.deepEqual(PlurnkParser.toMcpCall(mismatchedSchemeStmt), {
+            server: "docs_peer",
+            tool: "read",
+            aside: "",
+            arguments: { path: "auditor_peer:///resources" },
+        });
+
+        // Negative boundary 5: Strict "statements" tier preserves raw external call untouched.
+        const strictStmt = singleStatement(
+            PlurnkParser.parseStatements('docs_peer.find({"path":"docs_peer:///resources"})', peerOpts),
+        );
+        assert.deepEqual(PlurnkParser.toMcpCall(strictStmt), {
+            server: "docs_peer",
+            tool: "find",
+            aside: "",
+            arguments: { path: "docs_peer:///resources" },
+        });
+    });
 });

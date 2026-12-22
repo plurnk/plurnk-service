@@ -48,6 +48,81 @@ const LIST_PATH_PROBE_KEYS = [
     "file", "filePath", "file_path", "filepath",
 ] as const;
 
+const TARGET_URI_PROBE_KEYS = [
+    "path", "paths", "dir", "directory", "folder",
+    "glob", "target", "targets", "uri", "resource", "resources",
+    "file", "filePath", "file_path", "filepath",
+] as const;
+
+const extractCallTargetStrings = (args: readonly unknown[]): readonly string[] => {
+    if (typeof args[0] === "string") {
+        const trimmed = args[0].trim();
+        return trimmed.length > 0 ? [trimmed] : [];
+    }
+    if (Array.isArray(args[0])) {
+        if (args[0].length === 0) return [];
+        const out: string[] = [];
+        for (const item of args[0]) {
+            if (typeof item !== "string" || item.trim().length === 0) return [];
+            out.push(item.trim());
+        }
+        return out;
+    }
+    if (!isRecord(args[0])) return [];
+    const rec = args[0];
+    const out: string[] = [];
+    for (const key of TARGET_URI_PROBE_KEYS) {
+        const val = rec[key];
+        if (val === undefined || val === null) continue;
+        if (typeof val === "string") {
+            const trimmed = val.trim();
+            if (trimmed.length === 0) return [];
+            out.push(trimmed);
+        } else if (Array.isArray(val)) {
+            if (val.length === 0) return [];
+            for (const item of val) {
+                if (typeof item !== "string" || item.trim().length === 0) return [];
+                out.push(item.trim());
+            }
+        } else {
+            return [];
+        }
+    }
+    return out;
+};
+
+const matchesServerUri = (
+    raw: string,
+    schemes: ReadonlySet<string>,
+    allowMcpDocPrefix: boolean,
+): boolean => {
+    const trimmed = raw.trim();
+    const schemeMatch = /^([A-Za-z][A-Za-z0-9+._-]*):\/\//u.exec(trimmed);
+    if (schemeMatch !== null && schemes.has(schemeMatch[1].toLowerCase())) {
+        return true;
+    }
+    if (allowMcpDocPrefix) {
+        const mcpDocMatch = /^mcp:\/\/\/([A-Za-z0-9_.-]+)(?:\.md|\/)/iu.exec(trimmed);
+        if (mcpDocMatch !== null && schemes.has(mcpDocMatch[1].toLowerCase())) {
+            return true;
+        }
+    }
+    return false;
+};
+
+const lookupRegisteredTargets = (
+    executorTargets: Readonly<Record<string, readonly string[]>> | undefined,
+    serverName: string,
+): readonly string[] | undefined => {
+    if (executorTargets === undefined) return undefined;
+    if (Object.hasOwn(executorTargets, serverName)) return executorTargets[serverName];
+    const lower = serverName.toLowerCase();
+    for (const [k, v] of Object.entries(executorTargets)) {
+        if (k.toLowerCase() === lower) return v;
+    }
+    return undefined;
+};
+
 const hasNonEmptyListTarget = (args: readonly unknown[]): boolean => {
     if (typeof args[0] === "string" && args[0].trim().length > 0) return true;
     if (Array.isArray(args[0]) && args[0].length > 0) return true;
@@ -223,16 +298,43 @@ export const createCallDispatcher = (
                 } else if (
                     rawServer !== undefined
                     && rawServer !== "plurnk"
-                    && (options.executors ?? []).some((e) => e.toLowerCase() === rawServer)
                 ) {
-                    docPath = `mcp:///${rawServer}/${rawNamed}.json`;
+                    const matchedServer = resolveModelExternalExecutor(rawServer, options.executors);
+                    if (matchedServer !== null) {
+                        const serverTargets = lookupRegisteredTargets(options.executorTargets, matchedServer);
+                        if (serverTargets !== undefined && serverTargets.length === 0) {
+                            const prevAside = activeDefaultAside;
+                            if (prevAside === null && aside !== null) activeDefaultAside = aside;
+                            try {
+                                buildPlurnkTool(ctx, "mcp", [{ query: matchedServer }]);
+                            } finally {
+                                activeDefaultAside = prevAside;
+                            }
+                            return;
+                        }
+                        const matchedTool = serverTargets?.find((t) => t.toLowerCase() === lowerNamed) ?? rawNamed;
+                        docPath = `mcp:///${matchedServer}/${matchedTool}.json`;
+                    }
                 }
             } else if (
                 rawServer !== undefined
                 && rawServer !== "plurnk"
-                && (options.executors ?? []).some((e) => e.toLowerCase() === rawServer)
             ) {
-                docPath = `mcp:///${rawServer}.md`;
+                const matchedServer = resolveModelExternalExecutor(rawServer, options.executors);
+                if (matchedServer !== null) {
+                    const serverTargets = lookupRegisteredTargets(options.executorTargets, matchedServer);
+                    if (serverTargets !== undefined && serverTargets.length === 0) {
+                        const prevAside = activeDefaultAside;
+                        if (prevAside === null && aside !== null) activeDefaultAside = aside;
+                        try {
+                            buildPlurnkTool(ctx, "mcp", [{ query: matchedServer }]);
+                        } finally {
+                            activeDefaultAside = prevAside;
+                        }
+                        return;
+                    }
+                    docPath = `mcp:///${matchedServer}.md`;
+                }
             }
             buildReadOrFind(ctx, "read", [{ path: docPath, ...(aside === null ? {} : { aside }) }]);
             return;
@@ -541,10 +643,11 @@ export const createCallDispatcher = (
                 return;
             }
             if (tier === "model") {
-                const isExplicitExternal = (options.executors ?? []).some((exec) => {
+                const exactExternal = (options.executors ?? []).find((exec) => {
                     const execLower = exec.toLowerCase();
                     return execLower === lowerService && execLower !== "plurnk" && !BUILTIN_STANDALONE_EXECUTORS.has(execLower);
                 });
+                const isExplicitExternal = exactExternal !== undefined;
                 if (!isExplicitExternal) {
                     const coreOp = CORE_OP_MAP.get(lowerService);
                     const aliasEditTool = coreOp === undefined
@@ -660,13 +763,114 @@ export const createCallDispatcher = (
                             return;
                         }
                     }
-                    if (!executorSpellings.has(lowerService)) {
-                        const matchedExternal = resolveModelExternalExecutor(service, options.executors);
-                        if (matchedExternal !== null) {
-                            buildMcpCall(ctx, matchedExternal, tool, args);
+                }
+                const resolvedExternal = exactExternal
+                    ?? (!executorSpellings.has(lowerService) ? resolveModelExternalExecutor(service, options.executors) : null);
+                const lowerTool = tool.trim().toLowerCase();
+                const registeredTargets = resolvedExternal !== null
+                    ? lookupRegisteredTargets(options.executorTargets, resolvedExternal)
+                    : undefined;
+                const serverOwnsOrMayOwnTool = resolvedExternal !== null
+                    && (registeredTargets === undefined || registeredTargets.some((t) => t.toLowerCase() === lowerTool));
+                if (!serverOwnsOrMayOwnTool) {
+                    const isSchemeDataVerb = lowerTool === "read"
+                        || lowerTool === "find"
+                        || lowerTool === "edit"
+                        || lowerTool === "kill"
+                        || MODEL_PLURNK_SEARCH_TOOLS.has(lowerTool)
+                        || MODEL_PLURNK_WRITE_TOOLS.has(lowerTool)
+                        || MODEL_PLURNK_EDIT_TOOLS.has(lowerTool);
+                    if (isSchemeDataVerb) {
+                        const schemes = new Set<string>([
+                            lowerService,
+                            ...(resolvedExternal !== null ? [resolvedExternal.toLowerCase()] : []),
+                        ]);
+                        const allowMcpDoc = lowerTool === "read"
+                            || lowerTool === "find"
+                            || MODEL_PLURNK_SEARCH_TOOLS.has(lowerTool);
+                        const targets = extractCallTargetStrings(args);
+                        if (targets.length > 0 && targets.every((t) => matchesServerUri(t, schemes, allowMcpDoc))) {
+                            dispatchPlurnkTool(lowerTool, args);
                             return;
                         }
                     }
+                    if (resolvedExternal !== null && registeredTargets !== undefined) {
+                        if (
+                            lowerTool === "mcp"
+                            && (args.length === 0 || args[0] === undefined || args[0] === null || isRecord(args[0]))
+                        ) {
+                            const rawFirst = isRecord(args[0]) ? args[0] : null;
+                            const aside = ctx.resolveAside(rawFirst);
+                            const firstObj: Record<string, unknown> = rawFirst !== null ? { ...rawFirst } : {};
+                            delete firstObj.aside;
+                            for (const key of COMMENTARY_ASIDE_KEYS) delete firstObj[key];
+                            const hasServerMutationKey = [
+                                "type", "command", "url", "authorization",
+                                "plurnkWorkspace", "plurnkSession", "enabled", "remove",
+                                "name", "alias", "server", "id", "key",
+                            ].some((k) => firstObj[k] !== undefined);
+                            if (firstObj.discover === undefined) {
+                                if (hasServerMutationKey) {
+                                    if (["name", "alias", "server", "id", "key"].every((k) => firstObj[k] === undefined)) {
+                                        firstObj.name = resolvedExternal;
+                                    }
+                                } else if (firstObj.query === undefined) {
+                                    firstObj.query = resolvedExternal;
+                                }
+                            }
+                            const prevAside = activeDefaultAside;
+                            if (prevAside === null && aside !== null) activeDefaultAside = aside;
+                            try {
+                                buildPlurnkTool(ctx, "mcp", [firstObj, ...args.slice(1)]);
+                            } finally {
+                                activeDefaultAside = prevAside;
+                            }
+                            return;
+                        }
+                        if (
+                            MODEL_PLURNK_INTROSPECTION_TOOLS.has(lowerTool)
+                            || (lowerTool === "list" && !hasNonEmptyListTarget(args))
+                        ) {
+                            const firstRec = isRecord(args[0]) ? args[0] : null;
+                            const aside = ctx.resolveAside(firstRec);
+                            const rawNamed = typeof args[0] === "string"
+                                ? args[0].trim()
+                                : firstRec !== null
+                                    ? [firstRec.tool, firstRec.name, firstRec.verb, firstRec.topic, firstRec.target]
+                                        .find((v): v is string => typeof v === "string" && v.trim().length > 0)
+                                        ?.trim()
+                                    : undefined;
+                            const matchedRegTool = rawNamed !== undefined
+                                ? registeredTargets.find((t) => t.toLowerCase() === rawNamed.toLowerCase())
+                                : undefined;
+                            if (matchedRegTool !== undefined) {
+                                buildReadOrFind(ctx, "read", [{
+                                    path: `mcp:///${resolvedExternal}/${matchedRegTool}.json`,
+                                    ...(aside === null ? {} : { aside }),
+                                }]);
+                                return;
+                            }
+                            if (registeredTargets.length > 0) {
+                                buildReadOrFind(ctx, "read", [{
+                                    path: `mcp:///${resolvedExternal}.md`,
+                                    ...(aside === null ? {} : { aside }),
+                                }]);
+                                return;
+                            }
+                            const prevAside = activeDefaultAside;
+                            if (prevAside === null && aside !== null) activeDefaultAside = aside;
+                            try {
+                                buildPlurnkTool(ctx, "mcp", [{ query: resolvedExternal }]);
+                            } finally {
+                                activeDefaultAside = prevAside;
+                            }
+                            return;
+                        }
+                    }
+                }
+                if (resolvedExternal !== null) {
+                    buildMcpCall(ctx, resolvedExternal, tool, args);
+                    return;
                 }
             }
             buildMcpCall(ctx, service, tool, args);

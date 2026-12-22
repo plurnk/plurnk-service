@@ -26,6 +26,7 @@ export const toStringValue = (value: unknown): string => {
 
 export interface ParseOptions {
     readonly executors?: readonly string[];
+    readonly executorTargets?: Readonly<Record<string, readonly string[]>>;
 }
 
 export interface ParsedCall {
