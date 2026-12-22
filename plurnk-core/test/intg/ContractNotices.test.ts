@@ -384,6 +384,7 @@ test("{§operation-results} engine brackets generate() with turn_awaiting_model 
         };
         assert.deepEqual(generated.accounting, {
             requests: 1,
+            model: "mock",
             costUsd: "0",
             knownCostUsd: "0",
             inputTokens: 0,
@@ -394,6 +395,18 @@ test("{§operation-results} engine brackets generate() with turn_awaiting_model 
             knownReasoningTokens: null,
             cacheReadTokens: null,
             knownCacheReadTokens: null,
+            cacheWriteTokens: null,
+            knownCacheWriteTokens: null,
+            calls: [
+                {
+                    model: "mock",
+                    usage: {
+                        inputTokens: 0,
+                        outputTokens: 0,
+                        totalTokens: 0,
+                    },
+                },
+            ],
         }, "the exact settled derivation rides turn_generated");
         for (const b of lifecycle) {
             assert.equal(b.payload.notice.level, "info", "lifecycle beats are info-level progress notices, never errors");
