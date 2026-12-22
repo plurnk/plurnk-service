@@ -13,7 +13,7 @@ import {
 import { createWebSocketStream } from "@agentclientprotocol/sdk/experimental/ws-client";
 import { createHttpStream } from "@agentclientprotocol/sdk/experimental/http-client";
 import { join } from "node:path";
-import { WsConstructor, createAcpClient, createHarness, waitFor } from "../harness.ts";
+import { WsConstructor, createAcpClient, createHarness, waitFor as waitForUpdate } from "../harness.ts";
 import { bindListener, openTestDatabase, SERVICE } from "./_helpers.ts";
 
 // Compile-time & runtime exhaustiveness over `@agentclientprotocol/sdk/experimental/v2/unstable` ({§acp-first-party-client-conformance}, #1359, #1396).
@@ -243,7 +243,7 @@ test("{§acp-first-party-client-conformance}: stock @agentclientprotocol/sdk v2 
                     },
                 },
             });
-            await waitFor(() => wsUpdates.some((u) => SessionUpdate.isTokenUsage(u)));
+            await waitForUpdate(() => wsUpdates.some((u) => SessionUpdate.isTokenUsage(u)));
 
             // Exercise tool_call/cancel on a pending proposal and terminal/cancel on an open stream
             h.port.proposals.push({

@@ -1,5 +1,60 @@
 # @plurnk/plurnk-service
 
+## 14.1.0
+
+### Minor Changes
+
+- - **Agentic Operating Environment Tenancy, SCIM 2.0 Actors & Local Operator WAG:** Add 3-role tenancy isolation (`workspace`, `actor`, `steward`), monotonic session capability-scope ceilings (`sessions_capability_scope_monotonic`, SQLite migration `042`), SCIM 2.0 actor profile claims and `mergeScimActorProfile`, causal `targetActor` gate isolation, embedded `PlurnkActorSession` / application SDK helpers, and IdP-free local operator WAG token assertions (#687, #688, #691, #695, #697, #698, #699, #700).
+  - **Unified RFC 5545 / RFC 8984 Obligations, Event Triggers & Cold Outcomes:** Extend `schedule` with RFC 5545 `VALUE=DATE` / bare `DTSTART` calendar rules (`@plurnk/plurnk-schedule/rules` and `scheduleEnvDefaults`), RFC 8984 Task obligations (`review`/`done`/`fail`/`due` transitions), declarative `on` event triggers (`plurnk.*` and `mcp.*`), unified attenuated session principal authority, and cold `FunctionalityAdapter.coldOutcomes` projections preserving dormant residency state (#693, #698, #700).
+  - **Workspace `/entries` CAS, Lazy SEP-2640 MCP Skills & Peer-MCP RENO:** Add conditional `ETag` / `If-Match` workspace `/entries` CAS (`workspace:///` and `session://<name>/`), `workspace/entry-changed` and cold `session/replied` Watch parity, reply media attachments, declarative `PLURNK_MCP_<alias>_SKILLS` with lazy on-demand SEP-2640 skill asset materialization, peer-MCP RENO normalization (`<server>.<verb>` and 1-tool `## Summary` parameter signature projection), `done` RENO `text` + `data` preservation, `@agentclientprotocol/sdk` `^2.16.0` (`schema-v2.0.0-beta.9` Token Usage RFD `token_usage` and `usage_update.cumulativeUsage`), and `@earendil-works/pi-ai` `1.11.0` `schema_enforcement_failed` structured-output retries (#692, #695, #696, #698, #699, #702, #703, #704).
+- 4f5f549: Add host-only `PLURNK_SERVICE_EXTENSIONS` third-party plugin admission across
+  all five extension seams (`mimetype`, `exec`, `scheme`, `provider`, `module`)
+  and `.env.defaults` floor discovery with bind-time startup diagnostics, add
+  `plurnk-service backup [<source.db>] <dest.db> [--force] [--json]` for
+  permission-hardened (`0600`) online `VACUUM INTO` database snapshots with
+  `quick_check` verification, enforce `docker-compose.yml` major-tag parity in
+  `package-provenance`, and publish multi-arch GHCR OCI daemon and Dev Container
+  Feature artifacts during `release:finalize` (#701).
+
+### Patch Changes
+
+- 94645f7: Normalize unregistered model-tier `<server>.<verb>` URI-scheme-matched
+  retrieval/data calls (`<server>://...` and `mcp:///<server>...`) and external
+  MCP server `mcp` / cold introspection probes (`describe`, `help`, `tools`,
+  empty `list`) into canonical `plurnk.*` operations under RENO without shadowing
+  registered server tools or guessing bare relative paths (#702).
+- 4390383: Include the single-line compact `ToolInputSchema.asideNote` parameter signature
+  in single-tool runtime `## Summary` witnesses so Turn-0 `find(mcp:///*.md)`
+  rows expose optional parameters on 1-tool MCP servers such as Plurnk `/mcp`
+  `send`, and update `marked` (`^18.4.4`) and `@opencode-ai/models` (`^0.0.173`)
+  (#703).
+- Updated dependencies
+- Updated dependencies [4f5f549]
+- Updated dependencies [94645f7]
+- Updated dependencies [4390383]
+  - @plurnk/plurnk-acp@14.1.0
+  - @plurnk/plurnk-auth@14.1.0
+  - @plurnk/plurnk-client-kit@14.1.0
+  - @plurnk/plurnk-contracts@14.1.0
+  - @plurnk/plurnk-mcp@14.1.0
+  - @plurnk/plurnk-modules@14.1.0
+  - @plurnk/plurnk-parser@14.1.0
+  - @plurnk/plurnk-personas@14.1.0
+  - @plurnk/plurnk-providers@14.1.0
+  - @plurnk/plurnk-schedule@14.1.0
+  - @plurnk/plurnk-skills@14.1.0
+  - @plurnk/plurnk-meta@14.1.0
+  - @plurnk/plurnk-execs@14.1.0
+  - @plurnk/plurnk-mimetypes-text-markdown@14.1.0
+  - @plurnk/plurnk-models@14.1.0
+  - @plurnk/plurnk-agent-skills@14.1.0
+  - @plurnk/plurnk-digest@14.1.0
+  - @plurnk/plurnk-mimetypes@14.1.0
+  - @plurnk/plurnk-mimetypes-application-json@14.1.0
+  - @plurnk/plurnk-mimetypes-text-diff@14.1.0
+  - @plurnk/plurnk-mimetypes-text-plain@14.1.0
+  - @plurnk/plurnk-schemes@14.1.0
+
 ## 14.0.0
 
 ### Major Changes
