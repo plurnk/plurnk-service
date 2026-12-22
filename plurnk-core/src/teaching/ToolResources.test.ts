@@ -497,6 +497,11 @@ test("{§executor-discovery} surfaces optional properties, nested object/array s
             },
         }] },
     })[0].content;
+    assert.equal(
+        withOptions.split("## Summary\n\n")[1]?.split("\n\n")[0],
+        '`search` `{"query": ""}` — (page?: integer, sort?: string, state?: "open"|"closed"|"all", labels?: string[])',
+        "single-tool runtime ## Summary witness projects compact parameter signature note (#703)",
+    );
     assert.match(withOptions, /^`search` `\{"query": ""\}` — Search repos\. \(page\?: integer, sort\?: string, state\?: "open"\|"closed"\|"all", labels\?: string\[\]\)$/m);
 
     const fillForm = {

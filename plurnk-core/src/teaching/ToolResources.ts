@@ -121,7 +121,7 @@ const summaryWitness = (
     return ToolInputSchema.expression(runtime, invocation, {
         exactTarget,
         aside: summary,
-        includeSchemaNote: false,
+        includeSchemaNote: invocation.inputSchema !== undefined,
         body: input ?? null,
     });
 };
