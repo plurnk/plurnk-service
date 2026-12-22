@@ -168,7 +168,7 @@ flowchart TD
     Q -->|"X drives plurnk"| F["client of a face: ACP, /mcp, or Web"]
     Q -->|"plurnk uses X"| U{{"data or code?"}}
     U -->|data| D["definition: skill, persona, MCP server, member rule, env entry, schedule rule"]
-    U -->|code| E["first-party extension: exec, scheme, mimetype, provider"]
+    U -->|code| E["admitted extension (@plurnk/* or PLURNK_SERVICE_EXTENSIONS): exec, scheme, mimetype, provider, module"]
 ```
 
 | Surface | What it is | Code in the daemon |
@@ -177,10 +177,10 @@ flowchart TD
 | Definition | A skill, persona, MCP server, member rule, env entry, or schedule rule managed via shared Functionality verbs | none; MCP servers run out-of-process or remotely |
 | Notifications | `GET /notifications[/<workspace>[/<session>]]` SSE stream of discrete `DaemonNotification` envelopes (`Last-Event-ID` replay; [guide](./plurnk-core/docs/notifications.md)); sub-turn streaming rides `/acp` and `/mcp` `subscriptions/listen` | none |
 | Client | An application or agent driving `/acp`, `/mcp`, or `/` | none |
-| Extension | First-party `@plurnk/*` package of one kind: `exec`, `scheme`, `mimetype`, `provider` | in-process |
-| Module | First-party `DaemonModule` composed statically in the daemon lifecycle as a family, face, or observer | in-process, lifecycle-bound |
+| Extension | First-party `@plurnk/*` or operator-authorized (`PLURNK_SERVICE_EXTENSIONS`) package of one kind: `exec`, `scheme`, `mimetype`, `provider` | in-process |
+| Module | First-party or operator-authorized (`PLURNK_SERVICE_EXTENSIONS`) `DaemonModule` composed statically in the daemon lifecycle as a family, face, or observer | in-process, lifecycle-bound |
 
-A project root never contributes executable daemon code.
+A project root never contributes executable daemon code; third-party plugin packages in the daemon's own `node_modules` remain inert unless explicitly listed in host-only `PLURNK_SERVICE_EXTENSIONS` ({§extension-discovery}).
 
 ### Vocabulary
 

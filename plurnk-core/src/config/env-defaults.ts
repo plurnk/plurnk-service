@@ -139,12 +139,22 @@ export default class EnvDefaults {
         return { owner, text, parsed };
     }
 
-    // The installed first-party ecosystem members, name-sorted: packages in the `@plurnk/*` scope.
+    // The installed ecosystem members, name-sorted: packages in the `@plurnk/*` scope plus
+    // exact third-party extension packages authorized in `PLURNK_SERVICE_EXTENSIONS` ({§extension-discovery}).
     // The defaults floor and the plurnk skill's contracts index share this one membership
     // ({§tools-resource-materialization}).
-    static members(dirs: readonly PackageCandidate[]): PackageCandidate[] {
+    static members(
+        dirs: readonly PackageCandidate[],
+        env: Readonly<Record<string, string | undefined>> = process.env,
+    ): PackageCandidate[] {
+        let allowed: ReadonlySet<string>;
+        try {
+            allowed = Meta.allowedExtensions(env);
+        } catch {
+            allowed = new Set<string>();
+        }
         return dirs
-            .filter((candidate) => candidate.name.startsWith("@plurnk/"))
+            .filter((candidate) => Meta.isAdmittedExtensionPackage(candidate.name, allowed))
             .toSorted((a, b) => a.name.localeCompare(b.name));
     }
 

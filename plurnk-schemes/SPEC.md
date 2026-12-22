@@ -156,9 +156,9 @@ Additional framework helpers:
 | Tree publication & projection | Demand-loaded entries on `READ` and `COPY`; writes outside `writableBy` fail `403`. The host detects MIME, applies the input bound, and runs the installed MIME projection while keeping original `ByteSource` bytes for byte views, transfers, and attachments. |
 | Tree `FIND`, withdrawal & failures | Path-only `FIND` (no pattern) lists matching live resources in memory without writing SQLite entry projections, while still evicting withdrawn authorities or absent cached paths; content-matched `FIND`, `READ`, and `COPY` demand-load projections (an exact missing `READ` never returns cached content). Optional `refusal(cause, address)` translates recognized source errors into failure results (`status >= 400`). |
 
-## §scheme-discovery First-party discovery
+## §scheme-discovery Package discovery
 
-`SchemeDiscovery.discover({ cwd? })` scans first-party `@plurnk/*` packages under `node_modules` via `@plurnk/plurnk-meta` ({§extension-discovery}) for packages declaring `plurnk.kind === "scheme"` (`plurnk.schemes: [{ name, export }]` or `plurnk.name`), ignoring non-`@plurnk/*` packages, failing hard on duplicate scheme prefixes or malformed declarations, and returning `{ schemes, packageAttributions }` descriptors without importing handler modules. Each exported `SchemeHandlerConstructor` may declare an optional `static enabled?(env?: NodeJS.ProcessEnv): boolean`; returning `false` skips scheme registration.
+`SchemeDiscovery.discover({ cwd? })` scans admitted extension packages (`@plurnk/*` plus exact `PLURNK_SERVICE_EXTENSIONS` names) under `node_modules` via `@plurnk/plurnk-meta` ({§extension-discovery}) for packages declaring `plurnk.kind === "scheme"` (`plurnk.schemes: [{ name, export }]` or `plurnk.name`), ignoring unadmitted non-`@plurnk/*` packages, failing hard on duplicate scheme prefixes or malformed declarations, and returning `{ schemes, packageAttributions }` descriptors without importing handler modules. Each exported `SchemeHandlerConstructor` may declare an optional `static enabled?(env?: NodeJS.ProcessEnv): boolean`; returning `false` skips scheme registration.
 
 ## §message-source-scheme Message sources
 

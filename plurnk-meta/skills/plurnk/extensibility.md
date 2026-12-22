@@ -2,7 +2,7 @@
 
 ## Summary
 
-Plurnk integrates and extends through configuration, personas, Agent Skills, MCP servers, passive streams, ACP v2 clients, inbound `/mcp` hosts, notification consumers, and first-party `@plurnk/*` framework packages or daemon modules.
+Plurnk integrates and extends through configuration, personas, Agent Skills, MCP servers, passive streams, ACP v2 clients, inbound `/mcp` hosts, notification consumers, and `@plurnk/*` or operator-authorized (`PLURNK_SERVICE_EXTENSIONS`) extension packages and daemon modules.
 
 ## Choosing a surface
 
@@ -16,8 +16,8 @@ Surfaces run from least to most code and trust:
 - **A passive stream** (`stream.append` / `stream.close` on `/acp`): when an external bridge or webhook pushes continuous events into a durable, line-segmented read-only `<scheme>:///` entry without waking idle sessions.
 - **An ACP v2 client or inbound `/mcp` host** (`/acp` or `/mcp`): when an external application, IDE, or chat bridge drives sessions, prompts, tool calls, or permission gates from outside the daemon.
 - **A notification consumer** (`GET /notifications`): when an external watcher replicates workspace/session Watch state or reacts to `DaemonNotification` SSE events (`skill://plurnk/configuration/notifications.md`).
-- **A `@plurnk/*` framework package** (`package.json#plurnk`): when adding a built-in runtime (`exec`), address scheme (`scheme`), media-type reader (`mimetype`), model provider (`provider`), or daemon module (`module`) discovered from the daemon's own `node_modules` at startup.
-- **A `DaemonModule`** (`@plurnk/plurnk-modules`): when composing a first-party functionality family, listener mount (`mounts` + optional `surfaces`), or lifecycle observer via `@plurnk/plurnk-service`.
+- **An extension package** (`package.json#plurnk`): when adding a built-in runtime (`exec`), address scheme (`scheme`), media-type reader (`mimetype`), model provider (`provider`), or daemon module (`module`) discovered from the daemon's own `node_modules` at startup (`@plurnk/*` automatically; third-party package names when listed in host-only `PLURNK_SERVICE_EXTENSIONS`).
+- **A `DaemonModule`** (`@plurnk/plurnk-modules`): when composing a functionality family, listener mount (`mounts` + optional `surfaces`), or lifecycle observer via `@plurnk/plurnk-service`.
 
 ## Surfaces and wire shapes
 
@@ -30,8 +30,8 @@ Surfaces run from least to most code and trust:
 | Inbound `/mcp` | Streamable HTTP at `/mcp[/<workspace>[/<session>]]` | MCP `tools/list`, `tools/call`, `resources/read`, `resources/subscribe`, `subscriptions/listen` | none |
 | ACP v2 client | WebSocket or Streamable HTTP JSON-RPC 2.0 at `/acp` (`PLURNK_HOST`:`PLURNK_PORT`; loopback-open by default, or `Authorization: Bearer <jwt>` when `PLURNK_AUTH_ISSUER` is set) | `conn.agent.request`: `initialize` (`{ protocolVersion: 2, info }`), `session/new` (`{ cwd, mcpServers? }` or `_meta.plurnk.workspace` → `{ sessionId: "<workspaceId>#<name>", configOptions?, availableCommands? }`), `session/resume` (`{ sessionId, cwd, mcpServers? }`), `session/prompt` (`{ sessionId, prompt: [{ type: "text", text }] }` → `{ messageId }`; completion arrives via `state_update`), `session/close`; `conn.agent.notify`: `session/cancel` (`{ sessionId }`); client handlers: `session/update` (`agent_message_chunk`, `agent_thought_chunk`, `tool_call_update`, `state_update`), `session/request_permission`, `elicitation/create` | none |
 | Notification stream | `GET /notifications[/<workspace>[/<session>]][?event=loop/terminated][&since=now][&passive=1]` SSE | `notifications/snapshot`, `notifications/resync`, and 22 `DaemonNotificationEvent`s in `DaemonNotificationEnvelope.json` (`skill://plurnk/configuration/notifications.md`) | none |
-| `@plurnk/*` package | `package.json#plurnk` in daemon `node_modules`: `kind: "exec"`, `"scheme"`, `"mimetype"`, `"provider"`, or `"module"` | built-in runtime, scheme, media-type reader, model provider, or daemon module | first-party |
-| `DaemonModule` | `@plurnk/plurnk-modules` `./module` export: `mounts`, `surfaces?`, `setup(seam)`, `start(port)`, `stop()`, `close()` | daemon functionality family or listener mount | first-party |
+| Extension package | `package.json#plurnk` in daemon `node_modules`: `kind: "exec"`, `"scheme"`, `"mimetype"`, `"provider"`, or `"module"` (`@plurnk/*` or listed in `PLURNK_SERVICE_EXTENSIONS`) | built-in runtime, scheme, media-type reader, model provider, or daemon module | in-process |
+| `DaemonModule` | `@plurnk/plurnk-modules` `./module` export: `mounts`, `surfaces?`, `setup(seam)`, `start(port)`, `stop()`, `close()` | daemon functionality family or listener mount | in-process |
 
 ## Examples
 

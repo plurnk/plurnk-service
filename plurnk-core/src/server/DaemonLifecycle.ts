@@ -7,6 +7,7 @@ import type {
     ServiceStorageStatus,
 } from "@plurnk/plurnk-contracts";
 import type { ApplicationPort } from "@plurnk/plurnk-contracts/port";
+import Meta, { ConfigurationError } from "@plurnk/plurnk-meta";
 import type { Mimetypes } from "@plurnk/plurnk-mimetypes/runtime";
 import type { Db } from "../sql/Db.ts";
 import type Engine from "../loop/Engine.ts";
@@ -99,6 +100,13 @@ export const startDaemonLifecycle = async (args: {
     retention?.start((cause) => {
         console.error("retention pass failed:", cause instanceof Error ? cause.message : String(cause));
     });
+    const extensionInspection = await configuration.capture("extensions", () =>
+        Meta.inspectConfiguredExtensions(discoveryCwd, process.env));
+    for (const entry of extensionInspection ?? []) {
+        if (entry.status === "missing" || entry.status === "invalid") {
+            configuration.record("extensions", new ConfigurationError("PLURNK_SERVICE_EXTENSIONS", entry.detail));
+        }
+    }
     await mimetypes.ready();
     const executors = await ExecutorRegistry.build({ cwd: discoveryCwd });
     for (const { runtime, error } of executors.configurationErrors()) {

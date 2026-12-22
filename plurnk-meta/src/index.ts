@@ -1,10 +1,10 @@
 // The metaproject layer's membership slice — the mechanics every discovery
 // surface shares ({§extension-discovery} / {§operator-config-precedence}):
 //   - declaresKind:      the ONE package → kind representation.
-//   - readManifest:      the ONE first-party (@plurnk/*) extension declaration read:
-//                        a kind's manifest from package.json#plurnk, or null for
-//                        anything else. Field validation past the kind claim is
-//                        the caller's.
+//   - readManifest:      the ONE extension declaration read: a kind's manifest from
+//                        package.json#plurnk for `@plurnk/*` or operator-admitted
+//                        `PLURNK_SERVICE_EXTENSIONS` packages, or null for anything else.
+//                        Field validation past the kind claim is the caller's.
 //   - Knob:              the ONE environment reader: the panel's value by name, or a
 //                        crash by name ({§env-knob}).
 //   - ErrorDetail:       the ONE diagnostic-preview bound, per package knob
@@ -26,7 +26,9 @@
 import { createDecipheriv } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import type {
     FunctionalityIdentity,
     FunctionalityOutcome,
@@ -163,12 +165,17 @@ export interface PackageCandidate {
 const EXTENSION_KINDS = ["exec", "mimetype", "module", "provider", "scheme"] as const;
 export type ExtensionKind = typeof EXTENSION_KINDS[number];
 
-// {§extension-discovery} — one first-party (@plurnk/*) extension declaration, projected to its owning kind.
+// {§extension-discovery} — one admitted extension declaration, projected to its owning kind.
 export interface ExtensionManifest {
     readonly manifestPath: string;
     readonly packageName: string;
     readonly plurnk: Record<string, unknown>;
 }
+
+export type ConfiguredExtensionInspection =
+    | { readonly packageName: string; readonly status: "admitted"; readonly kind: ExtensionKind; readonly dir: string }
+    | { readonly packageName: string; readonly status: "missing"; readonly detail: string }
+    | { readonly packageName: string; readonly status: "invalid"; readonly dir: string; readonly detail: string };
 
 export interface ScannedExtensionPackage {
     readonly dir: string;
@@ -251,22 +258,183 @@ export type TeachingCorpusSource =
     | (typeof TEACHING_CORPUS.docs)[keyof typeof TEACHING_CORPUS.docs]["source"];
 
 const FIRST_PARTY_PREFIX = "@plurnk/";
+const PACKAGE_NAME = /^(?:@[a-z0-9~-][a-z0-9._~-]*\/[a-z0-9~-][a-z0-9._~-]*|[a-z0-9~-][a-z0-9._~-]*)$/u;
 const EMPTY_ATTRIBUTION: ExtensionAttribution = Object.freeze([] as string[]);
+const EMPTY_ALLOWED_EXTENSIONS: ReadonlySet<string> = new Set<string>();
 
 export default class Meta {
-    static declaresKind(manifest: unknown, kind: ExtensionKind): boolean {
-        if (typeof manifest !== "object" || manifest === null) return false;
-        return (manifest as { kind?: unknown }).kind === kind;
+    static isValidPackageName(value: unknown): value is string {
+        return typeof value === "string"
+            && value.length > 0
+            && value.length <= 214
+            && PACKAGE_NAME.test(value);
     }
 
-    // {§extension-discovery} — null for a missing or malformed package.json, a non-@plurnk/*
-    // package, no `plurnk` object, or another kind: none of those is a first-party extension
-    // package of this kind, and discovery skips them silently. An abort surfaces.
-    static async readManifest(dir: string, kind?: ExtensionKind, { signal }: { signal?: AbortSignal } = {}): Promise<ExtensionManifest | null> {
+    // {§extension-discovery} — parse and validate exact operator-authorized third-party extension
+    // package names from `PLURNK_SERVICE_EXTENSIONS` (host-only; empty admits `@plurnk/*` only).
+    static allowedExtensions(env: Readonly<Record<string, string | undefined>> = process.env): ReadonlySet<string> {
+        const raw = env.PLURNK_SERVICE_EXTENSIONS;
+        if (raw === undefined || raw.trim() === "") return EMPTY_ALLOWED_EXTENSIONS;
+        const tokens = raw.split(",").map((item) => item.trim()).filter((item) => item.length > 0);
+        if (tokens.length === 0) return EMPTY_ALLOWED_EXTENSIONS;
+        const allowed = new Set<string>();
+        for (const token of tokens) {
+            if (!Meta.isValidPackageName(token)) {
+                throw new ConfigurationError(
+                    "PLURNK_SERVICE_EXTENSIONS",
+                    `PLURNK_SERVICE_EXTENSIONS contains invalid npm package name ${JSON.stringify(token)}; expected exact 'name' or '@scope/name' entries without wildcards or paths.`,
+                );
+            }
+            allowed.add(token);
+        }
+        return allowed;
+    }
+
+    static isAdmittedExtensionPackage(
+        packageName: string,
+        allowed: ReadonlySet<string> = Meta.allowedExtensions(),
+    ): boolean {
+        return packageName.startsWith(FIRST_PARTY_PREFIX) || allowed.has(packageName);
+    }
+
+    static async inspectConfiguredExtensions(
+        cwd: string,
+        env: Readonly<Record<string, string | undefined>> = process.env,
+    ): Promise<readonly ConfiguredExtensionInspection[]> {
+        const allowed = Meta.allowedExtensions(env);
+        if (allowed.size === 0) return [];
+        const nm = Meta.nearestNodeModules(cwd) ?? path.join(path.resolve(cwd), "node_modules");
+        const candidates = await Meta.packageDirs(nm);
+        const byName = new Map(candidates.map((candidate) => [candidate.name, candidate.dir]));
+        const report: ConfiguredExtensionInspection[] = [];
+        for (const packageName of allowed) {
+            const dir = byName.get(packageName);
+            if (dir === undefined) {
+                report.push({
+                    packageName,
+                    status: "missing",
+                    detail: `PLURNK_SERVICE_EXTENSIONS lists '${packageName}', which is not installed in ${nm}.`,
+                });
+                continue;
+            }
+            const record = await Meta.#packageRecord(dir);
+            if (record === null) {
+                report.push({
+                    packageName,
+                    status: "invalid",
+                    dir,
+                    detail: `PLURNK_SERVICE_EXTENSIONS lists '${packageName}', whose package.json at ${path.join(dir, "package.json")} is missing or unreadable.`,
+                });
+                continue;
+            }
+            const plurnk = record.plurnk;
+            const kind = isObject(plurnk)
+                ? EXTENSION_KINDS.find((candidate) => Meta.declaresKind(plurnk, candidate))
+                : undefined;
+            if (kind === undefined) {
+                report.push({
+                    packageName,
+                    status: "invalid",
+                    dir,
+                    detail: `PLURNK_SERVICE_EXTENSIONS lists '${packageName}', whose package.json at ${path.join(dir, "package.json")} declares no supported plurnk.kind (${EXTENSION_KINDS.join(", ")}).`,
+                });
+                continue;
+            }
+            report.push({ packageName, status: "admitted", kind, dir });
+        }
+        return report;
+    }
+
+    static #resolveEsmExportTarget(record: Record<string, unknown> | null, subpath: string): string | null {
+        if (record === null) return null;
+        const exportsField = record.exports;
+        const pickTarget = (node: unknown): string | null => {
+            if (typeof node === "string") return node.startsWith("./") ? node : null;
+            if (!isObject(node)) return null;
+            const devActive = process.execArgv.some((arg) => arg.includes("plurnk-dev"));
+            const keys = devActive
+                ? ["plurnk-dev", "node", "import", "default"]
+                : ["node", "import", "default"];
+            for (const key of keys) {
+                if (key in node) {
+                    const chosen = pickTarget(node[key]);
+                    if (chosen !== null) return chosen;
+                }
+            }
+            return null;
+        };
+        if (typeof exportsField === "string") {
+            return subpath === "." ? pickTarget(exportsField) : null;
+        }
+        if (isObject(exportsField)) {
+            const hasSubpathKeys = Object.keys(exportsField).some((key) => key === "." || key.startsWith("./"));
+            if (hasSubpathKeys) {
+                return subpath in exportsField ? pickTarget(exportsField[subpath]) : null;
+            }
+            return subpath === "." ? pickTarget(exportsField) : null;
+        }
+        if (subpath === "." && typeof record.main === "string" && record.main.length > 0) {
+            return record.main;
+        }
+        return subpath === "." ? "./index.js" : null;
+    }
+
+    static async importPackageFromDir(dir: string, packageName: string, subpath: string = "."): Promise<unknown> {
+        const normalizedSubpath = subpath === "." ? "." : subpath;
+        const specifier = normalizedSubpath === "." ? packageName : `${packageName}${normalizedSubpath.slice(1)}`;
+        try {
+            const selfRequire = createRequire(path.join(dir, "package.json"));
+            return await import(pathToFileURL(selfRequire.resolve(specifier)).href);
+        } catch (cause) {
+            const code = cause !== null && typeof cause === "object" && "code" in cause ? cause.code : undefined;
+            if (code === "ERR_PACKAGE_PATH_NOT_EXPORTED" || code === "MODULE_NOT_FOUND") {
+                const record = await Meta.#packageRecord(dir);
+                const target = Meta.#resolveEsmExportTarget(record, normalizedSubpath);
+                if (target !== null) {
+                    return await import(pathToFileURL(path.resolve(dir, target)).href);
+                }
+            }
+            throw cause;
+        }
+    }
+
+    static async importPackage(specifier: string, cwd: string = process.cwd()): Promise<unknown> {
+        const nm = Meta.nearestNodeModules(cwd) ?? path.join(path.resolve(cwd), "node_modules");
+        const candidates = await Meta.packageDirs(nm);
+        const matched = candidates
+            .filter((candidate) => specifier === candidate.name || specifier.startsWith(`${candidate.name}/`))
+            .toSorted((a, b) => b.name.length - a.name.length)[0];
+        if (matched !== undefined) {
+            const subpath = specifier === matched.name ? "." : `.${specifier.slice(matched.name.length)}`;
+            return await Meta.importPackageFromDir(matched.dir, matched.name, subpath);
+        }
+        return await import(specifier);
+    }
+
+    static declaresKind(manifest: unknown, kind: ExtensionKind): boolean {
+        return isObject(manifest) && manifest.kind === kind;
+    }
+
+    // {§extension-discovery} — null for a missing or malformed package.json, an unadmitted
+    // non-@plurnk/* package, no `plurnk` object, or another kind: none of those is an admitted
+    // extension package of this kind, and discovery skips them silently. An abort surfaces.
+    static async readManifest(
+        dir: string,
+        kind?: ExtensionKind,
+        {
+            signal,
+            env = process.env,
+        }: {
+            signal?: AbortSignal;
+            env?: Readonly<Record<string, string | undefined>>;
+        } = {},
+    ): Promise<ExtensionManifest | null> {
         const packageRecord = await Meta.#packageRecord(dir, signal);
         if (packageRecord === null) return null;
         const packageName = packageRecord.name;
-        if (typeof packageName !== "string" || !packageName.startsWith(FIRST_PARTY_PREFIX)) return null;
+        if (typeof packageName !== "string" || !Meta.isAdmittedExtensionPackage(packageName, Meta.allowedExtensions(env))) {
+            return null;
+        }
         const plurnk = packageRecord.plurnk;
         if (!isObject(plurnk) || !(kind === undefined
             ? EXTENSION_KINDS.some((candidate) => Meta.declaresKind(plurnk, candidate))
@@ -409,10 +577,17 @@ export default class Meta {
         }
     }
 
-    static async resolvedPackageDirs(cwd: string): Promise<string[]> {
+    static async resolvedPackageDirs(
+        cwd: string,
+        options: { readonly env?: Readonly<Record<string, string | undefined>> } = {},
+    ): Promise<string[]> {
+        const allowed = Meta.allowedExtensions(options.env ?? process.env);
         const nm = Meta.nearestNodeModules(cwd) ?? path.join(path.resolve(cwd), "node_modules");
         const candidates = await Meta.packageDirs(nm);
-        return candidates.filter((c) => c.name.startsWith(FIRST_PARTY_PREFIX)).map((c) => c.dir).toSorted();
+        return candidates
+            .filter((c) => Meta.isAdmittedExtensionPackage(c.name, allowed))
+            .map((c) => c.dir)
+            .toSorted();
     }
 
     static async scanKind(
@@ -421,15 +596,16 @@ export default class Meta {
             readonly cwd?: string;
             readonly packageDirs?: ReadonlyArray<string>;
             readonly signal?: AbortSignal;
+            readonly env?: Readonly<Record<string, string | undefined>>;
         } = {},
     ): Promise<ExtensionKindScan> {
-        const { cwd = process.cwd(), packageDirs, signal } = options;
+        const { cwd = process.cwd(), packageDirs, signal, env = process.env } = options;
         signal?.throwIfAborted();
-        const dirs = packageDirs ?? await Meta.resolvedPackageDirs(cwd);
+        const dirs = packageDirs ?? await Meta.resolvedPackageDirs(cwd, { env });
         const admitted: ScannedExtensionPackage[] = [];
         for (const dir of dirs) {
             signal?.throwIfAborted();
-            const manifest = await Meta.readManifest(dir, kind, { signal });
+            const manifest = await Meta.readManifest(dir, kind, { signal, env });
             if (manifest === null) continue;
             const attribution = Meta.normalizeAttribution(manifest.plurnk.attribution, manifest.packageName);
             admitted.push({

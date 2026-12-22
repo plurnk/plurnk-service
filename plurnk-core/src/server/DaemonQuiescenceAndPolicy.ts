@@ -16,7 +16,7 @@ import {
     type SessionVisibility,
     type SkillWorkspaceSource,
 } from "@plurnk/plurnk-contracts";
-import { ConfigurationError, Knob } from "@plurnk/plurnk-meta";
+import Meta, { ConfigurationError, Knob } from "@plurnk/plurnk-meta";
 import type { Mimetypes } from "@plurnk/plurnk-mimetypes/runtime";
 import { validateAttributionHeadersFromEnv, validateProviderDeclarationsFromEnv } from "@plurnk/plurnk-providers";
 import { validateConfiguration as validateSchedule } from "@plurnk/plurnk-schedule";
@@ -82,6 +82,7 @@ const sessionVisibilityDefault = (): SessionVisibility =>
     Knob.choice("PLURNK_SESSION_VISIBILITY", SESSION_VISIBILITIES);
 
 export const validateDaemonConfiguration = (): void => {
+    Meta.allowedExtensions(process.env);
     ConfigPolicy.validateAllowlist(process.env);
     ProjectRootPolicy.parse();
     FileCreationPolicy.serviceScope();

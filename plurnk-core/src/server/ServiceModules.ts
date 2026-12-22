@@ -1,6 +1,5 @@
-import { createRequire } from "node:module";
-import { dirname, join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { dirname } from "node:path";
+import { fileURLToPath } from "node:url";
 import createAcpModule from "@plurnk/plurnk-acp/module";
 import createAuthModules from "@plurnk/plurnk-auth/module";
 import { errnoCode, isRecord } from "@plurnk/plurnk-contracts";
@@ -75,14 +74,12 @@ const loadDiscoveredModule = async (
         throw new Error(`module '${packageName}': plurnk.export must be '.' or a './...' subpath export`);
     }
     const specifier = rawExport === "." ? packageName : `${packageName}${rawExport.slice(1)}`;
-    let href: string;
+    let mod: unknown;
     try {
-        const selfRequire = createRequire(join(dir, "package.json"));
-        href = pathToFileURL(selfRequire.resolve(specifier)).href;
+        mod = await Meta.importPackageFromDir(dir, packageName, rawExport);
     } catch (cause) {
         throw new Error(`module '${packageName}' export '${rawExport}' could not be resolved`, { cause });
     }
-    const mod: unknown = await import(href);
     if (!isRecord(mod) || typeof mod.default !== "function") {
         throw new Error(`module '${specifier}' has no default factory export`);
     }
@@ -149,12 +146,20 @@ export default class ServiceModules {
         return { modules, configurationErrors };
     }
 
-    static async validateConfiguration(directories: readonly string[]): Promise<void> {
+    static async validateConfiguration(directories: readonly string[], discoveryCwd?: string): Promise<void> {
+        const extensionReport = await Meta.inspectConfiguredExtensions(discoveryCwd ?? process.cwd());
+        const extensionErrors = extensionReport
+            .filter((entry): entry is Extract<typeof entry, { readonly status: "missing" | "invalid" }> =>
+                entry.status === "missing" || entry.status === "invalid")
+            .map((entry) => new ConfigurationError("PLURNK_SERVICE_EXTENSIONS", entry.detail));
         validateMcp();
         await configuredDefinitions(directories);
         validateSchedule();
-        const { modules, configurationErrors } = await ServiceModules.compose();
+        const { modules, configurationErrors } = await ServiceModules.compose(
+            discoveryCwd === undefined ? {} : { cwd: discoveryCwd },
+        );
         const causes = [
+            ...extensionErrors,
             ...configurationErrors.map(({ cause }) => cause),
             ...modules.flatMap(({ module }) => (module.contained ?? []).map(({ key, message }) => new ConfigurationError(key, message))),
         ];
