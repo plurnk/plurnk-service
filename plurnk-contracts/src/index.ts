@@ -214,6 +214,7 @@ export {
     type SessionCreatedNotification,
     type SessionDeletedNotification,
     type SessionPolicyNotification,
+    type SessionRepliedAttachment,
     type SessionRepliedNotification,
     type SessionTitledNotification,
     type ServiceHibernatingNotification,

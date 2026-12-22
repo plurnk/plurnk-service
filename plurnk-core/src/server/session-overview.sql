@@ -35,13 +35,23 @@ LEFT JOIN log_entries reply ON reply.id = (
                THEN json_extract(le.rx, '$.completion') END,
           (SELECT MIN(c.status) FROM message_completions c WHERE c.response_id = le.id)
       ) IN (200, 499)
-      AND length(trim(COALESCE(
-          CASE WHEN json_valid(le.tx) THEN
-              COALESCE(json_extract(le.tx, '$.body.raw'),
-                       CASE WHEN json_type(le.tx, '$.body') = 'text' THEN json_extract(le.tx, '$.body') END)
-          END,
-          ''
-      ), char(9) || char(10) || char(13) || ' ')) > 0
+      AND (
+          length(trim(COALESCE(
+              CASE WHEN json_valid(le.tx) THEN
+                  COALESCE(json_extract(le.tx, '$.body.raw'),
+                           CASE WHEN json_type(le.tx, '$.body') = 'text' THEN json_extract(le.tx, '$.body') END)
+              END,
+              ''
+          ), char(9) || char(10) || char(13) || ' ')) > 0
+          OR (
+              le.mimetype_rx = 'application/json'
+              AND json_valid(le.rx)
+              AND (
+                  (json_type(le.rx, '$.attachments') = 'array' AND json_array_length(le.rx, '$.attachments') > 0)
+                  OR json_type(le.rx, '$.data') IS NOT NULL
+              )
+          )
+      )
       AND (
           NOT (le.mimetype_rx = 'application/json' AND json_valid(le.rx) AND json_type(le.rx, '$.repliedTo') = 'array')
           OR json_array_length(le.rx, '$.repliedTo') = 0
@@ -67,9 +77,24 @@ WHERE w.origin = 'model'
 -- PREP: overview_reply_words
 -- {§application-session-observation}: the words of the replies the overview holds, $ids a JSON array of their log rows.
 SELECT le.id,
-       CASE WHEN json_valid(le.tx) THEN
-            COALESCE(json_extract(le.tx, '$.body.raw'),
-                     CASE WHEN json_type(le.tx, '$.body') = 'text' THEN json_extract(le.tx, '$.body') END)
+       CASE
+           WHEN length(trim(COALESCE(
+               CASE WHEN json_valid(le.tx) THEN
+                   COALESCE(json_extract(le.tx, '$.body.raw'),
+                            CASE WHEN json_type(le.tx, '$.body') = 'text' THEN json_extract(le.tx, '$.body') END)
+               END,
+               ''
+           ), char(9) || char(10) || char(13) || ' ')) > 0
+           THEN CASE WHEN json_valid(le.tx) THEN
+               COALESCE(json_extract(le.tx, '$.body.raw'),
+                        CASE WHEN json_type(le.tx, '$.body') = 'text' THEN json_extract(le.tx, '$.body') END)
+           END
+           WHEN le.mimetype_rx = 'application/json' AND json_valid(le.rx) AND json_type(le.rx, '$.data') IN ('object', 'array')
+           THEN json_extract(le.rx, '$.data')
+           WHEN le.mimetype_rx = 'application/json' AND json_valid(le.rx) AND json_type(le.rx, '$.data') = 'text'
+           THEN json_quote(json_extract(le.rx, '$.data'))
+           WHEN le.mimetype_rx = 'application/json' AND json_valid(le.rx) AND json_type(le.rx, '$.data') IN ('integer', 'real', 'true', 'false', 'null')
+           THEN CAST(json_extract(le.rx, '$.data') AS TEXT)
        END AS words
 FROM log_entries le
 WHERE le.id IN (SELECT value FROM json_each($ids));
@@ -82,19 +107,42 @@ WHERE l.session_id IN (SELECT value FROM json_each($ids))
   AND l.sequence = (SELECT MIN(l2.sequence) FROM work_loops l2 WHERE l2.session_id = l.session_id);
 
 -- PREP: overview_reply_by_entry
--- {§application-session-observation} {§notifications}: projects a committed log row as a finished reply when it completed a message (200 or 499).
+-- {§application-session-observation} {§notifications}: projects a committed log row as a finished reply when it completed a message (200 or 499) or delivered a proactive acp://<id> send.
 SELECT le.id, le.at AS replyAt,
        ws.name AS workspaceName, s.name AS sessionName,
        reply_loop.prompt_source AS promptSource,
        COALESCE(
            CASE WHEN le.mimetype_rx = 'application/json' AND json_valid(le.rx)
                 THEN json_extract(le.rx, '$.completion') END,
-           (SELECT MIN(c.status) FROM message_completions c WHERE c.response_id = le.id)
+           (SELECT MIN(c.status) FROM message_completions c WHERE c.response_id = le.id),
+           CASE WHEN le.op = 'send'
+                 AND le.scheme = 'acp'
+                 AND (le.pathname IS NULL OR le.pathname = '' OR le.pathname = '/')
+                 AND le.mimetype_rx = 'application/json'
+                 AND json_valid(le.rx)
+                 AND json_type(le.rx, '$.repliedToActors') = 'array'
+                 AND json_array_length(le.rx, '$.repliedToActors') > 0
+                THEN 200 END
        ) AS replyCompletion,
        printf('%d/%d/%d', reply_loop.sequence, reply_turn.sequence, le.sequence) AS replyCoordinate,
-       CASE WHEN json_valid(le.tx) THEN
-            COALESCE(json_extract(le.tx, '$.body.raw'),
-                     CASE WHEN json_type(le.tx, '$.body') = 'text' THEN json_extract(le.tx, '$.body') END)
+       CASE
+           WHEN length(trim(COALESCE(
+               CASE WHEN json_valid(le.tx) THEN
+                   COALESCE(json_extract(le.tx, '$.body.raw'),
+                            CASE WHEN json_type(le.tx, '$.body') = 'text' THEN json_extract(le.tx, '$.body') END)
+               END,
+               ''
+           ), char(9) || char(10) || char(13) || ' ')) > 0
+           THEN CASE WHEN json_valid(le.tx) THEN
+               COALESCE(json_extract(le.tx, '$.body.raw'),
+                        CASE WHEN json_type(le.tx, '$.body') = 'text' THEN json_extract(le.tx, '$.body') END)
+           END
+           WHEN le.mimetype_rx = 'application/json' AND json_valid(le.rx) AND json_type(le.rx, '$.data') IN ('object', 'array')
+           THEN json_extract(le.rx, '$.data')
+           WHEN le.mimetype_rx = 'application/json' AND json_valid(le.rx) AND json_type(le.rx, '$.data') = 'text'
+           THEN json_quote(json_extract(le.rx, '$.data'))
+           WHEN le.mimetype_rx = 'application/json' AND json_valid(le.rx) AND json_type(le.rx, '$.data') IN ('integer', 'real', 'true', 'false', 'null')
+           THEN CAST(json_extract(le.rx, '$.data') AS TEXT)
        END AS words
 FROM log_entries le
 JOIN sessions s ON s.id = le.session_id
@@ -103,19 +151,39 @@ LEFT JOIN sessions parent ON parent.id = s.parent_session_id
 JOIN loops reply_loop ON reply_loop.id = le.loop_id
 JOIN turns reply_turn ON reply_turn.id = le.turn_id
 WHERE le.id = $entry_id
-  AND s.origin = 'model'
   AND le.inherited_history = 0
-  AND le.origin = 'model'
+  AND (
+      (s.origin = 'model' AND le.origin = 'model')
+      OR (
+          le.op = 'send'
+          AND le.scheme = 'acp'
+          AND (le.pathname IS NULL OR le.pathname = '' OR le.pathname = '/')
+          AND le.mimetype_rx = 'application/json'
+          AND json_valid(le.rx)
+          AND json_type(le.rx, '$.repliedToActors') = 'array'
+          AND json_array_length(le.rx, '$.repliedToActors') > 0
+      )
+  )
   AND le.op IN ('send', 'done', 'fail')
   AND le.state = 'resolved'
   AND le.status_rx < 400
-  AND length(trim(COALESCE(
-      CASE WHEN json_valid(le.tx) THEN
-          COALESCE(json_extract(le.tx, '$.body.raw'),
-                   CASE WHEN json_type(le.tx, '$.body') = 'text' THEN json_extract(le.tx, '$.body') END)
-      END,
-      ''
-  ), char(9) || char(10) || char(13) || ' ')) > 0
+  AND (
+      length(trim(COALESCE(
+          CASE WHEN json_valid(le.tx) THEN
+              COALESCE(json_extract(le.tx, '$.body.raw'),
+                       CASE WHEN json_type(le.tx, '$.body') = 'text' THEN json_extract(le.tx, '$.body') END)
+          END,
+          ''
+      ), char(9) || char(10) || char(13) || ' ')) > 0
+      OR (
+          le.mimetype_rx = 'application/json'
+          AND json_valid(le.rx)
+          AND (
+              (json_type(le.rx, '$.attachments') = 'array' AND json_array_length(le.rx, '$.attachments') > 0)
+              OR json_type(le.rx, '$.data') IS NOT NULL
+          )
+      )
+  )
   AND (
       NOT (le.mimetype_rx = 'application/json' AND json_valid(le.rx) AND json_type(le.rx, '$.repliedTo') = 'array')
       OR json_array_length(le.rx, '$.repliedTo') = 0

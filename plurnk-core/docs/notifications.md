@@ -6,7 +6,7 @@ Plurnk separates read-only Watch state replication (`GET /notifications`) from i
 
 | Need | Endpoint | Mechanism |
 | --- | --- | --- |
-| Read-only daemon, workspace, or session Watch replication (`Snapshot ⊕ Deltas`), open gates, reply excerpts, and user-facing notices | `GET /notifications[/<workspace>[/<session>]][?event=loop/terminated][&since=now][&passive=1]` | Server-Sent Events (`DaemonNotificationEnvelope.json`) with `notifications/snapshot` hydration and `Last-Event-ID` replay (`@plurnk/plurnk-contracts` `WatchStore`) |
+| Read-only daemon, workspace, or session Watch replication (`Snapshot ⊕ Deltas`), open gates, reply excerpts, and user-facing notices | `GET /notifications[/<workspace>[/<session>]][?event=loop/terminated][&since=now][&passive=1]` | Server-Sent Events (`DaemonNotificationEnvelope.json`) with `notifications/snapshot` hydration and `Last-Event-ID` replay (`@plurnk/plurnk-client-kit` `WatchStore`) |
 | Interactive session control, full transcripts (`log/entry`), token/reasoning streaming, live tool progress, and gate resolution | `/acp` | ACP v2 `session/update` (`agent_message_chunk`, `agent_thought_chunk`, `tool_call_update`, `available_commands_update`, `config_option_update`, `state_update`), `session/request_permission`, and `elicitation/create` |
 | External MCP host tool/resource cache invalidation | `/mcp[/<workspace>[/<session>]]` | Streamable HTTP `subscriptions/listen` and `resources/subscribe` (`notifications/tools/list_changed`, `notifications/resources/list_changed`, `notifications/resources/updated`) |
 
@@ -41,7 +41,7 @@ Every `data:` payload matches `@plurnk/plurnk-contracts/schema/DaemonNotificatio
 | Session | `session/deleted` | `<id>` | `<id>` | `{ id, sessionIds }` |
 | Session | `session/titled` | `<id>` | `<id>` | `{ id, title }` |
 | Session | `session/policy` | `<id>` | `<id>` | `{ sessionId, model, childModel, persona? }` |
-| Session | `session/replied` | `<id>` | `<id>` | `{ sessionId, workspaceName, sessionName, loopId, loopSeq, op: "send" \| "done" \| "fail", uri: "log:///<coordinate>/<op>", reply: { id, coordinate, completion, at, excerpt, continued }, repliedToActors?, repliedToMessageIds? }` |
+| Session | `session/replied` | `<id>` | `<id>` | `{ workspaceId, sessionId, workspaceName, sessionName, loopId, loopSeq, op: "send" \| "done" \| "fail", origin?: "model" \| "_plurnk", target?, uri: "log:///<coordinate>/<op>", reply: { id, coordinate, completion, at, excerpt, continued }, hasData?, attachments?: [{ uri, name, mimeType, contentHash, target? }], repliedToActors?, repliedToMessageIds?, originMessageId? }` |
 | Loop & gates | `loop/started` | `<id>` | `<id>` | `{ sessionId, loopId, loopSeq, opening?, session? }` |
 | Loop & gates | `loop/parked` | `<id>` | `<id>` | `{ sessionId, loopId, loopSeq, status }` |
 | Loop & gates | `loop/proposal` | `<id>` | `<id>` | `ProposalProjection` (`disposition.decision === "review"` opens a client review gate) |

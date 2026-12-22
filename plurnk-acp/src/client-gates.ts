@@ -9,7 +9,9 @@ import type {
 import {
     Validator,
     isRecord,
+    projectExteriorActorProfile,
     type ClientInteractionProjection,
+    type ExteriorActorProfile,
     type ProposalProjection,
 } from "@plurnk/plurnk-contracts";
 
@@ -220,6 +222,7 @@ export class ElicitationGateController {
     readonly request: CreateElicitationRequest;
     readonly interaction: ClientInteractionProjection | null;
     readonly originMessageId: string | undefined;
+    readonly targetActor: ExteriorActorProfile | undefined;
     readonly signal: AbortSignal;
 
     readonly #deferred: PromiseWithResolvers<CreateElicitationResponse>;
@@ -240,6 +243,11 @@ export class ElicitationGateController {
         this.sessionId = "sessionId" in request && typeof request.sessionId === "string" ? request.sessionId : undefined;
         this.signal = signal;
         this.originMessageId = this.interaction?.originMessageId;
+        const rawMetaActor =
+            isRecord(request._meta) && isRecord(request._meta.plurnk)
+                ? projectExteriorActorProfile(request._meta.plurnk.actorProfile)
+                : undefined;
+        this.targetActor = this.interaction?.targetActor ?? rawMetaActor;
         this.#onSettled = onSettled;
         this.#deferred = Promise.withResolvers<CreateElicitationResponse>();
 
