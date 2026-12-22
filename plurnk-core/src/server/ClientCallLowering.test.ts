@@ -7,6 +7,7 @@ import { lowerClientToolCalls } from "./ClientCallLowering.ts";
 
 const fakeExecutors = {
     availableRuntimes: () => ["plurnk", "sh"],
+    availableRuntimeTargets: () => ({ plurnk: ["mcp", "skills", "schedule"] }),
     toolRegistry: (runtime: string) =>
         runtime === "plurnk"
             ? {
